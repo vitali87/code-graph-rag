@@ -3,21 +3,6 @@ status: 0
 --- stdout
 [
   {
-    "arg_count": 1,
-    "callee_path": "cpp/openlocationcode.cc",
-    "col": 23,
-    "depth": 1,
-    "end_col": 77,
-    "end_line": 14,
-    "kwarg_names": [],
-    "label": "Function",
-    "line": 14,
-    "path": "c/benchmark/bm-cpp.cc",
-    "qualified_name": "open-location-code.c.benchmark.bm-cpp.encode",
-    "resolution": "overload",
-    "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
-  },
-  {
     "arg_count": 2,
     "callee_path": "cpp/openlocationcode.cc",
     "col": 23,
@@ -29,7 +14,7 @@ status: 0
     "line": 23,
     "path": "c/benchmark/bm-cpp.cc",
     "qualified_name": "open-location-code.c.benchmark.bm-cpp.encode_len",
-    "resolution": "overload",
+    "resolution": "exact",
     "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
   },
   {
@@ -44,22 +29,7 @@ status: 0
     "line": 210,
     "path": "cpp/openlocationcode.cc",
     "qualified_name": "open-location-code.cpp.openlocationcode.openlocationcode.Encode@209",
-    "resolution": "overload",
-    "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
-  },
-  {
-    "arg_count": 1,
-    "callee_path": "cpp/openlocationcode.cc",
-    "col": 29,
-    "depth": 1,
-    "end_col": 43,
-    "end_line": 330,
-    "kwarg_names": [],
-    "label": "Function",
-    "line": 330,
-    "path": "cpp/openlocationcode.cc",
-    "qualified_name": "open-location-code.cpp.openlocationcode.openlocationcode.RecoverNearest",
-    "resolution": "overload",
+    "resolution": "heuristic",
     "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
   },
   {
@@ -74,22 +44,7 @@ status: 0
     "line": 357,
     "path": "cpp/openlocationcode.cc",
     "qualified_name": "open-location-code.cpp.openlocationcode.openlocationcode.RecoverNearest",
-    "resolution": "overload",
-    "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
-  },
-  {
-    "arg_count": 1,
-    "callee_path": "cpp/openlocationcode.cc",
-    "col": 21,
-    "depth": 1,
-    "end_col": 70,
-    "end_line": 8,
-    "kwarg_names": [],
-    "label": "Function",
-    "line": 8,
-    "path": "cpp/openlocationcode_example.cc",
-    "qualified_name": "open-location-code.cpp.openlocationcode_example.main",
-    "resolution": "overload",
+    "resolution": "heuristic",
     "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
   },
   {
@@ -104,7 +59,7 @@ status: 0
     "line": 13,
     "path": "cpp/openlocationcode_example.cc",
     "qualified_name": "open-location-code.cpp.openlocationcode_example.main",
-    "resolution": "overload",
+    "resolution": "exact",
     "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
   }
 ]

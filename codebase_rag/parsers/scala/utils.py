@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Container
+from collections.abc import Container, Iterator
 from itertools import pairwise
 
 from tree_sitter import Node
@@ -21,7 +21,19 @@ from ..utils import safe_decode_text
 # anything, so they are no evidence that a file uses an imported member. The
 # package NAME only: a `package a { ... }` clause holds its whole body.
 _NOT_MENTIONS = frozenset({cs.TS_SCALA_IMPORT_DECLARATION, "package_identifier"})
+# What holds a package's members in a body of its own. A package object's body
+# sees the members of its package, as a `package p { ... }` block does.
+_PACKAGE_SCOPES = frozenset({cs.TS_SCALA_PACKAGE_CLAUSE, cs.TS_SCALA_PACKAGE_OBJECT})
 _MENTION_TYPES = frozenset({cs.TS_SCALA_IDENTIFIER, cs.TS_SCALA_TYPE_IDENTIFIER})
+# The children of a def, a lambda and a `for` that name what they bind.
+_BINDER_LISTS = frozenset({cs.FIELD_PARAMETERS, "bindings", "enumerators"})
+_DEF_TYPES = frozenset(
+    {cs.TS_SCALA_FUNCTION_DEFINITION, cs.TS_SCALA_FUNCTION_DECLARATION}
+)
+# The definitions that can give another name to a class or an object, and the
+# nodes holding members, as against the locals of a method.
+_ALIAS_TYPES = frozenset({cs.TS_SCALA_TYPE_DEFINITION, cs.TS_SCALA_VAL_DEFINITION})
+_MEMBER_BODIES = frozenset({"compilation_unit", "template_body"})
 
 
 def _dotted_name(node: Node | None) -> str | None:
@@ -35,6 +47,14 @@ def _dotted_name(node: Node | None) -> str | None:
         if child.type == cs.TS_SCALA_IDENTIFIER and (text := safe_decode_text(child))
     ]
     return cs.SEPARATOR_DOT.join(parts) if parts else None
+
+
+def _package_name(node: Node) -> str | None:
+    # The name a package clause (`a.b`) or a package object (`b`) opens.
+    name = node.child_by_field_name(cs.FIELD_NAME)
+    if node.type == cs.TS_SCALA_PACKAGE_OBJECT:
+        return safe_decode_text(name)
+    return _dotted_name(name)
 
 
 def _joined(prefix: str, name: str) -> str:
@@ -64,7 +84,7 @@ def _collect_packages(
     for child in container.named_children:
         if child.type == cs.TS_SCALA_PACKAGE_CLAUSE:
             package = _collect_package_clause(child, package, found)
-        elif child.type == "package_object":
+        elif child.type == cs.TS_SCALA_PACKAGE_OBJECT:
             _collect_package_object(child, package, found)
         elif member := _member_name(child):
             found.setdefault(package, set()).add(member)
@@ -148,9 +168,7 @@ def scala_enclosing_packages_at(node: Node) -> tuple[str, ...]:
             ):
                 package = _joined(package, name)
                 opened.append(package)
-        if step.type == cs.TS_SCALA_PACKAGE_CLAUSE and (
-            name := _dotted_name(step.child_by_field_name(cs.FIELD_NAME))
-        ):
+        if step.type in _PACKAGE_SCOPES and (name := _package_name(step)):
             package = _joined(package, name)
             opened.append(package)
     return tuple(reversed(opened))
@@ -189,9 +207,7 @@ def _package_blocks(root: Node) -> tuple[ScalaPackageBlock, ...]:
         node = stack.pop()
         # Package clauses sit only at the top level and in package bodies.
         for child in node.named_children:
-            if child.type == cs.TS_SCALA_PACKAGE_CLAUSE and (
-                block := _package_block(child)
-            ):
+            if child.type in _PACKAGE_SCOPES and (block := _package_block(child)):
                 blocks.append(block)
                 body = child.child_by_field_name(cs.FIELD_BODY)
                 if body is not None:
@@ -203,9 +219,7 @@ def scala_import_block(import_node: Node) -> ScalaPackageBlock | None:
     """The package block an import is visible in; None for the whole file."""
     current = import_node.parent
     while current is not None:
-        if current.type == cs.TS_SCALA_PACKAGE_CLAUSE and (
-            block := _package_block(current)
-        ):
+        if current.type in _PACKAGE_SCOPES and (block := _package_block(current)):
             return block
         current = current.parent
     return None
@@ -222,10 +236,58 @@ def _written_base(node: Node) -> str | None:
     return None
 
 
-def _class_bases(root: Node) -> dict[str, ScalaClassBases]:
+def _class_members(
+    root: Node,
+) -> tuple[
+    dict[str, ScalaClassBases], dict[str, tuple[int, str]], dict[str, tuple[int, str]]
+]:
     # Keyed the way the definition pass names a class under its module: the
     # enclosing classes, objects, traits and defs; package blocks add nothing.
     found: dict[str, ScalaClassBases] = {}
+    results: dict[str, tuple[int, str]] = {}
+    aliases: dict[str, tuple[int, str]] = {}
+    ambiguous: set[str] = set()
+    for node, path in _named_scopes(root):
+        if node.type in _ALIAS_TYPES:
+            if alias := _alias(node):
+                name, target = alias
+                key = cs.SEPARATOR_DOT.join((*path, name))
+                aliases[key] = (node.start_byte, target)
+            continue
+        key = cs.SEPARATOR_DOT.join(path)
+        if node.type in _DEF_TYPES and not _in_anonymous_class(node):
+            _add_result(node, key, results, ambiguous)
+        if bases := _written_bases(node):
+            found.setdefault(key, ScalaClassBases(node.start_byte, bases))
+    return found, results, aliases
+
+
+def _in_anonymous_class(node: Node) -> bool:
+    # `new Show[A] { def show(x: A) = "" }` adds no name of its own, so what it
+    # defines looks like a member of the scope around it.
+    current = node.parent
+    while current is not None and current.type not in cs.SCALA_QN_SCOPE_TYPES:
+        if current.type == cs.TS_SCALA_INSTANCE_EXPRESSION:
+            return True
+        current = current.parent
+    return False
+
+
+def _add_result(
+    node: Node, key: str, results: dict[str, tuple[int, str]], ambiguous: set[str]
+) -> None:
+    # Overloads written with different result types leave the name none.
+    result = _type_name(node.child_by_field_name(cs.FIELD_RETURN_TYPE))
+    if not result or (key in results and results[key][1] != result):
+        results.pop(key, None)
+        ambiguous.add(key)
+    elif key not in ambiguous:
+        results[key] = (node.start_byte, result)
+
+
+def _named_scopes(root: Node) -> Iterator[tuple[Node, tuple[str, ...]]]:
+    """Every class, object, trait and def, with the names down to it, and
+    every other member of a body, with the names around it."""
     stack: list[tuple[Node, tuple[str, ...]]] = [(root, ())]
     while stack:
         node, path = stack.pop()
@@ -235,34 +297,60 @@ def _class_bases(root: Node) -> dict[str, ScalaClassBases]:
                 name := scala_scope_name(child)
             ):
                 child_path = (*path, name)
-                clause = next(
-                    (c for c in child.children if c.type == cs.TS_EXTENDS_CLAUSE),
-                    None,
-                )
-                bases = (
-                    tuple(b for c in clause.children if (b := _written_base(c)))
-                    if clause is not None
-                    else ()
-                )
-                if bases:
-                    found.setdefault(
-                        cs.SEPARATOR_DOT.join(child_path),
-                        ScalaClassBases(child.start_byte, bases),
-                    )
+                yield child, child_path
+            elif child.type in _ALIAS_TYPES and node.type in _MEMBER_BODIES:
+                yield child, path
             stack.append((child, child_path))
-    return found
+
+
+def stable_path(node: Node | None) -> str | None:
+    """The dotted name an expression is, `CartImpl` or `shop.impl.Cart`; any
+    other expression names nothing."""
+    if node is None:
+        return None
+    if node.type == cs.TS_SCALA_IDENTIFIER:
+        return safe_decode_text(node)
+    if node.type != cs.TS_SCALA_FIELD_EXPRESSION:
+        return None
+    owner = stable_path(node.child_by_field_name(cs.FIELD_VALUE))
+    member = safe_decode_text(node.child_by_field_name(cs.FIELD_FIELD))
+    return _joined(owner, member) if owner and member else None
+
+
+def _alias(node: Node) -> tuple[str, str] | None:
+    # `type Cart = impl.Cart` and `val Cart = CartImpl`: the name bound, as
+    # ScalaPackageScan.aliases keys it, and the one it stands for.
+    if node.type == cs.TS_SCALA_TYPE_DEFINITION:
+        name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+        target = _type_name(node.child_by_field_name(cs.FIELD_TYPE))
+        return (name, target) if name and target else None
+    if node.child_by_field_name(cs.FIELD_TYPE) is not None:
+        return None
+    name = _identifier_pattern(node)
+    target = stable_path(node.child_by_field_name(cs.FIELD_VALUE))
+    return (f"{name}{cs.SCALA_COMPANION_SUFFIX}", target) if name and target else None
+
+
+def _written_bases(node: Node) -> tuple[str, ...]:
+    clause = next((c for c in node.children if c.type == cs.TS_EXTENDS_CLAUSE), None)
+    if clause is None:
+        return ()
+    return tuple(base for c in clause.children if (base := _written_base(c)))
 
 
 def scan_scala_packages(root: Node) -> ScalaPackageScan:
     """The packages a Scala file declares, opens and the names it mentions."""
     found: dict[str, set[str]] = {}
     _collect_packages(root, "", found)
+    bases, results, aliases = _class_members(root)
     return ScalaPackageScan(
         packages={package: frozenset(names) for package, names in found.items()},
         enclosing=_enclosing_packages(root),
         mentions=_mentions(root),
         blocks=_package_blocks(root),
-        class_bases=_class_bases(root),
+        class_bases=bases,
+        method_results=results,
+        aliases=aliases,
     )
 
 
@@ -314,7 +402,7 @@ def scala_instance_type_name(instance_node: Node) -> str | None:
     return None
 
 
-def _value_type_name(value: Node | None) -> str | None:
+def scala_value_type_name(value: Node | None) -> str | None:
     # `new Cart()` and a case-class apply `Item("x")` name the type they
     # build; any other initializer's type is unknown without inference.
     if value is None:
@@ -370,7 +458,7 @@ def _value_binding(node: Node) -> ScalaBinding | None:
     declared = _type_name(node.child_by_field_name(cs.FIELD_TYPE))
     return _scoped(
         name,
-        declared or _value_type_name(node.child_by_field_name(cs.FIELD_VALUE)),
+        declared or scala_value_type_name(node.child_by_field_name(cs.FIELD_VALUE)),
         node.parent,
     )
 
@@ -395,7 +483,7 @@ def _enumerator_binding(node: Node) -> ScalaBinding | None:
 
 def _binding(node: Node) -> ScalaBinding | None:
     match node.type:
-        case cs.TS_SCALA_PARAMETER | "binding":
+        case cs.TS_SCALA_PARAMETER | "binding" | cs.TS_SCALA_CLASS_PARAMETER:
             return _parameter_binding(node)
         case cs.TS_SCALA_LAMBDA_EXPRESSION:
             return _lambda_binding(node)
@@ -419,13 +507,91 @@ def scala_bindings(caller_node: Node) -> dict[str, list[ScalaBinding]]:
     still hide an outer `c`, and are never mistaken for an object of that name.
     """
     bindings: dict[str, list[ScalaBinding]] = {}
-    stack = [caller_node]
+    # The method walk never visits constructor parameters or sibling
+    # fields. Keep the qualified binding too, so a method parameter can
+    # hide repo without hiding this.repo (#3030).
+    body = _ancestor(caller_node, cs.TS_SCALA_TEMPLATE_BODY)
+    if body is not None and body.parent is not None:
+        fields = [
+            n for n in body.named_children if n.type in cs.SCALA_BINDING_DEFINITIONS
+        ]
+        for group in body.parent.named_children:
+            if group.type == cs.TS_SCALA_CLASS_PARAMETERS:
+                fields.extend(group.named_children)
+        for field in fields:
+            if (binding := _binding(field)) is not None:
+                bindings.setdefault(binding.name, []).append(binding)
+                qualified = f"{cs.SCALA_THIS}{cs.SEPARATOR_DOT}{binding.name}"
+                bindings.setdefault(qualified, []).append(binding)
+    for binding in (*_captured_bindings(caller_node), *_bindings_in(caller_node)):
+        bindings.setdefault(binding.name, []).append(binding)
+    return bindings
+
+
+def _bindings_in(root: Node) -> Iterator[ScalaBinding]:
+    stack = [root]
     while stack:
         node = stack.pop()
         stack.extend(node.children)
         if (binding := _binding(node)) is not None:
-            bindings.setdefault(binding.name, []).append(binding)
-    return bindings
+            yield binding
+
+
+def _captured_bindings(caller_node: Node) -> Iterator[ScalaBinding]:
+    # What a nested def sees of the code around it, up to the class body: the
+    # parameters, patterns and vals of each enclosing def, lambda, `case` and
+    # `for`. Each hides a field of its name. Sibling bodies are not read.
+    inner, outer = caller_node, caller_node.parent
+    while outer is not None and outer.type != cs.TS_SCALA_TEMPLATE_BODY:
+        if (binding := _binding(outer)) is not None:
+            yield binding
+        pattern = outer.child_by_field_name(cs.TS_FIELD_PATTERN)
+        for child in outer.named_children:
+            if child.id != inner.id:
+                yield from _child_bindings(child, child == pattern)
+        inner, outer = outer, outer.parent
+
+
+def _child_bindings(child: Node, is_pattern: bool) -> Iterator[ScalaBinding]:
+    if child.type in cs.SCALA_BINDING_DEFINITIONS:
+        if (binding := _binding(child)) is not None:
+            yield binding
+    elif is_pattern or child.type in _BINDER_LISTS:
+        yield from _bindings_in(child)
+
+
+def scala_local_def(node: Node, name: str) -> bool:
+    # The registry gives a local def the enclosing class's prefix. Only
+    # a call in the block declaring it can see it.
+    parent = node.parent
+    while parent is not None and parent.type != cs.TS_SCALA_TEMPLATE_BODY:
+        if parent.type in (cs.TS_SCALA_BLOCK, cs.TS_SCALA_INDENTED_BLOCK) and any(
+            child.type == cs.TS_SCALA_FUNCTION_DEFINITION
+            and safe_decode_text(child.child_by_field_name(cs.FIELD_NAME)) == name
+            for child in parent.named_children
+        ):
+            return True
+        parent = parent.parent
+    return False
+
+
+def bind_infix_result(
+    node: Node, bindings: dict[str, list[ScalaBinding]], result: str
+) -> None:
+    """Type `val c = a + b` from the resolved method without widening its scope."""
+    declaration = node.parent
+    if (
+        declaration is None
+        or declaration.type not in cs.SCALA_BINDING_DEFINITIONS
+        or declaration.child_by_field_name(cs.FIELD_VALUE) != node
+    ):
+        return
+    binding = _value_binding(declaration)
+    if binding is None or binding.type_name is not None:
+        return
+    same_name = bindings.get(binding.name, [])
+    if same_name.count(binding) == 1:
+        same_name[same_name.index(binding)] = binding._replace(type_name=result)
 
 
 def scala_binding_at(
@@ -487,6 +653,19 @@ def named_receiver(node: Node) -> tuple[str, str] | None:
         return None
     receiver_name = safe_decode_text(receiver)
     return (receiver_name, member) if receiver_name else None
+
+
+def scala_super_receiver(receiver: Node) -> tuple[bool, str | None]:
+    """Whether the receiver is super, and the parent in super[Parent]."""
+    if receiver.type == cs.TS_SCALA_IDENTIFIER:
+        return safe_decode_text(receiver) == cs.KEYWORD_SUPER, None
+    if receiver.type != cs.TS_SCALA_GENERIC_FUNCTION or (
+        safe_decode_text(receiver.child_by_field_name(cs.TS_FIELD_FUNCTION))
+        != cs.KEYWORD_SUPER
+    ):
+        return False, None
+    args = receiver.child_by_field_name(cs.TS_FIELD_TYPE_ARGUMENTS)
+    return True, _type_name(args.named_child(0)) if args else None
 
 
 def scala_package_index(

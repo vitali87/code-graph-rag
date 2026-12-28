@@ -31,6 +31,7 @@ from ..services import IngestorProtocol
 from ..types_defs import (
     AnnotationSpan,
     FunctionRegistryTrieProtocol,
+    NodeType,
     PendingTypeFact,
     PropertyDict,
     SiteSpan,
@@ -39,6 +40,7 @@ from . import param_slots as ps
 from .cpp import utils as cpp_utils
 from .csharp import arity as csharp_arity
 from .csharp import utils as csharp_utils
+from .dart.utils import dart_return_type_node
 from .utils import safe_decode_with_fallback
 
 # Identifiers, dotted paths and Rust `::` paths inside an annotation. Generic
@@ -215,14 +217,18 @@ def _type_param_names_from_list(tp: Node | None) -> set[str]:
     }
 
 
+_TYPE_PARAMETER_LISTS = ("type_parameter_list", "type_parameters")
+
+
 def _enclosing_type_params(node: Node) -> frozenset[str]:
     names: set[str] = set()
     cur = node.parent
     while cur is not None:
         tp = cur.child_by_field_name("type_parameters")
         if tp is None:
+            # C# lists them outside any field, and so does a Dart function.
             tp = next(
-                (c for c in cur.named_children if c.type == "type_parameter_list"),
+                (c for c in cur.named_children if c.type in _TYPE_PARAMETER_LISTS),
                 None,
             )
         names.update(_type_param_names_from_list(tp))
@@ -507,7 +513,15 @@ def _extract_c_type_facts(node: Node) -> TypeFacts:
     return _extract_c_cpp_type_facts(node if split is None else split)
 
 
+def _extract_dart_type_facts(node: Node) -> TypeFacts:
+    # A Dart constructor produces its owning class, including a factory
+    # whose implementation returns a subtype.
+    returned = dart_return_type_node(node)
+    return TypeFacts(_text(returned) or None, None, _node_span(returned), None)
+
+
 _EXTRACTORS = {
+    cs.SupportedLanguage.DART: _extract_dart_type_facts,
     cs.SupportedLanguage.PYTHON: _extract_python_type_facts,
     cs.SupportedLanguage.JS: _extract_js_ts_type_facts,
     cs.SupportedLanguage.TS: _extract_js_ts_type_facts,
@@ -950,6 +964,55 @@ class TypeReferenceResolver:
             found.setdefault(qn, None)
         return self._every_part(found)
 
+    def _tag_aliases(self, matches: list[str]) -> dict[str, list[str]]:
+        """The typedefs among `matches`, by the struct, enum or union tag they share
+        a name with."""
+        aliases: dict[str, list[str]] = {}
+        for qn in matches:
+            tag, marker, line = qn.rpartition(cs.DUP_QN_MARKER)
+            if (
+                marker
+                and line.isdecimal()
+                and self._registry.type_kind(qn) == NodeType.TYPE
+                and self._registry.type_kind(tag)
+                in (NodeType.CLASS, NodeType.ENUM, NodeType.UNION)
+            ):
+                aliases.setdefault(tag, []).append(qn)
+        return aliases
+
+    def c_pointer_alias(
+        self, written: str, module_qn: str, path: str | None
+    ) -> str | None:
+        # A bare typedef and an explicit struct tag use separate C namespaces.
+        # libclang gives the distinct alias a line suffix when they collide.
+        if (
+            not path
+            or not path.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+            or not written.isidentifier()
+        ):
+            return None
+        matches = [
+            qn
+            for qn in self._registry.find_ending_with(written)
+            if qn.startswith(self._prefix) and self._is_type(qn)
+        ]
+        aliases = self._tag_aliases(matches)
+        if not aliases:
+            return None
+        for candidate in self._scoped_candidates(written, module_qn):
+            if self._is_type(candidate):
+                nearby = aliases.get(candidate, [])
+                return nearby[0] if len(nearby) == 1 else None
+        # Collapse only the tag/alias pair, preserving ties across headers.
+        winner = self._nearest_unique(
+            [qn for qn in matches if qn not in aliases], module_qn
+        )
+        return (
+            winner
+            if winner and winner.rpartition(cs.DUP_QN_MARKER)[0] in aliases
+            else None
+        )
+
     def resolve_annotation(
         self,
         annotation: str,
@@ -958,6 +1021,10 @@ class TypeReferenceResolver:
         resolved_targets: frozenset[str] = frozenset(),
         requeued: bool = False,
     ) -> list[str]:
+        if not resolved_targets and (
+            alias := self.c_pointer_alias(annotation, module_qn, path)
+        ):
+            return [alias]
         # A C# annotation's type arguments decide which of two same-named
         # types it means; elsewhere the name alone is looked up, as ever.
         written: list[tuple[str, int | None]] = (
@@ -1196,6 +1263,12 @@ def _resolve_span_sites(
     requeued: bool,
 ) -> list[tuple[str, SiteSpan]]:
     raw_text, start_row, start_col = span
+    if not resolved_targets and (
+        alias := resolver.c_pointer_alias(raw_text, module_qn, path)
+    ):
+        return [
+            (alias, _span_of_slice(raw_text, start_row, start_col, 0, len(raw_text)))
+        ]
     is_csharp = path is not None and path.endswith(cs.EXT_CS)
     imports = (
         resolver.ensure_imports(module_qn)

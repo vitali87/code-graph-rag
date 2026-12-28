@@ -6,8 +6,8 @@ status: 0
     "end_line": 61,
     "label": "Function",
     "path": "lib/bcrypt/base.ex",
-    "qualified_name": "bcrypt-elixir.lib.bcrypt.base_ex.hash_nif",
-    "start_line": 61
+    "qualified_name": "bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash_nif/2",
+    "start_line": 60
   }
 ]
 --- stderr

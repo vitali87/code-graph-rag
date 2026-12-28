@@ -52,8 +52,8 @@ isError: false
     "end_line": 280
   },
   {
-    "label": "Function",
-    "qualified_name": "open-location-code.ruby.lib.plus_codes.open_location_code_rb.encode",
+    "label": "Method",
+    "qualified_name": "open-location-code.ruby.lib.plus_codes.open_location_code_rb.PlusCodes.OpenLocationCode.encode",
     "path": "ruby/lib/plus_codes/open_location_code.rb",
     "start_line": 74,
     "end_line": 77

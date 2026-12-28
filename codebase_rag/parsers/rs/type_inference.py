@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+
 from tree_sitter import Node
 
 from ... import constants as cs
@@ -26,6 +28,15 @@ _Entry = tuple[str, str, int, int, int]
 _Binding = tuple[int, int, str, str]
 
 
+def _type_parameter_names(item: Node) -> Iterator[str]:
+    params = item.child_by_field_name(cs.TS_RS_TYPE_PARAMETERS)
+    for param in params.children if params else ():
+        if param.type == cs.TS_RS_TYPE_PARAMETER and (
+            name := safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))
+        ):
+            yield name
+
+
 class RustTypeInferenceEngine:
     # Maps local names (parameters, `let` bindings, enum-match variant bindings)
     # to their bare Rust type within a function/method body, so the resolver binds
@@ -35,11 +46,16 @@ class RustTypeInferenceEngine:
     # engine (which has the return-type map).
     __slots__ = ()
 
-    def build_local_variable_type_map(self, caller_node: Node) -> dict[str, str]:
+    def build_local_variable_type_map(
+        self,
+        caller_node: Node,
+        *,
+        constructor_return: Callable[[str, str], str | None] | None = None,
+    ) -> dict[str, str]:
         var_types: dict[str, str] = {}
         self._collect_parameters(caller_node, var_types)
         if body := caller_node.child_by_field_name(cs.FIELD_BODY):
-            self._collect_bindings(body, var_types)
+            self._collect_bindings(body, var_types, constructor_return)
         # `other: &Self`, `let s: Self = ..`, `let p = Self { .. }` name the
         # enclosing impl's type; left as `Self`, no receiver typed (#3168).
         # Only a `Self` local needs the impl, so only then walk up to it.
@@ -53,9 +69,8 @@ class RustTypeInferenceEngine:
         return var_types
 
     def build_field_type_map(self, class_node: Node) -> dict[str, str]:
-        # Map a struct's field names to their bare type names (`struct Handler
-        # { shutdown: Shutdown }` -> {"shutdown": "Shutdown"}), so a field-hop
-        # receiver (`self.shutdown.is_shutdown()`) resolves.
+        # Fields are resolved in the declaring module. Keep the path there
+        # so `ignore::DirEntry` cannot bind to an example's own DirEntry.
         fields: dict[str, str] = {}
         field_list = class_node.child_by_field_name(cs.FIELD_BODY)
         if field_list is None or field_list.type != cs.TS_RS_FIELD_DECLARATION_LIST:
@@ -68,7 +83,7 @@ class RustTypeInferenceEngine:
             if name_node is None or type_node is None:
                 continue
             if (name := safe_decode_text(name_node)) and (
-                type_name := self._bare_type_name(type_node)
+                type_name := self._binding_type_name(type_node)
             ):
                 fields[name] = type_name
         return fields
@@ -813,10 +828,13 @@ class RustTypeInferenceEngine:
         # `Mutex<State>` / `Arc<Mutex<State>>` -> State; None for a non-guard type.
         # A guard wrapped in a deref pointer (`Arc<Mutex<T>>`) still unwraps to its
         # inner, so peel deref pointers first.
+        if type_node.type == cs.TS_RS_REFERENCE_TYPE:
+            target = type_node.child_by_field_name(cs.FIELD_TYPE)
+            return self._guard_inner_type(target) if target else None
         if type_node.type != cs.TS_GENERIC_TYPE:
             return None
         outer = type_node.child_by_field_name(cs.FIELD_TYPE)
-        outer_name = safe_decode_text(outer) if outer else None
+        outer_name = _rust_bare_type_name(outer) if outer else None
         args = type_node.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS)
         inner = (
             next(
@@ -863,15 +881,18 @@ class RustTypeInferenceEngine:
         # bound from the impl header). Innermost declaration wins outright:
         # a fn-level `M` shadows an impl-level `M` entirely, so the outer
         # list is not merged in. Scoped bound spellings keep their path
-        # (`crate::x::Matcher`); bare names stay bare.
+        # (`crate::x::Matcher`); bare names stay bare. A where clause may also
+        # bound a concrete type (`where Globals: Send`), which stays that type.
         bounds: dict[str, list[str]] = {}
+        declared: set[str] = set()
         node: Node | None = caller_node
         while node is not None:
             if node.type in cs.RS_GENERIC_SCOPE_ITEMS:
+                declared.update(_type_parameter_names(node))
                 for name, spellings in self._item_generic_bounds(node).items():
                     bounds.setdefault(name, spellings)
             node = node.parent
-        return bounds
+        return {name: bounds[name] for name in bounds if name in declared}
 
     def _item_generic_bounds(self, item: Node) -> dict[str, list[str]]:
         # One item's parameter-list bounds (`<M: Matcher + Clone>`) merged
@@ -909,22 +930,22 @@ class RustTypeInferenceEngine:
         # Only a plain identifier binds a substitutable parameter name: a
         # where-clause left side like `Self::Item` or `Vec<M>` constrains a
         # projection, not a bare parameter.
-        if (
-            name_node is None
-            or name_node.type != cs.TS_TYPE_IDENTIFIER
-            or bounds_node is None
-        ):
+        if name_node is None or name_node.type != cs.TS_TYPE_IDENTIFIER:
             return
         name = safe_decode_text(name_node)
         if not name:
+            return
+        # A parameter without a resolvable bound still shadows other types
+        # of the same name. T::item must stop here even for T: Send (#3107).
+        merged.setdefault(name, [])
+        if bounds_node is None:
             return
         spellings = [
             spelling
             for child in bounds_node.children
             if (spelling := self._bound_spelling(child))
         ]
-        if spellings:
-            merged.setdefault(name, []).extend(spellings)
+        merged[name].extend(spellings)
 
     def _bound_spelling(self, node: Node) -> str | None:
         # A bound's usable spelling: a bare trait name as-is, a scoped path
@@ -956,7 +977,12 @@ class RustTypeInferenceEngine:
             ):
                 var_types[name] = type_name
 
-    def _collect_bindings(self, node: Node, var_types: dict[str, str]) -> None:
+    def _collect_bindings(
+        self,
+        node: Node,
+        var_types: dict[str, str],
+        constructor_return: Callable[[str, str], str | None] | None,
+    ) -> None:
         # Only `let` bindings go in the flat map. Match-variant bindings are NOT
         # flattened here: a shared name across arms (or a nested match rebinding a
         # param) would clobber the entry with the wrong (last) type. They come
@@ -968,10 +994,15 @@ class RustTypeInferenceEngine:
         while stack:
             current = stack.pop()
             if current.type == cs.TS_RS_LET_DECLARATION:
-                self._collect_let_binding(current, var_types)
+                self._collect_let_binding(current, var_types, constructor_return)
             stack.extend(reversed(current.children))
 
-    def _collect_let_binding(self, node: Node, var_types: dict[str, str]) -> None:
+    def _collect_let_binding(
+        self,
+        node: Node,
+        var_types: dict[str, str],
+        constructor_return: Callable[[str, str], str | None] | None,
+    ) -> None:
         # `let x: T = ...` (explicit annotation) and `let x = T { .. }` (struct
         # literal) yield a directly-known type. `let x = T::assoc(..)` is left for
         # collect_call_var_bindings (needs the return-type map).
@@ -986,7 +1017,10 @@ class RustTypeInferenceEngine:
                 var_types[name] = type_name
             return
         value = node.child_by_field_name(cs.FIELD_VALUE)
-        if value is not None and (type_name := _constructed_type(value)):
+        if value is not None and (
+            type_name := _constructed_guard(value, var_types, constructor_return)
+            or _constructed_type(value)
+        ):
             var_types[name] = type_name
 
     def _tuple_struct_binding(self, pattern: Node) -> tuple[str, str] | None:
@@ -1369,7 +1403,8 @@ def _rust_bare_generic_name(type_node: Node, keep_path: bool = False) -> str | N
     outer_name = _rust_bare_type_name(outer) if outer else None
     # A receiver type strips only transparent deref pointers (Arc<Shared>
     # -> Shared); Option/Result/Vec are kept (a call dispatches to them).
-    if outer_name not in cs.RS_DEREF_WRAPPERS:
+    guard = keep_path and outer_name in cs.RS_GUARD_WRAPPERS
+    if not guard and outer_name not in cs.RS_DEREF_WRAPPERS:
         return _rust_bare_type_name(outer, keep_path) if outer else None
     args = type_node.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS)
     if args is None:
@@ -1378,7 +1413,8 @@ def _rust_bare_generic_name(type_node: Node, keep_path: bool = False) -> str | N
         (c for c in args.children if c.type in cs.RS_RETURN_TYPE_NODE_TYPES),
         None,
     )
-    return _rust_bare_type_name(inner, keep_path) if inner else outer_name
+    result = _rust_bare_type_name(inner, keep_path) if inner else outer_name
+    return f"{outer_name}<{result}>" if guard and result else result
 
 
 def _rust_element_type_name(type_node: Node) -> str | None:
@@ -1431,6 +1467,57 @@ def _rust_generic_element_name(type_node: Node) -> str | None:
         return None if name == cs.CHAR_UNDERSCORE else name
     if outer_name in cs.RS_DEREF_WRAPPERS:
         return _rust_element_type_name(inner)
+    return None
+
+
+def _wrapped_argument(value: Node) -> tuple[str, Node] | None:
+    """The known pointer or guard `value` constructs, and its one argument."""
+    if value.type != cs.TS_RS_CALL_EXPRESSION:
+        return None
+    func = value.child_by_field_name(cs.FIELD_FUNCTION)
+    parts = _scoped_chain_segments(func) if func else None
+    if not parts or parts[1] != cs.RS_NEW_METHOD:
+        return None
+    outer = parts[0].rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
+    if outer not in cs.RS_DEREF_WRAPPERS and outer not in cs.RS_GUARD_WRAPPERS:
+        return None
+    args = value.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if args is None or args.named_child_count != 1:
+        return None
+    return outer, args.named_children[0]
+
+
+def _guarded_value_type(
+    value: Node,
+    var_types: dict[str, str],
+    constructor_return: Callable[[str, str], str | None] | None,
+) -> str | None:
+    inner = _constructed_type(value)
+    if value.type == cs.TS_IDENTIFIER:
+        return var_types.get(safe_decode_text(value) or "", inner)
+    if value.type != cs.TS_RS_CALL_EXPRESSION:
+        return inner
+    constructor = value.child_by_field_name(cs.FIELD_FUNCTION)
+    target = _scoped_chain_segments(constructor) if constructor else None
+    if not target or target[1] not in (cs.RS_NEW_METHOD, cs.RS_DEFAULT_METHOD):
+        return inner
+    # new/default can be associated functions returning another type.
+    declared = constructor_return(target[0], target[1]) if constructor_return else None
+    return declared if declared and declared != cs.RS_SELF_TYPE else target[0]
+
+
+def _constructed_guard(
+    value: Node,
+    var_types: dict[str, str],
+    constructor_return: Callable[[str, str], str | None] | None,
+) -> str | None:
+    # Rc::new(RefCell::new(Counter::new())) retains RefCell<Counter>.
+    # Only look inside the single argument of a known pointer or guard.
+    while wrapped := _wrapped_argument(value):
+        outer, value = wrapped
+        if outer not in cs.RS_DEREF_WRAPPERS:
+            inner = _guarded_value_type(value, var_types, constructor_return)
+            return f"{outer}<{inner}>" if inner else None
     return None
 
 

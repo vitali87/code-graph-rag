@@ -84,6 +84,10 @@ GO_TYPES_OWED_SAVE_FAILED = (
     "Could not save the record of Go modules owed a type check at {path}: "
     "{error}; their files are read again only while the hash cache marks them"
 )
+CALL_FAILURES_SAVE_FAILED = (
+    "Could not save the record of files whose calls are missing at {path}: "
+    "{error}; only the graph still names them"
+)
 GO_FRONTEND_NO_FACTS = (
     "Go frontend produced no facts; every join falls back to tree-sitter. "
     "Tool diagnostics:\n{stderr}"
@@ -223,6 +227,9 @@ EXPORT_ERROR = "Export error: {error}"
 DUPLICATES_SCANNING = "Scanning project '{project_name}' for duplicated code"
 FILE_OUTSIDE_ROOT = "Security risk: Attempted to {action} file outside of project root."
 
+POINTER_TARGETS_SKIPPED = (
+    "{count} function pointers have too many targets and call sites to link"
+)
 CALL_PROCESSING_FAILED = "Failed to process calls in {path}: {error}"
 # One caller's failure is contained to that caller (issue #3173): a pathological
 # function no longer costs the rest of its file every call edge. Both keep a
@@ -431,6 +438,11 @@ HASH_CACHE_CHECKPOINT_FAILED = (
 REINGEST_MODULE_PATHS_UNKNOWN = (
     "Re-ingest aborted: the graph's module paths could not be read, so the "
     "module qns already taken are unknown"
+)
+REINGEST_CAPTURE_CHANGED = (
+    "Re-ingest aborted: another sync changed which relationships project "
+    "{project} captures. Nothing was written; the next re-ingest uses the new "
+    "selection"
 )
 INCREMENTAL_FRONTEND_RERUN_FAILED = (
     "Frontend re-run failed; its files are rebuilt with tree-sitter and the "

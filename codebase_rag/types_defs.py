@@ -823,11 +823,13 @@ class JavaSupertypes(NamedTuple):
 
 class JavaCandidateLookups(NamedTuple):
     """What ranking reads from a Java overload's declaration, only when a
-    parameter calls for it: the type variables it may name, and the types its
-    parameters name as its own file resolves them (None where unsure)."""
+    parameter calls for it: the type variables it may name, the types its
+    parameters name as its own file resolves them (None where unsure), and
+    what the element type of its trailing `T...` widens to."""
 
     type_variables: Callable[[str], frozenset[str]]
     parameter_types: Callable[[str], tuple[str | None, ...]]
+    tail_supertypes: Callable[[str], JavaSupertypes]
 
 
 class JavaMethodInfo(TypedDict):
@@ -892,6 +894,18 @@ class CSharpCallShape(NamedTuple):
     # kept (`T?`, `Point?`), which the qn's signature drops; empty when not
     # known.
     types: tuple[str, ...] = ()
+
+
+class LuaMemberAlias(NamedTuple):
+    """A table field naming a local function or a required module's member.
+
+    `declared` means the field holds the function declared under `name`,
+    whatever is assigned to `name` later."""
+
+    module_qn: str
+    name: str
+    imported: bool
+    declared: bool = False
 
 
 class JavaStaticImport(NamedTuple):
@@ -1572,6 +1586,7 @@ class ProjectSync(NamedTuple):
     # The checkout the project was indexed from (#2479); None for a project
     # that records none, or one known only from its incomplete-run marker.
     root_path: str | None = None
+    call_pass_failures: tuple[str, ...] = ()
 
 
 class AstFingerprintResult(NamedTuple):
@@ -1926,6 +1941,10 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
             if not keys:
                 del self._by_qn[qualified_name]
 
+    def spans_of(self, qualified_name: str) -> Collection[FunctionSpanKey]:
+        """Locations of this definition, including a separate C++ declaration."""
+        return self._by_qn.get(qualified_name, ())
+
     def recorded_by(self, modules: Collection[str]) -> set[str]:
         """The qns the spans of `modules` record."""
         return {
@@ -2270,6 +2289,12 @@ class ScalaPackageScan(NamedTuple):
     # Class qn relative to the module -> where it sits and its bases as
     # written, so a base resolves through the imports of its own block.
     class_bases: dict[str, ScalaClassBases]
+    # The file-local path of a method -> position and written result type.
+    method_results: dict[str, tuple[int, str]]
+    # A name that only stands for another -> position and the name written
+    # for it: `type Cart = impl.Cart` under `Cart`, and `val Cart = CartImpl`,
+    # which names an object, under `Cart$` as a companion object is.
+    aliases: dict[str, tuple[int, str]]
 
 
 class ScalaImportBinding(NamedTuple):
@@ -2289,6 +2314,14 @@ class ScalaBlockImports(NamedTuple):
 
     block: ScalaPackageBlock
     mapping: dict[str, str]
+
+
+class ScalaAlias(NamedTuple):
+    """The name a Scala alias stands for, and where it is written."""
+
+    module_qn: str
+    position: int
+    written: str
 
 
 class ScalaBinding(NamedTuple):
@@ -2441,7 +2474,8 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     NodeSchema(
         NodeLabel.PROJECT,
         "{name: string, root_path: string?, captured_relationships: list[string]?, "
-        "last_synced_at: string?}",
+        "last_synced_at: string?, python_frontend: string?, "
+        "call_pass_failures: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.PACKAGE,
@@ -2544,6 +2578,14 @@ RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
         (RelationshipType.IMPORTS,),
         "{line: int?, col: int?, end_line: int?, end_col: int?, "
         "alias: string?, imported_name: string?}",
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.READS_FROM,),
+        "{method: string?}",
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.WRITES_TO,),
+        "{method: string?, sends_body: boolean?}",
     ),
     RelationshipPropertySchema(
         (RelationshipType.FLOWS_TO,),

@@ -2,7 +2,7 @@
   {"name": "stats", "cli": ["stats", "--project", "bcrypt-ruby"]},
   {"name": "graph-resolve", "cli": ["graph", "resolve", "hash_secret", "--project", "bcrypt-ruby"]},
   {"name": "graph-callers", "cli": ["graph", "callers", "bcrypt-ruby.ext.mri.crypt_blowfish.BF_crypt", "--project", "bcrypt-ruby"]},
-  {"name": "graph-definition", "cli": ["graph", "definition", "bcrypt-ruby.lib.bcrypt.engine_rb.hash_secret", "--project", "bcrypt-ruby", "--repo-path", "<root>"]},
+  {"name": "graph-definition", "cli": ["graph", "definition", "bcrypt-ruby.lib.bcrypt.engine_rb.BCrypt.Engine.self.hash_secret", "--project", "bcrypt-ruby", "--repo-path", "<root>"]},
   {"name": "graph-definition-other-language", "cli": ["graph", "definition", "bcrypt-ruby.ext.jruby.bcrypt_jruby.BCrypt.BCrypt.hashpw(String,String)", "--project", "bcrypt-ruby", "--repo-path", "<root>"]},
   {"name": "graph-callers-unknown-target", "cli": ["graph", "callers", "bcrypt-ruby.no_such_function", "--project", "bcrypt-ruby"]},
   {"name": "dead-code", "cli": ["dead-code", "--project", "bcrypt-ruby"]},

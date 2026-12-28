@@ -238,6 +238,9 @@ SELF_RECEIVER_KEYWORDS = frozenset({"self", "cls", "this"})
 
 # Incremental update hash cache
 HASH_CACHE_FILENAME = ".cgr-hash-cache.json"
+# Like the per-project markers, this cache has only lived under CGR_HOME.
+# No checkout file of that name belongs to cgr or needs migrating.
+C_POINTER_FILES_FILENAME = "pointer-files.json"
 # The cache entry of a file the run could not read: never a real digest, so
 # the next run hashes the file whatever its mtime and, finding no match,
 # re-parses it with the delete-before-reparse a KNOWN file gets (issue #1983).
@@ -291,6 +294,9 @@ PARSER_FINGERPRINT_FILENAME = ".cgr-parser-fingerprint"
 GO_TYPES_OWED_STATE = ".cgr-go-types-owed.json"
 # The record's layout; a record of another version reads as owing nothing.
 GO_TYPES_OWED_VERSION = 1
+# The files whose calls a sync could not finish (call_failures.py), named and
+# kept like the record above.
+CALL_FAILURES_STATE = ".cgr-call-failures.json"
 
 
 class GoTypesOwedKey(StrEnum):
@@ -377,11 +383,30 @@ ENV_CGR_HOME = "CGR_HOME"
 # Size cap for repository-supplied ignore files.
 CGR_IGNORE_FILE_MAX_BYTES = 1024 * 1024
 # Read only from the environment cgr starts with, never from `.env` in the
-# working directory, which usually belongs to the repository being analysed.
+# working directory, which usually belongs to the repository being analysed:
+# the waivers of its safeguards, and every setting that starts a program the
+# file could supply (Roslyn runs the project's build, the jar and the diff
+# command are run as given).
 ENVIRONMENT_ONLY_SETTINGS = frozenset(
     {
         "CGR_ALLOW_SENSITIVE_READS",
         "CGR_ALLOW_SENSITIVE_WRITES",
+        "CGR_DIFF_COMMAND",
+        "CSHARP_FRONTEND",
+        "LOMBOK_JAR",
+    }
+)
+# What cgr reads from the environment besides its settings and the names that
+# start with CGR_ENV_PREFIX; `.env` may set these and no other variable. The
+# Qdrant ports are the bundled compose file's.
+CGR_ENV_PREFIX = "CGR_"
+DOTENV_PLAIN_VARIABLES = frozenset(
+    {
+        "LOGURU_LEVEL",
+        "MCP_WORKSPACE",
+        "OPENAI_API_KEY",
+        "QDRANT_GRPC_PORT",
+        "QDRANT_HTTP_PORT",
     }
 )
 # Every file cgr keeps about one checkout. They live in that checkout's

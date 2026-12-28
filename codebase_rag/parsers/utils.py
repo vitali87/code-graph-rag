@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from functools import lru_cache
+from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -10,6 +11,7 @@ from tree_sitter import Language, Node, Query, QueryCursor
 
 from .. import constants as cs
 from .. import logs
+from ..constants.controller_routes import NEST_DECORATORS
 from ..language_spec import decode_node_text
 from ..query_predicates import compile_query, query_captures
 from ..types_defs import (
@@ -2150,10 +2152,12 @@ def _register_method_qn(
     # TypeScript keeps a type and a same-named value as two nodes (#2520).
     kind = NodeType.METHOD if language in cs.JS_TS_LANGUAGES else None
     # A Go method's natural qn is its receiver type's, which each build file
-    # declaring the method again shares (#3360 review).
+    # declaring the method again shares (#3360 review). A Rust one's is the
+    # type its impl block names, wherever the block is written (#3170).
     origin = (
         str(file_path)
-        if language == cs.SupportedLanguage.GO and file_path is not None
+        if language in (cs.SupportedLanguage.GO, cs.SupportedLanguage.RUST)
+        and file_path is not None
         else None
     )
     registered = function_registry.register_unique_qn(
@@ -2203,6 +2207,16 @@ def _go_chain_return_props(method_node: ASTNode) -> PropertyDict:
     return {}
 
 
+def dart_chain_return_props(node: ASTNode) -> PropertyDict:
+    """The class a Dart call continues on, stored for the same reason."""
+    # Local import, like type_facts': the Dart helpers import this module.
+    from .dart.utils import dart_return_type_name
+
+    if chain := dart_return_type_name(node):
+        return {cs.KEY_CHAIN_RETURN_TYPE: chain}
+    return {}
+
+
 def _method_positional_params_props(
     method_node: ASTNode, language: cs.SupportedLanguage
 ) -> PropertyDict:
@@ -2246,6 +2260,8 @@ def _language_method_props(
             return {cs.KEY_IS_PROGRAM_MAIN: True}
     if language == cs.SupportedLanguage.GO:
         return _go_chain_return_props(method_node)
+    if language == cs.SupportedLanguage.DART:
+        return dart_chain_return_props(method_node)
     return {}
 
 
@@ -2260,6 +2276,11 @@ def _mark_registered_method(
 ) -> None:
     if is_property:
         function_registry.mark_property(method_qn)
+    if (
+        language == cs.SupportedLanguage.DART
+        and method_node.type == cs.TS_DART_SETTER_SIGNATURE
+    ):
+        function_registry.mark_setter(method_qn)
     if language in cs.JS_TS_LANGUAGES:
         if cs.TS_SET_ACCESSOR_KEYWORD in modifiers:
             function_registry.mark_setter(method_qn)
@@ -2267,6 +2288,19 @@ def _mark_registered_method(
             function_registry.mark_static(method_qn)
     if _is_abstract_member(decorators, method_node, language):
         function_registry.mark_abstract(method_qn)
+
+
+def _route_decorators(
+    decorators: PropertyValue, language: cs.SupportedLanguage
+) -> PropertyValue:
+    if language not in cs.JS_TS_LANGUAGES or not isinstance(decorators, list):
+        return decorators
+    # NestJS decorators need the class prefix, applied by controller_routes.
+    return [
+        d
+        for d in decorators
+        if not (isinstance(d, str) and d.startswith(NEST_DECORATORS))
+    ]
 
 
 def ingest_method(
@@ -2324,6 +2358,12 @@ def ingest_method(
         modifiers, decorators = extract_modifiers_and_decorators(
             method_node, lang_queries
         )
+
+    if (
+        language == cs.SupportedLanguage.DART
+        and method_node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES
+    ):
+        modifiers.append(cs.KEYWORD_CONSTRUCTOR)
 
     # Local import breaks the export_detection -> cpp.utils -> utils cycle.
     from . import export_detection
@@ -2420,7 +2460,7 @@ def ingest_method(
         ingestor,
         pending_endpoints,
         method_qn,
-        method_props.get(cs.KEY_DECORATORS),
+        _route_decorators(method_props.get(cs.KEY_DECORATORS), language),
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD
@@ -2853,3 +2893,23 @@ def method_signature_arity(method_name: str) -> int | None:
         elif ch == "," and depth == 0:
             count += 1
     return count
+
+
+def nearest_qns(qns: set[str], anchor: str) -> set[str]:
+    """Those of `qns` that share the longest path with `anchor`.
+
+    Two projects of a repository may each declare the name; the one with the
+    longest common prefix is in the same project.
+    """
+    if len(qns) < 2:
+        return qns
+    parts = anchor.split(cs.SEPARATOR_DOT)
+    shared = {qn: _shared_segments(parts, qn) for qn in qns}
+    best = max(shared.values())
+    return {qn for qn, depth in shared.items() if depth == best}
+
+
+def _shared_segments(parts: list[str], qn: str) -> int:
+    theirs = qn.split(cs.SEPARATOR_DOT)
+    pairs = zip(parts, theirs, strict=False)
+    return sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], pairs))

@@ -6,7 +6,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.graph_updater import ReingestAborted
+from codebase_rag.graph_updater import CaptureChangedError, ReingestAborted
 from codebase_rag.mcp.tools import MCPToolsRegistry
 from codebase_rag.tools.tool_descriptions import MCP_INDEX_REPOSITORY, MCP_TOOLS
 from codebase_rag.utils.path_utils import derive_project_name
@@ -236,6 +236,14 @@ class TestReingestAndLifecycle:
             updater.reingest.side_effect = None
             assert "error" not in await mcp_registry.reingest(["a.py"])
             mock_cls.assert_called_once()
+
+            # One whose capture another sync replaced would refuse for good.
+            updater.reingest.side_effect = CaptureChangedError("capture changed")
+            assert "error" in await mcp_registry.reingest(["a.py"])
+            assert mcp_registry._live_updater is None
+            updater.reingest.side_effect = None
+            assert "error" not in await mcp_registry.reingest(["a.py"])
+            assert mock_cls.call_count == 2
 
     async def test_destructive_ops_and_failures_drop_retained_updater_and_flag_incomplete(
         self, temp_project_root: Path

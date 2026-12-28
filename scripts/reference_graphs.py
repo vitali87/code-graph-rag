@@ -312,6 +312,7 @@ def parse_capabilities() -> list[str]:
     )
     from codebase_rag.parsers.ast_grep_tier import (
         ast_grep_importable,
+        grammar_available,
         structural_tier_languages,
     )
     from codebase_rag.parsers.document_tier import document_tier_available
@@ -321,7 +322,9 @@ def parse_capabilities() -> list[str]:
     ]
     if ast_grep_importable():
         try:
-            structural = list(structural_tier_languages())
+            structural = [
+                name for name in structural_tier_languages() if grammar_available(name)
+            ]
         except Exception:  # noqa: BLE001
             # The tier disables itself on a config it cannot read.
             structural = []

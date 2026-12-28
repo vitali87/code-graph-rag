@@ -114,6 +114,98 @@ CPP_STD_STRING_ALIAS_TEMPLATES: dict[str, tuple[str, str]] = {
     "u16string_view": ("basic_string_view", "char16_t"),
     "u32string_view": ("basic_string_view", "char32_t"),
 }
+TS_CPP_PLACEHOLDER_TYPE = "placeholder_type_specifier"
+CPP_STD_SHARED_POINTER = "std.shared_ptr"
+CPP_STD_SMART_POINTERS = frozenset({"std.unique_ptr", CPP_STD_SHARED_POINTER})
+CPP_STD_WEAK_POINTER = "std.weak_ptr"
+CPP_STD_OPTIONAL = "std.optional"
+# An iterator of a standard container, whichever way it is written, and what
+# one gives in a map: a pair, which keeps the type of its `second`.
+CPP_STD_ITERATOR = "std.iterator"
+CPP_STD_PAIR = "std.pair"
+CPP_STD_INDIRECT = CPP_STD_SMART_POINTERS | {CPP_STD_OPTIONAL, CPP_STD_ITERATOR}
+CPP_STD_RANGES = frozenset(
+    {
+        "std.array",
+        "std.vector",
+        "std.list",
+        "std.forward_list",
+        "std.deque",
+        "std.span",
+        "std.set",
+        "std.multiset",
+        "std.unordered_set",
+        "std.unordered_multiset",
+        "std.initializer_list",
+    }
+)
+# A map keeps the type it maps to, its second argument: `m[k]` is one, while a
+# loop over the map gives pairs.
+CPP_STD_MAPS = frozenset({"std.map", "std.unordered_map"})
+CPP_STD_SECOND_ARGUMENT = CPP_STD_MAPS | {CPP_STD_PAIR}
+CPP_STD_INDEXED = CPP_STD_RANGES | CPP_STD_MAPS
+CPP_STD_RECEIVERS = (
+    CPP_STD_INDEXED
+    | CPP_STD_SMART_POINTERS
+    | {CPP_STD_OPTIONAL, CPP_STD_WEAK_POINTER, CPP_STD_PAIR}
+)
+CPP_STD_ITERATOR_NAMES = frozenset(
+    {
+        "iterator",
+        "const_iterator",
+        "reverse_iterator",
+        "const_reverse_iterator",
+    }
+)
+# The members of a standard container that return an iterator of it.
+CPP_STD_ITERATOR_SOURCES = frozenset(
+    {
+        "begin",
+        "end",
+        "cbegin",
+        "cend",
+        "rbegin",
+        "rend",
+        "crbegin",
+        "crend",
+        "find",
+        "lower_bound",
+        "upper_bound",
+        "erase",
+    }
+)
+CPP_PAIR_SECOND = "second"
+CPP_STD_FACTORIES = {
+    "std.make_unique": "std.unique_ptr",
+    "std.make_shared": CPP_STD_SHARED_POINTER,
+    "std.make_optional": CPP_STD_OPTIONAL,
+    "std.dynamic_pointer_cast": CPP_STD_SHARED_POINTER,
+    "std.static_pointer_cast": CPP_STD_SHARED_POINTER,
+    "std.const_pointer_cast": CPP_STD_SHARED_POINTER,
+}
+# An alias of a standard wrapper (`using Types = std::vector<Type*>;`) is kept
+# under a name of its own: it stands for a type with arguments, where the other
+# aliases stand for a class. A template's (`using Ptr = std::shared_ptr<T>;`)
+# keeps the wrapper alone, as each use names its own argument.
+CPP_WRAPPER_ALIAS_PREFIX = "wrapper "
+# The members of a standard container that return one of its elements.
+CPP_STD_ELEMENT_ACCESSORS = frozenset({"front", "back", "at"})
+# The casts, whose template argument is the type of the result, and
+# `std::get_if<T>`, which returns a pointer to one.
+CPP_CASTS = frozenset(
+    {
+        "dynamic_cast",
+        "static_cast",
+        "const_cast",
+        "reinterpret_cast",
+        "std::get_if",
+        "std::get",
+        "std::any_cast",
+    }
+)
+CPP_SMART_GET = "get"
+CPP_WEAK_LOCK = "lock"
+CPP_MEMBER_ARROW = "->"
 CPP_STD_NAMESPACE = "std"
 # The cv-qualifiers: on a by-value parameter they are no part of the
 # function's type; on what a pointer or reference refers to they are.
@@ -143,6 +235,7 @@ CPP_KEYWORD_CLASS = "class"
 CPP_KEYWORD_STRUCT = "struct"
 # `static` storage on a declaration: internal linkage, TU-local symbol.
 CPP_KEYWORD_STATIC = "static"
+CPP_KEYWORD_EXTERN = "extern"
 TS_CPP_STORAGE_CLASS_SPECIFIER = "storage_class_specifier"
 # A class member's access when no `access_specifier` precedes it: a `class`
 # starts private, a `struct` or `union` public (issue #2707).
@@ -219,6 +312,7 @@ CPP_OPERATOR_SYMBOL_MAP: dict[str, str] = {
 # functor local, `Cmp{}(a, b)`, a comparator handed to std::sort): its
 # operator(), under the name the map above gives it (issue #2555).
 CPP_OPERATOR_CALL_NAME = CPP_OPERATOR_SYMBOL_MAP["()"]
+CPP_OPERATOR_SUBSCRIPT_NAME = CPP_OPERATOR_SYMBOL_MAP["[]"]
 
 # Tree-sitter C++ node types for language_spec
 TS_CPP_FUNCTION_DEFINITION = "function_definition"
@@ -237,6 +331,8 @@ CPP_TYPE_PARAMETER_DECL_TYPES = frozenset(
     }
 )
 TS_CPP_LAMBDA_EXPRESSION = "lambda_expression"
+TS_CPP_LAMBDA_DEFAULT_CAPTURE = "lambda_default_capture"
+TS_CPP_LAMBDA_CAPTURE_SPECIFIER = "lambda_capture_specifier"
 # A class/struct/union body; a function definition directly in one is a
 # member function.
 TS_CPP_FIELD_DECLARATION_LIST = "field_declaration_list"
@@ -261,6 +357,9 @@ CPP_NAMESPACE_SCOPE_TYPES = frozenset(
     {TS_CPP_TRANSLATION_UNIT, TS_CPP_DECLARATION_LIST, TS_CPP_LINKAGE_SPECIFICATION}
 )
 TS_CPP_CALL_EXPRESSION = "call_expression"
+TS_CPP_COMPOUND_LITERAL_EXPRESSION = "compound_literal_expression"
+TS_CPP_ASSIGNMENT_EXPRESSION = "assignment_expression"
+TS_CPP_CAST_EXPRESSION = "cast_expression"
 TS_CPP_FIELD_EXPRESSION = "field_expression"
 TS_CPP_SUBSCRIPT_EXPRESSION = "subscript_expression"
 TS_CPP_NEW_EXPRESSION = "new_expression"
@@ -315,7 +414,8 @@ CPP_TEMPLATE_LIST_DELIMITERS = frozenset({"<", ">"})
 # A number ending in an exponent letter (`0x1E`, or `1_E` whose suffix is a
 # token of its own) runs on into a following sign as one preprocessing
 # number: `0x1E+1`. A string's suffix matches too, and only gains a space.
-CPP_PP_NUMBER_TOKEN_TYPES = frozenset({"number_literal", "literal_suffix"})
+TS_CPP_NUMBER_LITERAL = "number_literal"
+CPP_PP_NUMBER_TOKEN_TYPES = frozenset({TS_CPP_NUMBER_LITERAL, "literal_suffix"})
 CPP_PP_NUMBER_EXPONENTS = frozenset("eEpP")
 CPP_PP_NUMBER_SIGNS = frozenset("+-")
 TS_CPP_COMPOUND_STATEMENT = "compound_statement"
@@ -327,6 +427,9 @@ TS_CPP_IDENTIFIER = "identifier"
 TS_CPP_QUALIFIED_IDENTIFIER = "qualified_identifier"
 # `Reader<T>(...)` as a call target: the callee wraps name + template args.
 TS_CPP_TEMPLATE_FUNCTION = "template_function"
+CPP_POINTER_DECLARATOR = "*"
+CPP_ADDRESS_OF = "&"
+CPP_FIELD_INDIRECTION = CPP_POINTER_DECLARATOR + CPP_ADDRESS_OF
 # Declarators that put a pointer or an array between a declared type and its
 # name (or its unnamed slot): it holds an address, not a value of that type.
 CPP_INDIRECT_DECLARATOR_TYPES = frozenset(
@@ -351,6 +454,7 @@ CPP_FREE_FUNCTION_DECLARATION_TYPES = frozenset(
 )
 # `return {args};` -- a braced construction of the declared return type.
 TS_CPP_INITIALIZER_LIST = "initializer_list"
+TS_CPP_INITIALIZER_PAIR = "initializer_pair"
 TS_CPP_FOR_RANGE_LOOP = "for_range_loop"
 TS_CPP_FOR_STATEMENT = "for_statement"
 TS_CPP_IF_STATEMENT = "if_statement"
@@ -362,6 +466,8 @@ TS_CPP_CATCH_CLAUSE = "catch_clause"
 # Statements whose own header can declare a name (`for (auto x = ...;;)`,
 # `if (auto p = ...)`, `catch (E e)`): it is in scope to the statement's end,
 # not the end of the block around it.
+TS_PREPROC_CALL = "preproc_call"
+TS_CPP_CONDITION_CLAUSE = "condition_clause"
 CPP_HEADER_SCOPED_STATEMENTS = frozenset(
     {
         TS_CPP_FOR_STATEMENT,

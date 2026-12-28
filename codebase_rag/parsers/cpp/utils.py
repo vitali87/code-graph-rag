@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterator
 
 from tree_sitter import Node
@@ -61,6 +62,25 @@ def build_qualified_name(node: Node, module_qn: str, name: str) -> str:
     if path_parts:
         return cs.SEPARATOR_DOT.join([module_qn, *path_parts, name])
     return cs.SEPARATOR_DOT.join([module_qn, name])
+
+
+def anonymous_typedef_name(node: Node) -> str | None:
+    """The first direct alias for a tagless definition, as in
+    `typedef struct { ... } *pointer, value;`. A pointer, array or function
+    declarator names a different type.
+    """
+    if (
+        (parent := node.parent) is None
+        or parent.type != cs.CppNodeType.TYPE_DEFINITION
+        or node.child_by_field_name(cs.FIELD_BODY) is None
+        or node.child_by_field_name(cs.FIELD_NAME) is not None
+        or node != parent.child_by_field_name(cs.FIELD_TYPE)
+    ):
+        return None
+    for declarator in parent.children_by_field_name(cs.FIELD_DECLARATOR):
+        if declarator.type == cs.TS_TYPE_IDENTIFIER and declarator.text:
+            return safe_decode_text(declarator)
+    return None
 
 
 def type_name_text(name_node: Node) -> str | None:
@@ -654,6 +674,129 @@ def new_expression_class_path(type_node: Node) -> str | None:
     return _return_type_path(type_node)
 
 
+def builds_pointers(new_expression: Node) -> bool:
+    """Whether `new Item*[n]` makes room for pointers, which builds no Item.
+
+    The grammar ends the expression at the type and leaves the `*` outside.
+    """
+    if new_expression.child_by_field_name(cs.TS_FIELD_ARGUMENTS) is not None:
+        return False
+    node: Node | None = new_expression
+    while node is not None and node.next_sibling is None:
+        node = node.parent
+    after = safe_decode_text(node.next_sibling) if node is not None else None
+    return bool(after) and after.startswith(cs.CPP_POINTER_DECLARATOR)
+
+
+def element_type(type_name: str | None, containers: frozenset[str]) -> str | None:
+    if type_name:
+        outer, _, rest = type_name.partition(cs.CHAR_ANGLE_OPEN)
+        if outer in containers and rest.endswith(cs.CHAR_ANGLE_CLOSE):
+            return rest[:-1]
+    return None
+
+
+def iterated_type(collection: str | None) -> str | None:
+    """What a loop over a standard container gives: a map gives pairs."""
+    if element := element_type(collection, cs.CPP_STD_RANGES):
+        return element
+    mapped = element_type(collection, cs.CPP_STD_MAPS)
+    return f"{cs.CPP_STD_PAIR}<{mapped}>" if mapped else None
+
+
+def iterator_type(collection: str | None) -> str | None:
+    element = iterated_type(collection)
+    return f"{cs.CPP_STD_ITERATOR}<{element}>" if element else None
+
+
+def _iterated_template(node: Node) -> Node | None:
+    # The `vector<Item*>` of `vector<Item*>::const_iterator`.
+    if node.type != cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        return None
+    template = node.child_by_field_name(cs.FIELD_SCOPE)
+    member = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+    if (
+        template is None
+        or template.type != cs.CppNodeType.TEMPLATE_TYPE
+        or member not in cs.CPP_STD_ITERATOR_NAMES
+    ):
+        return None
+    return template
+
+
+def std_receiver_type(node: Node, depth: int = 0) -> str | None:
+    """Retain what a standard wrapper holds, including nested pointers: its
+    first type argument, or the type a map maps to."""
+    if (
+        depth >= cs.MAX_RECEIVER_CHAIN_HOPS
+        or node.type != cs.CppNodeType.QUALIFIED_IDENTIFIER
+    ):
+        return None
+    scope = node.child_by_field_name(cs.FIELD_SCOPE)
+    template = node.child_by_field_name(cs.FIELD_NAME)
+    if safe_decode_text(scope) != cs.CPP_STD_NAMESPACE or template is None:
+        return None
+    if (iterated := _iterated_template(template)) is not None:
+        return iterator_type(_std_container_type(iterated, depth))
+    return _std_container_type(template, depth)
+
+
+def _std_container_type(template: Node, depth: int) -> str | None:
+    name = safe_decode_text(template.child_by_field_name(cs.FIELD_NAME))
+    outer = f"{cs.CPP_STD_NAMESPACE}{cs.SEPARATOR_DOT}{name}"
+    outer = cs.CPP_STD_FACTORIES.get(outer, outer)
+    if outer not in cs.CPP_STD_RECEIVERS:
+        return None
+    position = int(outer in cs.CPP_STD_SECOND_ARGUMENT)
+    element = _type_argument(template, position, depth + 1)
+    return f"{outer}<{element}>" if element else None
+
+
+def _type_argument(template: Node, position: int, depth: int = 0) -> str | None:
+    # The class, or the standard wrapper, a template is given at `position`.
+    args = template.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if args is None or args.named_child_count <= position:
+        return None
+    given = args.named_children[position]
+    inner = given.child_by_field_name(cs.FIELD_TYPE)
+    if inner is None or given.type != cs.CppNodeType.TYPE_DESCRIPTOR:
+        return None
+    return held_type(inner, depth)
+
+
+def held_type(node: Node, depth: int = 0) -> str | None:
+    """A type with what it wraps: `std::vector<Node*>` and `Ptr<Node>`, which
+    may be the project's own name for a standard wrapper, both keep `Node`."""
+    if written := std_receiver_type(node, depth):
+        return written
+    if (path := _return_type_path(node)) is None:
+        return None
+    # `vector<Item>::iterator` keeps the argument of its container.
+    template = _iterated_template(node) or node
+    if (
+        depth >= cs.MAX_RECEIVER_CHAIN_HOPS
+        or template.type != cs.CppNodeType.TEMPLATE_TYPE
+    ):
+        return path
+    # `map<K, V>` may be the standard one, under a `using`.
+    name = safe_decode_text(template.child_by_field_name(cs.FIELD_NAME))
+    outer = f"{cs.CPP_STD_NAMESPACE}{cs.SEPARATOR_DOT}{name}"
+    position = int(outer in cs.CPP_STD_SECOND_ARGUMENT)
+    held = _type_argument(template, position, depth + 1)
+    return f"{path}<{held}>" if held else path
+
+
+def cast_type(func: Node) -> str | None:
+    """What `dynamic_cast<T const*>` or `std::get_if<T>` is called to return."""
+    template: Node | None = func
+    if func.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        template = func.child_by_field_name(cs.FIELD_NAME)
+    if template is None or template.type != cs.TS_CPP_TEMPLATE_FUNCTION:
+        return None
+    name = (safe_decode_text(func) or "").partition(cs.CHAR_ANGLE_OPEN)[0]
+    return _type_argument(template, 0) if name.strip() in cs.CPP_CASTS else None
+
+
 def extract_return_type_name(func_node: Node) -> str | None:
     # The qualified class path a C++ function/method returns, for chained-call
     # typing (`parser(...).parse(...)`). Unwraps a template_declaration to the
@@ -665,7 +808,7 @@ def extract_return_type_name(func_node: Node) -> str | None:
     type_node = inner.child_by_field_name(cs.FIELD_TYPE)
     if type_node is None:
         return None
-    return _return_type_path(type_node)
+    return std_receiver_type(type_node) or _return_type_path(type_node)
 
 
 def _has_missing_scope_separator(node: Node) -> bool:
@@ -1009,15 +1152,32 @@ def _collect_preceding_declaration_names(
             _record_local_declarator(declarator, names, functions)
 
 
+def lambda_this_owner(node: Node) -> Node | None:
+    """The method whose object reaches a lambda through its capture list."""
+    current: Node | None = node
+    while current is not None:
+        if current.type == cs.CppNodeType.FUNCTION_DEFINITION:
+            return current
+        if current.type == cs.TS_CPP_LAMBDA_EXPRESSION and not any(
+            item.type in (cs.CppNodeType.THIS, cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE)
+            for captures in current.named_children
+            if captures.type == cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER
+            for item in captures.named_children
+        ):
+            return None
+        current = current.parent
+    return None
+
+
 def _lambda_captures_by_default(lambda_node: Node, names: set[str]) -> bool:
     # Collect explicit capture names; True when a default capture
     # (`[=]` / `[&]`) is present, meaning every enclosing local is visible.
     has_default = False
     for child in lambda_node.children:
-        if child.type != "lambda_capture_specifier":
+        if child.type != cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER:
             continue
         for cap in child.children:
-            if cap.type == "lambda_default_capture":
+            if cap.type == cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE:
                 has_default = True
             elif name := _lambda_capture_name(cap):
                 names.add(name)
@@ -1105,3 +1265,26 @@ def cpp_declaration_has_internal_linkage(decl_node: Node) -> bool:
                 return True
         current = current.parent
     return False
+
+
+# What a braced return starts with: a brace, or a comment before it.
+_BRACED_RETURN = re.compile(rb"\breturn\s*[{/]")
+
+
+def braced_return(function: Node) -> Node | None:
+    """A `return {...};` of the function's own, not of a lambda inside it."""
+    # Few functions have one, and the search costs a small part of the walk.
+    if not _BRACED_RETURN.search(function.text or b""):
+        return None
+    stack = list(function.named_children)
+    while stack:
+        node = stack.pop()
+        if node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            continue
+        children = node.named_children
+        if node.type == cs.TS_RETURN_STATEMENT and any(
+            child.type == cs.TS_CPP_INITIALIZER_LIST for child in children
+        ):
+            return node
+        stack.extend(children)
+    return None

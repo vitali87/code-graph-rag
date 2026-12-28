@@ -854,9 +854,10 @@ class ClassIngestMixin:
             candidates.insert(
                 0, f"{entry.namespace_path}{cs.SEPARATOR_DOT}{normalized}"
             )
+        module = module_qn_for_entity(entry.child_qn, self.module_qn_to_file_path)
         for candidate in candidates:
             parent_qn, resolved = self._resolve_cpp_class_qn(
-                candidate, "", exclude_qn=entry.child_qn
+                candidate, module or "", exclude_qn=entry.child_qn
             )
             if resolved:
                 return parent_qn
@@ -1802,8 +1803,9 @@ class ClassIngestMixin:
         # A type written in a function body is that function's, not the
         # module's: two functions' local `Checker`s must not collide, and an
         # unnamed functor needs a name for its operator() to hang off
-        # (issue #2555).
-        if language != cs.SupportedLanguage.CPP:
+        # (issue #2555). A C function's local type is out of scope after it
+        # too, and must not take the name of the file's own type.
+        if language not in (cs.SupportedLanguage.C, cs.SupportedLanguage.CPP):
             return None
         return cpp_local_types.local_type_qn(
             class_node, module_qn, self.function_locations
@@ -1829,12 +1831,20 @@ class ClassIngestMixin:
         # type must bind to that overload, not a same-named twin.
         owner_qn = local_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
         parent = cpp_local_types.local_type_parent(class_node)
-        if parent is None or parent.type in cs.CPP_COMPOUND_TYPES:
+        if parent is None:
             return cs.NodeLabel.CLASS, owner_qn, None
+        if parent.type in cs.CPP_COMPOUND_TYPES:
+            outer_qn = cpp_local_types.local_type_qn(
+                parent, module_qn, self.function_locations
+            )
+            return cs.NodeLabel.CLASS, outer_qn or owner_qn, None
         span = function_span_key(module_qn, parent)
         recorded = self.function_locations.get(span)
         label = recorded.label if recorded is not None else cs.NodeLabel.METHOD
-        return label, owner_qn, span
+        anchor = cpp_local_types.callable_anchor_qn(
+            parent, module_qn, self.function_locations
+        )
+        return label, anchor or owner_qn, span
 
     def _defer_forward_declaration(
         self,
@@ -2254,6 +2264,35 @@ class ClassIngestMixin:
                 entry.module_qn, target_module
             )
 
+    def _rust_impl_owner(
+        self, node: Node, scope: str, name: str, path: str | None
+    ) -> str:
+        # The type owns the methods, but imports and super:: in their bodies
+        # still start at the module containing the block (#3170). Resolve
+        # from the module tree, which is available even when the file
+        # declaring the type has not yet been ingested.
+        if not path or cs.SEPARATOR_DOUBLE_COLON not in path:
+            return f"{scope}.{name}"
+        imports = self.import_processor
+        target = imports._rewrite_rust_local_use_path(
+            path, scope, rs_utils.enclosing_mod_names(node)
+        )
+        if target.startswith(f"{self.project_name}."):
+            return target
+        head, _, rest = path.partition(cs.SEPARATOR_DOUBLE_COLON)
+        mapped = imports.rust_self_module_imports.get(scope, {}).get(
+            head
+        ) or imports.import_mapping.get(scope, {}).get(head)
+        if mapped and mapped != cs.RUST_UNRESOLVABLE_QN:
+            if mapped.startswith(f"{self.project_name}."):
+                return imports._rust_resolve_relative(
+                    mapped, rest.split(cs.SEPARATOR_DOUBLE_COLON), scope
+                )
+            path = f"{mapped}{cs.SEPARATOR_DOUBLE_COLON}{rest}"
+        # Keep a foreign path under the impl's lexical module. A method
+        # on io::Error must never attach to the local struct Error.
+        return f"{scope}.{path.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)}"
+
     def _ingest_rust_impl_methods(
         self,
         class_node: Node,
@@ -2267,8 +2306,10 @@ class ClassIngestMixin:
             return
 
         owner_module_qn = _rust_impl_owner_module(class_node, module_qn)
-        class_qn = f"{owner_module_qn}.{impl_target}"
         written_path = rs_utils.extract_impl_target_path(class_node)
+        class_qn = self._rust_impl_owner(
+            class_node, owner_module_qn, impl_target, written_path
+        )
         if written_path:
             self.import_processor.record_rust_impl_self_path(
                 module_qn, class_qn, written_path
@@ -2348,19 +2389,24 @@ class ClassIngestMixin:
         # Two blocks of one module can share `class_qn` while naming
         # different types (the crate's `String` and `std::string::String`),
         # so each method keeps its own block's self type (#2595 review).
+        trait_path = rs_utils.extract_impl_trait_path(class_node)
         if written_path:
+            borrowed = rs_utils.borrowed_trait_argument(class_node)
+            parameters = rs_utils.aggregate_impl_parameters(class_node)
             for method_qn in impl_method_qns:
                 self.import_processor.record_rust_impl_self_path(
-                    module_qn, method_qn, written_path
+                    module_qn,
+                    method_qn,
+                    written_path,
+                    trait_path,
+                    borrowed=borrowed,
+                    parameters=parameters,
                 )
 
         # The PATH decides, not the name: `extract_impl_trait` reads no name
         # off `impl std::ops::Add<u32> for S`, and calling that inherent would
         # bar a real trait impl's methods from ever overriding.
-        if (
-            rs_utils.extract_impl_trait_path(class_node) is None
-            or trait_unrepresentable
-        ):
+        if trait_path is None or trait_unrepresentable:
             self.rust_inherent_impl_methods.update(impl_method_qns)
 
     def restore_rust_impl_self_paths(
@@ -2389,12 +2435,24 @@ class ClassIngestMixin:
             ):
                 continue
             owner_module_qn = _rust_impl_owner_module(class_node, module_qn)
-            class_qn = f"{owner_module_qn}{cs.SEPARATOR_DOT}{impl_target}"
+            class_qn = self._rust_impl_owner(
+                class_node, owner_module_qn, impl_target, written_path
+            )
             record(module_qn, class_qn, written_path)
+            trait_path = rs_utils.extract_impl_trait_path(class_node)
+            borrowed = rs_utils.borrowed_trait_argument(class_node)
+            parameters = rs_utils.aggregate_impl_parameters(class_node)
             for method_qn in self._read_back_impl_method_qns(
                 class_node, class_qn, lang_queries, lang_config
             ):
-                record(module_qn, method_qn, written_path)
+                record(
+                    module_qn,
+                    method_qn,
+                    written_path,
+                    trait_path,
+                    borrowed=borrowed,
+                    parameters=parameters,
+                )
             written.append(
                 RustWrittenPath(path=written_path, module_qn=owner_module_qn)
             )
@@ -2647,7 +2705,7 @@ class ClassIngestMixin:
             if ingested_qn is not None:
                 self._record_ingested_method(scope, method_node, ingested_qn)
             if language == cs.SupportedLanguage.CPP:
-                self._record_cpp_method_return_type(method_node, class_qn)
+                self._record_cpp_method_return_type(method_node, class_qn, ingested_qn)
 
     def _without_overload_stubs(
         self, method_nodes: list[Node], module_qn: str | None
@@ -2833,7 +2891,9 @@ class ClassIngestMixin:
                 csharp_utils.generic_arity_of_type_text(raw),
             )
 
-    def _record_cpp_method_return_type(self, method_node: Node, class_qn: str) -> None:
+    def _record_cpp_method_return_type(
+        self, method_node: Node, class_qn: str, ingested_qn: str | None
+    ) -> None:
         # Record a C++ method's return type so a chained call off a
         # static factory method (`parser(...).parse(...)`, nlohmann's
         # basic_json) can type the receiver and resolve the next hop.
@@ -2841,9 +2901,10 @@ class ClassIngestMixin:
         if method_name and (
             return_type := cpp_utils.extract_return_type_name(method_node)
         ):
-            self.method_return_types[f"{class_qn}{cs.SEPARATOR_DOT}{method_name}"] = (
-                return_type
-            )
+            # Under the overload's own name: `make()` and `make(int)` may differ.
+            self.method_return_types[
+                ingested_qn or f"{class_qn}{cs.SEPARATOR_DOT}{method_name}"
+            ] = return_type
 
     def _register_java_name_alias(
         self, module_qn: str, method_node: Node, location: FunctionLocation

@@ -56,6 +56,7 @@ from .interface_fingerprint import interface_fingerprint
 from .java_generated import generator_hint
 from .js_ts.ingest import JsTsIngestMixin
 from .js_ts.overloads import folded_overload_signatures, implementation_signatures
+from .jvm_manifests import ParsedBuildFiles
 from .lean.recovery import lost_lean_declarations
 from .module_docstring import extract_module_docstring
 from .notebook import is_notebook_path
@@ -490,6 +491,9 @@ class DefinitionProcessor(
         # {manifest path: why its content could not be parsed}, for the one
         # WARNING the updater logs per run in place of a line per file.
         self.unparsable_manifests: dict[Path, str] = {}
+        # Parent POMs and version catalogs, which every module of a build
+        # reads: held for one run.
+        self.parsed_build_files = ParsedBuildFiles()
         self._deferred_cpp_module_impls: list[tuple[str, str]] = []
         # Inline (non-file) module qns, e.g. Rust `mod x {}`; deferred
         # import verification counts them as real internal targets.
@@ -1306,7 +1310,13 @@ class DefinitionProcessor(
     def process_dependencies(self, filepath: Path) -> None:
         logger.debug(f"  Parsing dependency file: {filepath}")
 
-        manifest = read_manifest(filepath, self.repo_path)
+        manifest = read_manifest(
+            filepath,
+            repo_path=self.repo_path,
+            exclude_paths=self.exclude_paths,
+            unignore_paths=self.unignore_paths,
+            parsed=self.parsed_build_files,
+        )
         if manifest.unparsable is not None:
             self.unparsable_manifests[filepath] = manifest.unparsable
         for dep in manifest.dependencies:

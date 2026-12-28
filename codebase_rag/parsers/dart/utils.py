@@ -47,6 +47,30 @@ def _identifier_texts(node: Node) -> list[bytes]:
     ]
 
 
+def _operator_name(signature: Node) -> str | None:
+    # The symbol after `operator` may be an unnamed token (`[]`, `[]=`,
+    # `~`) or a binary_operator. Minus is unary only with no parameters.
+    keyword = next(
+        (c for c in signature.children if c.type == cs.OPERATOR_PREFIX), None
+    )
+    symbol = keyword.next_sibling if keyword is not None else None
+    while symbol and symbol.type == cs.TS_COMMENT:
+        symbol = symbol.next_sibling
+    if symbol is None or not symbol.text:
+        return None
+    written = decode_node_text(symbol.text)
+    if written == cs.DART_MINUS and not any(
+        param.type == cs.TS_DART_FORMAL_PARAMETER
+        for child in signature.named_children
+        if child.type == cs.TS_DART_FORMAL_PARAMETER_LIST
+        for param in child.named_children
+    ):
+        return cs.DART_OPERATOR_NEGATE
+    return cs.DART_OPERATOR_NAMES.get(written) or cs.CPP_OPERATOR_SYMBOL_MAP.get(
+        written
+    )
+
+
 def dart_get_name(node: Node) -> str | None:
     # The single source of truth for Dart declaration names; language_spec's
     # DART_FQN_SPEC delegates here. Most Dart declarations expose a `name`
@@ -57,6 +81,8 @@ def dart_get_name(node: Node) -> str | None:
     # comes FIRST: the grammar's `name` field on constructor_signature is the
     # CLASS identifier, which would collapse every named constructor into a
     # duplicate of the default one.
+    if node.type == cs.TS_DART_OPERATOR_SIGNATURE:
+        return _operator_name(node)
     if node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES:
         texts = _identifier_texts(node)
         if texts:
@@ -474,36 +500,57 @@ def _walk_chain(
     # Backward walk over a selector chain, shared by plain and cascade calls:
     # None means the chain is broken (index selector, arbitrary expression)
     # and has no static name; an empty list means it bottomed out at
-    # `this`/`super`. With allow_calls, a call hop in the receiver
+    # `this`. With allow_calls, a call hop in the receiver
     # (`Base(args).m()`, `factory().m()`) contributes a `()` marker so the
     # resolver's chained path can type the receiver from the callee's return
-    # type or constructor class; without it (cascade path) a call-result
-    # receiver stays unresolvable.
+    # type or constructor class, including the shared base of a cascade.
     parts_rev: list[str] = []
     node = _skip_transparent_selectors(node)
     while node is not None:
-        if allow_calls and _selector_has_argument_part(node):
-            parts_rev.append(_CALL_HOP)
-            node = _skip_transparent_selectors(node.prev_named_sibling)
-            continue
-        if allow_calls and (
-            class_name := _construction_receiver_class(node, allow_ambiguous)
-        ):
-            # A construction receiver is its own base: the class name plus a
-            # call hop, with nothing further to walk behind it.
-            parts_rev.append(_CALL_HOP)
-            parts_rev.append(class_name)
-            break
+        if allow_calls:
+            if base := _typed_chain_base(node, allow_ambiguous):
+                parts_rev.extend(base)
+                break
+            if _selector_has_argument_part(node):
+                parts_rev.append(_CALL_HOP)
+                node = _skip_transparent_selectors(node.prev_named_sibling)
+                continue
         part = _chain_part(node)
         if part is None:
             return None
         if part == _CHAIN_STOP:
             break
         parts_rev.append(part)
-        if node.type == cs.TS_DART_IDENTIFIER:
+        if node.type in (cs.TS_DART_IDENTIFIER, cs.TS_DART_SUPER):
             break
         node = _skip_transparent_selectors(node.prev_named_sibling)
     return list(reversed(parts_rev))
+
+
+def _typed_chain_base(node: Node, allow_ambiguous: bool) -> list[str]:
+    """The parts, last first, of a receiver that says its own type: a
+    literal, a construction or a cast. Nothing further to walk is behind it."""
+    if literal := cs.DART_LITERAL_TYPES.get(node.type):
+        return [f"{cs.DART_LITERAL_PREFIX}{literal}"]
+    if _selector_has_argument_part(node):
+        return []
+    if class_name := _construction_receiver_class(node, allow_ambiguous):
+        return [_CALL_HOP, class_name]
+    if cast := _cast_type(node):
+        return [cast]
+    return []
+
+
+def _cast_type(node: Node) -> str | None:
+    if node.type != cs.TS_DART_PARENTHESIZED_EXPRESSION or node.named_child_count != 1:
+        return None
+    inner = node.named_children[0]
+    if inner.type != "type_cast_expression":
+        return None
+    cast = inner.named_children[-1]
+    if cast.named_child_count < 2 or not (text := cast.named_children[1].text):
+        return None
+    return decode_node_text(text)
 
 
 def _assemble_chain(tokens: list[str]) -> str:
@@ -537,10 +584,10 @@ def _cascade_call_name(call_node: Node) -> str | None:
     base = call_node.prev_named_sibling
     while base is not None and base.type == cs.TS_DART_CASCADE_SECTION:
         base = base.prev_named_sibling
-    receiver = _walk_chain(base)
+    receiver = _walk_chain(base, allow_calls=True)
     if receiver is None:
         return None
-    return cs.SEPARATOR_DOT.join(receiver + parts)
+    return _assemble_chain(receiver + parts)
 
 
 _CHAIN_STOP = ""
@@ -548,10 +595,8 @@ _CHAIN_STOP = ""
 
 def _chain_part(node: Node) -> str | None:
     # One backward step over the selector chain: a member selector or the
-    # base identifier contributes a name segment; `this`/`super` yield the
-    # empty STOP marker (their member resolves against the caller's
-    # class); anything else (index selector, a call result, an arbitrary
-    # expression base) has no static name.
+    # base identifier contributes a name segment. Only `this` resolves
+    # against the caller's class. Keep `super` to skip its overrides.
     match node.type:
         case cs.TS_DART_SELECTOR:
             return _selector_member_name(node)
@@ -563,7 +608,9 @@ def _chain_part(node: Node) -> str | None:
             if node.text is None:
                 return None
             return decode_node_text(node.text)
-        case cs.TS_DART_THIS | cs.TS_DART_SUPER:
+        case cs.TS_DART_SUPER:
+            return cs.KEYWORD_SUPER
+        case cs.TS_DART_THIS:
             return _CHAIN_STOP
         case _:
             return None
@@ -579,7 +626,7 @@ def dart_call_name(call_node: Node) -> str | None:
     rebuild the target; a call hop in the receiver (`Base(args).m()`,
     `factory().m()`) is preserved as `()` so the resolver's chained path can
     type it, while a chain broken by an index (`xs[0].f()`) still has no
-    static name and returns None. A `this`/`super` base is dropped so the
+    static name and returns None. A `this` base is dropped so the
     bare member name resolves against the caller's class.
     """
     if call_node.type == cs.TS_DART_CASCADE_SECTION:
@@ -739,55 +786,267 @@ def dart_member_read_name(selector_node: Node) -> str | None:
     return _assemble_chain([*receiver, member])
 
 
-def dart_cascade_read_name(section: Node) -> str | None:
-    """The dotted name a cascade member READ targets (`m..startYr`), or None.
+_VALUE_CONTAINERS = frozenset(
+    {
+        cs.TS_DART_FUNCTION_BODY,
+        cs.TS_DART_FUNCTION_EXPRESSION_BODY,
+        cs.TS_DART_ARGUMENT,
+        cs.TS_DART_NAMED_ARGUMENT,
+        cs.TS_RETURN_STATEMENT,
+        cs.TS_DART_OPTIONAL_FORMAL_PARAMETERS,
+        cs.TS_DART_IF_NULL_EXPRESSION,
+        cs.TS_DART_LIST_LITERAL,
+        cs.TS_DART_SET_OR_MAP_LITERAL,
+    }
+)
 
-    A pure read section holds ONLY cascade_selector children: an
-    argument_part marks an invocation the call pass owns, and any other
-    child (an assignment's RHS) marks a WRITE targeting the setter. The
-    shared base receiver is reassembled exactly like a cascade call's.
-    """
-    if any(
-        child.type != cs.TS_DART_CASCADE_SELECTOR for child in section.named_children
+
+def _tearoff_operands(node: Node) -> list[Node]:
+    if node.type in _VALUE_CONTAINERS:
+        return node.named_children
+    if node.type == cs.TS_DART_ASSIGNMENT_EXPRESSION:
+        return node.children_by_field_name(cs.FIELD_RIGHT)
+    if node.type == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION:
+        return node.children_by_field_name(cs.FIELD_VALUE)
+    if node.type == cs.TS_DART_PAIR:
+        return node.children_by_field_name(cs.FIELD_VALUE)
+    if node.type == cs.TS_DART_FOR_ELEMENT:
+        return node.children_by_field_name(cs.FIELD_BODY)
+    if node.type == cs.TS_DART_FIELD_INITIALIZER:
+        # `handler = value` or `this.handler = value`, without fields.
+        return [c for c in node.named_children if c.type != cs.TS_THIS][1:]
+    if node.type in (cs.TS_PY_CONDITIONAL_EXPRESSION, cs.TS_DART_IF_ELEMENT):
+        return node.children_by_field_name(
+            cs.FIELD_CONSEQUENCE
+        ) + node.children_by_field_name(cs.FIELD_ALTERNATIVE)
+    if node.type in (
+        cs.TS_DART_STATIC_FINAL_DECLARATION,
+        cs.TS_DART_INITIALIZED_IDENTIFIER,
+    ):
+        return dart_binding_name_and_rhs(node)[1]
+    return []
+
+
+# What a member's own walk reads, so the walk of the scope around it does not.
+_MEMBER_CODE = (
+    cs.DART_SIGNATURE_TYPES
+    | cs.DART_CONSTRUCTOR_CLAUSE_TYPES
+    | {cs.TS_DART_FUNCTION_BODY}
+)
+
+
+def dart_own_field_names(node: Node) -> frozenset[str]:
+    """The fields of the type around `node`, with or without a written type."""
+    owner: Node | None = node
+    while owner is not None and owner.type not in cs.DART_TYPE_DECLARATION_NODE_TYPES:
+        owner = owner.parent
+    entries = (
+        entry
+        for body in (owner.named_children if owner is not None else ())
+        for member in body.named_children
+        if member.type == cs.TS_DART_DECLARATION
+        for names in member.named_children
+        if names.type in cs.DART_FIELD_LIST_TYPES
+        for entry in names.named_children
+    )
+    return frozenset(filter(None, map(_first_identifier_text, entries)))
+
+
+def dart_super_parameter_names(signature: Node) -> Iterator[str]:
+    """The `super.name` parameters, in scope in the initializers alone."""
+    for node in _walk_named(signature):
+        if node.type == cs.TS_DART_SUPER_FORMAL_PARAMETER and (
+            name := _first_identifier_text(node)
+        ):
+            yield name
+
+
+def dart_tearoff_values(scope: Node, body: Node | None) -> Iterator[tuple[Node, str]]:
+    """Yield the terminal name of a value chain, excluding invocations."""
+    # A default lives in the signature, a return in its sibling body, and a
+    # constructor's `: super(value)` between the two.
+    initializer = (
+        scope.type == cs.TS_DART_PROGRAM
+        or scope.type in cs.DART_TYPE_DECLARATION_NODE_TYPES
+    )
+    stack = [scope, *dart_constructor_clauses(scope)]
+    if body is not None:
+        stack.append(body)
+    while stack:
+        node = stack.pop()
+        if node is not scope and node.type in cs.DART_TYPE_DECLARATION_NODE_TYPES:
+            continue
+        if initializer and node.type in _MEMBER_CODE:
+            continue
+        stack.extend(node.named_children)
+        yield from _operand_names(_tearoff_operands(node))
+
+
+def _operand_names(values: list[Node]) -> Iterator[tuple[Node, str]]:
+    while values:
+        value = values.pop()
+        # In tree-sitter-dart the base, each .member and the final
+        # argument list are siblings, even in a single conditional arm.
+        following = value.next_named_sibling
+        if following is not None and following.type == cs.TS_DART_SELECTOR:
+            continue
+        if value.type == cs.TS_DART_PARENTHESIZED_EXPRESSION:
+            values.extend(value.named_children)
+        elif value.type == cs.TS_DART_IDENTIFIER and value.text:
+            yield value, decode_node_text(value.text)
+        elif value.type == cs.TS_DART_SELECTOR and (
+            name := dart_member_read_name(value)
+        ):
+            yield value, name
+
+
+class DartAccess(NamedTuple):
+    name: str
+    reads: bool = True
+    writes: bool = False
+
+
+def dart_write(node: Node) -> DartAccess | None:
+    """The assignment target, excluding indices and members inside the RHS."""
+    parent = node.parent
+    if not parent or not node.named_children:
+        return None
+    if parent.type == cs.TS_DART_ASSIGNMENT_EXPRESSION:
+        if parent.child_by_field_name(cs.FIELD_LEFT) != node:
+            return None
+        operator = parent.child_by_field_name(cs.FIELD_OPERATOR)
+        reads = operator is not None and operator.type != cs.CHAR_EQUALS
+    elif parent.type in (cs.TS_DART_POSTFIX_EXPRESSION, cs.TS_DART_UNARY_EXPRESSION):
+        reads = True
+    else:
+        return None
+    name = _written_name(node.named_children[-1])
+    return DartAccess(name, reads, True) if name else None
+
+
+def _written_name(last: Node) -> str | None:
+    if last.type == cs.TS_DART_IDENTIFIER:
+        return decode_node_text(last.text) if last.text else None
+    if last.type not in (
+        cs.TS_DART_UNCONDITIONAL_ASSIGNABLE_SELECTOR,
+        cs.TS_DART_CONDITIONAL_ASSIGNABLE_SELECTOR,
     ):
         return None
-    parts = [
-        name
-        for child in section.named_children
-        if (name := _first_identifier_text(child)) is not None
-    ]
+    member = _first_identifier_text(last)
+    base = last.prev_named_sibling
+    receiver = (
+        [cs.KEYWORD_SUPER]
+        if base is not None and base.type == cs.TS_DART_SUPER
+        else _walk_chain(base, allow_calls=True, allow_ambiguous=True)
+    )
+    if receiver is None or not member:
+        return None
+    return _assemble_chain([*receiver, member])
+
+
+def dart_cascade_access(section: Node) -> DartAccess | None:
+    """A direct cascade read or write, using the base shared by its sections."""
+    parts: list[str] = []
+    operator = None
+    for child in section.children:
+        if not child.is_named:
+            if child.type.endswith(cs.CHAR_EQUALS):
+                operator = child.type
+                break
+            continue
+        if child.type not in (
+            cs.TS_DART_CASCADE_SELECTOR,
+            cs.TS_DART_UNCONDITIONAL_ASSIGNABLE_SELECTOR,
+            cs.TS_DART_CONDITIONAL_ASSIGNABLE_SELECTOR,
+        ) or not (name := _first_identifier_text(child)):
+            return None
+        parts.append(name)
     if not parts:
         return None
     base = section.prev_named_sibling
     while base is not None and base.type == cs.TS_DART_CASCADE_SECTION:
         base = base.prev_named_sibling
-    # allow_calls: a call-result cascade (`getMarker()..startYr`) keeps its
-    # `()` hop so the resolver types the receiver from the callee's declared
-    # return type, exactly like a plain chained read.
-    receiver = _walk_chain(base, allow_calls=True)
+    receiver = _walk_chain(base, allow_calls=True, allow_ambiguous=True)
     if receiver is None:
         return None
-    return _assemble_chain([*receiver, *parts])
+    return DartAccess(
+        _assemble_chain([*receiver, *parts]),
+        reads=operator != cs.CHAR_EQUALS,
+        writes=operator is not None,
+    )
 
 
-def dart_return_type_name(node: Node) -> str | None:
-    """The declared return type of a Dart signature, or None.
+def dart_return_type_node(node: Node) -> Node | None:
+    """The type a Dart signature declares it returns, or None.
 
     A constructor "returns" its class (its FIRST identifier); a method or
     function signature's leading type_identifier before the name is its
     return type; void, inferred, and getter-less shapes record nothing.
     """
     if node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES:
-        for child in node.named_children:
-            if child.type == cs.TS_DART_IDENTIFIER and child.text:
-                return decode_node_text(child.text)
-        return None
+        identifiers = (
+            c for c in node.named_children if c.type == cs.TS_DART_IDENTIFIER
+        )
+        return next(identifiers, None)
     for child in node.named_children:
-        if child.type == cs.TS_DART_TYPE_IDENTIFIER and child.text:
-            return decode_node_text(child.text)
+        if child.type == cs.TS_DART_TYPE_IDENTIFIER:
+            return child
         if child.type == cs.TS_DART_IDENTIFIER:
             return None
     return None
+
+
+def _in_scope_type_parameters(node: Node) -> Iterator[str]:
+    scope: Node | None = node
+    while scope is not None:
+        for params in scope.named_children:
+            if params.type == cs.TS_DART_TYPE_PARAMETERS:
+                yield from filter(None, map(_first_type_name, params.named_children))
+        scope = scope.parent
+
+
+def _first_type_name(node: Node) -> str | None:
+    names = (c for c in node.named_children if c.type == cs.TS_DART_TYPE_IDENTIFIER)
+    name = next(names, None)
+    return decode_node_text(name.text) if name is not None and name.text else None
+
+
+def dart_return_type_name(node: Node) -> str | None:
+    """The class a call of this signature gives, for typing what is called on it.
+
+    A type parameter stands for the call's own type argument: a class that
+    shares its name is not what the call returns.
+    """
+    returned = dart_return_type_node(node)
+    if returned is None or not returned.text:
+        return None
+    name = decode_node_text(returned.text)
+    if returned.type == cs.TS_DART_TYPE_IDENTIFIER:
+        return None if name in _in_scope_type_parameters(node) else name
+    return name
+
+
+def dart_member_signature(root: Node, owner: str, member: str) -> Node | None:
+    """The signature that declares `member` in the type `owner` of one file."""
+    wrappers = (
+        wrapper
+        for declaration in root.named_children
+        if declaration.type in cs.DART_TYPE_DECLARATION_NODE_TYPES
+        and dart_get_name(declaration) == owner
+        for body in declaration.named_children
+        for wrapper in body.named_children
+        if wrapper.type in cs.DART_SIGNATURE_WRAPPERS
+    )
+    return next(
+        (
+            signature
+            for wrapper in wrappers
+            for signature in wrapper.named_children
+            if signature.type in cs.DART_SIGNATURE_TYPES
+            and dart_get_name(signature) == member
+        ),
+        None,
+    )
 
 
 def dart_extract_uri(node: Node) -> str | None:
@@ -1059,7 +1318,7 @@ def dart_binding_name_and_rhs(node: Node) -> tuple[str | None, list[Node]]:
     name: str | None = None
     for child in node.children[:eq_index]:
         target = child
-        if target.type == "assignable_expression":
+        if target.type == cs.TS_DART_ASSIGNABLE_EXPRESSION:
             target = next(
                 (c for c in target.named_children if c.type == cs.TS_DART_IDENTIFIER),
                 target,

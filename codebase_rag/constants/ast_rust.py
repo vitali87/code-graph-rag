@@ -27,6 +27,7 @@ TS_RS_CLOSURE_EXPRESSION = "closure_expression"
 TS_RS_UNION_ITEM = "union_item"
 TS_RS_TYPE_PARAMETERS = "type_parameters"
 TS_RS_TYPE_PARAMETER = "type_parameter"
+TS_RS_LIFETIME_PARAMETER = "lifetime_parameter"
 # Items whose generic parameter lists and where clauses put trait bounds in
 # scope for the calls beneath them.
 RS_GENERIC_SCOPE_ITEMS = (TS_RS_FUNCTION_ITEM, TS_RS_IMPL_ITEM, TS_RS_TRAIT_ITEM)
@@ -58,6 +59,40 @@ TS_RS_FIELD_MACRO = "macro"
 # call inside `println!(..)` has no call_expression node.
 TS_RS_TOKEN_TREE = "token_tree"
 TS_RS_TOKEN_SCOPE = "::"
+TS_RS_INDEX_EXPRESSION = "index_expression"
+TS_RS_COMPOUND_ASSIGNMENT = "compound_assignment_expr"
+TS_RS_UNARY_EXPRESSION = "unary_expression"
+RS_DEREFERENCE = "*"
+RS_OPERATOR_TRAITS = {
+    "+": ("Add", "add"),
+    "-": ("Sub", "sub"),
+    "*": ("Mul", "mul"),
+    "/": ("Div", "div"),
+    "%": ("Rem", "rem"),
+    "&": ("BitAnd", "bitand"),
+    "|": ("BitOr", "bitor"),
+    "^": ("BitXor", "bitxor"),
+    "<<": ("Shl", "shl"),
+    ">>": ("Shr", "shr"),
+}
+RS_ASSIGN_OPERATOR_TRAITS = {
+    f"{op}=": (f"{trait}Assign", f"{method}_assign")
+    for op, (trait, method) in RS_OPERATOR_TRAITS.items()
+}
+RS_UNARY_OPERATOR_TRAITS = {"-": ("Neg", "neg"), "!": ("Not", "not")}
+RS_INDEX_TRAIT = ("Index", "index")
+RS_INDEX_MUT_TRAIT = ("IndexMut", "index_mut")
+RS_OPERATOR_METHODS = frozenset(
+    method
+    for _, method in (
+        *RS_OPERATOR_TRAITS.values(),
+        *RS_ASSIGN_OPERATOR_TRAITS.values(),
+        *RS_UNARY_OPERATOR_TRAITS.values(),
+        RS_INDEX_TRAIT,
+        RS_INDEX_MUT_TRAIT,
+    )
+)
+RS_OPS_MODULES = frozenset({"std::ops", "core::ops"})
 RS_FIELD_FIELD = "field"
 
 # Rust node types for local-variable type inference (receiver-dispatch)
@@ -71,6 +106,8 @@ TS_RS_MUT_PATTERN = "mut_pattern"
 TS_RS_MUTABLE_SPECIFIER = "mutable_specifier"
 TS_RS_STRUCT_EXPRESSION = "struct_expression"
 TS_RS_FIELD_DECLARATION_LIST = "field_declaration_list"
+TS_RS_FIELD_INITIALIZER = "field_initializer"
+TS_RS_SHORTHAND_FIELD_IDENTIFIER = "shorthand_field_identifier"
 TS_RS_FIELD_DECLARATION = "field_declaration"
 TS_RS_VISIBILITY_MODIFIER = "visibility_modifier"
 # The syntax around a `pub(...)` restriction; what is left names its scope:
@@ -81,6 +118,11 @@ RS_VISIBILITY_SYNTAX_TOKENS = frozenset({"pub", "(", ")", "in"})
 # visible as their trait.
 RS_VISIBILITY_FN_TYPES = frozenset({TS_RS_FUNCTION_ITEM, TS_RS_FUNCTION_SIGNATURE_ITEM})
 TS_RS_MATCH_ARM = "match_arm"
+TS_RS_FOR_EXPRESSION = "for_expression"
+TS_RS_IF_EXPRESSION = "if_expression"
+TS_RS_WHILE_EXPRESSION = "while_expression"
+TS_RS_LET_CONDITION = "let_condition"
+TS_RS_LET_CHAIN = "let_chain"
 # `&s` / `&mut s`: a borrow is value-preserving, unwrapped by the lean flow
 # walk so the referent's taint carries through (issue #714).
 TS_RS_REFERENCE_EXPRESSION = "reference_expression"
@@ -150,12 +192,11 @@ RS_SELF_TYPE = "Self"
 # on the pointer dispatches to the inner type's method, so strip them from any
 # type name (receiver OR return) to reach the real type.
 RS_DEREF_WRAPPERS = frozenset({"Arc", "Rc", "Box", "Pin"})
-# Guard containers that do NOT deref-coerce: the inner value is only reachable
-# through a lock/borrow guard accessor. Stripped to the inner type ONLY in field
-# extraction (the field is nearly always via a lock chain, e.g.
-# `self.shared.state.lock().unwrap()`); a bare local/param/return guard type is
-# preserved so a direct wrapper call (`m.is_poisoned()`) is not mis-resolved.
+# Keep the guard container and its argument together until an accessor
+# exposes the payload. A method on the container is not a method on T.
 RS_GUARD_WRAPPERS = frozenset({"Mutex", "RwLock", "RefCell", "Cell"})
+RS_NEW_METHOD = "new"
+RS_DEFAULT_METHOD = "default"
 # Result<T>/Option<T>: stripped to their inner T only for a RETURN type (the
 # value a `?`/`.unwrap()` yields). NOT stripped for a receiver type, where a
 # method call `opt.map(..)` dispatches to Option itself.
@@ -207,14 +248,14 @@ RS_IDENTITY_METHODS = frozenset(
         "as_deref_mut",
     }
 )
-# Guard accessors: called on a guard container (Mutex/RwLock/RefCell) to obtain a
-# guard that derefs to the inner type. In a receiver chain, one immediately after
-# a guard-wrapped field unwraps the wrapper to its inner type (recorded in
-# class_field_guard_inner), the only sound unwrap point, since guard containers
-# do not deref-coerce.
-RS_GUARD_ACCESSORS = frozenset(
-    {"lock", "read", "write", "try_lock", "borrow", "borrow_mut"}
-)
+# A guard yields its payload only through an accessor it supplies. For
+# example, Borrow::borrow on a Mutex returns the mutex itself.
+RS_GUARD_METHODS = {
+    "Mutex": frozenset({"lock", "try_lock"}),
+    "RwLock": frozenset({"read", "write", "try_read", "try_write"}),
+    "RefCell": frozenset({"borrow", "borrow_mut", "try_borrow", "try_borrow_mut"}),
+}
+RS_GUARD_ACCESSORS = frozenset().union(*RS_GUARD_METHODS.values())
 
 RS_IDENTIFIER_TYPES = (TS_IDENTIFIER, TS_TYPE_IDENTIFIER)
 RS_SCOPED_TYPES = (TS_SCOPED_IDENTIFIER, TS_RS_SCOPED_TYPE_IDENTIFIER)

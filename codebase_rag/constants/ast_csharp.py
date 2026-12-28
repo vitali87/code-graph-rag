@@ -74,6 +74,8 @@ CSHARP_GENERIC_DECLARATIONS = frozenset(
         TS_CSHARP_LOCAL_FUNCTION_STATEMENT,
     }
 )
+# `public T this[int i] { ... }`: return-typed via `type` like a property.
+TS_CSHARP_INDEXER_DECLARATION = "indexer_declaration"
 TS_CSHARP_OPERATOR_DECLARATION = "operator_declaration"
 TS_CSHARP_CONVERSION_OPERATOR_DECLARATION = "conversion_operator_declaration"
 TS_CSHARP_PROPERTY_DECLARATION = "property_declaration"
@@ -86,6 +88,9 @@ CSHARP_LOCAL_FN_HOST_TYPES = frozenset(
     {
         TS_CSHARP_METHOD_DECLARATION,
         TS_CSHARP_CONSTRUCTOR_DECLARATION,
+        TS_CSHARP_OPERATOR_DECLARATION,
+        TS_CSHARP_CONVERSION_OPERATOR_DECLARATION,
+        TS_CSHARP_INDEXER_DECLARATION,
         TS_CSHARP_LOCAL_FUNCTION_STATEMENT,
     }
 )
@@ -96,6 +101,7 @@ CSHARP_SYNTHESIZED_NAME_TYPES = frozenset(
     {
         TS_CSHARP_OPERATOR_DECLARATION,
         TS_CSHARP_CONVERSION_OPERATOR_DECLARATION,
+        TS_CSHARP_INDEXER_DECLARATION,
         TS_CSHARP_DESTRUCTOR_DECLARATION,
     }
 )
@@ -115,6 +121,7 @@ CSHARP_MEMBER_ONLY_TYPES = frozenset(
         TS_CSHARP_DESTRUCTOR_DECLARATION,
         TS_CSHARP_OPERATOR_DECLARATION,
         TS_CSHARP_CONVERSION_OPERATOR_DECLARATION,
+        TS_CSHARP_INDEXER_DECLARATION,
         TS_CSHARP_PROPERTY_DECLARATION,
     }
 )
@@ -281,6 +288,68 @@ CSHARP_ENUMERABLE_GENERICS = frozenset(
         "BlockingCollection",
     }
 )
+# `Expression<Func<T, bool>>`: a callback handed over as a syntax tree.
+CSHARP_EXPRESSION_TYPE = "Expression"
+CSHARP_SEQUENCE_ELEMENTS = frozenset(
+    {
+        "First",
+        "FirstOrDefault",
+        "Last",
+        "LastOrDefault",
+        "Single",
+        "SingleOrDefault",
+        "ElementAt",
+        "ElementAtOrDefault",
+    }
+)
+CSHARP_SEQUENCE_CALLBACKS = frozenset(
+    {
+        "ForEach",
+        "Where",
+        "Select",
+        "SelectMany",
+        "Any",
+        "All",
+        "Count",
+        "LongCount",
+        "First",
+        "FirstOrDefault",
+        "Last",
+        "LastOrDefault",
+        "Single",
+        "SingleOrDefault",
+        "OrderBy",
+        "OrderByDescending",
+        "ThenBy",
+        "ThenByDescending",
+        "GroupBy",
+        "TakeWhile",
+        "SkipWhile",
+        "Find",
+        "FindLast",
+        "FindAll",
+        "Exists",
+        "TrueForAll",
+    }
+)
+CSHARP_SEQUENCE_PRESERVING = frozenset(
+    {
+        "Where",
+        "OrderBy",
+        "OrderByDescending",
+        "ThenBy",
+        "ThenByDescending",
+        "Skip",
+        "Take",
+        "SkipWhile",
+        "TakeWhile",
+        "Distinct",
+        "Reverse",
+        "ToArray",
+        "ToList",
+        "AsEnumerable",
+    }
+)
 TS_CSHARP_VARIABLE_DECLARATOR = "variable_declarator"
 TS_CSHARP_IMPLICIT_TYPE = "implicit_type"
 TS_CSHARP_FIELD_DECLARATION = "field_declaration"
@@ -347,11 +416,10 @@ TS_CSHARP_QUALIFIED_NAME = "qualified_name"
 TS_CSHARP_ALIAS_QUALIFIED_NAME = "alias_qualified_name"
 TS_CSHARP_IDENTIFIER = "identifier"
 
-# `public T this[int i] { ... }`: return-typed via `type` like a property.
-TS_CSHARP_INDEXER_DECLARATION = "indexer_declaration"
 # Between the two halves of a pair a C# type node stores: an indexer's
 # return type and parameters, a field's name and type.
 CSHARP_STORED_PAIR_SEPARATOR = "=>"
+CSHARP_INDEXER_METHOD = "this[]"
 # Some grammar versions wrap a declarator's `= value` initializer in an
 # equals_value_clause node (the pinned grammar hangs the value directly off
 # the declarator); the target-typed-new walk skips it either way, mirroring
@@ -360,6 +428,7 @@ TS_CSHARP_EQUALS_VALUE_CLAUSE = "equals_value_clause"
 
 # Field names used with child_by_field_name.
 TS_CSHARP_FIELD_NAME = "name"
+CSHARP_DELEGATE_ASSIGNMENTS = frozenset({"=", "+=", "-="})
 TS_CSHARP_FIELD_TYPE = "type"
 TS_CSHARP_TYPE_ARGUMENT_LIST = "type_argument_list"
 # method_declaration/local_function_statement expose the return type via

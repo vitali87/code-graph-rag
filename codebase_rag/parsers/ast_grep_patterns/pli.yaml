@@ -1,0 +1,13 @@
+# Routed to the structural reader in legacy/pli.py.
+language: pli
+ast_grep_id: pli
+scoped_names: true
+extensions:
+  - ".pli"
+  - ".PLI"
+  - ".pl1"
+  - ".PL1"
+  - ".plinc"
+  - ".PLINC"
+  - ".inc"
+  - ".INC"

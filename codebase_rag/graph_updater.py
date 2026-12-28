@@ -35,14 +35,14 @@ from loguru import logger
 from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn
 from tree_sitter import Node, Parser, QueryCursor
 
+from . import call_failures, engine_frame, go_engine, js_ts_engine
 from . import constants as cs
 from . import cypher_queries as cq
-from . import engine_frame, go_engine, js_ts_engine
 from . import exceptions as ex
 from . import logs as ls
 from .analyzers import FindingAnalyzer
 from .ast_cache import BoundedASTCache
-from .capture import CaptureSelection, default_capture
+from .capture import CaptureSelection, default_capture, recorded_capture
 from .checkout_state import prepare_state_dir, state_dir
 from .config import settings
 from .dispatch_dependents import (
@@ -102,6 +102,8 @@ from .parsers.callable_flow_scope import (
 )
 from .parsers.constant_nodes import PendingConstantType
 from .parsers.contract_linking import link_contracts
+from .parsers.cpp.included_tables import TableReader
+from .parsers.cpp.pointer_calls import PointerFile, code_digest
 from .parsers.cpp.preproc_recovery import parse_with_preproc_recovery
 from .parsers.cpp_frontend import (
     cpp_frontend_available,
@@ -122,6 +124,7 @@ from .parsers.endpoint_prefixes import (
     imported_module_qns,
 )
 from .parsers.endpoint_routes import (
+    CONTROLLER_LANGUAGES,
     CYPHER_DELETE_MODULE_EXPOSES,
     CYPHER_MODULE_FUNCTION_STARTS,
     CYPHER_PROJECT_MODULES,
@@ -142,6 +145,7 @@ from .parsers.field_nodes import (
     add_callable_fields,
     drop_callable_fields,
 )
+from .parsers.file_routes import FileRoutes, is_route_config
 from .parsers.flow_access import PriorResourceFlow
 from .parsers.frontends import (
     EMITTING_FRONTENDS,
@@ -170,6 +174,7 @@ from .parsers.go.package_vars import exported_functions
 from .parsers.go_frontend import find_go_module, go_module_roots
 from .parsers.import_processor import ImportProcessor
 from .parsers.interface_fingerprint import INTERFACE_LANGUAGES, interface_fingerprint
+from .parsers.java import utils as java_utils
 from .parsers.java_generated import (
     discover_generated_source_roots,
     generated_prefixes_for,
@@ -884,7 +889,9 @@ def _log_hash_cache_save_failed(cache_path: Path, error: OSError) -> None:
 
 
 def _publish_hash_cache(
-    cache_path: Path, hashes: FileHashCache, observed_at: float | None
+    cache_path: Path,
+    hashes: Mapping[str, str | PointerFile],
+    observed_at: float | None,
 ) -> bool:
     """Publish a run's or re-ingest's own hash cache at its commit point
     (`_replace_hash_cache`)."""
@@ -917,7 +924,9 @@ def _require_readable_hash_cache(cache_path: Path) -> None:
 
 
 def _replace_hash_cache(
-    cache_path: Path, hashes: FileHashCache, observed_at: float | None
+    cache_path: Path,
+    hashes: Mapping[str, str | PointerFile],
+    observed_at: float | None,
 ) -> bool:
     """Write the hash cache and its timestamp as one visible step.
 
@@ -1105,6 +1114,10 @@ def _save_flow_state(state_path: Path, state: FlowState) -> None:
         raise
 
 
+def _participants(pointers: Mapping[str, PointerFile]) -> list[str]:
+    return [key for key, held in pointers.items() if held.participates]
+
+
 def _python_file_needs_field_fallback(
     key: str,
     flow: FileFlowFunctions,
@@ -1192,6 +1205,16 @@ class ReingestAborted(RuntimeError):
     upserts of its structure hydration, which leave the graph as it was.
     A caller keeps its updater and may simply retry, unlike a failure
     after the deletes began.
+    """
+
+
+class CaptureChangedError(ReingestAborted):
+    """Another sync saved a new capture selection for the project.
+
+    An updater holds the selection it was built with, and a file re-ingested
+    with it would miss the relationships the new one asks for while its hash
+    reads as current. The updater is out of date: a new one takes the saved
+    selection.
     """
 
 
@@ -1585,6 +1608,8 @@ def _captured_includers(rows: Iterable[ResultRow]) -> dict[str, set[str]]:
 
 # Where a quoted include's path splits into the segments it resolves by.
 _INCLUDE_PATH_SEPARATORS = re.compile('["/\\\\]')
+# The item of `<Type as Trait>::item`, in code and in macro arguments.
+_RUST_TRAIT_ITEM = re.compile(r"\bas\b[^;{}]{0,500}?>\s*::\s*((?:r#)?\w+)")
 
 
 def _project_root_for_single_file(target: Path) -> Path:
@@ -1696,6 +1721,16 @@ def _offered_names(node: Node, language: cs.SupportedLanguage) -> set[str]:
         # `Util`.
         simple = lean_utils.lean_simple_name(node)
         return {simple} if simple else set()
+    if (
+        language == cs.SupportedLanguage.JAVA
+        and (parent := node.parent) is not None
+        and parent.type == cs.TS_PROGRAM
+    ):
+        # A package edit alone can make these types visible to callers
+        # in another source root, even though every simple name stayed.
+        names = _definition_names(node)
+        package = java_utils.declared_package(parent)
+        return names | {java_utils.package_member_key(package, name) for name in names}
     return _definition_names(node)
 
 
@@ -1834,12 +1869,56 @@ def _interface_sources(
     ]
 
 
-def _semantic_frontend_languages() -> frozenset[cs.SupportedLanguage]:
+def _project_defaults(
+    ingestor: IngestorProtocol,
+    name: str,
+    root: Path,
+    *,
+    state_dir: Path | None,
+    single_file: bool,
+) -> tuple[CaptureSelection | None, cs.PythonFrontend | None, str | None]:
+    if not isinstance(ingestor, QueryingIngestorProtocol):
+        return None, None, None
+    try:
+        rows = ingestor.fetch_all(
+            cq.CYPHER_PROJECT_CAPTURE, {cs.KEY_PROJECT_NAME: name}
+        )
+    except Exception as exc:
+        # Only a cacheless rebuild resolves every file again. A partial run
+        # must not mix saved selections with defaults on unchanged files.
+        cached = (
+            (state_dir / cs.HASH_CACHE_FILENAME).is_file()
+            if state_dir is not None
+            else _hash_cache_marking(root) is not None
+        )
+        if single_file or cached:
+            raise
+        logger.warning(
+            "Could not read saved settings for {}. A full rebuild will use configured defaults.",
+            name,
+        )
+        return None, None, str(exc)
+    if not rows or rows[0].get(cs.KEY_ROOT_PATH) != str(root.resolve()):
+        return None, None, None
+    names = rows[0].get(cs.KEY_CAPTURED_RELATIONSHIPS)
+    frontend = rows[0].get(cs.KEY_PYTHON_FRONTEND)
+    selection = (
+        recorded_capture([name for name in names if isinstance(name, str)])
+        if isinstance(names, list)
+        else None
+    )
+    mode = next((item for item in cs.PythonFrontend if item.value == frontend), None)
+    return selection, mode, None
+
+
+def _semantic_frontend_languages(
+    python_frontend: cs.PythonFrontend,
+) -> frozenset[cs.SupportedLanguage]:
     # A semantic frontend binds calls with its own model of the callee (Jedi
     # infers from bodies the fingerprint leaves out), so its languages'
     # callers re-parse as before.
     languages: set[cs.SupportedLanguage] = set()
-    if settings.PYTHON_FRONTEND != cs.PythonFrontend.HEURISTIC:
+    if python_frontend != cs.PythonFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.PYTHON)
     if settings.JAVA_FRONTEND != cs.JavaFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.JAVA)
@@ -2370,8 +2449,9 @@ class GraphUpdater:
     the configured ingestor.
     """
 
+    # Each parameter is one input of a run, and `replica` copies them by name.
     def __init__(
-        self,
+        self,  # NOSONAR
         ingestor: IngestorProtocol,
         repo_path: Path,
         parsers: Mapping[cs.SupportedLanguage, Parser],
@@ -2385,8 +2465,26 @@ class GraphUpdater:
         state_dir: Path | None = None,
         index_engine: IndexEngineSelection | None = None,
         handoff_dir: Path | None = None,
+        python_frontend: cs.PythonFrontend | None = None,
     ):
-        self.capture = capture if capture is not None else default_capture()
+        self._single_file: Path | None = None
+        if repo_path.is_file():
+            resolved = repo_path.resolve()
+            self._single_file = resolved
+            repo_path = _project_root_for_single_file(resolved)
+        self.project_name = normalize_project_name(project_name, repo_path)
+        previous, frontend, self._settings_read_error = _project_defaults(
+            ingestor,
+            self.project_name,
+            repo_path,
+            state_dir=state_dir,
+            single_file=self._single_file is not None,
+        )
+        self.capture = capture or previous or default_capture()
+        # Whether the selection is the project's own, which another sync may
+        # change while a watcher or the MCP server keeps this updater.
+        self._capture_inherited = capture is None
+        self.python_frontend = python_frontend or frontend or settings.PYTHON_FRONTEND
         # The engine each language is indexed on (docs/reports/PHASE1_SEAMS.md,
         # section 1), resolved here and only here: the watcher, the MCP server
         # and the tests keep one updater across many runs, and a run must
@@ -2442,7 +2540,6 @@ class GraphUpdater:
         # (`_release_engine_facts`).
         self._go_facts = go_engine.GoFactsGate()
         self._sink: IngestorProtocol = self._js_ts_rows
-        self._single_file: Path | None = None
         # True while the current sync re-parses EVERY file (no cache/force):
         # such a run re-resolves all edges itself, so graph reads may degrade
         # on failure; an incremental run's correctness depends on them.
@@ -2464,10 +2561,6 @@ class GraphUpdater:
         # `_restore_inbound_edges`, so requeued type facts do not emit duplicate
         # site-less edges beside the restored located ones (issue #2651).
         self._restored_type_targets: dict[str, dict[str, set[str]]] = {}
-        if repo_path.is_file():
-            resolved = repo_path.resolve()
-            self._single_file = resolved
-            repo_path = _project_root_for_single_file(resolved)
         self.repo_path = repo_path
         self.parsers = parsers
         self.queries = queries
@@ -2476,7 +2569,6 @@ class GraphUpdater:
             if project_named is None
             else project_named
         )
-        self.project_name = normalize_project_name(project_name, repo_path)
         self.simple_name_lookup: SimpleNameLookup = defaultdict(set)
         self.function_registry = FunctionRegistryTrie(
             simple_name_lookup=self.simple_name_lookup
@@ -2639,6 +2731,7 @@ class GraphUpdater:
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
         self._unreadable_for_retry: set[str] = set()
+        self._previous_call_failures: set[str] = set()
         # The Go module roots whose type check did not finish this run or
         # re-ingest (`_run_go_frontend`): the heuristics answered for them.
         self._go_types_degraded: tuple[str, ...] = ()
@@ -2818,6 +2911,7 @@ class GraphUpdater:
             exclude_paths=self.exclude_paths,
             project_name=self.project_name,
             capture=self.capture,
+            python_frontend=self.python_frontend,
             skip_embeddings=True,
             project_named=self.project_named,
             state_dir=state_dir,
@@ -3180,7 +3274,7 @@ class GraphUpdater:
         GraphUpdater._run_call_sites_frontend(
             self,
             cs.SupportedLanguage.PYTHON,
-            off=settings.PYTHON_FRONTEND == cs.PythonFrontend.HEURISTIC,
+            off=self.python_frontend == cs.PythonFrontend.HEURISTIC,
             call_sites=dp.python_call_sites,
             external_sites=dp.python_external_sites,
             unavailable_log="PYTHON_FRONTEND=jedi but jedi is not installed (python-semantics extra); using heuristics",
@@ -4955,8 +5049,7 @@ class GraphUpdater:
         return targets
 
     def _restore_unparsed_rust_impl_self_paths(self) -> None:
-        """Re-read the self path of each unparsed Rust impl block away from
-        its type.
+        """Restore Rust impl paths for out-of-module and operator methods.
 
         A call written with its type's path (`crate::model::Foo::run()`)
         binds such a block only when the block's own self path names that
@@ -5038,20 +5131,43 @@ class GraphUpdater:
             self._restore_requeued_imports(module_qn)
 
     def _unparsed_rust_impl_modules(self) -> set[str]:
-        # The files of the Rust methods read back from the graph whose impl
-        # block sits away from its type: only such a block's owner is
-        # unregistered, and only its written path says which type it is on.
+        # A block away from its type needs its written self path. Even a
+        # local block needs its trait path for operator syntax: a method
+        # named add might be inherent, or one of several Add impls.
+        # The same goes for one a re-parsed file names with its trait.
         modules: set[str] = set()
+        qualified: set[str] | None = None
         rehydrated = self.factory.definition_processor.rehydrated_definition_paths
         for qn, path in rehydrated.items():
             if (
-                path.endswith(cs.EXT_RS)
-                and self.function_registry.get(qn) == NodeType.METHOD
-                and _natural_qn(qn).rpartition(cs.SEPARATOR_DOT)[0]
-                not in self.function_registry
+                not path.endswith(cs.EXT_RS)
+                or self.function_registry.get(qn) != NodeType.METHOD
+            ):
+                continue
+            owner, _, method = _natural_qn(qn).rpartition(cs.SEPARATOR_DOT)
+            if qualified is None:
+                qualified = self._rust_trait_qualified_items()
+            if (
+                owner not in self.function_registry
+                or method in cs.RS_OPERATOR_METHODS
+                or method in qualified
             ):
                 modules.add(self._recorded_module_qn(path))
         return modules
+
+    def _rust_trait_qualified_items(self) -> set[str]:
+        """The items the re-parsed Rust files call as `<Type as Trait>::item`."""
+        items: set[str] = set()
+        module_paths = self.factory.definition_processor.module_qn_to_file_path
+        for module_qn in self.factory.import_processor.import_mapping:
+            path = module_paths.get(module_qn)
+            if path is None or path.suffix != cs.EXT_RS:
+                continue
+            if (entry := self.ast_cache.load(path)) and (source := entry[0].text):
+                items.update(
+                    _RUST_TRAIT_ITEM.findall(source.decode(cs.ENCODING_UTF8, "replace"))
+                )
+        return items
 
     def _restore_requeued_imports(self, module_qn: str) -> None:
         """Parse the imports of an unchanged module for its requeued
@@ -5180,6 +5296,7 @@ class GraphUpdater:
         self._forget_go_rows()
         self._forget_js_ts_rows()
         self._unreadable_for_retry.clear()
+        self._previous_call_failures.clear()
         self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
         self._go_read_apart = False
@@ -5242,6 +5359,7 @@ class GraphUpdater:
         # unflushed writes that rehydration has to preserve.
         self.factory.definition_processor.cpp_interfaces_parsed_this_run.clear()
         self.factory.definition_processor.unparsable_manifests.clear()
+        self.factory.definition_processor.parsed_build_files.clear()
         # Per-run for the same reason: set on the in-sync early return below
         # and previously cleared only in `__init__`, so a reused instance kept
         # reporting a previous run's skip. `cli.py` reads it to decide what to
@@ -5538,7 +5656,14 @@ class GraphUpdater:
             return None
         return self._stored_project_root()
 
-    def _record_sync_time(self) -> None:
+    def _failed_call_keys(self) -> list[str]:
+        return [
+            path.relative_to(self.repo_path).as_posix()
+            for path in self.call_pass_failures
+            if path.is_relative_to(self.repo_path)
+        ]
+
+    def _record_sync_time(self, files: FileHashCache | None = None) -> None:
         """Stamp the Project with when this sync completed (issue #2444).
 
         Every whole-project sync commits in `_commit_run_state` or
@@ -5560,6 +5685,18 @@ class GraphUpdater:
                 {
                     cs.KEY_PROJECT_NAME: self.project_name,
                     cs.KEY_LAST_SYNCED_AT: datetime.now(UTC).isoformat(),
+                    # Only a complete file list can establish that the last
+                    # Python file is gone. A no-op sync has no such list.
+                    cs.KEY_CLEAR_PYTHON_FRONTEND: files is not None
+                    and not any(path.endswith(cs.PY_EXTENSIONS) for path in files),
+                    # Unchanged Python files keep their previous frontend.
+                    cs.KEY_PYTHON_FRONTEND: self.python_frontend.value
+                    if any(
+                        lang == cs.SupportedLanguage.PYTHON
+                        for _, lang in self._parsed_files
+                    )
+                    else None,
+                    cs.KEY_CALL_PASS_FAILURES: self._failed_call_keys() or None,
                 },
             )
         except Exception as exc:
@@ -5603,7 +5740,17 @@ class GraphUpdater:
     def _publish_pending_hash_cache(self, observed_at: float | None) -> bool:
         if self._pending_hash_cache is None:
             return True
+        # The file parsed, but some CALLS are missing. Retry even when
+        # its bytes are unchanged so a second strict sync cannot pass
+        # merely because it found the first run's cache (#3173).
         cache_path, new_hashes = self._pending_hash_cache
+        waiting = self._settle_call_failures(new_hashes)
+        # A single-file run answers for its own file alone.
+        if self._single_file is None:
+            self.factory.call_processor.failed_call_files.update(
+                self.repo_path / key for key in waiting
+            )
+        self._mark_for_retry(self._failed_call_keys())
         self._pending_hash_cache = None
         # A single-file run may UPDATE an existing cache but must never
         # CREATE one, for the same reason it does not record the
@@ -5635,6 +5782,23 @@ class GraphUpdater:
                 cache_path, _unconfirmed(new_hashes), observed_at
             )
         return _publish_hash_cache(cache_path, new_hashes, observed_at)
+
+    def _settle_call_failures(self, hashes: FileHashCache) -> set[str]:
+        """Record every file whose calls are missing, before the cache that
+        has them read again; return those an earlier run left missing.
+
+        An unreadable file had no opportunity to repair its missing calls. It
+        stays recorded until a successful read or deletion, whether or not
+        the graph took the earlier run's list.
+        """
+        path = self.state_dir / cs.CALL_FAILURES_STATE
+        waiting = {
+            key
+            for key in self._previous_call_failures | call_failures.read(path)
+            if hashes.get(key) == cs.HASH_CACHE_UNREADABLE
+        }
+        call_failures.write(path, waiting.union(self._failed_call_keys()))
+        return waiting
 
     def _prepare_pending_flow_state(self) -> None:
         if self._single_file is not None and self._pending_hash_cache is None:
@@ -5759,6 +5923,7 @@ class GraphUpdater:
         # ordering above exists to avoid: nothing would be compared, and a file
         # added during the run would never be indexed. Withholding the map
         # keeps both artefacts one run behind, which only costs a rescan.
+        new_hashes = self._pending_hash_cache[1] if self._pending_hash_cache else None
         hash_cache_published = self._publish_pending_hash_cache(observed_at)
         # The missing map is what owes an unrecorded EXPOSES cleanup.
         if (
@@ -5781,8 +5946,10 @@ class GraphUpdater:
                 )
             else:
                 self._stamp_exclusion_state()
-        self._record_sync_time()
+        self._record_sync_time(new_hashes)
         # Last, so an interrupt anywhere above still reads as a partial run.
+        if self._is_full_build:
+            self._settings_read_error = None
         self.committed = True
 
     def _stamp_exclusion_state(self, *, only_if_changed: bool = False) -> None:
@@ -6205,6 +6372,11 @@ class GraphUpdater:
             # Kept in the cleanup above, skipped for emission (#910).
             if not self._is_test_module(path)
         }
+        file_routes = FileRoutes(self.repo_path, self.parsers)
+        for module_qn, routes in registrations.items():
+            root, language, path = modules[module_qn]
+            if language in cs.JS_TS_LANGUAGES:
+                routes.extend(file_routes.registrations(path, root))
         inline = self._inline_route_handlers(registrations)
         for module_qn, module_registrations in registrations.items():
             for registration in module_registrations:
@@ -6399,6 +6571,7 @@ class GraphUpdater:
             prefetched_php_paths=prefetched_php_paths,
         )
         engine_read = self._go_route_digests(files.values())
+        languages = ROUTE_CALL_LANGUAGES | cs.JS_TS_LANGUAGES | CONTROLLER_LANGUAGES
         out: dict[str, tuple[Node, cs.SupportedLanguage, Path]] = {}
         apart: list[str] = []
         for qn, path in files.items():
@@ -6408,7 +6581,7 @@ class GraphUpdater:
                 if path.suffix.lower() in cs.PHP_EXTENSIONS:
                     php_complete = False
                 continue
-            if entry[1] in ROUTE_CALL_LANGUAGES:
+            if entry[1] in languages:
                 out[qn] = (entry[0], entry[1], path)
         self._go_route_sources.clear()
         self._mark_unreadable_for_retry(sorted(apart))
@@ -6717,6 +6890,18 @@ class GraphUpdater:
         if node_type not in (NodeType.FUNCTION, NodeType.METHOD):
             return
         return_type = row.get(cs.KEY_RETURN_TYPE)
+        chain = row.get(cs.KEY_CHAIN_RETURN_TYPE)
+        if path.endswith(cs.EXT_DART) and isinstance(chain, str) and chain:
+            # Restore the same facts as the declaration pass. A static
+            # factory can return the class too, but only a constructor
+            # creates an INSTANTIATES edge at the call site.
+            definitions = self.factory.definition_processor
+            definitions.method_return_types.setdefault(qn, chain)
+            if (
+                node_type == NodeType.METHOD
+                and cs.KEYWORD_CONSTRUCTOR in _stored_strings(row.get(cs.KEY_MODIFIERS))
+            ):
+                definitions.dart_constructor_qns.add(qn)
         param_types = row.get(cs.KEY_PARAM_TYPES)
         if not return_type and not param_types:
             return
@@ -7314,6 +7499,12 @@ class GraphUpdater:
         # @property defined elsewhere would otherwise drop.
         if row.get(cs.KEY_IS_PROPERTY):
             self.function_registry.mark_property(qn)
+        elif (
+            isinstance(path := row.get(cs.KEY_PATH), str)
+            and path.endswith(cs.EXT_DART)
+            and cs.TS_SET_ACCESSOR_KEYWORD in _stored_strings(row.get(cs.KEY_MODIFIERS))
+        ):
+            self.function_registry.mark_setter(qn)
         self._rehydrate_js_ts_modifiers(qn, row)
         # Restore the abstract mark of a member that never runs (a TS
         # `abstract` member, an @abstractmethod stub): without it, an untyped
@@ -8567,7 +8758,7 @@ class GraphUpdater:
         language = self._tree_sitter_language(path)
         if (
             language not in INTERFACE_LANGUAGES
-            or language in _semantic_frontend_languages()
+            or language in _semantic_frontend_languages(self.python_frontend)
             or (language_queries := self.queries.get(language)) is None
             or (parser := language_queries.get(cs.KEY_PARSER)) is None
         ):
@@ -9608,6 +9799,88 @@ class GraphUpdater:
             )
         )
 
+    def _pointer_files(self) -> dict[str, PointerFile] | None:
+        # A function pointer store and its dispatcher need not import
+        # one another. Keep their paths, never parsed nodes or targets.
+        # Missing or corrupt hints cost a fresh C-family pass.
+        try:
+            keys = loads_json(
+                (self.state_dir / cs.C_POINTER_FILES_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            if isinstance(keys, dict):
+                files = {
+                    key: PointerFile(module, code, participates, dispatches)
+                    for key, value in keys.items()
+                    if isinstance(value, list)
+                    and len(value) == len(PointerFile._fields)
+                    and isinstance(module := value[0], str)
+                    and isinstance(code := value[1], str)
+                    and isinstance(participates := value[2], bool)
+                    and isinstance(dispatches := value[3], bool)
+                }
+                if len(files) == len(keys):
+                    return files
+        except (ValueError, OSError):
+            pass
+        return None
+
+    @staticmethod
+    def _moves_pointer_calls(
+        pointers: Mapping[str, PointerFile] | None, key: str, source: bytes | None
+    ) -> bool:
+        """Whether the edit of `key` can move a call through a pointer."""
+        held = pointers.get(key) if pointers is not None else None
+        if held is None:
+            return key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+        return source is None or not held.code or held.code != code_digest(source)
+
+    def _pointer_partner_keys(self, reparsed: Collection[str]) -> list[str]:
+        """The files storing or dispatching function pointers, once one that
+        dispatches is re-parsed: its calls need every store again."""
+        if not any(
+            key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS) for key in reparsed
+        ):
+            return []
+        pointers = self._pointer_files() or {}
+        if not any(key in pointers and pointers[key].dispatches for key in reparsed):
+            return []
+        return [
+            key
+            for key in _participants(pointers)
+            if key not in reparsed and key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+        ]
+
+    def _save_pointer_partners(self) -> None:
+        files, fragments = self.factory.call_processor.pointer_files()
+        if not files or self._single_file is not None:
+            return
+        paths = self.factory.definition_processor.module_qn_to_file_path
+        keys = {
+            cached_relative_path(path, self.repo_path).as_posix(): module
+            for module, path in paths.items()
+            if path.is_relative_to(self.repo_path)
+            and path.name.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+        }
+        selected = {
+            key: files[module] for key, module in keys.items() if module in files
+        }
+        if not self._is_full_build:
+            previous = self._pointer_files()
+            if previous is None:
+                previous = {key: PointerFile(module) for key, module in keys.items()}
+            selected.update(
+                (key, held)
+                for key, held in previous.items()
+                if held.module not in files and held.module in paths
+            )
+        selected.update((key, PointerFile(module)) for key, module in fragments.items())
+        cache = self.state_dir / cs.C_POINTER_FILES_FILENAME
+        if not _publish_hash_cache(cache, dict(sorted(selected.items())), None):
+            with suppress(OSError):
+                cache.unlink(missing_ok=True)
+
     def _name_partner_keys(
         self,
         partners: NamePartners,
@@ -9629,6 +9902,22 @@ class GraphUpdater:
         changed = {key: (path, data) for path, key, _new, data in entries}
         reparsed = set(partners.touched)
         sources: set[str] = set(partners.touched)
+        pointers = self._pointer_files()
+        if any(
+            self._moves_pointer_calls(
+                pointers, key, changed[key][1] if key in changed else None
+            )
+            for key in sources
+        ):
+            sources.update(
+                key
+                for key in (
+                    eligible_by_key if pointers is None else _participants(pointers)
+                )
+                if key in eligible_by_key
+                and key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+            )
+            reparsed.update(sources)
         while sources:
             joined = partners.partners(sources, reparsed)
             reparsed |= joined
@@ -11220,6 +11509,7 @@ class GraphUpdater:
         for row in rows:
             values = [row.get(key) for key in cs.PRIOR_FLOW_COLUMNS]
             through = row.get(cs.PRIOR_FLOW_THROUGH)
+            via = row.get(cs.KEY_VIA)
             if all(isinstance(value, str) for value in values):
                 flows.append(
                     PriorResourceFlow(
@@ -11228,6 +11518,7 @@ class GraphUpdater:
                             str(qn)
                             for qn in (through if isinstance(through, list) else ())
                         ),
+                        via=via if isinstance(via, str) else "",
                     )
                 )
         self.factory.call_processor.remember_prior_flows(flows)
@@ -11254,6 +11545,12 @@ class GraphUpdater:
             cq.CYPHER_PROJECT_ROOT_PATH, {cs.KEY_PROJECT_NAME: self.project_name}
         )
         root = rows[0].get(cs.KEY_ROOT_PATH) if rows else None
+        if rows and root == str(self.repo_path.resolve()):
+            failures = rows[0].get(cs.KEY_CALL_PASS_FAILURES)
+            if isinstance(failures, list):
+                self._previous_call_failures.update(
+                    key for key in failures if isinstance(key, str)
+                )
         return root if isinstance(root, str) and root else None
 
     def _retire_legacy_dotted_project(self) -> None:
@@ -11507,6 +11804,7 @@ class GraphUpdater:
             capture=self.capture,
             state_dir=self.state_dir,
             engines=self.engines,
+            python_frontend=self.python_frontend,
         ):
             self._parser_changed = True
             logger.warning(ls.PARSER_FINGERPRINT_MISMATCH)
@@ -11770,6 +12068,26 @@ class GraphUpdater:
                 java_paths.discard(scan.single_gone_key)
         self.factory.import_processor.reset_java_path_caches(java_paths)
 
+    def _structural_waiters(
+        self, eligible: Mapping[str, Path], present: set[str], moved: set[str]
+    ) -> set[str]:
+        """The unchanged files whose structural imports the `moved` files settle."""
+        if self._single_file is None:
+            if self._is_full_build:
+                return set()
+            return self.ast_grep_tier.import_waiters(eligible, moved, self.ingestor)
+        # The walk found only the target, and what it imports and calls
+        # is unchanged: read from the files the graph holds.
+        if self.ast_grep_tier.handles(self._single_file.suffix):
+            self.ast_grep_tier.seed_unchanged(
+                {*(self._existing_module_paths() or ()), *present}, moved, self.ingestor
+            )
+        return set()
+
+    def _remember_note_places(self, hashes: FileHashCache) -> None:
+        if self._is_full_build or self._parser_changed:
+            self._note_places = self._read_note_places(hashes)
+
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
@@ -11863,12 +12181,16 @@ class GraphUpdater:
         changed_excluded_js = (
             set() if is_full_build else self._changed_excluded_js_configs()
         )
+        structural_waiters = self._structural_waiters(
+            eligible_by_key, present, {*present, *deleted_before_parse}
+        )
         waiters = {
             # First: it reads the JS/TS resolution rules again when a config
             # changed, before any lookup below resolves a specifier by them.
             *self._js_resolution_config_waiters(
                 {*present, *deleted_before_parse, *changed_excluded_js}
             ),
+            *structural_waiters,
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
@@ -11994,8 +12316,7 @@ class GraphUpdater:
             eligible_files, scan, is_full_build, deleted_keys | deleted_set
         )
         captured_inbound = self._captured_inbound_edges(reindexed_keys, deleted_set)
-        if is_full_build or self._parser_changed:
-            self._note_places = self._read_note_places(scan.new_hashes)
+        self._remember_note_places(scan.new_hashes)
         self._captured_trace_edges = [
             *self._capture_trace_edges((*reindexed_keys, *deleted_before_parse)),
             *self._resumed_trace_edges(),
@@ -12134,6 +12455,7 @@ class GraphUpdater:
             completed=first_failure is None,
         )
 
+        self.ast_grep_tier.finish_imports()
         self._delete_reconciled_files(deleted_keys, deleted_set)
 
         # Restored by `run()` after the deferred stages, not here: a Go
@@ -12143,7 +12465,7 @@ class GraphUpdater:
         self._pending_inbound_edges = captured_inbound
 
         self._log_process_counts(scan, changed_count)
-        self._log_unparsable_manifests()
+        self._finish_manifests()
         if first_failure is not None:
             raise first_failure
 
@@ -12779,6 +13101,11 @@ class GraphUpdater:
             # every type's do (issues #2483, #3781).
             owners = self._go_member_owners(present, eligible_by_key)
             owners.extend(self._cpp_member_owner_keys({*present, *deleted_keys}))
+            # Rust can implement a type in another file. Changing or
+            # deleting the impl must retire its methods from that type.
+            owners.extend(
+                self._member_owner_keys({*present, *deleted_keys}, (cs.EXT_RS,))
+            )
             reindexed_keys = self._queue_affected_callers(
                 owners,
                 present,
@@ -12879,6 +13206,8 @@ class GraphUpdater:
         """
         flows, reparsed = self._expand_flow_peers(reparsed, moves, queue_callers)
         seen = {key for _path, key, _data in reparsed}
+        parsed = set(seen)
+        pointers_joined = False
         known = {} if flow_functions is None else flow_functions
         self._scan_flow_files(reparsed, known)
         files = {
@@ -12921,11 +13250,18 @@ class GraphUpdater:
                 if key not in asked_field
             ]
             asked_field.update(field_extra)
-            if not joined and not reached and not field_extra:
+            pointed = (
+                []
+                if self._single_file is not None or pointers_joined
+                else self._pointer_partner_keys(parsed)
+            )
+            pointers_joined |= bool(pointed)
+            if not joined and not reached and not field_extra and not pointed:
                 return
             callers = self._flow_caller_keys(joined) if joined else []
-            queued = queue_callers(sorted({*callers, *reached, *field_extra}))
+            queued = queue_callers(sorted({*callers, *reached, *field_extra, *pointed}))
             queued = self._require_added_flow_peers(flows, queued, seen, queue_callers)
+            parsed.update(key for _path, key, _data in queued)
             self._scan_queued_flow(queued, files, known)
 
     def _require_flow_peers(
@@ -13041,7 +13377,9 @@ class GraphUpdater:
         not get before, or no longer get one it did: a new file, one whose
         interface fingerprint moved (issue #3781), or a Go/C++ file whose
         call-site fingerprint moved (issue #3835)."""
-        fingerprinted = INTERFACE_LANGUAGES - _semantic_frontend_languages()
+        fingerprinted = INTERFACE_LANGUAGES - _semantic_frontend_languages(
+            self.python_frontend
+        )
         changed = {
             key
             for key, path in edited.items()
@@ -13470,7 +13808,7 @@ class GraphUpdater:
             return set()
 
     def _flow_definition_rows(self, names: list[str]) -> list[tuple[str, str]]:
-        """(path, name) of each function or method named one of `names`."""
+        """(path, name) of each function, method or class named one of `names`."""
         if not names or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
@@ -13896,6 +14234,11 @@ class GraphUpdater:
                 count=scan.unreadable_count,
             )
 
+    def _finish_manifests(self) -> None:
+        """Every manifest of the run is read: report them, drop what was held."""
+        self._log_unparsable_manifests()
+        self.factory.definition_processor.parsed_build_files.clear()
+
     def _log_unparsable_manifests(self) -> None:
         """Name the manifests this run could not parse in one WARNING (#2568).
 
@@ -14025,6 +14368,7 @@ class GraphUpdater:
                 capture=self.capture,
                 state_dir=self.state_dir,
                 engines=self.engines,
+                python_frontend=self.python_frontend,
             )
 
     def _forget_evicted_captures(self, file_path: Path) -> None:
@@ -14104,6 +14448,10 @@ class GraphUpdater:
         Every file gets a File node regardless, so an unclaimed extension is
         still represented in the graph.
         """
+        # A build.gradle.kts is also Kotlin source. Reading its dependency
+        # declarations must not take its module away from the structural tier.
+        if filepath.name.lower() in cs.JVM_BUILD_SCRIPTS:
+            self.factory.definition_processor.process_dependencies(filepath)
         match self._route(filepath):
             case FileRoute(tier=cs.FileTier.CPP_FRONTEND):
                 # The libclang frontend already emitted this file's
@@ -14542,7 +14890,10 @@ class GraphUpdater:
             return FileRoute(cs.FileTier.CPP_FRONTEND, language)
         if language is not None:
             return FileRoute(cs.FileTier.TREE_SITTER, language)
-        if self._is_dependency_file(filepath.name, filepath):
+        if (
+            self._is_dependency_file(filepath.name, filepath)
+            and filepath.name.lower() not in cs.JVM_BUILD_SCRIPTS
+        ):
             return FileRoute(cs.FileTier.MANIFEST)
         if is_notebook_path(filepath):
             return FileRoute(cs.FileTier.NOTEBOOK)
@@ -14740,12 +15091,9 @@ class GraphUpdater:
         )
         self._flow_reparsed_files = list(files)
         go_on_the_engine = self._go_calls_on_the_engine()
-        self._run_call_prepasses(files, go_on_the_engine, captures_cache)
-        # Bindings are pending until every file's ctor metadata (param order,
-        # param->attribute renames) is in: a construction site may be scanned
-        # before the file defining its class. Symbol-keyed installations wait
-        # the same way: a `[kX]: value` site may be swept before the file
-        # defining kX.
+        self._run_call_prepasses(files, go_on_the_engine)
+        # A field use may precede its class, and a symbol installation
+        # may precede its symbol's definition.
         self.factory.call_processor.finalize_callable_field_bindings()
         self.factory.call_processor.finalize_js_symbol_bindings()
         for file_path, language in files:
@@ -14793,12 +15141,12 @@ class GraphUpdater:
         self.factory.call_processor.finalize_callable_param_flow()
         self.factory.call_processor.finalize_flow()
         self.factory.call_processor.finalize_dispatch()
+        self._save_pointer_partners()
 
     def _run_call_prepasses(
         self,
         files: list[tuple[Path, cs.SupportedLanguage]],
         go_on_the_engine: list[Path] | None,
-        captures_cache: dict[Path, dict[str, list[Node]]],
     ) -> None:
         for file_path, language in files:
             # Neither pre-pass reads Go, and a Go file whose calls the engine
@@ -14815,8 +15163,17 @@ class GraphUpdater:
                     file_path,
                     root_node,
                     language,
-                    self.queries,
-                    func_class_captures_cache=captures_cache,
+                    table_reader=(
+                        TableReader(
+                            self.repo_path,
+                            file_path,
+                            self.parsers[language],
+                            self._reingest_ignored,
+                        )
+                        if language
+                        in (cs.SupportedLanguage.C, cs.SupportedLanguage.CPP)
+                        else None
+                    ),
                 )
                 self.factory.call_processor.collect_js_symbol_bindings(
                     file_path, root_node, language
@@ -15624,6 +15981,7 @@ class GraphUpdater:
             for key in (
                 *self._foreign_member_keys(frontier),
                 *self._cpp_member_owner_keys(frontier),
+                *self._member_owner_keys(frontier, (cs.EXT_RS,)),
             ):
                 if key in scope:
                     continue
@@ -16427,6 +16785,7 @@ class GraphUpdater:
         *,
         refresh_php: bool,
         prefetched_php_paths: list[tuple[str, Path]] | None = None,
+        config_changed: bool = False,
     ) -> None:
         # The deferred definition-level stages run() applies after Pass 2
         # (C/C++ macros and includes, containment, forward declarations,
@@ -16462,8 +16821,10 @@ class GraphUpdater:
             if module_path in reparsed_paths
         }
         self._emit_pending_endpoints(only=touched_modules)
+        # A config or dependency change can add, move or drop endpoints
+        # on unchanged files. Include deletions in the invalidation.
         self._emit_route_call_endpoints(
-            only=touched_modules,
+            only=None if config_changed else touched_modules,
             refresh_php=refresh_php,
             prefetched_php_paths=prefetched_php_paths,
         )
@@ -16482,6 +16843,18 @@ class GraphUpdater:
         # edited stays EXACT until the following sync (issue #1808).
         self.ingestor.flush_all()
         self._reanchor_glosses()
+
+    def _mark_reingested_for_retry(self, hashes: FileHashCache) -> None:
+        for key in self._failed_call_keys():
+            if key in hashes:
+                hashes[key] = cs.HASH_CACHE_UNREADABLE
+        # Re-parsed, then out of reach when a later stage read it again
+        # (`_mark_unreadable_for_retry`): its rows are missing, so the next
+        # run reads it again, as it does a file a sync marks.
+        if retry := sorted(self._unreadable_for_retry & hashes.keys()):
+            for key in retry:
+                hashes[key] = cs.HASH_CACHE_UNREADABLE
+            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(retry))
 
     def _reingest_update_hashes(
         self,
@@ -16520,13 +16893,8 @@ class GraphUpdater:
         # The re-ingest ran the type checker again: a module it did not
         # finish has its files read again by the next run, as a run's do.
         self._mark_go_types_degraded_for_retry(hashes)
-        # Re-parsed, then out of reach when a later stage read it again
-        # (`_mark_unreadable_for_retry`): its rows are missing, so the next
-        # run reads it again, as it does a file a sync marks.
-        if retry := sorted(self._unreadable_for_retry & hashes.keys()):
-            for key in retry:
-                hashes[key] = cs.HASH_CACHE_UNREADABLE
-            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(retry))
+        self._mark_reingested_for_retry(hashes)
+        self._settle_call_failures(hashes)
         if self._exposes_map_kept:
             # As at the batch commit: the cache owes the skipped cleanup.
             hashes = _unconfirmed(hashes)
@@ -16626,6 +16994,27 @@ class GraphUpdater:
             if key.startswith(prefix + "/")
         ]
 
+    def _require_current_capture(self) -> None:
+        """Refuse a re-ingest under a selection the project no longer has."""
+        if not self._capture_inherited:
+            return
+        try:
+            saved, _, error = _project_defaults(
+                self.ingestor,
+                self.project_name,
+                self.repo_path,
+                state_dir=self.state_dir,
+                single_file=False,
+            )
+        except Exception as exc:
+            raise ReingestAborted(str(exc)) from exc
+        if error is not None:
+            raise ReingestAborted(error)
+        if saved is not None and saved.enabled_rels != self.capture.enabled_rels:
+            raise CaptureChangedError(
+                ls.REINGEST_CAPTURE_CHANGED.format(project=self.project_name)
+            )
+
     @holds_sync_lock(wait=True)
     def reingest(
         self,
@@ -16707,6 +17096,11 @@ class GraphUpdater:
         # there leaves the graph as it was and says so with ReingestAborted,
         # so a caller holding the updater (the MCP tool, the watcher) keeps
         # it rather than treating the graph as partially rewritten.
+        # Even without a hash cache, an explicit file list can leave
+        # untouched files using the saved project capture selection.
+        if self._settings_read_error is not None:
+            raise ReingestAborted(self._settings_read_error)
+        self._require_current_capture()
         try:
             self._hydrate_for_reingest()
             # Generated-source roots and the delombok overlay are per-run inputs;
@@ -16744,6 +17138,12 @@ class GraphUpdater:
             # too and the stale node of the other kind is pruned below.
             flipped_dirs, flip_siblings = self._reingest_package_flip(present, gone)
             survivors.update(flip_siblings)
+            waiting = self.ast_grep_tier.import_waiters(
+                (graph_paths - set(gone)) | set(present),
+                {*present, *gone},
+                self.ingestor,
+            )
+            survivors.update({key: self.repo_path / key for key in waiting})
 
             held = self._reingest_interface_stable(
                 present, hashes, flux_stems, flipped_dirs
@@ -16919,8 +17319,9 @@ class GraphUpdater:
         )
         try:
             parsed = self._reingest_reparse(reparse, gone)
+            self.ast_grep_tier.finish_imports()
             self.factory.structure_processor.file_rows.clear()
-            self._log_unparsable_manifests()
+            self._finish_manifests()
             # After BOTH seed calls and after the re-parse, so a re-parsed
             # file's own entry is exempt while its Module node is still
             # unflushed (issue #1712). The exemption is the paths THIS call
@@ -16942,6 +17343,7 @@ class GraphUpdater:
                 captured,
                 refresh_php=any(key.endswith(cs.EXT_PHP) for key in (*reparse, *gone)),
                 prefetched_php_paths=prefetched_php_paths,
+                config_changed=any(is_route_config(Path(key)) for key in all_keys),
             )
         finally:
             self._reingest_rows_then_trace_edges(captured_trace, gone.keys())

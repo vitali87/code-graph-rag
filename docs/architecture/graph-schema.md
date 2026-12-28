@@ -13,7 +13,7 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 <!-- SECTION:node_schemas -->
 | Label | Properties |
 |-----|----------|
-| Project | `{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?}` |
+| Project | `{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?, python_frontend: string?, call_pass_failures: list[string]?}` |
 | Package | `{qualified_name: string, name: string, path: string, absolute_path: string}` |
 | Folder | `{path: string, name: string, absolute_path: string}` |
 | File | `{path: string, name: string, extension: string?, absolute_path: string}` |
@@ -105,6 +105,18 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 <!-- /SECTION:relationship_schemas -->
 
 `REFERENCES` records a non-call mention of a callable or class (a function passed as a value, a callback stored in a dict, a Java method reference such as `Acc::add`). `INSTANTIATES` records a class being constructed; a Java constructor reference (`Acc::new`) instantiates its class and references each declared constructor. Both belong to the default `calls` capture group. The findings relationships (`IMPLEMENTS_PATTERN`, `HAS_SMELL`, `HAS_VULNERABILITY`) are opt-in with the `findings` capture group.
+
+### JVM build dependencies
+
+With the `imports` group enabled, a project links to each declared JVM package by its `groupId:artifactId` name. A `DEPENDS_ON_EXTERNAL` edge records the configuration or scope in `group` and the requested version in `version_spec` when known.
+
+| Manifest | What the index reads |
+| --- | --- |
+| Maven `pom.xml` | Project, profile and build plugin dependencies, including imported BOMs. Local parent POMs can supply properties and managed versions. A managed version alone creates no edge. |
+| Gradle `build.gradle` and `build.gradle.kts` | Dependency blocks with literal coordinates, platforms, and library or bundle accessors from `gradle/libs.versions.toml`. Unused catalog entries create no edges. |
+| sbt `build.sbt` | `libraryDependencies` entries and sequences using `%`, `%%` or `%%%`. Cross-built artifacts keep their declared names. |
+
+The indexer reads repository files without running build scripts or downloading parents, plugins or transitive dependencies. When a version depends on a plugin or a remote BOM, the package can still appear without a version. A dependency declared in a profile can appear even when that profile is inactive.
 
 ### Edge-site properties
 
@@ -310,11 +322,17 @@ The `io` capture group (opt-in; excluded from the default capture set) adds the 
 
 `READS_FROM` and `WRITES_TO` connect a callable to a `Resource` it reads from or writes to (for example `os.getenv("K")` reads the `ENV` resource, `print(x)` writes the `STDOUT` resource).
 
-`FLOWS_TO` records value flow, turning provenance questions into graph reachability. It is emitted in three shapes, distinguished by a `kind` edge property:
+For example, a JavaScript `fetch("http://server:8000/items", {method: "POST"})`
+writes to a NETWORK resource. Its `RESOLVES_TO` edge points to the
+`POST /items` ENDPOINT that a FastAPI `@app.post("/items")` handler exposes.
+An RPC client and a Go Connect handler instead meet on the RPC operation.
+
+`FLOWS_TO` records value flow, turning provenance questions into graph reachability. It is emitted in four shapes, distinguished by a `kind` edge property:
 
 - **resource → resource** (`kind = resource`): a value read from one resource reaches a write to another within a function body, e.g. `x = os.getenv("K"); print(x)` yields `Resource(ENV::K) -FLOWS_TO-> Resource(STDOUT)`.
 - **caller → callee** (`kind = arg`): a tainted local value is passed as an argument to a first-party callee. A `via` edge property names the conduit as `arg:<index>` or `kw:<name>`.
 - **callee → caller** (`kind = return`, `via = return`): a callee whose return value is tainted flows that value back to its caller. The edge terminates at the calling function, not at the assignment that received the value.
+- **handler → resource** (`kind = request`) records where an explicit FastAPI body parameter flows. Its name appears in `via`, `method` holds the verb of the request it is sent on in, if any, and `sends_body` tells whether that request's body carries it. On the sending side `via = body:POST` identifies a value in a POST body and `sends_body` on `WRITES_TO` marks a call with a payload. See the [two-project example](data-flow-edges.md#following-an-http-request-body).
 
 Taint is propagated through plain `x = y` assignments. `FLOWS_TO` is intentionally conservative in this phase: flow inside a body is tracked by an intra-procedural walk, return taint composes transitively across functions and files, and argument hand-off is one level.
 
@@ -411,7 +429,7 @@ A Scala singleton `object` has a `Class` node with `kind` set to `object`. When 
 
 The first definition keeps the plain dotted qualified name; each later definition is suffixed with `@<start_line>` (for example `pkg.module.store_embedding@161`) so both survive instead of one overwriting the other. The `name` property stays the plain name on every variant. Source order decides across labels too: a Python `class Tool` followed by a same-named `def Tool` in an `if` block (a docs or `TYPE_CHECKING` shim) keeps `m.Tool` for the class, and the `def` becomes `m.Tool@<line>`.
 
-A `CALLS` edge to a name that has more than one definition links to every variant, since each is a runtime-possible target. When a Python name has both a class and a function variant, a call such as `Tool()` records `INSTANTIATES` to each class variant and `CALLS` to each function variant, and a method call on the result (`Tool().run()`) resolves through the class. A bare decorator `@Tool` runs `Tool(func)` and binds the same way: the module `INSTANTIATES` a class decorator (and `CALLS` its `__init__`), whether or not a same-named function shares its name.
+A `CALLS` edge to a name that has more than one definition can link to several variants. For C++ and Scala overloads, the argument count narrows the candidates when it is known. A parameter with a default can be omitted and a variadic parameter accepts extra arguments. A spread or a call that fits no known signature keeps all candidates. When a Python name has both a class and a function variant, a call such as `Tool()` records `INSTANTIATES` to each class variant and `CALLS` to each function variant, and a method call on the result (`Tool().run()`) resolves through the class. A bare decorator `@Tool` runs `Tool(func)` and binds the same way: the module `INSTANTIATES` a class decorator (and `CALLS` its `__init__`), whether or not a same-named function shares its name.
 
 A JavaScript or TypeScript function written as an object literal's property value (`{retry: {delay: () => 0}}`, `{delay: function () {}}`, `{delay () {}}`) is named by its key under the enclosing scope, without the object's path, and carries `is_object_member: true`. Only its object reaches it (`options.retry.delay()`), so a bare call such as `delay(5)` never links to it by name, and a bare call to a real `delay` does not fan out onto such a variant. A binding imported from a module that exports the object (`const { delay } = require('./opts')`) still resolves to it. When the object is bound to a name (`const api = { fetchUser() {} }`, or `export default { ... }`), the function also carries `object_binding`, that binding's qualified name (`<module>.api`), and a call through the binding resolves to it exactly: `api.fetchUser()` in the same module or function, or through a named, namespace, default or CommonJS import of `api`.
 
@@ -438,9 +456,9 @@ The function- and class-defining AST node types captured per language (auto-gene
 
 <!-- SECTION:language_mappings -->
 - **C**: `enum_specifier`, `function_definition`, `struct_specifier`, `union_specifier`
-- **C#**: `class_declaration`, `constructor_declaration`, `conversion_operator_declaration`, `destructor_declaration`, `enum_declaration`, `interface_declaration`, `local_function_statement`, `method_declaration`, `operator_declaration`, `property_declaration`, `record_declaration`, `struct_declaration`
+- **C#**: `class_declaration`, `constructor_declaration`, `conversion_operator_declaration`, `destructor_declaration`, `enum_declaration`, `indexer_declaration`, `interface_declaration`, `local_function_statement`, `method_declaration`, `operator_declaration`, `property_declaration`, `record_declaration`, `struct_declaration`
 - **C++**: `class_specifier`, `declaration`, `enum_specifier`, `field_declaration`, `function_definition`, `lambda_expression`, `struct_specifier`, `template_declaration`, `union_specifier`
-- **Dart**: `class_definition`, `constant_constructor_signature`, `constructor_signature`, `enum_declaration`, `extension_declaration`, `extension_type_declaration`, `factory_constructor_signature`, `function_signature`, `getter_signature`, `mixin_declaration`, `setter_signature`
+- **Dart**: `class_definition`, `constant_constructor_signature`, `constructor_signature`, `enum_declaration`, `extension_declaration`, `extension_type_declaration`, `factory_constructor_signature`, `function_signature`, `getter_signature`, `mixin_declaration`, `operator_signature`, `setter_signature`
 - **Go**: `function_declaration`, `method_declaration`, `type_alias`, `type_spec`
 - **Java**: `annotation_type_declaration`, `class_declaration`, `compact_constructor_declaration`, `constructor_declaration`, `enum_declaration`, `interface_declaration`, `method_declaration`, `record_declaration`
 - **JavaScript**: `arrow_function`, `class`, `class_declaration`, `function_declaration`, `function_expression`, `generator_function`, `generator_function_declaration`, `method_definition`

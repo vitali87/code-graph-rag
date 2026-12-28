@@ -37,7 +37,9 @@ from ..types_defs import (
     JsWorkspaceMemo,
     LanguageFamily,
     LanguageQueries,
+    LuaMemberAlias,
     PropertyDict,
+    ScalaAlias,
     ScalaBlockImports,
     ScalaImportBinding,
     ScalaImportTarget,
@@ -109,12 +111,14 @@ from .python_runtime_exports import (
 from .python_source_roots import discover_python_source_roots, resolve_via_source_roots
 from .rs import cargo_semver
 from .rs import utils as rs_utils
+from .rs.item_macros import macro_wrapped_uses
 from .scala import (
     bind_scala_import,
     resolve_scala_import,
     scala_blocks_at,
     scala_enclosing_packages_at,
     scala_import_block,
+    scala_import_candidates,
     scala_package_index,
     scala_package_owner,
     scan_scala_packages,
@@ -133,6 +137,7 @@ from .utils import (
     follow_reexports,
     get_cached_query,
     get_query_cursor,
+    module_qn_for_entity,
     node_site_properties,
     safe_decode_text,
     safe_decode_with_fallback,
@@ -143,7 +148,13 @@ from .utils import (
 _JS_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9.+-]*):")
 # A module known to declare no Scala package: not a Scala file, or unreadable.
 _EMPTY_SCALA_SCAN = ScalaPackageScan(
-    packages={}, enclosing=(), mentions=frozenset(), blocks=(), class_bases={}
+    packages={},
+    enclosing=(),
+    mentions=frozenset(),
+    blocks=(),
+    class_bases={},
+    method_results={},
+    aliases={},
 )
 # Bodyless `mod NAME;` declarations in a Rust crate entry file: the mod graph
 # is what assigns a file to the lib or the bin crate (issue #1007). Attribute
@@ -2075,6 +2086,22 @@ def _include_path_suffix(include_path: str) -> str:
     return "/".join(parts)
 
 
+def _file_segments(dotted_path: str) -> str:
+    # `Name.h` of `.src.dir.Name.h`.
+    return cs.SEPARATOR_DOT.join(dotted_path.rsplit(cs.SEPARATOR_DOT, 2)[-2:])
+
+
+def _nearest_header(matches: list[str], includer: str) -> str:
+    # Prefer, deterministically, the header sharing the longest path prefix
+    # with the includer (the same source tree). commonpath (not commonprefix)
+    # so sibling dirs with a shared name prefix (src/ast vs src/ast_new) rank
+    # by whole components.
+    return min(
+        matches,
+        key=lambda rel: (-len(os.path.commonpath([rel, includer])), rel),
+    )
+
+
 def _dotted_include_path(include_path: str) -> str:
     """An include path as dotted module segments: `sys/types.h` -> `sys.types.h`.
 
@@ -3822,8 +3849,10 @@ class ImportProcessor:
         "csharp_global_static_imports",
         "csharp_global_usings",
         "java_static_imports",
+        "lua_member_aliases",
         "lua_returned_tables",
         "lua_factory_delegates",
+        "lua_table_parents",
         "commonjs_direct_exports",
         "esm_default_exports",
         "conditional_imports",
@@ -3860,6 +3889,8 @@ class ImportProcessor:
         "_map_js_workspace_import",
         "_cpp_module_qn_map",
         "_cpp_qn_to_rel",
+        "_cpp_headers_by_name",
+        "_cpp_angle_headers",
         "_julia_file_stems",
         "_julia_declared",
         "_julia_scope_declared",
@@ -3903,6 +3934,9 @@ class ImportProcessor:
         "_rust_member_packages",
         "_rust_inline_scope_keys",
         "rust_impl_self_paths",
+        "rust_impl_trait_paths",
+        "rust_borrowed_trait_args",
+        "rust_impl_parameters",
         "_rust_impl_self_path_keys",
         "_rust_pending_fn_scope_uses",
         "rust_fn_scope_imports",
@@ -3955,8 +3989,10 @@ class ImportProcessor:
         self.module_qn_to_file_path: dict[str, Path] = (
             module_qn_to_file_path if module_qn_to_file_path is not None else {}
         )
+        self.lua_member_aliases: dict[str, dict[str, LuaMemberAlias]] = {}
         self.lua_returned_tables: dict[str, str] = {}
         self.lua_factory_delegates: dict[str, tuple[str, str]] = {}
+        self.lua_table_parents: dict[str, dict[str, str]] = {}
         self.import_mapping: dict[str, dict[str, str]] = {}
         # C# `using static N.T;` per module: {(enclosing_ns, type_path)}, "" for file-level (#2005).
         self.csharp_static_imports: dict[str, set[tuple[str, str]]] = {}
@@ -3984,6 +4020,9 @@ class ImportProcessor:
         # Lazy C++ repo-wide file map, built on first `#include`.
         self._cpp_module_qn_map: dict[str, str] | None = None
         self._cpp_qn_to_rel: dict[str, str] = {}
+        # Each header's dotted path and repo path, by its last two segments.
+        self._cpp_headers_by_name: dict[str, list[tuple[str, str]]] | None = None
+        self._cpp_angle_headers: dict[tuple[str, str], str] = {}
         # Julia file -> nested-scope map key -> bindings written; parse record (survives layout cache resets, #3787).
         self._julia_scope_bindings: dict[str, dict[str, dict[str, str]]] = {}
         # Lean project-wide names (lazy), non-public module imports, and decl qn -> owning module.
@@ -4058,6 +4097,10 @@ class ImportProcessor:
         # Inline-mod scope keys and impl self-type paths tracked per declaring file for re-parse drops (#2595).
         self._rust_inline_scope_keys: dict[str, set[str]] = {}
         self.rust_impl_self_paths: dict[str, set[str]] = {}
+        self.rust_impl_trait_paths: dict[str, str] = {}
+        self.rust_borrowed_trait_args: set[str] = set()
+        # The type parameters of each impl on an array or a tuple.
+        self.rust_impl_parameters: dict[str, frozenset[str]] = {}
         self._rust_impl_self_path_keys: dict[str, set[str]] = {}
         # Queued Rust fn-body uses (bool=weak mod-level fan-out) until fn qns register.
         self._rust_pending_fn_scope_uses: dict[
@@ -4072,7 +4115,7 @@ class ImportProcessor:
         self.rust_block_item_qns: set[str] = set()
         # Dart prefix shadow spans, aliased imports, bare/export directives, parts, and exposed libraries (#2033, #2482, #3286).
         self.dart_prefix_shadows: dict[str, dict[str, list[tuple[int, int]]]] = {}
-        self.dart_import_aliases: dict[str, dict[str, list[str]]] = {}
+        self.dart_import_aliases: dict[str, dict[str, list[DartDirective]]] = {}
         self.dart_bare_imports: dict[str, list[DartDirective]] = {}
         self.dart_exports: dict[str, list[DartDirective]] = {}
         self.dart_part_of: dict[str, str] = {}
@@ -4435,10 +4478,12 @@ class ImportProcessor:
         self._inferred_module_imports.pop(module_qn, None)
         # A re-parsed module that no longer directly exports one function
         # must not leave the stale whole-module alias mapping behind.
+        self.lua_member_aliases.pop(module_qn, None)
         self.lua_returned_tables.pop(module_qn, None)
         prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
         for key in [k for k in self.lua_factory_delegates if k.startswith(prefix)]:
             del self.lua_factory_delegates[key]
+        self.lua_table_parents.pop(module_qn, None)
         self.commonjs_direct_exports.pop(module_qn, None)
         self.esm_default_exports.pop(module_qn, None)
         # Reset per-module PHP use-function state too, so a re-index that drops a
@@ -4698,7 +4743,12 @@ class ImportProcessor:
                 case cs.SupportedLanguage.JAVA:
                     self._parse_java_imports(captures, module_qn)
                 case cs.SupportedLanguage.RUST:
-                    self._parse_rust_imports(captures, module_qn, root_node)
+                    self._parse_rust_imports(
+                        captures,
+                        module_qn,
+                        root_node,
+                        Parser(queries[language][cs.QUERY_LANGUAGE]),
+                    )
                 case cs.SupportedLanguage.GO:
                     self._parse_go_imports(captures, module_qn)
                 # C shares the include grammar and the resolver: without its
@@ -4709,6 +4759,9 @@ class ImportProcessor:
                     self._parse_cpp_imports(captures, module_qn)
                 case cs.SupportedLanguage.LUA:
                     self._parse_lua_imports(captures, module_qn)
+                    self._record_lua_aliases(root_node, module_qn)
+                    if parents := lua_utils.table_parents(root_node):
+                        self.lua_table_parents[module_qn] = parents
                     if table := lua_utils.returned_table_name(root_node):
                         self.lua_returned_tables[module_qn] = table
                 case cs.SupportedLanguage.JULIA:
@@ -4964,6 +5017,8 @@ class ImportProcessor:
         self.drop_module_import_state(module_qn)
         self._cpp_module_qn_map = None
         self._cpp_qn_to_rel.clear()
+        self._cpp_headers_by_name = None
+        self._cpp_angle_headers.clear()
 
     def requeue_csharp_import_edges(self) -> None:
         """Re-queue every parsed C# module's using entries for a fresh flush.
@@ -6098,15 +6153,29 @@ class ImportProcessor:
         return None
 
     def _scala_wildcard_member(self, mapping: dict[str, str], name: str) -> str | None:
-        # The first wildcard import whose package or object registers `name`.
-        registry = self.function_registry
-        if registry is None:
-            return None
+        # The first wildcard import whose package or object declares `name`.
         for key, imported in mapping.items():
-            candidate = f"{imported}{cs.SEPARATOR_DOT}{name}"
-            if key.startswith(cs.SCALA_WILDCARD_PREFIX) and candidate in registry:
+            if key.startswith(cs.SCALA_WILDCARD_PREFIX) and self._scala_declares(
+                candidate := f"{imported}{cs.SEPARATOR_DOT}{name}"
+            ):
                 return candidate
         return None
+
+    def _scala_declares(self, qn: str) -> bool:
+        # An alias is no definition of its own, so no node has its name.
+        return (
+            self.function_registry is not None and qn in self.function_registry
+        ) or any(self.scala_alias(qn, is_object=value) for value in (True, False))
+
+    def scala_method_result(self, module_qn: str, method_qn: str) -> str | None:
+        # Read the return annotation through the declaring package block's
+        # imports, even when only the caller is being re-indexed.
+        scan = self._scala_scans.get(module_qn)
+        path = method_qn.removeprefix(f"{module_qn}{cs.SEPARATOR_DOT}")
+        if scan is None or not (record := scan.method_results.get(path)):
+            return None
+        position, written = record
+        return self.scala_type_qn(module_qn, written, position)
 
     def scala_type_qn(
         self, module_qn: str, written: str, position: int | None = None
@@ -6156,12 +6225,63 @@ class ImportProcessor:
         own = f"{module_qn}{cs.SEPARATOR_DOT}{written}"
         if registry is not None and own in registry:
             return own
-        for package in enclosing:
+        # A file with no package clause sees the other such files' definitions.
+        for package in enclosing or ("",):
             if owner := scala_package_owner(
                 package, written, self._scala_package_index
             ):
                 return f"{owner}{cs.SEPARATOR_DOT}{written}"
         return self._scala_wildcard_member(mapping, written)
+
+    def scala_alias(self, qn: str, *, is_object: bool) -> ScalaAlias | None:
+        """What the member `qn` only gives another name to: `type Cart =
+        impl.Cart`, or, for a name that selects an object, `val Cart =
+        CartImpl`. The target is read where the alias is written."""
+        module_qn = module_qn_for_entity(qn, self._scala_scans)
+        if module_qn is None:
+            return None
+        key = qn[len(module_qn) + len(cs.SEPARATOR_DOT) :]
+        if is_object:
+            key += cs.SCALA_COMPANION_SUFFIX
+        if (alias := self._scala_scans[module_qn].aliases.get(key)) is None:
+            return None
+        return ScalaAlias(module_qn, *alias)
+
+    def scala_type_paths(
+        self, module_qn: str, written: str, position: int | None
+    ) -> list[str]:
+        """The full names a type written in a Scala file may stand for, in the
+        order the compiler tries them.
+
+        For a type that no Scala file declares, whose package only its own
+        file can tell. An import of the name's first part decides alone.
+        """
+        head, _, rest = written.partition(cs.SEPARATOR_DOT)
+        scan = self._scala_scans.get(module_qn)
+        around = (
+            scala_blocks_at(scan.blocks, position)
+            if scan is not None and position is not None
+            else []
+        )
+        wildcards: list[str] = []
+        for binding in self._scala_imports.get(module_qn, ()):
+            if binding.block is not None and binding.block not in around:
+                continue
+            if binding.local_name == head:
+                path = (
+                    f"{binding.path}{cs.SEPARATOR_DOT}{rest}" if rest else binding.path
+                )
+                return scala_import_candidates(path, binding.enclosing)
+            if binding.local_name.startswith(cs.SCALA_WILDCARD_PREFIX):
+                wildcards += scala_import_candidates(
+                    f"{binding.path}{cs.SEPARATOR_DOT}{written}", binding.enclosing
+                )
+        enclosing = self._scala_enclosing_packages(module_qn, position)
+        paths = scala_import_candidates(written, enclosing)
+        if enclosing and not rest:
+            # A packaged file cannot name a class outside every package.
+            paths.pop()
+        return paths + wildcards
 
     def scala_base_qn(
         self, module_qn: str, child_qn: str, parent_qn: str, base_index: int
@@ -7181,7 +7301,12 @@ class ImportProcessor:
         importer_pkg = self._rust_enclosing_package(module_qn)
         if importer_pkg is None or importer_pkg == member_pkg:
             return True
-        return member_pkg in self._rust_package_deps(importer_pkg).values()
+        # A version-only entry fetches the repo's own member where a root
+        # `[patch]` path says so (Tokio's `tokio-test = "0.4.0"`).
+        return (
+            member_pkg in self._rust_package_deps(importer_pkg).values()
+            or member_pkg in self._rust_dep_members_of(importer_pkg).values()
+        )
 
     def rust_head_is_external_dep(self, head: str, module_qn: str) -> bool:
         """Whether the importer's manifest proves this head external.
@@ -10025,10 +10150,26 @@ class ImportProcessor:
             self.import_mapping.pop(key, None)
         for key in self._rust_impl_self_path_keys.pop(module_qn, ()):
             self.rust_impl_self_paths.pop(key, None)
+            self.rust_impl_trait_paths.pop(key, None)
+            self.rust_borrowed_trait_args.discard(key)
+            self.rust_impl_parameters.pop(key, None)
 
     def record_rust_impl_self_path(
-        self, module_qn: str, impl_qn: str, written_path: str
+        self,
+        module_qn: str,
+        impl_qn: str,
+        written_path: str,
+        trait: str | None = None,
+        *,
+        borrowed: bool = False,
+        parameters: frozenset[str] = frozenset(),
     ) -> None:
+        if borrowed:
+            self.rust_borrowed_trait_args.add(impl_qn)
+        if parameters:
+            self.rust_impl_parameters[impl_qn] = parameters
+        if trait:
+            self.rust_impl_trait_paths[impl_qn] = trait
         self.rust_impl_self_paths.setdefault(impl_qn, set()).add(written_path)
         self._rust_impl_self_path_keys.setdefault(module_qn, set()).add(impl_qn)
 
@@ -10062,18 +10203,45 @@ class ImportProcessor:
                 )
 
     def _parse_rust_imports(
-        self, captures: dict, module_qn: str, root_node: Node | None = None
+        self,
+        captures: dict,
+        module_qn: str,
+        root_node: Node | None = None,
+        parser: Parser | None = None,
     ) -> None:
         self.drop_rust_module_import_state(module_qn)
         if root_node is not None:
             self._collect_rust_mod_visibilities(root_node, module_qn, module_qn)
-        for import_node in captures.get(cs.CAPTURE_IMPORT, []):
-            if import_node.type == cs.TS_USE_DECLARATION:
-                self._parse_rust_use_declaration(import_node, module_qn)
+        imports = [
+            node
+            for node in captures.get(cs.CAPTURE_IMPORT, [])
+            if node.type in cs.SPEC_RS_IMPORT_TYPES
+        ]
+        if (
+            root_node is not None
+            and parser is not None
+            and (wrapped := macro_wrapped_uses(root_node, parser))
+        ):
+            # Written later wins a name, so keep the order of the file.
+            imports = sorted([*imports, *wrapped], key=lambda node: node.start_point)
+        for import_node in imports:
+            self._parse_rust_use_declaration(import_node, module_qn)
+
+    def _rust_use_targets(
+        self, use_node: Node, module_qn: str
+    ) -> Iterator[tuple[str, str, str]]:
+        """Each name a declaration binds, its path as written and rewritten."""
+        # An extern crate declaration explicitly names a dependency.
+        # Only a use path can start at a same-named local module.
+        extern = use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION
+        local_mods = frozenset() if extern else rs_utils.enclosing_mod_names(use_node)
+        for name, path in rs_utils.extract_use_imports(use_node).items():
+            resolved = self._rewrite_rust_local_use_path(path, module_qn, local_mods)
+            # Only a workspace crate supplies a module we can follow.
+            if not extern or resolved != path:
+                yield name, path, resolved
 
     def _parse_rust_use_declaration(self, use_node: Node, module_qn: str) -> None:
-        imports = rs_utils.extract_use_imports(use_node)
-
         # super::/self:: are relative to the DECLARING module: a use inside
         # an inline `mod tests` block resolves against the inline-mod chain.
         # Its entries also STORE under the inline module's key: at file scope
@@ -10098,12 +10266,10 @@ class ImportProcessor:
             else module_qn
         )
         sub_scope = scope_node is not None or scope_parts != []
-        local_mods = rs_utils.enclosing_mod_names(use_node)
         resolved_imports: dict[str, str] = {}
-        for imported_name, full_path in imports.items():
-            resolved = self._rewrite_rust_local_use_path(
-                full_path, resolve_qn, local_mods
-            )
+        for imported_name, full_path, resolved in self._rust_use_targets(
+            use_node, resolve_qn
+        ):
             if imported_name.startswith(cs.RS_SELF_MODULE_PREFIX):
                 imported_name = imported_name[len(cs.RS_SELF_MODULE_PREFIX) :]
                 # A `{self}` item binds a MODULE, which lives in Rust's type
@@ -10653,15 +10819,8 @@ class ImportProcessor:
             elif import_node.type == cs.TS_DECLARATION:
                 self._parse_cpp_module_declaration(import_node, module_qn)
 
-    def _resolve_cpp_include_target(
-        self, include_path: str, module_qn: str
-    ) -> str | None:
-        """Resolve a quoted #include to the module qn of a real repo file.
-
-        Tries the includer's directory, then the repo root, then a unique
-        path-suffix match (covers -I style includes written relative to a
-        source root). Returns None for headers outside the repo.
-        """
+    def _cpp_module_qns(self) -> dict[str, str]:
+        """The repository's modules by path, read once per run."""
         if self._cpp_module_qn_map is None:
             self._cpp_module_qn_map = build_module_qn_map(
                 self.repo_path,
@@ -10672,6 +10831,56 @@ class ImportProcessor:
             self._cpp_qn_to_rel = {
                 qn: rel for rel, qn in self._cpp_module_qn_map.items()
             }
+        return self._cpp_module_qn_map
+
+    def cpp_visible_module(self, module_qn: str, target: str) -> str:
+        """The repository header behind a C++ file's `<dir/Name.h>`, else `target`.
+
+        Only the build knows which directory such an include is read from, so
+        its IMPORTS edge names an external module. The file still sees what
+        the project's own header of that path declares.
+        """
+        if not target.startswith(cs.IMPORT_STD_PREFIX):
+            return target
+        module_qns = self._cpp_module_qns()
+        includer = self._cpp_qn_to_rel.get(module_qn, "")
+        if not includer.endswith(cs.CPP_EXTENSIONS):
+            return target
+        key = (includer.rpartition(cs.SEPARATOR_SLASH)[0], target)
+        if (found := self._cpp_angle_headers.get(key)) is None:
+            written = f"{cs.SEPARATOR_DOT}{target.removeprefix(cs.IMPORT_STD_PREFIX)}"
+            matches = [
+                rel
+                for dotted, rel in self._cpp_headers_named(written)
+                if dotted.endswith(written)
+            ]
+            found = (
+                module_qns[_nearest_header(matches, includer)] if matches else target
+            )
+            self._cpp_angle_headers[key] = found
+        return found
+
+    def _cpp_headers_named(self, written: str) -> list[tuple[str, str]]:
+        if self._cpp_headers_by_name is None:
+            self._cpp_headers_by_name = {}
+            for rel in self._cpp_module_qns():
+                if rel.endswith(cs.CPP_EXTENSIONS):
+                    dotted = f"{cs.SEPARATOR_DOT}{_dotted_include_path(rel)}"
+                    self._cpp_headers_by_name.setdefault(
+                        _file_segments(dotted), []
+                    ).append((dotted, rel))
+        return self._cpp_headers_by_name.get(_file_segments(written), [])
+
+    def _resolve_cpp_include_target(
+        self, include_path: str, module_qn: str
+    ) -> str | None:
+        """Resolve a quoted #include to the module qn of a real repo file.
+
+        Tries the includer's directory, then the repo root, then a unique
+        path-suffix match (covers -I style includes written relative to a
+        source root). Returns None for headers outside the repo.
+        """
+        module_qns = self._cpp_module_qns()
         normalized = os.path.normpath(include_path).replace(os.sep, cs.SEPARATOR_SLASH)
 
         includer_rel = self._cpp_qn_to_rel.get(module_qn)
@@ -10679,28 +10888,19 @@ class ImportProcessor:
             candidate = os.path.normpath(
                 str(Path(includer_rel).parent / normalized)
             ).replace(os.sep, cs.SEPARATOR_SLASH)
-            if qn := self._cpp_module_qn_map.get(candidate):
+            if qn := module_qns.get(candidate):
                 return qn
 
-        if qn := self._cpp_module_qn_map.get(normalized):
+        if qn := module_qns.get(normalized):
             return qn
 
         suffix = f"{cs.SEPARATOR_SLASH}{normalized}"
-        matches = sorted(rel for rel in self._cpp_module_qn_map if rel.endswith(suffix))
+        matches = sorted(rel for rel in module_qns if rel.endswith(suffix))
         if not matches:
             return None
         if len(matches) > 1 and includer_rel is not None:
-            # Prefer, deterministically, the header sharing the longest path prefix
-            # with the includer (the same source tree). commonpath (not
-            # commonprefix) so sibling dirs with a shared name prefix (src/ast vs
-            # src/ast_new) rank by whole components.
-            matches.sort(
-                key=lambda rel: (
-                    -len(os.path.commonpath([rel, includer_rel])),
-                    rel,
-                )
-            )
-        return self._cpp_module_qn_map[matches[0]]
+            return module_qns[_nearest_header(matches, includer_rel)]
+        return module_qns[matches[0]]
 
     def cpp_included_file(
         self, include_path: str, module_qn: str
@@ -11027,7 +11227,6 @@ class ImportProcessor:
         # files resolve to a project-internal module qn. A `part of my.library;`
         # directive names a dotted library, not a file, so it has no URI and is
         # skipped.
-        prefixes: set[str] = set()
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
             uri = dart_extract_uri(import_node)
             if not uri:
@@ -11051,7 +11250,6 @@ class ImportProcessor:
                     self._bind_dart_import_prefix(
                         module_qn, prefix, full_name, import_node, uri
                     )
-                    prefixes.add(prefix)
                 else:
                     self._record_dart_unprefixed(module_qn, import_node, full_name)
         # A local or parameter of the same name SHADOWS the prefix inside its
@@ -11059,10 +11257,10 @@ class ImportProcessor:
         # local_var_types, so the type map cannot answer this. The binding is
         # syntactic, so record its span here and let the fold check the call
         # site against it (issue #2033).
-        if root_node is not None and prefixes:
-            self.dart_prefix_shadows[module_qn] = dart_binding_spans(
-                root_node, frozenset(prefixes)
-            )
+        if root_node is not None:
+            # Parameters and closures shadow bare function names as well
+            # as prefixes. The whole file includes signature/body siblings.
+            self.dart_prefix_shadows[module_qn] = dart_binding_spans(root_node)
 
     def _record_dart_unprefixed(
         self, module_qn: str, directive: Node, full_name: str
@@ -11124,7 +11322,7 @@ class ImportProcessor:
         # PR #2040).
         self.dart_import_aliases.setdefault(module_qn, {}).setdefault(
             prefix, []
-        ).append(full_name)
+        ).append(DartDirective(full_name, dart_combinators(import_node)))
         # An alias must not clobber a key another import already
         # owns: `import 'helper.dart'; import 'other.dart' as helper;`
         # would otherwise drop the first import entirely, since the
@@ -11694,6 +11892,98 @@ class ImportProcessor:
             dotted_l == prefix or dotted_l.startswith(prefix + cs.SEPARATOR_DOT)
             for prefix in prefixes
         )
+
+    def _update_lua_tables(
+        self,
+        imports: dict[str, str | None],
+        name: str,
+        value: Node | None,
+        module_qn: str,
+    ) -> None:
+        """Note the module a chunk name holds, or None when a call made its
+        value: what that call returns is not known."""
+        if value and (required := self.lua_require_module(value, module_qn)):
+            imports[name] = required
+        elif lua_utils.is_unknown_result(value):
+            imports[name] = None
+        else:
+            imports.pop(name, None)
+
+    def _record_lua_aliases(self, root: Node, module_qn: str) -> None:
+        # The other module may sort later. Keep the source name and look
+        # up the table it returns only after all files have been scanned.
+        aliases: dict[str, LuaMemberAlias] = {}
+        # The fields that hold a function written at that field.
+        declared: set[str] = set()
+        # A require inside a function never redirects a chunk-level copy.
+        imports: dict[str, str | None] = {}
+        writes = lua_utils.chunk_writes(root)
+        pending = next(writes, None)
+        for members in lua_utils.member_statements(root):
+            while pending and pending[0] <= members[0][1].start_byte:
+                self._update_lua_tables(imports, pending[1], pending[2], module_qn)
+                pending = next(writes, None)
+            # Every value is read before any field of the statement is written.
+            targets = [
+                self._stored_lua_alias(
+                    self._lua_alias_target(value, module_qn, imports), aliases, declared
+                )
+                for _, value in members
+            ]
+            for (key, value), target in zip(members, targets, strict=True):
+                aliases.pop(key, None)
+                declared.discard(key)
+                if target:
+                    aliases[key] = target
+                elif value.type in cs.SPEC_LUA_FUNCTION_TYPES:
+                    declared.add(key)
+        if aliases:
+            self.lua_member_aliases[module_qn] = aliases
+
+    @staticmethod
+    def _stored_lua_alias(
+        target: LuaMemberAlias | None,
+        aliases: Mapping[str, LuaMemberAlias],
+        declared: Collection[str],
+    ) -> LuaMemberAlias | None:
+        """What a copied field holds now: field assignment copies the function
+        currently stored there, not the name it was read by."""
+        if target is None or target.imported:
+            return target
+        return aliases.get(
+            target.name, target._replace(declared=target.name in declared)
+        )
+
+    def _lua_alias_target(
+        self, value: Node, module_qn: str, imports: Mapping[str, str | None]
+    ) -> LuaMemberAlias | None:
+        if value.type == cs.TS_LUA_IDENTIFIER and (name := safe_decode_text(value)):
+            return LuaMemberAlias(module_qn, name, False)
+        if value.type != cs.TS_DOT_INDEX_EXPRESSION:
+            return None
+        table = value.child_by_field_name(cs.TS_LUA_FIELD_TABLE)
+        member = safe_decode_text(value.child_by_field_name(cs.FIELD_FIELD))
+        if table is None or not member:
+            return None
+        if table.type == cs.TS_LUA_IDENTIFIER and (owner := safe_decode_text(table)):
+            if owner in imports:
+                imported = imports[owner]
+                return LuaMemberAlias(imported, member, True) if imported else None
+            return LuaMemberAlias(
+                module_qn, f"{owner}{cs.SEPARATOR_DOT}{member}", False
+            )
+        if required := self.lua_require_module(table, module_qn):
+            return LuaMemberAlias(required, member, True)
+        return None
+
+    def lua_require_module(self, value: Node, module_qn: str) -> str | None:
+        if (
+            value.type == cs.TS_LUA_FUNCTION_CALL
+            and self._lua_is_require_call(value)
+            and (path := self._lua_extract_require_arg(value))
+        ):
+            return self._resolve_lua_module_path(path, module_qn)
+        return None
 
     def _lua_is_require_call(self, call_node: Node) -> bool:
         first_child = call_node.children[0] if call_node.children else None

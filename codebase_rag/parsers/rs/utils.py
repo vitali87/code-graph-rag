@@ -14,6 +14,9 @@ from ..utils import safe_decode_text
 # wrapper is conditional and no single target speaks for it.
 _RS_PATH_ATTRIBUTE = re.compile(r'^#\[\s*path\s*=\s*"([^"]+)"\s*\]$')
 
+# A lifetime, a path or number, or one mark of punctuation.
+_TYPE_TOKEN = re.compile(r"'\w+|[\w:]+|[^\w\s]")
+
 
 def path_attribute_target(decorators: Iterable[object]) -> str | None:
     """The file a `#[path = "..."]` attribute points the declaration at."""
@@ -232,20 +235,16 @@ def _impl_type_node_name(type_node: Node) -> tuple[bool, str | None]:
     # (decided, name) for one impl target/trait type node; not decided means
     # the node carries no name here and the caller keeps scanning.
     match type_node.type:
-        case cs.TS_RS_REFERENCE_TYPE | cs.TS_RS_POINTER_TYPE:
+        case cs.TS_RS_REFERENCE_TYPE | cs.TS_RS_POINTER_TYPE | cs.TS_GENERIC_TYPE:
             # `impl Serializer for &'a mut Ser` is on `Ser`: the reference only
             # changes how `self` is held. Skipping it dropped every method of
             # serde's Serializer/Deserializer impls (issue #3175).
             inner = type_node.child_by_field_name(cs.FIELD_TYPE)
             return _impl_type_node_name(inner) if inner is not None else (False, None)
-        case cs.TS_GENERIC_TYPE:
-            ident = next(
-                (c for c in type_node.children if c.type == cs.TS_TYPE_IDENTIFIER),
-                None,
-            )
-            return ident is not None, safe_decode_text(ident) if ident else None
         case cs.TS_TYPE_IDENTIFIER | cs.TS_RS_PRIMITIVE_TYPE:
             return True, safe_decode_text(type_node)
+        case cs.TS_RS_ARRAY_TYPE | cs.TS_RS_TUPLE_TYPE:
+            return True, _aggregate_impl_name(type_node)
         case cs.TS_RS_SCOPED_TYPE_IDENTIFIER:
             name = next(
                 (
@@ -264,7 +263,7 @@ def extract_return_type_name(func_node: Node, impl_target: str | None) -> str | 
     # Bare name of a Rust fn's return type, for chained-call and `let x =
     # Type::assoc()` resolution: `Self` -> the impl target, `Result<T>`/`Option<T>`
     # -> their inner `T` (what a `?`/`.unwrap()` yields), a scoped type -> its last
-    # segment. Returns None when no return type.
+    # segment unless that would confuse a conversion with a return of Self.
     return_type = func_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
     if return_type is None:
         return None
@@ -307,8 +306,15 @@ def _rust_return_type_name(node: Node, impl_target: str | None) -> str | None:
         case cs.TS_GENERIC_TYPE:
             return _rust_generic_type_name(node, impl_target)
         case cs.TS_RS_SCOPED_TYPE_IDENTIFIER:
-            name_node = node.child_by_field_name(cs.FIELD_NAME)
-            return safe_decode_text(name_node) if name_node else None
+            name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+            written = safe_decode_text(node)
+            # A path of modules says which of several same-named types it is;
+            # `Self::Output` or `T::Item` is no path to a type of the graph.
+            if (impl_target and name == impl_target) or (
+                written and written[0].islower()
+            ):
+                return written
+            return name
         case cs.TS_RS_TUPLE_TYPE:
             inner = tuple_group_inner(node)
             return _rust_return_type_name(inner, impl_target) if inner else None
@@ -324,9 +330,14 @@ def _rust_return_type_name(node: Node, impl_target: str | None) -> str | None:
 
 def _rust_generic_type_name(node: Node, impl_target: str | None) -> str | None:
     outer = node.child_by_field_name(cs.FIELD_TYPE)
-    outer_name = _rust_return_type_name(outer, impl_target) if outer else None
-    if outer_name not in cs.RS_RETURN_STRIP_WRAPPERS:
-        return outer_name
+    written = _rust_return_type_name(outer, impl_target) if outer else None
+    # `std::io::Result<T>` wraps as `Result<T>` does.
+    outer_name = written.rpartition(cs.SEPARATOR_DOUBLE_COLON)[2] if written else None
+    if (
+        outer_name not in cs.RS_RETURN_STRIP_WRAPPERS
+        and outer_name not in cs.RS_GUARD_WRAPPERS
+    ):
+        return written
     # Result<T>/Option<T>/Arc<T>: the useful type is the inner argument.
     args = node.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS)
     if args is None:
@@ -334,7 +345,20 @@ def _rust_generic_type_name(node: Node, impl_target: str | None) -> str | None:
     inner = next(
         (c for c in args.children if c.type in cs.RS_RETURN_TYPE_NODE_TYPES), None
     )
-    return _rust_return_type_name(inner, impl_target) if inner else outer_name
+    result = _rust_return_type_name(inner, impl_target) if inner else outer_name
+    if result and outer_name in cs.RS_GUARD_WRAPPERS:
+        return f"{outer_name}<{result}>"
+    return result
+
+
+def _aggregate_impl_name(node: Node) -> str | None:
+    # An impl on [T; N] or (T,) needs its own caller for T::item in its
+    # methods, distinct from T's. A slice has no fixed length.
+    if node.type == cs.TS_RS_ARRAY_TYPE and not node.child_by_field_name("length"):
+        return None
+    if text := safe_decode_text(node):
+        return cs.CHAR_SPACE.join(text.split())
+    return None
 
 
 def extract_impl_target(impl_node: Node) -> str | None:
@@ -350,13 +374,18 @@ def extract_impl_target_path(impl_node: Node) -> str | None:
     is on."""
     if impl_node.type != cs.TS_IMPL_ITEM:
         return None
-    type_node = impl_node.child_by_field_name(cs.FIELD_TYPE)
+    return _written_type(impl_node.child_by_field_name(cs.FIELD_TYPE))
+
+
+def _written_type(type_node: Node | None) -> str | None:
     while type_node is not None and type_node.type in (
         cs.TS_GENERIC_TYPE,
         cs.TS_RS_REFERENCE_TYPE,
         cs.TS_RS_POINTER_TYPE,
     ):
         type_node = type_node.child_by_field_name(cs.FIELD_TYPE)
+    if type_node and type_node.type in (cs.TS_RS_ARRAY_TYPE, cs.TS_RS_TUPLE_TYPE):
+        return _aggregate_impl_name(type_node)
     if type_node is None or type_node.type not in (
         cs.TS_TYPE_IDENTIFIER,
         cs.TS_RS_SCOPED_TYPE_IDENTIFIER,
@@ -364,6 +393,95 @@ def extract_impl_target_path(impl_node: Node) -> str | None:
     ):
         return None
     return safe_decode_text(type_node) or None
+
+
+def associated_call(node: Node, call_name: str) -> tuple[str, str | None, str] | None:
+    """The type, optional trait and item of T::m or <Type as Trait>::m."""
+    if node.type == cs.TS_IDENTIFIER:
+        return _macro_associated_call(call_name)
+    callee = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    if callee and callee.type == cs.TS_GENERIC_FUNCTION:
+        callee = callee.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    if callee is None or callee.type != cs.TS_SCOPED_IDENTIFIER:
+        return None
+    path = callee.child_by_field_name(cs.TS_RS_FIELD_PATH)
+    item = safe_decode_text(callee.child_by_field_name(cs.FIELD_NAME))
+    if path and path.type == "bracketed_type":
+        path = next(iter(path.named_children), None)
+    if path is None or not item:
+        return None
+    if trait := path.child_by_field_name(cs.FIELD_ALIAS):
+        owner = _written_type(path.child_by_field_name(cs.FIELD_TYPE))
+        return owner or "", _written_type(trait) or "", item
+    if path.type not in (cs.TS_IDENTIFIER, cs.TS_TYPE_IDENTIFIER):
+        return None
+    name = safe_decode_text(path)
+    return (name, None, item) if name and name != cs.RS_SELF_TYPE else None
+
+
+def _macro_associated_call(call_name: str) -> tuple[str, str | None, str] | None:
+    # Inside a macro the callee comes from the reconstructed token path.
+    head, _, leaf = call_name.partition(cs.SEPARATOR_DOUBLE_COLON)
+    if head == cs.RS_SELF_TYPE or not (head.isidentifier() and leaf.isidentifier()):
+        return None
+    return head, None, leaf
+
+
+def _is_mutable_place(node: Node) -> bool:
+    """Whether what `node` names is written to, or borrowed by `&mut`."""
+    parent = node.parent
+    while parent is not None and (
+        parent.type in (cs.TS_PARENTHESIZED_EXPRESSION, cs.TS_RS_FIELD_EXPRESSION)
+        or (parent.type == cs.TS_RS_INDEX_EXPRESSION and node == parent.named_child(0))
+    ):
+        # `values[0].total = 1` writes through the indexed value.
+        node, parent = parent, parent.parent
+    if parent is None:
+        return False
+    if parent.type == cs.TS_RS_REFERENCE_EXPRESSION:
+        return any(c.type == cs.TS_RS_MUTABLE_SPECIFIER for c in parent.children)
+    return (
+        parent.type in (cs.TS_ASSIGNMENT_EXPRESSION, cs.TS_RS_COMPOUND_ASSIGNMENT)
+        and parent.child_by_field_name(cs.FIELD_LEFT) == node
+    )
+
+
+def operator_receiver(node: Node) -> tuple[str, str, str] | None:
+    """A simple value operand and the std::ops trait and method it selects."""
+    if node.type in (cs.TS_RS_INDEX_EXPRESSION, cs.TS_RS_UNARY_EXPRESSION):
+        operand = next(
+            (c for c in node.named_children if c.type != cs.TS_COMMENT), None
+        )
+    else:
+        operand = node.child_by_field_name(cs.FIELD_LEFT)
+    while operand and (
+        operand.type == cs.TS_PARENTHESIZED_EXPRESSION
+        or (
+            operand.type == cs.TS_RS_UNARY_EXPRESSION
+            and safe_decode_text(operand.child(0)) == cs.RS_DEREFERENCE
+        )
+    ):
+        operand = next(iter(operand.named_children), None)
+    if not operand or operand.type not in (cs.TS_IDENTIFIER, cs.TS_RS_SELF):
+        return None
+    name = safe_decode_text(operand)
+    trait = _operator_trait(node)
+    return (name, *trait) if name and trait else None
+
+
+def _operator_trait(node: Node) -> tuple[str, str] | None:
+    if node.type == cs.TS_RS_INDEX_EXPRESSION:
+        return cs.RS_INDEX_MUT_TRAIT if _is_mutable_place(node) else cs.RS_INDEX_TRAIT
+    token = node.child_by_field_name(cs.FIELD_OPERATOR) or next(
+        (c for c in node.children if not c.is_named), None
+    )
+    symbol = safe_decode_text(token) or ""
+    match node.type:
+        case cs.TS_RS_UNARY_EXPRESSION:
+            return cs.RS_UNARY_OPERATOR_TRAITS.get(symbol)
+        case cs.TS_RS_COMPOUND_ASSIGNMENT:
+            return cs.RS_ASSIGN_OPERATOR_TRAITS.get(symbol)
+    return cs.RS_OPERATOR_TRAITS.get(symbol)
 
 
 def extract_impl_trait(impl_node: Node) -> str | None:
@@ -380,6 +498,62 @@ def extract_impl_trait(impl_node: Node) -> str | None:
     # simple name (issue #1080).
     path = extract_impl_trait_path(impl_node)
     return path.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1] if path else None
+
+
+def aggregate_impl_parameters(impl_node: Node) -> frozenset[str]:
+    """The parameters of an impl on an array or a tuple: `N` and `T` in
+    `impl<const N: usize, T> Value for [T; N]`."""
+    target = impl_node.child_by_field_name(cs.FIELD_TYPE)
+    params = impl_node.child_by_field_name(cs.TS_RS_TYPE_PARAMETERS)
+    if (
+        target is None
+        or params is None
+        or target.type not in (cs.TS_RS_ARRAY_TYPE, cs.TS_RS_TUPLE_TYPE)
+    ):
+        return frozenset()
+    names = (
+        safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))
+        for param in params.named_children
+        if param.type != cs.TS_RS_LIFETIME_PARAMETER
+    )
+    return frozenset(filter(None, names))
+
+
+def type_tokens(written: str) -> list[str]:
+    """The names, numbers and punctuation of a written type, lifetimes aside."""
+    return [token for token in _TYPE_TOKEN.findall(written) if token[0] != "'"]
+
+
+def aggregate_matches(
+    impl: Sequence[str], written: Sequence[str], parameters: frozenset[str]
+) -> bool:
+    """Whether `written` is the impl's type for some choice of its parameters."""
+    bound: dict[str, Sequence[str]] = {}
+    at = 0
+    for token in impl:
+        end = at + 1
+        if token in parameters:
+            depth = 0
+            end = at
+            while end < len(written) and (depth or written[end] not in ",;)]>"):
+                depth += (written[end] in "([<") - (written[end] in ")]>")
+                end += 1
+            if end == at or bound.setdefault(token, written[at:end]) != written[at:end]:
+                return False
+        elif at == len(written) or written[at] != token:
+            return False
+        at = end
+    return at == len(written)
+
+
+def borrowed_trait_argument(impl_node: Node) -> bool:
+    # An impl of Add<&T> can coexist with Add (the default is Self).
+    trait = impl_node.child_by_field_name(cs.FIELD_TRAIT)
+    args = trait.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS) if trait else None
+    if args is None:
+        return False
+    first = next((n for n in args.named_children if n.type != cs.TS_COMMENT), None)
+    return first is not None and first.type == cs.TS_RS_REFERENCE_TYPE
 
 
 def extract_impl_trait_path(impl_node: Node) -> str | None:
@@ -402,6 +576,12 @@ def extract_impl_trait_path(impl_node: Node) -> str | None:
 
 
 def extract_use_imports(use_node: Node) -> dict[str, str]:
+    if use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION:
+        name = safe_decode_text(use_node.child_by_field_name(cs.FIELD_NAME))
+        alias = safe_decode_text(use_node.child_by_field_name(cs.FIELD_ALIAS))
+        if name and name != cs.KEYWORD_SELF:
+            return {alias or name: name}
+        return {}
     if use_node.type != cs.TS_USE_DECLARATION:
         return {}
 
@@ -412,6 +592,160 @@ def extract_use_imports(use_node: Node) -> dict[str, str]:
         _process_use_tree(argument_node, "", imports)
 
     return imports
+
+
+def assigned_function_path(node: Node) -> Node | None:
+    if node.type in (cs.TS_RS_LET_DECLARATION, cs.TS_RS_FIELD_INITIALIZER):
+        value = node.child_by_field_name(cs.FIELD_VALUE)
+    elif node.type == cs.TS_ASSIGNMENT_EXPRESSION:
+        value = node.child_by_field_name(cs.FIELD_RIGHT)
+    else:
+        return None
+    if value is not None and value.type == cs.TS_GENERIC_FUNCTION:
+        value = value.child_by_field_name(cs.FIELD_FUNCTION)
+    return (
+        value
+        if value is not None
+        and value.type in (cs.TS_IDENTIFIER, cs.TS_SCOPED_IDENTIFIER)
+        else None
+    )
+
+
+def _pattern_binds(pattern: Node | None, name: str) -> bool:
+    pending = [pattern] if pattern is not None else []
+    while pending:
+        node = pending.pop()
+        if node.type in (cs.TS_IDENTIFIER, cs.TS_RS_SHORTHAND_FIELD_IDENTIFIER):
+            if safe_decode_text(node) == name:
+                return True
+        else:
+            pending.extend(node.named_children)
+    return False
+
+
+def _control_pattern_binds(parent: Node, child: Node, name: str) -> bool:
+    if parent.type == cs.TS_RS_FOR_EXPRESSION:
+        return child == parent.child_by_field_name(cs.FIELD_BODY) and _pattern_binds(
+            parent.child_by_field_name(cs.TS_FIELD_PATTERN), name
+        )
+    if parent.type not in (cs.TS_RS_IF_EXPRESSION, cs.TS_RS_WHILE_EXPRESSION):
+        return False
+    # Pattern variables are bound only in the successful branch, never
+    # in the expression being matched or in the else block.
+    body = (
+        cs.FIELD_CONSEQUENCE if parent.type == cs.TS_RS_IF_EXPRESSION else cs.FIELD_BODY
+    )
+    condition = parent.child_by_field_name(cs.TS_FIELD_CONDITION)
+    if child != parent.child_by_field_name(body) or condition is None:
+        return False
+    parts = (
+        condition.named_children
+        if condition.type == cs.TS_RS_LET_CHAIN
+        else [condition]
+    )
+    return any(
+        part.type == cs.TS_RS_LET_CONDITION
+        and _pattern_binds(part.child_by_field_name(cs.TS_FIELD_PATTERN), name)
+        for part in parts
+    )
+
+
+def path_is_local(site: Node, name: str) -> bool:
+    """A local can hide a bare fn item, but only after its initializer."""
+    return local_binder(site, name) is not None
+
+
+def local_binder(site: Node, name: str) -> Node | None:
+    """The `let`, parameter or pattern scope that binds `name` at `site`."""
+    if site.type != cs.TS_IDENTIFIER:
+        return None
+    child = site
+    while (parent := child.parent) is not None:
+        if binder := _binder_in(parent, child, name):
+            return binder
+        if parent.type == cs.TS_RS_FUNCTION_ITEM:
+            break
+        child = parent
+    return None
+
+
+def _binder_in(parent: Node, child: Node, name: str) -> Node | None:
+    """What binds `name` in `parent` for the code in its `child`."""
+    if _control_pattern_binds(parent, child, name):
+        return parent
+    match parent.type:
+        case cs.TS_RS_BLOCK:
+            return _earlier_let(child, name)
+        case cs.TS_RS_MATCH_ARM:
+            pattern = parent.child_by_field_name(cs.TS_FIELD_PATTERN)
+            return parent if _pattern_binds(pattern, name) else None
+        case cs.TS_RS_FUNCTION_ITEM | cs.TS_RS_CLOSURE_EXPRESSION:
+            return _binding_parameter(parent, name)
+    return None
+
+
+def _earlier_let(statement: Node, name: str) -> Node | None:
+    sibling = statement.prev_named_sibling
+    while sibling is not None:
+        if sibling.type == cs.TS_RS_LET_DECLARATION and _pattern_binds(
+            sibling.child_by_field_name(cs.TS_FIELD_PATTERN), name
+        ):
+            return sibling
+        sibling = sibling.prev_named_sibling
+    return None
+
+
+def _binding_parameter(function: Node, name: str) -> Node | None:
+    params = function.child_by_field_name(cs.KEY_PARAMETERS)
+    return next(
+        (
+            p
+            for p in (params.named_children if params else ())
+            if _pattern_binds(p.child_by_field_name(cs.TS_FIELD_PATTERN) or p, name)
+        ),
+        None,
+    )
+
+
+def is_borrowed(value: Node | None) -> bool | None:
+    """Whether an operand is a reference; None where the source does not say."""
+    while value is not None and value.type == cs.TS_PARENTHESIZED_EXPRESSION:
+        value = next(iter(value.named_children), None)
+    if value is None:
+        return None
+    if value.type in (cs.TS_RS_REFERENCE_EXPRESSION, cs.TS_RS_STRUCT_EXPRESSION):
+        return value.type == cs.TS_RS_REFERENCE_EXPRESSION
+    if value.type == cs.TS_RS_CALL_EXPRESSION:
+        # `Total(1)` builds a value; what another function gives is not known.
+        built = safe_decode_text(value.child_by_field_name(cs.FIELD_FUNCTION)) or ""
+        name = built.rpartition(cs.SEPARATOR_DOUBLE_COLON)[2]
+        return False if name[:1].isupper() else None
+    binder = local_binder(value, safe_decode_text(value) or "")
+    # A pattern that takes a value apart changes what its names borrow.
+    if binder is None or binder.child_by_field_name(cs.TS_FIELD_PATTERN) is None:
+        return None
+    pattern = binder.child_by_field_name(cs.TS_FIELD_PATTERN)
+    if pattern is None or pattern.type != cs.TS_IDENTIFIER:
+        return None
+    if declared := binder.child_by_field_name(cs.FIELD_TYPE):
+        return _is_reference_type(declared)
+    return is_borrowed(binder.child_by_field_name(cs.FIELD_VALUE))
+
+
+def _is_reference_type(declared: Node) -> bool | None:
+    if declared.type == cs.TS_RS_REFERENCE_TYPE:
+        return True
+    name = safe_decode_text(declared)
+    scope = declared.parent
+    while scope is not None and scope.type != cs.TS_RS_FUNCTION_ITEM:
+        scope = scope.parent
+    params = scope.child_by_field_name(cs.TS_RS_TYPE_PARAMETERS) if scope else None
+    generic = params is not None and any(
+        safe_decode_text(p.child_by_field_name(cs.FIELD_NAME)) == name
+        for p in params.named_children
+    )
+    # A type parameter can stand for a reference.
+    return None if generic else False
 
 
 def rust_use_scope(node: Node) -> tuple[Node | None, list[str] | None, bool]:

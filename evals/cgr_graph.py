@@ -244,12 +244,10 @@ _AFFECTED_CALLER_RELS = frozenset(
         cs.RelationshipType.IMPLEMENTS.value,
     }
 )
-# Labels CYPHER_FLOW_DEFINITIONS selects on.
-_FLOW_DEFINITION_LABELS = frozenset(
-    {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
+# Labels CYPHER_FLOW_DEFINITIONS and CYPHER_FLOW_CALLABLES select on.
+_FLOW_CALLABLE_LABELS = frozenset(
+    {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value, cs.NodeLabel.CLASS.value}
 )
-# Labels CYPHER_FLOW_CALLABLES selects on (functions, methods, classes).
-_FLOW_CALLABLE_LABELS = _FLOW_DEFINITION_LABELS | frozenset({cs.NodeLabel.CLASS.value})
 # Labels CYPHER_PROJECT_ROUTE_HANDLERS selects on.
 _ROUTE_HANDLER_LABELS = frozenset(
     {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
@@ -693,6 +691,8 @@ class _StatefulIngestor:
                             cs.KEY_PATH: _str(caller.get(cs.KEY_PATH)),
                             cs.KEY_URL: url,
                         }
+                        if not direct:
+                            row[cs.KEY_DIRECTION] = inbound[2]
                         key = tuple(str(row[k]) for k in sorted(row))
                         if key not in seen:
                             seen.add(key)
@@ -1208,6 +1208,9 @@ class _StatefulIngestor:
                 {
                     cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
                     cs.KEY_LAST_SYNCED_AT: _result(props.get(cs.KEY_LAST_SYNCED_AT)),
+                    cs.KEY_CALL_PASS_FAILURES: _result(
+                        props.get(cs.KEY_CALL_PASS_FAILURES)
+                    ),
                 }
                 for (label, _uid), props in self.nodes.items()
                 if label == cs.NodeLabel.PROJECT.value
@@ -1484,6 +1487,18 @@ class _StatefulIngestor:
         raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
         paths = set(raw_paths) if isinstance(raw_paths, list) else set()
         module = cs.NodeLabel.MODULE.value
+        if query == cq.CYPHER_DELTA_HTTP_ROUTES:
+            return [
+                {
+                    cs.KEY_HANDLER: _str(handler),
+                    cs.KEY_ENDPOINT: _str(props.get(cs.KEY_NAME)),
+                }
+                for _, handler, rel, label, resource in self.edges
+                if rel == cs.RelationshipType.EXPOSES
+                and _str(handler).startswith(prefix)
+                and (props := self.nodes.get((label, resource)))
+                and props.get(cs.KEY_KIND) == "ENDPOINT"
+            ]
         if query == cq.CYPHER_DELTA_CALLERS_OF:
             raw_qns = params.get(cs.KEY_QNS)
             return self._delta_callers_of(
@@ -1650,6 +1665,7 @@ class _StatefulIngestor:
                 | cq.CYPHER_DELTA_MODULE_IMPORTERS
                 | cq.CYPHER_DELTA_BASES
                 | cq.CYPHER_DELTA_CALLERS_OF
+                | cq.CYPHER_DELTA_HTTP_ROUTES
                 | cq.CYPHER_DELTA_REMOTE_CALLERS_OF
                 | cq.CYPHER_DELTA_REMOTE_DIRECT_CALLERS_OF
                 | cq.CYPHER_DELTA_RUST_MODULES
@@ -1659,6 +1675,22 @@ class _StatefulIngestor:
                 | cq.CYPHER_DEAD_CODE_RELS
             ):
                 return self._delta_rows(query, params or {})
+            case cq.CYPHER_PROJECT_CAPTURE:
+                name = _str((params or {}).get(cs.KEY_PROJECT_NAME))
+                project = self.nodes.get((cs.NodeLabel.PROJECT.value, name))
+                if project is None:
+                    return []
+                props = _result_props(project)
+                return [
+                    {
+                        key: props.get(key)
+                        for key in (
+                            cs.KEY_ROOT_PATH,
+                            cs.KEY_CAPTURED_RELATIONSHIPS,
+                            cs.KEY_PYTHON_FRONTEND,
+                        )
+                    }
+                ]
             case cq.CYPHER_PROJECT_ROOT_PATH:
                 return self._project_root_rows(params or {})
             case cq.CYPHER_GRAPH_NODE_EXISTS:
@@ -2628,6 +2660,12 @@ class _StatefulIngestor:
                 project_key = (cs.NodeLabel.PROJECT.value, params[cs.KEY_PROJECT_NAME])
                 if (project := self.nodes.get(project_key)) is not None:
                     project[cs.KEY_LAST_SYNCED_AT] = params[cs.KEY_LAST_SYNCED_AT]
+                    if (frontend := params.get(cs.KEY_PYTHON_FRONTEND)) is not None:
+                        project[cs.KEY_PYTHON_FRONTEND] = frontend
+                    if failed := params.get(cs.KEY_CALL_PASS_FAILURES):
+                        project[cs.KEY_CALL_PASS_FAILURES] = failed
+                    else:
+                        project.pop(cs.KEY_CALL_PASS_FAILURES, None)
             case cq.CYPHER_RELEASE_PROJECT_CLAIM:
                 self._release_project_claim(params or {})
             case cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES:
@@ -3438,14 +3476,14 @@ class _StatefulIngestor:
         ]
 
     def _flow_definition_rows(self, prefix: str) -> list[ResultRow]:
-        """CYPHER_FLOW_DEFINITIONS: the path and name of each function or
-        method."""
+        """CYPHER_FLOW_DEFINITIONS: the path and name of each function,
+        method or class."""
         rows: set[tuple[str, str]] = set()
         for (label, uid), props in self.nodes.items():
             path = props.get(cs.KEY_PATH)
             name = props.get(cs.KEY_NAME)
             if (
-                label in _FLOW_DEFINITION_LABELS
+                label in _FLOW_CALLABLE_LABELS
                 and isinstance(path, str)
                 and isinstance(name, str)
                 and str(_text(uid)).startswith(prefix)

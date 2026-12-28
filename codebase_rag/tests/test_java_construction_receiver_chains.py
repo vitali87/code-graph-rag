@@ -19,6 +19,25 @@ from codebase_rag.tests.conftest import create_and_run_updater, get_relationship
 
 _J = "src/main/java/"
 _FILES = {
+    _J + "web/Request.java": """package web;
+public class Request {
+    public static Builder builder() { return new Builder(); }
+    public static class Builder {
+        public Builder url(String u) { return this; }
+        public Builder header(String key, String value) { return this; }
+        public Request build() { return new Request(); }
+    }
+    public String url() { return ""; }
+}
+""",
+    _J + "app/Client.java": """package app;
+import web.Request;
+public class Client {
+    public String fetch() {
+        return Request.builder().url("x").header("a", "b").build().url();
+    }
+}
+""",
     _J + "other/Maker.java": (
         "package other;\n\npublic class Maker {\n"
         "    public Thing make() {\n        return new Thing();\n    }\n}\n"
@@ -140,4 +159,16 @@ def test_qualified_construction_receiver_and_untyped_negative(
     # Negative: untyped enclosing receiver never binds imported other.Inner.
     assert "other.Inner.Inner.m()" not in {
         callee for callee, _ in calls.get("app.Qualified.Qualified.untyped()", set())
+    }
+
+
+def test_returns_from_nested_builder_methods_keep_the_chain(
+    calls: dict[str, set[tuple[str, str]]],
+) -> None:
+    assert calls.get("app.Client.Client.fetch()") == {
+        ("web.Request.Request.builder()", _EXACT),
+        ("web.Request.Request.Builder.url(String)", _EXACT),
+        ("web.Request.Request.Builder.header(String,String)", _EXACT),
+        ("web.Request.Request.Builder.build()", _EXACT),
+        ("web.Request.Request.url()", _EXACT),
     }

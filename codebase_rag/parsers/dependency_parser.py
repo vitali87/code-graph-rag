@@ -12,6 +12,7 @@ from .. import constants as cs
 from ..models import Dependency
 from ..types_defs import JsonValue
 from ..utils import safe_xml
+from .jvm_manifests import BuildFiles, ParsedBuildFiles, read_jvm_dependencies
 
 _REQUIREMENTS_COMMENT = re.compile(cs.REQUIREMENTS_COMMENT_PATTERN)
 
@@ -288,12 +289,7 @@ class PackageJsonParser(DependencyParser):
 
         dependencies.extend(
             Dependency(dep_name, _version(dep_spec))
-            for key in (
-                cs.DEP_KEY_DEPENDENCIES,
-                "devDependencies",
-                "peerDependencies",
-                "optionalDependencies",
-            )
+            for key in cs.PACKAGE_JSON_DEP_KEYS
             for dep_name, dep_spec in _table(data.get(key)).items()
         )
 
@@ -484,8 +480,23 @@ class _PubspecScanner:
         return Dependency(name, spec.strip()) if name else None
 
 
-def _parser_for(file_path: Path, root: Path | None) -> DependencyParser | None:
+class JvmManifestParser(DependencyParser):
+    __slots__ = ("files",)
+    failure_message = "Error parsing JVM build manifest {path}: {error}"
+
+    def __init__(self, files: BuildFiles) -> None:
+        self.files = files
+
+    def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
+        dependencies.extend(read_jvm_dependencies(file_path, self.files))
+
+
+def _parser_for(
+    file_path: Path, root: Path | None, files: BuildFiles
+) -> DependencyParser | None:
     match file_path.name.lower():
+        case name if name in cs.JVM_MANIFESTS:
+            return JvmManifestParser(files)
         case "pyproject.toml":
             return PyProjectTomlParser()
         case _ if is_requirements_manifest(file_path):
@@ -508,10 +519,27 @@ def _parser_for(file_path: Path, root: Path | None) -> DependencyParser | None:
             return None
 
 
-def read_manifest(file_path: Path, root: Path | None = None) -> ManifestParse:
+def read_manifest(
+    file_path: Path,
+    repo_path: Path | None = None,
+    *,
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
+    parsed: ParsedBuildFiles | None = None,
+) -> ManifestParse:
     """What the manifest declares; one that includes others reads only those
-    under `root`, the repository."""
-    parser = _parser_for(file_path, root)
+    under `repo_path`, the repository. A run that passes one `parsed` to every
+    read parses a build file that many modules share once."""
+    parser = _parser_for(
+        file_path,
+        repo_path,
+        BuildFiles(
+            repo_path or file_path.parent,
+            exclude_paths,
+            unignore_paths,
+            parsed or ParsedBuildFiles(),
+        ),
+    )
     return parser.read(file_path) if parser else ManifestParse([])
 
 

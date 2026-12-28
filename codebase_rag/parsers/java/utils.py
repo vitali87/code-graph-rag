@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from tree_sitter import Node
 
@@ -15,16 +15,11 @@ from ...types_defs import (
     JavaMethodInfo,
     JavaMethodReferenceParts,
 )
+from ..type_bounds import scoped_extends_bound
 from ..utils import safe_decode_text
 
 if TYPE_CHECKING:
     from ...types_defs import ASTCacheProtocol
-
-
-class ClassContext(NamedTuple):
-    module_qn: str
-    target_class_name: str
-    root_node: Node
 
 
 def get_root_node_from_module_qn(
@@ -45,27 +40,6 @@ def get_root_node_from_module_qn(
     return root_node
 
 
-def get_class_context_from_qn(
-    class_qn: str,
-    module_qn_to_file_path: dict[str, Path],
-    ast_cache: ASTCacheProtocol,
-) -> ClassContext | None:
-    parts = class_qn.split(cs.SEPARATOR_DOT)
-    if len(parts) < 2:
-        return None
-
-    module_qn = cs.SEPARATOR_DOT.join(parts[:-1])
-    target_class_name = parts[-1]
-
-    root_node = get_root_node_from_module_qn(
-        module_qn, module_qn_to_file_path, ast_cache, min_parts=1
-    )
-    if root_node is None:
-        return None
-
-    return ClassContext(module_qn, target_class_name, root_node)
-
-
 def extract_package_name(package_node: ASTNode) -> str | None:
     if package_node.type != cs.TS_PACKAGE_DECLARATION:
         return None
@@ -78,6 +52,24 @@ def extract_package_name(package_node: ASTNode) -> str | None:
         ),
         None,
     )
+
+
+def declared_package(root: ASTNode) -> str:
+    for child in root.children:
+        if child.type == cs.TS_PACKAGE_DECLARATION:
+            return extract_package_name(child) or ""
+    return ""
+
+
+def package_member(package: str, name: str) -> str:
+    return f"{package}{cs.SEPARATOR_DOT}{name}" if package else name
+
+
+def package_member_key(package: str, name: str) -> str:
+    """What a file waiting for a type of its package waits on. The default
+    package's key starts with a dot, so it is no simple name: a file that
+    already declared `Helper` still offers it when its package goes."""
+    return f"{package}{cs.SEPARATOR_DOT}{name}"
 
 
 def _extract_superclass(class_node: ASTNode) -> str | None:
@@ -288,6 +280,12 @@ _JAVA_NOT_ELEMENT_TYPES = frozenset(
 )
 
 
+def formal_parameter_type(parameter: ASTNode) -> tuple[str | None, ASTNode]:
+    """The type used for instance lookup, leaving the declared signature intact."""
+    name = safe_decode_text(parameter.child_by_field_name(cs.FIELD_TYPE))
+    return scoped_extends_bound(parameter, name) if name else (None, parameter)
+
+
 def spread_element_type_node(spread_node: ASTNode) -> ASTNode | None:
     """The element-type node of a `spread_parameter`, whatever its shape."""
     # `children`, not `named_children`: the lightweight node doubles the Java
@@ -392,6 +390,14 @@ def _main_candidate_arity(node: ASTNode) -> int | None:
     if not params:
         return 0
     return 1 if len(params) == 1 and _is_string_array_param(params[0]) else None
+
+
+def java_signature_nodes_accept(method: ASTNode, arg_count: int) -> bool:
+    """Whether a method declaration takes `arg_count` arguments."""
+    params = _formal_params(method)
+    if params and params[-1].type == cs.TS_SPREAD_PARAMETER:
+        return arg_count >= len(params) - 1
+    return arg_count == len(params)
 
 
 def _formal_params(node: ASTNode) -> list[ASTNode]:
@@ -652,13 +658,9 @@ def extract_method_call_info(call_node: ASTNode) -> JavaMethodCallInfo | None:
     if object_node := call_node.child_by_field_name(cs.TS_FIELD_OBJECT):
         obj = _receiver_text(object_node)
 
-    arguments = 0
-    if args_node := call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS):
-        arguments = sum(
-            1 for child in args_node.children if child.type not in cs.DELIMITER_TOKENS
-        )
-
-    return JavaMethodCallInfo(name=name, object=obj, arguments=arguments)
+    return JavaMethodCallInfo(
+        name=name, object=obj, arguments=argument_count(call_node)
+    )
 
 
 def enum_constants(enum_node: ASTNode) -> list[ASTNode]:
@@ -726,16 +728,21 @@ def this_constructor_invocation(ctor_node: ASTNode) -> ASTNode | None:
     return first if keyword is not None and keyword.type == cs.TS_THIS else None
 
 
-def argument_count(node: ASTNode) -> int:
+def argument_nodes(node: ASTNode) -> list[ASTNode]:
+    """The arguments a call or creation writes, in order."""
     # A comment between arguments is a named child of the list, not an argument.
     args_node = node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
     if args_node is None:
-        return 0
-    return sum(
-        1
+        return []
+    return [
+        child
         for child in args_node.named_children
         if child.type not in (cs.TS_LINE_COMMENT, cs.TS_BLOCK_COMMENT)
-    )
+    ]
+
+
+def argument_count(node: ASTNode) -> int:
+    return len(argument_nodes(node))
 
 
 def accepts_argument_count(callable_node: ASTNode, arg_count: int) -> bool:

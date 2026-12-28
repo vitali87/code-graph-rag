@@ -389,7 +389,9 @@ def _java_members(body: Node) -> list[Node]:
 # language does.
 
 _JS_KEYWORDS = frozenset({cs.TS_STATIC})
-_TS_KEYWORDS = frozenset({cs.TS_STATIC, "readonly", "abstract", "declare", "override"})
+_TS_KEYWORDS = frozenset(
+    {cs.TS_STATIC, "readonly", "abstract", cs.TS_DECLARE, "override"}
+)
 _TS_PARAMETER_TYPES = frozenset({"required_parameter", "optional_parameter"})
 
 
@@ -779,7 +781,7 @@ _DART_NAME_LISTS = frozenset(
     {cs.TS_DART_INITIALIZED_IDENTIFIER_LIST, "static_final_declaration_list"}
 )
 _DART_NAME_ENTRIES = frozenset(
-    {cs.TS_DART_INITIALIZED_IDENTIFIER, "static_final_declaration"}
+    {cs.TS_DART_INITIALIZED_IDENTIFIER, cs.TS_DART_STATIC_FINAL_DECLARATION}
 )
 
 
@@ -862,7 +864,9 @@ _SCALA_FIELD_MEMBERS = frozenset(
 
 def scala_declared_fields(class_node: Node) -> list[DeclaredField]:
     out: list[DeclaredField] = _scala_constructor_fields(class_node)
-    body = next((c for c in class_node.children if c.type == "template_body"), None)
+    body = next(
+        (c for c in class_node.children if c.type == cs.TS_SCALA_TEMPLATE_BODY), None
+    )
     if body is None:
         return out
     for member in body.children:

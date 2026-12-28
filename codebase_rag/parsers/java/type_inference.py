@@ -10,13 +10,16 @@ from ...types_defs import (
     FunctionLocation,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
+    JavaSupertypes,
     LanguageQueries,
     SimpleNameLookup,
+    SpanBinding,
 )
 from ..frontends.protocol import CallSiteKey, ResolvedCallSite
 from ..import_processor import ImportProcessor
 from ..semantic_call_join import call_site_key, resolve_call_site
 from ..utils import safe_decode_text
+from .lambda_parameters import inferred_lambda_parameters
 from .method_resolver import JavaMethodResolverMixin
 from .type_resolver import JavaClassHeaders, JavaTypeResolverMixin
 from .utils import find_package_start_index
@@ -126,6 +129,17 @@ def _children_of_type(parents: list[ASTNode], node_type: str) -> list[ASTNode]:
     ]
 
 
+def _lambdas_in(root: ASTNode) -> list[ASTNode]:
+    found: list[ASTNode] = []
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        if current.type == cs.TS_JAVA_LAMBDA_EXPRESSION:
+            found.append(current)
+        pending.extend(reversed(current.named_children))
+    return found
+
+
 class JavaTypeInferenceEngine(
     JavaTypeResolverMixin,
     JavaVariableAnalyzerMixin,
@@ -155,6 +169,9 @@ class JavaTypeInferenceEngine(
         "_class_methods",
         "_supertype_walks",
         "_return_types",
+        "_candidate_parameters",
+        "_spread_supertypes",
+        "_declared_fqns",
         "_type_variables",
     )
 
@@ -217,23 +234,29 @@ class JavaTypeInferenceEngine(
 
         self._lookup_cache: dict[str, str | None] = {}
         self._lookup_in_progress: set[str] = set()
+        self._declared_fqns: dict[str, str] = {}
         self._class_headers: dict[Path, JavaClassHeaders] = {}
         self._class_methods: dict[str, dict[str, list[tuple[str, str]]]] = {}
         self._supertype_walks: dict[str, tuple[str, ...]] = {}
         # {(class qn, method, parameter types): its return type, or None}.
         # Kafka's client module asks for 4,352 of them 144,687 times.
         self._return_types: dict[tuple[str, str, tuple[str, ...]], str | None] = {}
+        self._candidate_parameters: dict[str, tuple[str | None, ...]] = {}
+        self._spread_supertypes: dict[str, JavaSupertypes] = {}
         self._type_variables: dict[str, frozenset[str]] = {}
 
         self._fqn_to_module_qn: dict[str, list[str]] = self._build_fqn_lookup_map()
 
     def reset_resolution_memos(self) -> None:
         # A file re-parsed since the last call pass has a new tree to read
-        # its class headers and implemented interfaces from.
+        # its package, class headers and implemented interfaces from.
+        self._declared_fqns.clear()
         self._class_headers.clear()
         self._class_methods.clear()
         self._supertype_walks.clear()
         self._return_types.clear()
+        self._candidate_parameters.clear()
+        self._spread_supertypes.clear()
         self._type_variables.clear()
 
     def resolve_java_call_site(
@@ -411,27 +434,40 @@ class JavaTypeInferenceEngine(
             if lam.type == cs.TS_JAVA_LAMBDA_EXPRESSION:
                 self._bind_lambda_parameters(lam, types, module_qn)
 
+    def _lambda_declarations(self, lam: ASTNode, module_qn: str) -> dict[str, str]:
+        types: dict[str, str] = {}
+        self._analyze_java_parameters(lam, types, module_qn)
+        inferred = inferred_lambda_parameters(
+            lam, lambda written: self._is_library_type(written, module_qn)
+        )
+        for name, element in inferred.items():
+            types[name] = (
+                self._resolve_java_type_name(
+                    safe_decode_text(element) or "", module_qn, element
+                )
+                if element
+                else cs.UNTYPED_SPAN_BINDING
+            )
+        return types
+
+    def lambda_bindings(self, caller: ASTNode, module_qn: str) -> list[SpanBinding]:
+        # Sibling lambdas can reuse a name with unrelated types. Bind even
+        # an untyped parameter so the caller's field cannot type its calls.
+        bindings: list[SpanBinding] = []
+        for lam in _lambdas_in(caller):
+            if body := lam.child_by_field_name(cs.FIELD_BODY):
+                for name, bound in self._lambda_declarations(lam, module_qn).items():
+                    bindings.append((body.start_byte, body.end_byte, name, bound))
+        return bindings
+
     def _bind_lambda_parameters(
         self, lam: ASTNode, types: dict[str, str], module_qn: str
     ) -> None:
-        params = lam.child_by_field_name(cs.FIELD_PARAMETERS)
-        if params is None:
-            return
-        # `x -> ...` and `(x, y) -> ...` leave the type to inference, which
-        # this pass cannot do: the name is unknown rather than a field's.
-        untyped = (
-            [params]
-            if params.type == cs.TS_IDENTIFIER
-            else [
-                child
-                for child in params.named_children
-                if child.type == cs.TS_IDENTIFIER
-            ]
-        )
-        for name_node in untyped:
-            if name := safe_decode_text(name_node):
+        for name, bound in self._lambda_declarations(lam, module_qn).items():
+            if bound == cs.UNTYPED_SPAN_BINDING:
                 types.pop(name, None)
-        self._analyze_java_parameters(lam, types, module_qn)
+            else:
+                types[name] = bound
 
     def resolve_java_method_call(
         self,

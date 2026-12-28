@@ -186,6 +186,10 @@ def _c_get_name(node: Node) -> str | None:
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         if name_node and name_node.text:
             return decode_node_text(name_node.text)
+
+        from .parsers.cpp import utils as cpp_utils
+
+        return cpp_utils.anonymous_typedef_name(node)
     elif node.type == cs.TS_CPP_FUNCTION_DEFINITION:
         declarator = node.child_by_field_name(cs.FIELD_DECLARATOR)
         declarator = _c_unwrap_declarator(declarator)
@@ -213,13 +217,14 @@ def _cpp_get_name(node: Node) -> str | None:
             return name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         return name
     if node.type in cs.CPP_NAME_NODE_TYPES:
+        from .parsers.cpp import utils as cpp_utils
+
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         if name_node and name_node.text:
             # A specialization's `Box<T, int>` is rendered from its tokens,
             # so it stays one line and free of `.` (issue #2434).
-            from .parsers.cpp import utils as cpp_utils
-
             return cpp_utils.type_name_text(name_node)
+        return cpp_utils.anonymous_typedef_name(node)
     elif node.type == cs.TS_CPP_FUNCTION_DEFINITION:
         declarator = node.child_by_field_name(cs.FIELD_DECLARATOR)
         if declarator and declarator.type == cs.TS_CPP_FUNCTION_DECLARATOR:
@@ -767,6 +772,10 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
             function: (generic_function) @name) @call
         (macro_invocation
             macro: (identifier) @name) @call
+        (binary_expression) @call
+        (unary_expression) @call
+        (compound_assignment_expr) @call
+        (index_expression) @call
         (token_tree
             (identifier) @name @call
             .
@@ -981,6 +990,7 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         (local_function_statement) @function
         (operator_declaration) @function
         (conversion_operator_declaration) @function
+        (indexer_declaration) @function
         (property_declaration) @function
         """,
         class_query="""
@@ -994,6 +1004,10 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         (invocation_expression) @call
         (object_creation_expression) @call
         (implicit_object_creation_expression) @call
+        (binary_expression) @call
+        (prefix_unary_expression) @call
+        (postfix_unary_expression) @call
+        (element_access_expression) @call
         """,
     ),
     cs.SupportedLanguage.DART: LanguageSpec(

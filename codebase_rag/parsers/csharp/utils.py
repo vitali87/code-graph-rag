@@ -1228,6 +1228,8 @@ def synthesize_method_name(method_node: Node) -> str | None:
     # which would collide with the constructor, so prefix `~`. Everything else
     # uses the plain `name` leaf. Kept identical to _csharp_get_name so the FQN
     # scope walk and the node qn agree.
+    if method_node.type == cs.TS_CSHARP_INDEXER_DECLARATION:
+        return cs.CSHARP_INDEXER_METHOD
     if method_node.type in (
         cs.TS_CSHARP_OPERATOR_DECLARATION,
         cs.TS_CSHARP_CONVERSION_OPERATOR_DECLARATION,
@@ -1625,6 +1627,32 @@ def _type_values(type_node: Node) -> frozenset[str]:
     return frozenset(
         name for member in candidates for name in _value_names(member) if name
     )
+
+
+def assigned_method_group(node: Node) -> tuple[Node, str] | None:
+    if node.type == cs.TS_ASSIGNMENT_EXPRESSION:
+        operator = node.child_by_field_name(cs.FIELD_OPERATOR)
+        if safe_decode_text(operator) not in cs.CSHARP_DELEGATE_ASSIGNMENTS:
+            return None
+        rhs = node.child_by_field_name(cs.FIELD_RIGHT)
+    elif node.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
+        # The initializer has no field in tree-sitter-c-sharp.
+        values = [c for c in node.named_children if not c.is_extra]
+        rhs = values[-1] if len(values) > 1 else None
+    else:
+        return None
+    if rhs is None or rhs.type not in (
+        cs.TS_CSHARP_IDENTIFIER,
+        cs.TS_CSHARP_GENERIC_NAME,
+        cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION,
+    ):
+        return None
+    name = safe_decode_text(rhs)
+    if not name:
+        return None
+    if rhs.type == cs.TS_CSHARP_IDENTIFIER and binds_value(rhs, name):
+        return None
+    return rhs, strip_generic_arguments(name)
 
 
 def binds_value(site: Node, name: str) -> bool:

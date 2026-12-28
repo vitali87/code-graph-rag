@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -12,12 +12,14 @@ from ... import logs as ls
 from ...decorators import depth_exhausted, depth_guard, recursion_guard
 from ...types_defs import ASTNode, SpanBinding
 from ...utils.path_utils import cached_relative_path
+from ..type_guards import java_pattern
 from ..utils import conflicting_declaration_spans, local_write_spans, safe_decode_text
 from .utils import (
     extract_class_info,
     extract_field_info,
     extract_method_call_info,
     find_package_start_index,
+    formal_parameter_type,
     get_root_node_from_module_qn,
     spread_element_type_node,
 )
@@ -165,6 +167,14 @@ def _initializer_names_its_type(value_node: ASTNode) -> bool:
     return node is not None and node.type in _JAVA_TYPE_NAMING_INITIALIZERS
 
 
+def _is_unknown_type(resolved: str) -> bool:
+    """Whether a type name stayed bare: a type variable of the method called,
+    or a class that is neither in the project nor imported."""
+    return cs.SEPARATOR_DOT not in resolved and (
+        resolved.removesuffix(cs.JAVA_ARRAY_SUFFIX) not in cs.JAVA_PRIMITIVE_TYPES
+    )
+
+
 def _java_array_creation_type(expr_node: ASTNode) -> str | None:
     if base_type := _java_type_field_text(expr_node):
         return f"{base_type}{cs.JAVA_ARRAY_SUFFIX}"
@@ -172,6 +182,9 @@ def _java_array_creation_type(expr_node: ASTNode) -> str | None:
 
 
 # Methods and constructors, of the method itself or of a class nested in it.
+_JAVA_PATTERN_TYPES = frozenset(
+    {cs.TS_JAVA_INSTANCEOF, "type_pattern", "record_pattern_component"}
+)
 _JAVA_CALLABLE_TYPES = frozenset(
     {cs.TS_METHOD_DECLARATION, cs.TS_CONSTRUCTOR_DECLARATION}
 )
@@ -247,6 +260,11 @@ def _first_type_identifier_text(parent: ASTNode) -> str | None:
         ):
             return text
     return None
+
+
+def _pattern_bindings(node: ASTNode) -> Iterator[SpanBinding]:
+    if node.type in _JAVA_PATTERN_TYPES:
+        yield from java_pattern(node)
 
 
 class JavaVariableAnalyzerMixin:
@@ -334,6 +352,7 @@ class JavaVariableAnalyzerMixin:
         # Each node with the end of the body a write in it can affect: the
         # method's, or that of the class body or lambda nested in it, whose
         # code runs when it is called, if ever.
+        patterns: list[SpanBinding] = []
         pending = [(scope_node, scope_node.end_byte)]
         while pending:
             current, limit = pending.pop()
@@ -342,6 +361,12 @@ class JavaVariableAnalyzerMixin:
                 # to one is not a write to the enclosing method's local.
                 self._scoped_parameters(current, found)
             self._scoped_local(current, scope_node, found)
+            for start, end, name, written in _pattern_bindings(current):
+                # Treat the pattern as a local for the write pass too.
+                # Its scope ends at the edge of the matching arm.
+                found.setdefault(name, []).append((start, end, current))
+                bound = self._resolve_java_type_name(written, module_qn, current)
+                patterns.append((start, end, name, bound))
             if current.type == cs.TS_ASSIGNMENT_EXPRESSION and (
                 name := _assigned_local(current)
             ):
@@ -361,9 +386,9 @@ class JavaVariableAnalyzerMixin:
             if len(declarations) > 1 or name in enclosing_bindings or name in assigned
         ]
         if not conflicting:
-            return []
+            return patterns
         collected = _ScopedCollection(found, assigned, enclosing_bindings)
-        return self._resolve_scoped_bindings(
+        return patterns + self._resolve_scoped_bindings(
             collected, conflicting, module_qn, local_var_types
         )
 
@@ -391,7 +416,10 @@ class JavaVariableAnalyzerMixin:
             own_fields = _declared_fields(containing)
         else:
             own_fields = ()
-        self._add_declared_field_spans(own_fields, names, span, module_qn, bindings)
+        class_body = containing and containing.child_by_field_name(cs.FIELD_BODY)
+        self._add_declared_field_spans(
+            own_fields, names, span, module_qn, bindings, class_body
+        )
         if len(bindings) == len(names):
             return bindings
         captures: dict[str, str] = {}
@@ -400,7 +428,12 @@ class JavaVariableAnalyzerMixin:
             return bindings
         if is_anon and containing:
             self._add_declared_field_spans(
-                _declared_fields(containing), names, span, module_qn, bindings
+                _declared_fields(containing),
+                names,
+                span,
+                module_qn,
+                bindings,
+                class_body,
             )
         return bindings
 
@@ -411,6 +444,7 @@ class JavaVariableAnalyzerMixin:
         span: tuple[int, int],
         module_qn: str,
         bindings: dict[str, tuple[int, int, str]],
+        class_body: ASTNode | None,
     ) -> None:
         start, end = span
         for field_name, field_type in fields:
@@ -418,7 +452,7 @@ class JavaVariableAnalyzerMixin:
                 bindings[field_name] = (
                     start,
                     end,
-                    self._resolve_java_type_name(field_type, module_qn),
+                    self._resolve_java_type_name(field_type, module_qn, class_body),
                 )
 
     @staticmethod
@@ -591,6 +625,10 @@ class JavaVariableAnalyzerMixin:
         # it in the flat map, against the active types in scope at its site
         # (with `name` excluded so no other write of `name` answers for it).
         match node.type:
+            case cs.TS_JAVA_INSTANCEOF | "type_pattern" | "record_pattern_component":
+                for _, _, variable, written in java_pattern(node):
+                    if variable == name:
+                        return self._resolve_java_type_name(written, module_qn, node)
             case cs.TS_FORMAL_PARAMETER:
                 self._process_formal_parameter(node, scratch, module_qn)
             case cs.TS_SPREAD_PARAMETER:
@@ -628,19 +666,10 @@ class JavaVariableAnalyzerMixin:
     def _process_formal_parameter(
         self, param_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
-        param_name_node = param_node.child_by_field_name(cs.FIELD_NAME)
-        param_type_node = param_node.child_by_field_name(cs.FIELD_TYPE)
-
-        if not param_name_node or not param_type_node:
-            return
-
-        param_name = safe_decode_text(param_name_node)
-        param_type = safe_decode_text(param_type_node)
-
+        param_name = safe_decode_text(param_node.child_by_field_name(cs.FIELD_NAME))
+        param_type, scope = formal_parameter_type(param_node)
         if param_name and param_type:
-            resolved_type = self._resolve_java_type_name(
-                param_type, module_qn, param_node
-            )
+            resolved_type = self._resolve_java_type_name(param_type, module_qn, scope)
             local_var_types[param_name] = resolved_type
             logger.debug(
                 "Parameter: {name} -> {type}", name=param_name, type=resolved_type
@@ -710,37 +739,54 @@ class JavaVariableAnalyzerMixin:
         if not (var_name := safe_decode_text(name_node)):
             return
 
-        if value_node := declarator_node.child_by_field_name(cs.FIELD_VALUE):
-            if inferred_type := self._infer_java_type_from_expression(
-                value_node, module_qn, local_var_types
-            ):
-                # Only a type the initializer writes (`new Box()`, a cast) is
-                # read in this scope. One inferred from a call or a field was
-                # named where it is declared, so a type the caller nests must
-                # not take it over (Greptile, PR #2973).
-                resolved_type = self._resolve_java_type_name(
-                    inferred_type,
-                    module_qn,
-                    declarator_node
-                    if _initializer_names_its_type(value_node)
-                    else None,
-                )
-                local_var_types[var_name] = resolved_type
-                logger.debug(
-                    "Local variable (inferred): {name} -> {type}",
-                    name=var_name,
-                    type=resolved_type,
-                )
-                return
+        inferred = self._initializer_type(declarator_node, local_var_types, module_qn)
+        if inferred is not None and not _is_unknown_type(inferred):
+            local_var_types[var_name] = inferred
+            logger.debug(
+                "Local variable (inferred): {name} -> {type}",
+                name=var_name,
+                type=inferred,
+            )
+            return
 
-        resolved_type = self._resolve_java_type_name(
+        declared = self._resolve_java_type_name(
             declared_type, module_qn, declarator_node
+        )
+        # `Box b = copyOf(a)` calls a `<T> T copyOf(T a)`: the `T` it returns
+        # says nothing here that the declaration does not say better.
+        resolved_type = (
+            inferred
+            if inferred is not None and _is_unknown_type(declared)
+            else declared
         )
         local_var_types[var_name] = resolved_type
         logger.debug(
             "Local variable (declared): {name} -> {type}",
             name=var_name,
             type=resolved_type,
+        )
+
+    def _initializer_type(
+        self,
+        declarator_node: ASTNode,
+        local_var_types: dict[str, str],
+        module_qn: str,
+    ) -> str | None:
+        value_node = declarator_node.child_by_field_name(cs.FIELD_VALUE)
+        if value_node is None or not (
+            inferred_type := self._infer_java_type_from_expression(
+                value_node, module_qn, local_var_types
+            )
+        ):
+            return None
+        # Only a type the initializer writes (`new Box()`, a cast) is read in
+        # this scope. One inferred from a call or a field was named where it
+        # is declared, so a type the caller nests must not take it over
+        # (Greptile, PR #2973).
+        return self._resolve_java_type_name(
+            inferred_type,
+            module_qn,
+            declarator_node if _initializer_names_its_type(value_node) else None,
         )
 
     def _analyze_java_class_fields(
@@ -751,7 +797,11 @@ class JavaVariableAnalyzerMixin:
 
         for field_name, field_type in _declared_fields(containing_class):
             this_field_ref = f"{cs.JAVA_KEYWORD_THIS}{cs.SEPARATOR_DOT}{field_name}"
-            resolved_type = self._resolve_java_type_name(field_type, module_qn)
+            resolved_type = self._resolve_java_type_name(
+                field_type,
+                module_qn,
+                containing_class.child_by_field_name(cs.FIELD_BODY),
+            )
             local_var_types[this_field_ref] = resolved_type
 
             if field_name not in local_var_types:
@@ -776,6 +826,12 @@ class JavaVariableAnalyzerMixin:
             right_node, module_qn, local_var_types
         ):
             resolved_type = self._resolve_java_type_name(inferred_type, module_qn)
+            if _is_unknown_type(resolved_type) and not _initializer_names_its_type(
+                right_node
+            ):
+                # A type variable of the method called: the declaration of the
+                # variable keeps its say.
+                return
             local_var_types[var_name] = resolved_type
             logger.debug(
                 "Assignment: {name} -> {type}", name=var_name, type=resolved_type
@@ -823,7 +879,7 @@ class JavaVariableAnalyzerMixin:
         if (var_type := safe_decode_text(type_node)) and (
             var_name := safe_decode_text(name_node)
         ):
-            resolved_type = self._resolve_java_type_name(var_type, module_qn)
+            resolved_type = self._resolve_java_type_name(var_type, module_qn, type_node)
             local_var_types[var_name] = resolved_type
             logger.debug(
                 "Enhanced for loop variable: {name} -> {type}",
@@ -887,7 +943,9 @@ class JavaVariableAnalyzerMixin:
         if not alternatives:
             return
         if len(alternatives) == 1:
-            resolved_type = self._resolve_java_type_name(alternatives[0], module_qn)
+            resolved_type = self._resolve_java_type_name(
+                alternatives[0], module_qn, param_node
+            )
             local_var_types[var_name] = resolved_type
             logger.debug(ls.JAVA_CATCH_PARAMETER, name=var_name, type=resolved_type)
             return

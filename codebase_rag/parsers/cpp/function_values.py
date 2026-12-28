@@ -37,18 +37,27 @@ class CFileScope(NamedTuple):
 
 
 def c_function_value_identifiers(
-    scope: Node, boundary_types: frozenset[str]
+    scope: Node, boundary_types: frozenset[str], *, stored_only: bool = False
 ) -> Iterator[Node]:
     """Identifiers under `scope` that stand where a function pointer value
     goes. Whether one names a function is for the caller to resolve."""
-    stack = list(scope.children)
+    stack = list(scope.named_children)
+    if stored_only:
+        # A declaration can also hold an initialized pointer or table.
+        boundary_types = boundary_types - {cs.TS_CPP_DECLARATION}
     while stack:
         node = stack.pop()
         if node.type in boundary_types:
             continue
+        if stored_only and node.type in (
+            cs.TS_ARGUMENT_LIST,
+            cs.TS_RETURN_STATEMENT,
+        ):
+            stack.extend(node.named_children)
+            continue
         for value in _value_slots(node):
-            yield from _designated_identifiers(value)
-        stack.extend(node.children)
+            yield from designated_identifiers(value)
+        stack.extend(node.named_children)
 
 
 def _value_slots(node: Node) -> list[Node]:
@@ -57,9 +66,9 @@ def _value_slots(node: Node) -> list[Node]:
             # An initializer_pair or nested initializer_list entry is not an
             # identifier; the walk reaches its value when it visits it.
             return node.named_children
-        case "initializer_pair" | cs.CppNodeType.INIT_DECLARATOR:
+        case cs.TS_CPP_INITIALIZER_PAIR | cs.CppNodeType.INIT_DECLARATOR:
             field = cs.FIELD_VALUE
-        case "assignment_expression":
+        case cs.TS_CPP_ASSIGNMENT_EXPRESSION:
             field = cs.FIELD_RIGHT
         case cs.TS_RETURN_STATEMENT:
             # `return handler;` hands the function to the caller, which may
@@ -71,12 +80,12 @@ def _value_slots(node: Node) -> list[Node]:
     return [] if value is None else [value]
 
 
-def _designated_identifiers(value: Node) -> Iterator[Node]:
+def designated_identifiers(value: Node) -> Iterator[Node]:
     pending = [value]
     while pending:
         node = pending.pop()
         match node.type:
-            case cs.TS_CPP_IDENTIFIER:
+            case cs.TS_CPP_IDENTIFIER | cs.TS_CPP_QUALIFIED_IDENTIFIER:
                 yield node
             case cs.TS_PARENTHESIZED_EXPRESSION:
                 pending.extend(node.named_children[:1])

@@ -7,10 +7,12 @@ tree-sitter traversal. The `AstGrepTier` (`../ast_grep_tier.py`) loads every
 `Module`, `Function`, and `Class` nodes plus `DEFINES` and `IMPORTS`
 relationships, using [ast-grep](https://ast-grep.github.io/) patterns.
 
-This is a **basic** tier: there is no call-graph (`CALLS`) resolution, and names
-are flat (`<module>.<name>`) unless a config sets `scoped_names` (see below).
-Languages that need calls get a full tree-sitter `LanguageSpec`. The tier is active only when the `ast-grep` extra is
-installed (`pip install code-graph-rag[ast-grep]`); otherwise it is a no-op.
+Patterns emit flat names (`<module>.<name>`) unless a config sets
+`scoped_names`. The tier requires the `ast-grep` extra. The COBOL, PL/I, RPG
+and Fortran configs use `ast_grep_id` to select dedicated readers in
+`../legacy/`. They share declaration placement and import resolution and
+report a subset of named calls. Their IDs are excluded from pattern search
+because ast-grep has no registered grammar for them.
 
 ## Config format
 
@@ -35,9 +37,11 @@ imports:                # patterns whose match becomes an IMPORTS edge
 ## Scoped names
 
 With flat names every definition is `<module>.<name>`, so two definitions of
-one name in a file are one node. That is right where a repeated name is one
-function (an Elixir multi-clause `def`, a Haskell multi-equation function) and
-wrong where it is two (overloads, same-named methods of different types).
+one name in a file share one node. To keep the full source span of one
+function across several matches, use `group_clauses`. The tier combines
+matches within their immediate syntax parent before assigning scoped names.
+Elixir also keys the group by arity.
+
 `scoped_names: true` names each definition the way the tree-sitter tier names
 the same shape, so a language keeps its qualified names if it later moves to
 that tier:
@@ -81,7 +85,7 @@ Prefer a **kind rule** when modifiers or keywords can precede the construct.
 A pattern is a fixed shape, so `fun $NAME` matches `fun f()` but *not*
 `private suspend fun f()`; both are the same `function_declaration` node, so
 one kind rule covers every modifier combination. Prefer a **pattern** when the
-language has no dedicated node for the construct (Elixir definitions are all
+language has no dedicated node for the construct (Elixir imports are
 generic `call` nodes) or when the value you want is a literal rather than an
 identifier (a Solidity import path).
 
@@ -92,6 +96,9 @@ first identifier-like child. Optional keys handle the rest:
 |---|---|---|
 | `name_child` | `kind` | take the name from this child kind instead of the default lookup |
 | `name_paths` | `kind` | ordered `/`-separated direct-child kind paths, tried when `name_child` has no match; use the first leaf's text, replacing `.` with U+2024 (`․`); no match skips the definition without default lookup |
+| `group_clauses` | functions | combine equations in one binding group into a single span |
+| `definition_macros` | Elixir `kind: call` | take a name and arity from the first argument of one of these macros |
+| `binding_scopes` | `kind` | include enclosing binding names (requires `name_child`, `has_child` and `scoped_names`) |
 | `has_child` | `kind` | skip matches with no child of this kind |
 | `name_head` | `pattern` | keep only the leading identifier of the capture |
 | `receiver_child` | `kind` | name the declaration under the type this child names (needs `scoped_names`) |
@@ -103,9 +110,9 @@ Likewise a Haskell type signature (`speak :: a -> String`) parses as a
 `function` node, so requiring a `match` child keeps the type variable `a`
 out of the graph.
 
-`name_head` trims a capture down to the bare name. Elixir's zero-arg and
-guarded defs match no parenthesised pattern, so the do-block fallback
-captures `guarded(x) when is_integer(x)`; `name_head` reduces it to `guarded`.
+`name_head` trims a capture like `guarded(x) when is_integer(x)` down to
+`guarded`. For Elixir, `definition_macros` reads the syntax of the head
+directly, including guards, whether the body uses `do:` or a `do` block.
 
 ## Metavariable conventions
 

@@ -15,6 +15,11 @@ TS_JAVA_ANNOTATION_TYPE_DECLARATION = "annotation_type_declaration"
 TS_JAVA_EXTENDS_INTERFACES = "extends_interfaces"
 
 TS_JAVA_CAST_EXPRESSION = "cast_expression"
+TS_JAVA_INSTANCEOF = "instanceof_expression"
+# The nodes that can bind a pattern variable.
+JAVA_PATTERN_NODES = frozenset(
+    {TS_JAVA_INSTANCEOF, "type_pattern", "record_pattern_component"}
+)
 
 # `Type::m`, `expr::m`, `this::m`, `super::m`, `Type::new` (issue #2546). The
 # grammar gives the node no fields: the receiver is its first child and the
@@ -41,6 +46,7 @@ TS_DECIMAL_INTEGER_LITERAL = "decimal_integer_literal"
 TS_HEX_INTEGER_LITERAL = "hex_integer_literal"
 TS_OCTAL_INTEGER_LITERAL = "octal_integer_literal"
 TS_BINARY_INTEGER_LITERAL = "binary_integer_literal"
+TS_JAVA_NULL_LITERAL = "null_literal"
 TS_JAVA_INTEGER_LITERALS = frozenset(
     {
         TS_DECIMAL_INTEGER_LITERAL,
@@ -63,9 +69,12 @@ TS_JAVA_SWITCH_BLOCK_STATEMENT_GROUP = "switch_block_statement_group"
 # fields exactly like a variable_declarator.
 TS_JAVA_RESOURCE = "resource"
 TS_JAVA_RESOURCE_SPECIFICATION = "resource_specification"
+TS_JAVA_TRY_WITH_RESOURCES = "try_with_resources_statement"
+FIELD_JAVA_RESOURCES = "resources"
 # A catch clause's parameter: its type lives in a `catch_type` child (a
 # `catch_type` holds one type, or several `|`-separated types for a
 # multi-catch), never in a `type` field.
+TS_CATCH_CLAUSE = "catch_clause"
 TS_CATCH_FORMAL_PARAMETER = "catch_formal_parameter"
 TS_JAVA_CONSTRUCTOR_BODY = "constructor_body"
 TS_JAVA_SWITCH_BLOCK = "switch_block"
@@ -87,6 +96,71 @@ JAVA_LOCAL_SCOPE_TYPES = frozenset(
     }
 )
 TS_JAVA_LAMBDA_EXPRESSION = "lambda_expression"
+JAVA_LISTS = frozenset({"List", "ArrayList", "LinkedList", "CopyOnWriteArrayList"})
+JAVA_COLLECTION_TYPES = JAVA_LISTS | frozenset(
+    {"Set", "HashSet", "Collection", "Iterable"}
+)
+JAVA_GETTER_PATTERN = "get"
+JAVA_STREAM_SOURCES = frozenset({"stream", "parallelStream"})
+JAVA_STREAM_PRESERVING = frozenset(
+    {
+        "filter",
+        "peek",
+        "sorted",
+        "distinct",
+        "skip",
+        "limit",
+        "takeWhile",
+        "dropWhile",
+        "parallel",
+        "sequential",
+        "unordered",
+    }
+)
+JAVA_STREAM_CALLBACKS = frozenset(
+    {
+        "forEach",
+        "forEachOrdered",
+        "map",
+        "mapToInt",
+        "mapToDouble",
+        "mapToLong",
+        "flatMap",
+        "filter",
+        "peek",
+        "anyMatch",
+        "allMatch",
+        "noneMatch",
+        "takeWhile",
+        "dropWhile",
+    }
+)
+JAVA_OPTIONAL_CALLBACKS = frozenset(
+    {"map", "flatMap", "filter", "ifPresent", "ifPresentOrElse"}
+)
+JAVA_FUTURE_CALLBACKS = frozenset(
+    {
+        "thenApply",
+        "thenApplyAsync",
+        "thenAccept",
+        "thenAcceptAsync",
+        "thenCompose",
+        "thenComposeAsync",
+    }
+)
+JAVA_STREAM_TYPES = frozenset({"Stream"})
+JAVA_OPTIONAL_TYPES = frozenset({"Optional"})
+JAVA_FUTURE_TYPES = frozenset({"CompletableFuture", "CompletionStage"})
+JAVA_MAP_TYPES = frozenset(
+    {
+        "Map",
+        "HashMap",
+        "LinkedHashMap",
+        "TreeMap",
+        "ConcurrentMap",
+        "ConcurrentHashMap",
+    }
+)
 
 # Tree-sitter field names for child_by_field_name
 TS_FIELD_NAME = "name"
@@ -145,6 +219,7 @@ TS_ANNOTATION = "annotation"
 TS_MARKER_ANNOTATION = "marker_annotation"
 TS_GENERIC_TYPE = "generic_type"
 TS_TYPE_PARAMETER = "type_parameter"
+TS_TYPE_BOUND = "type_bound"
 TS_MODIFIERS = "modifiers"
 TS_LINE_COMMENT = "line_comment"
 TS_BLOCK_COMMENT = "block_comment"
@@ -295,6 +370,8 @@ JAVA_REFERENCE_SUPERTYPES: dict[str, tuple[str, ...]] = {
     "String": ("CharSequence", "Comparable", "Serializable"),
 }
 JAVA_TYPE_OBJECT_NAME = "Object"
+# The type of the `null` literal, which every reference type takes.
+JAVA_TYPE_NULL = "null"
 # What every array type widens to besides Object (JLS 4.10.3).
 JAVA_ARRAY_SUPERTYPES = frozenset({"Cloneable", "Serializable"})
 # How a variable-arity parameter's type reads in a method signature (`m(T...)`).
