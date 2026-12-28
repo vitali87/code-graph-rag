@@ -9883,17 +9883,17 @@ class CallProcessor:
     def _java_created_class(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
     ) -> tuple[str, str] | None:
-        """The class `new p.Box()` constructs, its package written out."""
+        """The class a Java creation constructs, read where it is written."""
+        if call_node.type != cs.TS_OBJECT_CREATION_EXPRESSION:
+            return None
+        java = self._resolver.type_inference.java_type_inference
+        qualified = java.construction_type_qn(call_node, call_name, ctx.module_qn)
         if (
-            call_node.type != cs.TS_OBJECT_CREATION_EXPRESSION
-            or cs.SEPARATOR_DOT not in call_name
+            not qualified
+            or self._resolver.function_registry.get(qualified) != NodeType.CLASS
         ):
             return None
-        qualified = self._resolver.type_inference.resolve_java_qualified_type(
-            call_name, ctx.module_qn
-        )
-        kind = self._resolver.function_registry.get(qualified) if qualified else None
-        return (kind, qualified) if kind and qualified else None
+        return NodeType.CLASS, qualified
 
     def _resolve_cpp_projection(
         self,
