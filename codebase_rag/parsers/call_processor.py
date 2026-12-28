@@ -102,7 +102,12 @@ from .php import references as php_references
 from .php import utils as php_utils
 from .php.callables import declared_receiver as php_declared_receiver
 from .py import utils as py_utils
-from .py.ast_analyzer import class_method_at, module_instance_class, scope_facts
+from .py.ast_analyzer import (
+    class_method_at,
+    module_instance_class,
+    scope_facts,
+    type_scope_depth,
+)
 from .py.class_aliases import scan_class_body_aliases
 from .py.constructor_fields import constructor_fields
 from .py.flow_bindings import Binding, BindingKind, FlowBindings, call_base
@@ -7847,6 +7852,10 @@ class CallProcessor:
             )
             if language == cs.SupportedLanguage.DART:
                 span_bindings.extend(self._dart_pattern_types(caller_node, module_qn))
+            if language == cs.SupportedLanguage.PYTHON and local_var_types:
+                local_var_types = self._py_function_local_class_types(
+                    caller_node, local_var_types, caller_qn, module_qn
+                )
         except Exception as e:
             # A walk that still fails on some shape costs this caller its local
             # types, not the file its calls: they resolve untyped (#3173).
@@ -7857,6 +7866,47 @@ class CallProcessor:
             )
             return {}, [], []
         return local_var_types, span_bindings, cpp_spans
+
+    def _py_function_local_class_types(
+        self,
+        caller_node: Node,
+        local_var_types: dict[str, str],
+        caller_qn: str,
+        module_qn: str,
+    ) -> dict[str, str]:
+        """`local_var_types` with each bare type name that a class defined in
+        the caller, or in a function around it, binds replaced by that class.
+
+        The later lookup of a bare name knows the module but not the caller,
+        so two functions that each define a class `Item` both got the first
+        one's methods (issue #4349). A class body is no scope for the
+        functions in it, so a class segment of `caller_qn` is skipped.
+        """
+        registry = self._resolver.function_registry
+        scopes: list[str] = []
+        scope = caller_qn
+        while scope.startswith(f"{module_qn}{cs.SEPARATOR_DOT}"):
+            if registry.get(scope) != NodeType.CLASS:
+                scopes.append(scope)
+            scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
+        if not scopes:
+            return local_var_types
+        resolved = dict(local_var_types)
+        for var, type_name in local_var_types.items():
+            if not type_name.isidentifier():
+                continue
+            candidates = [f"{scope}{cs.SEPARATOR_DOT}{type_name}" for scope in scopes]
+            if not any(registry.get(qn) == NodeType.CLASS for qn in candidates):
+                continue
+            # A parameter's annotation and a captured variable name their
+            # class from further out, where the caller's own `Item` is not
+            # the one meant.
+            start = type_scope_depth(caller_node, var.partition(cs.SEPARATOR_DOT)[0])
+            for qn in candidates[start:]:
+                if registry.get(qn) == NodeType.CLASS:
+                    resolved[var] = qn
+                    break
+        return resolved
 
     def _record_caller_failure(
         self, message: str, caller: str, error: Exception
