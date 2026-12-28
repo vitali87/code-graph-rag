@@ -371,6 +371,34 @@ void use() { int* c = new (Pool(1)) int(3); }
     assert sites == {(3, 27)}
 
 
+def test_new_runs_its_own_constructor_beside_a_placement_argument_of_its_type(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PR #4276 review: the first construction of the type was the argument's.
+    root = temp_repo / "demo"
+    root.mkdir()
+    (root / "box.cpp").write_text("""\
+struct Item {
+    Item() {}
+    Item(int n) {}
+    static void* operator new(decltype(sizeof(0)) size, Item item) { return nullptr; }
+};
+void use() {
+    new (Item{}) Item(42);
+}
+""")
+    _commands(root, "box.cpp")
+    built = {
+        (props[cs.KEY_COL], name): props[cs.KEY_RESOLUTION]
+        for name, props in _index(root, monkeypatch)
+        if ".Item.Item" in name
+    }
+    assert built == {
+        (4, "box.Item.Item@3"): cs.EdgeResolution.EXACT,
+        (9, "box.Item.Item"): cs.EdgeResolution.EXACT,
+    }
+
+
 def test_a_call_written_in_a_macro_argument_has_its_own_target(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

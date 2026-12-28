@@ -270,24 +270,33 @@ function memberKeys(declarations) {
     (ts.isPropertySignature(d) || ts.isMethodSignature(d)) && local(d)).map(declarationPoint);
 }
 
-// The declarations of the properties a file assigns. What such a property was
-// declared with may be gone by the time it is called.
-function assignedProperties(checker, cache, file) {
-  if (cache.has(file)) return cache.get(file);
-  const found = new Set();
-  cache.set(file, found);
+// The declarations of the property an expression names.
+function propertyDeclarations(checker, expr) {
+  const name = token(expr);
+  return (name !== bare(expr) && checker.getSymbolAtLocation(name)?.declarations) || [];
+}
+
+// Whether `this.run = this.run.bind(this)` keeps the function it had.
+function rebinds(checker, value, declarations) {
+  const maker = ts.isCallExpression(value) && bare(value.expression);
+  return Boolean(maker) && ts.isPropertyAccessExpression(maker) && maker.name.text === "bind" &&
+    propertyDeclarations(checker, maker.expression).some(d => declarations.includes(d));
+}
+
+// The declarations of the properties a program assigns. What such a property
+// was declared with may be gone by the time it is called.
+function assignedProperties(program) {
+  const checker = program.getTypeChecker(), found = new Set();
   const { FirstAssignment, LastAssignment } = ts.SyntaxKind;
-  (function collect(node) {
+  function collect(node) {
     const operator = ts.isBinaryExpression(node) ? node.operatorToken.kind : 0;
     if (operator >= FirstAssignment && operator <= LastAssignment) {
-      const left = bare(node.left);
-      const name = ts.isPropertyAccessExpression(left) ? left.name
-        : ts.isElementAccessExpression(left) && left.argumentExpression;
-      const property = name && checker.getSymbolAtLocation(name);
-      for (const decl of property?.declarations || []) found.add(decl);
+      const declarations = propertyDeclarations(checker, node.left);
+      if (!rebinds(checker, bare(node.right), declarations)) for (const d of declarations) found.add(d);
     }
     ts.forEachChild(node, collect);
-  })(file);
+  }
+  program.getSourceFiles().filter(local).forEach(collect);
   return found;
 }
 
@@ -475,11 +484,11 @@ function inspect(program, source, ambiguous, assigned) {
   }
   // What a property's declaration holds when it is called.
   function held(decl) {
+    if (assigned().has(decl)) return null;
     if (ts.isMethodDeclaration(decl)) return decl.body && local(decl) ? decl : null;
     const value = ts.isShorthandPropertyAssignment(decl) ? decl.name
       : (ts.isPropertyAssignment(decl) || ts.isPropertyDeclaration(decl)) && decl.initializer;
-    const kept = value && !assignedProperties(checker, assigned, decl.getSourceFile()).has(decl);
-    return kept ? functionOf(value) : null;
+    return value ? functionOf(value) : null;
   }
   function implement(member, target) {
     if (target) for (const key of memberKeys(member?.declarations)) {
@@ -589,7 +598,12 @@ function analyse(files, options, key) {
       }
     });
     const program = ts.createProgram({ rootNames: files, options, host });
-    const ambiguous = new Map(), assigned = new Map();
+    const ambiguous = new Map();
+    let written = null;
+    const assigned = () => {
+      written = written || assignedProperties(program);
+      return written;
+    };
     for (const file of files) {
       const source = program.getSourceFile(file);
       if (!source) continue;

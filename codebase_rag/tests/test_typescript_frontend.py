@@ -739,24 +739,66 @@ def test_a_property_assigned_later_is_not_what_it_was_declared_with(
     tmp_path: Path, compiler: None
 ) -> None:
     root = tmp_path / "proj"
-    source = """interface Store { set: (value: number) => void; get: () => number; }
+    source = """import { shared } from './shared';
+interface Store { set: (value: number) => void; get: () => number; }
 function obsolete(value: number) { void value; }
 function replacement(value: number) { void value; }
 function zero() { return 0; }
 const api = { set: obsolete, get: zero };
 api.set = replacement;
-export const store: Store = api;
+shared.set = replacement;
+export const stores: Store[] = [api, shared];
 class Memory {
-  set = obsolete;
+  set(value: number) { void value; }
   get() { return 1; }
   constructor() { this['set'] = replacement; this.get = this.get.bind(this); }
 }
 export const memory: Store = new Memory();
 export function run(store: Store) { store.set(store.get()); }
 """
-    files = _repo(root, {"a.ts": source})
+    shared = """function old(value: number) { void value; }
+export const shared = { set: old, get() { return 2; } };
+"""
+    files = _repo(root, {"a.ts": source, "shared.ts": shared})
     found = {
-        site[-1]: {target.target_line for target in targets}
+        site[-1]: {(target.target_file, target.target_line) for target in targets}
         for site, targets in _TOOL.run(root, files).member_sites.items()
     }
-    assert found == {"get": {4, 10}}
+    assert found == {"get": {("a.ts", 5), ("a.ts", 12), ("shared.ts", 2)}}
+
+
+def test_a_call_that_names_a_declared_member_reaches_its_functions_too(
+    tmp_path: Path, compiler: None
+) -> None:
+    # PR #4276 review: the interface's own member was an answer, so what the
+    # checker saw it hold was never asked for.
+    root = tmp_path / "proj"
+    _repo(
+        root,
+        {
+            "a.ts": """export interface I { run(value: number): void; go: (value: number) => void; }
+function first(value: number) { void value; }
+function second(value: number) { void value; }
+export const one: I = { run: first, go: second };
+class Two implements I { run(value: number) { void value; } go(value: number) { void value; } }
+export const two: I = new Two();
+export function runs(x: I) { x.run(1); }
+export function goes(x: I) { x.go(1); }
+export function own(x: Two) { x.run(1); }
+""",
+        },
+    )
+    calls = {
+        (edge.args[0][2], edge.args[2][2]): edge.kwargs["properties"][cs.KEY_RESOLUTION]
+        for edge in get_relationships(_graph(root), "CALLS")
+    }
+    exact, overload = cs.EdgeResolution.EXACT, cs.EdgeResolution.OVERLOAD
+    assert calls == {
+        ("proj.a.runs", "proj.a.I.run"): exact,
+        ("proj.a.runs", "proj.a.Two.run"): exact,
+        ("proj.a.runs", "proj.a.first"): overload,
+        ("proj.a.goes", "proj.a.I.go"): exact,
+        ("proj.a.goes", "proj.a.Two.go"): exact,
+        ("proj.a.goes", "proj.a.second"): overload,
+        ("proj.a.own", "proj.a.Two.run"): exact,
+    }

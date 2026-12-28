@@ -635,9 +635,10 @@ class _Collector:
     def _queue_new(self, cursor: Cursor) -> None:
         # The constructor call starts at the type name, after `new`, while
         # the parser's call is the whole expression. A placement argument can
-        # be a construction too, so the constructed type has to match.
+        # be a construction too, of the same type even: the initializer is
+        # the last child, and the constructed type has to match.
         built = cursor.type.get_pointee().get_canonical().get_declaration().get_usr()
-        for child in cursor.get_children():
+        for child in reversed(list(cursor.get_children())):
             if child.kind.name != fc.KIND_CALL_EXPR:
                 continue
             target = child.referenced

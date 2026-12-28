@@ -108,9 +108,10 @@ def program_on_path(name: str) -> str | None:
 
     `shutil.which` looks in the current directory first on Windows, and
     everywhere for an empty or relative PATH entry. That directory is often the
-    checkout being indexed, which must not choose what runs.
+    checkout being indexed, which must not choose what runs. Nor may its drive:
+    `Path` counts `\\tools` on Windows, which names none, as relative.
     """
-    folders = (folder for folder in os.get_exec_path() if os.path.isabs(folder))
+    folders = (folder for folder in os.get_exec_path() if Path(folder).is_absolute())
     candidates = (shutil.which(os.path.join(folder, name)) for folder in folders)
     return next(filter(None, candidates), None)
 

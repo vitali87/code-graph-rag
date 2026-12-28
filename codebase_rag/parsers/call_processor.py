@@ -8804,6 +8804,7 @@ class CallProcessor:
             # out the unresolved this.method() fallback.
             self._ingest_unresolved_call(ctx, call_node, "")
             return True
+        self._ingest_ts_member_call(ctx, call_node, call_name or target[1], True)
         if answer.placed:
             # Not every method of the name: another trait can give the
             # type one too (PR #4237 review).
@@ -9767,29 +9768,32 @@ class CallProcessor:
         if not callee_info and ctx.is_python and cs.SEPARATOR_DOT in call_name:
             self._record_field_call(ctx, call_node, call_name, (call_var_types,))
 
-        if self._ingest_ts_member_call(ctx, call_node, call_name, callee_info):
+        declared = bool(callee_info) and (
+            self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
+        )
+        found = self._ingest_ts_member_call(ctx, call_node, call_name, declared)
+        if found and not declared:
             return
         if not callee_info:
             self._ingest_unresolved_call(ctx, call_node, call_name)
             return
         self._ingest_resolved_call(ctx, call_node, call_name, callee_info)
 
+    @_preserves_verdict
     def _ingest_ts_member_call(
-        self,
-        ctx: _CallScanContext,
-        call_node: Node,
-        call_name: str,
-        callee_info: tuple[str, str] | None,
+        self, ctx: _CallScanContext, call_node: Node, call_name: str, declared: bool
     ) -> bool:
         """Link a call through a member a type only declares to the functions
-        the TypeScript checker saw that member hold."""
-        if not ctx.is_js_ts or (
-            callee_info
-            and self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
-        ):
+        the TypeScript checker saw that member hold. Where the call has an edge
+        to the declaration, `declared`, a class's method is found from there."""
+        if not ctx.is_js_ts:
             return False
         bindings = self._resolver.import_processor.ts_bindings
-        functions = bindings.member_functions(ctx.module_qn, call_node)
+        functions = [
+            function
+            for function in bindings.member_functions(ctx.module_qn, call_node)
+            if not declared or function[0] == cs.NodeLabel.FUNCTION
+        ]
         if not functions:
             return False
         # The name chose one namesake, or none. A file that assigns the member
@@ -9797,6 +9801,8 @@ class CallProcessor:
         self._note_unresolved(ctx.module_qn, call_name)
         for function in functions:
             self._resolver.last_verdict = cs.EdgeResolution.OVERLOAD
+            # This one, not each function of its name in the file.
+            self._resolver.last_bound_member = function[1]
             self._ingest_resolved_call(ctx, call_node, call_name, function)
         return True
 
