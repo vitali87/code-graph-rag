@@ -40,6 +40,16 @@ function boot($router): void {
 function named_callback(array $xs): array {
     return array_map('strtoupper', $xs);
 }
+
+class Box {
+    public function __construct(callable $hook) {}
+
+    public function make(): void {
+        new Box(function () { return 1; });
+        new static(fn () => 2);
+        new self(function () { return 3; });
+    }
+}
 """
 
 
@@ -264,3 +274,18 @@ def test_a_php_string_callable_binds_nothing_first_party(graph: RecordedGraph) -
         and rel in (cs.RelationshipType.REFERENCES, cs.RelationshipType.CALLS)
     }
     assert not {t for t in targets if t.startswith(prefix)}
+
+
+def test_php_constructor_arguments_reference_their_closures(
+    graph: RecordedGraph,
+) -> None:
+    maker = f"{graph.project}.src.routes.Box.make"
+    callbacks = {
+        dst
+        for src, rel, dst, _ in graph.edges
+        if src == maker
+        and rel == cs.RelationshipType.REFERENCES
+        and ".anonymous_" in dst
+    }
+    assert len(callbacks) == 3
+    assert all(callback in graph.nodes for callback in callbacks)
