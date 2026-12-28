@@ -733,3 +733,30 @@ export function run(store: Store) { store.set(1); }
     found = facts.member_sites["a.ts", line + 1, column, "set"]
     # Neither the object typed as `Other` nor the one hidden by `any`.
     assert [site.target_line for site in found] == [6, 11]
+
+
+def test_a_property_assigned_later_is_not_what_it_was_declared_with(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    source = """interface Store { set: (value: number) => void; get: () => number; }
+function obsolete(value: number) { void value; }
+function replacement(value: number) { void value; }
+function zero() { return 0; }
+const api = { set: obsolete, get: zero };
+api.set = replacement;
+export const store: Store = api;
+class Memory {
+  set = obsolete;
+  get() { return 1; }
+  constructor() { this['set'] = replacement; this.get = this.get.bind(this); }
+}
+export const memory: Store = new Memory();
+export function run(store: Store) { store.set(store.get()); }
+"""
+    files = _repo(root, {"a.ts": source})
+    found = {
+        site[-1]: {target.target_line for target in targets}
+        for site, targets in _TOOL.run(root, files).member_sites.items()
+    }
+    assert found == {"get": {4, 10}}

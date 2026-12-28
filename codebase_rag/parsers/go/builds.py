@@ -548,16 +548,20 @@ def holds_wherever(scope: Expr, claim: Expr) -> bool:
 
     A build by a Go no longer supported counts only where `scope` asks for
     one: `//go:build go1.16` holds in every other, and a caller under
-    `//go:build !go1.16` still never reaches it."""
-    supported = all_of((scope, _old_releases(claim)))
+    `//go:build !go1.16` still never reaches it. That caller sets no newer
+    release's tag either, so the tags `scope` names count too."""
+    supported = all_of((scope, _old_releases((scope, claim))))
     return impossible((supported if possible((supported,)) else scope, negate(claim)))
 
 
-def _old_releases(expr: Expr) -> Expr:
-    """The tags `expr` names that every supported Go sets."""
+def _old_releases(exprs: Iterable[Expr]) -> Expr:
+    """The tags `exprs` name that every supported Go sets."""
+    names: dict[str, set[bool]] = {}
+    for expr in exprs:
+        _polarities(expr, True, names)
     return all_of(
         _tag(name)
-        for name in sorted(_polarities(expr, True, {}))
+        for name in sorted(names)
         if (release := _RELEASE_TAG.fullmatch(name))
         and len(release.group(1)) <= len(str(_OLDEST_GO_MINOR))
         and int(release.group(1)) < _OLDEST_GO_MINOR

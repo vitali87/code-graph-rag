@@ -270,6 +270,27 @@ function memberKeys(declarations) {
     (ts.isPropertySignature(d) || ts.isMethodSignature(d)) && local(d)).map(declarationPoint);
 }
 
+// The declarations of the properties a file assigns. What such a property was
+// declared with may be gone by the time it is called.
+function assignedProperties(checker, cache, file) {
+  if (cache.has(file)) return cache.get(file);
+  const found = new Set();
+  cache.set(file, found);
+  const { FirstAssignment, LastAssignment } = ts.SyntaxKind;
+  (function collect(node) {
+    const operator = ts.isBinaryExpression(node) ? node.operatorToken.kind : 0;
+    if (operator >= FirstAssignment && operator <= LastAssignment) {
+      const left = bare(node.left);
+      const name = ts.isPropertyAccessExpression(left) ? left.name
+        : ts.isElementAccessExpression(left) && left.argumentExpression;
+      const property = name && checker.getSymbolAtLocation(name);
+      for (const decl of property?.declarations || []) found.add(decl);
+    }
+    ts.forEachChild(node, collect);
+  })(file);
+  return found;
+}
+
 function structured(type) {
   return Boolean(type.flags & ts.TypeFlags.StructuredType);
 }
@@ -280,7 +301,7 @@ function canSupply(node) {
     (ts.isIdentifier(node) && ts.isExpressionNode(node));
 }
 
-function inspect(program, source, ambiguous) {
+function inspect(program, source, ambiguous, assigned) {
   const checker = program.getTypeChecker();
   const calls = [], imports = [], bases = [], types = [], conflicts = [];
   const members = [], implementers = [], flows = new Map();
@@ -454,11 +475,11 @@ function inspect(program, source, ambiguous) {
   }
   // What a property's declaration holds when it is called.
   function held(decl) {
-    if (ts.isPropertyAssignment(decl) || ts.isPropertyDeclaration(decl)) {
-      return decl.initializer ? functionOf(decl.initializer) : null;
-    }
-    if (ts.isShorthandPropertyAssignment(decl)) return functionOf(decl.name);
-    return ts.isMethodDeclaration(decl) && decl.body && local(decl) ? decl : null;
+    if (ts.isMethodDeclaration(decl)) return decl.body && local(decl) ? decl : null;
+    const value = ts.isShorthandPropertyAssignment(decl) ? decl.name
+      : (ts.isPropertyAssignment(decl) || ts.isPropertyDeclaration(decl)) && decl.initializer;
+    const kept = value && !assignedProperties(checker, assigned, decl.getSourceFile()).has(decl);
+    return kept ? functionOf(value) : null;
   }
   function implement(member, target) {
     if (target) for (const key of memberKeys(member?.declarations)) {
@@ -568,12 +589,12 @@ function analyse(files, options, key) {
       }
     });
     const program = ts.createProgram({ rootNames: files, options, host });
-    const ambiguous = new Map();
+    const ambiguous = new Map(), assigned = new Map();
     for (const file of files) {
       const source = program.getSourceFile(file);
       if (!source) continue;
       try {
-        rows.push(inspect(program, source, ambiguous));
+        rows.push(inspect(program, source, ambiguous, assigned));
         seen.add(file);
       } catch (error) {
         failed.add(relative(file));

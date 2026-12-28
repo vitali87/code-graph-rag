@@ -399,6 +399,11 @@ fn units_and_unknown_absorb_as_pythons_do() {
         assert!(!holds_wherever(negate(tag(old)), tag(old)), "{old}");
         assert!(!holds_wherever(Expr::always(), negate(tag(old))), "{old}");
     }
+    // A Go before 1.16 sets no newer release's tag.
+    let old = negate(tag("go1.16"));
+    assert!(!holds_wherever(old.clone(), tag("go1.20")));
+    assert!(!holds_wherever(all_of([old, tag("linux")]), tag("go1.17")));
+    assert!(holds_wherever(tag("go1.16"), tag("go1.20")));
     for other in [
         "go1.21", "go1.0", "go1.016", "go1.+9", "go1.", "go1", "go2.1", "mine",
     ] {

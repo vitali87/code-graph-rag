@@ -74,6 +74,13 @@ def test_a_file_for_older_go_only_keeps_its_own_builds() -> None:
     assert not holds_wherever(UNKNOWN, new)
 
 
+@pytest.mark.parametrize("claim", ["go1.20", "go1.16 || go1.20"])
+def test_a_file_for_older_go_only_sets_no_newer_releases_tag(claim: str) -> None:
+    assert not holds_wherever(_header("!go1.16"), _header(claim))
+    assert not holds_wherever(_header("!go1.16 && linux"), _header(claim))
+    assert holds_wherever(_header("go1.16"), _header(claim))
+
+
 def test_old_and_new_copies_of_a_function_are_still_build_variants(
     tmp_path: Path,
 ) -> None:
@@ -224,6 +231,57 @@ def test_no_guess_is_left_between_sibling_modules(
         (call.args[0][2], call.args[2][2])
         for call in get_relationships(ingestor, cs.RelationshipType.IMPLEMENTS)
     }
+
+
+def test_a_test_only_type_is_not_refused_a_siblings_interface(tmp_path: Path) -> None:
+    # A test file inside package `a` makes Go compile `a` again for the test,
+    # so `a.X` there is not the `a.X` that the plain `b` was compiled with.
+    needs_go_type_checker()
+    require = "\n\ngo 1.24\n\nrequire example.com/{0} v0.0.0\n\nreplace example.com/{0} => ../{0}\n"
+    repo = _write(
+        tmp_path / "proj",
+        {
+            "a/go.mod": f"module example.com/a{require.format('b')}",
+            "a/a.go": "package a\n\ntype X struct{}\n",
+            "a/inside_test.go": "package a\n\nfunc internalHelper() {}\n",
+            "a/outside_test.go": """package a_test
+
+import (
+\t"example.com/a"
+\t"example.com/b"
+)
+
+type T struct{}
+
+func (T) M(a.X) {}
+
+type J interface{ N(a.X) }
+
+var _ b.I = T{}
+var _ J = b.S{}
+""",
+            "a/consumer/consumer.go": """package consumer
+
+import "example.com/b"
+
+var _ b.I
+""",
+            "b/go.mod": f"module example.com/b{require.format('a')}",
+            "b/b.go": """package b
+
+import "example.com/a"
+
+type I interface{ M(a.X) }
+
+type S struct{}
+
+func (S) N(a.X) {}
+""",
+        },
+    )
+    facts = go_frontend.run_go_frontend(repo)
+    assert facts.degraded_modules == ()
+    assert facts.refuted == ()
 
 
 def test_a_published_copy_of_a_sibling_is_not_the_repositorys() -> None:

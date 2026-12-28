@@ -30,7 +30,8 @@ int pick(double v);
 
 @pytest.fixture(autouse=True)
 def _fresh_lookup() -> None:
-    headers.resource_dir.cache_clear()
+    headers._library_has_headers.cache_clear()
+    headers._ask.cache_clear()
 
 
 def _calls(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
@@ -103,7 +104,7 @@ def test_an_unusable_answer_from_clang_adds_no_flag(
     answer: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(headers, "_library_has_headers", lambda: False)
-    monkeypatch.setattr(headers, "program_on_path", lambda name: name)
+    monkeypatch.setattr(headers, "program_on_path", lambda name: __file__)
     run = MagicMock(return_value=subprocess.CompletedProcess(["clang"], 0, answer))
     monkeypatch.setattr(headers.subprocess, "run", run)
     assert headers.resource_dir() is None
@@ -118,11 +119,37 @@ def test_no_clang_or_a_library_with_its_own_headers_starts_nothing(
     monkeypatch.setattr(headers.subprocess, "run", run)
     monkeypatch.setattr(headers, "_library_has_headers", lambda: True)
     assert headers.resource_dir() is None
-    headers.resource_dir.cache_clear()
     monkeypatch.setattr(headers, "_library_has_headers", lambda: False)
     monkeypatch.setattr(headers, "program_on_path", lambda name: None)
     assert headers.resource_dir() is None
     run.assert_not_called()
+
+
+def test_a_clang_installed_or_replaced_while_running_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clang, answers = tmp_path / "clang", ["old", "new"]
+    for name in answers:
+        (tmp_path / name / "include").mkdir(parents=True)
+        (tmp_path / name / "include" / "stdarg.h").write_text("")
+    run = MagicMock(
+        side_effect=[
+            subprocess.CompletedProcess([], 0, str(tmp_path / name)) for name in answers
+        ]
+    )
+    monkeypatch.setattr(headers.subprocess, "run", run)
+    monkeypatch.setattr(headers, "_library_has_headers", lambda: False)
+    monkeypatch.setattr(headers, "program_on_path", lambda name: None)
+    assert headers.resource_dir() is None
+
+    monkeypatch.setattr(headers, "program_on_path", lambda name: str(clang))
+    assert headers.resource_dir() is None
+    for changed, name in enumerate(answers, 1):
+        clang.write_text(name)
+        os.utime(clang, (changed, changed))
+        assert headers.resource_dir() == str(tmp_path / name)
+        assert headers.resource_dir() == str(tmp_path / name)
+    assert run.call_count == len(answers)
 
 
 @pytest.mark.parametrize("before", [(), ("", ".")])

@@ -13,6 +13,7 @@ _RESOURCE_DIR = "-resource-dir"
 _OWN_CHOICE = (_RESOURCE_DIR, "-nostdinc", "-nobuiltininc")
 
 
+@lru_cache(maxsize=1)
 def _library_has_headers() -> bool:
     import clang.cindex as ci
 
@@ -25,17 +26,26 @@ def _library_has_headers() -> bool:
     return not any(d.severity >= ci.Diagnostic.Error for d in unit.diagnostics)
 
 
-@lru_cache(maxsize=1)
 def resource_dir() -> str | None:
     """The installed clang's resource directory, when libclang needs one.
 
     The libclang wheel is the library alone. Without these headers a file that
     reaches `stdarg.h` or `stddef.h` keeps unknown types, and its calls no
     target. The compiler asked is the one on PATH, never one the current
-    directory holds or the repository's compile database names.
+    directory holds or the repository's compile database names. It is looked up
+    each time, so a process that keeps running sees one installed or replaced.
     """
     if _library_has_headers() or not (clang := program_on_path(_CLANG)):
         return None
+    try:
+        return _ask(clang, Path(clang).stat().st_mtime_ns)
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=1)
+def _ask(clang: str, changed: int) -> str | None:
+    del changed  # Part of the cache's key: a replaced clang is asked again.
     try:
         answer = subprocess.run(
             [clang, "-print-resource-dir"],

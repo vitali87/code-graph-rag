@@ -956,9 +956,10 @@ pub fn holds_wherever(scope: Expr, claim: Expr) -> bool {
 /// `scope` kept to the builds a supported Go makes, as far as `claim` asks:
 /// a build by an older one counts only where `scope` asks for one.
 /// `//go:build go1.16` holds in every other build, and a caller under
-/// `//go:build !go1.16` still never reaches it.
+/// `//go:build !go1.16` still never reaches it. That caller sets no newer
+/// release's tag either, so the tags `scope` names count too.
 pub fn supported_scope(scope: Expr, claim: &Expr) -> Expr {
-    let supported = all_of([scope.clone(), old_releases(claim)]);
+    let supported = all_of([scope.clone(), old_releases(&scope), old_releases(claim)]);
     if possible([supported.clone()]) {
         supported
     } else {

@@ -568,7 +568,10 @@ func (c *collector) pairImplements(t, i typeEntry, emitted map[string]bool) {
 		return
 	}
 	proven := implementsIface(t.named, i.named)
-	if !proven && (t.module == i.module || !namesEveryMethod(t.named, i.named)) {
+	// A test-only type names its package's re-declared types, and a sibling's
+	// signatures name the plain package's: a mismatch refutes nothing there.
+	comparable := t.module != i.module && !t.testOnly && !i.testOnly
+	if !proven && (!comparable || !namesEveryMethod(t.named, i.named)) {
 		return
 	}
 	key := fmt.Sprintf("%s:%d:%d>%s:%d:%d", t.rel, t.line, t.col, i.rel, i.line, i.col)
