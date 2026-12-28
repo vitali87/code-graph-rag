@@ -24,109 +24,104 @@ E	CALLS	Function	"rtoml.src.lib.serialize_pretty"	Function	"rtoml.src.ser.to_tom
 E	CALLS	Function	"rtoml.src.ser.to_toml"	Method	"rtoml.src.py_type.PyTypeLookup.cached"	{"arg_count":1,"call_qualifier":"PyTypeLookup","col":17,"end_col":41,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
 E	CALLS	Function	"rtoml.src.ser.to_toml"	Method	"rtoml.src.ser.Writer.write_table"	{"arg_count":3,"call_qualifier":"","col":15,"end_col":66,"end_line":40,"kwarg_names":[],"line":40,"resolution":"exact"}
 E	CALLS	Function	"rtoml.src.ser.to_toml"	Method	"rtoml.src.ser.Writer.write_value"	{"arg_count":1,"call_qualifier":"","col":15,"end_col":31,"end_line":42,"kwarg_names":[],"line":42,"resolution":"exact"}
-E	CALLS	Function	"rtoml.tests.test_benchmarks.test_data"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":37,"end_line":16,"kwarg_names":[],"line":16,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_benchmarks.test_dump_data_toml"	Function	"rtoml.python.rtoml.dumps"	{"col":14,"end_col":25,"end_line":151,"line":151,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_benchmarks.test_dump_data_toml"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":37,"end_line":149,"kwarg_names":[],"line":149,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_benchmarks.test_dump_simple"	Function	"rtoml.python.rtoml.dumps"	{"col":14,"end_col":25,"end_line":165,"line":165,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_benchmarks.test_load_big_dict"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":21,"end_col":29,"end_line":143,"kwarg_names":[],"line":143,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_benchmarks.test_load_big_dict"	Function	"rtoml.python.rtoml.loads"	{"col":14,"end_col":25,"end_line":144,"line":144,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_benchmarks.test_load_data_toml"	Function	"rtoml.python.rtoml.load"	{"col":14,"end_col":24,"end_line":137,"line":137,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_benchmarks.test_loads_data_toml"	Function	"rtoml.python.rtoml.loads"	{"col":14,"end_col":25,"end_line":132,"line":132,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dump_file"	Function	"rtoml.python.rtoml.dump"	{"arg_count":2,"col":21,"end_col":44,"end_line":83,"kwarg_names":[],"line":83,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dump_path"	Function	"rtoml.python.rtoml.dump"	{"arg_count":2,"col":17,"end_col":35,"end_line":76,"kwarg_names":[],"line":76,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":53,"end_line":35,"kwarg_names":["none_value"],"line":35,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_big_int"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":72,"end_line":212,"kwarg_names":[],"line":212,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_bool_key"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":43,"end_line":151,"kwarg_names":[],"line":151,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_datetimes"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":36,"end_line":253,"kwarg_names":[],"line":253,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_error_is_value_error"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":36,"end_line":183,"kwarg_names":[],"line":183,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_errors"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":30,"end_line":178,"kwarg_names":[],"line":178,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_mixed_table_scalar_array"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":19,"end_col":46,"end_line":206,"kwarg_names":[],"line":206,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_mixed_table_scalar_array"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":30,"end_line":208,"kwarg_names":[],"line":208,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_more"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":33,"end_line":147,"kwarg_names":[],"line":147,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":10,"end_col":26,"end_line":444,"kwarg_names":[],"line":444,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":10,"end_col":28,"end_line":446,"kwarg_names":[],"line":446,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":43,"end_line":448,"kwarg_names":[],"line":448,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":47,"end_line":450,"kwarg_names":[],"line":450,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":58,"end_col":83,"end_line":446,"kwarg_names":[],"line":446,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":10,"end_col":39,"end_line":445,"kwarg_names":["pretty"],"line":445,"resolution":"heuristic"}
+E	CALLS	Function	"rtoml.tests.test_benchmarks.test_data"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":37,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_benchmarks.test_dump_data_toml"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":37,"end_line":149,"kwarg_names":[],"line":149,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_benchmarks.test_load_big_dict"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":21,"end_col":29,"end_line":143,"kwarg_names":[],"line":143,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dump_file"	Function	"rtoml.python.rtoml.dump"	{"arg_count":2,"col":21,"end_col":44,"end_line":83,"kwarg_names":[],"line":83,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dump_path"	Function	"rtoml.python.rtoml.dump"	{"arg_count":2,"col":17,"end_col":35,"end_line":76,"kwarg_names":[],"line":76,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":53,"end_line":35,"kwarg_names":["none_value"],"line":35,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_big_int"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":72,"end_line":212,"kwarg_names":[],"line":212,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_bool_key"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":43,"end_line":151,"kwarg_names":[],"line":151,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_datetimes"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":36,"end_line":253,"kwarg_names":[],"line":253,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_error_is_value_error"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":36,"end_line":183,"kwarg_names":[],"line":183,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_errors"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":30,"end_line":178,"kwarg_names":[],"line":178,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_mixed_table_scalar_array"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":19,"end_col":46,"end_line":206,"kwarg_names":[],"line":206,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_mixed_table_scalar_array"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":30,"end_line":208,"kwarg_names":[],"line":208,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_more"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":33,"end_line":147,"kwarg_names":[],"line":147,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":10,"end_col":26,"end_line":444,"kwarg_names":[],"line":444,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":10,"end_col":28,"end_line":446,"kwarg_names":[],"line":446,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":43,"end_line":448,"kwarg_names":[],"line":448,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":47,"end_line":450,"kwarg_names":[],"line":450,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":58,"end_col":83,"end_line":446,"kwarg_names":[],"line":446,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":10,"end_col":39,"end_line":445,"kwarg_names":["pretty"],"line":445,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.tests.test_dump.nest"	{"arg_count":2,"col":26,"end_col":41,"end_line":448,"kwarg_names":[],"line":448,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.tests.test_dump.nest"	{"arg_count":2,"col":26,"end_col":45,"end_line":450,"kwarg_names":[],"line":450,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Function	"rtoml.tests.test_dump.nest"	{"arg_count":2,"col":9,"end_col":24,"end_line":443,"kwarg_names":[],"line":443,"resolution":"exact"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_no_none"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":50,"end_line":48,"kwarg_names":["none_value"],"line":48,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_out_of_range_offset"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":68,"end_line":279,"kwarg_names":[],"line":279,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_pretty"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":46,"end_line":63,"kwarg_names":["pretty"],"line":63,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_pretty_more"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":3,"col":17,"end_col":62,"end_line":163,"kwarg_names":["pretty","none_value"],"line":163,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_rtoml_tzinfo"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":30,"end_line":260,"kwarg_names":[],"line":260,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_rtoml_tzinfo"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":19,"end_col":83,"end_line":258,"kwarg_names":[],"line":258,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_self_referential"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":22,"end_line":457,"kwarg_names":[],"line":457,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_self_referential"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":31,"end_line":461,"kwarg_names":[],"line":461,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_self_referential"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":34,"end_line":463,"kwarg_names":[],"line":463,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_structures"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":3,"col":17,"end_col":71,"end_line":430,"kwarg_names":["pretty","none_value"],"line":430,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_sub_minute_offset"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":30,"end_line":268,"kwarg_names":[],"line":268,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_subclasses_not_supported"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":30,"end_line":202,"kwarg_names":[],"line":202,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_none_value"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":56,"end_line":117,"kwarg_names":["none_value"],"line":117,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_dump.test_varied_list"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":42,"end_line":88,"kwarg_names":[],"line":88,"resolution":"heuristic"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_no_none"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":50,"end_line":48,"kwarg_names":["none_value"],"line":48,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_out_of_range_offset"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":68,"end_line":279,"kwarg_names":[],"line":279,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_pretty"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":46,"end_line":63,"kwarg_names":["pretty"],"line":63,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_pretty_more"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":3,"col":17,"end_col":62,"end_line":163,"kwarg_names":["pretty","none_value"],"line":163,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_rtoml_tzinfo"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":30,"end_line":260,"kwarg_names":[],"line":260,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_rtoml_tzinfo"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":19,"end_col":83,"end_line":258,"kwarg_names":[],"line":258,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_self_referential"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":22,"end_line":457,"kwarg_names":[],"line":457,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_self_referential"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":31,"end_line":461,"kwarg_names":[],"line":461,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_self_referential"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":34,"end_line":463,"kwarg_names":[],"line":463,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_structures"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":3,"col":17,"end_col":71,"end_line":430,"kwarg_names":["pretty","none_value"],"line":430,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_sub_minute_offset"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":30,"end_line":268,"kwarg_names":[],"line":268,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_dumps_subclasses_not_supported"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":14,"end_col":30,"end_line":202,"kwarg_names":[],"line":202,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_none_value"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":56,"end_line":117,"kwarg_names":["none_value"],"line":117,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_dump.test_varied_list"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":42,"end_line":88,"kwarg_names":[],"line":88,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.expected"	Function	"rtoml.tests.test_fuzz.expected"	{"arg_count":2,"col":16,"end_col":39,"end_line":61,"kwarg_names":[],"line":61,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.expected"	Function	"rtoml.tests.test_fuzz.expected"	{"arg_count":2,"col":21,"end_col":44,"end_line":71,"kwarg_names":[],"line":71,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.keys_collide"	Function	"rtoml.tests.test_fuzz.keys_collide"	{"arg_count":2,"col":19,"end_col":46,"end_line":98,"kwarg_names":[],"line":98,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.keys_collide"	Function	"rtoml.tests.test_fuzz.keys_collide"	{"arg_count":2,"col":56,"end_col":83,"end_line":96,"kwarg_names":[],"line":96,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.normalise"	Function	"rtoml.tests.test_fuzz.normalise"	{"arg_count":1,"col":16,"end_col":28,"end_line":82,"kwarg_names":[],"line":82,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.normalise"	Function	"rtoml.tests.test_fuzz.normalise"	{"arg_count":1,"col":19,"end_col":31,"end_line":84,"kwarg_names":[],"line":84,"resolution":"exact"}
-E	CALLS	Function	"rtoml.tests.test_fuzz.test_roundtrip"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":3,"col":19,"end_col":72,"end_line":108,"kwarg_names":["none_value","pretty"],"line":108,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_fuzz.test_roundtrip"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":27,"end_col":40,"end_line":110,"kwarg_names":[],"line":110,"resolution":"heuristic"}
+E	CALLS	Function	"rtoml.tests.test_fuzz.test_roundtrip"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":3,"col":19,"end_col":72,"end_line":108,"kwarg_names":["none_value","pretty"],"line":108,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_fuzz.test_roundtrip"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":27,"end_col":40,"end_line":110,"kwarg_names":[],"line":110,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.test_roundtrip"	Function	"rtoml.tests.test_fuzz.expected"	{"arg_count":2,"col":21,"end_col":51,"end_line":109,"kwarg_names":[],"line":109,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.test_roundtrip"	Function	"rtoml.tests.test_fuzz.keys_collide"	{"arg_count":2,"col":7,"end_col":41,"end_line":106,"kwarg_names":[],"line":106,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.test_roundtrip"	Function	"rtoml.tests.test_fuzz.normalise"	{"arg_count":1,"col":11,"end_col":41,"end_line":110,"kwarg_names":[],"line":110,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.test_roundtrip"	Function	"rtoml.tests.test_fuzz.normalise"	{"arg_count":1,"col":11,"end_col":43,"end_line":111,"kwarg_names":[],"line":111,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_fuzz.test_roundtrip"	Function	"rtoml.tests.test_fuzz.normalise"	{"arg_count":1,"col":11,"end_col":52,"end_line":109,"kwarg_names":[],"line":109,"resolution":"exact"}
-E	CALLS	Function	"rtoml.tests.test_fuzz.test_unsupported_input_raises_cleanly"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":3,"col":23,"end_col":71,"end_line":157,"kwarg_names":["none_value","pretty"],"line":157,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_fuzz.test_unsupported_input_raises_cleanly"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":14,"end_col":27,"end_line":162,"kwarg_names":[],"line":162,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_datetime_invalid"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":14,"end_col":48,"end_line":201,"kwarg_names":[],"line":201,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_datetime_tz_neg"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":24,"end_col":71,"end_line":181,"kwarg_names":[],"line":181,"resolution":"heuristic"}
+E	CALLS	Function	"rtoml.tests.test_fuzz.test_unsupported_input_raises_cleanly"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":3,"col":23,"end_col":71,"end_line":157,"kwarg_names":["none_value","pretty"],"line":157,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_fuzz.test_unsupported_input_raises_cleanly"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":14,"end_col":27,"end_line":162,"kwarg_names":[],"line":162,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_datetime_invalid"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":14,"end_col":48,"end_line":201,"kwarg_names":[],"line":201,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_datetime_tz_neg"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":24,"end_col":71,"end_line":181,"kwarg_names":[],"line":181,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_load.test_datetime_tz_neg"	Method	"rtoml.tests.test_dump.NoOffset.tzname"	{"arg_count":1,"col":20,"end_col":42,"end_line":183,"kwarg_names":[],"line":183,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_datetime_tz_pos"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":24,"end_col":64,"end_line":187,"kwarg_names":[],"line":187,"resolution":"heuristic"}
+E	CALLS	Function	"rtoml.tests.test_load.test_datetime_tz_pos"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":24,"end_col":64,"end_line":187,"kwarg_names":[],"line":187,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_load.test_datetime_tz_pos"	Method	"rtoml.tests.test_dump.NoOffset.tzname"	{"arg_count":1,"col":20,"end_col":42,"end_line":189,"kwarg_names":[],"line":189,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_datetime_tz_utc"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":24,"end_col":59,"end_line":193,"kwarg_names":[],"line":193,"resolution":"heuristic"}
+E	CALLS	Function	"rtoml.tests.test_load.test_datetime_tz_utc"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":24,"end_col":59,"end_line":193,"kwarg_names":[],"line":193,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_load.test_datetime_tz_utc"	Method	"rtoml.tests.test_dump.NoOffset.tzname"	{"arg_count":1,"col":20,"end_col":42,"end_line":195,"kwarg_names":[],"line":195,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_invalid_toml"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":14,"end_col":27,"end_line":207,"kwarg_names":[],"line":207,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_invalid_type"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":14,"end_col":29,"end_line":177,"kwarg_names":[],"line":177,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_load"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":33,"end_line":147,"kwarg_names":[],"line":147,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_load_error_is_value_error"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":14,"end_col":28,"end_line":305,"kwarg_names":[],"line":305,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_load_errors"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":14,"end_col":31,"end_line":300,"kwarg_names":[],"line":300,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_load_file"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":21,"end_col":28,"end_line":172,"kwarg_names":[],"line":172,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_load_more"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":34,"end_line":274,"kwarg_names":[],"line":274,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_load_nan"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":19,"end_col":45,"end_line":278,"kwarg_names":[],"line":278,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_load_path"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":24,"end_line":165,"kwarg_names":[],"line":165,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_load_str"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":36,"end_line":151,"kwarg_names":[],"line":151,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_mixed_array"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":40,"end_line":213,"kwarg_names":[],"line":213,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_mixed_array"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":43,"end_line":211,"kwarg_names":[],"line":211,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_mixed_array"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":63,"end_line":212,"kwarg_names":[],"line":212,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":47,"end_line":243,"kwarg_names":["none_value"],"line":243,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":36,"end_line":236,"kwarg_names":[],"line":236,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":47,"end_line":239,"kwarg_names":["none_value"],"line":239,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":51,"end_line":238,"kwarg_names":["none_value"],"line":238,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":55,"end_line":237,"kwarg_names":["none_value"],"line":237,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":63,"end_line":244,"kwarg_names":["none_value"],"line":244,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_none_value_nested"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":44,"end_line":316,"kwarg_names":["none_value"],"line":316,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_none_value_nested"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":47,"end_line":318,"kwarg_names":["none_value"],"line":318,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_subtable"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":25,"end_line":230,"kwarg_names":[],"line":230,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_toml_1_1"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":34,"end_line":348,"kwarg_names":[],"line":348,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_tzinfo"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":24,"end_col":64,"end_line":322,"kwarg_names":[],"line":322,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_load.test_tzinfo"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":26,"end_col":61,"end_line":329,"kwarg_names":[],"line":329,"resolution":"heuristic"}
+E	CALLS	Function	"rtoml.tests.test_load.test_invalid_toml"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":14,"end_col":27,"end_line":207,"kwarg_names":[],"line":207,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_invalid_type"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":14,"end_col":29,"end_line":177,"kwarg_names":[],"line":177,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_load"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":33,"end_line":147,"kwarg_names":[],"line":147,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_load_error_is_value_error"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":14,"end_col":28,"end_line":305,"kwarg_names":[],"line":305,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_load_errors"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":14,"end_col":31,"end_line":300,"kwarg_names":[],"line":300,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_load_file"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":21,"end_col":28,"end_line":172,"kwarg_names":[],"line":172,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_load_more"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":34,"end_line":274,"kwarg_names":[],"line":274,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_load_nan"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":19,"end_col":45,"end_line":278,"kwarg_names":[],"line":278,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_load_path"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":24,"end_line":165,"kwarg_names":[],"line":165,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_load_str"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":36,"end_line":151,"kwarg_names":[],"line":151,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_mixed_array"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":40,"end_line":213,"kwarg_names":[],"line":213,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_mixed_array"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":43,"end_line":211,"kwarg_names":[],"line":211,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_mixed_array"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":63,"end_line":212,"kwarg_names":[],"line":212,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":17,"end_col":47,"end_line":243,"kwarg_names":["none_value"],"line":243,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":36,"end_line":236,"kwarg_names":[],"line":236,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":47,"end_line":239,"kwarg_names":["none_value"],"line":239,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":51,"end_line":238,"kwarg_names":["none_value"],"line":238,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":55,"end_line":237,"kwarg_names":["none_value"],"line":237,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_none_value"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":63,"end_line":244,"kwarg_names":["none_value"],"line":244,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_none_value_nested"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":44,"end_line":316,"kwarg_names":["none_value"],"line":316,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_none_value_nested"	Function	"rtoml.python.rtoml.loads"	{"arg_count":2,"col":17,"end_col":47,"end_line":318,"kwarg_names":["none_value"],"line":318,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_subtable"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":25,"end_line":230,"kwarg_names":[],"line":230,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_toml_1_1"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":34,"end_line":348,"kwarg_names":[],"line":348,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_tzinfo"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":24,"end_col":64,"end_line":322,"kwarg_names":[],"line":322,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_load.test_tzinfo"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":26,"end_col":61,"end_line":329,"kwarg_names":[],"line":329,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_load.test_tzinfo"	Method	"rtoml.tests.test_dump.BadOffset.utcoffset"	{"arg_count":1,"col":20,"end_col":32,"end_line":326,"kwarg_names":[],"line":326,"resolution":"heuristic"}
 E	CALLS	Function	"rtoml.tests.test_load.test_tzinfo"	Method	"rtoml.tests.test_dump.BadOffset.utcoffset"	{"arg_count":1,"col":22,"end_col":36,"end_line":331,"kwarg_names":[],"line":331,"resolution":"heuristic"}
 E	CALLS	Function	"rtoml.tests.test_load.test_tzinfo"	Method	"rtoml.tests.test_dump.NoOffset.dst"	{"arg_count":1,"col":20,"end_col":26,"end_line":325,"kwarg_names":[],"line":325,"resolution":"heuristic"}
 E	CALLS	Function	"rtoml.tests.test_misc._strip_nan"	Function	"rtoml.tests.test_misc._strip_nan"	{"arg_count":1,"col":16,"end_col":29,"end_line":60,"kwarg_names":[],"line":60,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_misc._strip_nan"	Function	"rtoml.tests.test_misc._strip_nan"	{"arg_count":1,"col":19,"end_col":32,"end_line":58,"kwarg_names":[],"line":58,"resolution":"exact"}
-E	CALLS	Function	"rtoml.tests.test_misc.test_data_toml_roundtrip"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":31,"end_col":57,"end_line":71,"kwarg_names":["pretty"],"line":71,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_misc.test_data_toml_roundtrip"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":58,"end_line":69,"kwarg_names":[],"line":69,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_misc.test_data_toml_roundtrip"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":19,"end_col":58,"end_line":71,"kwarg_names":[],"line":71,"resolution":"heuristic"}
+E	CALLS	Function	"rtoml.tests.test_misc.test_data_toml_roundtrip"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":2,"col":31,"end_col":57,"end_line":71,"kwarg_names":["pretty"],"line":71,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_misc.test_data_toml_roundtrip"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":17,"end_col":58,"end_line":69,"kwarg_names":[],"line":69,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_misc.test_data_toml_roundtrip"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":19,"end_col":58,"end_line":71,"kwarg_names":[],"line":71,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_misc.test_data_toml_roundtrip"	Function	"rtoml.tests.test_misc._strip_nan"	{"arg_count":1,"col":11,"end_col":29,"end_line":73,"kwarg_names":[],"line":73,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.test_misc.test_data_toml_roundtrip"	Function	"rtoml.tests.test_misc._strip_nan"	{"arg_count":1,"col":33,"end_col":49,"end_line":73,"kwarg_names":[],"line":73,"resolution":"exact"}
-E	CALLS	Function	"rtoml.tests.test_misc.test_datetime_precision"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":29,"end_col":45,"end_line":38,"kwarg_names":[],"line":38,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_misc.test_datetime_precision"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":46,"end_line":38,"kwarg_names":[],"line":38,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_order.test_dump_order"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":37,"end_line":37,"kwarg_names":[],"line":37,"resolution":"heuristic"}
-E	CALLS	Function	"rtoml.tests.test_order.test_load_order"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":19,"end_col":36,"end_line":30,"kwarg_names":[],"line":30,"resolution":"heuristic"}
+E	CALLS	Function	"rtoml.tests.test_misc.test_datetime_precision"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":29,"end_col":45,"end_line":38,"kwarg_names":[],"line":38,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_misc.test_datetime_precision"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":46,"end_line":38,"kwarg_names":[],"line":38,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_order.test_dump_order"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":17,"end_col":37,"end_line":37,"kwarg_names":[],"line":37,"resolution":"exact"}
+E	CALLS	Function	"rtoml.tests.test_order.test_load_order"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":19,"end_col":36,"end_line":30,"kwarg_names":[],"line":30,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.toml_test.simplify"	Function	"rtoml.tests.toml_test.simplify"	{"arg_count":1,"col":16,"end_col":27,"end_line":20,"kwarg_names":[],"line":20,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.toml_test.simplify"	Function	"rtoml.tests.toml_test.simplify"	{"arg_count":1,"col":19,"end_col":30,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact"}
 E	CALLS	Function	"rtoml.tests.toml_test_encoder.restore"	Function	"rtoml.tests.toml_test_encoder.parse_time_part"	{"arg_count":1,"col":34,"end_col":52,"end_line":43,"kwarg_names":[],"line":43,"resolution":"exact"}
@@ -179,11 +174,11 @@ E	CALLS	Method	"rtoml.src.ser.Writer.write_value"	Method	"rtoml.src.ser.Writer.w
 E	CALLS	Method	"rtoml.src.ser.Writer.write_value"	Method	"rtoml.src.ser.Writer.write_array"	{"arg_count":3,"call_qualifier":"","col":17,"end_col":14,"end_line":318,"kwarg_names":[],"line":315,"resolution":"exact"}
 E	CALLS	Method	"rtoml.src.ser.Writer.write_value"	Method	"rtoml.src.ser.Writer.write_inline_table"	{"arg_count":1,"call_qualifier":"","col":17,"end_col":41,"end_line":285,"kwarg_names":[],"line":285,"resolution":"exact"}
 E	CALLS	Method	"rtoml.src.ser.Writer.write_value"	Method	"rtoml.src.ser.Writer.write_value"	{"arg_count":1,"call_qualifier":"","col":22,"end_col":42,"end_line":293,"kwarg_names":[],"line":293,"resolution":"heuristic"}
-E	CALLS	Module	"rtoml.example"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":10,"end_col":20,"end_line":38,"kwarg_names":[],"line":38,"resolution":"heuristic"}
-E	CALLS	Module	"rtoml.example"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":19,"end_col":4,"end_line":33,"kwarg_names":[],"line":19,"resolution":"heuristic"}
-E	CALLS	Module	"rtoml.tests.toml_test"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":40,"end_line":41,"kwarg_names":[],"line":41,"resolution":"heuristic"}
+E	CALLS	Module	"rtoml.example"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":10,"end_col":20,"end_line":38,"kwarg_names":[],"line":38,"resolution":"exact"}
+E	CALLS	Module	"rtoml.example"	Function	"rtoml.python.rtoml.load"	{"arg_count":1,"col":19,"end_col":4,"end_line":33,"kwarg_names":[],"line":19,"resolution":"exact"}
+E	CALLS	Module	"rtoml.tests.toml_test"	Function	"rtoml.python.rtoml.loads"	{"arg_count":1,"col":17,"end_col":40,"end_line":41,"kwarg_names":[],"line":41,"resolution":"exact"}
 E	CALLS	Module	"rtoml.tests.toml_test"	Function	"rtoml.tests.toml_test.simplify"	{"arg_count":1,"col":13,"end_col":27,"end_line":42,"kwarg_names":[],"line":42,"resolution":"exact"}
-E	CALLS	Module	"rtoml.tests.toml_test_encoder"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":27,"end_col":38,"end_line":49,"kwarg_names":[],"line":49,"resolution":"heuristic"}
+E	CALLS	Module	"rtoml.tests.toml_test_encoder"	Function	"rtoml.python.rtoml.dumps"	{"arg_count":1,"col":27,"end_col":38,"end_line":49,"kwarg_names":[],"line":49,"resolution":"exact"}
 E	CALLS	Module	"rtoml.tests.toml_test_encoder"	Function	"rtoml.tests.toml_test_encoder.restore"	{"arg_count":1,"col":11,"end_col":40,"end_line":48,"kwarg_names":[],"line":48,"resolution":"exact"}
 E	CONTAINS_FILE	Folder	"<root>/.github"	File	"<root>/.github/zizmor.yml"	{}
 E	CONTAINS_FILE	Folder	"<root>/.github/workflows"	File	"<root>/.github/workflows/ci.yml"	{}
@@ -455,6 +450,7 @@ E	IMPLEMENTS	Class	"rtoml.src.de.PyKeySeed"	ExternalModule	"serde.de.Visitor"	{"
 E	IMPORTS	Module	"rtoml.example"	ExternalModule	"datetime"	{"alias":"datetime","col":0,"end_col":50,"end_line":1,"imported_name":"datetime","line":1}
 E	IMPORTS	Module	"rtoml.example"	ExternalModule	"datetime"	{"alias":"timedelta","col":0,"end_col":50,"end_line":1,"imported_name":"timedelta","line":1}
 E	IMPORTS	Module	"rtoml.example"	ExternalModule	"datetime"	{"alias":"timezone","col":0,"end_col":50,"end_line":1,"imported_name":"timezone","line":1}
+E	IMPORTS	Module	"rtoml.example"	Module	"rtoml.python.rtoml"	{"alias":"rtoml","col":0,"end_col":12,"end_line":3,"line":3}
 E	IMPORTS	Module	"rtoml.python.rtoml"	ExternalModule	"io"	{"alias":"TextIOBase","col":0,"end_col":25,"end_line":1,"imported_name":"TextIOBase","line":1}
 E	IMPORTS	Module	"rtoml.python.rtoml"	ExternalModule	"pathlib"	{"alias":"Path","col":0,"end_col":24,"end_line":2,"imported_name":"Path","line":2}
 E	IMPORTS	Module	"rtoml.python.rtoml"	ExternalModule	"typing"	{"alias":"Any","col":0,"end_col":30,"end_line":3,"imported_name":"Any","line":3}
@@ -536,6 +532,7 @@ E	IMPORTS	Module	"rtoml.tests.test_benchmarks"	ExternalModule	"dirty_equals"	{"a
 E	IMPORTS	Module	"rtoml.tests.test_benchmarks"	ExternalModule	"pathlib"	{"alias":"Path","col":0,"end_col":24,"end_line":3,"imported_name":"Path","line":3}
 E	IMPORTS	Module	"rtoml.tests.test_benchmarks"	ExternalModule	"pytest"	{"alias":"pytest","col":0,"end_col":13,"end_line":5,"line":5}
 E	IMPORTS	Module	"rtoml.tests.test_benchmarks"	ExternalModule	"sys"	{"alias":"sys","col":0,"end_col":10,"end_line":1,"line":1}
+E	IMPORTS	Module	"rtoml.tests.test_benchmarks"	Module	"rtoml.python.rtoml"	{"alias":"rtoml","col":0,"end_col":12,"end_line":8,"line":8}
 E	IMPORTS	Module	"rtoml.tests.test_dump"	ExternalModule	"collections"	{"alias":"OrderedDict","col":0,"end_col":35,"end_line":2,"imported_name":"OrderedDict","line":2}
 E	IMPORTS	Module	"rtoml.tests.test_dump"	ExternalModule	"datetime"	{"alias":"date","col":0,"end_col":70,"end_line":3,"imported_name":"date","line":3}
 E	IMPORTS	Module	"rtoml.tests.test_dump"	ExternalModule	"datetime"	{"alias":"datetime","col":0,"end_col":70,"end_line":3,"imported_name":"datetime","line":3}
@@ -546,6 +543,7 @@ E	IMPORTS	Module	"rtoml.tests.test_dump"	ExternalModule	"datetime"	{"alias":"tzi
 E	IMPORTS	Module	"rtoml.tests.test_dump"	ExternalModule	"math"	{"alias":"math","col":0,"end_col":11,"end_line":1,"line":1}
 E	IMPORTS	Module	"rtoml.tests.test_dump"	ExternalModule	"pytest"	{"alias":"pytest","col":0,"end_col":13,"end_line":6,"line":6}
 E	IMPORTS	Module	"rtoml.tests.test_dump"	ExternalModule	"zoneinfo"	{"alias":"ZoneInfo","col":0,"end_col":29,"end_line":4,"imported_name":"ZoneInfo","line":4}
+E	IMPORTS	Module	"rtoml.tests.test_dump"	Module	"rtoml.python.rtoml"	{"alias":"rtoml","col":0,"end_col":12,"end_line":8,"line":8}
 E	IMPORTS	Module	"rtoml.tests.test_fuzz"	ExternalModule	"datetime"	{"alias":"datetime","col":0,"end_col":50,"end_line":8,"imported_name":"datetime","line":8}
 E	IMPORTS	Module	"rtoml.tests.test_fuzz"	ExternalModule	"datetime"	{"alias":"timedelta","col":0,"end_col":50,"end_line":8,"imported_name":"timedelta","line":8}
 E	IMPORTS	Module	"rtoml.tests.test_fuzz"	ExternalModule	"datetime"	{"alias":"timezone","col":0,"end_col":50,"end_line":8,"imported_name":"timezone","line":8}
@@ -556,6 +554,7 @@ E	IMPORTS	Module	"rtoml.tests.test_fuzz"	ExternalModule	"hypothesis.strategies"	
 E	IMPORTS	Module	"rtoml.tests.test_fuzz"	ExternalModule	"math"	{"alias":"math","col":0,"end_col":11,"end_line":7,"line":7}
 E	IMPORTS	Module	"rtoml.tests.test_fuzz"	ExternalModule	"pytest"	{"alias":"pytest","col":0,"end_col":13,"end_line":10,"line":10}
 E	IMPORTS	Module	"rtoml.tests.test_fuzz"	ExternalModule	"tomllib"	{"alias":"tomllib","col":4,"end_col":18,"end_line":17,"line":17}
+E	IMPORTS	Module	"rtoml.tests.test_fuzz"	Module	"rtoml.python.rtoml"	{"alias":"rtoml","col":0,"end_col":12,"end_line":14,"line":14}
 E	IMPORTS	Module	"rtoml.tests.test_load"	ExternalModule	"datetime"	{"alias":"date","col":0,"end_col":62,"end_line":2,"imported_name":"date","line":2}
 E	IMPORTS	Module	"rtoml.tests.test_load"	ExternalModule	"datetime"	{"alias":"datetime","col":0,"end_col":62,"end_line":2,"imported_name":"datetime","line":2}
 E	IMPORTS	Module	"rtoml.tests.test_load"	ExternalModule	"datetime"	{"alias":"time","col":0,"end_col":62,"end_line":2,"imported_name":"time","line":2}
@@ -563,6 +562,7 @@ E	IMPORTS	Module	"rtoml.tests.test_load"	ExternalModule	"datetime"	{"alias":"tim
 E	IMPORTS	Module	"rtoml.tests.test_load"	ExternalModule	"datetime"	{"alias":"timezone","col":0,"end_col":62,"end_line":2,"imported_name":"timezone","line":2}
 E	IMPORTS	Module	"rtoml.tests.test_load"	ExternalModule	"math"	{"alias":"math","col":0,"end_col":11,"end_line":1,"line":1}
 E	IMPORTS	Module	"rtoml.tests.test_load"	ExternalModule	"pytest"	{"alias":"pytest","col":0,"end_col":13,"end_line":4,"line":4}
+E	IMPORTS	Module	"rtoml.tests.test_load"	Module	"rtoml.python.rtoml"	{"alias":"rtoml","col":0,"end_col":12,"end_line":6,"line":6}
 E	IMPORTS	Module	"rtoml.tests.test_misc"	ExternalModule	"datetime"	{"alias":"datetime","col":0,"end_col":50,"end_line":2,"imported_name":"datetime","line":2}
 E	IMPORTS	Module	"rtoml.tests.test_misc"	ExternalModule	"datetime"	{"alias":"timedelta","col":0,"end_col":50,"end_line":2,"imported_name":"timedelta","line":2}
 E	IMPORTS	Module	"rtoml.tests.test_misc"	ExternalModule	"datetime"	{"alias":"timezone","col":0,"end_col":50,"end_line":2,"imported_name":"timezone","line":2}
@@ -571,13 +571,16 @@ E	IMPORTS	Module	"rtoml.tests.test_misc"	ExternalModule	"math"	{"alias":"math","
 E	IMPORTS	Module	"rtoml.tests.test_misc"	ExternalModule	"pathlib"	{"alias":"Path","col":0,"end_col":24,"end_line":4,"imported_name":"Path","line":4}
 E	IMPORTS	Module	"rtoml.tests.test_misc"	ExternalModule	"pytest"	{"alias":"pytest","col":0,"end_col":13,"end_line":7,"line":7}
 E	IMPORTS	Module	"rtoml.tests.test_misc"	ExternalModule	"types"	{"alias":"ModuleType","col":0,"end_col":28,"end_line":5,"imported_name":"ModuleType","line":5}
+E	IMPORTS	Module	"rtoml.tests.test_misc"	Module	"rtoml.python.rtoml"	{"alias":"rtoml","col":0,"end_col":12,"end_line":9,"line":9}
 E	IMPORTS	Module	"rtoml.tests.test_order"	ExternalModule	"pytest"	{"alias":"pytest","col":0,"end_col":13,"end_line":1,"line":1}
+E	IMPORTS	Module	"rtoml.tests.test_order"	Module	"rtoml.python.rtoml"	{"alias":"rtoml","col":0,"end_col":12,"end_line":3,"line":3}
 E	IMPORTS	Module	"rtoml.tests.toml_test"	ExternalModule	"datetime"	{"alias":"date","col":0,"end_col":41,"end_line":6,"imported_name":"date","line":6}
 E	IMPORTS	Module	"rtoml.tests.toml_test"	ExternalModule	"datetime"	{"alias":"datetime","col":0,"end_col":41,"end_line":6,"imported_name":"datetime","line":6}
 E	IMPORTS	Module	"rtoml.tests.toml_test"	ExternalModule	"datetime"	{"alias":"time","col":0,"end_col":41,"end_line":6,"imported_name":"time","line":6}
 E	IMPORTS	Module	"rtoml.tests.toml_test"	ExternalModule	"json"	{"alias":"json","col":0,"end_col":11,"end_line":4,"line":4}
 E	IMPORTS	Module	"rtoml.tests.toml_test"	ExternalModule	"pathlib"	{"alias":"Path","col":0,"end_col":24,"end_line":7,"imported_name":"Path","line":7}
 E	IMPORTS	Module	"rtoml.tests.toml_test"	ExternalModule	"sys"	{"alias":"sys","col":0,"end_col":10,"end_line":5,"line":5}
+E	IMPORTS	Module	"rtoml.tests.toml_test"	Module	"rtoml.python.rtoml"	{"alias":"rtoml","col":0,"end_col":12,"end_line":13,"line":13}
 E	IMPORTS	Module	"rtoml.tests.toml_test_encoder"	ExternalModule	"datetime"	{"alias":"date","col":0,"end_col":41,"end_line":7,"imported_name":"date","line":7}
 E	IMPORTS	Module	"rtoml.tests.toml_test_encoder"	ExternalModule	"datetime"	{"alias":"datetime","col":0,"end_col":41,"end_line":7,"imported_name":"datetime","line":7}
 E	IMPORTS	Module	"rtoml.tests.toml_test_encoder"	ExternalModule	"datetime"	{"alias":"time","col":0,"end_col":41,"end_line":7,"imported_name":"time","line":7}
@@ -585,6 +588,7 @@ E	IMPORTS	Module	"rtoml.tests.toml_test_encoder"	ExternalModule	"json"	{"alias":
 E	IMPORTS	Module	"rtoml.tests.toml_test_encoder"	ExternalModule	"pathlib"	{"alias":"Path","col":0,"end_col":24,"end_line":8,"imported_name":"Path","line":8}
 E	IMPORTS	Module	"rtoml.tests.toml_test_encoder"	ExternalModule	"re"	{"alias":"re","col":0,"end_col":9,"end_line":5,"line":5}
 E	IMPORTS	Module	"rtoml.tests.toml_test_encoder"	ExternalModule	"sys"	{"alias":"sys","col":0,"end_col":10,"end_line":6,"line":6}
+E	IMPORTS	Module	"rtoml.tests.toml_test_encoder"	Module	"rtoml.python.rtoml"	{"alias":"rtoml","col":0,"end_col":12,"end_line":14,"line":14}
 E	INHERITS	Class	"rtoml.python.rtoml._rtoml.TomlParsingError"	ExternalModule	"ValueError"	{"base_index":0,"col":23,"end_col":33,"end_line":9,"line":9}
 E	INHERITS	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	ExternalModule	"ValueError"	{"base_index":0,"col":29,"end_col":39,"end_line":10,"line":10}
 E	INHERITS	Class	"rtoml.tests.test_dump.BadOffset"	ExternalModule	"datetime.tzinfo"	{"base_index":0,"col":16,"end_col":22,"end_line":271,"line":271}
@@ -603,6 +607,25 @@ E	REFERENCES	Function	"rtoml.src.lib.deserialize"	Function	"rtoml.src.lib.anonym
 E	REFERENCES	Function	"rtoml.src.lib.deserialize"	Function	"rtoml.src.lib.anonymous_20_43"	{}
 E	REFERENCES	Function	"rtoml.src.ser.any_repr"	Function	"rtoml.src.ser.anonymous_390_41"	{}
 E	REFERENCES	Function	"rtoml.src.ser.to_toml"	Function	"rtoml.src.ser.anonymous_38_48"	{}
+E	REFERENCES	Function	"rtoml.tests.test_benchmarks.test_dump_data_toml"	Function	"rtoml.python.rtoml.dumps"	{"col":14,"end_col":25,"end_line":151,"line":151,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_benchmarks.test_dump_simple"	Function	"rtoml.python.rtoml.dumps"	{"col":14,"end_col":25,"end_line":165,"line":165,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_benchmarks.test_load_big_dict"	Function	"rtoml.python.rtoml.loads"	{"col":14,"end_col":25,"end_line":144,"line":144,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_benchmarks.test_load_data_toml"	Function	"rtoml.python.rtoml.load"	{"col":14,"end_col":24,"end_line":137,"line":137,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_benchmarks.test_loads_data_toml"	Function	"rtoml.python.rtoml.loads"	{"col":14,"end_col":25,"end_line":132,"line":132,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_dump.test_dumps_errors"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":23,"end_col":51,"end_line":177,"line":177,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":23,"end_col":51,"end_line":447,"line":447,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_dump.test_dumps_nesting_limit"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":23,"end_col":51,"end_line":449,"line":449,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_dump.test_dumps_out_of_range_offset"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":23,"end_col":51,"end_line":278,"line":278,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_dump.test_dumps_self_referential"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":23,"end_col":51,"end_line":456,"line":456,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_dump.test_dumps_self_referential"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":23,"end_col":51,"end_line":460,"line":460,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_dump.test_dumps_self_referential"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":23,"end_col":51,"end_line":462,"line":462,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_dump.test_dumps_sub_minute_offset"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":8,"end_col":36,"end_line":266,"line":266,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_dump.test_dumps_subclasses_not_supported"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":23,"end_col":51,"end_line":201,"line":201,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_load.test_datetime_invalid"	Class	"rtoml.python.rtoml._rtoml.TomlParsingError"	{"col":23,"end_col":45,"end_line":200,"line":200,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_load.test_invalid_toml"	Class	"rtoml.python.rtoml._rtoml.TomlParsingError"	{"col":23,"end_col":45,"end_line":206,"line":206,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_load.test_load_errors"	Class	"rtoml.python.rtoml._rtoml.TomlParsingError"	{"col":23,"end_col":45,"end_line":299,"line":299,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_misc.test_exceptions_are_value_errors"	Class	"rtoml.python.rtoml._rtoml.TomlParsingError"	{"col":22,"end_col":44,"end_line":46,"line":46,"resolution":"exact"}
+E	REFERENCES	Function	"rtoml.tests.test_misc.test_exceptions_are_value_errors"	Class	"rtoml.python.rtoml._rtoml.TomlSerializationError"	{"col":22,"end_col":50,"end_line":47,"line":47,"resolution":"exact"}
 E	REFERENCES	Method	"rtoml.src.de.PyDeserializer.visit_map"	Function	"rtoml.src.de.anonymous_116_25"	{}
 E	REFERENCES	Method	"rtoml.src.py_type.PyTypeLookup.cached"	Function	"rtoml.src.py_type.anonymous_57_36"	{}
 E	REFERENCES	Method	"rtoml.src.ser.Writer.array_elements"	Function	"rtoml.src.ser.anonymous_139_40"	{}
@@ -924,7 +947,7 @@ N	Method	"rtoml.tests.test_dump.NoOffset.tzname"	{"absolute_path":"<root>/tests/
 N	Method	"rtoml.tests.test_dump.NoOffset.utcoffset"	{"absolute_path":"<root>/tests/test_dump.py","anchor_hash":"ah1:fed7590c3bd42b5ba7b603c6b08c6ba35253e9d304fc299eb8a6d40c99a55400","ast_branch_fingerprints":[],"ast_fingerprint":"809f6986684111cb","ast_fingerprint_nodes":4,"decorators":[],"end_line":221,"is_exported":true,"modifiers":[],"name":"utcoffset","name_start_col":8,"name_start_line":220,"overrides_external":true,"param_types":["",""],"path":"tests/test_dump.py","positional_params":["self","dt"],"start_col":4,"start_line":220}
 N	Method	"rtoml.tests.test_fuzz.NoRepr.__repr__"	{"absolute_path":"<root>/tests/test_fuzz.py","anchor_hash":"ah1:a83f48ed31920860363a9738d160134d1a0353c37f29c00300d93430c09c596d","ast_branch_fingerprints":["9fff6acb7829a63b"],"ast_fingerprint":"2291c513f83f489e","ast_fingerprint_nodes":7,"decorators":[],"end_line":120,"is_exported":true,"modifiers":[],"name":"__repr__","name_start_col":8,"name_start_line":119,"param_types":[""],"path":"tests/test_fuzz.py","positional_params":["self"],"start_col":4,"start_line":119}
 N	Module	"rtoml.README_md"	{"absolute_path":"<root>/README.md","broken_links":[],"front_matter":[],"name":"README.md","path":"README.md"}
-N	Module	"rtoml.example"	{"absolute_path":"<root>/example.py","flow_covered":false,"interface_fingerprint":"955320825d6d2f42eced541daf5166a123e6557a4c90d5524beea9f6aab48c2a","name":"example.py","path":"example.py","unresolved_references":["rtoml"]}
+N	Module	"rtoml.example"	{"absolute_path":"<root>/example.py","flow_covered":false,"interface_fingerprint":"955320825d6d2f42eced541daf5166a123e6557a4c90d5524beea9f6aab48c2a","name":"example.py","path":"example.py","unresolved_references":[]}
 N	Module	"rtoml.python.rtoml"	{"absolute_path":"<root>/python/rtoml/__init__.py","flow_covered":false,"interface_fingerprint":"7d5837ec93c5b464aaa1fe26df3bbe86d75453f548a22e15c55bb13cf6d2ea43","name":"__init__.py","path":"python/rtoml/__init__.py","python_runtime_reexports":["TomlParsingError|TomlParsingError|rtoml.python.rtoml._rtoml","TomlSerializationError|TomlSerializationError|rtoml.python.rtoml._rtoml","VERSION|__version__|rtoml.python.rtoml._rtoml","__version__|__version__|rtoml.python.rtoml._rtoml","_rtoml||rtoml.python.rtoml._rtoml"],"unresolved_references":[]}
 N	Module	"rtoml.python.rtoml._rtoml"	{"absolute_path":"<root>/python/rtoml/_rtoml.pyi","flow_covered":false,"interface_fingerprint":"94dff3d8b442766c0d2594d80d62a2227debbaea59f52a88f14409d3b7065d15","name":"_rtoml.pyi","path":"python/rtoml/_rtoml.pyi","unresolved_references":["ValueError"]}
 N	Module	"rtoml.src.datetime"	{"absolute_path":"<root>/src/datetime.rs","flow_covered":false,"name":"datetime.rs","path":"src/datetime.rs","unresolved_references":[]}
@@ -932,14 +955,14 @@ N	Module	"rtoml.src.de"	{"absolute_path":"<root>/src/de.rs","flow_covered":false
 N	Module	"rtoml.src.lib"	{"absolute_path":"<root>/src/lib.rs","flow_covered":false,"name":"lib.rs","path":"src/lib.rs","rust_ungated_mods":["rtoml.src.datetime","rtoml.src.de","rtoml.src.py_type","rtoml.src.ser"],"unresolved_references":[]}
 N	Module	"rtoml.src.py_type"	{"absolute_path":"<root>/src/py_type.rs","flow_covered":false,"name":"py_type.rs","path":"src/py_type.rs","unresolved_references":[]}
 N	Module	"rtoml.src.ser"	{"absolute_path":"<root>/src/ser.rs","docstring":"Writes Python objects out as TOML directly, without going through serde.\n\nThe `toml` crate's serializer walks every value twice, once to decide whether it's a plain value, a table\nor an array of tables and once to write it, and buffers each table separately. Doing the walk ourselves\nis cheaper, we know the strategy for a Python object from its type alone. The actual formatting of keys,\nstrings, numbers and datetimes is delegated to `toml_writer`, the same crate `toml` uses, so the output is\nidentical.","flow_covered":false,"name":"ser.rs","path":"src/ser.rs","unresolved_references":[]}
-N	Module	"rtoml.tests.test_benchmarks"	{"absolute_path":"<root>/tests/test_benchmarks.py","flow_covered":false,"interface_fingerprint":"9d87360ca816894c6ed73ca623e43679dc83d761e54c59cf15327744a95c6a33","name":"test_benchmarks.py","path":"tests/test_benchmarks.py","unresolved_references":["rtoml"]}
-N	Module	"rtoml.tests.test_dump"	{"absolute_path":"<root>/tests/test_dump.py","flow_covered":false,"interface_fingerprint":"5298f506a6dc36b92d99e69d212e301a31af70193d5de8cf6722524194022dd5","name":"test_dump.py","path":"tests/test_dump.py","unresolved_references":["rtoml","str","tzinfo"]}
-N	Module	"rtoml.tests.test_fuzz"	{"absolute_path":"<root>/tests/test_fuzz.py","docstring":"Property based tests for dumps: whatever we write must parse back to the same values, both with rtoml and with\nthe standard library's tomllib as an independent TOML 1.0 parser, and unsupported input must raise\nTomlSerializationError rather than anything else.","flow_covered":false,"interface_fingerprint":"b742758269a5de6ba8364abe4632cc3f0d0dc60d37665e6536b0316d5942d9cb","name":"test_fuzz.py","path":"tests/test_fuzz.py","unresolved_references":["dict","rtoml","str"]}
-N	Module	"rtoml.tests.test_load"	{"absolute_path":"<root>/tests/test_load.py","flow_covered":false,"interface_fingerprint":"b5c42eaefc2f29d882b52a60b617668e54427616fdcec018c3209396f9b33c42","name":"test_load.py","path":"tests/test_load.py","unresolved_references":["rtoml"]}
-N	Module	"rtoml.tests.test_misc"	{"absolute_path":"<root>/tests/test_misc.py","flow_covered":false,"interface_fingerprint":"eaf4b93a7fa1edeb378bdaf11b4ee533c9fccea77e91a17bb6232bcf17cf6d1f","name":"test_misc.py","path":"tests/test_misc.py","unresolved_references":["rtoml"]}
-N	Module	"rtoml.tests.test_order"	{"absolute_path":"<root>/tests/test_order.py","flow_covered":false,"interface_fingerprint":"22931c896a5faa614bf57460bbd81e24b981e3175e0247b93f837204efb41b3e","name":"test_order.py","path":"tests/test_order.py","unresolved_references":["rtoml"]}
-N	Module	"rtoml.tests.toml_test"	{"absolute_path":"<root>/tests/toml_test.py","flow_covered":false,"interface_fingerprint":"108a76a8120aa52c8bed3043d109f0da5a94ee7f861f9a54c444ccb999e74906","name":"toml_test.py","path":"tests/toml_test.py","unresolved_references":["rtoml"]}
-N	Module	"rtoml.tests.toml_test_encoder"	{"absolute_path":"<root>/tests/toml_test_encoder.py","flow_covered":false,"interface_fingerprint":"ef79a08efc4b9df19f4d5714c524716d8d6c3ce00680403afbcae1a553c2da71","name":"toml_test_encoder.py","path":"tests/toml_test_encoder.py","unresolved_references":["rtoml"]}
+N	Module	"rtoml.tests.test_benchmarks"	{"absolute_path":"<root>/tests/test_benchmarks.py","flow_covered":false,"interface_fingerprint":"9d87360ca816894c6ed73ca623e43679dc83d761e54c59cf15327744a95c6a33","name":"test_benchmarks.py","path":"tests/test_benchmarks.py","unresolved_references":["fixture:benchmark"]}
+N	Module	"rtoml.tests.test_dump"	{"absolute_path":"<root>/tests/test_dump.py","flow_covered":false,"interface_fingerprint":"5298f506a6dc36b92d99e69d212e301a31af70193d5de8cf6722524194022dd5","name":"test_dump.py","path":"tests/test_dump.py","unresolved_references":["fixture:tmp_path","str","tzinfo"]}
+N	Module	"rtoml.tests.test_fuzz"	{"absolute_path":"<root>/tests/test_fuzz.py","docstring":"Property based tests for dumps: whatever we write must parse back to the same values, both with rtoml and with\nthe standard library's tomllib as an independent TOML 1.0 parser, and unsupported input must raise\nTomlSerializationError rather than anything else.","flow_covered":false,"interface_fingerprint":"b742758269a5de6ba8364abe4632cc3f0d0dc60d37665e6536b0316d5942d9cb","name":"test_fuzz.py","path":"tests/test_fuzz.py","unresolved_references":["dict","fixture:document","fixture:none_value","fixture:obj","fixture:pretty","str"]}
+N	Module	"rtoml.tests.test_load"	{"absolute_path":"<root>/tests/test_load.py","flow_covered":false,"interface_fingerprint":"b5c42eaefc2f29d882b52a60b617668e54427616fdcec018c3209396f9b33c42","name":"test_load.py","path":"tests/test_load.py","unresolved_references":["fixture:tmp_path"]}
+N	Module	"rtoml.tests.test_misc"	{"absolute_path":"<root>/tests/test_misc.py","flow_covered":false,"interface_fingerprint":"eaf4b93a7fa1edeb378bdaf11b4ee533c9fccea77e91a17bb6232bcf17cf6d1f","name":"test_misc.py","path":"tests/test_misc.py","unresolved_references":[]}
+N	Module	"rtoml.tests.test_order"	{"absolute_path":"<root>/tests/test_order.py","flow_covered":false,"interface_fingerprint":"22931c896a5faa614bf57460bbd81e24b981e3175e0247b93f837204efb41b3e","name":"test_order.py","path":"tests/test_order.py","unresolved_references":[]}
+N	Module	"rtoml.tests.toml_test"	{"absolute_path":"<root>/tests/toml_test.py","flow_covered":false,"interface_fingerprint":"108a76a8120aa52c8bed3043d109f0da5a94ee7f861f9a54c444ccb999e74906","name":"toml_test.py","path":"tests/toml_test.py","unresolved_references":[]}
+N	Module	"rtoml.tests.toml_test_encoder"	{"absolute_path":"<root>/tests/toml_test_encoder.py","flow_covered":false,"interface_fingerprint":"ef79a08efc4b9df19f4d5714c524716d8d6c3ce00680403afbcae1a553c2da71","name":"toml_test_encoder.py","path":"tests/toml_test_encoder.py","unresolved_references":[]}
 N	Package	"rtoml"	{"absolute_path":"<root>","name":"rtoml","path":"."}
 N	Package	"rtoml.python.rtoml"	{"absolute_path":"<root>/python/rtoml","name":"rtoml","path":"python/rtoml"}
 N	Project	"rtoml"	{"captured_relationships":["ACCEPTS","CALLS","CONTAINS_FILE","CONTAINS_FOLDER","CONTAINS_MODULE","CONTAINS_PACKAGE","CONTAINS_SECTION","DEFINES","DEFINES_METHOD","DEPENDS_ON_EXTERNAL","EXPORTS","EXPORTS_MODULE","IMPLEMENTS","IMPLEMENTS_MODULE","IMPORTS","INHERITS","INSTANTIATES","LINKS_TO","OVERRIDES","REFERENCES","RETURNS"],"python_frontend":"heuristic","root_path":"<root>"}
