@@ -10,6 +10,7 @@ resolver maps that path onto the module that declares it.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import NamedTuple
 
 from tree_sitter import Node
 
@@ -31,7 +32,7 @@ ScopeCache = dict[tuple[int, int], dict[str, ClassPath]]
 # `str.lower()` has the same problem (Turkish dotless i, Kelvin sign).
 _ASCII_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
-_WRITTEN_CLASS_TYPES = frozenset(
+WRITTEN_CLASS_TYPES = frozenset(
     {cs.TS_PHP_NAME, cs.TS_PHP_QUALIFIED_NAME, cs.TS_PHP_RELATIVE_NAME}
 )
 _USE_TARGET_TYPES = frozenset({cs.TS_PHP_NAME, cs.TS_PHP_QUALIFIED_NAME})
@@ -56,13 +57,20 @@ def declared_name(path: ClassPath) -> str:
     return ascii_fold(f"\\{'\\'.join(path)}")
 
 
+def properties_of(declared: str) -> str:
+    """The name a module waits on when it read a type from the properties of
+    the class `declared_name` names. No edge says that it did, so every edit of
+    a file that declares the class offers it."""
+    return f"{declared}::$"
+
+
 def name_token(node: Node) -> Node:
     """The parser's join point for a call or type, including qualified names."""
     if node.type == cs.TS_PHP_FUNCTION_CALL_EXPRESSION:
         node = node.child_by_field_name(cs.FIELD_FUNCTION) or node
     elif node.type == cs.TS_PHP_OBJECT_CREATION_EXPRESSION:
         node = next(
-            (c for c in node.named_children if c.type in _WRITTEN_CLASS_TYPES), node
+            (c for c in node.named_children if c.type in WRITTEN_CLASS_TYPES), node
         )
     elif (
         node.type in cs.PHP_MEMBER_CALL_TYPES
@@ -83,27 +91,42 @@ def new_expression_class_path(creation: Node) -> ClassPath | None:
     and `new self` / `static` / `parent`, which name a class by position.
     """
     written = next(
-        (c for c in creation.named_children if c.type in _WRITTEN_CLASS_TYPES), None
+        (c for c in creation.named_children if c.type in WRITTEN_CLASS_TYPES), None
     )
     return written_class_path(written) if written is not None else None
 
 
-def written_class_path(written: Node) -> ClassPath | None:
+class NameScope(NamedTuple):
+    """What a class name written at one place is resolved with."""
+
+    namespace: ClassPath
+    imports: dict[str, ClassPath]
+
+
+def name_scope(node: Node) -> NameScope:
+    namespace, uses = _namespace_scope(node)
+    return NameScope(namespace, _imports(uses))
+
+
+def written_class_path(
+    written: Node, names: NameScope | None = None
+) -> ClassPath | None:
     """The fully qualified path a written class name compiles to.
 
     `Box` takes a `use` alias of its own namespace block or that block's
     namespace, `namespace\\Box` the block's namespace, `\\Box` is absolute.
     None for an empty name and for `self` / `static` / `parent`, which name a
-    class by position.
+    class by position. `names` spares a caller with many names of one place
+    the search for what is in force there.
     """
-    if written.type not in _WRITTEN_CLASS_TYPES or not (
+    if written.type not in WRITTEN_CLASS_TYPES or not (
         text := safe_decode_text(written)
     ):
         return None
     segments = tuple(text.split(cs.PHP_NAMESPACE_SEPARATOR))
     if written.type == cs.TS_PHP_QUALIFIED_NAME and not segments[0]:
         return segments[1:]
-    namespace, uses = _namespace_scope(written)
+    namespace, imports = names or name_scope(written)
     if written.type == cs.TS_PHP_RELATIVE_NAME:
         return (*namespace, *segments[1:])
     if written.type == cs.TS_PHP_NAME and (
@@ -112,7 +135,7 @@ def written_class_path(written: Node) -> ClassPath | None:
         return None
     # Only the FIRST segment is looked up among the imports; a qualified
     # `Models\Box` extends whatever `Models` is bound to.
-    if (imported := _imports(uses).get(ascii_fold(segments[0]))) is not None:
+    if (imported := imports.get(ascii_fold(segments[0]))) is not None:
         return (*imported, *segments[1:])
     return (*namespace, *segments)
 
@@ -160,7 +183,7 @@ def receiver_class_path(call: Node, scope_cache: ScopeCache) -> ClassPath | None
         name := _variable_identifier(receiver)
     ):
         return None
-    scope = _variable_scope(receiver)
+    scope = variable_scope(receiver)
     key = (scope.start_byte, scope.end_byte)
     if (classes := scope_cache.get(key)) is None:
         classes = scope_cache[key] = _scope_variable_classes(scope)
@@ -219,7 +242,7 @@ def global_import(clause: Node) -> tuple[str, str] | None:
 def function_paths(call: Node) -> list[ClassPath]:
     """Candidates in lookup order for a literal PHP function call."""
     written = call.child_by_field_name(cs.FIELD_FUNCTION)
-    if written is None or written.type not in _WRITTEN_CLASS_TYPES:
+    if written is None or written.type not in WRITTEN_CLASS_TYPES:
         return []
     if written.type != cs.TS_PHP_NAME:
         # A qualified function uses the class/namespace imports for its
@@ -290,8 +313,8 @@ def _path_of(node: Node | None) -> ClassPath:
     return tuple(s for s in text.split(cs.PHP_NAMESPACE_SEPARATOR) if s)
 
 
-def _variable_scope(node: Node) -> Node:
-    # The callable whose variables `node` names, or the file for top-level code.
+def variable_scope(node: Node) -> Node:
+    """The callable whose variables `node` names, or the file for top-level code."""
     scope = node
     while scope.parent is not None and scope.type not in _VARIABLE_SCOPE_TYPES:
         scope = scope.parent
@@ -312,14 +335,53 @@ def variable_rebound(scope: Node, variable: Node) -> bool:
     return any(bound == name for bound, _ in _variable_bindings(body))
 
 
+class Captured(NamedTuple):
+    """How a closure takes a variable of the function it is written in."""
+
+    by_reference: bool
+    # An arrow function names none: it sees every variable around it.
+    implicit: bool
+
+
+def captured_variable(function: Node, name: str) -> Captured | None:
+    """How `function` reads the outer variable `name`, None when it cannot."""
+    if function.type == cs.TS_PHP_ARROW_FUNCTION:
+        return Captured(False, True)
+    for clause in function.named_children:
+        if clause.type != cs.TS_PHP_CLOSURE_USE_CLAUSE:
+            continue
+        for child in clause.named_children:
+            by_reference = child.type == cs.TS_PHP_BY_REF
+            captured = next(iter(child.named_children), None) if by_reference else child
+            if safe_decode_text(captured) == name:
+                return Captured(by_reference, False)
+    return None
+
+
+def assigned_values(scope: Node) -> dict[str, list[Node | None]]:
+    """What each variable of `scope`'s own body is given, in source order.
+
+    None stands for a value the site does not show, as in a `foreach`.
+    """
+    values: dict[str, list[Node | None]] = {}
+    body = _scope_body(scope)
+    variables = _scope_variables(body) if body is not None else []
+    for variable in sorted(variables, key=lambda found: found.start_byte):
+        if (name := safe_decode_text(variable)) and _is_bound(variable):
+            values.setdefault(name, []).append(_assigned_value(variable))
+    return values
+
+
+def _scope_body(scope: Node) -> Node | None:
+    if scope.type in _VARIABLE_SCOPE_TYPES:
+        return scope.child_by_field_name(cs.FIELD_BODY)
+    return scope
+
+
 def _scope_variable_classes(scope: Node) -> dict[str, ClassPath]:
     # Each variable every binding of which in `scope` is `$v = new C(...)` of
     # one class C, mapped to C's path.
-    body = (
-        scope.child_by_field_name(cs.FIELD_BODY)
-        if scope.type in _VARIABLE_SCOPE_TYPES
-        else scope
-    )
+    body = _scope_body(scope)
     if body is None:
         return {}
     untyped = _header_variable_names(scope, body)
@@ -381,32 +443,47 @@ def _scope_variables(node: Node) -> list[Node]:
             stack.extend(
                 c
                 for c in current.named_children
-                if c.type == "anonymous_function_use_clause"
+                if c.type == cs.TS_PHP_CLOSURE_USE_CLAUSE
             )
             continue
         stack.extend(current.named_children)
     return found
 
 
+def _is_bound(occurrence: Node) -> bool:
+    """Whether the variable is given a value here, not read."""
+    parent = occurrence.parent
+    if parent is None:
+        return False
+    if parent.type == cs.TS_PHP_FOREACH_STATEMENT:
+        # `foreach ($rows as $row)` reads the first and binds the second.
+        return parent.named_children[0] != occurrence
+    if parent.type in cs.PHP_VARIABLE_REBINDING_PARENTS:
+        return True
+    return (
+        parent.type in cs.PHP_ASSIGNMENT_TYPES
+        and parent.child_by_field_name(cs.FIELD_LEFT) == occurrence
+    )
+
+
+def _assigned_value(occurrence: Node) -> Node | None:
+    """The value a bound variable is given, None when the site hides it."""
+    parent = occurrence.parent
+    if parent is None or parent.type not in cs.PHP_ASSIGNMENT_TYPES:
+        return None
+    operator = parent.child_by_field_name(cs.FIELD_OPERATOR)
+    if operator is not None and operator.type != cs.PHP_NULL_COALESCING_ASSIGNMENT:
+        return None
+    return parent.child_by_field_name(cs.FIELD_RIGHT)
+
+
 def _bound_class_path(occurrence: Node) -> ClassPath | None:
     # None: this occurrence reads the variable. An empty path: it rebinds the
     # variable to something other than one named class. Otherwise the class
     # path `$var = new C(...)` binds.
-    parent = occurrence.parent
-    if parent is None:
+    if not _is_bound(occurrence):
         return None
-    if parent.type in cs.PHP_VARIABLE_REBINDING_PARENTS:
+    value = _assigned_value(occurrence)
+    if value is None or value.type != cs.TS_PHP_OBJECT_CREATION_EXPRESSION:
         return ()
-    if parent.type not in cs.PHP_ASSIGNMENT_TYPES:
-        return None
-    left = parent.child_by_field_name(cs.FIELD_LEFT)
-    if left is None or left.start_byte != occurrence.start_byte:
-        return None
-    right = parent.child_by_field_name(cs.FIELD_RIGHT)
-    if (
-        parent.type != cs.TS_PHP_ASSIGNMENT_EXPRESSION
-        or right is None
-        or right.type != cs.TS_PHP_OBJECT_CREATION_EXPRESSION
-    ):
-        return ()
-    return new_expression_class_path(right) or ()
+    return new_expression_class_path(value) or ()

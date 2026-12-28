@@ -14,9 +14,9 @@ from typing import NamedTuple
 from tree_sitter import Node
 
 from ... import constants as cs
-from ..call_resolver import _php_fold
 from ..utils import safe_decode_text, unparenthesized
 from . import class_names as php_class_names
+from .class_names import ascii_fold
 
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 _STRING_CALLABLE = re.compile(
@@ -85,7 +85,7 @@ class _ParamClass(NamedTuple):
 
 
 def relative_scope(text: str) -> cs.PhpRelativeScope | None:
-    folded = _php_fold(text)
+    folded = ascii_fold(text)
     if folded not in cs.PhpRelativeScope:
         return None
     return cs.PhpRelativeScope(folded)
@@ -213,7 +213,7 @@ def class_const_scope(node: Node) -> Node | None:
     if len(named) < 2 or named[-1].type != cs.TS_PHP_NAME:
         return None
     const = safe_decode_text(named[-1])
-    if const is None or _php_fold(const) != "class":
+    if const is None or ascii_fold(const) != "class":
         return None
     return named[0]
 
@@ -236,7 +236,7 @@ def in_value_position(node: Node) -> bool:
     # A ternary's results are values when the ternary itself is stored,
     # returned, or passed. The condition is not. Elvis has no body, so the
     # condition is a result too.
-    if parent.type == "conditional_expression":
+    if parent.type == cs.TS_PHP_CONDITIONAL_EXPRESSION:
         return _conditional_result(parent, climbed) and in_value_position(parent)
     # tree-sitter builds a fresh Node object per lookup, so `is` never
     # matches a field against the node the walk is holding. Equality does.
@@ -291,29 +291,10 @@ def parameter_class_type(var_node: Node) -> Node | None:
             found = _parameter_class_on(owner, wanted)
             if found.declared:
                 return found.node
-            if not _reads_outer_variable(owner, wanted):
+            if php_class_names.captured_variable(owner, wanted) is None:
                 return None
         owner = owner.parent
     return None
-
-
-def _reads_outer_variable(function: Node, wanted: str) -> bool:
-    if function.type == cs.TS_PHP_ARROW_FUNCTION:
-        return True
-    return any(
-        safe_decode_text(captured) == wanted
-        for clause in function.named_children
-        if clause.type == cs.TS_PHP_CLOSURE_USE_CLAUSE
-        for captured in _captured_variables(clause)
-    )
-
-
-def _captured_variables(clause: Node) -> Iterator[Node]:
-    for child in clause.named_children:
-        if child.type == cs.TS_PHP_BY_REF:
-            yield from child.named_children
-        else:
-            yield child
 
 
 def _parameter_class_on(owner: Node, wanted: str) -> _ParamClass:
@@ -324,12 +305,13 @@ def _parameter_class_on(owner: Node, wanted: str) -> _ParamClass:
         name = param.child_by_field_name(cs.FIELD_NAME)
         if name is None or safe_decode_text(name) != wanted:
             continue
-        return _ParamClass(True, _declared_class(param))
+        return _ParamClass(True, declared_class(param))
     return _ParamClass(False, None)
 
 
-def _declared_class(declaration: Node) -> Node | None:
-    type_node = declaration.child_by_field_name(cs.FIELD_TYPE)
+def declared_class(declaration: Node, field: str = cs.FIELD_TYPE) -> Node | None:
+    """The one class a parameter, property or return type names."""
+    type_node = declaration.child_by_field_name(field)
     classes = _class_types(type_node) if type_node else None
     if classes and len(classes) == 1 and classes[0].named_children:
         return classes[0].named_children[0]
@@ -342,15 +324,15 @@ def _property_types(owner: Node) -> dict[str, Node]:
     return {
         name: written
         for declaration in (body.named_children if body else ())
-        for name_node, written in _typed_properties(declaration)
+        for name_node, written in typed_properties(declaration)
         if written and (name := safe_decode_text(name_node))
     }
 
 
-def _typed_properties(declaration: Node) -> Iterator[tuple[Node | None, Node | None]]:
+def typed_properties(declaration: Node) -> Iterator[tuple[Node | None, Node | None]]:
     """The name and the written class of each property a member declares."""
     if declaration.type == cs.TS_PHP_PROPERTY_DECLARATION:
-        written = _declared_class(declaration)
+        written = declared_class(declaration)
         for element in declaration.named_children:
             if element.type == cs.TS_PHP_PROPERTY_ELEMENT:
                 yield element.child_by_field_name(cs.FIELD_NAME), written
@@ -360,12 +342,12 @@ def _typed_properties(declaration: Node) -> Iterator[tuple[Node | None, Node | N
         params = declaration.child_by_field_name(cs.FIELD_PARAMETERS)
         for param in params.named_children if params else ():
             if param.type == cs.TS_PHP_PROPERTY_PROMOTION_PARAMETER:
-                yield param.child_by_field_name(cs.FIELD_NAME), _declared_class(param)
+                yield param.child_by_field_name(cs.FIELD_NAME), declared_class(param)
 
 
 def _is_constructor(method: Node) -> bool:
     name = safe_decode_text(method.child_by_field_name(cs.FIELD_NAME))
-    return bool(name) and _php_fold(name) == cs.PHP_METHOD_CONSTRUCT
+    return bool(name) and ascii_fold(name) == cs.PHP_METHOD_CONSTRUCT
 
 
 def declared_receiver(
@@ -459,7 +441,7 @@ def _array_key(node: Node) -> int | str | None:
         return _integer_literal(safe_decode_text(node))
     if node.type == cs.TS_PHP_FLOAT:
         return _float_key(safe_decode_text(node))
-    if node.type == "boolean":
+    if node.type == cs.TS_PHP_BOOLEAN:
         return _boolean_key(safe_decode_text(node))
     text = php_literal_text(node)
     if text is None:
@@ -529,7 +511,7 @@ def _float_key(text: str | None) -> int | None:
 
 
 def _boolean_key(text: str | None) -> int | None:
-    folded = _php_fold(text or "")
+    folded = ascii_fold(text or "")
     if folded == "true":
         return 1
     if folded == "false":

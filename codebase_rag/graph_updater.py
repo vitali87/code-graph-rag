@@ -1761,6 +1761,16 @@ def _php_declared_name(namespace: str | None, name: str) -> str:
     return php_class_names.declared_name(path)
 
 
+def _php_property_names(names: Iterable[str]) -> set[str]:
+    """What a module waits on when it read the type of a property of one of the
+    classes among `names`."""
+    return {
+        php_class_names.properties_of(name)
+        for name in names
+        if name.startswith(cs.SEPARATOR_BACKSLASH)
+    }
+
+
 def _offered_names(node: Node, language: cs.SupportedLanguage) -> set[str]:
     """The simple names a captured definition offers waiting modules."""
     if language == cs.SupportedLanguage.PHP and node.type in _PHP_DECLARED_BY_NAME:
@@ -9831,7 +9841,8 @@ class GraphUpdater:
             prefixes.add(f"{module_qn}{cs.SEPARATOR_DOT}")
             parts = PurePosixPath(key).parts
             names.update(cs.SEPARATOR_SLASH.join(parts[i:]) for i in range(len(parts)))
-            names.update(self._defined_simple_names(key, file_bytes))
+            defined = self._defined_simple_names(key, file_bytes)
+            names |= defined | _php_property_names(defined)
         gone = [key for key in deleted if key.endswith(cs.PHP_EXTENSIONS)]
         if modified or gone:
             self._add_moved_names(names, modified or [], gone)
@@ -9945,9 +9956,10 @@ class GraphUpdater:
             if "*" in had:
                 continue
             defined = self._defined_simple_names(key, file_bytes)
-            names |= defined - had
+            names |= (defined - had) | _php_property_names(defined)
             lost |= had - defined
         names.update(name for name in lost if name.startswith(cs.SEPARATOR_BACKSLASH))
+        names |= _php_property_names(lost)
 
     def _known_simple_names_by_path(self, keys: list[str]) -> dict[str, set[str]]:
         """The simple names of the definitions the graph holds per file, so a

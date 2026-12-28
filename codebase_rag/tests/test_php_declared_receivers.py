@@ -5,7 +5,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag import constants as cs
+from codebase_rag.tests.test_incremental_deleted_dependents import (
+    _index as _index_store,
+)
+from codebase_rag.tests.test_incremental_deleted_dependents import (
+    _materialise,
+    _snapshot,
+)
 from codebase_rag.tests.test_rename_op import _index, _write
+from evals.cgr_graph import _StatefulIngestor
 
 
 def _calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str, str]]:
@@ -159,3 +168,224 @@ function outer(Repo $r) { $f = function () use (&$r) { $r->run(); }; }
     assert not any(
         how == "exact" for _, _, how in _calls(tmp_path, {"app.php": source})
     )
+
+
+_SHOP = r"""
+namespace Shop;
+trait Fluent {
+    public function also(): static { return $this; }
+    public function twin(): self { return $this; }
+}
+interface Store { public function save(); public function open(): self; }
+class Mem implements Store {
+    public function save() {}
+    public function open(): Store { return $this; }
+}
+class Other { public function save() {} public function run() {} public function own() {} }
+abstract class Base {
+    protected ?Store $store = null;
+    public static self $shared;
+    public function getStore(): Store { return $this->store; }
+    public function with(): static { return $this; }
+    public static function make(): static { return new static(); }
+    public function own() {}
+}
+class Box extends Base {
+    use Fluent;
+    public function run() {}
+    public function next(): ?Box { return null; }
+    public function loose() { return new Box(); }
+    public function pdo(): \PDO {}
+    public function test($unknown, self $box) { %s }
+}
+function make_box(): Box { return new Box(); }
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "target"),
+    [
+        ("$box->run();", "Box.run"),
+        ("$box->next()?->run();", "Box.run"),
+        ("(new self())->run();", "Box.run"),
+        ("$b = new static(); $b->run();", "Box.run"),
+        ("$b = clone $box; $b->run();", "Box.run"),
+        ("$this->getStore()->save();", "Store.save"),
+        ("$this->store->open()->save();", "Store.save"),
+        ("$this->with()->with()->run();", "Box.run"),
+        # A trait's `static` and `self` are the class that uses it.
+        ("$this->also()->twin()->run();", "Box.run"),
+        ("self::$shared->own();", "Base.own"),
+        ("static::make()->run();", "Box.run"),
+        # `parent::` still runs for the class it is written in.
+        ("parent::make()->run();", "Box.run"),
+        ("Box::make()->run();", "Box.run"),
+        ("$q = $this->next(); $q = $q->next(); $q->run();", "Box.run"),
+        ("$q = null; if ($unknown) { $q = new Box(); } $q->run();", "Box.run"),
+        ("($unknown ? $box : null)->run();", "Box.run"),
+        ("($box ?? throw new \\Error())->run();", "Box.run"),
+        ("make_box()->run();", "Box.run"),
+        ("foreach ($box as $k) {} $box->run();", "Box.run"),
+        ("$box::make()->run();", "Box.run"),
+    ],
+)
+def test_a_receiver_has_the_class_its_declarations_give(
+    tmp_path: Path, body: str, target: str
+) -> None:
+    calls = _calls(tmp_path, {"shop.php": "<?php" + _SHOP % body})
+    assert ("shop.Box.test", f"shop.{target}", "exact") in calls
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "$unknown->run();",
+        "$this->loose()->run();",
+        "$q = $this->next(); $q = new Other(); $q->run();",
+        # Read from `$q` before a later value disagrees with the earlier one.
+        "$q = $box; $r = $q->next(); $q = new Other(); $r = $q; $r->run();",
+        "($unknown ? $box : new Other())->run();",
+        "($unknown ?? $box)->run();",
+        "$q = $box; foreach ([] as $k => $q) {} $q->run();",
+        "$box->next()->missing()->run();",
+    ],
+)
+def test_a_receiver_without_one_known_class_asserts_no_call(
+    tmp_path: Path, body: str
+) -> None:
+    calls = _calls(tmp_path, {"shop.php": "<?php" + _SHOP % body})
+    assert not any(
+        callee.endswith(".run") and resolution == "exact"
+        for _, callee, resolution in calls
+    )
+
+
+def test_a_receiver_of_an_outside_class_calls_no_namesake(tmp_path: Path) -> None:
+    body = "$this->pdo()->run(); $p = new \\PDO(); $p->run();"
+    calls = _calls(tmp_path, {"shop.php": "<?php" + _SHOP % body})
+    assert not any(callee.endswith(".run") for _, callee, _ in calls)
+
+
+def test_a_trait_leaves_what_it_lacks_to_the_name(tmp_path: Path) -> None:
+    source = """<?php
+trait T {
+    public function also(): static { return $this; }
+    public function via() { $this->also()->own(); }
+}
+class C { use T; public function own() {} }
+"""
+    assert ("app.T.via", "app.C.own", "heuristic") in _calls(
+        tmp_path, {"app.php": source}
+    )
+
+
+def test_a_long_chain_of_calls_keeps_its_class(tmp_path: Path) -> None:
+    chain = "->next()" * 60
+    calls = _calls(tmp_path, {"shop.php": "<?php" + _SHOP % f"$box{chain}->run();"})
+    assert ("shop.Box.test", "shop.Box.run", "exact") in calls
+
+
+def test_scripts_of_one_name_run_their_own_declarations(tmp_path: Path) -> None:
+    script = """<?php
+class Conf { public function read() {} }
+function load(): Conf { return new Conf(); }
+load()->read();
+function use_it(Conf $conf) { $conf->read(); Conf::read(); }
+"""
+    calls = _calls(tmp_path, {"one.php": script, "two.php": script})
+    for name in ("one", "two"):
+        assert (name, f"{name}.load", "exact") in calls
+        assert (name, f"{name}.Conf.read", "exact") in calls
+        assert (f"{name}.use_it", f"{name}.Conf.read", "exact") in calls
+    assert not any(src.split(".")[0] != dst.split(".")[0] for src, dst, _ in calls)
+
+
+_STORES = """class One { public function save() {} public function next(): Two {} }
+class Two { public function save() {} public function next(): One {} }
+"""
+
+
+@pytest.mark.parametrize(
+    ("files", "edited"),
+    [
+        pytest.param(
+            {
+                "caller.php": "function f(A $a) { $a->p->save(); }",
+                "a.php": "class A { public One $p; }",
+            },
+            {"a.php": "class A { public Two $p; }"},
+            id="property of a parameter",
+        ),
+        pytest.param(
+            {
+                "caller.php": "class K extends B { function f() { $this->p->next()->save(); } }",
+                "b.php": "class B extends A {}",
+                "a.php": "class A { public $p; }",
+            },
+            {"a.php": "class A { public Two $p; }"},
+            id="inherited property gains a type",
+        ),
+        pytest.param(
+            {
+                "caller.php": "class K extends B { function f() { $this->p->save(); } }",
+                "b.php": "class B extends A {}",
+            },
+            {"a.php": "class A { public One $p; }"},
+            id="base declared later",
+        ),
+        pytest.param(
+            {
+                "caller.php": "class K extends B { function f() { $this->p->save(); } }",
+                "b.php": "class B extends A {}",
+                "a.php": "class A { public One $p; }",
+                "c.php": "class C { public Two $p; }",
+            },
+            {"b.php": "class B extends C {}"},
+            id="another base",
+        ),
+        pytest.param(
+            {
+                "caller.php": "class K extends B { function f() { $this->p->save(); } }",
+                "b.php": "class B extends A {}",
+                "a.php": "class A { public One $p; }",
+            },
+            {"a.php": None},
+            id="base deleted",
+        ),
+        pytest.param(
+            {
+                "caller.php": "function f(A $a) { $a->m()->save(); mk()->save(); }",
+                "a.php": "class A { public function m(): One {} } function mk(): One {}",
+            },
+            {
+                "a.php": "class A { public function m(): Two {} } function mk(): Two {}",
+            },
+            id="return types",
+        ),
+    ],
+)
+def test_a_sync_follows_the_types_of_other_files(
+    tmp_path: Path, files: dict[str, str], edited: dict[str, str | None]
+) -> None:
+    def source(text: str) -> str:
+        return f"<?php namespace S;\n{text}"
+
+    root = tmp_path / "app"
+    _materialise(
+        root,
+        {name: source(text) for name, text in files.items()}
+        | {"stores.php": source(_STORES)},
+    )
+    store = _StatefulIngestor()
+    _index_store(store, root, cs.SupportedLanguage.PHP, force=True)
+    before = _snapshot(store)
+    for name, text in edited.items():
+        if text is None:
+            (root / name).unlink()
+        else:
+            (root / name).write_text(source(text), encoding="utf-8")
+    _index_store(store, root, cs.SupportedLanguage.PHP, force=False)
+    clean = _StatefulIngestor()
+    _index_store(clean, root, cs.SupportedLanguage.PHP, force=True)
+    assert _snapshot(store) == _snapshot(clean)
+    assert _snapshot(store) != before
