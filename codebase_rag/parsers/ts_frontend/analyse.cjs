@@ -501,6 +501,11 @@ function inspect(program, source, ambiguous, assigned) {
     const seen = flows.get(given);
     return !seen.has(target) && Boolean(seen.add(target));
   }
+  // The types a value is given as: of a union, those it can be.
+  function acceptedAs(given, target) {
+    const fits = target.isUnion() ? target.types.filter(type => checker.isTypeAssignableTo(given, type)) : [];
+    return fits.length ? fits : [target];
+  }
   // A value given where a type is expected supplies that type's members.
   function supply(node) {
     const expected = checker.getContextualType(node);
@@ -508,7 +513,7 @@ function inspect(program, source, ambiguous, assigned) {
     const target = checker.getNonNullableType(expected), given = checker.getTypeAtLocation(node);
     if (target === given || !structured(target) || !structured(given)) return;
     if (!newFlow(given, target)) return;
-    for (const member of checker.getPropertiesOfType(target)) {
+    for (const member of acceptedAs(given, target).flatMap(type => checker.getPropertiesOfType(type))) {
       if (!memberKeys(member.declarations).length) continue;
       const own = checker.getPropertyOfType(given, member.name);
       for (const decl of own?.declarations || []) implement(member, held(decl));

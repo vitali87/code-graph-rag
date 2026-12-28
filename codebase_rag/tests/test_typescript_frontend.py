@@ -802,3 +802,33 @@ export function own(x: Two) { x.run(1); }
         ("proj.a.goes", "proj.a.second"): overload,
         ("proj.a.own", "proj.a.Two.run"): exact,
     }
+
+
+def test_a_value_given_as_a_union_supplies_only_the_types_it_can_be(
+    tmp_path: Path, compiler: None
+) -> None:
+    # PR #4276 review: `second` was taken for what an `A` runs too.
+    root = tmp_path / "proj"
+    source = """interface A { kind: 'a'; run(): void; }
+interface B { kind: 'b'; run(value: number): void; only(): void; }
+function first() {}
+function second(value: number) { void value; }
+export const values: (A | B)[] = [
+  { kind: 'a', run: first },
+  { kind: 'b', run: second, only: first },
+];
+export function a(x: A) { x.run(); }
+export function b(x: B) { x.run(1); x.only(); }
+export function either(x: A | B) { x.run(1); }
+"""
+    files = _repo(root, {"a.ts": source})
+    found = {
+        (site[1], site[-1]): {target.target_line for target in targets}
+        for site, targets in _TOOL.run(root, files).member_sites.items()
+    }
+    assert found == {
+        (9, "run"): {3},
+        (10, "run"): {4},
+        (10, "only"): {3},
+        (11, "run"): {3, 4},
+    }
