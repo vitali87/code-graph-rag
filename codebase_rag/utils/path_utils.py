@@ -1094,6 +1094,15 @@ def root_proven_missing(root_path: str) -> bool:
     return not stat.S_ISDIR(st.st_mode)
 
 
+def _project_stem(project: str) -> str:
+    # `user-service__2adc9027` deploys as host `user-service` (compose and
+    # cluster DNS use the service name); underscores and dashes are
+    # interchangeable across compose file and directory conventions. Only
+    # the LAST separator is the hash suffix; a base name may contain `__`.
+    base = project.rsplit(cs.PROJECT_NAME_DIGEST_MARKER, 1)[0]
+    return base.lower().replace("_", "-")
+
+
 def _owning_project(qualified_name: str, roots: dict[str, str | None]) -> str | None:
     owner = None
     for name in roots:

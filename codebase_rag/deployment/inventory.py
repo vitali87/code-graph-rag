@@ -8,9 +8,8 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 from ..graph_query import QueryFn, indexed_projects
-from ..parsers.endpoints import _project_stem
 from ..types_defs import ResultValue
-from ..utils.path_utils import _owning_project
+from ..utils.path_utils import _owning_project, _project_stem
 from .facts import DYNAMIC, Kind
 
 _UNITS = """

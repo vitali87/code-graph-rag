@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import ParseResult, urlparse
 
 from .. import constants as cs
+from ..utils.path_utils import _project_stem
 from .endpoint_prefixes import UNKNOWN_LEAD_SEGMENT
 from .endpoint_routes import METHOD_ANY
 
@@ -51,7 +52,6 @@ CYPHER_DELETE_RESOLVES_TO = (
 )
 
 KEY_PROJECT = "project"
-_PROJECT_HASH_SEPARATOR = "__"
 
 _HTTP_METHOD_NAMES = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "websocket"}
@@ -507,14 +507,6 @@ def _str_frozenset(value: ResultValue) -> frozenset[str]:
     if not isinstance(value, list):
         return frozenset()
     return frozenset(item for item in value if isinstance(item, str))
-
-
-def _project_stem(project: str) -> str:
-    # `user-service__2adc9027` deploys as host `user-service` (compose and
-    # cluster DNS use the service name); underscores and dashes are
-    # interchangeable across compose file and directory conventions. Only
-    # the LAST separator is the hash suffix; a base name may contain `__`.
-    return project.rsplit(_PROJECT_HASH_SEPARATOR, 1)[0].lower().replace("_", "-")
 
 
 def link_endpoints(ingestor: QueryingIngestorProtocol) -> int:
