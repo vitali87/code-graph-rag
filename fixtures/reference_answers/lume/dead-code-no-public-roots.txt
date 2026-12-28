@@ -4,30 +4,6 @@ status: 0
 [
   {
     "label": "Function",
-    "name": "__call",
-    "qualified_name": "lume.lume.__call",
-    "path": "lume.lua",
-    "start_line": 766,
-    "end_line": 768
-  },
-  {
-    "label": "Function",
-    "name": "__index",
-    "qualified_name": "lume.lume.__index",
-    "path": "lume.lua",
-    "start_line": 568,
-    "end_line": 568
-  },
-  {
-    "label": "Function",
-    "name": "chain_mt.__index",
-    "qualified_name": "lume.lume.chain_mt.__index@754",
-    "path": "lume.lua",
-    "start_line": 754,
-    "end_line": 757
-  },
-  {
-    "label": "Function",
     "name": "identity",
     "qualified_name": "lume.lume.identity",
     "path": "lume.lua",
