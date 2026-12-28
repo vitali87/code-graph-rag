@@ -12,7 +12,7 @@ from ..graph_query import capture_gap
 from ..language_spec import get_language_for_extension
 from ..upstream import handlers
 from .facts import DYNAMIC, Source
-from .inventory import Inventory
+from .inventory import Binding, Inventory, Unit
 
 _NO_SERVICE = "Unknown or ambiguous service {service!r}. Pass its full qualified name."
 _NO_ENVIRONMENT = "Unknown environment {name!r} in the selected deployment."
@@ -81,20 +81,24 @@ class Impact(TypedDict):
     readers: list[Read]
 
 
+def _visible(index: Inventory, unit: Unit, allowed: frozenset[str] | None) -> bool:
+    return (
+        allowed is None
+        or {
+            unit.project,
+            index.builds.get(unit.qn, unit.project),
+        }
+        <= allowed
+    )
+
+
 def service_id(
     index: Inventory, service: str, allowed: frozenset[str] | None = None
 ) -> str:
     matches = [
         qn
         for qn, unit in index.units.items()
-        if service in (qn, unit.name)
-        and (
-            allowed is None
-            or (
-                unit.project in allowed
-                and index.builds.get(qn, unit.project) in allowed
-            )
-        )
+        if service in (qn, unit.name) and _visible(index, unit, allowed)
     ]
     if len(matches) != 1:
         raise DeploymentError(_NO_SERVICE.format(service=service))
@@ -118,13 +122,7 @@ class Reports:
             for qn, unit in index.units.items()
             if (not service or service == qn)
             and project in (unit.project, index.builds.get(qn))
-            and (
-                allowed is None
-                or (
-                    unit.project in allowed
-                    and index.builds.get(qn, unit.project) in allowed
-                )
-            )
+            and _visible(index, unit, allowed)
         }
         self.owners = {u.project for u in self.units.values()} or {project}
         self.neighbors = {
@@ -139,21 +137,24 @@ class Reports:
         self.bindings = [
             b
             for b in index.bindings()
-            if (allowed is None or b.project in allowed)
-            and (
-                b.service in self.units
-                or (not service and not b.service and b.project == project)
-            )
+            if (allowed is None or b.project in allowed) and self._reports(b)
         ]
         self.assigned: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        for unit, variable, key in index.injections:
-            if unit in self.units:
-                self.assigned[key].append((unit, variable))
+        for injection in index.injections:
+            if injection.service in self.units:
+                self.assigned[injection.key].append(
+                    (injection.service, injection.variable)
+                )
         self.keys = {
             qn: k
             for qn, k in index.keys.items()
             if qn in self.assigned or (not service and k.project == project)
         }
+
+    def _reports(self, binding: Binding) -> bool:
+        if binding.service or self.service:
+            return binding.service in self.units
+        return binding.project == self.project
 
     def require_capture(
         self, *, reads: bool = True, topology: bool = False
@@ -209,9 +210,7 @@ class Reports:
     def services(self) -> list[ServiceRow]:
         return [self.service_row(qn) for qn in self.units]
 
-    def _scopes(self) -> Iterator[Scope]:
-        attached = {self.index.keys[k].environment for k in self.assigned}
-        seen: set[str] = set()
+    def _service_scopes(self) -> Iterator[Scope]:
         inferred = {b.service for b in self.bindings if b.project == self.project}
         for qn, unit in self.units.items():
             target = self.index.builds.get(qn)
@@ -219,23 +218,26 @@ class Reports:
                 target = self.project
             if target:
                 yield Scope(unit.environment, qn, target)
-                seen.add(target)
-        if not self.service:
-            for (project, env), source in self.index.environments.items():
-                if project != self.project or env in attached:
-                    continue
-                if source in (Source.DOTENV, Source.CI, Source.DOCKERFILE):
-                    yield Scope(env, "", project)
-                    seen.add(project)
-        for project in self.programs - seen:
-            yield Scope("", "", project)
 
-    def unresolved(self, environment: str | None = None) -> list[Missing]:
-        scopes = sorted(set(self._scopes()))
-        if environment and not any(
-            scope.environment == environment for scope in scopes
-        ):
-            raise DeploymentError(_NO_ENVIRONMENT.format(name=environment))
+    def _file_scopes(self) -> Iterator[Scope]:
+        """The project's own files that set variables for no service here."""
+        attached = {self.index.keys[k].environment for k in self.assigned}
+        for (project, env), source in self.index.environments.items():
+            if (
+                project == self.project
+                and env not in attached
+                and source in (Source.DOTENV, Source.CI, Source.DOCKERFILE)
+            ):
+                yield Scope(env, "", project)
+
+    def _scopes(self) -> list[Scope]:
+        found = set(self._service_scopes())
+        if not self.service:
+            found.update(self._file_scopes())
+        seen = {scope.project for scope in found}
+        return sorted(found | {Scope("", "", p) for p in self.programs - seen})
+
+    def _supplied(self) -> dict[Scope, set[str]]:
         supplied: dict[Scope, set[str]] = defaultdict(set)
         for binding in self.bindings:
             env = (
@@ -244,27 +246,35 @@ class Reports:
                 else self.keys[binding.key].environment
             )
             supplied[Scope(env, binding.service, binding.project)].add(binding.variable)
+        return supplied
+
+    def unresolved(self, environment: str | None = None) -> list[Missing]:
+        scopes = self._scopes()
+        if environment:
+            scopes = [scope for scope in scopes if scope.environment == environment]
+            if not scopes:
+                raise DeploymentError(_NO_ENVIRONMENT.format(name=environment))
+        supplied = self._supplied()
+        # In order once, not again for every service.
+        read: dict[str, list[str]] = defaultdict(list)
+        for project, variable in sorted(self.index.readers):
+            read[project].append(variable)
         rows: list[Missing] = []
         for scope in scopes:
-            if environment and scope.environment != environment:
-                continue
-            for project, variable in sorted(self.index.readers):
-                if project != scope.project or variable in supplied[scope]:
+            for variable in read.get(scope.project, []):
+                if variable in supplied[scope]:
                     continue
-                callers = {
-                    r.caller for r in self.index.uses(project, variable, scope.service)
-                }
-                if not callers:
-                    continue
-                rows.append(
-                    Missing(
-                        environment=scope.environment,
-                        service=scope.service,
-                        project=project,
-                        key=variable,
-                        readers=sorted(callers),
+                uses = self.index.uses(scope.project, variable, scope.service)
+                if callers := {use.caller for use in uses}:
+                    rows.append(
+                        Missing(
+                            environment=scope.environment,
+                            service=scope.service,
+                            project=scope.project,
+                            key=variable,
+                            readers=sorted(callers),
+                        )
                     )
-                )
         return rows
 
     def definitions(

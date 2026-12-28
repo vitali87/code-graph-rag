@@ -22,6 +22,8 @@ _VALUE = re.compile(
 _CONTROL = re.compile(
     r"^\s*\{\{-?\s*(?:if|else|end|with|range|include|toYaml|/[*])\b.*\}\}\s*$"
 )
+# What each stage of a Dockerfile sets, by the stage's name.
+type Stages = dict[str, dict[str, Config]]
 VALUE_PREFIX = "<values:"
 DOCKERFILE = re.compile(
     r"(?:Dockerfile|Containerfile)(?:[.-].+)?|.+\.Dockerfile", re.IGNORECASE
@@ -54,10 +56,19 @@ def _instructions(source: str) -> Iterator[tuple[int, list[str]]]:
             continue
 
 
-def dockerfile(plan: Plan, path: str, source: str) -> dict[str, Config]:
+def _assignments(command: str, words: list[str]) -> list[str]:
+    if command == "ENV" and "=" not in words[0]:
+        return [words[0] + "=" + " ".join(words[1:])]
+    return words
+
+
+def dockerfile(plan: Plan, path: str, source: str) -> Stages:
+    """What each stage sets, by its name and its number, and under "" what the
+    last one does: the stage a build takes unless it names another."""
     env = plan.environment(Source.DOCKERFILE, path, path)
-    stages: dict[str, dict[str, Config]] = {}
+    stages: Stages = {}
     defaults: dict[str, Config] = {}
+    number = 0
     for line, words in _instructions(source):
         if len(words) < 2:
             continue
@@ -65,13 +76,12 @@ def dockerfile(plan: Plan, path: str, source: str) -> dict[str, Config]:
         if command == "FROM":
             base = next((w for w in words[1:] if not w.startswith("--")), "")
             defaults = stages.get(base.lower(), {}).copy()
+            stages[str(number)] = defaults
+            number += 1
             if len(words) > 3 and words[-2].upper() == "AS":
                 stages[words[-1].lower()] = defaults
             continue
-        assignments = words[1:]
-        if command == "ENV" and "=" not in words[1]:
-            assignments = [words[1] + "=" + " ".join(words[2:])]
-        for entry in assignments:
+        for entry in _assignments(command, words[1:]):
             key, _, value = entry.partition("=")
             key = name(key)
             declaration = Config(
@@ -82,7 +92,8 @@ def dockerfile(plan: Plan, path: str, source: str) -> dict[str, Config]:
             else:
                 defaults[key] = declaration
     plan.keys.update(defaults.values())
-    return defaults
+    stages[""] = defaults
+    return stages
 
 
 def workflow(plan: Plan, manifest: Manifest) -> None:

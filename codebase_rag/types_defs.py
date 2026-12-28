@@ -2605,7 +2605,10 @@ RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
         (RelationshipType.PUBLISHES_TO, RelationshipType.CONSUMES_FROM),
         "{line: int, col: int, end_line: int, end_col: int, project: string, path: string, env: string?, parameter: int?}",
     ),
-    RelationshipPropertySchema((RelationshipType.INJECTS,), "{as_name: string}"),
+    RelationshipPropertySchema(
+        (RelationshipType.INJECTS,),
+        "{as_name: string, container: string?, image: string?}",
+    ),
     RelationshipPropertySchema((RelationshipType.DEFINES_ENV,), "{project: string}"),
     RelationshipPropertySchema(
         (RelationshipType.BUILDS, RelationshipType.MAY_REACH), "{via: string}"

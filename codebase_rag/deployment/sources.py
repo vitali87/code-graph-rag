@@ -25,71 +25,86 @@ def _chart(path: str, charts: set[str]) -> str:
     return ""
 
 
-def discover(root: Path, paths: Sequence[tuple[Path, str]]) -> Plan:
-    eligible = {key for _, key in paths}
-    plan = Plan()
-    charts = {
-        posixpath.dirname(p) or "."
-        for p in eligible
-        if posixpath.basename(p) == "Chart.yaml"
-    }
-    envs: dict[str, dict[str, Config]] = {}
-    defaults: dict[str, dict[str, Config]] = {}
-    manifests: list[Manifest] = []
-    templates: dict[str, list[Manifest]] = defaultdict(list)
-    values: dict[str, dict[str, Config]] = {}
-    with closing(ProjectFiles(root)) as source:
+class _Files:
+    """The deployment files of one project, read as `discover` meets them."""
 
-        def read(path: str) -> str:
-            if path not in eligible:
-                return ""
-            try:
-                with source.open_bytes(root.resolve() / path, resolve=False) as stream:
-                    data = stream.read(_MAX_BYTES + 1)
-                return data.decode("utf-8-sig") if len(data) <= _MAX_BYTES else ""
-            except (OSError, UnicodeDecodeError):
-                return ""
+    def __init__(self, root: Path, source: ProjectFiles, eligible: set[str]) -> None:
+        self.root = root.resolve()
+        self.source = source
+        self.eligible = eligible
+        self.plan = Plan()
+        self.charts = {
+            posixpath.dirname(p) or "."
+            for p in eligible
+            if posixpath.basename(p) == "Chart.yaml"
+        }
+        self.envs: dict[str, dict[str, Config]] = {}
+        self.defaults: dict[str, settings.Stages] = {}
+        self.manifests: list[Manifest] = []
+        self.templates: dict[str, list[Manifest]] = defaultdict(list)
+        self.values: dict[str, dict[str, Config]] = {}
 
-        def read_env(path: str) -> dict[str, Config]:
-            if path not in envs:
-                content = read(path)
-                envs[path] = dotenv(plan, path, content) if content else {}
-            return envs[path]
+    def read(self, path: str) -> str:
+        if path not in self.eligible:
+            return ""
+        try:
+            with self.source.open_bytes(self.root / path, resolve=False) as stream:
+                data = stream.read(_MAX_BYTES + 1)
+            return data.decode("utf-8-sig") if len(data) <= _MAX_BYTES else ""
+        except (OSError, UnicodeDecodeError):
+            return ""
 
-        for path in sorted(eligible):
-            base = posixpath.basename(path)
-            if base.startswith(".env.") or base.endswith(".env"):
-                read_env(path)
-            elif settings.DOCKERFILE.fullmatch(base):
-                defaults[path] = settings.dockerfile(plan, path, read(path))
-            elif path.endswith(_EXTENSIONS) or base in _KUSTOMIZE:
-                chart = _chart(path, charts) if charts else ""
-                source_text = read(path)
-                if chart and base in ("values.yaml", "values.yml"):
-                    values[chart] = settings.values(plan, chart, path, source_text)
-                elif chart and "templates" in PurePosixPath(path).parts:
-                    templates[chart].extend(settings.templates(path, source_text))
-                elif path.startswith(".github/workflows/"):
-                    for workflow in documents(path, source_text):
-                        settings.workflow(plan, workflow)
-                elif (
-                    base in _KUSTOMIZE
-                    or "apiVersion" in source_text
-                    or "services:" in source_text
-                ):
-                    manifests.extend(documents(path, source_text))
-        seen = {m.path for m in manifests}
-        for manifest in manifests:
+    def read_env(self, path: str) -> dict[str, Config]:
+        if path not in self.envs:
+            content = self.read(path)
+            self.envs[path] = dotenv(self.plan, path, content) if content else {}
+        return self.envs[path]
+
+    def add(self, path: str) -> None:
+        base = posixpath.basename(path)
+        if base.startswith(".env.") or base.endswith(".env"):
+            self.read_env(path)
+        elif settings.DOCKERFILE.fullmatch(base):
+            self.defaults[path] = settings.dockerfile(self.plan, path, self.read(path))
+        elif path.endswith(_EXTENSIONS) or base in _KUSTOMIZE:
+            self._yaml(path, base)
+
+    def _yaml(self, path: str, base: str) -> None:
+        chart = _chart(path, self.charts) if self.charts else ""
+        content = self.read(path)
+        if chart and base in ("values.yaml", "values.yml"):
+            self.values[chart] = settings.values(self.plan, chart, path, content)
+        elif chart and "templates" in PurePosixPath(path).parts:
+            self.templates[chart].extend(settings.templates(path, content))
+        elif path.startswith(".github/workflows/"):
+            for workflow in documents(path, content):
+                settings.workflow(self.plan, workflow)
+        elif base in _KUSTOMIZE or "apiVersion" in content or "services:" in content:
+            self.manifests.extend(documents(path, content))
+
+    def add_kustomized(self) -> None:
+        """The files a kustomization lists, whatever their extension. The list
+        grows as they are read, since one can be a kustomization itself."""
+        seen = {m.path for m in self.manifests}
+        for manifest in self.manifests:
             if posixpath.basename(manifest.path) not in _KUSTOMIZE:
                 continue
             for item in items(manifest.data.get("resources")):
                 path = relative(manifest.path, text(item))
-                if path and path not in seen and path in eligible:
+                if path and path not in seen and path in self.eligible:
                     seen.add(path)
-                    manifests.extend(documents(path, read(path)))
-        for manifest in manifests:
-            compose(plan, manifest, read_env, defaults)
-    kubernetes(plan, manifests)
-    for chart, entries in templates.items():
-        kubernetes(plan, entries, chart=chart, values=values.get(chart))
-    return plan
+                    self.manifests.extend(documents(path, self.read(path)))
+
+
+def discover(root: Path, paths: Sequence[tuple[Path, str]]) -> Plan:
+    with closing(ProjectFiles(root)) as source:
+        files = _Files(root, source, {key for _, key in paths})
+        for path in sorted(files.eligible):
+            files.add(path)
+        files.add_kustomized()
+        for manifest in files.manifests:
+            compose(files.plan, manifest, files.read_env, files.defaults)
+    kubernetes(files.plan, files.manifests)
+    for chart, entries in files.templates.items():
+        kubernetes(files.plan, entries, chart=chart, values=files.values.get(chart))
+    return files.plan

@@ -7261,7 +7261,7 @@ class GraphUpdater:
         if plan:
             publish(self._sink, plan, self.project_name)
         if isinstance(self.ingestor, QueryingIngestorProtocol):
-            refresh(self.ingestor, endpoints_ready=resolved is not None)
+            refresh(self.ingestor, self.project_name, self.capture)
 
     def _link_endpoint_resources(self) -> int | None:
         # After flush_all so this run's Resource nodes are queryable; NETWORK

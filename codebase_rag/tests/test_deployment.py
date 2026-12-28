@@ -88,7 +88,7 @@ _COMPOSE = {
       context: ./web
     container_name: frontend
     ports: ["8080:80", {target: 443, published: 8443}]
-    environment: ["OVERRIDE=one", "VISIBLE", "SHARED=${FROM_DOTENV}"]
+    environment: ["OVERRIDE=one", "VISIBLE", "PASSED", "SHARED=${FROM_DOTENV}"]
     env_file:
       - path: ./settings/service.vars
     networks:
@@ -103,7 +103,7 @@ networks:
   public:
   private:
 """,
-    ".env": "FROM_DOTENV=private\n",
+    ".env": "FROM_DOTENV=private\nPASSED=on\n",
     "settings/service.vars": "export COUNT=2\nOVERRIDE=two\n",
 }
 
@@ -137,8 +137,9 @@ def test_network_membership_env_file_and_overrides(tmp_path: Path) -> None:
         ) == [
             {"variable": "COUNT", "key": "COUNT", "path": "settings/service.vars"},
             {"variable": "OVERRIDE", "key": "OVERRIDE", "path": "compose.yaml"},
+            # Passed through from Compose's own environment, which has no VISIBLE.
+            {"variable": "PASSED", "key": "PASSED", "path": ".env"},
             {"variable": "SHARED", "key": "FROM_DOTENV", "path": ".env"},
-            {"variable": "VISIBLE", "key": "VISIBLE", "path": "compose.yaml"},
         ]
 
 

@@ -13,6 +13,7 @@ from ..types_defs import JsonValue
 type Document = dict[str, JsonValue]
 _MAX_DEPTH = 64
 _MAX_NODES = 60_000
+_MAX_CHARACTERS = 4 * 1024 * 1024
 _YAML = "tag:yaml.org,2002:"
 
 
@@ -51,47 +52,55 @@ def items(value: JsonValue) -> list[JsonValue]:
     return value if isinstance(value, list) else []
 
 
-def documents(path: str, source: str) -> list[Manifest]:
-    # Compose with SafeLoader before constructing values. Keep scalar spellings
-    # (including ON and YES as keys) and bound alias expansion, including merges.
-    remaining = _MAX_NODES
-    characters = 4 * 1024 * 1024
+class _Reader:
+    """Values from nodes, within a limit on alias expansion, merges included.
+    Scalars keep their spelling, ON and YES as keys among them."""
 
-    def read(node: Node, depth: int = 0) -> JsonValue:
-        nonlocal remaining, characters
-        remaining -= 1
-        if remaining < 0 or depth > _MAX_DEPTH:
+    def __init__(self) -> None:
+        self.nodes = _MAX_NODES
+        self.characters = _MAX_CHARACTERS
+
+    def read(self, node: Node, depth: int = 0) -> JsonValue:
+        self.nodes -= 1
+        if self.nodes < 0 or depth > _MAX_DEPTH:
             raise ValueError
         if isinstance(node, ScalarNode):
-            if node.tag == _YAML + "null":
-                return None
-            characters -= len(node.value)
-            if characters < 0:
-                raise ValueError
-            return _Field(
-                node.value, node.start_mark.line + 1 if node.start_mark else 1
-            )
+            return self._scalar(node)
         if isinstance(node, SequenceNode):
-            return [read(child, depth + 1) for child in node.value]
+            return [self.read(child, depth + 1) for child in node.value]
+        return self._mapping(node, depth) if isinstance(node, MappingNode) else {}
+
+    def _scalar(self, node: ScalarNode) -> JsonValue:
+        if node.tag == _YAML + "null":
+            return None
+        self.characters -= len(node.value)
+        if self.characters < 0:
+            raise ValueError
+        return _Field(node.value, node.start_mark.line + 1 if node.start_mark else 1)
+
+    def _mapping(self, node: MappingNode, depth: int) -> Document:
         result: Document = {}
-        if isinstance(node, MappingNode):
-            for key, value in node.value:
-                name = read(key, depth + 1)
-                if not isinstance(name, str):
-                    continue
-                child = read(value, depth + 1)
-                if key.tag == _YAML + "merge":
-                    for parent in items(child) if isinstance(child, list) else [child]:
-                        for field, content in mapping(parent).items():
-                            result.setdefault(field, content)
-                else:
-                    result[name] = child
+        for key, value in node.value:
+            name = self.read(key, depth + 1)
+            if not isinstance(name, str):
+                continue
+            child = self.read(value, depth + 1)
+            if key.tag != _YAML + "merge":
+                result[name] = child
+                continue
+            for parent in child if isinstance(child, list) else [child]:
+                for field, content in mapping(parent).items():
+                    result.setdefault(field, content)
         return result
 
+
+def documents(path: str, source: str) -> list[Manifest]:
+    # Compose with SafeLoader before constructing values.
+    reader = _Reader()
     result: list[Manifest] = []
     try:
         for node in yaml.compose_all(source, Loader=yaml.SafeLoader):
-            if data := mapping(read(node)):
+            if data := mapping(reader.read(node)):
                 result.append(Manifest(path, data, node.start_mark.line + 1))
     except (yaml.YAMLError, ValueError, RecursionError):
         # A parser exception can include the line containing a secret.

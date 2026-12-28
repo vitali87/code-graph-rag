@@ -140,18 +140,24 @@ owner to `Service` through `HAS_SERVICE` and to `Environment` through
 nodes through `HAS_CONFIG`. For example, `environment::infra::compose:default`
 can deploy `service::infra::api` and define
 `config::infra::compose:default::RATE_LIMIT`. Duplicate service names add
-the environment to the identity. Duplicate declarations add their origin and
+the environment to the identity, and the kind where two Kubernetes workloads
+of one namespace share a name. Duplicate declarations add their origin and
 line. A configuration node keeps `has_value`, kind, key and location only.
 
 `BUILDS` goes from a service to its code project. The `via` property records
 whether the match came from context, image or Dockerfile. `INJECTS.as_name`
-is the variable a service sees, which may differ from a secret's key.
+is the variable a service sees, which may differ from a secret's key. The
+variables of a pod's second and later containers carry `container` and
+`image`. They reach the readers of that image's project, not the service's.
 `DEFINES_ENV.project` identifies the consuming project on a link from the
 definition to a shared `ENV` resource. Follow `READS_FROM` backwards to the
 code, limiting readers to that project. In the absence of a build match a
 key may link to readers in multiple projects by spelling alone.
 
 `MAY_REACH` is directed. Its `via` identifies the source of the declaration.
+A project whose manifests would take too many comparisons, about 550 pods that
+can all reach each other, keeps its services and settings without these links.
+The index run then logs a warning.
 With `io` capture the network-to-endpoint `RESOLVES_TO` link records
 `resolution` as `exact` for an unambiguous deployment host or `heuristic`
 for a fallback. With `schema` capture, shared injection of one

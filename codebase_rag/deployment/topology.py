@@ -7,6 +7,7 @@ from typing import NotRequired, TypedDict
 from urllib.parse import urlparse
 
 from ..messaging.constants import ASYNC_HOP
+from ..messaging.queries import Topics
 from ..utils.path_utils import _owning_project
 from .facts import DYNAMIC, Source
 from .reports import Reports, ServiceRow
@@ -44,99 +45,120 @@ class Topology(TypedDict):
     dynamic_keys: int
 
 
-def topology(report: Reports) -> Topology:
-    from ..messaging.queries import Topics
+class _Calls:
+    """Which calls and messages in the code go from one service to another."""
 
+    def __init__(self, report: Reports) -> None:
+        self.index = report.index
+        self.visible = report.neighbors
+        self.projects: dict[str, list[str]] = defaultdict(list)
+        for service, project in self.index.builds.items():
+            if service in self.visible:
+                self.projects[project].append(service)
+        self.observed: dict[Pair, set[str]] = defaultdict(set)
+        # Keep broker traffic separate. A shared topic can connect services
+        # without a declared direct network path between them.
+        self.topics: dict[Pair, set[str]] = defaultdict(set)
+        self.writers: dict[Pair, set[str]] = defaultdict(set)
+
+    def _sources(self, project: str, path: str) -> list[str]:
+        return [
+            qn for qn in self.projects.get(project, []) if self.index.contains(qn, path)
+        ]
+
+    def _reachable(self, source: str, target: str) -> bool:
+        caller, other = self.visible[source], self.visible[target]
+        return (
+            target != source
+            and caller.project == other.project
+            and (
+                caller.environment == other.environment
+                or caller.source == other.source == Source.K8S
+            )
+        )
+
+    def _target(self, source: str, host: str, targets: list[str]) -> str:
+        """The one service a URL in `source` reaches, or nothing.
+
+        A name without a dot is looked up in the caller's own namespace, so
+        the `api` of another one is not a second candidate.
+        """
+        found = [qn for qn in targets if self._reachable(source, qn)]
+        environment = self.visible[source].environment
+        near = [qn for qn in found if self.visible[qn].environment == environment]
+        if near and "." not in host:
+            found = near
+        return found[0] if len(found) == 1 else ""
+
+    def add_requests(self) -> None:
+        for row in self.index.fetch(_OBSERVED, None):
+            caller = str(row["caller"])
+            project = _owning_project(caller, self.index.roots)
+            if not project:
+                continue
+            host = (urlparse(str(row["url"])).hostname or "").rstrip(".")
+            targets = self.projects.get(str(row["target"]), [])
+            named = [qn for qn in targets if host and host in self.visible[qn].hosts]
+            for source in self._sources(project, str(row["path"] or "")):
+                if target := self._target(source, host, named or targets):
+                    self.observed[source, target].add(caller)
+
+    def add_messages(self) -> None:
+        for writer, reader in Topics(self.index.fetch, frozenset(self.projects)).hops():
+            readers = self._sources(reader.project, reader.file)
+            for source in self._sources(writer.project, writer.file):
+                unit = self.visible[source]
+                targets = [
+                    qn
+                    for qn in readers
+                    if qn != source
+                    and self.visible[qn].project == unit.project
+                    and self.visible[qn].environment == unit.environment
+                ]
+                if len(targets) == 1:
+                    self.topics[source, targets[0]].add(writer.topic)
+                    self.writers[source, targets[0]].add(writer.caller)
+
+
+def _status(pair: Pair, declared: dict[Pair, str], calls: _Calls) -> Status:
+    if pair not in declared:
+        return Status.OBSERVED
+    return Status.BOTH if pair in calls.observed else Status.DECLARED
+
+
+def topology(report: Reports) -> Topology:
     index = report.index
-    visible = report.neighbors
-    projects: dict[str, list[str]] = defaultdict(list)
-    for service, project in index.builds.items():
-        if service in visible:
-            projects[project].append(service)
     declared: dict[Pair, str] = {}
-    if visible:
-        for row in index.fetch(_DECLARED, {"services": sorted(visible)}):
+    if report.neighbors:
+        for row in index.fetch(_DECLARED, {"services": sorted(report.neighbors)}):
             declared[str(row["caller"]), str(row["target"])] = str(row["via"])
-    observed: dict[Pair, set[str]] = defaultdict(set)
-    for row in index.fetch(_OBSERVED, None):
-        caller = str(row["caller"])
-        project = _owning_project(caller, index.roots)
-        if not project:
-            continue
-        host = (urlparse(str(row["url"])).hostname or "").rstrip(".")
-        targets = projects.get(str(row["target"]), [])
-        named = [qn for qn in targets if host and host in visible[qn].hosts]
-        for source in projects.get(project, []):
-            unit = visible[source]
-            if not index.contains(source, str(row["path"] or "")):
-                continue
-            compatible = [
-                qn
-                for qn in (named or targets)
-                if qn != source
-                and unit.project == visible[qn].project
-                and (
-                    unit.environment == visible[qn].environment
-                    or (unit.source == Source.K8S and visible[qn].source == Source.K8S)
-                )
-            ]
-            if len(compatible) == 1:
-                observed[source, compatible[0]].add(caller)
-    # Keep broker traffic separate. A shared topic can connect services
-    # without a declared direct network path between them.
-    async_links: dict[Pair, set[str]] = defaultdict(set)
-    async_callers: dict[Pair, set[str]] = defaultdict(set)
-    for writer, reader in Topics(index.fetch, frozenset(projects)).hops():
-        for source in projects.get(writer.project, []):
-            if not index.contains(source, writer.file):
-                continue
-            targets = [
-                target
-                for target in projects.get(reader.project, [])
-                if target != source
-                and index.contains(target, reader.file)
-                and visible[target].project == visible[source].project
-                and visible[target].environment == visible[source].environment
-            ]
-            if len(targets) == 1:
-                pair = (source, targets[0])
-                async_links[pair].add(writer.topic)
-                async_callers[pair].add(writer.caller)
+    calls = _Calls(report)
+    calls.add_requests()
+    calls.add_messages()
+    edges = [
+        Connection(
+            caller=pair[0],
+            target=pair[1],
+            status=_status(pair, declared, calls),
+            via=declared.get(pair, ""),
+            callers=sorted(calls.observed.get(pair, set())),
+        )
+        for pair in sorted(declared.keys() | calls.observed.keys())
+    ] + [
+        Connection(
+            caller=pair[0],
+            target=pair[1],
+            status=Status.OBSERVED,
+            via=ASYNC_HOP,
+            callers=sorted(calls.writers[pair]),
+            topics=sorted(calls.topics[pair]),
+        )
+        for pair in sorted(calls.topics)
+    ]
+    edges = [e for e in edges if {e["caller"], e["target"]} & report.units.keys()]
     included = set(report.units)
-    edges: list[Connection] = []
-    for pair in sorted(declared.keys() | observed.keys()):
-        if not (set(pair) & report.units.keys()):
-            continue
-        included.update(pair)
-        if pair not in declared:
-            status = Status.OBSERVED
-        elif pair not in observed:
-            status = Status.DECLARED
-        else:
-            status = Status.BOTH
-        edges.append(
-            Connection(
-                caller=pair[0],
-                target=pair[1],
-                status=status,
-                via=declared.get(pair, ""),
-                callers=sorted(observed.get(pair, set())),
-            )
-        )
-    for pair in sorted(async_links):
-        if not set(pair) & report.units.keys():
-            continue
-        included.update(pair)
-        edges.append(
-            Connection(
-                caller=pair[0],
-                target=pair[1],
-                status=Status.OBSERVED,
-                via=ASYNC_HOP,
-                callers=sorted(async_callers[pair]),
-                topics=sorted(async_links[pair]),
-            )
-        )
+    for edge in edges:
+        included.update((edge["caller"], edge["target"]))
     return Topology(
         services=[report.service_row(qn) for qn in sorted(included)],
         edges=edges,

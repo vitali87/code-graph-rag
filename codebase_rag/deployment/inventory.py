@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import posixpath
 from collections import defaultdict
 from collections.abc import Iterator
 from typing import NamedTuple
 
 from ..graph_query import QueryFn, indexed_projects
+from ..parsers.endpoints import _project_stem
 from ..types_defs import ResultValue
 from ..utils.path_utils import _owning_project
 from .facts import DYNAMIC, Kind
@@ -31,7 +33,8 @@ ORDER BY project,env
 """
 _INJECTIONS = """
 MATCH (s:Service)-[i:INJECTS]->(k:ConfigKey)
-RETURN s.qualified_name AS service, k.qualified_name AS qn, i.as_name AS variable
+RETURN s.qualified_name AS service, k.qualified_name AS qn, i.as_name AS variable,
+       i.container AS container,i.image AS image
 ORDER BY service,variable,qn
 """
 _BUILDS = """
@@ -77,6 +80,17 @@ class Reader(NamedTuple):
     resource: str
     caller: str
     path: str
+
+
+class Injection(NamedTuple):
+    """`container` names a pod's second or later container, whose code is its
+    own `image`'s. It is empty for what the service's own image reads."""
+
+    service: str
+    variable: str
+    key: str
+    container: str
+    image: str
 
 
 class Binding(NamedTuple):
@@ -135,12 +149,21 @@ class Inventory:
             for r in fetch(_ENVIRONMENTS, None)
         }
         self.injections = [
-            (str(r["service"]), str(r["variable"]), str(r["qn"]))
+            Injection(
+                str(r["service"]),
+                str(r["variable"]),
+                str(r["qn"]),
+                str(r.get("container") or ""),
+                str(r.get("image") or ""),
+            )
             for r in fetch(_INJECTIONS, None)
         ]
         self.builds = {
             str(r["service"]): str(r["project"]) for r in fetch(_BUILDS, None)
         }
+        self.stems: dict[str, list[str]] = defaultdict(list)
+        for project in self.roots:
+            self.stems[_project_stem(project)].append(project)
         self.readers: dict[tuple[str, str], list[Reader]] = defaultdict(list)
         for row in fetch(_READS, None):
             caller = str(row["caller"])
@@ -156,6 +179,14 @@ class Inventory:
                         str(row.get("path") or ""),
                     )
                 )
+
+    def image_project(self, image: str) -> str:
+        """The one project an image is named after, or nothing."""
+        if not image:
+            return ""
+        stem = posixpath.basename(image).partition("@")[0].partition(":")[0]
+        matches = self.stems.get(_project_stem(stem), [])
+        return matches[0] if len(matches) == 1 else ""
 
     def contains(self, service: str, path: str) -> bool:
         """A build from a subdirectory of one project sees that subtree."""
@@ -173,19 +204,35 @@ class Inventory:
             if self.contains(service, reader.path):
                 yield reader
 
-    def bindings(self) -> Iterator[Binding]:
-        """An ENV resource is global. Bind exact spellings to their consuming projects."""
-        injected: set[str] = set()
-        for service, variable, qn in self.injections:
-            injected.add(qn)
+    def _placed(self) -> set[str]:
+        """The services some container of which runs a known project's code."""
+        return self.builds.keys() | {
+            i.service for i in self.injections if self.image_project(i.image)
+        }
+
+    def _injected(self) -> Iterator[Binding]:
+        owners: dict[str, list[str]] = defaultdict(list)
+        for project, variable in self.readers:
+            owners[variable].append(project)
+        placed = self._placed()
+        for service, variable, key, container, image in self.injections:
             if variable == DYNAMIC:
                 continue
-            if project := self.builds.get(service):
-                yield Binding(service, project, variable, qn)
-            else:
-                for owner, key in self.readers:
-                    if key == variable:
-                        yield Binding(service, owner, variable, qn)
+            project = (
+                self.image_project(image) if container else self.builds.get(service)
+            )
+            if project:
+                yield Binding(service, project, variable, key)
+            elif service not in placed:
+                # Nothing says whose code this service runs, so its variables
+                # are those of every project that reads one of the name.
+                for owner in owners.get(variable, []):
+                    yield Binding(service, owner, variable, key)
+
+    def bindings(self) -> Iterator[Binding]:
+        """An ENV resource is global. Bind exact spellings to their consuming projects."""
+        yield from self._injected()
+        injected = {injection.key for injection in self.injections}
         for qn, definition in self.keys.items():
             if (
                 qn in injected

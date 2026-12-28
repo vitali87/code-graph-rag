@@ -2332,6 +2332,7 @@ KEY_MOVED_FROM = "moved_from"
 # the longest registered project name that prefixes its `target_qn`.
 KEY_PROJECT = "project"
 KEY_AS_NAME = "as_name"
+KEY_CONTAINER = "container"
 KEY_PROJECT_NAMES = "project_names"
 KEY_CANDIDATE_QNS = "candidate_qns"
 KEY_HASHES = "hashes"
@@ -2413,7 +2414,8 @@ FAILED_REL_ROWS_SHOWN = 10
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     RelationshipType.PUBLISHES_TO.value: (KEY_LINE, KEY_COL, KEY_PATH),
     RelationshipType.CONSUMES_FROM.value: (KEY_LINE, KEY_COL, KEY_PATH),
-    RelationshipType.INJECTS.value: (KEY_AS_NAME,),
+    # Two containers of a pod can read one secret under one name.
+    RelationshipType.INJECTS.value: (KEY_AS_NAME, KEY_CONTAINER),
     RelationshipType.DEFINES_ENV.value: (KEY_PROJECT,),
     # A handler that sends its body on with PUT and with POST has an edge of
     # its own for each method.
