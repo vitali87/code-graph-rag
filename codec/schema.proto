@@ -131,6 +131,8 @@ message GraphCodeIndex {
       Field field = 24;
       EnumVariant enum_variant = 25;
       Constant constant = 26;
+      Table table = 27;
+      Column column = 28;
     }
   }
 
@@ -185,6 +187,16 @@ message GraphCodeIndex {
       // Declared constants (issue #1806). OF_TYPE is shared with
       // Parameter and Field.
       DEFINES_CONSTANT = 36;
+      HAS_TABLE = 37;
+      DEFINES_TABLE = 38;
+      ALTERS_TABLE = 39;
+      HAS_COLUMN = 40;
+      MAPS_TO = 41;
+      READS_TABLE = 42;
+      WRITES_TABLE = 43;
+      READS_COLUMN = 44;
+      WRITES_COLUMN = 45;
+      SAME_TABLE = 46;
     }
 
     RelationshipType type = 1;
@@ -457,6 +469,30 @@ message GraphCodeIndex {
     // The discriminant as written after `=`, "" when there is none.
     string value = 8;
     string docstring = 9;
+  }
+
+  // The current schema, with migration history on ALTERS_TABLE edges.
+  message Table {
+    string qualified_name = 1;
+    string name = 2;
+    string schema = 3;
+    string project = 4;
+    string path = 5;
+    int32 start_line = 6;
+    int32 end_line = 7;
+    string source_kind = 8;
+    repeated string database_ids = 9;
+  }
+
+  message Column {
+    string qualified_name = 1;
+    string name = 2;
+    string project = 3;
+    string path = 4;
+    int32 start_line = 5;
+    optional string data_type = 6;
+    optional bool nullable = 7;
+    optional bool is_primary_key = 8;
   }
 
   // An external I/O resource a callable reads from or writes to

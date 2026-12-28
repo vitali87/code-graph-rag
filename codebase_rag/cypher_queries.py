@@ -344,7 +344,7 @@ _CONTAINMENT_REL_LIST = (
 # orphan (issue #2536).
 _DEFINITION_RELS = (
     "DEFINES|DEFINES_METHOD|HAS_PARAMETER|HAS_FIELD|HAS_VARIANT|DEFINES_CONSTANT|"
-    "IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY"
+    "IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY|HAS_TABLE|HAS_COLUMN"
 )
 
 
@@ -524,6 +524,11 @@ CYPHER_DELETE_PROJECT_IF_ROOT = _delete_project(
 )
 
 
+# Namespaced identities such as table::api::public.users are outside
+# the dotted code namespace. Their project property is exact.
+_EXPLICIT_PROJECT_LABELS = (NodeLabel.TABLE, NodeLabel.COLUMN)
+
+
 # The labels a project owns by name alone: each one's qualified name carries
 # its project's name, as a Module's does (the fact CYPHER_DELETE_MODULE
 # relies on). An ALLOWLIST, because a delete that fails open takes another
@@ -531,6 +536,7 @@ CYPHER_DELETE_PROJECT_IF_ROOT = _delete_project(
 # project owns, a Gloss outlives the rebuild it is meant to survive (issue
 # #1828), and Package and Module are the units the sweep walks from.
 _DETACHABLE_LABELS: tuple[NodeLabel, ...] = (
+    *_EXPLICIT_PROJECT_LABELS,
     NodeLabel.CLASS,
     NodeLabel.CODE_SMELL,
     NodeLabel.CONSTANT,
@@ -565,8 +571,15 @@ def _sweep_detached() -> str:
     # One label at a time, deleting as it goes and carrying only the short
     # `nested` list: grouping on a large list cost seconds per thousand
     # nodes (see CYPHER_DELETE_PROJECT).
+    def belongs(label: NodeLabel) -> str:
+        return (
+            "d.project = $project_name"
+            if label in _EXPLICIT_PROJECT_LABELS
+            else _belongs_to_named("d")
+        )
+
     return "".join(
-        f"OPTIONAL MATCH (d:{label.value}) WHERE {_belongs_to_named('d')}\n"
+        f"OPTIONAL MATCH (d:{label.value}) WHERE {belongs(label)}\n"
         "WITH nested, collect(d) AS detached\n"
         "FOREACH (n IN detached | DETACH DELETE n)\n"
         "WITH nested\n"
@@ -868,10 +881,10 @@ RETURN max(id(r)) as max_id
 # from the Project node rather than matching a qualified-name prefix keeps
 # `foo.bar`'s nodes out of `foo`, and takes File and Folder nodes, which have
 # no qualified name. `cgr stats -n` (#2391) counts the same set.
-_CYPHER_PROJECT_OWNED_NODES = """
+_CYPHER_PROJECT_OWNED_NODES = f"""
 MATCH (p:Project) WHERE p.name IN $project_names
-OPTIONAL MATCH (p)-[:CONTAINS_PACKAGE|CONTAINS_FOLDER|CONTAINS_FILE|CONTAINS_MODULE|CONTAINS_SECTION*]->(container)
-OPTIONAL MATCH (container)-[:DEFINES|DEFINES_METHOD|HAS_PARAMETER|HAS_FIELD|HAS_VARIANT|DEFINES_CONSTANT|IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY*]->(defined)
+OPTIONAL MATCH (p)-[:{_CONTAINMENT_RELS}*0..]->(container)
+OPTIONAL MATCH (container)-[:{_DEFINITION_RELS}*]->(defined)
 WITH collect(DISTINCT p) + collect(DISTINCT container) + collect(DISTINCT defined) AS owned
 UNWIND owned AS n
 WITH DISTINCT n
@@ -1241,6 +1254,7 @@ _DEAD_CODE_REL_TYPES = "|".join(
         RelationshipType.DEFINES.value,
         RelationshipType.DEFINES_METHOD.value,
         RelationshipType.OVERRIDES.value,
+        RelationshipType.MAPS_TO.value,
         RelationshipType.IMPLEMENTS.value,
     )
 )

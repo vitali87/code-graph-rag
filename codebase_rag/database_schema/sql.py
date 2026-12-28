@@ -1,0 +1,297 @@
+"""DDL and DML from SQL trees. Reuse the indexer's bounded cache for scratch trees."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Iterator
+from pathlib import Path
+
+from tree_sitter import Node, Parser
+
+from ..ast_cache import BoundedASTCache
+from ..constants import SupportedLanguage
+from ..sql_names import normalize_sql_reference
+from .facts import (
+    DYNAMIC,
+    WILDCARD,
+    Access,
+    Change,
+    Column,
+    Op,
+    Site,
+    SourceKind,
+    migration_file,
+    table_name,
+)
+from .trees import child, site, text, walk
+
+# Keep quoted values and comments opaque. In particular, a cast (::type)
+# must not be mistaken for a :name bind parameter.
+_LEXEME = re.compile(
+    r"""(?P<opaque>--[^\n]*|/\*.*?\*/|'(?:''|\\.|[^'\\])*')"""
+    r"""|(?P<identifier>"(?:""|[^"])*"|`(?:``|[^`])*`|\[(?:\]\]|[^\]])+\])"""
+    r"""|(?P<bind>\?|%(?:\(\w+\))?s|\$\d+|(?<!:):[A-Za-z_]\w*|@[A-Za-z_]\w*)""",
+    re.S,
+)
+# Only a single literal target and value justify following the parameter
+# into that column. A WHERE bind, multiple parameters or a computed value
+# can still yield a write, but they do not prove which value it carries.
+_SINGLE_BIND = re.compile(
+    r"\s*(?:INSERT\s+INTO\s+[\w.]+\s*\(\s*\w+\s*\)\s*VALUES\s*\(\s*#\s*\)"
+    r"|UPDATE\s+[\w.]+\s+SET\s+\w+\s*=\s*#)\s*;?\s*",
+    re.I,
+)
+
+
+def _single_bind(sql: str) -> bool:
+    if "#" in sql:
+        return False
+    normalized = _LEXEME.sub(lambda m: "#" if m.lastgroup == "bind" else m[0], sql)
+    return _SINGLE_BIND.fullmatch(normalized) is not None
+
+
+_SQLSERVER = re.compile(r"(?:^|[./_-])(?:tsql|mssql|sqlserver)(?:[./_-]|$)", re.I)
+_IDENTIFIER = "identifier"
+_REFERENCE = "object_reference"
+_STATEMENT = "statement"
+_COLUMNS = "column_definitions"
+_COLUMN = "column_definition"
+_CONSTRAINT = "constraint"
+_NAME = "name"
+_TYPE = "type"
+_PRIMARY = "keyword_primary"
+_NOT_NULL = {"keyword_not", "keyword_null"}
+
+
+def _normalize(match: re.Match[str], brackets: bool) -> str:
+    raw = match[0]
+    if match.lastgroup == "bind":
+        return "NULL"
+    if match.lastgroup == "identifier" and (
+        raw[0] == "`" or raw[0] == "[" and brackets
+    ):
+        value = raw[1:-1].replace(raw[-1] * 2, raw[-1])
+        return '"' + value.replace('"', '""') + '"'
+    return raw
+
+
+def _reference(node: Node | None) -> str:
+    return table_name(text(child(node, _REFERENCE)))
+
+
+def _column(path: str, node: Node, keys: set[str]) -> Column | None:
+    name = normalize_sql_reference(text(node.child_by_field_name(_NAME)))
+    if not name or node.is_missing:
+        return None
+    attrs = {part.type for part in node.named_children}
+    primary = name in keys or _PRIMARY in attrs
+    data_type = text(node.child_by_field_name(_TYPE)).lower()
+    nullable = False if primary or _NOT_NULL <= attrs else True
+    return Column(name, site(path, node), data_type, nullable, primary)
+
+
+def _columns(path: str, definitions: Node) -> tuple[Column, ...]:
+    keys = {
+        normalize_sql_reference(text(key.child_by_field_name(_NAME)))
+        for clause in walk(definitions)
+        if clause.type == _CONSTRAINT and child(clause, _PRIMARY)
+        for key in walk(clause)
+        if key.type == "column"
+    }
+    return tuple(
+        column
+        for part in definitions.named_children
+        if part.type == _COLUMN and (column := _column(path, part, keys))
+    )
+
+
+def _alter(path: str, table: str, part: Node) -> Change | None:
+    location = site(path, part)
+    if part.type == "add_column":
+        definition = child(part, _COLUMN)
+        if definition and (column := _column(path, definition, set())):
+            return Change(table, Op.ADD_COLUMN, location, (column,), name=column.name)
+    if part.type == "rename_object" and (new_name := _reference(part)):
+        return Change(table, Op.RENAME, location, new_name=new_name)
+    if part.type == "rename_column":
+        old = normalize_sql_reference(text(part.child_by_field_name("old_name")))
+        new = normalize_sql_reference(text(part.child_by_field_name("new_name")))
+        if old and new:
+            return Change(table, Op.RENAME_COLUMN, location, name=old, new_name=new)
+    name = normalize_sql_reference(text(part.child_by_field_name(_NAME)))
+    if name and part.type == "drop_column":
+        return Change(table, Op.DROP_COLUMN, location, name=name)
+    if (
+        name
+        and part.type == "alter_column"
+        and (typ := part.child_by_field_name(_TYPE))
+    ):
+        changed = Column(name, location, text(typ).lower())
+        return Change(table, Op.ALTER_TYPE, location, (changed,), name=name)
+    return None
+
+
+def ddl(path: str, root: Node) -> Iterator[Change]:
+    """Read top-level statements only. A routine body is not a migration."""
+    source = SourceKind.MIGRATION if migration_file(path) else SourceKind.DDL
+    for statement in root.named_children:
+        if statement.type != _STATEMENT:
+            continue
+        for node in statement.named_children:
+            if node.type not in ("create_table", "alter_table", "drop_table"):
+                continue
+            table = _reference(node)
+            if not table:
+                continue
+            location = site(path, node)
+            if node.type == "create_table":
+                if definitions := child(node, _COLUMNS):
+                    yield Change(
+                        table,
+                        Op.CREATE,
+                        location,
+                        _columns(path, definitions),
+                        end_line=node.end_point.row + 1,
+                        kind=source,
+                    )
+            elif node.type == "drop_table":
+                yield Change(table, Op.DROP, location)
+            else:
+                for part in node.named_children:
+                    if change := _alter(path, table, part):
+                        yield change
+
+
+def _relations(statement: Node) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for node in walk(statement):
+        if node.type not in ("relation", "from", "insert"):
+            continue
+        if not (table := _reference(node)):
+            continue
+        alias = normalize_sql_reference(text(node.child_by_field_name("alias")))
+        result[alias or table.rsplit(".", 1)[-1]] = table
+    return result
+
+
+def _field(node: Node, aliases: dict[str, str]) -> tuple[str, str]:
+    ref = normalize_sql_reference(text(child(node, _REFERENCE)))
+    if ref:
+        table = aliases.get(ref, ref if ref in aliases.values() else "")
+    else:
+        table = next(iter(aliases.values())) if len(aliases) == 1 else ""
+    if node.type == "all_fields":
+        # COUNT(*) reads rows without reading every column.
+        parent = node.parent
+        if parent and parent.parent and parent.parent.type == "invocation":
+            return "", ""
+        return table, WILDCARD
+    name = (
+        text(node) if node.type == "literal" else text(node.child_by_field_name(_NAME))
+    )
+    return table, normalize_sql_reference(name)
+
+
+def _write_target(statement: Node) -> str:
+    if insert := child(statement, "insert"):
+        return _reference(insert)
+    if update := child(statement, "update"):
+        return _reference(child(update, "relation"))
+    if child(statement, "delete"):
+        return _reference(child(statement, "from"))
+    return ""
+
+
+def _statement_accesses(
+    statement: Node, where: Site, dynamic: bool
+) -> Iterator[Access]:
+    aliases = _relations(statement)
+    target = _write_target(statement)
+    if not aliases:
+        if dynamic:
+            yield Access(
+                DYNAMIC,
+                where,
+                write=any(child(statement, k) for k in ("insert", "delete", "update")),
+            )
+        return
+    for table in sorted(set(aliases.values())):
+        yield Access(table, where, write=table == target)
+    if dynamic or statement.has_error:
+        return
+    # Subqueries have distinct alias scopes. A name from the inner scope
+    # must never be resolved against the outer table.
+    if any(n.type in ("subquery", "cte") for n in walk(statement)):
+        return
+    if insert := child(statement, "insert"):
+        columns = child(insert, "list")
+        if columns and target:
+            for part in columns.named_children:
+                if part.type == "column":
+                    yield Access(
+                        target, where, normalize_sql_reference(text(part)), True
+                    )
+    for node in walk(statement):
+        if node.type not in ("field", "all_fields") and not (
+            node.type == "literal" and text(node).startswith('"')
+        ):
+            continue
+        table, name = _field(node, aliases)
+        if not table or not name:
+            continue
+        parent = node.parent
+        writing = bool(
+            parent
+            and parent.type == "assignment"
+            and parent.child_by_field_name("left") == node
+        )
+        yield Access(table, where, name, writing)
+
+
+class SQLReader:
+    def __init__(self, parser: Parser | None) -> None:
+        self._parser = parser
+        self._cache = BoundedASTCache(max_entries=512, max_memory_mb=16)
+
+    def _tree(self, sql: str, path: str) -> Node | None:
+        if self._parser is None or not sql:
+            return None
+        brackets = (
+            bool(_SQLSERVER.search(path))
+            or "[" in sql
+            and "]" in sql
+            and "[]" not in sql
+        )
+        source = _LEXEME.sub(lambda match: _normalize(match, brackets), sql).encode()
+        key = Path(hashlib.sha256(source).hexdigest())
+        if cached := self._cache.load(key):
+            return cached[0]
+        root = self._parser.parse(source).root_node
+        self._cache[key] = (root, SupportedLanguage.SQL)
+        return root
+
+    def changes(self, sql: str, path: str) -> Iterator[Change]:
+        if root := self._tree(sql, path):
+            yield from ddl(path, root)
+
+    def accesses(
+        self, sql: str, where: Site, *, parameterized: bool = False
+    ) -> Iterator[Access]:
+        dynamic = DYNAMIC in sql
+        if dynamic:
+            sql = sql.replace(DYNAMIC, "__cgr_dynamic__")
+        if root := self._tree(sql, where.path):
+            for statement in root.named_children:
+                if statement.type == _STATEMENT:
+                    for use in _statement_accesses(statement, where, dynamic):
+                        if "__cgr_dynamic__" in use.table:
+                            use = use._replace(table=DYNAMIC)
+                        if (
+                            parameterized
+                            and use.write
+                            and use.column
+                            and _single_bind(sql)
+                        ):
+                            use = use._replace(single_bind=True)
+                        yield use
