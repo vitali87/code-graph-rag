@@ -14,6 +14,8 @@ from ..enum_variants import declared_variants, is_python_enum
 from ..import_processor import ImportProcessor
 from ..utils import follow_reexports, module_qn_for_entity, safe_decode_text
 from .utils import (
+    AssignmentScope,
+    assignment_scope,
     class_object_target,
     module_assigns_name,
     resolve_class_name,
@@ -121,7 +123,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
 
     _enum_members: dict[str, frozenset[str]]
     _method_return_type_cache: dict[str, str | None]
-    _self_assignment_cache: dict[tuple[Node, str], dict[str, str] | None]
+    _self_assignment_cache: dict[AssignmentScope, dict[str, str] | None]
 
     def enum_class(self, owner: Node, module_qn: str) -> str | None:
         name = safe_decode_text(owner)
@@ -832,7 +834,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             if language != cs.SupportedLanguage.PYTHON:
                 return None
 
-            cache_key = (root_node, module_qn)
+            cache_key = assignment_scope(root_node, module_qn)
             if cache_key in self._self_assignment_cache:
                 instance_vars = self._self_assignment_cache[cache_key]
             else:

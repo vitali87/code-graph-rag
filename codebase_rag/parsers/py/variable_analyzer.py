@@ -26,7 +26,9 @@ from .ast_analyzer import _homogeneous_element
 from .descriptors import property_decorator
 from .forward_refs import unquote_forward_refs
 from .utils import (
+    AssignmentScope,
     annotation_text,
+    assignment_scope,
     python_literal_type,
     reduce_optional_annotation,
     resolve_class_name,
@@ -430,7 +432,7 @@ if TYPE_CHECKING:
     # abstract, and this base sits ahead of the mixins that implement them in
     # the engine's MRO. It exists for the checker only.
     class _VariableAnalyzerDeps:
-        _self_assignment_cache: dict[tuple[ASTNode, str], dict[str, str] | None]
+        _self_assignment_cache: dict[AssignmentScope, dict[str, str] | None]
 
         @classmethod
         def _receiver_parameter_names(cls, caller_node: ASTNode) -> list[str]: ...
@@ -1131,7 +1133,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
     ) -> dict[str, str]:
         # Group only writes in the direct methods of this class. An inner
         # function, nested class or staticmethod can bind its own self.
-        key = (class_node, module_qn)
+        key = assignment_scope(class_node, module_qn)
         if key in self._self_assignment_cache:
             return self._self_assignment_cache[key] or {}
         self._self_assignment_cache[key] = None

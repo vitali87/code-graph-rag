@@ -44,8 +44,7 @@ _PY_TRAVERSE_QUERY = (
     f"({cs.TS_PY_FOR_STATEMENT}) @for_stmt "
     f"({cs.TS_PY_WITH_STATEMENT}) @{_WITH_STMT_CAPTURE} "
     f"({cs.TS_PY_NAMED_EXPRESSION}) @named_expr "
-    f"({cs.TS_PY_CASE_CLAUSE}) @case_clause "
-    f"({cs.TS_PY_RETURN_STATEMENT}) @return_stmt"
+    f"({cs.TS_PY_CASE_CLAUSE}) @case_clause"
 )
 
 
@@ -1667,7 +1666,6 @@ class PythonAstAnalyzerMixin(_AstBase):
     @abstractmethod
     def _resolved_type(self, type_name: str, module_qn: str) -> str | None: ...
 
-    _return_stmt_cache: dict[Node, list[Node]]
     _definition_indexes: PythonDefinitionIndexes
 
     def _traverse_single_pass(
@@ -1973,8 +1971,6 @@ class PythonAstAnalyzerMixin(_AstBase):
                 q = get_cached_query(py_lang_obj, _PY_TRAVERSE_QUERY)
                 cursor = QueryCursor(q)
                 captures = sorted_captures(cursor, node)
-                if return_stmts := captures.get("return_stmt"):
-                    self._return_stmt_cache[node] = return_stmts
                 return (
                     captures.get("assignment", []),
                     captures.get("comprehension", []),
@@ -3009,10 +3005,6 @@ class PythonAstAnalyzerMixin(_AstBase):
         return self._find_class_in_scope(candidate, module_qn) or candidate
 
     def _find_return_statements(self, node: Node, return_nodes: list[Node]) -> None:
-        cached = self._return_stmt_cache.get(node)
-        if cached is not None:
-            return_nodes.extend(cached)
-            return
         py_lang_queries = self.queries.get(cs.SupportedLanguage.PYTHON)
         py_lang_obj = py_lang_queries["language"] if py_lang_queries else None
         if py_lang_obj is not None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator, Mapping
 from functools import cache, lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from tree_sitter import QueryCursor
 
@@ -35,6 +35,23 @@ if TYPE_CHECKING:
 # What a name a star import binds may be, for a caller that names no kinds.
 _PYTHON_CLASS_KINDS = frozenset({NodeType.CLASS})
 _LITERAL_RECEIVER_START = re.compile("(?:[rRbBuUfF]{1,2})?[\"']|[\\[{(0-9]")
+
+
+class AssignmentScope(NamedTuple):
+    """The class or module whose `self.x = ...` writes were read, by its place.
+
+    A key with its node would keep the whole syntax tree alive for as long as
+    the answer. A module of one class can span the same bytes as that class, so
+    the kind of node is part of the key."""
+
+    module_qn: str
+    node_type: str
+    start_byte: int
+    end_byte: int
+
+
+def assignment_scope(node: Node, module_qn: str) -> AssignmentScope:
+    return AssignmentScope(module_qn, node.type, node.start_byte, node.end_byte)
 
 
 def python_literal_type(
