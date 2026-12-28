@@ -10622,19 +10622,7 @@ class CallProcessor:
             return None
         intro = self._js_innermost_introduction(ident, name, ctx)
         if intro is None:
-            # Without a lexical binding, Date.now and console.log have
-            # known external receivers. Decide this at the use, outside the
-            # module cache: a sibling caller may take a parameter named console.
-            if (
-                name in cs.JS_GLOBAL_VALUE_NAMES
-                and name
-                not in self._resolver.import_processor.import_mapping.get(
-                    ctx.module_qn, {}
-                )
-                and f"{ctx.module_qn}.{name}" not in self._resolver.function_registry
-            ):
-                return _ReceiverDeclaration(name, foreign=True)
-            return None
+            return self._js_global_declaration(name, ctx.module_qn)
         kind, value = intro
         if kind == _JS_DECL_PARAM and value is not None:
             return self._js_param_declaration(ctx, value, name)
@@ -10653,6 +10641,21 @@ class CallProcessor:
             kind, value, name, ctx.module_qn, depth=0
         )
         return _ReceiverDeclaration(class_qn, foreign=False) if class_qn else None
+
+    def _js_global_declaration(
+        self, name: str, module_qn: str
+    ) -> _ReceiverDeclaration | None:
+        # Without a lexical binding, Date.now and console.log have
+        # known external receivers. Decide this at the use, outside the
+        # module cache: a sibling caller may take a parameter named console.
+        if (
+            name in cs.JS_GLOBAL_VALUE_NAMES
+            and name
+            not in self._resolver.import_processor.import_mapping.get(module_qn, {})
+            and f"{module_qn}.{name}" not in self._resolver.function_registry
+        ):
+            return _ReceiverDeclaration(name, foreign=True)
+        return None
 
     def _js_initializer_is_stale(
         self, ctx: _CallScanContext, ident: Node, name: str, value: Node

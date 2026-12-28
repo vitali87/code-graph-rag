@@ -2094,13 +2094,13 @@ class CallResolver:
         # A class nested in a function does not hide that function's lexical
         # bindings from its methods. Skip the class itself (#3337). PHP also
         # spells $this->f() as f here, so use the call's receiver there.
-        scope = caller_qn
+        scope: str | None = caller_qn
         lexical = language in cs.JS_TS_LANGUAGES or (
             language in {cs.SupportedLanguage.PYTHON, cs.SupportedLanguage.PHP}
             and receiver is cs.CallReceiver.NONE
         )
         python = lexical and language == cs.SupportedLanguage.PYTHON
-        while True:
+        while scope is not None:
             if (
                 scope == caller_qn
                 or not lexical
@@ -2109,11 +2109,15 @@ class CallResolver:
                 return hit
             if python and self._python_scope_settles(scope, call_name):
                 return None
-            if cs.SEPARATOR_DOT not in scope:
-                return None
-            scope = scope.rsplit(cs.SEPARATOR_DOT, 1)[0]
-            if scope == module_qn or scope not in self.function_registry:
-                return None
+            scope = self._scope_outside(scope, module_qn)
+        return None
+
+    def _scope_outside(self, scope: str, module_qn: str) -> str | None:
+        """The definition `scope` stands in, None once that is the module."""
+        outer = scope.rpartition(cs.SEPARATOR_DOT)[0]
+        if outer == module_qn or outer not in self.function_registry:
+            return None
+        return outer
 
     def _python_scope_settles(self, scope: str, name: str) -> bool:
         """Whether a function on the way out decides `name`: it binds the name
@@ -3562,12 +3566,8 @@ class CallResolver:
         *,
         require_bound_receiver: bool = False,
     ) -> tuple[str, str] | None:
-        if (
-            language == cs.SupportedLanguage.PYTHON
-            and caller_qn
-            and cs.SEPARATOR_DOT not in call_name
-            and (scope := self.python_function_scopes.get(caller_qn))
-            and (call_point is None or call_point >= scope.body_start)
+        if language == cs.SupportedLanguage.PYTHON and self._python_call_in_body(
+            call_name, caller_qn, call_point
         ):
             receiver = cs.CallReceiver.NONE
         call = _CallSite(
@@ -3622,6 +3622,23 @@ class CallResolver:
         handled, result = self._resolve_external_target(call, cache_key)
         if handled:
             return result
+        return self._resolve_by_name_alone(call, cache_key)
+
+    def _python_call_in_body(
+        self, call_name: str, caller_qn: str | None, call_point: int | None
+    ) -> bool:
+        """Whether a bare call stands in its caller's body, not its header."""
+        if not caller_qn or cs.SEPARATOR_DOT in call_name:
+            return False
+        scope = self.python_function_scopes.get(caller_qn)
+        return scope is not None and (
+            call_point is None or call_point >= scope.body_start
+        )
+
+    def _resolve_by_name_alone(
+        self, call: _CallSite, cache_key: _ResolutionKey | None
+    ) -> tuple[str, str] | None:
+        """The last stages, for a call no scope, import or type decided."""
         handled, result = self._resolve_untyped_member_or_unresolvable(call, cache_key)
         if handled:
             return result
@@ -3631,7 +3648,7 @@ class CallResolver:
         if self._untyped_receiver_guess_is_ambiguous(call):
             logger.debug(
                 "Untyped receiver with several same-named candidates, not guessed: {call_name}",
-                call_name=call_name,
+                call_name=call.call_name,
             )
             self._remember_cacheable(cache_key, None)
             return None

@@ -63,6 +63,20 @@ def dart_access(call: Node) -> Access | None:
     return Access(_text(base), name) if name.isidentifier() else None
 
 
+def _receiver_and_member(
+    call: Node, language: cs.SupportedLanguage
+) -> tuple[Node | None, Node | None]:
+    if language == cs.SupportedLanguage.JAVA:
+        return (
+            call.child_by_field_name(cs.FIELD_OBJECT),
+            call.child_by_field_name(cs.FIELD_NAME),
+        )
+    function = call.child_by_field_name(cs.FIELD_FUNCTION)
+    if not function or function.named_child_count < 2:
+        return None, None
+    return function.named_child(0), function.named_child(function.named_child_count - 1)
+
+
 def access(call: Node, language: cs.SupportedLanguage) -> Access | None:
     if language not in _LANGUAGES:
         return None
@@ -70,15 +84,7 @@ def access(call: Node, language: cs.SupportedLanguage) -> Access | None:
         return dart_access(call)
     if call.type not in _CALLS:
         return None
-    if language == cs.SupportedLanguage.JAVA:
-        receiver = call.child_by_field_name(cs.FIELD_OBJECT)
-        member = call.child_by_field_name(cs.FIELD_NAME)
-    else:
-        function = call.child_by_field_name(cs.FIELD_FUNCTION)
-        if not function or function.named_child_count < 2:
-            return None
-        receiver = function.named_child(0)
-        member = function.named_child(function.named_child_count - 1)
+    receiver, member = _receiver_and_member(call, language)
     if (
         not receiver
         or receiver.type not in _SUBSCRIPTS

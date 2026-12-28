@@ -2460,12 +2460,10 @@ class JavaMethodResolverMixin:
         result = self._resolve_instance_method(
             object_type, str(method_name), module_qn, arg_count, arg_types
         )
-        if result:
-            logger.debug("Found instance method: {result}", result=result)
-        else:
-            logger.debug(
-                "Instance method not found: {type}.{method}",
-                type=object_type,
-                method=method_name,
-            )
+        logger.debug(
+            "Instance method {type}.{method}: {result}",
+            type=object_type,
+            method=method_name,
+            result=result,
+        )
         return result

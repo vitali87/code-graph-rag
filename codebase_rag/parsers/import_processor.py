@@ -4551,18 +4551,13 @@ class ImportProcessor:
     ) -> None:
         """Queue this module's IMPORTS edges for the post-parse flush.
 
-        Extracted from `parse_imports` to keep it under the cognitive
-        complexity limit (S3776). The two loops here -- the mapping's own
-        bindings and the includes a later binding displaced -- are the
-        densest branching in that function, and nesting multiplies the
-        cost, so moving them out is what actually reduces it; the earlier
-        extraction of straight-line assignments did not.
+        They come from the mapping's own bindings, the imports that bind no
+        name, and the bindings a later import or include displaced.
         """
         self._record_deferred_python_module(module_qn, language)
         # Hold the edges back: an internal target is only real if some file
         # yields that module qn, known only after every file is parsed
         # (flush_deferred_import_edges).
-        sites = self._import_sites.get(module_qn, {})
         # A plain Python import loads its written path but binds only the
         # package. Its site already has an edge, even if another statement
         # has since taken the name. Skip only those exact site records.
@@ -4578,69 +4573,71 @@ class ImportProcessor:
         # beside `proj.a`) out.
         scoped = self._julia_scope_bindings.get(module_qn, {})
         for bindings in (self.import_mapping.get(module_qn, {}), *scoped.values()):
-            for local_name, full_name in bindings.items():
-                if recorded and id(sites.get(local_name)) in recorded:
-                    continue
-                if self.declares_cpp_module(module_qn, full_name):
-                    continue
-                if full_name == cs.RUST_UNRESOLVABLE_QN:
-                    # The unrepresentable-#[path] sentinel names no module;
-                    # never let it become a phantom IMPORTS edge (#1082).
-                    continue
-                self._deferred_import_edges.append(
-                    DeferredImportEdge(
-                        module_qn=module_qn,
-                        full_name=full_name,
-                        language=language,
-                        site=sites.get(local_name),
-                    )
-                )
+            self._defer_bound_import_edges(module_qn, language, bindings, recorded)
         for full_name, site in self._python_displaced_eager_imports.pop(module_qn, ()):
-            if id(site) in recorded:
-                continue
-            self._deferred_import_edges.append(
-                DeferredImportEdge(
-                    module_qn=module_qn,
-                    full_name=full_name,
-                    language=language,
-                    site=site,
-                )
-            )
+            if id(site) not in recorded:
+                self._defer_import_edge(module_qn, language, full_name, site)
         # The map above only carries imports with a local binding.
         for target, site in self._js_unbound_imports.get(module_qn, ()):
-            self._deferred_import_edges.append(
-                DeferredImportEdge(
-                    module_qn=module_qn,
-                    full_name=target,
-                    language=language,
-                    site=site,
-                )
+            self._defer_import_edge(module_qn, language, target, site)
+        self._defer_shadowed_include_edges(module_qn, language)
+
+    def _defer_import_edge(
+        self,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        full_name: str,
+        site: PropertyDict | None,
+    ) -> None:
+        self._deferred_import_edges.append(
+            DeferredImportEdge(
+                module_qn=module_qn,
+                full_name=full_name,
+                language=language,
+                site=site,
             )
+        )
+
+    def _defer_bound_import_edges(
+        self,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        bindings: Mapping[str, str],
+        recorded: set[int],
+    ) -> None:
+        """Queue the edge of each import the bindings hold, but those whose
+        site is in `recorded`."""
+        sites = self._import_sites.get(module_qn, {})
+        for local_name, full_name in bindings.items():
+            site = sites.get(local_name)
+            if (
+                (recorded and id(site) in recorded)
+                or self.declares_cpp_module(module_qn, full_name)
+                # The unrepresentable-#[path] sentinel names no module;
+                # never let it become a phantom IMPORTS edge (#1082).
+                or full_name == cs.RUST_UNRESOLVABLE_QN
+            ):
+                continue
+            self._defer_import_edge(module_qn, language, full_name, site)
+
+    def _defer_shadowed_include_edges(
+        self, module_qn: str, language: cs.SupportedLanguage
+    ) -> None:
         # Includes whose local binding a later include took over: the
         # file includes them, so they keep their edge even though the
         # map no longer names them (issue #1758), at the site each had
         # before it lost the name.
         for module_key, shadowed in self._cpp_shadowed_include_targets:
-            if module_key != module_qn:
+            # The displaced binding can be one `export module X;`
+            # wrote, not an include: re-emitting it here would
+            # rebuild the self-import the loop over the bindings filters
+            # out, which `test_cpp_module_declarations_emit_no_
+            # self_import` forbids (#1758 review).
+            if module_key != module_qn or self.declares_cpp_module(module_qn, shadowed):
                 continue
-            if self.declares_cpp_module(module_qn, shadowed):
-                # The displaced binding can be one `export module X;`
-                # wrote, not an include: re-emitting it here would
-                # rebuild the self-import the main loop above filters
-                # out, which `test_cpp_module_declarations_emit_no_
-                # self_import` forbids (#1758 review).
-                continue
-            for site in self._cpp_shadowed_include_sites.get((module_qn, shadowed)) or [
-                None
-            ]:
-                self._deferred_import_edges.append(
-                    DeferredImportEdge(
-                        module_qn=module_qn,
-                        full_name=shadowed,
-                        language=language,
-                        site=site,
-                    )
-                )
+            sites = self._cpp_shadowed_include_sites.get((module_qn, shadowed))
+            for site in sites or [None]:
+                self._defer_import_edge(module_qn, language, shadowed, site)
 
     def register_php_class(
         self,

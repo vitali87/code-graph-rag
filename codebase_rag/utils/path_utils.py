@@ -12,7 +12,8 @@ from itertools import chain
 from pathlib import Path, PurePath, PurePosixPath
 from typing import NamedTuple
 
-from pathspec import GitIgnoreSpec, PathSpec, RegexPattern
+from pathspec import GitIgnoreSpec, PathSpec
+from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
 from pathspec.util import normalize_file
 
 from .. import constants as cs
@@ -169,7 +170,7 @@ def ordered_block_lines(pattern: str) -> list[str]:
 
 class _BlockLine(NamedTuple):
     line: str
-    pattern: RegexPattern
+    pattern: GitIgnoreSpecPattern
 
 
 # The patterns, or a block's line numbers, by the folder every match lies in.
