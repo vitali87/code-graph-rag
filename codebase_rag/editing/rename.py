@@ -9,7 +9,8 @@ The graph knows every site, so a rename is a graph operation:
    statement binding the symbol (issue #1522) and, for a method on a
    hierarchy, the same for each overriding and overridden method;
 2. refuse when a site is ambiguous (`heuristic`, `overload`, `dynamic`)
-   unless the caller accepts the risk with `allow_heuristic`; a graph-known
+   unless the caller accepts a single name match (`allow_unique_heuristic`)
+   or all guesses (`allow_heuristic`). A graph-known
    site with no rewrite location refuses regardless, it cannot be rewritten
    at all and applying would leave it under the old name. The index misses
    sites too, so the plan is cross-checked against the source: an
@@ -42,6 +43,7 @@ from .. import constants as cs
 from .. import cypher_queries as cq
 from .. import graph_query
 from ..config import load_ignore_patterns
+from ..edge_resolution import unique_name
 from ..function_registry import TYPE_SPACE_KINDS
 from ..language_spec import (
     LANGUAGE_SPECS,
@@ -57,6 +59,7 @@ from ..parsers.go.module_paths import read_package_clause
 from ..parsers.java import utils as java_utils
 from ..parsers.js_ts.overloads import overload_signatures
 from ..parsers.py.overloads import overload_stub_names
+from ..parsers.utils import go_instantiated_callee
 from ..types_defs import PropertyParams, ResultRow
 from ..utils import qn_markers
 from ..utils.path_utils import (
@@ -67,7 +70,7 @@ from ..utils.path_utils import (
     python_stub_implementations,
     walk_eligible_files,
 )
-from ..utils.source_encoding import python_source_view
+from ..utils.source_encoding import grammar_bytes, python_source_view
 from .contract import (
     PostconditionContext,
     PostconditionHooks,
@@ -75,6 +78,7 @@ from .contract import (
     PostconditionOutcome,
     PreparedMeasurement,
     Reingest,
+    RewrittenSite,
     Verdict,
     enforce_postcondition,
     has_signature_qn,
@@ -418,6 +422,9 @@ def _is_spelled_for(language: cs.SupportedLanguage | None, name: str) -> bool:
 
 _STRUCTURAL = "structural"
 _SITELESS = "siteless"
+# A pytest fixture's consumer, which requests it by a name of its own: the
+# parameter it is passed in, or a string in a mark.
+_FIXTURE_REQUEST = "fixture request"
 # A call site whose recorded position no longer holds a call: the source
 # changed after indexing, so the site must be refused, not guessed at.
 _STALE_CALL = (-1, -1)
@@ -476,6 +483,12 @@ class RenameSite(NamedTuple):
     col: int
     owner: str  # the qualified name the site belongs to
     resolution: str | None
+    candidates: int | None = None
+    heuristic_kind: str | None = None
+
+    @property
+    def is_unique_name(self) -> bool:
+        return unique_name(self.resolution, self.candidates, self.heuristic_kind)
 
 
 class RenameRefused(ValueError):
@@ -728,6 +741,29 @@ def _accessor_tokens(decorators: list[Node], name: str) -> list[tuple[int, int]]
         ):
             tokens.append((owner.start_point[0] + 1, owner.start_point[1]))
     return tokens
+
+
+def _names_fixture(decorators: list[Node]) -> bool:
+    """Whether a fixture's decorator names it (`fixture(name="store")`), so
+    that no consumer requests it by the function's own name.
+
+    Another decorator can take a `name` as well. A lone one is the fixture's
+    whatever it was imported as; among several only pytest's own names count,
+    so an alias there refuses the rename instead of missing the consumers.
+    """
+    return any(
+        _text_or_none(argument.child_by_field_name(cs.FIELD_NAME)) == cs.FIELD_NAME
+        for expression in decorators
+        if (arguments := expression.child_by_field_name(cs.FIELD_ARGUMENTS)) is not None
+        and (len(decorators) == 1 or _is_fixture_call(expression))
+        for argument in arguments.named_children
+        if argument.type == cs.TS_PY_KEYWORD_ARGUMENT
+    )
+
+
+def _is_fixture_call(expression: Node) -> bool:
+    callee = expression.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    return _text_or_none(callee) in cs.PYTEST_FIXTURE_DECORATORS
 
 
 def _signature_start(member: str) -> int:
@@ -1177,6 +1213,8 @@ def _callee_span(
     best = call_node_at(root, line, col, recorded_end)
     if best is None:
         return None
+    if language == cs.SupportedLanguage.GO and (base := go_instantiated_callee(best)):
+        return base.start_byte, base.end_byte
     func = best.child_by_field_name(cs.FIELD_FUNCTION)
     if func is not None:
         return func.start_byte, func.end_byte
@@ -1333,12 +1371,8 @@ def _jsx_closing_token(
 
 def _add_jsx_closing_site(
     sites: list[RenameSite],
-    kind: str,
-    path: str,
+    site: RenameSite,
     source: bytes,
-    token: tuple[int, int],
-    owner: str,
-    resolution: str | None,
 ) -> None:
     """Append the closing-tag twin of a JSX opening-tag site, once (#2811).
 
@@ -1346,13 +1380,15 @@ def _add_jsx_closing_site(
     cognitive complexity limit (S3776).
     """
     closing = _jsx_closing_token(
-        source, get_language_for_extension(Path(path).suffix), token
+        source,
+        get_language_for_extension(Path(site.path).suffix),
+        (site.line, site.col),
     )
     if closing is None:
         return
-    if any((s.path, s.line, s.col) == (path, *closing) for s in sites):
+    if any((s.path, s.line, s.col) == (site.path, *closing) for s in sites):
         return
-    sites.append(RenameSite(kind, path, closing[0], closing[1], owner, resolution))
+    sites.append(site._replace(line=closing[0], col=closing[1]))
 
 
 def _chain_link_sites(
@@ -1429,6 +1465,10 @@ def _is_inline_pair_value(
         and parent.type == cs.TS_PAIR
         and parent.child_by_field_name(cs.FIELD_VALUE) == node
     )
+
+
+def _str_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def _int_or_none(value: object) -> int | None:
@@ -1549,6 +1589,24 @@ def _last_identifier(
     return byte_to_line_col(source, offset)
 
 
+def _js_default_export(root: Node | None, name: str) -> Node | None:
+    """The local reference in a standalone `export default name`."""
+    if root is None:
+        return None
+    for statement in root.named_children:
+        if statement.type != cs.TS_EXPORT_STATEMENT:
+            continue
+        value = statement.child_by_field_name(cs.FIELD_VALUE)
+        if (
+            value is not None
+            and value.type == cs.TS_IDENTIFIER
+            and _node_text(value) == name
+            and any(child.type == cs.TS_EXPORT_DEFAULT for child in statement.children)
+        ):
+            return value
+    return None
+
+
 def _overload_stub_sites(definition: RenameSite, patcher: Patcher) -> list[RenameSite]:
     """The name tokens of the overload declarations a definition owns.
 
@@ -1586,6 +1644,22 @@ def _overload_stub_sites(definition: RenameSite, patcher: Patcher) -> list[Renam
     ]
 
 
+def _is_quoted_type(
+    row: ResultRow | graph_query.CallSiteRow,
+    path: str,
+    source: bytes,
+    token: tuple[int, int],
+    name: str,
+) -> bool:
+    """Whether a site is a Python annotation that is written as a string."""
+    return (
+        row.get(cs.KEY_REL_TYPE)
+        in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        and get_language_for_extension(Path(path).suffix) == cs.SupportedLanguage.PYTHON
+        and _is_inside_python_string(source, token[0], token[1], name)
+    )
+
+
 class Renamer:
     """Plan and apply one rename against a project's graph."""
 
@@ -1600,6 +1674,7 @@ class Renamer:
         heuristic_opt_in: str = cs.MCPParamName.ALLOW_HEURISTIC,
         allow_external_override: bool = False,
         external_override_opt_in: str = cs.MCPParamName.ALLOW_EXTERNAL_OVERRIDE,
+        allow_unique_heuristic: bool = False,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.fetch_all = fetch_all
@@ -1615,6 +1690,7 @@ class Renamer:
         self._callback_sites: dict[str, dict[tuple[str, int, int], str]] = {}
         # How the caller spells the opt-in the heuristic refusal tells the
         # user to pass: a CLI flag is not an MCP parameter (issue #2886).
+        self.allow_unique_heuristic = allow_unique_heuristic
         self.heuristic_opt_in = heuristic_opt_in
         self.allow_external_override = allow_external_override
         self.external_override_opt_in = external_override_opt_in
@@ -1822,6 +1898,25 @@ class Renamer:
                 twins[other] = line
         return twins
 
+    def _default_export_site(
+        self, qn: str, path: str, old_name: str, patcher: Patcher
+    ) -> list[RenameSite]:
+        """The name in the `export default name` of a module's own function."""
+        language = get_language_for_extension(Path(path).suffix)
+        if language is None or language not in cs.JS_TS_LANGUAGES:
+            return []
+        module = base_module_qn(Path(path), self.project)
+        if qn != f"{module}{cs.SEPARATOR_DOT}{old_name}":
+            return []
+        source = grammar_bytes(patcher.source(path), language, Path(path))
+        value = _js_default_export(self._parsed(source, language), old_name)
+        if value is None:
+            return []
+        row, col = value.start_point
+        return [
+            RenameSite("reference", path, row + 1, col, module, cs.EdgeResolution.EXACT)
+        ]
+
     def _collect(self, qn: str) -> tuple[list[RenameSite], list[str], str, str | None]:
         definition = graph_query.definition(
             self.fetch_all, self.project, qn, self.repo_root
@@ -1836,21 +1931,33 @@ class Renamer:
             self._definition_site(qn, definition, path, old_name, patcher)
         ]
         sites.extend(_overload_stub_sites(sites[0], patcher))
-        if get_language_for_extension(Path(path).suffix) == cs.SupportedLanguage.PYTHON:
+        language = get_language_for_extension(Path(path).suffix)
+        sites.extend(self._default_export_site(qn, path, old_name, patcher))
+        decorators: list[Node] = []
+        if language == cs.SupportedLanguage.PYTHON:
+            decorators = _decorators(
+                self._parsed(patcher.source(path)), _def_line(definition), old_name
+            )
             sites.extend(
                 RenameSite("decorator", path, line, col, qn, cs.EdgeResolution.EXACT)
-                for line, col in _accessor_tokens(
-                    _decorators(
-                        self._parsed(patcher.source(path)),
-                        _def_line(definition),
-                        old_name,
-                    ),
-                    old_name,
-                )
+                for line, col in _accessor_tokens(decorators, old_name)
             )
+        requested_by_name = not _names_fixture(decorators)
         # Calls, references and constructions.
         for row in graph_query.callers(self.fetch_all, self.project, qn):
-            self._add_site(sites, unlocatable, "call", row, old_name, patcher)
+            if row.get(cs.KEY_VIA) != cs.PYTEST_INJECTION:
+                self._add_site(sites, unlocatable, "call", row, old_name, patcher)
+            elif requested_by_name and row.get(cs.KEY_REQUESTED_AS) == old_name:
+                sites.append(
+                    RenameSite(
+                        "unlocatable",
+                        row["path"] or "",
+                        0,
+                        0,
+                        row["qualified_name"],
+                        _FIXTURE_REQUEST,
+                    )
+                )
         params = {
             cs.KEY_PROJECT_PREFIX: f"{self.project}{cs.SEPARATOR_DOT}",
             cs.KEY_QN: qn,
@@ -1918,7 +2025,13 @@ class Renamer:
                 starred.append(site._replace(resolution=cs.RENAME_SITE_STAR_REEXPORT))
                 barrels.add(barrel)
             elif site.path not in aliased:
-                kept.append(site._replace(resolution=cs.EdgeResolution.HEURISTIC.value))
+                kept.append(
+                    site._replace(
+                        resolution=cs.EdgeResolution.HEURISTIC.value,
+                        candidates=None,
+                        heuristic_kind=None,
+                    )
+                )
         if starred:
             raise RenameRefused(
                 "Cannot rename {qn}: {count} site(s) import it through an `export *` in {barrels}, which the rename cannot follow; their imports would keep naming what the barrel no longer exports".format(
@@ -2318,8 +2431,7 @@ class Renamer:
         line, col = row.get("line"), row.get("col")
         end_line = _int_or_none(row.get("end_line"))
         end_col = _int_or_none(row.get("end_col"))
-        resolution = row.get("resolution")
-        resolution_text = str(resolution) if isinstance(resolution, str) else None
+        resolution_text = _str_or_none(row.get("resolution"))
         if (
             not isinstance(path, str)
             or not isinstance(line, int)
@@ -2382,19 +2494,20 @@ class Renamer:
             )
             return
         site_kind = kind
-        if (
-            kind == "reference"
-            and row.get(cs.KEY_REL_TYPE)
-            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
-            and get_language_for_extension(Path(path).suffix)
-            == cs.SupportedLanguage.PYTHON
-            and _is_inside_python_string(source, token[0], token[1], old_name)
-        ):
+        if kind == "reference" and _is_quoted_type(row, path, source, token, old_name):
             site_kind = cs.RENAME_SITE_KIND_STRING
-        sites.append(
-            RenameSite(site_kind, path, token[0], token[1], owner, resolution_text)
+        site = RenameSite(
+            site_kind,
+            path,
+            token[0],
+            token[1],
+            owner,
+            resolution_text,
+            _int_or_none(row.get(cs.KEY_CANDIDATES)),
+            _str_or_none(row.get(cs.KEY_HEURISTIC_KIND)),
         )
-        _add_jsx_closing_site(sites, kind, path, source, token, owner, resolution_text)
+        sites.append(site)
+        _add_jsx_closing_site(sites, site, source)
         if kind == "call":
             sites.extend(
                 _chain_link_sites(kind, path, source, line, col, old_name, owner, token)
@@ -2565,7 +2678,10 @@ class Renamer:
         sites.extend(self._pyi_stub_sites(qn, members, old_name, new_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
-            s for s in sites if s.resolution in AMBIGUOUS or s.resolution == _CHAIN
+            s
+            for s in sites
+            if (s.resolution in AMBIGUOUS or s.resolution == _CHAIN)
+            and not (self.allow_unique_heuristic and s.is_unique_name)
         ]
         imports = [
             (site, module)
@@ -2867,7 +2983,7 @@ class Renamer:
             source = (self.repo_root / path).read_bytes()
         except OSError:
             source = b""
-        root = parser.parse(source).root_node
+        root = parser.parse(grammar_bytes(source, language, Path(path))).root_node
         suffix = Path(path).suffix
         package_type = (
             self._package_type(path) if suffix not in _JS_SCRIPT_SUFFIXES else None
@@ -3548,6 +3664,17 @@ class Renamer:
                 structural,
                 unlocatable,
             )
+        requests = [s for s in sites if s.resolution == _FIXTURE_REQUEST]
+        if requests:
+            owners = [site.owner for site in requests]
+            shown = cs.SEPARATOR_COMMA_SPACE.join(owners[: cs.RENAME_UNPLANNED_SHOWN])
+            if len(owners) > cs.RENAME_UNPLANNED_SHOWN:
+                shown = f"{shown}, and {len(owners) - cs.RENAME_UNPLANNED_SHOWN} more"
+            raise RenameRefused(
+                f'Cannot rename {qn}: {len(owners)} test(s) or fixture(s) request the pytest fixture as {old_name}, through a parameter or a mark ({shown}), and would no longer find it; give its decorator name="{old_name}" first, which keeps the name they request',
+                requests,
+                unlocatable,
+            )
         # Every graph-known occurrence without a rewrite location blocks,
         # whatever bound it: `allow_heuristic` accepts rewriting through a
         # guessed site, not leaving a known one under the old name.
@@ -4114,7 +4241,10 @@ class Renamer:
                 except OSError:
                     parsed_files[path] = None
                 else:
-                    parsed_files[path] = (parser.parse(raw).root_node, lang)
+                    parsed_files[path] = (
+                        parser.parse(grammar_bytes(raw, lang, Path(path))).root_node,
+                        lang,
+                    )
         return parsed_files[path]
 
     @staticmethod
@@ -4317,6 +4447,7 @@ class Renamer:
                 expectation=rename_expectation(
                     pairs,
                     allow_heuristic,
+                    unique_heuristic_allowed=self.allow_unique_heuristic,
                     authorized_sig_owners=sig_owners,
                     expected_namespaces=expected_namespaces,
                 ),
@@ -4339,7 +4470,12 @@ class Renamer:
                     rollback_refused=cs.RENAME_ROLLBACK_REFUSED,
                 ),
                 rewritten=[
-                    (f"{site.path}:{site.line}", site.resolution)
+                    RewrittenSite(
+                        f"{site.path}:{site.line}",
+                        site.resolution,
+                        site.candidates,
+                        site.heuristic_kind,
+                    )
                     for site in report.sites
                     if site.kind != "unlocatable"
                 ],
@@ -4757,6 +4893,12 @@ def _refusal_message(
     # `option` is how the caller spells the opt-in: a CLI flag is not an MCP
     # parameter (issue #2886).
     if not unplanned:
+        if ambiguous and all(site.is_unique_name for site in ambiguous):
+            option = (
+                cs.RENAME_CLI_ALLOW_UNIQUE_HEURISTIC
+                if option == cs.RENAME_CLI_ALLOW_HEURISTIC
+                else 'allow_heuristic="unique_name"'
+            )
         return f"Refusing to rename {qn}: {len(ambiguous)} site(s) were resolved heuristically, by overload fan-out, or only by a trace; pass {option} to rewrite through them"
     message = f"Refusing to rename {qn}: {len(unplanned)} occurrence(s) of {old_name} in code have no site in the graph ({_locations(unplanned)}), so renaming only the sites it knows would leave them under the old name. The index may have missed them, or they may belong to a symbol it does not model; review them and pass {option} to rewrite them as guessed sites"
     if unknown:
@@ -4775,7 +4917,7 @@ def _locations(sites: list[RenameSite]) -> str:
 
 
 def rename(
-    repo_root: Path,
+    repo_root: Path,  # NOSONAR
     fetch_all: QueryFn,
     project_name: str,
     qualified_name: str,
@@ -4788,6 +4930,7 @@ def rename(
     heuristic_opt_in: str = cs.MCPParamName.ALLOW_HEURISTIC,
     allow_external_override: bool = False,
     external_override_opt_in: str = cs.MCPParamName.ALLOW_EXTERNAL_OVERRIDE,
+    allow_unique_heuristic: bool = False,
 ) -> RenameReport:
     """The op: plan (and refuse on ambiguity) or plan and apply.
 
@@ -4801,6 +4944,7 @@ def rename(
         verify=verify,
         after_apply=after_apply,
         reingest=reingest,
+        allow_unique_heuristic=allow_unique_heuristic,
         heuristic_opt_in=heuristic_opt_in,
         allow_external_override=allow_external_override,
         external_override_opt_in=external_override_opt_in,
@@ -4811,4 +4955,12 @@ def rename(
 
 
 def sites_for(sites: Iterable[RenameSite]) -> list[dict[str, object]]:
-    return [dict(site._asdict()) for site in sites]
+    return [
+        {
+            key: value
+            for key, value in site._asdict().items()
+            if value is not None
+            or key not in (cs.KEY_CANDIDATES, cs.KEY_HEURISTIC_KIND)
+        }
+        for site in sites
+    ]

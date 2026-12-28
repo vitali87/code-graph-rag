@@ -32,10 +32,15 @@ REFERENCE_ENV = {
     "GRAPH_BACKEND": "sqlite",
     "CGR_SKIP_EMBEDDINGS": "true",
     "CPP_FRONTEND": "treesitter",
+    "DART_FRONTEND": "treesitter",
     "CSHARP_FRONTEND": "treesitter",
     "GO_FRONTEND": "treesitter",
     "JAVA_FRONTEND": "heuristic",
+    "LUA_FRONTEND": "heuristic",
+    "PHP_FRONTEND": "treesitter",
+    "TS_FRONTEND": "treesitter",
     "PYTHON_FRONTEND": "heuristic",
+    "RUST_FRONTEND": "treesitter",
 }
 REFERENCE_HOME_ENV = "CGR_HOME"
 REFERENCE_SEED_ENV = "PYTHONHASHSEED"

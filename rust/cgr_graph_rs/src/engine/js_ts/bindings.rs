@@ -168,7 +168,7 @@ fn pattern_identifiers(pattern: Option<Node<'_>>) -> Vec<Node<'_>> {
     found
 }
 
-fn pattern_names(pattern: Option<Node<'_>>, source: &[u8], out: &mut Vec<String>) {
+pub(super) fn pattern_names(pattern: Option<Node<'_>>, source: &[u8], out: &mut Vec<String>) {
     out.extend(
         pattern_identifiers(pattern)
             .into_iter()

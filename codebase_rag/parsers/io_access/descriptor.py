@@ -339,7 +339,7 @@ _JAVA_DESCRIPTOR = LanguageDescriptor(
     # field_access (object/field) and array_access (index) shapes.
     macro_type=None,
     member_expression_type=cs.TS_FIELD_ACCESS,
-    subscript_type="array_access",
+    subscript_type=cs.TS_JAVA_ARRAY_ACCESS,
     object_field=cs.FIELD_OBJECT,
     property_field="field",
     subscript_index_field="index",
@@ -375,7 +375,7 @@ _RUST_DESCRIPTOR = LanguageDescriptor(
     # Filled with Rust's own field_expression / index_expression shape (not Java's
     # field_access), so a future value-level sink is right.
     member_expression_type=cs.TS_RS_FIELD_EXPRESSION,
-    subscript_type="index_expression",
+    subscript_type=cs.TS_RS_INDEX_EXPRESSION,
     object_field=cs.FIELD_VALUE,
     property_field=cs.RS_FIELD_FIELD,
     taint_transparent_methods=cs.RS_TAINT_TRANSPARENT_METHODS,
@@ -478,7 +478,7 @@ _CSHARP_DESCRIPTOR = LanguageDescriptor(
     new_expression_type=cs.TS_CSHARP_OBJECT_CREATION_EXPRESSION,
     # C# wraps every call argument in an `argument` node.
     argument_wrapper_type=cs.TS_CSHARP_ARGUMENT,
-    tuple_pattern_type=cs.TS_CSHARP_TUPLE_PATTERN,
+    tuple_pattern_type=cs.TS_CSHARP_VARIABLE_DESIGNATION,
     tuple_value_type="tuple_expression",
     declaration_expression_type=cs.TS_CSHARP_DECLARATION_EXPRESSION,
     pattern_test_type="is_pattern_expression",
@@ -588,7 +588,7 @@ _PHP_DESCRIPTOR = LanguageDescriptor(
     macro_type=None,
     # Superglobal reads are subscripts (`$_GET["q"]`); member access (`$o->p`) is
     # wired but unused by any PHP member-read row.
-    member_expression_type="member_access_expression",
+    member_expression_type=cs.TS_PHP_MEMBER_ACCESS_EXPRESSION,
     subscript_type="subscript_expression",
     # `$_ENV["K"] = v` overwrites the entry and `.=` / `+=` / `++` read and
     # write it, as for `process.env`; PHP spells these nodes as JS does.

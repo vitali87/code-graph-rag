@@ -42,6 +42,7 @@ INDEX_ENGINE_DEFAULTS: dict[frozenset[SupportedLanguage], IndexEngine] = {
     frozenset({SupportedLanguage.DART}): IndexEngine.PYTHON,
     frozenset({SupportedLanguage.SQL}): IndexEngine.PYTHON,
     frozenset({SupportedLanguage.JULIA}): IndexEngine.PYTHON,
+    frozenset({SupportedLanguage.SYSTEMVERILOG}): IndexEngine.PYTHON,
     frozenset({SupportedLanguage.LEAN}): IndexEngine.PYTHON,
 }
 
@@ -92,12 +93,11 @@ GO_ENGINE_MEMBER_RELATIONSHIPS = frozenset(
 # What Python's pass 2 and stage 6 write for a JS/TS file that the Rust
 # engine's rows replace while the family is on the engine (js_ts_engine.py):
 # the file's Module, each definition's node and what contains each of them,
-# as for Go, with JS/TS's enums; and the module extras' prototype INHERITS and
-# the CALLS an invoked `module.exports = function` makes at load.
+# as for Go, with JS/TS's enums; and the CALLS an invoked
+# `module.exports = function` makes at load.
 JS_TS_ENGINE_DEFINITION_LABELS = GO_ENGINE_DEFINITION_LABELS | {NodeLabel.ENUM}
 JS_TS_ENGINE_DEFINITION_RELATIONSHIPS = GO_ENGINE_DEFINITION_RELATIONSHIPS | {
-    RelationshipType.INHERITS,
-    RelationshipType.CALLS,
+    RelationshipType.CALLS
 }
 # And the members the `parameters`, `fields` and `enum_variants` capture
 # groups ask pass 2 for, which the engine's rows replace too: each callable's

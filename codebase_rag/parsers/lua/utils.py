@@ -23,57 +23,38 @@ def extract_assigned_name(
 
 
 def _assignment_target(target_node: Node) -> Node | None:
-    """The variable the nearest enclosing assignment binds to the value that
-    holds `target_node`, or None when no value of that assignment does."""
+    """The variable receiving a function value, table or require result."""
     current = target_node.parent
-    while current and current.type != cs.TS_LUA_ASSIGNMENT_STATEMENT:
+    while current is not None and current.type != cs.TS_LUA_ASSIGNMENT_STATEMENT:
+        if current.type in (
+            cs.TS_LUA_FUNCTION_DEFINITION,
+            cs.TS_LUA_FUNCTION_DECLARATION,
+        ):
+            return None
         current = current.parent
-
-    if not current:
+    if current is None:
         return None
+    for name, value in _name_value_pairs(current):
+        if value is None:
+            continue
+        if unparenthesized(value) == target_node:
+            return name
+        # A require can be chained. A function passed to a call, however,
+        # is not its result and cannot take the variable's name (#3326).
+        if target_node.type != cs.TS_LUA_FUNCTION_DEFINITION and contains_node(
+            value, target_node
+        ):
+            return name
+    return None
 
-    expression_list = next(
-        (
-            child
-            for child in current.children
-            if child.type == cs.TS_LUA_EXPRESSION_LIST
-        ),
-        None,
-    )
-    if not expression_list:
-        return None
 
-    values = [
-        child
-        for i in range(expression_list.child_count)
-        if expression_list.field_name_for_child(i) == cs.FIELD_VALUE
-        and (child := expression_list.child(i)) is not None
-    ]
-    target_index = next(
-        (
-            idx
-            for idx, value in enumerate(values)
-            if value == target_node or contains_node(value, target_node)
-        ),
-        -1,
-    )
-    if target_index == -1:
-        return None
-
-    variable_list = next(
-        (child for child in current.children if child.type == cs.TS_LUA_VARIABLE_LIST),
-        None,
-    )
-    if not variable_list:
-        return None
-
-    names = [
-        child
-        for i in range(variable_list.child_count)
-        if variable_list.field_name_for_child(i) == cs.FIELD_NAME
-        and (child := variable_list.child(i)) is not None
-    ]
-    return names[target_index] if target_index < len(names) else None
+def function_value_name(node: Node) -> str:
+    """The same path for a function as a caller and as a lexical parent."""
+    if field := field_function_path(node):
+        return field[0]
+    if name := extract_assigned_name(node, cs.LUA_NAMING_ASSIGNMENT_TARGETS):
+        return name
+    return anonymous_function_name(node)
 
 
 def bracket_key_path(index_node: Node) -> str | None:
@@ -113,8 +94,7 @@ def bracket_assignment_target(func_node: Node) -> Node | None:
 
     Such a function has a node of its own even when `bracket_key_path` finds
     no name for it, so the call pass must credit its body's calls to it. A
-    callback nested inside that value is not the value: it stays nameless and
-    its calls bubble to the function around it, as they do everywhere else.
+    callback nested inside that value has its own generated name.
     """
     value = func_node
     while (
@@ -141,6 +121,30 @@ def is_module_return_value(func_node: Node) -> bool:
     while value.parent is not None and value.parent.type in _VALUE_PART_TYPES:
         value = value.parent
     return is_chunk_return_list(value.parent)
+
+
+def called_closure(call: Node) -> Node | None:
+    """The function `(function() ... end)()` runs where it is written."""
+    callee = unparenthesized(call.child_by_field_name(cs.FIELD_NAME))
+    if callee is not None and callee.type == cs.TS_LUA_FUNCTION_DEFINITION:
+        return callee
+    return None
+
+
+def value_operands(node: Node) -> list[Node] | None:
+    """The values a table or an `and`/`or` hands on, or None for any other
+    value: `{ run = f, g }` holds `f` and `g`, and `cb or f` is either."""
+    if node.type == cs.TS_LUA_TABLE_CONSTRUCTOR:
+        return [
+            value
+            for field in node.named_children
+            if (value := field.child_by_field_name(cs.FIELD_VALUE)) is not None
+        ]
+    if node.type == cs.TS_BINARY_EXPRESSION and any(
+        child.type in cs.LUA_SHORT_CIRCUIT_OPERATORS for child in node.children
+    ):
+        return list(node.named_children)
+    return None
 
 
 def is_chunk_return_list(node: Node | None) -> bool:
@@ -1034,6 +1038,18 @@ def local_initializer(node: Node, name: str) -> Node | None:
     return None
 
 
+def local_owner(identifier: Node) -> Node | None:
+    """The function whose body declares the local that `identifier` reads."""
+    found = _nearest_binding(identifier, safe_decode_text(identifier) or "")
+    node = found[0].parent if found is not None else None
+    while node is not None and node.type not in (
+        cs.TS_LUA_FUNCTION_DECLARATION,
+        cs.TS_LUA_FUNCTION_DEFINITION,
+    ):
+        node = node.parent
+    return node
+
+
 def is_bare_local(node: Node, name: str) -> bool:
     """Whether `name` read at `node` is a `local name` declared with no value:
     another function can fill it later, as a test's `before_each` does."""
@@ -1060,16 +1076,40 @@ def is_local_value(identifier: Node) -> bool:
     function is assigned to before the read, binds the function the
     definition pass registers under that name, so it hides nothing.
     """
+    return _is_local_value(identifier, for_call=False)
+
+
+def is_callback_value(identifier: Node) -> bool:
+    """A value invocation that must not fall back to a named function."""
+    return _is_local_value(identifier, for_call=True)
+
+
+def _file_root(node: Node) -> Node:
+    while (parent := node.parent) is not None:
+        node = parent
+    return node
+
+
+def _is_local_value(identifier: Node, *, for_call: bool) -> bool:
     name = safe_decode_text(identifier)
     if not name or (found := _nearest_binding(identifier, name)) is None:
         return False
     binding, scope, child = found
+    root = _file_root(scope)
+    if for_call and is_bare_local(identifier, name):
+        # A forward-declared local may be assigned its registered function
+        # after the calling closure is defined, or on a conditional branch.
+        for assignment in _assignments_in(root).get(name, ()):
+            if (
+                assignment.is_function
+                and assignment.start_byte >= binding.end_byte
+                and (owner := _nearest_binding(assignment.node, name)) is not None
+                and owner[0] == binding
+            ):
+                return False
     after = binding.end_byte if binding != scope else child.start_byte
     # The last assignment before the read decides, whatever the binding
     # first held (CodeRabbit, PR #2974).
-    root = scope
-    while (parent := root.parent) is not None:
-        root = parent
     assigned = _last_assignment(root, after, identifier.start_byte, name, binding)
     if assigned is not None:
         return not assigned

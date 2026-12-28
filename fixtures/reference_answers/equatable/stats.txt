@@ -6,7 +6,7 @@ Scoped to: equatable
 ┏━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Node Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━╇━━━━━━━┩
-│ Method      │   141 │
+│ Method      │   146 │
 │ Section     │    97 │
 │ Class       │    37 │
 │ File        │    34 │
@@ -16,7 +16,7 @@ Scoped to: equatable
 │ Enum        │     2 │
 │ Project     │     1 │
 ├─────────────┼───────┤
-│ Total Nodes │   362 │
+│ Total Nodes │   367 │
 └─────────────┴───────┘
 
     Relationship Statistics    
@@ -25,12 +25,13 @@ Scoped to: equatable
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
 │ CALLS               │   461 │
 │ INSTANTIATES        │   322 │
-│ DEFINES_METHOD      │   141 │
+│ DEFINES_METHOD      │   146 │
 │ CONTAINS_SECTION    │    97 │
 │ DEFINES             │    57 │
 │ OVERRIDES           │    37 │
 │ CONTAINS_FILE       │    34 │
 │ INHERITS            │    33 │
+│ RETURNS             │    31 │
 │ IMPORTS             │    31 │
 │ CONTAINS_MODULE     │    21 │
 │ REFERENCES          │    14 │
@@ -38,7 +39,7 @@ Scoped to: equatable
 │ DEPENDS_ON_EXTERNAL │     5 │
 │ IMPLEMENTS          │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 1,265 │
+│ Total Relationships │ 1,301 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

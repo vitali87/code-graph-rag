@@ -48,6 +48,7 @@ const TYPE_LABELS: [Label; 3] = [Label::Class, Label::Type, Label::Interface];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MethodSpec {
     pub signature: Signature,
+    pub result_parameter: Option<usize>,
     pub package: String,
     pub file: String,
 }
@@ -101,6 +102,9 @@ pub struct GoIndex {
     pub chain_returns: BTreeMap<String, String>,
     /// Each struct's fields and their types (`class_field_types`).
     pub field_types: BTreeMap<String, BTreeMap<String, String>>,
+    pub struct_embeds: BTreeMap<String, Vec<String>>,
+    /// Each alias and the type it is written for (`_go_aliases_in`).
+    pub aliases: BTreeMap<String, String>,
     /// Each function's and method's parameters its body calls, with their
     /// places (`callable_params`).
     pub callable_params: BTreeMap<String, Vec<(String, usize)>>,
@@ -229,6 +233,7 @@ impl GoIndex {
                     method_qn.clone(),
                     MethodSpec {
                         signature,
+                        result_parameter: None,
                         package: package.clone(),
                         file: path.to_owned(),
                     },
@@ -263,6 +268,16 @@ impl GoIndex {
         for (at, invoked) in go.callable_params {
             if let Some(qn) = names.get(at) {
                 self.callable_params.insert(qn.clone(), invoked);
+            }
+        }
+        for (at, embeds) in go.struct_embeds {
+            if let Some(qn) = names.get(at) {
+                self.struct_embeds.insert(qn.clone(), embeds);
+            }
+        }
+        for (at, written) in go.aliases {
+            if let Some(qn) = names.get(at) {
+                self.aliases.insert(qn.clone(), written);
             }
         }
         for (at, fields) in go.fields {
@@ -469,6 +484,7 @@ pub fn place_receivers(index: &mut ProjectIndex) {
             method_qn,
             MethodSpec {
                 signature: entry.receiver.signature,
+                result_parameter: entry.receiver.result_parameter,
                 package: package_key(&entry.path, clause),
                 file: entry.path,
             },

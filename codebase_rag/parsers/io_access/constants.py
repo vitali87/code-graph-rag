@@ -40,6 +40,7 @@ class ResourceKind(StrEnum):
     # canonical node every generated artefact of that operation resolves to,
     # keyed `<contract>.<operation>`.
     CONTRACT = "CONTRACT"
+    TOPIC = "TOPIC"
 
 
 # Dispatch registrar decorators (`@flow(name=...)`, `@task`) and the producer
@@ -69,7 +70,7 @@ RESOURCE_QN_FORMAT = cs.RESOURCE_QN_FORMAT
 RESOURCE_PROJECT_IDENTITY = "{project}::{identity}"
 
 # Identity used when the accessed target is not a static string literal.
-DYNAMIC_TARGET = "<dynamic>"
+DYNAMIC_TARGET = cs.DYNAMIC_TARGET
 
 # The operator that joins a literal URL prefix to the rest of the URL
 # (`"/orders/" + id`, `BASE + "/users"`) in Python and JS/TS (issue #2521).

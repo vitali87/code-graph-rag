@@ -16,8 +16,10 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.config import settings
+from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from evals.cgr_graph import _StatefulIngestor
 
 
@@ -243,8 +245,8 @@ def test_a_constructor_in_a_sibling_file_types_the_chain(tmp_path: Path) -> None
 
 
 def test_a_method_the_result_struct_lacks_binds_no_namesake(tmp_path: Path) -> None:
-    # Missing/promoted method, multi-result, slice container, and interface
-    # result must never bind namesake methods.
+    # A promoted method binds to its embedded owner. Multi-result, slice
+    # container and interface results must never bind namesake methods.
     store = _project(
         tmp_path / "negatives",
         {
@@ -268,7 +270,10 @@ def test_a_method_the_result_struct_lacks_binds_no_namesake(tmp_path: Path) -> N
             ),
         },
     )
-    assert set(_calls(store, "proj.m.use.promoted")) == {"proj.m.box.NewCrate"}
+    assert set(_calls(store, "proj.m.use.promoted")) == {
+        "proj.m.box.NewCrate",
+        "proj.m.box.Box.Bump",
+    }
     for caller in ("proj.m.box.pairChain", "proj.m.box.sliceChain"):
         calls = _calls(store, caller)
         assert "proj.m.box.Box.Bump" not in calls, (caller, calls)
@@ -591,3 +596,165 @@ def test_a_locally_bound_root_types_nothing_from_the_package_function(
     via_local = _calls(store, "proj.m.use.viaLocal")
     assert "proj.box.box.Box.Bump" not in via_local, via_local
     assert via_local.get("proj.m.box.Other.Bump") == EXACT, via_local
+
+
+@pytest.mark.parametrize("frontend", [cs.GoFrontend.TREESITTER, cs.GoFrontend.GOTYPES])
+def test_imported_results_in_production_and_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frontend: cs.GoFrontend
+) -> None:
+    if frontend == cs.GoFrontend.GOTYPES:
+        needs_go_type_checker()
+    monkeypatch.setattr(settings, "GO_FRONTEND", frontend)
+    body = """
+    f, _ := os.CreateTemp("", "x")
+    f.Close()
+    r := bufio.NewReader(f)
+    r.Reset(f)
+    b := util.NewBuilder()
+    b.Add()
+"""
+    store = _project(
+        tmp_path,
+        {
+            "strutil/build.go": """package strutil
+type Builder struct{}
+func NewBuilder() *Builder { return &Builder{} }
+func (*Builder) Add() {}
+""",
+            "app/app.go": f"""package app
+import ("bufio"; "os"; util "proj/strutil")
+type Renderer struct{{}}
+func (Renderer) Close() {{}}
+func (Renderer) Reset() {{}}
+func (Renderer) Add() {{}}
+func Use() {{{body}}}
+""",
+            "app/app_test.go": f"""package app
+import ("bufio"; "os"; "testing"; util "proj/strutil")
+func TestFile(t *testing.T) {{{body}}}
+""",
+        },
+    )
+    for caller in ("proj.app.app.Use", "proj.app.app_test.TestFile"):
+        assert _calls(store, caller) == {
+            "proj.strutil.build.NewBuilder": EXACT,
+            "proj.strutil.build.Builder.Add": EXACT,
+        }
+
+
+def test_result_qualifier_belongs_to_declaring_file(tmp_path: Path) -> None:
+    store = _project(
+        tmp_path,
+        {
+            "model/item.go": """package model
+type Item struct{}
+func (Item) Add() {}
+""",
+            "factory/type.go": "package factory\ntype Factory struct{}\n",
+            "factory/new.go": """package factory
+import m "proj/model"
+func New() (*m.Item, error) { return &m.Item{}, nil }
+func (Factory) Make() *m.Item { return &m.Item{} }
+""",
+            "app/app.go": """package app
+import m "proj/factory"
+type Item struct{}
+func (Item) Add() {}
+func Use() { b, _ := m.New(); b.Add() }
+func ViaMethod(f m.Factory) { v := f.Make(); v.Add() }
+""",
+        },
+    )
+    for caller in ("Use", "ViaMethod"):
+        calls = _calls(store, f"proj.app.app.{caller}")
+        assert calls.get("proj.model.item.Item.Add") == EXACT, calls
+        assert "proj.app.app.Item.Add" not in calls
+
+
+def test_package_result_cannot_leak_across_blocks(tmp_path: Path) -> None:
+    store = _project(
+        tmp_path,
+        {
+            "app/app.go": """package app
+import files "os"
+type Renderer struct{}
+func (Renderer) Close() {}
+func Use(f Renderer) {
+    { f, _ := files.Open("x"); f.Close() }
+    f.Close()
+}
+""",
+        },
+    )
+    sites = [
+        props[cs.KEY_LINE]
+        for (_, src, rel, _, dst, _), props in store.edge_props.items()
+        if src == "proj.app.app.Use"
+        and rel == cs.RelationshipType.CALLS
+        and dst == "proj.app.app.Renderer.Close"
+    ]
+    assert sites == [7]
+
+
+# Each build's `Make` spells its result by its own file's imports.
+VARIANT_RESULTS = {
+    "go.mod": "module proj\n\ngo 1.22\n",
+    "a/a.go": "package a\ntype Item struct{}\nfunc (*Item) Add() {}\n",
+    "b/b.go": "package b\ntype Item struct{}\nfunc (*Item) Add() {}\n",
+    "f/f.go": """package f
+type Factory struct{}
+func same(f Factory) { v := f.Make(); v.Add() }
+func split(f Factory) { v := f.Split(); v.Add() }
+""",
+    "f/make_linux.go": """package f
+import model "proj/a"
+func (Factory) Make() *model.Item { return nil }
+func (Factory) Split() *model.Item { return nil }
+""",
+    "f/make_windows.go": """package f
+import (
+    other "proj/a"
+    model "proj/b"
+)
+func (Factory) Make() *other.Item { return nil }
+func (Factory) Split() *model.Item { return nil }
+""",
+}
+
+
+def test_each_build_reads_its_methods_result_with_its_own_imports(
+    tmp_path: Path,
+) -> None:
+    store = _project(tmp_path, VARIANT_RESULTS)
+    same = _calls(store, "proj.f.f.same")
+    assert same.get("proj.a.a.Item.Add") == EXACT, same
+    assert "proj.b.b.Item.Add" not in same, same
+    split = _calls(store, "proj.f.f.split")
+    assert EXACT not in {
+        split.get("proj.a.a.Item.Add"),
+        split.get("proj.b.b.Item.Add"),
+    }, split
+
+
+def test_a_result_declared_many_times_is_looked_up_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # N files that each declare `New() q.X`, N that each declare `X` and N
+    # callers of `New` made N * N * N checks of a declaration.
+    files = {}
+    for n in range(12):
+        files[f"a/new{n}.go"] = (
+            f'package a\nimport q "proj/b"\nfunc New() q.X {{ return q.X{{}} }}\n'
+            f"func use{n}() {{ v := New(); v.Add() }}\n"
+        )
+        files[f"b/x{n}.go"] = "package b\ntype X struct{}\n"
+    asked: list[str] = []
+    find = FunctionRegistryTrie.find_ending_with
+
+    def counted(self: FunctionRegistryTrie, suffix: str) -> list[str]:
+        asked.append(suffix)
+        return find(self, suffix)
+
+    monkeypatch.setattr(FunctionRegistryTrie, "find_ending_with", counted)
+    _project(tmp_path, files)
+    assert asked.count("X") <= 2, asked.count("X")

@@ -65,6 +65,8 @@ LUA_NAMING_ASSIGNMENT_TARGETS = (
 )
 # Words a Lua name cannot be (Lua 5.4 manual, section 3.1): a string key
 # spelling one (`t["end"]`) has no dotted form to mirror.
+# `x or y` and `x and y` are one of their operands.
+LUA_SHORT_CIRCUIT_OPERATORS = frozenset({"and", "or"})
 LUA_RESERVED_WORDS = frozenset(
     {
         "and",
@@ -96,3 +98,5 @@ LUA_RESERVED_WORDS = frozenset(
 # A `repeat` loop: the locals of its body stay in scope through the `until`
 # condition, which sits outside the body's block (issue #2925).
 TS_LUA_REPEAT_STATEMENT = "repeat_statement"
+
+LUA_CONST_ATTRIBUTE = "const"

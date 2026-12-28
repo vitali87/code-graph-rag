@@ -79,10 +79,36 @@ and important external-tool paths include:
   downgrade is logged at INFO, since falling back is what `auto` promises.
   Watching only for WARNING will therefore miss an `auto` downgrade.
 - **Go:** `GO_FRONTEND=auto` enables the Go semantic frontend when its toolchain
-  is available. `GO_FRONTEND=treesitter` disables it.
+  is available. `GO_FRONTEND=treesitter` disables it. The helper builds with
+  the installed Go. Module analysis follows your `GOTOOLCHAIN` setting. With
+  `auto`, Go may download a toolchain requested by a module or workspace.
+  Set `GOTOOLCHAIN=local` to prevent toolchain downloads. If the installed Go
+  is too old, the sync summary names affected modules. With
+  `GO_FRONTEND=gotypes`, the reason also reaches stderr under `--quiet`.
 - **Java:** `JAVA_FRONTEND=heuristic` is the default; `javac` enables compiler
   analysis. Separately, Lombok preprocessing can run when Java, a Lombok JAR and
   a matching project are found; heuristic mode is not a promise of no subprocesses.
+- **JavaScript and TypeScript** use Node automatically for TypeScript or
+  configured projects. Initial setup downloads the pinned TypeScript package
+  with npm in a temporary cache directory, with lifecycle scripts disabled.
+  The helper reads project sources, configurations and dependency declarations.
+  It does not load project plugins, run project code or write build outputs.
+  Set `TS_FRONTEND=treesitter` to disable both the download and the checker.
+- **Dart** can fetch the bundled analyzer's locked packages and compile
+  its snapshot in `$CGR_HOME` on first use. Use a trusted Dart SDK, pub
+  registry and cache. Project package configuration can point to sources
+  outside the checkout. CGR reads these to resolve imports and does not
+  run the project's build scripts or generators. Set `DART_FRONTEND=treesitter`
+  to disable the analyzer.
+- **Rust** uses tree-sitter by default. Only enable `RUST_FRONTEND=scip`
+  or `auto` for a trusted checkout. Cargo and rust-analyzer honor project
+  toolchain settings and can fetch dependencies, execute build scripts and
+  load procedural macros. Export the setting: a `.env` file cannot enable it. Keep `$CGR_HOME/rust-scip` outside the checkout.
+- **PHP** uses tree-sitter by default. Both opt-in modes execute PHP and load
+  packages from `$CGR_HOME/php/vendor`. Keep that installation outside the
+  project and under your control. PHPStan reads installed dependency sources
+  in the project's `vendor` directory with a temporary configuration. The
+  helper does not load the project's Composer autoloader or PHPStan config.
 
 Toolchain subprocesses are not sandboxed and may use the host environment and
 network. Review installed tools and preprocessing as well as the selected
@@ -106,9 +132,10 @@ repository, so what the file can do is limited:
 - It sets cgr's own settings only. No other variable in it reaches cgr's
   environment or the programs cgr starts, so it cannot steer `git`, `java`,
   `dotnet` or `go`.
-- It cannot name a program: `CSHARP_FRONTEND`, `LOMBOK_JAR` and
-  `CGR_DIFF_COMMAND` count only when exported. A `CGR_HOME` in it moves cgr's
-  data, but not the helper programs cgr builds and runs, nor the bundled stack.
+- It cannot name a program or have the repository's build run:
+  `CSHARP_FRONTEND`, `RUST_FRONTEND`, `LOMBOK_JAR` and `CGR_DIFF_COMMAND`
+  count only when exported. A `CGR_HOME` in it moves cgr's data, but not the
+  helper programs cgr builds and runs, nor the bundled stack.
 - It cannot send data to another machine. `MEMGRAPH_HOST`, `NEO4J_URI`,
   `ARCADEDB_URI`, `QDRANT_URL`, `MILVUS_URI` and `OPENAI_EMBEDDING_BASE_URL`
   in it work when they name `localhost`, `127.0.0.1` or `[::1]`, or a local

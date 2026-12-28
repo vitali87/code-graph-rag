@@ -57,6 +57,9 @@ from .config import (
     settings_errors,
 )
 from .console_marks import status_mark
+from .database_schema.cli import cli as schema_cli
+from .deployment.cli import config as config_cli
+from .deployment.cli import show_topology
 from .editing.cli import cli as edits_cli
 from .editing.crud_types import (
     AddSymbolReport,
@@ -92,6 +95,7 @@ from .services.graph_service import GraphUnavailableError, MemgraphIngestor
 from .services.protobuf_service import ProtobufFileIngestor
 from .services.provenance import (
     capture_description,
+    index_project_name,
     source_state,
     verify_index,
     write_manifest,
@@ -348,6 +352,16 @@ def _global_options(
             backtrace=False,
             diagnose=False,
         )
+        if settings.GO_FRONTEND == cs.GoFrontend.GOTYPES:
+            # An explicitly requested type check may fail while sync succeeds.
+            logger.add(
+                sys.stderr,
+                level="WARNING",
+                format="{message}",
+                filter=lambda record: record["extra"].get("go_types_failure", False),
+                backtrace=False,
+                diagnose=False,
+            )
     else:
         _default_log_level_to_info()
 
@@ -1341,6 +1355,12 @@ def index(
     repo_path: str | None = typer.Option(
         None, "--repo-path", help=ch.HELP_REPO_PATH_INDEX
     ),
+    project_name: str | None = typer.Option(
+        None,
+        cs.CLI_OPT_PROJECT_NAME,
+        help=ch.HELP_PROJECT_NAME_INDEX,
+        callback=_storable_project_name,
+    ),
     output_proto_dir: str = typer.Option(
         ...,
         "-o",
@@ -1407,6 +1427,7 @@ def index(
             updater = GraphUpdater(
                 ingestor=ingestor,
                 repo_path=repo_to_index,
+                project_name=index_project_name(repo_to_index, project_name),
                 parsers=parsers,
                 queries=queries,
                 unignore_paths=unignore_paths,
@@ -1897,6 +1918,79 @@ def edits_command(ctx: typer.Context) -> None:
 
 
 @app.command(
+    name=ch.CLICommandName.CONFIG.value,
+    help=ch.CMD_CONFIG,
+    short_help=ch.CMD_CONFIG,
+    add_help_option=False,
+    context_settings=_DELEGATED_GROUP_CONTEXT,
+    rich_help_panel=ch.PANEL_GRAPH,
+)
+def config_command(ctx: typer.Context) -> None:
+    _run_delegated_group(config_cli, ctx)
+
+
+@app.command(
+    name=ch.CLICommandName.TOPICS.value,
+    help=ch.CMD_TOPICS,
+    short_help=ch.CMD_TOPICS,
+    rich_help_panel=ch.PANEL_GRAPH,
+)
+def topics_command(
+    project: str | None = typer.Option(
+        None, "--project", "-p", help=ch.HELP_GRAPH_PROJECT
+    ),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    dead: bool = typer.Option(False, "--dead", help=ch.HELP_TOPICS_DEAD),
+    impact: str | None = typer.Option(None, "--impact", help=ch.HELP_TOPICS_IMPACT),
+    as_json: bool = typer.Option(False, "--json", help=ch.HELP_CONFIG_JSON),
+) -> None:
+    from .messaging.cli import show_topics
+
+    show_topics(project, repo_path, dead, impact, as_json)
+
+
+@app.command(
+    name=ch.CLICommandName.TOPOLOGY.value,
+    help=ch.CMD_TOPOLOGY,
+    short_help=ch.CMD_TOPOLOGY,
+    rich_help_panel=ch.PANEL_GRAPH,
+)
+def topology_command(
+    project: str | None = typer.Option(
+        None, "--project", "-p", help=ch.HELP_GRAPH_PROJECT
+    ),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    as_json: bool = typer.Option(False, "--json", help=ch.HELP_CONFIG_JSON),
+    as_dot: bool = typer.Option(False, "--dot", help=ch.HELP_CONFIG_DOT),
+) -> None:
+    show_topology(project, repo_path, as_json, as_dot)
+
+
+@app.command(
+    name=ch.CLICommandName.SCHEMA.value,
+    help=ch.CMD_SCHEMA,
+    short_help=ch.CMD_SCHEMA,
+    add_help_option=False,
+    context_settings=_DELEGATED_GROUP_CONTEXT,
+    rich_help_panel=ch.PANEL_GRAPH,
+)
+def schema_command(ctx: typer.Context) -> None:
+    _run_delegated_group(schema_cli, ctx)
+
+
+@app.command(
     name=ch.CLICommandName.GRAPH.value,
     help=ch.CMD_GRAPH,
     short_help=ch.CMD_GRAPH,
@@ -2173,6 +2267,11 @@ def rename_command(
     allow_heuristic: bool = typer.Option(
         False, cs.RENAME_CLI_ALLOW_HEURISTIC, help=ch.HELP_RENAME_ALLOW_HEURISTIC
     ),
+    allow_unique_heuristic: bool = typer.Option(
+        False,
+        cs.RENAME_CLI_ALLOW_UNIQUE_HEURISTIC,
+        help=ch.HELP_RENAME_ALLOW_UNIQUE_HEURISTIC,
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
     allow_external_override: bool = typer.Option(
         False,
@@ -2199,6 +2298,7 @@ def rename_command(
                 allow_heuristic=allow_heuristic,
                 dry_run=dry_run,
                 reingest=reingest,
+                allow_unique_heuristic=allow_unique_heuristic,
                 heuristic_opt_in=cs.RENAME_CLI_ALLOW_HEURISTIC,
                 allow_external_override=allow_external_override,
                 external_override_opt_in=cs.RENAME_CLI_ALLOW_EXTERNAL_OVERRIDE,
@@ -3242,7 +3342,7 @@ def _dead_code_config(
     include_classes: bool,
     entry_points: list[str],
     decorator_roots: list[str],
-    min_resolution: cs.EdgeResolution | None = None,
+    min_resolution: cs.ResolutionFloor | None = None,
     endpoint_roots: bool = True,
     public_roots: bool = True,
     include_generated: bool = False,
@@ -3282,7 +3382,7 @@ def _filter_excluded_rows(rows: list[ResultRow], exclude: list[str]) -> list[Res
 def _to_dead_code_row(row: ResultRow) -> DeadCodeRow:
     start = row.get(cs.KEY_START_LINE, 0)
     end = row.get(cs.KEY_END_LINE, 0)
-    return DeadCodeRow(
+    candidate = DeadCodeRow(
         label=str(row.get(cs.KEY_LABEL, "")),
         name=str(row.get(cs.KEY_NAME, "")),
         qualified_name=str(row.get(cs.KEY_QUALIFIED_NAME, "")),
@@ -3290,6 +3390,9 @@ def _to_dead_code_row(row: ResultRow) -> DeadCodeRow:
         start_line=int(start) if isinstance(start, int | float) else 0,
         end_line=int(end) if isinstance(end, int | float) else 0,
     )
+    if reason := row.get("reason"):
+        candidate["reason"] = str(reason)
+    return candidate
 
 
 def _width_set_by_user() -> bool:
@@ -3341,7 +3444,10 @@ def _build_dead_code_table(candidates: list[DeadCodeRow], project_name: str) -> 
             row["label"],
             # Text, not str: a plain str cell is parsed as markup, which drops
             # route segments like `[id]` from the name (issue #2662).
-            Text(row["qualified_name"]),
+            Text(
+                row["qualified_name"]
+                + ("\n" + row["reason"] if "reason" in row else "")
+            ),
             Text(row["path"]),
             "{start}-{end}".format(start=row["start_line"], end=row["end_line"]),
         )
@@ -3514,7 +3620,7 @@ def dead_code(
     fail_on_found: bool = typer.Option(
         False, "--fail-on-found", help=ch.HELP_DEADCODE_FAIL_ON_FOUND
     ),
-    min_resolution: cs.EdgeResolution | None = typer.Option(
+    min_resolution: cs.ResolutionFloor | None = typer.Option(
         None, "--min-resolution", help=ch.HELP_DEADCODE_MIN_RESOLUTION
     ),
     endpoint_roots: bool = typer.Option(

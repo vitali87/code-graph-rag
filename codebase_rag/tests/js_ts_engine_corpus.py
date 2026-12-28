@@ -305,6 +305,10 @@ MODULE_EXTRAS = (
     "(function () { this.z = () => 1; })();\n(() => {})();",
     "setTimeout(() => {}, 1);\n[1].map(function (v) { return v; });",
     "const o = { nested: { deep() {}, arrow: () => 1 } };",
+    "const kept = function given() { function under() {} };",
+    "Foo.prototype = { go: function given() {}, stop() {} };\nfunction Foo() {}",
+    "function Kid() {}\nfunction Old() {}\nrequire('util').inherits(Kid, Old);",
+    "class Whole {}\nmodule.exports = exports = Whole;",
 )
 # Each import form `_parse_js_ts_imports` reads, and some it does not.
 IMPORT_FORMS = (
@@ -329,6 +333,7 @@ IMPORT_FORMS = (
     "require('./setup');",
     "await import('./lazy');",
     "void import('./v');",
+    "const later = () => import('./later');",
     "export * from './all';",
     "export * as math from './math';",
     "export { p1, q1 as r1 } from './pq';",

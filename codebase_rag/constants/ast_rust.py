@@ -14,6 +14,9 @@ TS_RS_USE_LIST = "use_list"
 TS_RS_SOURCE_FILE = "source_file"
 TS_RS_MOD_ITEM = "mod_item"
 TS_RS_CRATE = "crate"
+TS_RS_KEYWORD_FN = "fn"
+TS_RS_MACRO_RULE = "macro_rule"
+TS_RS_DECLARATION_LIST = "declaration_list"
 TS_RS_STRUCT_ITEM = "struct_item"
 TS_RS_ENUM_ITEM = "enum_item"
 TS_RS_TRAIT_ITEM = "trait_item"
@@ -27,6 +30,7 @@ TS_RS_CLOSURE_EXPRESSION = "closure_expression"
 TS_RS_UNION_ITEM = "union_item"
 TS_RS_TYPE_PARAMETERS = "type_parameters"
 TS_RS_TYPE_PARAMETER = "type_parameter"
+TS_RS_LIFETIME_PARAMETER = "lifetime_parameter"
 # Items whose generic parameter lists and where clauses put trait bounds in
 # scope for the calls beneath them.
 RS_GENERIC_SCOPE_ITEMS = (TS_RS_FUNCTION_ITEM, TS_RS_IMPL_ITEM, TS_RS_TRAIT_ITEM)
@@ -58,6 +62,40 @@ TS_RS_FIELD_MACRO = "macro"
 # call inside `println!(..)` has no call_expression node.
 TS_RS_TOKEN_TREE = "token_tree"
 TS_RS_TOKEN_SCOPE = "::"
+TS_RS_INDEX_EXPRESSION = "index_expression"
+TS_RS_COMPOUND_ASSIGNMENT = "compound_assignment_expr"
+TS_RS_UNARY_EXPRESSION = "unary_expression"
+RS_DEREFERENCE = "*"
+RS_OPERATOR_TRAITS = {
+    "+": ("Add", "add"),
+    "-": ("Sub", "sub"),
+    "*": ("Mul", "mul"),
+    "/": ("Div", "div"),
+    "%": ("Rem", "rem"),
+    "&": ("BitAnd", "bitand"),
+    "|": ("BitOr", "bitor"),
+    "^": ("BitXor", "bitxor"),
+    "<<": ("Shl", "shl"),
+    ">>": ("Shr", "shr"),
+}
+RS_ASSIGN_OPERATOR_TRAITS = {
+    f"{op}=": (f"{trait}Assign", f"{method}_assign")
+    for op, (trait, method) in RS_OPERATOR_TRAITS.items()
+}
+RS_UNARY_OPERATOR_TRAITS = {"-": ("Neg", "neg"), "!": ("Not", "not")}
+RS_INDEX_TRAIT = ("Index", "index")
+RS_INDEX_MUT_TRAIT = ("IndexMut", "index_mut")
+RS_OPERATOR_METHODS = frozenset(
+    method
+    for _, method in (
+        *RS_OPERATOR_TRAITS.values(),
+        *RS_ASSIGN_OPERATOR_TRAITS.values(),
+        *RS_UNARY_OPERATOR_TRAITS.values(),
+        RS_INDEX_TRAIT,
+        RS_INDEX_MUT_TRAIT,
+    )
+)
+RS_OPS_MODULES = frozenset({"std::ops", "core::ops"})
 RS_FIELD_FIELD = "field"
 
 # Rust node types for local-variable type inference (receiver-dispatch)
@@ -71,6 +109,8 @@ TS_RS_MUT_PATTERN = "mut_pattern"
 TS_RS_MUTABLE_SPECIFIER = "mutable_specifier"
 TS_RS_STRUCT_EXPRESSION = "struct_expression"
 TS_RS_FIELD_DECLARATION_LIST = "field_declaration_list"
+TS_RS_FIELD_INITIALIZER = "field_initializer"
+TS_RS_SHORTHAND_FIELD_IDENTIFIER = "shorthand_field_identifier"
 TS_RS_FIELD_DECLARATION = "field_declaration"
 TS_RS_VISIBILITY_MODIFIER = "visibility_modifier"
 # The syntax around a `pub(...)` restriction; what is left names its scope:
@@ -81,6 +121,11 @@ RS_VISIBILITY_SYNTAX_TOKENS = frozenset({"pub", "(", ")", "in"})
 # visible as their trait.
 RS_VISIBILITY_FN_TYPES = frozenset({TS_RS_FUNCTION_ITEM, TS_RS_FUNCTION_SIGNATURE_ITEM})
 TS_RS_MATCH_ARM = "match_arm"
+TS_RS_FOR_EXPRESSION = "for_expression"
+TS_RS_IF_EXPRESSION = "if_expression"
+TS_RS_WHILE_EXPRESSION = "while_expression"
+TS_RS_LET_CONDITION = "let_condition"
+TS_RS_LET_CHAIN = "let_chain"
 # `&s` / `&mut s`: a borrow is value-preserving, unwrapped by the lean flow
 # walk so the referent's taint carries through (issue #714).
 TS_RS_REFERENCE_EXPRESSION = "reference_expression"

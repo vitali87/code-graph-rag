@@ -7,7 +7,7 @@ isError: false
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1465,
+  "used_tokens": 1466,
   "pieces": [
     {
       "qualified_name": "afero.ioutil.ReadFile",
@@ -120,17 +120,6 @@ isError: false
       "tokens": 94
     },
     {
-      "qualified_name": "afero.gcsfs.file_info.FileInfo.Size",
-      "file": "gcsfs/file_info.go",
-      "span": [
-        111,
-        111
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "func (fi *FileInfo) Size() int64 {",
-      "tokens": 86
-    },
-    {
       "qualified_name": "afero.gcsfs.fs.Fs.Open",
       "file": "gcsfs/fs.go",
       "span": [
@@ -162,10 +151,20 @@ isError: false
       "why_included": "direct callee: its signature",
       "source": "func (h HttpFs) Open(name string) (http.File, error) {",
       "tokens": 86
+    },
+    {
+      "qualified_name": "afero.iofs.FromIOFS.Open",
+      "file": "iofs.go",
+      "span": [
+        175,
+        175
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "func (f FromIOFS) Open(name string) (File, error) {",
+      "tokens": 87
     }
   ],
   "omitted": [
-    "afero.iofs.FromIOFS.Open (direct callee: its signature)",
     "afero.iofs.IOFS.ReadFile (direct caller: the call line)",
     "afero.ioutil.readAll (direct callee: its signature)",
     "afero.memmap.MemMapFs.Open (direct callee: its signature)",
@@ -174,9 +173,10 @@ isError: false
     "afero.readonlyfs.ReadOnlyFs.Open (direct callee: its signature)",
     "afero.regexpfs.RegexpFile.Close (direct callee: its signature)",
     "afero.regexpfs.RegexpFs.Open (direct callee: its signature)",
-    "afero.sftpfs.sftp.Fs.Open (direct callee: its signature)"
+    "afero.sftpfs.sftp.Fs.Open (direct callee: its signature)",
+    "afero.tarfs.fs.Fs.Open (direct callee: its signature)"
   ],
-  "omitted_count": 25,
+  "omitted_count": 21,
   "truncated": false,
   "source_unavailable": false,
   "warning": null

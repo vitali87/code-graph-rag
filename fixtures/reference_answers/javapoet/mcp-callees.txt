@@ -72,23 +72,6 @@ isError: false
   },
   {
     "label": "Method",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.equals(Object)",
-    "path": "src/main/java/com/squareup/javapoet/ClassName.java",
-    "callee_path": "src/main/java/com/squareup/javapoet/TypeName.java",
-    "line": 165,
-    "col": 30,
-    "col_char": 30,
-    "end_line": 165,
-    "end_col": 43,
-    "end_col_char": 43,
-    "arg_count": 1,
-    "kwarg_names": [],
-    "resolution": "exact",
-    "depth": 1,
-    "through": "javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get(Class<?>)"
-  },
-  {
-    "label": "Method",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(Type)",
     "path": "src/main/java/com/squareup/javapoet/ClassName.java",
     "callee_path": "src/main/java/com/squareup/javapoet/TypeName.java",

@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import cypher_queries as cq
 from codebase_rag.tests.conftest import (
     create_and_run_updater,
     force_mtime_after_cache,
@@ -62,6 +63,10 @@ def test_fully_unreadable_graph_still_completes_the_rebuild(
         if c.args[0] == cs.NodeLabel.MODULE
     }
     assert any(str(qn).endswith(".m") for qn in module_qns), module_qns
+    assert all(
+        call.args[0] != cq.CYPHER_DEPLOYMENT_PRESENT
+        for call in mock_ingestor.fetch_all.call_args_list
+    )
 
 
 def test_incremental_rehydration_failure_aborts(

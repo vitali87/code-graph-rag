@@ -9,8 +9,7 @@ enums, type aliases and namespaces with their members and their parents as
 written, and what the module extras register after them, each with the
 properties pass 2 writes on its node, under the names the file's
 registrations give them, with the tables the module extras fill (the direct
-and the default export, what an invoked direct export calls at load, the
-prototype links). A run whose selection puts the family on Rust, which only
+and the default export, what an invoked direct export calls at load). A run whose selection puts the family on Rust, which only
 a preview can (`index_engine.PREVIEW`), reads its JS/TS files through the
 engine at stage 6 and keeps the summaries (`GraphUpdater.js_ts_engine_files`);
 nothing is written from them. Pass 2 still registers and writes every JS/TS
@@ -32,8 +31,8 @@ Step 4b writes JS/TS's definition rows from the engine: asked with
 the rows pass 2 and stage 6 write of it (`JsTsDefinitionRows`): its Module,
 its definitions and what contains each, CONTAINS_MODULE, DEFINES and
 DEFINES_METHOD, the deferred DEFINES resolved as stage 6 resolves them, and
-the module extras' prototype INHERITS and load-time CALLS, with the nodes pass
-2 writes twice written twice. The run writes them at stage 6, right after the
+the module extras' load-time CALLS, with the nodes pass 2 writes twice written
+twice. The run writes them at stage 6, right after the
 fold, with what is the file's rather than its source's
 (`write_definition_rows`), in place of Python's. Pass 2 still runs for JS/TS,
 for the registries and tables it records, so the run's sink holds back what
@@ -132,7 +131,6 @@ from .types_defs import (
     JsTsIndexParts,
     JsTsMemberGroups,
     JsTsParentRef,
-    JsTsPrototypeLink,
     JsTsResolution,
     JsTsResolved,
     NodeIdentifier,
@@ -478,17 +476,12 @@ def _declaring_walk_index(
 
 def _definition_file(file: engine_frame.RawJsTsFile) -> JsTsDefinitionFile:
     path, digest, rows, extras, classes, imports = file
-    direct_export, load_calls, default_export, links = extras
+    direct_export, load_calls, default_export = extras
     return JsTsDefinitionFile(
         path,
         digest,
         [_row(row) for row in rows],
-        JsTsExtras(
-            direct_export,
-            load_calls,
-            default_export,
-            [JsTsPrototypeLink(*link) for link in links],
-        ),
+        JsTsExtras(direct_export, load_calls, default_export),
         [
             JsTsClassParents(
                 name,
@@ -548,8 +541,8 @@ class JsTsRowsGate(GoRowsGate):
     (docs/reports/PHASE4_JSTS.md, section 3, "The rows"), as `GoRowsGate`
     holds Go's: each JS/TS file's rows wait inside `holding`, and once the
     engine's rows are written, `release` lets through all but its Module,
-    definition, CONTAINS_MODULE, DEFINES, DEFINES_METHOD, prototype INHERITS
-    and load-time CALLS rows, and, with `members`, its Parameter, Field and
+    definition, CONTAINS_MODULE, DEFINES, DEFINES_METHOD and load-time CALLS
+    rows, and, with `members`, its Parameter, Field and
     EnumVariant rows and what declares each, which the engine's rows hold
     too (step 4c). Inside `replacing`, the deferred containment edges into
     the engine's definitions are dropped."""
@@ -677,16 +670,11 @@ def _write_file_nodes(
 def _write_relationship_row(link: GoDefinitionLink, sink: IngestorProtocol) -> None:
     if link.properties is None:
         sink.ensure_relationship_batch(link.start, link.rel_type, link.end)
-    elif link.rel_type in cs.JS_TS_ENGINE_MEMBER_RELATIONSHIPS:
+    else:
         # By keyword, as `emit_declared_parameters` and
         # `emit_declared_variants` pass a member's place.
         sink.ensure_relationship_batch(
             link.start, link.rel_type, link.end, properties=link.properties
-        )
-    else:
-        # Positionally, as the prototype pass passes a site.
-        sink.ensure_relationship_batch(
-            link.start, link.rel_type, link.end, link.properties
         )
 
 

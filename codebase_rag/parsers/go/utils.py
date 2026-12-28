@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection, Mapping
 from functools import lru_cache
 from pathlib import Path, PurePath, PurePosixPath
@@ -390,6 +391,37 @@ def extract_return_type_name(node: Node) -> str | None:
     if name is not None and name in _type_parameter_names(node):
         return None
     return name
+
+
+# A type name as a result spells it, its pointer and type arguments aside.
+_RESULT_NAME = re.compile(
+    r"\**(?!(?:map|chan|func|struct|interface)\b)(\w+(?:\.\w+)?)(?:\[.*\])?",
+    re.DOTALL,
+)
+
+
+def single_result_name(results: tuple[str, ...] | None) -> str | None:
+    """`extract_return_type_name` of a method its signature alone is held of."""
+    if results is None or len(results) != 1:
+        return None
+    match = _RESULT_NAME.fullmatch(results[0])
+    return match[1] if match else None
+
+
+def type_aliases(root: Node) -> dict[str, str]:
+    """{alias: the type name it stands for} of a file's `type A = B`."""
+    aliases: dict[str, str] = {}
+    for declaration in root.named_children:
+        if declaration.type != cs.TS_GO_TYPE_DECLARATION:
+            continue
+        for alias in declaration.named_children:
+            if alias.type != cs.TS_GO_TYPE_ALIAS:
+                continue
+            name = safe_decode_text(alias.child_by_field_name(cs.FIELD_NAME))
+            written = alias.child_by_field_name(cs.FIELD_TYPE)
+            if name and written and (target := _return_type_identifier(written)):
+                aliases[name] = target
+    return aliases
 
 
 def return_type_props(node: Node) -> dict[str, str]:

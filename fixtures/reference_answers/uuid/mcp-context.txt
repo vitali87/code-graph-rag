@@ -7,7 +7,7 @@ isError: false
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1415,
+  "used_tokens": 1481,
   "pieces": [
     {
       "qualified_name": "uuid.uuid.ParseBytes",
@@ -98,17 +98,6 @@ isError: false
       "tokens": 74
     },
     {
-      "qualified_name": "uuid.version4.New",
-      "file": "version4.go",
-      "span": [
-        13,
-        13
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "func New() UUID {",
-      "tokens": 70
-    },
-    {
       "qualified_name": "uuid.uuid_test.BenchmarkParseBytes",
       "file": "uuid_test.go",
       "span": [
@@ -129,13 +118,23 @@ isError: false
       "why_included": "test reaching it at depth 1 through uuid.uuid.ParseBytes",
       "source": "func FuzzParseBytes(f *testing.F) {\n\tfor _, tt := range tests {\n\t\tf.Add([]byte(tt.in))\n\t}\n\tf.Fuzz(func(t *testing.T, in []byte) {\n\t\tParseBytes(in)\n\t})\n}",
       "tokens": 137
+    },
+    {
+      "qualified_name": "uuid.uuid_test.TestUUID",
+      "file": "uuid_test.go",
+      "span": [
+        129,
+        135
+      ],
+      "why_included": "test reaching it at depth 2 through uuid.uuid_test.testBytes",
+      "source": "func TestUUID(t *testing.T) {\n\tfor _, tt := range tests {\n\t\ttestTest(t, tt.in, tt)\n\t\ttestTest(t, strings.ToUpper(tt.in), tt)\n\t\ttestBytes(t, []byte(tt.in), tt)\n\t}\n}",
+      "tokens": 136
     }
   ],
   "omitted": [
-    "uuid.uuid_test.testBytes (test reaching it at depth 1 through uuid.uuid.ParseBytes)",
-    "uuid.uuid_test.TestUUID (test reaching it at depth 2 through uuid.uuid_test.testBytes)"
+    "uuid.uuid_test.testBytes (test reaching it at depth 1 through uuid.uuid.ParseBytes)"
   ],
-  "omitted_count": 2,
+  "omitted_count": 1,
   "truncated": false,
   "source_unavailable": false,
   "warning": null

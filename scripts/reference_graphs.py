@@ -306,9 +306,14 @@ def parse_capabilities() -> list[str]:
     from codebase_rag.parsers import (
         cpp_frontend,
         csharp_frontend,
+        dart_frontend,
         go_frontend,
         java_frontend,
+        lua_frontend,
+        php_frontend,
         py_frontend,
+        rust_frontend,
+        ts_frontend,
     )
     from codebase_rag.parsers.ast_grep_tier import (
         ast_grep_importable,
@@ -334,9 +339,14 @@ def parse_capabilities() -> list[str]:
     frontends = (
         (cs.SETTING_CPP_FRONTEND, cpp_frontend.resolve_cpp_frontend),
         (cs.SETTING_CSHARP_FRONTEND, csharp_frontend.resolve_csharp_frontend),
+        (cs.SETTING_DART_FRONTEND, dart_frontend.resolve_dart_frontend),
         (cs.SETTING_GO_FRONTEND, go_frontend.resolve_go_frontend),
         (cs.SETTING_JAVA_FRONTEND, java_frontend.resolve_java_frontend),
+        (cs.SETTING_LUA_FRONTEND, lua_frontend.resolve_lua_frontend),
+        (cs.SETTING_PHP_FRONTEND, php_frontend.resolve_php_frontend),
         (cs.SETTING_PYTHON_FRONTEND, py_frontend.resolve_python_frontend),
+        (cs.SETTING_RUST_FRONTEND, rust_frontend.resolve_rust_frontend),
+        (cs.SETTING_TS_FRONTEND, ts_frontend.resolve_ts_frontend),
     )
     tiers.extend(
         (

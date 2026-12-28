@@ -13,7 +13,7 @@ docstring extractor can be pointed at it once both land on main.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -21,6 +21,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from ..services import IngestorProtocol
 from .definition_docstring import extract_definition_docstring
+from .js_ts import utils as js_ts_utils
 from .lean import utils as lean_utils
 from .utils import safe_decode_text
 
@@ -336,10 +337,14 @@ _JAVA_KEYWORDS = frozenset(
 
 
 def java_declared_fields(class_node: Node) -> list[DeclaredField]:
+    return [field for field, _ in java_field_declarators(class_node)]
+
+
+def java_field_declarators(class_node: Node) -> Iterator[tuple[DeclaredField, Node]]:
+    """Pair each field with its own initializer, even in a multi-field declaration."""
     body = class_node.child_by_field_name(cs.FIELD_BODY)
     if body is None:
-        return []
-    out: list[DeclaredField] = []
+        return
     for member in _java_members(body):
         if member.type not in (
             cs.TS_FIELD_DECLARATION,
@@ -357,10 +362,10 @@ def java_declared_fields(class_node: Node) -> list[DeclaredField]:
         # `int N = 1, M = 2;` is one declaration and two fields.
         for declarator in member.children_by_field_name(cs.FIELD_DECLARATOR):
             name_node = declarator.child_by_field_name(cs.FIELD_NAME)
-            _add(
-                out, _declared_field(name_node, type_name, modifiers, is_static, member)
-            )
-    return out
+            if field := _declared_field(
+                name_node, type_name, modifiers, is_static, member
+            ):
+                yield field, declarator
 
 
 def _java_members(body: Node) -> list[Node]:
@@ -409,7 +414,7 @@ def ts_declared_fields(class_node: Node) -> list[DeclaredField]:
     # `property_signature` with the same `name`/`type` fields (local review).
     fields = _js_ts_fields(
         class_node,
-        frozenset({cs.TS_PUBLIC_FIELD_DEFINITION, "property_signature"}),
+        frozenset({cs.TS_PUBLIC_FIELD_DEFINITION, cs.TS_PROPERTY_SIGNATURE}),
         cs.FIELD_NAME,
         _TS_KEYWORDS,
     )
@@ -462,7 +467,7 @@ def _js_ts_fields(
         return []
     out: list[DeclaredField] = []
     for member in body.children:
-        if member.type not in member_types:
+        if member.type not in member_types or js_ts_utils.callable_property(member):
             continue
         name_node = member.child_by_field_name(name_field)
         modifiers = _keyword_modifiers(member, keywords)
@@ -776,26 +781,31 @@ def _csharp_record_parameter(param: Node) -> DeclaredField | None:
 # for `static const`, a `static_final_declaration_list`. Each list entry's text
 # includes an initializer (`n = 1`), so the name is its first identifier.
 
-_DART_KEYWORDS = frozenset({cs.TS_STATIC, "const_builtin", "final_builtin", "late"})
+_DART_KEYWORDS = frozenset(
+    {cs.TS_STATIC, cs.TS_DART_CONST_BUILTIN, cs.TS_DART_FINAL_BUILTIN, "late"}
+)
 _DART_NAME_LISTS = frozenset(
-    {cs.TS_DART_INITIALIZED_IDENTIFIER_LIST, "static_final_declaration_list"}
+    {cs.TS_DART_INITIALIZED_IDENTIFIER_LIST, cs.TS_DART_STATIC_FINAL_DECLARATION_LIST}
 )
 _DART_NAME_ENTRIES = frozenset(
-    {cs.TS_DART_INITIALIZED_IDENTIFIER, "static_final_declaration"}
+    {cs.TS_DART_INITIALIZED_IDENTIFIER, cs.TS_DART_STATIC_FINAL_DECLARATION}
 )
 
 
-def _dart_type_text(member: Node) -> str | None:
+def dart_field_type(children: Iterable[Node]) -> str | None:
     """`List<int>?` as written: the type identifier plus its arguments and `?`.
 
     Every other language records the full declared type; the bare
     `type_identifier` alone gave `List` for `List<int>` (local review).
     """
     parts: list[str] = []
-    for child in member.children:
+    for child in children:
         if child.type == cs.TS_DART_TYPE_IDENTIFIER and not parts:
             parts.append(safe_decode_text(child) or "")
-        elif parts and child.type in ("type_arguments", "nullable_type"):
+        elif parts and child.type in (
+            cs.TS_DART_TYPE_ARGUMENTS,
+            cs.TS_DART_NULLABLE_TYPE,
+        ):
             parts.append(safe_decode_text(child) or "")
         elif parts:
             break
@@ -819,7 +829,7 @@ def _dart_member_fields(member: Node) -> list[DeclaredField]:
     """Every name a class-body `declaration` introduces, in either list form."""
     modifiers = _child_texts(member, _DART_KEYWORDS)
     is_static = cs.TS_STATIC in modifiers
-    type_name = _dart_type_text(member)
+    type_name = dart_field_type(member.children)
     out: list[DeclaredField] = []
     for name_list in member.children:
         if name_list.type not in _DART_NAME_LISTS:
@@ -864,7 +874,9 @@ _SCALA_FIELD_MEMBERS = frozenset(
 
 def scala_declared_fields(class_node: Node) -> list[DeclaredField]:
     out: list[DeclaredField] = _scala_constructor_fields(class_node)
-    body = next((c for c in class_node.children if c.type == "template_body"), None)
+    body = next(
+        (c for c in class_node.children if c.type == cs.TS_SCALA_TEMPLATE_BODY), None
+    )
     if body is None:
         return out
     for member in body.children:
@@ -973,7 +985,7 @@ def php_declared_fields(class_node: Node) -> list[DeclaredField]:
         return []
     out: list[DeclaredField] = _php_promoted_properties(class_node)
     for member in body.children:
-        if member.type == "property_declaration":
+        if member.type == cs.TS_PHP_PROPERTY_DECLARATION:
             out.extend(_php_property_fields(member))
     return out
 
@@ -985,7 +997,7 @@ def _php_property_fields(member: Node) -> list[DeclaredField]:
     type_name = _type_text(member.child_by_field_name(cs.FIELD_TYPE))
     out: list[DeclaredField] = []
     for element in member.children:
-        if element.type != "property_element":
+        if element.type != cs.TS_PHP_PROPERTY_ELEMENT:
             continue
         name_node = _php_element_name_node(element)
         name = _php_property_name(name_node)
@@ -1011,7 +1023,9 @@ def _php_promoted_properties(class_node: Node) -> list[DeclaredField]:
     if body is None:
         return []
     out: list[DeclaredField] = []
-    for param in _constructor_parameters(body, "method_declaration", "__construct"):
+    for param in _constructor_parameters(
+        body, "method_declaration", cs.PHP_METHOD_CONSTRUCT
+    ):
         if param.type == "property_promotion_parameter":
             _add(out, _php_promoted_property(param))
     return out

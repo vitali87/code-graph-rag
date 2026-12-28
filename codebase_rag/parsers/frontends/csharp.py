@@ -25,7 +25,11 @@ def _adapt_csharp_semantic_facts(facts: CSharpSemanticFacts) -> SemanticFacts:
     return SemanticFacts(
         resolved_call_sites={
             key: ResolvedCallSite(
-                site.name, site.target_file, site.target_line, site.target_col
+                site.name,
+                site.target_file,
+                site.target_line,
+                site.target_col,
+                output_ordinals=site.output_ordinals,
             )
             for key, site in facts.call_sites.items()
         },
@@ -34,6 +38,7 @@ def _adapt_csharp_semantic_facts(facts: CSharpSemanticFacts) -> SemanticFacts:
         bind_flows=facts.bind_flows,
         out_writes=facts.out_writes,
         base_kinds=facts.base_kinds,
+        members=facts.members,
         partial_groups=facts.partial_groups,
         query_calls=[
             QueryCall(

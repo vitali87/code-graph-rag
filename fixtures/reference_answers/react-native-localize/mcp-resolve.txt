@@ -57,5 +57,12 @@ isError: false
     "path": "src/specs/NativeRNLocalize.ts",
     "start_line": 8,
     "end_line": 8
+  },
+  {
+    "label": "Method",
+    "qualified_name": "react-native-localize.src.types.LocalizeApi.getLocales",
+    "path": "src/types.ts",
+    "start_line": 59,
+    "end_line": 59
   }
 ]

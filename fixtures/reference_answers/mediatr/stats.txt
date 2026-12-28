@@ -26,7 +26,7 @@ Scoped to: mediatr
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
 │ DEFINES_METHOD      │   721 │
 │ IMPORTS             │   563 │
-│ CALLS               │   532 │
+│ CALLS               │   528 │
 │ DEFINES             │   347 │
 │ ACCEPTS             │   320 │
 │ INSTANTIATES        │   239 │
@@ -41,7 +41,7 @@ Scoped to: mediatr
 │ DEPENDS_ON_EXTERNAL │    25 │
 │ CONTAINS_SECTION    │     4 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,778 │
+│ Total Relationships │ 3,774 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

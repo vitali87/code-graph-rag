@@ -71,4 +71,4 @@ Found 38 duplicate group(s) in project 'open-location-code' (largest first; each
    - open-location-code.c.benchmark.bm-c.shorten  c/benchmark/bm-c.c:67-78
    - open-location-code.c.benchmark.bm-c.recover  c/benchmark/bm-c.c:80-90
 ... 18 more group(s); raise limit to see them.
-97 symbol(s) had no structural fingerprint and were not analyzed.
+100 symbol(s) had no structural fingerprint and were not analyzed.

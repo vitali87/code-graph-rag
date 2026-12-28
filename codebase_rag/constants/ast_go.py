@@ -14,6 +14,8 @@ TS_GO_TYPE_ASSERTION_EXPRESSION = "type_assertion_expression"
 # package (`package p_test`) that shares a directory with `package p` but is
 # distinct, so it must be excluded from same-directory fan-out.
 GO_TEST_FILE_SUFFIX = "_test"
+# A known external result needs a type that cannot name a Go declaration.
+GO_EXTERNAL_RESULT = "<external>"
 TS_GO_FIELD_DECLARATION_LIST = "field_declaration_list"
 TS_GO_FIELD_DECLARATION = "field_declaration"
 TS_GO_FIELD_IDENTIFIER = "field_identifier"
@@ -40,6 +42,7 @@ TS_GO_ASSIGNMENT_STATEMENT = "assignment_statement"
 # has none of, so they are inert placeholders here).
 TS_GO_IDENTIFIER = "identifier"
 TS_GO_TYPE_IDENTIFIER = "type_identifier"
+TS_GO_CONST_DECLARATION = "const_declaration"
 TS_GO_CONST_SPEC = "const_spec"
 TS_GO_RANGE_CLAUSE = "range_clause"
 # The init;cond;post header of a C-style Go for; its post statement lives in
@@ -83,6 +86,7 @@ TS_GO_POINTER_TYPE = "pointer_type"
 # external package's type stays TYPED (and drops) instead of trie-guessed.
 TS_GO_QUALIFIED_TYPE = "qualified_type"
 TS_GO_GENERIC_TYPE = "generic_type"
+TS_GO_TYPE_INSTANTIATION_EXPRESSION = "type_instantiation_expression"
 # Field names of a `qualified_type` (`pkg.Name`): the package identifier and
 # the type name; a `composite_literal` carries its constructed type in `type`.
 FIELD_GO_PACKAGE = "package"
@@ -97,8 +101,9 @@ TS_GO_FOR_STATEMENT = "for_statement"
 # Go composite types a method may return; a chained call lands on the CONTAINER,
 # not its element, so return-type inference must not unwrap these (a `[]Command`
 # return must not resolve `.Run()` to `Command.Run`).
+TS_GO_FUNCTION_TYPE = "function_type"
 TS_GO_CONTAINER_TYPES: frozenset[str] = frozenset(
-    {"slice_type", "array_type", "map_type", "channel_type", "function_type"}
+    {"slice_type", "array_type", "map_type", "channel_type", TS_GO_FUNCTION_TYPE}
 )
 FIELD_OPERAND = "operand"
 # What `for k, v := range xs` binds depends on the container `xs` is declared

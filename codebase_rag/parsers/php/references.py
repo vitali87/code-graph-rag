@@ -14,7 +14,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...types_defs import NodeType
-from ..call_resolver import CallResolver, _php_fold
+from ..call_resolver import CallResolver, CallVerdict, _php_fold
 from . import callables as php_callables
 from . import class_names as php_class_names
 
@@ -34,9 +34,7 @@ _TRAIT_USERS = frozenset(
 
 class _PhpEmitter(Protocol):
     _resolver: CallResolver
-    # The processor annotates this as str. The stored values are
-    # EdgeResolution members, which are strings.
-    _resolution: str
+    _resolution: CallVerdict
     _site_node: Node | None
 
     def _emit_rel(
@@ -62,6 +60,9 @@ def ingest_php_call(host: _PhpEmitter, ctx: _CallView, call_node: Node) -> bool:
     """
     if ctx.language != cs.SupportedLanguage.PHP:
         return False
+    if call_node.type == cs.TS_BINARY_EXPRESSION:
+        _ingest_instanceof(host, ctx, call_node)
+        return True
     if call_node.type == cs.TS_PHP_OBJECT_CREATION_EXPRESSION:
         return _ingest_new(host, ctx, call_node)
     scoped = php_callables.relative_scoped_call(call_node)
@@ -103,6 +104,32 @@ def ingest_php_callable_values(
             if kind == cs.TS_PHP_ARRAY_CREATION_EXPRESSION:
                 continue
         stack.extend(node.children)
+
+
+def _ingest_instanceof(host: _PhpEmitter, ctx: _CallView, node: Node) -> None:
+    written = node.child_by_field_name(cs.FIELD_RIGHT)
+    if written is None:
+        return
+    paths = host._resolver.import_processor.php_paths(ctx.module_qn, written)
+    path = paths[0] if paths else php_class_names.written_class_path(written)
+    if not path:
+        return
+    host._resolver.import_processor.note_unresolved(
+        ctx.module_qn, php_class_names.declared_name(path)
+    )
+    owners = host._resolver.import_processor.php_class_index.get(
+        _php_fold(cs.SEPARATOR_DOT.join(path))
+    )
+    if owners and len(owners) == 1:
+        owner = next(iter(owners))
+        kind = host._resolver.function_registry.get(owner)
+        if kind in _CLASS_LABELS:
+            host._site_node = written
+            host._emit_rel(
+                ctx.caller_spec,
+                cs.RelationshipType.REFERENCES,
+                (str(kind), cs.KEY_QUALIFIED_NAME, owner),
+            )
 
 
 def _ingest_new(host: _PhpEmitter, ctx: _CallView, call_node: Node) -> bool:

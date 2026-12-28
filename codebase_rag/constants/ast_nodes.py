@@ -403,6 +403,8 @@ TS_AWAIT_EXPRESSION = "await_expression"
 # tree-sitter parses comments as named children, so the flow walk filters them
 # out before indexing arguments or reading a single sub-expression.
 TS_COMMENT = "comment"
+# Dart's doc comments, and C#'s `///` lines.
+TS_DOCUMENTATION_COMMENT = "documentation_comment"
 TS_SPREAD_ELEMENT = "spread_element"
 TS_CONTINUE_STATEMENT = "continue_statement"
 TS_FOR_IN_STATEMENT = "for_in_statement"
@@ -447,6 +449,8 @@ TS_DO_STATEMENT = "do_statement"
 # Shared verbatim by the JS/TS, Java, and C++ grammars.
 TS_BREAK_STATEMENT = "break_statement"
 TS_TYPE_IDENTIFIER = "type_identifier"
+TS_TYPE_ARGUMENTS = "type_arguments"
+TS_FORMAL_PARAMETERS = "formal_parameters"
 
 TS_RETURN_STATEMENT = "return_statement"
 TS_GUARD_IF = "if_statement"
@@ -454,6 +458,7 @@ TS_NEW_EXPRESSION = "new_expression"
 
 TS_IMPL_ITEM = "impl_item"
 TS_INTERFACE_DECLARATION = "interface_declaration"
+TS_INTERFACE_BODY = "interface_body"
 TS_ENUM_DECLARATION = "enum_declaration"
 TS_ENUM_SPECIFIER = "enum_specifier"
 TS_TYPE_ALIAS_DECLARATION = "type_alias_declaration"
@@ -492,9 +497,15 @@ TS_AMBIENT_DECLARATION = "ambient_declaration"
 # spells a class overload signature (the bodied implementation below it is the
 # member) and an object-type member inside an annotation (`x: { run(): void }`,
 # which declares a value's shape, not a member of anything), so a signature
-# counts as a member only as a direct child of these bodies.
+# counts as a member only in a named type's own body. An interface or an
+# object literal in a type alias may also spell a method as a function-typed
+# property (#3603).
+TS_PROPERTY_SIGNATURE = "property_signature"
+TS_FUNCTION_TYPE = "function_type"
+TS_OBJECT_TYPE = "object_type"
+TS_INTERSECTION_TYPE = "intersection_type"
 TS_METHOD_SIGNATURE = "method_signature"
 TS_ABSTRACT_METHOD_SIGNATURE = "abstract_method_signature"
 TS_BODILESS_METHOD_TYPES = frozenset(
-    {TS_METHOD_SIGNATURE, TS_ABSTRACT_METHOD_SIGNATURE}
+    {TS_METHOD_SIGNATURE, TS_ABSTRACT_METHOD_SIGNATURE, TS_PROPERTY_SIGNATURE}
 )

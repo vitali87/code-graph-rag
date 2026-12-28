@@ -1,4 +1,4 @@
-from ._common import NodeOracleUnavailable
+from ._common import NodeOracleUnavailable, OracleUnavailable
 from .cpp_oracle import (
     cpp_available,
     run_c_call_oracle,
@@ -11,6 +11,7 @@ from .csharp_oracle import (
     run_csharp_call_oracle,
     run_csharp_oracle,
 )
+from .dart_oracle import dart_available, run_dart_call_oracle, run_dart_oracle
 from .go_oracle import go_available, run_go_call_oracle, run_go_oracle
 from .java_oracle import java_available, run_java_call_oracle, run_java_oracle
 from .lua_oracle import (
@@ -66,6 +67,10 @@ __all__ = [
     "php_oracle_skip_reason",
     "run_php_call_oracle",
     "run_php_oracle",
+    "OracleUnavailable",
+    "dart_available",
+    "run_dart_call_oracle",
+    "run_dart_oracle",
     "run_rust_call_oracle",
     "run_rust_oracle",
     "rust_available",

@@ -98,9 +98,25 @@ See the [Python SDK](../sdk/overview.md) for more programmatic access patterns.
 `cgr index` writes a canonical artifact: nodes and relationships are sorted
 (node id; then source id, relationship type, target id) and serialized with
 deterministic protobuf encoding, and every File/Folder identity is
-repo-relative. Two exports of the same source state with the same analyzer
-version and capture configuration are byte-identical, wherever the repo is
-checked out.
+repo-relative. To reproduce a snapshot, use the same source state, analyzer
+version, capture configuration and project name.
+
+At the repository root, `cgr index` uses the repository name from the Git
+`origin` URL. For example, two clones of `org/catalog.git` called `main`
+and `review` both use `catalog`. The release image includes Git. On other
+installations, make sure `git` is on `PATH` so the indexer can read the origin.
+If Git is unavailable, the origin is unreadable or you export a subdirectory,
+the directory name becomes the default. In these defaults, a run of dots
+between words becomes an underscore. The manifest records the project name
+and omits the remote URL.
+
+Use `--project-name` to compare forks with different names, local copies,
+or a snapshot with the namespace of an existing live project.
+
+```bash
+cgr index --repo-path ./main --project-name catalog -o ./snapshot-a
+cgr index --repo-path ./review --project-name catalog -o ./snapshot-b
+```
 
 With `--capture io`, the index links client URLs to matching endpoints and
 anchors HTTP and RPC implementations to operations in indexed contract
@@ -115,6 +131,12 @@ configuration, a sha256 per artifact, and a per-language coverage summary
 (module counts and `flow_covered` totals) computed from the artifact itself,
 so the claims can never drift from the content. The `created_at` timestamp is
 metadata only and participates in no hash.
+
+Use a node's repository-relative `path` to locate a file in a checkout.
+For example, `Path(checkout) / section.path` locates the Markdown file.
+The protobuf messages for sections, interfaces, enums and parameters
+no longer include `absolute_path`. Re-export older snapshots before
+comparing them to new ones because `diff-index` checks the codec schema.
 
 Verify an index against its manifest:
 
@@ -162,6 +184,10 @@ changes, so a diff can also say the analyzer sees less than it used to.
 Renames report as remove plus add in this first cut. Artifacts recorded
 under different codec schemas refuse to diff (exit 2): field semantics may
 differ between schema versions, so the comparison would be meaningless.
+
+If the project names differ, `diff-index` exits 2 and shows both names.
+Re-export with the same `--project-name` to compare the underlying changes.
+For older manifests the graph's Project node supplies the name.
 
 The manifests must also record the same effective capture selection. If
 they differ, `diff-index` exits 2 and lists the labels and relationships

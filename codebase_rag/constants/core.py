@@ -73,6 +73,8 @@ SEPARATOR_DOT = "."
 UNTYPED_SPAN_BINDING = ""
 SEPARATOR_SLASH = "/"
 SEPARATOR_BACKSLASH = "\\"
+# What stands for a resource, key or topic whose name is not a literal.
+DYNAMIC_TARGET = "<dynamic>"
 # `derive_project_name` builds "<name>__<8-hex-digest>", so this marker is
 # what distinguishes a project-qualified name from free text that merely
 # contains dots (a docstring, a file path).
@@ -105,6 +107,9 @@ TRIE_QN_KEY = ".qn"
 TRIE_INTERNAL_PREFIX = "__"
 
 BYTES_PER_MB = 1024 * 1024
+# What a syntax tree holds for each node `Node.descendant_count` counts. Measured
+# over whole repositories: 80 (Go) to 184 (Dart), and 105 across 15 grammars.
+SYNTAX_TREE_BYTES_PER_NODE = 100
 
 EMPTY_PARENS = "()"
 
@@ -134,6 +139,8 @@ CONTENT_EVENT_TYPES = frozenset(
 # re-reading the rules reads those very files: a watcher that followed reads
 # re-read `.gitignore` forever after one `git status` (issue #3583).
 RULE_INPUT_EVENT_TYPES = CONTENT_EVENT_TYPES | {EventType.MOVED, EventType.CLOSED}
+# The events whose path is gone from where it was.
+REMOVAL_EVENT_TYPES = frozenset({EventType.DELETED, EventType.MOVED})
 
 
 WATCHER_SLEEP_INTERVAL = 1
@@ -209,6 +216,9 @@ DIRECTORY_MODULE_STEM_BY_EXT: dict[str, str] = {
     ".cts": "index",
 }
 MOD_RS = "mod.rs"
+# The last segment of a script's module, whose file has no extension to add
+# (`bin/tool` is `project.bin.tool.script`).
+SCRIPT_MODULE_SEGMENT = "script"
 LIB_RS = "lib.rs"
 MAIN_RS = "main.rs"
 SEPARATOR_DOUBLE_COLON = "::"
@@ -238,6 +248,9 @@ SELF_RECEIVER_KEYWORDS = frozenset({"self", "cls", "this"})
 
 # Incremental update hash cache
 HASH_CACHE_FILENAME = ".cgr-hash-cache.json"
+# Like the per-project markers, this cache has only lived under CGR_HOME.
+# No checkout file of that name belongs to cgr or needs migrating.
+C_POINTER_FILES_FILENAME = "pointer-files.json"
 # The cache entry of a file the run could not read: never a real digest, so
 # the next run hashes the file whatever its mtime and, finding no match,
 # re-parses it with the delete-before-reparse a KNOWN file gets (issue #1983).
@@ -391,6 +404,7 @@ ENVIRONMENT_ONLY_SETTINGS = frozenset(
         "CGR_DIFF_COMMAND",
         "CSHARP_FRONTEND",
         "LOMBOK_JAR",
+        "RUST_FRONTEND",
     }
 )
 # What cgr reads from the environment besides its settings and the names that
@@ -480,9 +494,16 @@ EDIT_KEY_INTERRUPTED = "interrupted"
 # relative to the codebase_rag package root.
 # `analyzers` holds the ast-grep finding analyzer: it decides which finding
 # nodes a file gets and how they are keyed, exactly as a parser decides edges.
-PARSER_FINGERPRINT_SOURCE_DIRS: tuple[str, ...] = ("parsers", "constants", "analyzers")
+PARSER_FINGERPRINT_SOURCE_DIRS: tuple[str, ...] = (
+    "parsers",
+    "constants",
+    "analyzers",
+    "database_schema",
+    "messaging",
+)
 PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     "graph_updater.py",
+    "source_symbols.py",
     "function_registry.py",
     "ast_cache.py",
     "language_spec.py",
@@ -496,6 +517,7 @@ PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     # Decides which bytes the grammar reads for a Python source, so every name
     # in a declared-encoding file depends on it (issue #2445).
     "utils/source_encoding.py",
+    "utils/component_source.py",
 )
 # The bundled Roslyn C# frontend tool is parser code too, though .cs/.csproj
 # rather than Python: an edit changes the semantic edges it produces, so its
@@ -507,6 +529,9 @@ PARSER_FINGERPRINT_TOOL_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("parsers/csharp_frontend/roslyn", ("*.cs", "*.csproj")),
     ("parsers/go_frontend/gotypes", ("*.go", "*.mod", "*.sum")),
     ("parsers/java_frontend/javac", ("**/*.java",)),
+    ("parsers/php_frontend", ("*.php",)),
+    ("parsers/dart_frontend", ("*.dart", "pubspec.yaml", "pubspec.lock")),
+    ("parsers/ts_frontend", ("*.cjs", "*.json")),
     # The ast-grep YAML is data, not code, but it decides what unchanged
     # sources produce: the finding rules which Pattern/CodeSmell/SecurityIssue
     # nodes exist, the tier patterns which definitions do. A rule change with

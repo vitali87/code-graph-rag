@@ -263,3 +263,34 @@ def test_a_prefixed_factory_function_types_the_chain_by_its_return(
     rels = _rels(_run(tmp_path, files))
     assert _has(rels, ".app.f", "CALLS", ".lib.make"), rels
     assert _has(rels, ".app.f", REFERENCES, ".Thing.v"), rels
+
+
+def test_an_inherited_accessor_is_reached_by_its_bare_name(tmp_path: Path) -> None:
+    files = {
+        "base.dart": (
+            "abstract class Base<S> {\n"
+            "  Base(this._state);\n"
+            "  S _state;\n"
+            "  S get state => _state;\n"
+            "  set state(S value) { _state = value; }\n"
+            "  void emit(S next) {}\n"
+            "}\n"
+        ),
+        "counter.dart": (
+            "import 'base.dart';\n"
+            "class Counter extends Base<int> {\n"
+            "  Counter() : super(0);\n"
+            "  void argument() => emit(state + 1);\n"
+            "  void local() { final kept = state; }\n"
+            "  void through() { print(this.state); }\n"
+            "  void hidden(int state) { print(state); }\n"
+            "}\n"
+        ),
+    }
+    rels = _rels(_run(tmp_path, files))
+    readers = {
+        caller.rsplit(".", 1)[-1]
+        for caller, rel, target in rels
+        if rel == REFERENCES and target.endswith(".Base.state")
+    }
+    assert readers == {"argument", "local", "through"}

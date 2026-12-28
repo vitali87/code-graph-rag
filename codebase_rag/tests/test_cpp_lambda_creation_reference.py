@@ -429,7 +429,12 @@ void run(bool c) {
         for edge in store.keyed_edges
         if edge[2] == cs.RelationshipType.CALLS and str(edge[1]).endswith(".run")
     }
-    assert called == {5: "lambda_3_30", 7: "lambda_5_8", 10: "lambda_8_12"}
+    assert called == {
+        5: "lambda_3_30",
+        7: "lambda_5_8",
+        10: "lambda_8_12",
+        15: "named",
+    }
 
 
 def test_a_capture_takes_no_type_from_a_hidden_declaration(tmp_path: Path) -> None:

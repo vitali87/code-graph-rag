@@ -610,6 +610,15 @@ pub fn function<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> Prop
     properties
 }
 
+/// A function its module does not export, whatever it is written in.
+pub fn unexport(properties: &mut Properties) {
+    for (key, value) in properties.iter_mut() {
+        if *key == IS_EXPORTED {
+            *value = Value::Bool(false);
+        }
+    }
+}
+
 /// A method's properties (`ingest_method`).
 pub fn method<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> Properties {
     let (mut properties, decorators) = callable(node, name, reader);

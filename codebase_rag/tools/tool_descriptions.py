@@ -53,12 +53,17 @@ MCP_DEFINITION = (
     "`start_line` and `source` open at the first decorator; `name_line` is "
     "the line of its name (the `def`/`class` line). " + _MCP_DETERMINISTIC_NOTE
 )
+_MCP_HEURISTIC_NOTE = (
+    "Name-based heuristic sites include `candidates` and `heuristic_kind` "
+    "(`unique_name` or `ranked`). Other guesses have no count. "
+)
 MCP_CALLERS = (
     "Call sites that invoke a qualified name or unique source name (bare or dotted "
     "suffix; ambiguous names are refused), one row per site with the "
     "caller, file, line, column, argument count and keyword names taken from "
     "the CALLS edges; `depth` > 1 follows the callers' callers (`through` "
     "names the callee each site invokes, `callee_path` its file). "
+    + _MCP_HEURISTIC_NOTE
     + _MCP_COLUMNS_NOTE
     + _MCP_DETERMINISTIC_NOTE
 )
@@ -67,6 +72,7 @@ MCP_CALLEES = (
     "the location of the call: `path` is the file holding the site's `line` "
     "and `col` (the caller's, named by `through`) and `callee_path` the file "
     "defining the callee; `depth` > 1 follows the callees' callees. "
+    + _MCP_HEURISTIC_NOTE
     + _MCP_COLUMNS_NOTE
     + _MCP_DETERMINISTIC_NOTE
 )
@@ -94,6 +100,65 @@ MCP_IMPORTERS = (
     + _MCP_COLUMNS_NOTE
     + _MCP_DETERMINISTIC_NOTE
 )
+MCP_PARAM_SERVICE = (
+    "Service name or full qualified name instead of project. The service "
+    "must identify one deployment in this workspace."
+)
+MCP_PARAM_TOPIC = "A topic name or broker::name as shown by topics."
+MCP_TOPICS = "List the project's message destinations, counts of publish and consume sites by project and unmatched sides. Requires +io."
+MCP_TOPIC_CONSUMERS = "List handlers and registration sites consuming a topic, including bound queues in other indexed projects. Requires +io."
+MCP_TOPIC_PUBLISHERS = "List publish sites for a topic or bound subscription in the project's messaging graph. Requires +io."
+MCP_PARAM_KEY = "Case-sensitive configuration key or injected environment name."
+MCP_PARAM_ENVIRONMENT = "Only report missing reads in this named environment."
+MCP_SERVICES = "List deployment services, their hosts, ports and indexed projects."
+MCP_CONFIG_READERS = (
+    "List callers that read this key, including aliases and exposed HTTP handlers."
+)
+MCP_CONFIG_DEFINITIONS = (
+    "Find definitions and service injections of a key without returning values."
+)
+MCP_UNRESOLVED_CONFIG = (
+    "Find environment reads without a definition in the selected deployment."
+)
+MCP_TOPOLOGY = (
+    "Compare deployed network paths with resolved requests for this project or service."
+)
+MCP_PARAM_TABLE = "Table name, schema.table, or full table qualified name."
+MCP_PARAM_COLUMN = (
+    "Column as table.column, schema.table.column, or full column qualified name."
+)
+MCP_PARAM_MIGRATION_PATH = (
+    "Indexed migration path, unique filename, or inclusive first..last range."
+)
+_SCHEMA_SCOPE = (
+    " Uses the selected project's schema capture only. Index with --capture +schema."
+)
+MCP_TABLES = (
+    "List current database tables with source files and origins." + _SCHEMA_SCOPE
+)
+MCP_COLUMNS = (
+    "List a table's current columns with types, nullability, keys and read/write counts. "
+    "A qualified name can be a flow_verdict sink. With io and schema enabled a "
+    "matched SQL bind can carry a resource value to a terminating_column."
+    + _SCHEMA_SCOPE
+)
+MCP_COLUMN_READERS = (
+    "Find SQL and ORM readers of a column, including known upstream HTTP handlers."
+    + _SCHEMA_SCOPE
+)
+MCP_COLUMN_WRITERS = (
+    "Find SQL and ORM writers of a column, including known upstream HTTP handlers."
+    + _SCHEMA_SCOPE
+)
+MCP_TABLE_FOR_MODEL = (
+    "Find tables mapped by the given ORM class and its declared field names and types."
+    + _SCHEMA_SCOPE
+)
+MCP_MIGRATION_IMPACT = (
+    "Find code affected by dropped, renamed or retyped columns in a migration or range."
+    + _SCHEMA_SCOPE
+)
+
 MCP_PARAM_ENDPOINT_TARGET = (
     "The handler's qualified name, or the endpoint identity (`GET /users/{id}`) "
     "in any path-parameter syntax (`{id}`, `:id`, `<id>`), or a concrete "
@@ -119,7 +184,8 @@ MCP_ENDPOINT_CALLERS = (
     "dynamic ones do not and are absent here. " + _MCP_DETERMINISTIC_NOTE
 )
 MCP_REMOTE_DEPENDENCIES = (
-    "Every network access a project makes, one row per call site and URL, with "
+    "Network requests and topic publishes (via async), one row per site and destination "
+    "(a publish: one per function that takes its message), with "
     "the endpoint, handler and project it resolves to when one is indexed; a "
     "row with no endpoint is a dependency the graph cannot place (a dynamic "
     "URL, or a service not indexed). " + _MCP_DETERMINISTIC_NOTE
@@ -134,6 +200,11 @@ MCP_PARAM_TARGET = (
     "A qualified name, a bare name (`helper`, `Store.get`), or `path:line` "
     "(the path relative to the repository root, or absolute inside it; a "
     "trailing `:col` is ignored)."
+)
+MCP_PARAM_MIN_RESOLUTION = (
+    "Ignore weaker edges at every hop. From weakest to strongest, heuristic, "
+    "unique_name (one recorded name match), overload, exact, trace_confirmed "
+    "(dynamic counts as confirmed). Omit to follow every edge."
 )
 MCP_PARAM_DEPTH = "How many hops to follow (1 to 5; default 1)."
 MCP_PARAM_GRAPH_LIMIT = (
@@ -271,6 +342,11 @@ MCP_PARAM_RENAME_INCLUDE_DETAILS = (
     "receipt. Omit to keep full previews and compact oversized apply replies."
 )
 MCP_PARAM_NEW_NAME = "The new identifier."
+MCP_PARAM_RENAME_ALLOW_HEURISTIC = (
+    'Set to "unique_name" to accept only guesses with one eligible name match. '
+    "True also permits ranked guesses, overloads, trace-only sites and "
+    "unplanned occurrences. False (the default) refuses guesses."
+)
 MCP_PARAM_ALLOW_HEURISTIC = (
     "Rewrite through heuristic, overload and trace-only sites, and the unplanned "
     "occurrences the graph has no site for, too (default false)."
@@ -549,6 +625,20 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.OVERRIDES: MCP_OVERRIDES,
     MCPToolName.IMPORTERS: MCP_IMPORTERS,
     MCPToolName.TESTS_REACHING: MCP_TESTS_REACHING,
+    MCPToolName.SERVICES: MCP_SERVICES,
+    MCPToolName.CONFIG_READERS: MCP_CONFIG_READERS,
+    MCPToolName.CONFIG_DEFINITIONS: MCP_CONFIG_DEFINITIONS,
+    MCPToolName.UNRESOLVED_CONFIG: MCP_UNRESOLVED_CONFIG,
+    MCPToolName.TOPICS: MCP_TOPICS,
+    MCPToolName.TOPIC_CONSUMERS: MCP_TOPIC_CONSUMERS,
+    MCPToolName.TOPIC_PUBLISHERS: MCP_TOPIC_PUBLISHERS,
+    MCPToolName.TOPOLOGY: MCP_TOPOLOGY,
+    MCPToolName.TABLES: MCP_TABLES,
+    MCPToolName.COLUMNS: MCP_COLUMNS,
+    MCPToolName.COLUMN_READERS: MCP_COLUMN_READERS,
+    MCPToolName.COLUMN_WRITERS: MCP_COLUMN_WRITERS,
+    MCPToolName.TABLE_FOR_MODEL: MCP_TABLE_FOR_MODEL,
+    MCPToolName.MIGRATION_IMPACT: MCP_MIGRATION_IMPACT,
     MCPToolName.ENDPOINTS: MCP_ENDPOINTS,
     MCPToolName.ENDPOINT_CALLERS: MCP_ENDPOINT_CALLERS,
     MCPToolName.REMOTE_DEPENDENCIES: MCP_REMOTE_DEPENDENCIES,

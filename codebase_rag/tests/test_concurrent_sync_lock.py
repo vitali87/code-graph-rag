@@ -19,7 +19,7 @@ import click
 import pytest
 from loguru import logger
 from typer.testing import CliRunner
-from watchdog.events import FileModifiedEvent
+from watchdog.events import FileModifiedEvent, FileSystemEvent
 
 from codebase_rag import constants as cs
 from codebase_rag import exceptions as ex
@@ -222,6 +222,9 @@ def _rules_handler(
         def __init__(self) -> None:
             self.repo_path = repo
             self.inputs = frozenset({repo / ".git" / "index"})
+
+        def changed_by(self, event: FileSystemEvent, paths: list[Path]) -> bool:
+            return True
 
         def reload(self) -> bool:
             return True

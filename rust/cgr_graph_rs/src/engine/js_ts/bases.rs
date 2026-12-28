@@ -19,6 +19,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::reexports::{Members, Tables, Walk};
+use super::tables::ASSIGNED;
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::Registry;
 
@@ -221,26 +222,29 @@ fn ends_with_segments(qualified_name: &str, wanted: &[&str]) -> bool {
     parts.len() >= wanted.len() && parts[parts.len() - wanted.len()..] == *wanted
 }
 
-/// One `extends` the class pass deferred (`DeferredInherit`): the class,
-/// its module, the name the class pass gave the base, and the base's place
+/// One `extends` or prototype link pass 2 deferred (`DeferredInherit`): the
+/// class, its module, the name pass 2 gave the base, and the base's place
 /// in the class's parents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deferred {
     pub child: String,
     pub module_qn: String,
     pub parent: String,
-    /// The base as the class writes it (`written_ref`).
+    /// The base as the class writes it (`written_ref`); empty for a
+    /// prototype link's.
     pub written: String,
     pub base_index: usize,
 }
 
 /// What stage 6 reads besides the registry: the search over it, the
 /// re-export walk's tables, the locals each module binds a whole module to
-/// (`binds_js_whole_module`), and the project's name.
+/// (`binds_js_whole_module`), the function each module's direct
+/// `module.exports = function` exports, and the project's name.
 pub struct Stage<'a> {
     pub search: Search<'a>,
     pub tables: &'a Tables<'a>,
     pub whole: &'a Members<'a>,
+    pub direct_exports: HashMap<&'a str, &'a str>,
     pub project_name: &'a str,
 }
 
@@ -285,9 +289,11 @@ impl Stage<'_> {
             return Ok(self.self_edge(entry));
         }
         if self.search.is_base(&entry.parent) {
-            return Ok(Some(entry.parent.clone()));
+            return self.visible_base(entry);
         }
-        let followed = self.follow(&entry.parent, self.reads_member(entry))?;
+        let whole = self.whole_export(&entry.parent)?;
+        let parent = whole.as_ref().unwrap_or(&entry.parent);
+        let followed = self.follow(parent, self.reads_member(entry))?;
         if followed != entry.child && self.search.is_base(&followed) {
             return Ok(Some(followed));
         }
@@ -311,6 +317,55 @@ impl Stage<'_> {
             return Ok(Some(resolved));
         }
         Ok(Some(externalized(raw)))
+    }
+
+    /// `_js_visible_base`: a registered base, but for one another module
+    /// keeps to itself, which is a base only under what that module
+    /// publishes; None for one it does not.
+    fn visible_base(
+        &self,
+        entry: &Deferred,
+    ) -> Result<Option<String>, super::reexports::WalkBudgetExceeded> {
+        let parent = &entry.parent;
+        if !self.tables.private.contains(parent)
+            || self.tables.declaring_module(parent) == Some(&entry.module_qn)
+        {
+            return Ok(Some(parent.clone()));
+        }
+        let published = Walk::exported(self.tables).try_follow_exported(parent)?;
+        Ok(published.filter(|published| self.search.is_base(published)))
+    }
+
+    /// `js_whole_export`: the binding a module's `module.exports = Base`
+    /// names, as the export the walk follows, else the function written
+    /// there.
+    fn holds(&self, module_qn: &str) -> Option<String> {
+        if self.tables.assigns_exports(module_qn) {
+            return Some(format!("{module_qn}{DOT}{ASSIGNED}"));
+        }
+        self.direct_exports
+            .get(module_qn)
+            .map(|exported| (*exported).to_owned())
+    }
+
+    /// `follow_js_whole_export`: the definition a module is as a whole,
+    /// through the modules that pass another one on whole.
+    fn whole_export(
+        &self,
+        qualified_name: &str,
+    ) -> Result<Option<String>, super::reexports::WalkBudgetExceeded> {
+        let mut seen = HashSet::new();
+        let mut current = qualified_name.to_owned();
+        while let Some(module) = self.tables.js_ts_module(&current) {
+            if !seen.insert(module.clone()) {
+                break;
+            }
+            let Some(whole) = self.holds(&module) else {
+                return Ok(None);
+            };
+            current = self.follow(&whole, false)?;
+        }
+        Ok(self.tables.registry.contains(&current).then_some(current))
     }
 
     /// `_import_mapped_class`: what a non-empty import map binds the name

@@ -14,9 +14,14 @@ ast-grep	swift
 document	Markdown
 frontend	CPP_FRONTEND=treesitter
 frontend	CSHARP_FRONTEND=treesitter
+frontend	DART_FRONTEND=treesitter
 frontend	GO_FRONTEND=treesitter
 frontend	JAVA_FRONTEND=heuristic
+frontend	LUA_FRONTEND=heuristic
+frontend	PHP_FRONTEND=treesitter
 frontend	PYTHON_FRONTEND=heuristic
+frontend	RUST_FRONTEND=treesitter
+frontend	TS_FRONTEND=treesitter
 tree-sitter	c
 tree-sitter	c_sharp
 tree-sitter	cpp
@@ -32,5 +37,6 @@ tree-sitter	python
 tree-sitter	rust
 tree-sitter	scala
 tree-sitter	sql
+tree-sitter	systemverilog
 tree-sitter	tsx
 tree-sitter	typescript

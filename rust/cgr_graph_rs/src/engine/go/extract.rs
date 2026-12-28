@@ -104,6 +104,8 @@ pub struct Receiver {
     /// Its single result's type name, for chained calls
     /// (`extract_return_type_name`).
     pub chain_return: Option<String>,
+    /// Position of a result declared as one of the receiver's type parameters.
+    pub result_parameter: Option<usize>,
     /// The parameters its body calls, with their places
     /// (`callable_parameter_indices`).
     pub callable_params: Vec<(String, usize)>,
@@ -151,6 +153,9 @@ pub struct GoFile {
     pub chain_returns: Vec<(usize, String)>,
     /// Each struct's named fields and their types (`build_field_type_map`).
     pub fields: Vec<(usize, Vec<(String, String)>)>,
+    pub struct_embeds: Vec<(usize, Vec<String>)>,
+    /// Each alias's type as written (`type_aliases`).
+    pub aliases: Vec<(usize, String)>,
     /// Each free function's parameters its body calls, with their places
     /// (`callable_parameter_indices`).
     pub callable_params: Vec<(usize, Vec<(String, usize)>)>,
@@ -219,8 +224,14 @@ pub fn extract_members(
             interface_method_names: Vec::new(),
             chain_returns: Vec::new(),
             fields: Vec::new(),
+            struct_embeds: Vec::new(),
+            aliases: Vec::new(),
             callable_params: Vec::new(),
             props: rules.map(|_| FileProps {
+                constants: groups
+                    .constant_limit
+                    .map(|limit| super::facts::declared_constants(root, source, limit))
+                    .unwrap_or_default(),
                 docstring: super::docs::module_docstring(root, source),
                 ..FileProps::default()
             }),
@@ -358,6 +369,7 @@ impl Extracted {
                     signature: signature(node, source),
                     name_position: node.child_by_field_name(FIELD_NAME).map(start),
                     chain_return: chain_return(node, source),
+                    result_parameter: result_parameter(node, source),
                     callable_params: callable_params(node, source),
                     props,
                 });
@@ -455,8 +467,15 @@ impl Extracted {
             parents: Vec::new(),
             append: false,
         });
+        if node.kind() == TYPE_ALIAS {
+            let aliased = underlying.and_then(|written| return_type_identifier(written, source));
+            self.go.aliases.extend(aliased.map(|name| (index, name)));
+        }
         if label == Label::Class {
-            let fields = field_types(node, source);
+            let StructFields { fields, embeds } = field_types(node, source);
+            if !embeds.is_empty() {
+                self.go.struct_embeds.push((index, embeds));
+            }
             if !fields.is_empty() {
                 self.go.fields.push((index, fields));
             }
@@ -875,42 +894,69 @@ fn qualified_type_text(node: Node<'_>, source: &[u8]) -> Option<String> {
 /// A struct's named fields and their types (`build_field_type_map`): the
 /// type spec's struct child's field list, each named field typed by the
 /// first type identifier in its type; a later field of the same name wins.
-pub(crate) fn field_types(node: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
-    let mut fields: Vec<(String, String)> = Vec::new();
+#[derive(Default)]
+pub(crate) struct StructFields {
+    pub fields: Vec<(String, String)>,
+    pub embeds: Vec<String>,
+}
+
+impl StructFields {
+    fn insert(&mut self, name: String, ty: &str) {
+        match self.fields.iter_mut().find(|(held, _)| *held == name) {
+            Some(held) => held.1 = ty.to_owned(),
+            None => self.fields.push((name, ty.to_owned())),
+        }
+    }
+}
+
+pub(crate) fn field_types(node: Node<'_>, source: &[u8]) -> StructFields {
+    let mut result = StructFields::default();
     let Some(structure) = children(node)
         .into_iter()
         .find(|child| child.kind() == STRUCT_TYPE)
     else {
-        return fields;
+        return result;
     };
     let Some(list) = children(structure)
         .into_iter()
         .find(|child| child.kind() == FIELD_DECLARATION_LIST)
     else {
-        return fields;
+        return result;
     };
     for declaration in children(list) {
         if declaration.kind() != FIELD_DECLARATION {
             continue;
         }
-        let Some(type_name) = declaration
-            .child_by_field_name(FIELD_TYPE)
-            .and_then(|type_node| type_identifier_text(type_node, source))
-        else {
+        // An anonymous field supplies both an explicit selector and a
+        // promotion path. Keep the qualifier in the declaring file.
+        if declaration.child_by_field_name(FIELD_NAME).is_none() {
+            if let Some(written) = declaration
+                .child_by_field_name(FIELD_TYPE)
+                .and_then(|ty| return_type_identifier(ty, source))
+            {
+                let name = written.rsplit(DOT_KEY).next().unwrap_or(&written);
+                result.insert(name.to_owned(), &written);
+                result.embeds.push(written);
+            }
+            continue;
+        }
+        let Some(type_name) = declaration.child_by_field_name(FIELD_TYPE).and_then(|ty| {
+            if ty.kind() == FUNCTION_TYPE {
+                Some(text(ty, source))
+            } else {
+                type_identifier_text(ty, source)
+            }
+        }) else {
             continue;
         };
         for child in children(declaration) {
             if child.kind() != FIELD_IDENTIFIER || child.byte_range().is_empty() {
                 continue;
             }
-            let name = text(child, source);
-            match fields.iter_mut().find(|(held, _)| *held == name) {
-                Some(held) => held.1 = type_name.clone(),
-                None => fields.push((name, type_name.clone())),
-            }
+            result.insert(text(child, source), &type_name);
         }
     }
-    fields
+    result
 }
 
 /// `go_parameter_names`: the names of a function's parameter
@@ -1059,6 +1105,17 @@ pub fn chain_return(node: Node<'_>, source: &[u8]) -> Option<String> {
     }
     let name = return_type_identifier(result, source)?;
     (!type_parameter_names(node, source).contains(&name)).then_some(name)
+}
+
+fn result_parameter(method: Node<'_>, source: &[u8]) -> Option<usize> {
+    let result = method.child_by_field_name(FIELD_RESULT)?;
+    if result.kind() != TYPE_IDENTIFIER {
+        return None;
+    }
+    let name = text(result, source);
+    type_parameter_names(method, source)
+        .iter()
+        .position(|arg| arg == &name)
 }
 
 /// The function's own type parameters, and the names a generic receiver

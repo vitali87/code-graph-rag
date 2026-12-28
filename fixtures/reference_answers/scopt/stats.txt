@@ -22,7 +22,7 @@ Scoped to: scopt
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │ 2,328 │
+│ CALLS               │ 1,375 │
 │ INSTANTIATES        │   367 │
 │ DEFINES_METHOD      │   312 │
 │ DEFINES             │   142 │
@@ -34,8 +34,9 @@ Scoped to: scopt
 │ CONTAINS_FOLDER     │    35 │
 │ OVERRIDES           │    11 │
 │ LINKS_TO            │     1 │
+│ DEPENDS_ON_EXTERNAL │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,492 │
+│ Total Relationships │ 2,540 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

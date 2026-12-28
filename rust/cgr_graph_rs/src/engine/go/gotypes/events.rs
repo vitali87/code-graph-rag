@@ -14,7 +14,7 @@ pub const TOOLCHAIN_TOO_OLD: &str = "GO_FRONTEND_TOOLCHAIN_TOO_OLD";
 pub const BUILD_FAILED_EARLIER: &str = "GO_FRONTEND_BUILD_FAILED_EARLIER";
 /// `ls.GO_FRONTEND_PARSE_FAILED`: `stdout`, `stderr`.
 pub const PARSE_FAILED: &str = "GO_FRONTEND_PARSE_FAILED";
-/// `ls.GO_FRONTEND_RUN_FAILED`: `error`.
+/// `ls.GO_FRONTEND_RUN_FAILED`: `error`, `anchor`.
 pub const RUN_FAILED: &str = "GO_FRONTEND_RUN_FAILED";
 /// `ls.GO_FRONTEND_RUN_NOT_UTF8`, which has no fields.
 pub const RUN_NOT_UTF8: &str = "GO_FRONTEND_RUN_NOT_UTF8";

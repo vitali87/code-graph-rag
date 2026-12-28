@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
@@ -75,19 +76,38 @@ def _extract_class_qn(method_qn: str) -> str | None:
     return cs.SEPARATOR_DOT.join(qn_parts[:-1]) if len(qn_parts) >= 2 else None
 
 
+def receiver_operand(node: Node | None) -> Node | None:
+    while node is not None and node.type in cs.TS_TYPE_KEEPING_WRAPPERS:
+        node = next((c for c in node.named_children if c.type != cs.TS_COMMENT), None)
+    return node
+
+
 def extract_method_call(member_expr_node: Node) -> str | None:
-    object_node = member_expr_node.child_by_field_name(cs.FIELD_OBJECT)
-    property_node = member_expr_node.child_by_field_name(cs.FIELD_PROPERTY)
-
-    if object_node and property_node:
-        object_text = object_node.text
-        property_text = property_node.text
-
-        if object_text and property_text:
-            object_name = safe_decode_text(object_node)
-            property_name = safe_decode_text(property_node)
-            return f"{object_name}{cs.SEPARATOR_DOT}{property_name}"
-
+    # `a?.b!.m` looks up the same binding as `a.b.m`. Read property
+    # tokens, leaving arguments, strings and computed keys intact (#3090).
+    parts: list[str] = []
+    member = member_expr_node
+    while member.type == cs.TS_MEMBER_EXPRESSION:
+        prop = safe_decode_text(member.child_by_field_name(cs.FIELD_PROPERTY))
+        obj = member.child_by_field_name(cs.FIELD_OBJECT)
+        receiver = receiver_operand(obj)
+        if not prop or receiver is None:
+            return None
+        parts.append(prop)
+        if receiver.type == cs.TS_MEMBER_EXPRESSION:
+            member = receiver
+            continue
+        # construction_at needs the original byte span, wrappers included.
+        root = (
+            receiver
+            if receiver.type
+            in (cs.TS_IDENTIFIER, cs.TS_THIS, cs.KEYWORD_SUPER, cs.TS_CALL_EXPRESSION)
+            else obj
+        )
+        if not (name := safe_decode_text(root)):
+            return None
+        parts.append(name)
+        return cs.SEPARATOR_DOT.join(reversed(parts))
     return None
 
 
@@ -101,6 +121,42 @@ def find_method_in_class_body(class_body_node: Node, method_name: str) -> Node |
                     return child
 
     return None
+
+
+def callable_property(member: Node) -> bool:
+    """A property declared with a function type, including optional methods."""
+    if member.type != cs.TS_PROPERTY_SIGNATURE:
+        return False
+    annotation = member.child_by_field_name(cs.FIELD_TYPE)
+    while annotation is not None and annotation.type in (
+        cs.TS_TYPE_ANNOTATION,
+        cs.TS_PARENTHESIZED_TYPE,
+    ):
+        annotation = next(
+            (c for c in annotation.named_children if c.type != cs.TS_COMMENT), None
+        )
+    return annotation is not None and annotation.type == cs.TS_FUNCTION_TYPE
+
+
+def named_type_methods(body: Node) -> list[Node]:
+    """Only object literals contributing members directly to the named type.
+
+    A literal inside a property, a parameter or a union arm does not describe
+    the named type itself. In an intersection each constituent contributes.
+    """
+    methods: list[Node] = []
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node.type in (cs.TS_INTERSECTION_TYPE, cs.TS_PARENTHESIZED_TYPE):
+            stack.extend(reversed(node.named_children))
+        elif node.type in (cs.TS_OBJECT_TYPE, cs.TS_INTERFACE_BODY):
+            methods.extend(
+                child
+                for child in node.named_children
+                if child.type == cs.TS_METHOD_SIGNATURE or callable_property(child)
+            )
+    return methods
 
 
 def repeats_member_signature(member_node: Node, seen_names: set[str]) -> bool:
@@ -451,9 +507,8 @@ def construction_at(root: Node, start: int, text: str) -> Node | None:
     node = root.named_descendant_for_byte_range(start, end)
     if node is None or node.start_byte != start or node.end_byte != end:
         return None
-    while node.type == cs.TS_PARENTHESIZED_EXPRESSION and node.named_child_count == 1:
-        node = node.named_children[0]
-    return node if node.type == cs.TS_NEW_EXPRESSION else None
+    node = receiver_operand(node)
+    return node if node is not None and node.type == cs.TS_NEW_EXPRESSION else None
 
 
 _BINDING_WRAPPER_TYPES = cs.TS_CAST_WRAPPER_TYPES | {cs.TS_PARENTHESIZED_EXPRESSION}
@@ -463,7 +518,7 @@ def arrow_binding_name(func_node: Node) -> str | None:
     # An arrow / function expression has no `name` field. Recover the binding
     # name for the two named forms whose VALUE is the arrow: a module/local
     # `const f = () => ...` (variable_declarator) and a class field
-    # `helper = () => ...` (public_field_definition). Both the definition pass
+    # `helper = () => ...` (JS or TS field). Both the definition pass
     # (registering the arrow's qn) and the call pass (attributing the body's
     # calls) must derive the SAME name, or the caller qn is a phantom and the
     # arrow's body callbacks report dead; sharing this one helper keeps them in
@@ -480,8 +535,7 @@ def arrow_binding_name(func_node: Node) -> str | None:
 
 
 def _value_binding_name(node: Node) -> str | None:
-    # Recover the name a nameless expression is bound to: the `name` of the
-    # variable_declarator / public_field_definition whose `value` is this node.
+    # JS stores a field key in `property`; TS and declarators use `name`.
     # The node may sit behind transparent wrappers (parens, TS casts:
     # `export const create = ((s) => ...) as Create`); climb them first so the
     # node is recognised as the binding's value.
@@ -495,7 +549,10 @@ def _value_binding_name(node: Node) -> str | None:
     # identity comparison always fails.
     if parent.child_by_field_name(cs.FIELD_VALUE) != node:
         return None
-    name_node = parent.child_by_field_name(cs.FIELD_NAME)
+    field = (
+        cs.FIELD_PROPERTY if parent.type == cs.TS_JS_FIELD_DEFINITION else cs.FIELD_NAME
+    )
+    name_node = parent.child_by_field_name(field)
     if name_node is None or name_node.type not in (
         cs.TS_IDENTIFIER,
         cs.TS_PROPERTY_IDENTIFIER,
@@ -504,27 +561,51 @@ def _value_binding_name(node: Node) -> str | None:
     return safe_decode_text(name_node)
 
 
+def _held_value(func_node: Node) -> tuple[Node, Node | None]:
+    """A function expression with the casts and parentheses around it, and
+    the node that holds them."""
+    value, holder = func_node, func_node.parent
+    while holder is not None and holder.type in _BINDING_WRAPPER_TYPES:
+        value, holder = holder, holder.parent
+    return value, holder
+
+
+def named_expression_binding(node: Node) -> str | None:
+    """The public name of a named function stored under a local or member."""
+    if node.type not in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
+        return None
+    if node.child_by_field_name(cs.FIELD_NAME) is None:
+        return None
+    value, holder = _held_value(node)
+    if holder is None or _holds_module_export(holder, value):
+        return None
+    if holder.type == cs.TS_JS_FIELD_DEFINITION:
+        prop = holder.child_by_field_name(cs.FIELD_PROPERTY)
+        if prop is not None and holder.child_by_field_name(cs.FIELD_VALUE) == value:
+            return safe_decode_text(prop)
+    if target := _assignment_target(holder, value):
+        if target.type not in (cs.TS_IDENTIFIER, cs.TS_MEMBER_EXPRESSION):
+            return None
+        # Constructor-parented prototype members have a dedicated pass.
+        if cs.SEPARATOR_PROTOTYPE in (safe_decode_text(target) or ""):
+            return None
+    return _stored_under_name(holder, value)
+
+
 def name_is_body_scoped(func_node: Node) -> bool:
-    # A named function expression binds its own name inside its body alone;
-    # code elsewhere reaches it through whatever the VALUE is stored under.
-    # Where that is the same name (`var f = function f`, `exports.f =
-    # function f`) a lookup by the name still lands on a real binding. The
-    # module's own export (`module.exports = function f`) is bound by each
-    # importer under a name of its choosing, commonly `f`, so it keeps its
-    # name too. What is left, a value stored under another name or none (a
-    # callback argument, a return value, `var g = function f`), has a name
-    # nothing outside its body can call (issue #2402).
+    # A named callback with no binding (a call argument or return value)
+    # keeps a name that only its own body can call (issue #2402).
     if func_node.type not in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
         return False
     name_node = func_node.child_by_field_name(cs.FIELD_NAME)
     if name_node is None:
         return False
-    value, holder = func_node, func_node.parent
-    while holder is not None and holder.type in _BINDING_WRAPPER_TYPES:
-        value, holder = holder, holder.parent
+    value, holder = _held_value(func_node)
     if holder is None:
         return True
-    if _holds_module_export(holder, value):
+    # When the definition is registered under its binding, that name is
+    # reachable outside the body. The internal name is resolved by span.
+    if _holds_module_export(holder, value) or named_expression_binding(func_node):
         return False
     return safe_decode_text(name_node) != _stored_under_name(holder, value)
 
@@ -625,6 +706,8 @@ def is_object_literal_method(func_node: Node) -> bool:
     # `{delay () {...}}` (getters and setters too): a method written in an
     # object literal, which binds no name in any scope.
     parent = func_node.parent
+    if parent is not None and parent.type == cs.TS_PAIR:
+        return named_expression_binding(func_node) is not None
     return (
         func_node.type == cs.TS_METHOD_DEFINITION
         and parent is not None
@@ -637,6 +720,22 @@ def is_object_literal_method(func_node: Node) -> bool:
 _OBJECT_LITERAL_WRAPPERS = frozenset(
     {cs.TS_AS_EXPRESSION, cs.TS_SATISFIES_EXPRESSION, cs.TS_PARENTHESIZED_EXPRESSION}
 )
+
+
+class JsBareBinding(NamedTuple):
+    """The source range where a declaration binds a bare name. A parameter
+    shadows a function there without naming a known target; a local `require`
+    names what the module's import table holds for it. In a file the grammar
+    could not read whole, the range may start too late or end too early."""
+
+    start: int
+    end: int
+    target: str | None
+    imported: bool = False
+    may_be_cut_off: bool = False
+
+
+JsBareBindings = dict[str, list[JsBareBinding]]
 
 
 class JsLocalIntro(NamedTuple):
@@ -952,6 +1051,47 @@ def js_ts_own_scope_names(func_node: Node) -> frozenset[str]:
         if node.type not in cs.JS_TS_FUNCTION_NODES:
             stack.extend(c for c in node.named_children if c.named_child_count > 0)
     return frozenset(names)
+
+
+_NAME_WRITES = frozenset(
+    {
+        cs.TS_JS_ASSIGNMENT_EXPRESSION,
+        cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
+        cs.TS_JS_UPDATE_EXPRESSION,
+        cs.TS_JS_FOR_IN_STATEMENT,
+    }
+)
+# The functions holding the variables of the file being read, nested ones too.
+_WRITE_INDEX_CACHE_SIZE = 64
+
+
+def _written_target(write: Node) -> Node | None:
+    if write.type == cs.TS_JS_UPDATE_EXPRESSION:
+        return write.child_by_field_name(cs.TS_JS_FIELD_ARGUMENT)
+    if (
+        write.type == cs.TS_JS_FOR_IN_STATEMENT
+        and write.child_by_field_name(cs.FIELD_KIND) is not None
+    ):
+        return None
+    return write.child_by_field_name(cs.FIELD_LEFT)
+
+
+@lru_cache(maxsize=_WRITE_INDEX_CACHE_SIZE)
+def js_ts_writes(owner: Node) -> Mapping[str, tuple[Node, ...]]:
+    """The targets that `owner`, a function or a module, and the functions in
+    it write each name through after its declaration, in source order."""
+    found: defaultdict[str, list[Node]] = defaultdict(list)
+    stack = [owner]
+    while stack:
+        node = stack.pop()
+        if node.type in _NAME_WRITES and (target := _written_target(node)) is not None:
+            for name in js_ts_pattern_names(target):
+                found[name].append(target)
+        stack.extend(node.named_children)
+    return {
+        name: tuple(sorted(targets, key=lambda target: target.start_byte))
+        for name, targets in found.items()
+    }
 
 
 def js_ts_assigned_names(func_node: Node) -> frozenset[str]:

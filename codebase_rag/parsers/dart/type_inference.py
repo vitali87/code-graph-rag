@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from tree_sitter import Node
 
@@ -14,6 +14,8 @@ _MODULE_VARIABLE_LISTS = (
     cs.TS_DART_STATIC_FINAL_DECLARATION_LIST,
 )
 
+type _ResolvedType = Callable[[Node], str | None]
+
 
 class DartTypeInferenceEngine:
     # Dart receiver typing (analog of the C#/Java engines): type function
@@ -21,7 +23,9 @@ class DartTypeInferenceEngine:
     # bind `g.greet()` to the receiver's class method instead of leaving
     # it to the suffix trie's arbitrary pick among same-named candidates.
 
-    def build_local_variable_type_map(self, caller_node: Node) -> dict[str, str]:
+    def build_local_variable_type_map(
+        self, caller_node: Node, resolve: _ResolvedType | None = None
+    ) -> dict[str, str]:
         # caller_node is the SIGNATURE (the grammar splits the body off as
         # a sibling): parameters come from the signature's parameter list,
         # locals from the sibling body. Conflicting redefinitions of one
@@ -37,7 +41,7 @@ class DartTypeInferenceEngine:
                 del types[name]
         body = dart_body_node(caller_node)
         if body is not None:
-            self._collect_locals(body, types, conflicts)
+            self._collect_locals(body, types, conflicts, resolve)
         return types
 
     def collect_static_call_bindings(
@@ -146,15 +150,17 @@ class DartTypeInferenceEngine:
     def _record_parameter(
         node: Node, types: dict[str, str], conflicts: set[str]
     ) -> None:
-        type_name: str | None = None
+        type_name = _declared_type_name(node)
         for part in node.named_children:
-            if part.type == cs.TS_DART_TYPE_IDENTIFIER and part.text:
-                type_name = part.text.decode(cs.ENCODING_UTF8)
-            elif part.type == cs.TS_DART_IDENTIFIER and part.text and type_name:
+            if part.type == cs.TS_DART_IDENTIFIER and part.text and type_name:
                 _record(part.text.decode(cs.ENCODING_UTF8), type_name, types, conflicts)
 
     def _collect_locals(
-        self, body: Node, types: dict[str, str], conflicts: set[str]
+        self,
+        body: Node,
+        types: dict[str, str],
+        conflicts: set[str],
+        resolve: _ResolvedType | None,
     ) -> None:
         # Two passes with precedence (PR #806 review): the caller's OWN
         # scope first, with full conflict semantics; then nested
@@ -172,7 +178,7 @@ class DartTypeInferenceEngine:
                 nested.append(node)
                 continue
             if node.type == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION:
-                self._record_local(node, types, conflicts)
+                self._record_local(node, types, conflicts, resolve)
                 continue
             stack.extend(node.named_children)
         fill_in: dict[str, str] = {}
@@ -181,7 +187,7 @@ class DartTypeInferenceEngine:
         while stack:
             node = stack.pop()
             if node.type == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION:
-                self._record_local(node, fill_in, fill_conflicts)
+                self._record_local(node, fill_in, fill_conflicts, resolve)
                 continue
             stack.extend(node.named_children)
         for name, type_name in fill_in.items():
@@ -189,9 +195,14 @@ class DartTypeInferenceEngine:
                 types[name] = type_name
 
     @staticmethod
-    def _record_local(node: Node, types: dict[str, str], conflicts: set[str]) -> None:
-        # Two typable shapes: a DECLARED type (`Greeter t = ...` puts a
-        # type_identifier before the name) and a CONSTRUCTION initializer
+    def _record_local(
+        node: Node,
+        types: dict[str, str],
+        conflicts: set[str],
+        resolve: _ResolvedType | None,
+    ) -> None:
+        # Use a declared type first. Otherwise a literal gives its SDK
+        # type, and a CONSTRUCTION initializer gives the constructed type
         # (`var b = Greeter('x')` / `final n = Greeter.named('y')`: the
         # initializer's UpperCamelCase base identifier names the constructed
         # class; a lowercase base is an ordinary call of unknown return type,
@@ -201,17 +212,22 @@ class DartTypeInferenceEngine:
         # initialized_identifier of the same shape, with any declared type
         # shared by every binding.
         declared_type = _declared_type_name(node)
-        _record_binding(node.named_children, declared_type, types, conflicts)
+        _record_binding(node.named_children, declared_type, types, conflicts, resolve)
         for part in node.named_children:
             if part.type == cs.TS_DART_INITIALIZED_IDENTIFIER:
-                _record_binding(part.named_children, declared_type, types, conflicts)
+                _record_binding(
+                    part.named_children, declared_type, types, conflicts, resolve
+                )
 
 
 def _declared_type_name(node: Node) -> str | None:
+    segments: list[str] = []
     for part in node.named_children:
+        if part.type == cs.TS_DART_IDENTIFIER:
+            break
         if part.type == cs.TS_DART_TYPE_IDENTIFIER and part.text:
-            return part.text.decode(cs.ENCODING_UTF8)
-    return None
+            segments.append(part.text.decode(cs.ENCODING_UTF8))
+    return cs.SEPARATOR_DOT.join(segments) or None
 
 
 def _record_field_names(id_list: Node, type_name: str, fields: dict[str, str]) -> None:
@@ -231,30 +247,45 @@ def _record_binding(
     declared_type: str | None,
     types: dict[str, str],
     conflicts: set[str],
+    resolve: _ResolvedType | None = None,
 ) -> None:
     # One name-plus-initializer run: the first identifier is the variable,
     # a second identifier followed by an argument selector is a
     # construction base typing the variable when no declared type applies.
-    var_name: str | None = None
-    init_base: str | None = None
-    has_argument_selector = False
-    for part in parts:
-        if part.type == cs.TS_DART_IDENTIFIER and part.text:
-            if var_name is None:
-                var_name = part.text.decode(cs.ENCODING_UTF8)
-            elif init_base is None:
-                init_base = part.text.decode(cs.ENCODING_UTF8)
-        elif part.type == cs.TS_DART_SELECTOR and any(
-            inner.type == cs.TS_DART_ARGUMENT_PART for inner in part.named_children
-        ):
-            has_argument_selector = True
-    if var_name is None:
+    names = [
+        i
+        for i, part in enumerate(parts)
+        if part.type == cs.TS_DART_IDENTIFIER and part.text
+    ]
+    if not names:
         return
-    if declared_type is not None:
+    var_name = safe_decode_text(parts[names[0]]) or ""
+    if resolve and (target := resolve(parts[names[0]])):
+        _record(var_name, target, types, conflicts)
+    elif declared_type is not None:
         _record(var_name, declared_type, types, conflicts)
-        return
-    if init_base is not None and has_argument_selector and init_base[:1].isupper():
-        _record(var_name, init_base, types, conflicts)
+    # Only a literal that ends its initializer. A selector after the
+    # literal can change the type, as in `var i = "abc".length`.
+    elif literal := cs.DART_LITERAL_TYPES.get(parts[-1].type):
+        # Its type is the SDK's, never a project class of that name.
+        _record(var_name, f"{cs.DART_LITERAL_PREFIX}{literal}", types, conflicts)
+    elif len(names) > 1 and (built := _constructed_class(parts[names[1] :])):
+        _record(var_name, built, types, conflicts)
+
+
+def _constructed_class(parts: list[Node]) -> str | None:
+    """`Box(1)` and `p.Box(1)`: the class an initializer constructs."""
+    base = safe_decode_text(parts[0]) or ""
+    for part in parts[1:]:
+        if part.type != cs.TS_DART_SELECTOR:
+            continue
+        if any(i.type == cs.TS_DART_ARGUMENT_PART for i in part.named_children):
+            named_like_a_class = base.rpartition(cs.SEPARATOR_DOT)[2][:1].isupper()
+            return base if named_like_a_class else None
+        member = _selector_member_name(part) or ""
+        if cs.SEPARATOR_DOT not in base and member[:1].isupper():
+            base = f"{base}{cs.SEPARATOR_DOT}{member}"
+    return None
 
 
 def _declared_types(signature: Node) -> Iterator[tuple[str, str]]:
@@ -357,7 +388,13 @@ def _record(
 ) -> None:
     if name in conflicts:
         return
-    if name in types and types[name] != type_name:
+    known = types.get(name)
+    if known is not None and known != type_name:
+        written = type_name.removeprefix(cs.DART_LITERAL_PREFIX)
+        if known.removeprefix(cs.DART_LITERAL_PREFIX) == written:
+            # `var s = 'a'` beside a `String s` is one type, as written.
+            types[name] = written
+            return
         conflicts.add(name)
         del types[name]
         return

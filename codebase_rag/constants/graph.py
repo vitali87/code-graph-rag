@@ -115,6 +115,9 @@ KEY_LINE = "line"
 KEY_QN = "qn"
 # How a CALLS/REFERENCES/INSTANTIATES edge was resolved (issue #1526).
 KEY_RESOLUTION = "resolution"
+KEY_HEURISTIC_KIND = "heuristic_kind"
+KEY_IMPLICIT = "implicit"
+KEY_SPECIALIZATION = "specialization"
 KEY_UNLOCATABLE = "unlocatable"
 # Rename report fields (issue #1532).
 KEY_SITES = "sites"
@@ -172,6 +175,38 @@ class EdgeResolution(StrEnum):
     DYNAMIC = "dynamic"
 
 
+class HeuristicKind(StrEnum):
+    """Name choices count eligible targets. Other guesses have no such count."""
+
+    UNIQUE_NAME = "unique_name"
+    RANKED = "ranked"
+    UNIMPORTED = "unimported"
+    OVERLOAD_FALLBACK = "overload_fallback"
+    SCHEMA_FAN_OUT = "schema_fan_out"
+    WILDCARD_IMPORT = "wildcard_import"
+    RECEIVER_NAME = "receiver_name"
+    MODULE_MEMBER = "module_member"
+    MISSING_INCLUDE = "missing_include"
+    DISPATCH = "dispatch"
+    BUILD_VARIANT = "build_variant"
+    REDIRECTED = "redirected"
+    POINTER = "pointer"
+    EXTERNAL_LINKAGE = "external_linkage"
+    IMPLICIT = "implicit"
+    OTHER = "other"
+
+
+class ResolutionFloor(StrEnum):
+    """Query thresholds. A unique name remains a heuristic on the edge."""
+
+    HEURISTIC = EdgeResolution.HEURISTIC
+    UNIQUE_NAME = HeuristicKind.UNIQUE_NAME
+    OVERLOAD = EdgeResolution.OVERLOAD
+    EXACT = EdgeResolution.EXACT
+    DYNAMIC = EdgeResolution.DYNAMIC
+    TRACE_CONFIRMED = EdgeResolution.TRACE_CONFIRMED
+
+
 class GoImplementersUnknown(StrEnum):
     """Why cgr cannot tell which types implement a Go interface, so it links
     none by name and a rename of a method of its name refuses (#3360).
@@ -221,7 +256,12 @@ KEY_CALLEE_PATH = "callee_path"
 # CALLS from a function to a callback it receives (issue #2459): the
 # parameter the function invokes it through. The site is that invocation,
 # where the name written is the parameter's, never the callee's.
+KEY_VIA = "via"
 KEY_VIA_PARAM = "via_param"
+# On a CALLS edge pytest makes (`via` is "fixture"): the name the caller
+# requests the fixture by, which `name=` or an import can make another than
+# the function's own.
+KEY_REQUESTED_AS = "requested_as"
 # IMPORTS only: the name the statement binds in the importing scope (the
 # `as` name when renamed, else the imported/module name) and, for
 # symbol-level imports (`from x import y`, `import { y }`, `use a::b::y`),
@@ -256,6 +296,8 @@ KEY_PHP_NAMESPACE = "php_namespace"
 # chained consumers without altering rename's `IMPORTS` edge safeguards.
 KEY_PYTHON_RUNTIME_REEXPORTS = "python_runtime_reexports"
 KEY_ABSOLUTE_PATH = "absolute_path"
+TABLE_QN_PREFIX = "table::"
+SQL_BIND_SITE = "sql:{line}:{col}"
 # Whether flow analysis covered a Module: its language is in the source/sink
 # registry AND the FLOWS_TO capture group was enabled at indexing. Read by
 # the three-verdict flow reachability query (issue #1050).
@@ -388,6 +430,11 @@ class NodeLabel(StrEnum):
     MODULE_IMPLEMENTATION = "ModuleImplementation"
     EXTERNAL_PACKAGE = "ExternalPackage"
     EXTERNAL_MODULE = "ExternalModule"
+    TABLE = "Table"
+    COLUMN = "Column"
+    SERVICE = "Service"
+    ENVIRONMENT = "Environment"
+    CONFIG_KEY = "ConfigKey"
     RESOURCE = "Resource"
     # A heading and the prose beneath it in a document (issue #1426). Sections
     # nest by heading level, so a Section CONTAINS_SECTION its subsections.
@@ -444,6 +491,11 @@ _NODE_LABEL_UNIQUE_KEYS: dict[NodeLabel, UniqueKeyType] = {
     NodeLabel.MODULE_IMPLEMENTATION: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.EXTERNAL_PACKAGE: UniqueKeyType.NAME,
     NodeLabel.EXTERNAL_MODULE: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.TABLE: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.COLUMN: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.SERVICE: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.ENVIRONMENT: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.CONFIG_KEY: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.RESOURCE: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.SECTION: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.PATTERN: UniqueKeyType.QUALIFIED_NAME,
@@ -494,6 +546,26 @@ class RelationshipType(StrEnum):
     REFERENCES = "REFERENCES"
     INSTANTIATES = "INSTANTIATES"
     DEPENDS_ON_EXTERNAL = "DEPENDS_ON_EXTERNAL"
+    HAS_TABLE = "HAS_TABLE"
+    DEFINES_TABLE = "DEFINES_TABLE"
+    ALTERS_TABLE = "ALTERS_TABLE"
+    HAS_COLUMN = "HAS_COLUMN"
+    MAPS_TO = "MAPS_TO"
+    READS_TABLE = "READS_TABLE"
+    WRITES_TABLE = "WRITES_TABLE"
+    READS_COLUMN = "READS_COLUMN"
+    WRITES_COLUMN = "WRITES_COLUMN"
+    SAME_TABLE = "SAME_TABLE"
+    HAS_SERVICE = "HAS_SERVICE"
+    HAS_ENVIRONMENT = "HAS_ENVIRONMENT"
+    HAS_CONFIG = "HAS_CONFIG"
+    DEPLOYS = "DEPLOYS"
+    BUILDS = "BUILDS"
+    INJECTS = "INJECTS"
+    DEFINES_ENV = "DEFINES_ENV"
+    MAY_REACH = "MAY_REACH"
+    PUBLISHES_TO = "PUBLISHES_TO"
+    CONSUMES_FROM = "CONSUMES_FROM"
     READS_FROM = "READS_FROM"
     WRITES_TO = "WRITES_TO"
     FLOWS_TO = "FLOWS_TO"
@@ -545,6 +617,8 @@ class CaptureGroup(StrEnum):
     CALLS = "calls"
     TYPES = "types"
     IMPORTS = "imports"
+    SCHEMA = "schema"
+    DEPLOYMENT = "deployment"
     IO = "io"
     FINDINGS = "findings"
     # Not parsed from source like the groups above: glosses are WRITTEN by an
@@ -599,8 +673,36 @@ CAPTURE_GROUP_RELS: dict[CaptureGroup, frozenset[RelationshipType]] = {
             RelationshipType.LINKS_TO,
         }
     ),
+    CaptureGroup.SCHEMA: frozenset(
+        {
+            RelationshipType.HAS_TABLE,
+            RelationshipType.DEFINES_TABLE,
+            RelationshipType.ALTERS_TABLE,
+            RelationshipType.HAS_COLUMN,
+            RelationshipType.MAPS_TO,
+            RelationshipType.READS_TABLE,
+            RelationshipType.WRITES_TABLE,
+            RelationshipType.READS_COLUMN,
+            RelationshipType.WRITES_COLUMN,
+            RelationshipType.SAME_TABLE,
+        }
+    ),
+    CaptureGroup.DEPLOYMENT: frozenset(
+        {
+            RelationshipType.HAS_SERVICE,
+            RelationshipType.HAS_ENVIRONMENT,
+            RelationshipType.HAS_CONFIG,
+            RelationshipType.DEPLOYS,
+            RelationshipType.BUILDS,
+            RelationshipType.INJECTS,
+            RelationshipType.DEFINES_ENV,
+            RelationshipType.MAY_REACH,
+        }
+    ),
     CaptureGroup.IO: frozenset(
         {
+            RelationshipType.PUBLISHES_TO,
+            RelationshipType.CONSUMES_FROM,
             RelationshipType.READS_FROM,
             RelationshipType.WRITES_TO,
             RelationshipType.FLOWS_TO,
@@ -683,6 +785,7 @@ DEFINITION_NODE_LABELS: frozenset[NodeLabel] = frozenset(
 # definition for the graph-query and gloss lookups, which never matched one.
 SPAN_BEARING_NODE_LABELS: frozenset[NodeLabel] = frozenset(
     {
+        NodeLabel.TABLE,
         NodeLabel.SECTION,
         NodeLabel.PATTERN,
         NodeLabel.CODE_SMELL,
@@ -695,6 +798,10 @@ SNIPPET_NODE_LABELS: frozenset[NodeLabel] = (
 
 
 CAPTURE_GROUP_NODE_LABELS: dict[CaptureGroup, frozenset[NodeLabel]] = {
+    CaptureGroup.SCHEMA: frozenset({NodeLabel.TABLE, NodeLabel.COLUMN}),
+    CaptureGroup.DEPLOYMENT: frozenset(
+        {NodeLabel.SERVICE, NodeLabel.ENVIRONMENT, NodeLabel.CONFIG_KEY}
+    ),
     CaptureGroup.IO: frozenset({NodeLabel.RESOURCE}),
     CaptureGroup.FINDINGS: frozenset(
         {NodeLabel.PATTERN, NodeLabel.CODE_SMELL, NodeLabel.SECURITY_ISSUE}
@@ -765,9 +872,17 @@ CAPTURE_GROUP_SUMMARIES: dict[CaptureGroup, str] = {
         "Imports and exports between modules, the project's external package "
         "dependencies, and document links to files."
     ),
+    CaptureGroup.SCHEMA: (
+        "Database tables and columns, migrations, ORM mappings and the "
+        "code that reads and writes them."
+    ),
+    CaptureGroup.DEPLOYMENT: (
+        "Deployment services, environments and configuration keys, with "
+        "network paths and links to code that reads them."
+    ),
     CaptureGroup.IO: (
         "External resources code reads, writes or exposes (files, environment "
-        "variables, network, databases, endpoints), value flow between them, "
+        "variables, network, databases, endpoints, message topics), value flow between them, "
         "and client calls resolved to the endpoints they reach."
     ),
     CaptureGroup.FINDINGS: (
@@ -791,7 +906,7 @@ CAPTURE_GROUP_SUMMARIES: dict[CaptureGroup, str] = {
         "One node per enum member, with its position and value."
     ),
     CaptureGroup.CONSTANTS: (
-        "One node per module-level constant, with its declared type and value. "
+        "One node per constant declared by a module or type, with its declared type and value. "
         "A constant's OF_TYPE edge belongs to parameters, so constant types "
         "need both."
     ),
@@ -1399,7 +1514,7 @@ CYPHER_PROJECT_FIELD_TYPES = (
     "RETURN f.qualified_name AS qualified_name, f.type_name AS type_name, "
     "f.path AS path"
 )
-# The Constant counterpart (issue #1806): an annotated module-level
+# The Constant counterpart (issue #1806): an annotated
 # constant carries OF_TYPE the same way, so the incremental requeue needs
 # the same read-back for files a run does not re-parse.
 CYPHER_PROJECT_CONSTANT_TYPES = (
@@ -1695,11 +1810,11 @@ CYPHER_FLOW_REFERENCES = (
     "WHERE caller.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT id(caller) AS from_id, id(target) AS to_id"
 )
-# The file and name of every function or method: a call names its receiver
+# The file and name of every function, method or class: a call names its receiver
 # or factory by text, which the closure reads before any file is parsed, so
 # the file is found by the name (issue #3781).
 CYPHER_FLOW_DEFINITIONS = (
-    "MATCH (d) WHERE (d:Function OR d:Method) "
+    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) "
     "AND d.path IS NOT NULL "
     "AND d.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT d.path AS path, d.name AS name"
@@ -1968,6 +2083,34 @@ CYPHER_DISPATCH_CALLER_PATHS = (
     "STARTS WITH (prefix + '@')))) "
     "RETURN DISTINCT caller.path AS caller_path"
 )
+# What a changed conftest.py can rebind (`fixture_waiters.py`): the CALLS
+# edges pytest makes, with the name each fixture is requested by; the tests
+# and the autouse fixtures; and the conftest.py files that import a changed
+# module, whose fixtures they pass on to the tests below them.
+CYPHER_FIXTURE_REQUESTS = (
+    "MATCH (caller)-[r:CALLS]->(target) "
+    "WHERE r.via = 'fixture' "
+    "AND caller.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT caller.qualified_name AS caller_qn, "
+    "caller.path AS caller_path, r.requested_as AS requested_as, "
+    "target.qualified_name AS target_qn, target.path AS target_path"
+)
+CYPHER_PYTEST_FUNCTIONS = (
+    "MATCH (fn) WHERE (fn:Function OR fn:Method) "
+    "AND fn.path ENDS WITH '.py' "
+    "AND fn.qualified_name STARTS WITH $project_prefix "
+    "AND (fn.name STARTS WITH 'test' "
+    "OR any(d IN coalesce(fn.decorators, []) WHERE d CONTAINS 'autouse')) "
+    "RETURN fn.qualified_name AS qualified_name, fn.name AS name, "
+    "fn.path AS path, fn.decorators AS decorators"
+)
+CYPHER_CONFTESTS_IMPORTING = (
+    "MATCH (conftest:Module)-[:IMPORTS]->(target:Module) "
+    "WHERE target.path IN $paths AND conftest.path ENDS WITH 'conftest.py' "
+    "AND conftest.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT conftest.qualified_name AS caller_qn, "
+    "conftest.path AS caller_path, target.path AS target_path"
+)
 # Retain the original query if the optimized predicate fails.
 CYPHER_DISPATCH_CALLER_PATHS_FALLBACK = (
     "MATCH (caller)-[:CALLS]->(target) "
@@ -2025,7 +2168,19 @@ CYPHER_ALL_CSHARP_TYPE_LOCATIONS = (
     "AND n.qualified_name STARTS WITH $project_prefix "
     "AND n.path ENDS WITH '.cs' "
     "RETURN n.qualified_name AS qualified_name, n.path AS path, "
-    "n.start_line AS start_line, n.modifiers AS modifiers"
+    "n.start_line AS start_line, n.start_col AS start_col, n.modifiers AS modifiers"
+)
+
+# The methods a source generator wrote, which have no file of their own: a
+# re-parse of the owner's file takes them, and the owner's file need not change
+# for an analyzer to leave the project (PR #4233 review).
+CYPHER_ROSLYN_GENERATED_METHODS = (
+    "MATCH (n:Method) WHERE n.generator = 'roslyn' "
+    "AND n.qualified_name STARTS WITH $project_prefix "
+    "RETURN n.qualified_name AS qualified_name"
+)
+CYPHER_DELETE_METHODS = (
+    "UNWIND $qns AS qn MATCH (n:Method {qualified_name: qn}) DETACH DELETE n"
 )
 
 # The labels a C# `partial` declaration registers under: a partial class,
@@ -2176,6 +2331,8 @@ KEY_MOVED_FROM = "moved_from"
 # off `target_qn`; a note written before this property existed falls back to
 # the longest registered project name that prefixes its `target_qn`.
 KEY_PROJECT = "project"
+KEY_AS_NAME = "as_name"
+KEY_CONTAINER = "container"
 KEY_PROJECT_NAMES = "project_names"
 KEY_CANDIDATE_QNS = "candidate_qns"
 KEY_HASHES = "hashes"
@@ -2196,6 +2353,8 @@ ANCHOR_CONTEXT_LINES = 3
 KEY_WRITE_ID = "write_id"
 KEY_NOTE = "note"
 KEY_CANDIDATES = "candidates"
+RESOLUTION_EVIDENCE = (KEY_CANDIDATES, KEY_HEURISTIC_KIND)
+RESOLUTION_RELATIONSHIPS = CAPTURE_GROUP_RELS[CaptureGroup.CALLS]
 KEY_ORPHANED = "orphaned"
 GLOSS_ID_PREFIX = "gloss:"
 GLOSS_ID_HEX_LENGTH = 24
@@ -2253,6 +2412,11 @@ FAILED_REL_ROWS_SHOWN = 10
 # dedups on its endpoints and its `scope`: one edge per function that
 # produced the flow, so each goes away with its own owner (issue #2746).
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
+    RelationshipType.PUBLISHES_TO.value: (KEY_LINE, KEY_COL, KEY_PATH),
+    RelationshipType.CONSUMES_FROM.value: (KEY_LINE, KEY_COL, KEY_PATH),
+    # Two containers of a pod can read one secret under one name.
+    RelationshipType.INJECTS.value: (KEY_AS_NAME, KEY_CONTAINER),
+    RelationshipType.DEFINES_ENV.value: (KEY_PROJECT,),
     # A handler that sends its body on with PUT and with POST has an edge of
     # its own for each method.
     RelationshipType.FLOWS_TO.value: ("via", "kind", "scope", KEY_HTTP_METHOD),
@@ -2260,6 +2424,11 @@ MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     # on its own edge alongside those identified requests.
     RelationshipType.READS_FROM.value: (KEY_HTTP_METHOD,),
     RelationshipType.WRITES_TO.value: (KEY_HTTP_METHOD,),
+    RelationshipType.ALTERS_TABLE.value: ("step",),
+    RelationshipType.READS_TABLE.value: (KEY_LINE, KEY_COL, "column"),
+    RelationshipType.WRITES_TABLE.value: (KEY_LINE, KEY_COL, "column"),
+    RelationshipType.READS_COLUMN.value: (KEY_LINE, KEY_COL),
+    RelationshipType.WRITES_COLUMN.value: (KEY_LINE, KEY_COL),
     # One edge per call/reference/instantiation site (issue #1522); a row
     # without a site lands on the pair's site-less edge (issue #2879).
     RelationshipType.CALLS.value: (KEY_LINE, KEY_COL),

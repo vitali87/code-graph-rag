@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from functools import lru_cache
+from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -443,7 +444,10 @@ class _ImportMapWalk:
         return None, branch_cut
 
 
-_MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.LEAN}
+_MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {
+    cs.SupportedLanguage.LEAN,
+    cs.SupportedLanguage.LUA,
+}
 
 
 def mark_js_ts_module_private(
@@ -456,7 +460,8 @@ def mark_js_ts_module_private(
     # in follow_reexports must tell a private declaration from an exported
     # one; the flag the node already carries is recorded where it can ask.
     # A Lean `private` declaration is likewise its own file's alone, which
-    # a name written in another file must not resolve to (issue #3838).
+    # a name written in another file must not resolve to (issue #3838). And a
+    # Lua chunk hands `require` only the value it returns.
     if language in _MODULE_PRIVATE_LANGUAGES and not is_exported:
         function_registry.mark_module_private(qualified_name)
 
@@ -858,6 +863,33 @@ def has_internal_linkage(props: Mapping[str, object]) -> bool:
 _MEMBER_NAME_FIELDS = (cs.FIELD_PROPERTY, cs.TS_PY_FIELD_ATTRIBUTE, cs.FIELD_FIELD)
 
 
+def go_instantiated_value(node: Node | None) -> Node | None:
+    """The name in a possible Go function value F[T] or pkg.F[T]."""
+    if node is None:
+        return None
+    if node.type == cs.TS_GO_INDEX_EXPRESSION:
+        base = node.child_by_field_name(cs.TS_GO_FIELD_OPERAND)
+        if base and base.type in (cs.TS_GO_IDENTIFIER, cs.TS_GO_SELECTOR_EXPRESSION):
+            return base
+    if node.type == cs.TS_GO_TYPE_INSTANTIATION_EXPRESSION:
+        return node.child_by_field_name(cs.FIELD_TYPE)
+    return None
+
+
+def go_instantiated_callee(call: Node) -> Node | None:
+    """The function name shared by the index and conversion parses (#3104).
+
+    Syntax alone cannot distinguish an instantiation from indexing a
+    slice or converting a value. Only a resolved function licenses a call.
+    """
+    if call.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION:
+        typ = call.child_by_field_name(cs.FIELD_TYPE)
+        if typ and typ.type == cs.TS_GO_GENERIC_TYPE:
+            return typ.child_by_field_name(cs.FIELD_TYPE)
+        return None
+    return go_instantiated_value(call.child_by_field_name(cs.FIELD_FUNCTION))
+
+
 def member_call_name(node: Node) -> Node | None:
     """The method name a member call invokes, or None for any other call."""
     # Java `method_invocation` / PHP `member_call_expression`: the call
@@ -867,23 +899,19 @@ def member_call_name(node: Node) -> Node | None:
     ):
         return name
     func = node.child_by_field_name(cs.FIELD_FUNCTION)
+    if node.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION or (
+        func and func.type == cs.TS_GO_INDEX_EXPRESSION
+    ):
+        func = go_instantiated_callee(node)
+        if func and func.type == cs.TS_GO_QUALIFIED_TYPE:
+            return func.child_by_field_name(cs.FIELD_NAME)
     if func is not None and func.type == cs.TS_GENERIC_FUNCTION:
         # Rust turbofish `x.parse::<u64>()`.
         func = func.child_by_field_name(cs.FIELD_FUNCTION)
     if func is None:
         return None
-    if func.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+    if func.type in cs.CSHARP_MEMBER_READS:
         return func.child_by_field_name(cs.FIELD_NAME)
-    if func.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
-        binding = next(
-            (
-                c
-                for c in func.children
-                if c.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION
-            ),
-            None,
-        )
-        return binding.child_by_field_name(cs.FIELD_NAME) if binding else None
     for field in _MEMBER_NAME_FIELDS:
         if (member := func.child_by_field_name(field)) is not None:
             return member
@@ -953,14 +981,54 @@ def get_query_cursor(query: Query) -> QueryCursor:
     return QueryCursor(query)
 
 
-def safe_decode_with_fallback(node: ASTNode | None, fallback: str = "") -> str:
+def safe_decode_with_fallback(
+    node: ASTNode | TreeSitterNodeProtocol | None, fallback: str = ""
+) -> str:
     return result if (result := safe_decode_text(node)) is not None else fallback
+
+
+def syntax_faults(root: Node) -> list[tuple[int, int]]:
+    """The row span of every ERROR and MISSING node: the count ranks retries
+    of a recovery, the rows tie a leftover fault to what caused it."""
+    faults: list[tuple[int, int]] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == cs.TS_ERROR or node.is_missing:
+            faults.append((node.start_point[0], node.end_point[0]))
+        if node.has_error:
+            stack.extend(node.children)
+    return faults
 
 
 def contains_node(parent: ASTNode, target: ASTNode) -> bool:
     return parent == target or any(
         contains_node(child, target) for child in parent.children
     )
+
+
+class NameBinding(NamedTuple):
+    """Where a local declaration says what a name is: a value, or a function
+    of that name declared nearer than one."""
+
+    start: int
+    end: int
+    is_value: bool = True
+
+
+type NameBindings = dict[str, list[NameBinding]]
+
+
+def names_a_value(bindings: NameBindings, name: str, at: int) -> bool:
+    """Whether `name` read at byte `at` is a local value.
+
+    The nearest declaration decides, and of two in one scope the later
+    starts later. A block's own function hides the parameter whose scope
+    starts where the block does.
+    """
+    covering = [b for b in bindings.get(name, ()) if b.start <= at < b.end]
+    nearest = max(covering, key=lambda b: (b.start, not b.is_value), default=None)
+    return nearest is not None and nearest.is_value
 
 
 def unparenthesized(node: Node | None) -> Node | None:
@@ -1897,41 +1965,29 @@ def dart_positional_parameter_slots(
     ], None
 
 
-def _js_ts_field_member_name(
-    node: ASTNode, language: cs.SupportedLanguage | None
-) -> str | None:
-    # The binding name of a JS/TS class-field arrow / fn-expr whose enclosing
-    # field definition holds it as its `value` (`helper = () => ...`), so the
-    # member is modelled as class_qn.helper. None for other languages/shapes.
-    if language not in cs.JS_TS_LANGUAGES:
-        return None
-    if node.type not in (cs.TS_ARROW_FUNCTION, cs.TS_FUNCTION_EXPRESSION):
-        return None
-    parent = node.parent
-    # `==` not `is`: py-tree-sitter returns a fresh Node wrapper on each access,
-    # so identity comparison always fails; Node equality compares the node id.
-    if parent is None or parent.child_by_field_name(cs.FIELD_VALUE) != node:
-        return None
-    name_node = parent.child_by_field_name(cs.FIELD_NAME)
-    if name_node is None or name_node.type not in (
-        cs.TS_IDENTIFIER,
-        cs.TS_PROPERTY_IDENTIFIER,
-    ):
-        return None
-    return safe_decode_text(name_node)
-
-
 def _method_end_line(node: ASTNode, language: cs.SupportedLanguage | None) -> int:
     if language == cs.SupportedLanguage.DART:
         from .dart import dart_definition_end_point
 
         return dart_definition_end_point(node)[0] + 1
-    return node.end_point[0] + 1
+    return _method_extent(node, language).end_point[0] + 1
+
+
+def _method_extent(node: ASTNode, language: cs.SupportedLanguage | None) -> ASTNode:
+    """The node that holds all of the method's code."""
+    if language == cs.SupportedLanguage.SYSTEMVERILOG and node.type in cs.SV_HEADERS:
+        # A header stands for its design unit, whose code comes after it.
+        return node.parent or node
+    return node
 
 
 def _resolve_method_name(
     method_node: ASTNode, language: cs.SupportedLanguage, skip_cpp_artifact_check: bool
 ) -> str | None:
+    if language == cs.SupportedLanguage.SYSTEMVERILOG:
+        from ..language_spec import systemverilog_name
+
+        return systemverilog_name(method_node)
     if language == cs.SupportedLanguage.CPP:
         from .cpp import utils as cpp_utils
 
@@ -1940,11 +1996,13 @@ def _resolve_method_name(
         # the shape check alone is decisive here. skip_cpp_artifact_check: the
         # orphan-ctor flush already ran the class-registry tiebreak (a zero-param
         # orphan ctor SHARES the artifact shape and must not be re-dropped here).
-        if not skip_cpp_artifact_check and cpp_utils.is_macro_invocation_artifact(
-            method_node
-        ):
-            return None
-        return cpp_utils.extract_function_name(method_node) or None
+        artifact = (
+            not skip_cpp_artifact_check
+            and cpp_utils.is_macro_invocation_artifact(method_node)
+        )
+        return (
+            None if artifact else cpp_utils.extract_function_name(method_node) or None
+        )
     if language == cs.SupportedLanguage.CSHARP:
         # Operators expose no `name` field (they would be dropped) and a
         # destructor's `name` field collides with the constructor; synthesize
@@ -1958,26 +2016,20 @@ def _resolve_method_name(
         from .dart import dart_get_name
 
         return dart_get_name(method_node) or None
-    if (method_name_node := method_node.child_by_field_name(cs.FIELD_NAME)) is None:
-        # A JS/TS class-field arrow / fn-expr (`helper = () => ...`) has no name
-        # field on the function node; take the binding name from the enclosing
-        # field definition so it is modelled as a member instead of dropped.
-        return _js_ts_field_member_name(method_node, language) or None
-    if (text := method_name_node.text) is None:
-        return None
-    return text.decode(cs.ENCODING_UTF8)
+    if language in cs.JS_TS_LANGUAGES:
+        from .js_ts.utils import arrow_binding_name, named_expression_binding
+
+        # Use the same bindings as the call pass, including field initializers.
+        if bound := named_expression_binding(method_node) or arrow_binding_name(
+            method_node
+        ):
+            return bound
+    return safe_decode_text(method_node.child_by_field_name(cs.FIELD_NAME))
 
 
-def _method_start_point(
-    method_node: ASTNode, language: cs.SupportedLanguage
-) -> tuple[int, int]:
-    if language == cs.SupportedLanguage.CSHARP:
-        # Skip a leading `#if [Attr] #endif` directive so the start line is the
-        # conditional attribute, not the `#if` line (matches Roslyn's span).
-        from .csharp import utils as csharp_utils
-
-        return csharp_utils.definition_start_point(method_node)
-    return method_node.start_point[0] + 1, method_node.start_point[1]
+def definition_start_point(node: ASTNode) -> tuple[int, int]:
+    """The 1-based line and 0-based column a declaration starts at."""
+    return node.start_point[0] + 1, node.start_point[1]
 
 
 def _method_is_property(
@@ -2206,6 +2258,16 @@ def _go_chain_return_props(method_node: ASTNode) -> PropertyDict:
     return {}
 
 
+def dart_chain_return_props(node: ASTNode) -> PropertyDict:
+    """The class a Dart call continues on, stored for the same reason."""
+    # Local import, like type_facts': the Dart helpers import this module.
+    from .dart.utils import dart_return_type_name
+
+    if chain := dart_return_type_name(node):
+        return {cs.KEY_CHAIN_RETURN_TYPE: chain}
+    return {}
+
+
 def _method_positional_params_props(
     method_node: ASTNode, language: cs.SupportedLanguage
 ) -> PropertyDict:
@@ -2249,6 +2311,8 @@ def _language_method_props(
             return {cs.KEY_IS_PROGRAM_MAIN: True}
     if language == cs.SupportedLanguage.GO:
         return _go_chain_return_props(method_node)
+    if language == cs.SupportedLanguage.DART:
+        return dart_chain_return_props(method_node)
     return {}
 
 
@@ -2263,11 +2327,18 @@ def _mark_registered_method(
 ) -> None:
     if is_property:
         function_registry.mark_property(method_qn)
+    if (
+        language == cs.SupportedLanguage.DART
+        and method_node.type == cs.TS_DART_SETTER_SIGNATURE
+    ):
+        function_registry.mark_setter(method_qn)
     if language in cs.JS_TS_LANGUAGES:
         if cs.TS_SET_ACCESSOR_KEYWORD in modifiers:
             function_registry.mark_setter(method_qn)
         if cs.TS_STATIC in modifiers:
             function_registry.mark_static(method_qn)
+    elif language == cs.SupportedLanguage.PYTHON and decorators:
+        function_registry.mark_python_accessor(method_qn, decorators)
     if _is_abstract_member(decorators, method_node, language):
         function_registry.mark_abstract(method_qn)
 
@@ -2285,8 +2356,26 @@ def _route_decorators(
     ]
 
 
-def ingest_method(
+def _method_modifiers(
     method_node: ASTNode,
+    language: cs.SupportedLanguage | None,
+    lang_queries: LanguageQueries | None,
+) -> tuple[list[str], list[str]]:
+    modifiers, decorators = (
+        extract_modifiers_and_decorators(method_node, lang_queries)
+        if lang_queries
+        else ([], [])
+    )
+    if (
+        language == cs.SupportedLanguage.DART
+        and method_node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES
+    ):
+        modifiers.append(cs.KEYWORD_CONSTRUCTOR)
+    return modifiers, decorators
+
+
+def ingest_method(
+    method_node: ASTNode,  # NOSONAR
     container_qn: str,
     container_type: cs.NodeLabel,
     ingestor: IngestorProtocol,
@@ -2306,6 +2395,7 @@ def ingest_method(
     pending_endpoints: list | None = None,
     type_fact_sink: list | None = None,
     parameter_type_sink: list | None = None,
+    generator: str | None = None,
     member_aliases: tuple[str, ...] = (),
     property_sink: list[tuple[str, str, list[str], PropertyDict]] | None = None,
 ) -> str | None:
@@ -2316,7 +2406,7 @@ def ingest_method(
     method_name = _resolve_method_name(method_node, language, skip_cpp_artifact_check)
     if method_name is None:
         return None
-    method_start_line, method_start_col = _method_start_point(method_node, language)
+    method_start_line, method_start_col = definition_start_point(method_node)
 
     # Every language's method branch converges here, so this is the one place
     # that sees a method name whatever route produced it (issue #1810). The
@@ -2334,12 +2424,7 @@ def ingest_method(
         file_path,
     )
 
-    decorators = []
-    modifiers = []
-    if lang_queries:
-        modifiers, decorators = extract_modifiers_and_decorators(
-            method_node, lang_queries
-        )
+    modifiers, decorators = _method_modifiers(method_node, language, lang_queries)
 
     # Local import breaks the export_detection -> cpp.utils -> utils cycle.
     from . import export_detection
@@ -2384,7 +2469,9 @@ def ingest_method(
         method_path if isinstance(method_path, str) else None,
     )
     method_props.update(fingerprint_props(method_node))
-    method_props.update(anchor_hash_props(method_node, decorators))
+    method_props.update(
+        anchor_hash_props(_method_extent(method_node, language), decorators)
+    )
     method_props.update(decorated_start_props(method_node))
 
     if (
@@ -2414,6 +2501,9 @@ def ingest_method(
     )
 
     logger.debug(logs.METHOD_FOUND.format(name=method_name, qn=method_qn))
+    if generator:
+        method_props[cs.KEY_GENERATED] = True
+        method_props[cs.KEY_GENERATOR] = generator
     ingestor.ensure_node_batch(cs.NodeLabel.METHOD, method_props)
     # AFTER the Method node is queued: a batch flush writes nodes before
     # relationships, and a HAS_PARAMETER whose owner is still pending would
@@ -2783,7 +2873,7 @@ def _name_span(node: Node, name: str) -> tuple[int, int] | None:
 
     # Not below the node: a JS/TS class-field arrow or function expression is
     # named by its ENCLOSING field definition (`greet = (n) => n`), and
-    # `_js_ts_field_member_name` reads the binding from there, so the
+    # `arrow_binding_name` reads the binding from there, so the
     # identifier sits above the node the caller passed. Walk out a bounded
     # distance rather than threading a node through every extraction branch --
     # a name that belongs to this definition is always within a step or two.
@@ -2791,7 +2881,11 @@ def _name_span(node: Node, name: str) -> tuple[int, int] | None:
     for _ in range(_NAME_SPAN_ANCESTOR_LIMIT):
         if ancestor is None:
             break
-        field = ancestor.child_by_field_name(cs.FIELD_NAME)
+        field = ancestor.child_by_field_name(
+            cs.FIELD_PROPERTY
+            if ancestor.type == cs.TS_JS_FIELD_DEFINITION
+            else cs.FIELD_NAME
+        )
         if field is not None and field.text == encoded:
             return field.start_byte, field.end_byte
         ancestor = ancestor.parent
@@ -2869,3 +2963,23 @@ def method_signature_arity(method_name: str) -> int | None:
         elif ch == "," and depth == 0:
             count += 1
     return count
+
+
+def nearest_qns(qns: set[str], anchor: str) -> set[str]:
+    """Those of `qns` that share the longest path with `anchor`.
+
+    Two projects of a repository may each declare the name; the one with the
+    longest common prefix is in the same project.
+    """
+    if len(qns) < 2:
+        return qns
+    parts = anchor.split(cs.SEPARATOR_DOT)
+    shared = {qn: _shared_segments(parts, qn) for qn in qns}
+    best = max(shared.values())
+    return {qn for qn, depth in shared.items() if depth == best}
+
+
+def _shared_segments(parts: list[str], qn: str) -> int:
+    theirs = qn.split(cs.SEPARATOR_DOT)
+    pairs = zip(parts, theirs, strict=False)
+    return sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], pairs))

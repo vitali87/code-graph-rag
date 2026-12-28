@@ -181,7 +181,8 @@ def is_commonjs_module(root: Node) -> bool:
 
 
 def commonjs_export_bindings(root: Node) -> dict[str, CommonjsBinding]:
-    """Each name a CommonJS module publishes, with the binding it stands for.
+    """Each name a CommonJS module publishes, with the binding it stands for,
+    `=` being the whole module's (`module.exports = Base`).
 
     Empty when the module writes its exports outside the modelled subset;
     see the module docstring.
@@ -929,10 +930,7 @@ class _Exports:
     def apply(self, publication: Node) -> None:
         if publication.type == cs.TS_EXPORT_STATEMENT:
             # TypeScript's `export = value` is `module.exports = value`.
-            value = _final_value(publication)
-            self._module_ref = self._object_of(value)
-            if (binding := _named_value(value)) is not None:
-                self._set(self._module_ref, cs.TS_EXPORT_ASSIGNMENT_TOKEN, binding)
+            self._module_ref = self._object_of(_final_value(publication))
         elif publication.type == cs.TS_CALL_EXPRESSION:
             self._call(publication)
         else:
@@ -976,11 +974,16 @@ class _Exports:
 
     def _object_of(self, value: Node | None) -> int:
         # The object a value evaluates to: the one `module.exports` or
-        # `exports` holds, else a new one holding an object literal's names.
+        # `exports` holds, else a new one holding an object literal's names,
+        # or under `=` the binding the value names, which a `require` of the
+        # whole module reads.
         if value is not None and _is_exports_object(value):
             if (owner := self._owner_of(value)) is not None:
                 return owner
-        self._objects.append(_object_names(value) or {})
+        names = _object_names(value) or {}
+        if (binding := _named_value(value)) is not None:
+            names[cs.TS_EXPORT_ASSIGNMENT_TOKEN] = binding
+        self._objects.append(names)
         return len(self._objects) - 1
 
     def _owner(self, target: Node) -> int | None:

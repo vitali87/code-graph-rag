@@ -158,8 +158,9 @@ JS_BUILTIN_PATTERNS: frozenset[str] = frozenset(
 
 # The JS/TS global namespace objects: values, but no call runs on one
 # (Greptile review on PR #3312).
+JS_GLOBAL_THIS = "globalThis"
 JS_GLOBAL_NAMESPACE_NAMES: frozenset[str] = frozenset(
-    {"Math", "JSON", "Reflect", "Intl", "Atomics", "globalThis", "console"}
+    {"Math", "JSON", "Reflect", "Intl", "Atomics", JS_GLOBAL_THIS, "console"}
 )
 # The JS/TS global values a module can name with no declaration or import:
 # `export default String;` exports one, and it outlives any edit to the
@@ -215,6 +216,9 @@ PY_MULTIPROCESSING_MOD = "multiprocessing"
 PY_MULTIPROCESSING_CONTEXT_CLASSES = frozenset({"BaseContext", "DefaultContext"})
 GO_ENV_GOTOOLCHAIN = "GOTOOLCHAIN"
 GO_ENV_GOTOOLCHAIN_LOCAL = "local"
+# The GOTOOLCHAIN values, alone or after a version and `+`, that have Go run a
+# newer toolchain a go.mod or go.work asks for.
+GO_TOOLCHAIN_SELECTS = frozenset({"auto", "path"})
 
 # Lua stdlib module names
 LUA_STDLIB_MODULES = frozenset(

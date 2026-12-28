@@ -44,6 +44,7 @@ from ..constants import (
     KEY_PROJECT_PREFIX,
     KEY_PROPS,
     KEY_PURGED,
+    KEY_RESOLUTION,
     KEY_ROOT_PATH,
     KEY_ROW_INDEX,
     KEY_RUN_ID,
@@ -59,6 +60,8 @@ from ..constants import (
     NODE_NAME_INDEXES,
     NODE_PATH_INDEXES,
     NODE_UNIQUE_CONSTRAINTS,
+    RESOLUTION_EVIDENCE,
+    RESOLUTION_RELATIONSHIPS,
     SEPARATOR_DOT,
 )
 from ..cypher_queries import (
@@ -829,15 +832,25 @@ class MemgraphIngestor:
         unconditional form keeps returning True for every caller that
         ignores the answer.
         """
+        from ..deployment.linking import active, refresh
+
         logger.info(f"--- Deleting project: {project_name} ---")
         self._site_indexes.clear()
         name_params: dict[str, PropertyValue] = {KEY_PROJECT_NAME: project_name}
+        if expected_root is not None and not self._project_has_root(
+            project_name, expected_root
+        ):
+            logger.info(ls.MG_PROJECT_NOT_DELETED.format(project_name=project_name))
+            return False
+        # The last manifest may be the one being deleted. Its host and
+        # database decisions join nodes belonging to other projects.
+        from ..messaging import linking
+
+        rules = linking.stored(self)
+        deployed = active(self)
         if expected_root is None:
             self._execute_query(CYPHER_DELETE_PROJECT, name_params)
         else:
-            if not self._project_has_root(project_name, expected_root):
-                logger.info(ls.MG_PROJECT_NOT_DELETED.format(project_name=project_name))
-                return False
             self._execute_query(
                 CYPHER_DELETE_PROJECT_IF_ROOT,
                 {
@@ -869,6 +882,10 @@ class MemgraphIngestor:
         # their edges above; drop the ones this project alone anchored.
         prune_unanchored_resources(self)
         self._execute_query(CYPHER_DELETE_ORPHAN_EXTERNAL_MODULES)
+        if rules.pop(project_name, None) is not None:
+            linking.refresh(self, self, rules)
+        if deployed:
+            refresh(self)
         logger.info(f"--- Project {project_name} deleted. ---")
         return True
 
@@ -1041,6 +1058,15 @@ class MemgraphIngestor:
         from_label, from_key, from_val = from_spec
         to_label, to_key, to_val = to_spec
         pattern = (from_label, from_key, rel_type, to_label, to_key)
+        # SET += (and the SQLite writer's json_patch) preserves omitted keys.
+        # When a second pass resolves the same site, replace the whole verdict.
+        if (
+            self._use_merge
+            and properties
+            and KEY_RESOLUTION in properties
+            and rel_type in RESOLUTION_RELATIONSHIPS
+        ):
+            properties = {**dict.fromkeys(RESOLUTION_EVIDENCE), **properties}
         self._rel_groups[pattern].append(
             RelBatchRow(from_val=from_val, to_val=to_val, props=properties or {})
         )

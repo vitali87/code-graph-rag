@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from tree_sitter import Node
 
@@ -22,12 +22,6 @@ if TYPE_CHECKING:
     from ...types_defs import ASTCacheProtocol
 
 
-class ClassContext(NamedTuple):
-    module_qn: str
-    target_class_name: str
-    root_node: Node
-
-
 def get_root_node_from_module_qn(
     module_qn: str,
     module_qn_to_file_path: dict[str, Path],
@@ -46,27 +40,6 @@ def get_root_node_from_module_qn(
     return root_node
 
 
-def get_class_context_from_qn(
-    class_qn: str,
-    module_qn_to_file_path: dict[str, Path],
-    ast_cache: ASTCacheProtocol,
-) -> ClassContext | None:
-    parts = class_qn.split(cs.SEPARATOR_DOT)
-    if len(parts) < 2:
-        return None
-
-    module_qn = cs.SEPARATOR_DOT.join(parts[:-1])
-    target_class_name = parts[-1]
-
-    root_node = get_root_node_from_module_qn(
-        module_qn, module_qn_to_file_path, ast_cache, min_parts=1
-    )
-    if root_node is None:
-        return None
-
-    return ClassContext(module_qn, target_class_name, root_node)
-
-
 def extract_package_name(package_node: ASTNode) -> str | None:
     if package_node.type != cs.TS_PACKAGE_DECLARATION:
         return None
@@ -79,6 +52,24 @@ def extract_package_name(package_node: ASTNode) -> str | None:
         ),
         None,
     )
+
+
+def declared_package(root: ASTNode) -> str:
+    for child in root.children:
+        if child.type == cs.TS_PACKAGE_DECLARATION:
+            return extract_package_name(child) or ""
+    return ""
+
+
+def package_member(package: str, name: str) -> str:
+    return f"{package}{cs.SEPARATOR_DOT}{name}" if package else name
+
+
+def package_member_key(package: str, name: str) -> str:
+    """What a file waiting for a type of its package waits on. The default
+    package's key starts with a dot, so it is no simple name: a file that
+    already declared `Helper` still offers it when its package goes."""
+    return f"{package}{cs.SEPARATOR_DOT}{name}"
 
 
 def _extract_superclass(class_node: ASTNode) -> str | None:
@@ -401,6 +392,14 @@ def _main_candidate_arity(node: ASTNode) -> int | None:
     return 1 if len(params) == 1 and _is_string_array_param(params[0]) else None
 
 
+def java_signature_nodes_accept(method: ASTNode, arg_count: int) -> bool:
+    """Whether a method declaration takes `arg_count` arguments."""
+    params = _formal_params(method)
+    if params and params[-1].type == cs.TS_SPREAD_PARAMETER:
+        return arg_count >= len(params) - 1
+    return arg_count == len(params)
+
+
 def _formal_params(node: ASTNode) -> list[ASTNode]:
     params_node = node.child_by_field_name(cs.TS_FIELD_PARAMETERS)
     if params_node is None:
@@ -467,20 +466,18 @@ def _is_string_array_param(param: ASTNode) -> bool:
         element = spread_element_type_node(param)
         return element is not None and _is_main_element_type(element)
     param_type = param.child_by_field_name(cs.TS_FIELD_TYPE)
-    dimensions = _dimension_count(
-        param.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS)
-    )
-    if param_type is not None and param_type.type == "array_type":
-        dimensions += _dimension_count(
+    dimensions = dimension_count(param.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS))
+    if param_type is not None and param_type.type == cs.TS_JAVA_ARRAY_TYPE:
+        dimensions += dimension_count(
             param_type.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS)
         )
-        param_type = param_type.child_by_field_name("element")
+        param_type = param_type.child_by_field_name(cs.TS_JAVA_FIELD_ELEMENT)
     return (
         dimensions == 1 and param_type is not None and _is_main_element_type(param_type)
     )
 
 
-def _dimension_count(dimensions: ASTNode | None) -> int:
+def dimension_count(dimensions: ASTNode | None) -> int:
     # Each `[` opens one dimension; annotations may sit between them
     # (`String @NonNull [] a`).
     if dimensions is None:
@@ -547,22 +544,23 @@ def extract_field_info(field_node: ASTNode) -> JavaFieldInfo:
     )
 
 
-def _java_cast_target_type(object_node: ASTNode) -> str | None:
-    # The target type of a cast receiver: unwrap a parenthesised wrapper to the
-    # cast_expression, read its `type` field, strip generic args so
-    # `((a.b.Reader<T>) x)` -> `a.b.Reader`. The package is KEPT so a qualified cast
-    # resolves to the right class (the resolver handles dotted/alternate-module
-    # names); stripping it would collapse it onto a same-package/imported same-leaf
-    # type. None when there is no cast type.
-    cast = object_node
-    while cast.type == cs.TS_PARENTHESIZED_EXPRESSION:
-        cast = next(
-            (c for c in cast.children if c.type not in cs.DELIMITER_TOKENS), None
+def unwrap_receiver(node: ASTNode | None) -> ASTNode | None:
+    """The receiver expression inside any parentheses, ignoring comments."""
+    while node is not None and node.type == cs.TS_PARENTHESIZED_EXPRESSION:
+        node = next(
+            (
+                child
+                for child in node.named_children
+                if child.type not in (cs.TS_LINE_COMMENT, cs.TS_BLOCK_COMMENT)
+            ),
+            None,
         )
-        if cast is None:
-            return None
-    if cast.type != cs.TS_JAVA_CAST_EXPRESSION:
-        return None
+    return node
+
+
+def _java_cast_target_type(cast: ASTNode) -> str | None:
+    # Keep the package so `((a.b.Reader<T>) x).read()` cannot resolve
+    # against a different Reader imported in the caller.
     type_node = cast.child_by_field_name(cs.FIELD_TYPE)
     if type_node is None:
         return None
@@ -573,25 +571,9 @@ def _java_cast_target_type(object_node: ASTNode) -> str | None:
     return base.strip() or None
 
 
-def _java_paren_receiver(object_node: ASTNode) -> str | None:
-    # A parenthesised NON-cast receiver `(reader).m()` (or nested `((reader))`):
-    # unwrap the parentheses and return the inner identifier/field-access text so the
-    # call resolves through that variable's type, instead of falling to the
-    # unqualified resolver and binding a same-named decoy. None when the inner
-    # expression is neither an identifier nor a field access.
-    node = object_node
-    while node.type == cs.TS_PARENTHESIZED_EXPRESSION:
-        node = next(
-            (c for c in node.children if c.type not in cs.DELIMITER_TOKENS), None
-        )
-        if node is None:
-            return None
-    if node.type in (cs.TS_IDENTIFIER, cs.TS_FIELD_ACCESS):
-        return safe_decode_text(node)
-    return None
-
-
-def _receiver_text(object_node: ASTNode) -> str | None:
+def _receiver_text(node: ASTNode) -> str | None:
+    if (object_node := unwrap_receiver(node)) is None:
+        return None
     match object_node.type:
         case cs.TS_THIS:
             return cs.TS_THIS
@@ -599,15 +581,8 @@ def _receiver_text(object_node: ASTNode) -> str | None:
             return cs.TS_SUPER
         case cs.TS_IDENTIFIER | cs.TS_FIELD_ACCESS:
             return safe_decode_text(object_node)
-        case cs.TS_PARENTHESIZED_EXPRESSION | cs.TS_JAVA_CAST_EXPRESSION:
-            # A cast receiver `((T) x).m()`: the cast's target type is the
-            # receiver type, so m resolves on T. A parenthesised non-cast receiver
-            # `(reader).m()` keeps its inner identifier/field-access receiver.
-            # Without this the call falls to the unqualified path and never finds
-            # a cross-file/sibling T or the variable's type.
-            return _java_cast_target_type(object_node) or _java_paren_receiver(
-                object_node
-            )
+        case cs.TS_JAVA_CAST_EXPRESSION:
+            return _java_cast_target_type(object_node)
     return None
 
 
@@ -659,13 +634,9 @@ def extract_method_call_info(call_node: ASTNode) -> JavaMethodCallInfo | None:
     if object_node := call_node.child_by_field_name(cs.TS_FIELD_OBJECT):
         obj = _receiver_text(object_node)
 
-    arguments = 0
-    if args_node := call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS):
-        arguments = sum(
-            1 for child in args_node.children if child.type not in cs.DELIMITER_TOKENS
-        )
-
-    return JavaMethodCallInfo(name=name, object=obj, arguments=arguments)
+    return JavaMethodCallInfo(
+        name=name, object=obj, arguments=argument_count(call_node)
+    )
 
 
 def enum_constants(enum_node: ASTNode) -> list[ASTNode]:
@@ -733,16 +704,21 @@ def this_constructor_invocation(ctor_node: ASTNode) -> ASTNode | None:
     return first if keyword is not None and keyword.type == cs.TS_THIS else None
 
 
-def argument_count(node: ASTNode) -> int:
+def argument_nodes(node: ASTNode) -> list[ASTNode]:
+    """The arguments a call or creation writes, in order."""
     # A comment between arguments is a named child of the list, not an argument.
     args_node = node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
     if args_node is None:
-        return 0
-    return sum(
-        1
+        return []
+    return [
+        child
         for child in args_node.named_children
         if child.type not in (cs.TS_LINE_COMMENT, cs.TS_BLOCK_COMMENT)
-    )
+    ]
+
+
+def argument_count(node: ASTNode) -> int:
+    return len(argument_nodes(node))
 
 
 def accepts_argument_count(callable_node: ASTNode, arg_count: int) -> bool:

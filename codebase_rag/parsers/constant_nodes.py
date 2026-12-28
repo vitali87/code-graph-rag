@@ -1,16 +1,8 @@
-"""What a module DECLARES as a named constant (issue #1806).
+"""Named constants declared at module scope and on types (issue #1806).
 
-Python only in this stage, and MODULE SCOPE only. A class-level member is
-already a `Field` (issue #1805) including a Java `static final`, which carries
-its `static`/`final` modifiers; emitting a `Constant` for the same declaration
-would put two labels on one qualified name. The `const`/`static` forms of Go,
-Rust, C# and the rest follow in a later PR, once the owner has settled whether
-a class member should carry both labels.
-
-A language with no enumerator here declares nothing, which means "NOT COVERED",
-never "this language has no constants" -- the same contract `field_nodes.py`
-states. Reading an empty list as an answer about the source is the error the
-wording exists to prevent.
+The field and constant groups are independent. With both enabled, a Java
+static final field has both labels under the same qualified name. A language
+without an enumerator is not covered.
 
 Python has no `const` keyword, so the enumerator is a naming heuristic plus an
 explicit `Final` annotation. Measured on this repo by the issue's author:
@@ -21,13 +13,23 @@ ones**, so the convention is followed closely enough to key on.
 from __future__ import annotations
 
 import re
+from collections.abc import Container, Iterator
 from typing import NamedTuple
 
 from tree_sitter import Node
 
 from .. import constants as cs
 from ..services import IngestorProtocol
-from .utils import safe_decode_text
+from .cpp.utils import extract_namespace_path
+from .definition_docstring import extract_definition_docstring
+from .field_nodes import (
+    _ts_annotation_text,
+    _type_text,
+    dart_field_type,
+    java_field_declarators,
+)
+from .js_ts.commonjs_exports import _pattern_identifiers
+from .utils import safe_decode_text, safe_decode_with_fallback
 
 # `MAX`, `MAX_SIZE`, `HTTP2_PREFACE`. A single leading uppercase letter, then
 # uppercase, digits and underscores only -- so `Config` and `maxSize` are not
@@ -87,20 +89,426 @@ class DeclaredConstant(NamedTuple):
     # truncated literal reads as a complete one, which is wrong in the
     # reassuring direction.
     value: str | None
-    node: Node
+    node: Node | None
+    docstring: str | None = None
+    # The namespaces around it in its file, written as in the names of the
+    # functions beside it, so `a::MAX` and `b::MAX` stay two constants.
+    namespace: str | None = None
 
 
 def declared_constants(
     module_root: Node, language: cs.SupportedLanguage | None
 ) -> list[DeclaredConstant]:
-    """Per-language dispatch over a MODULE root node.
-
-    Only Python is covered in this stage. Every other language returns `[]`,
-    which means "NOT COVERED" and never "this module declares no constants".
-    """
+    """Only direct declarations. Never descend into function or block scope."""
     if language == cs.SupportedLanguage.PYTHON:
         return python_declared_constants(module_root)
+    if language == cs.SupportedLanguage.GO:
+        return list(_go_constants(module_root))
+    if language == cs.SupportedLanguage.RUST:
+        return list(_rust_constants(module_root))
+    if language == cs.SupportedLanguage.PHP:
+        return list(_php_constants(module_root))
+    if language == cs.SupportedLanguage.DART:
+        return list(_dart_constants(module_root, member=False))
+    if language == cs.SupportedLanguage.SCALA:
+        return list(_scala_constants(module_root))
+    if language == cs.SupportedLanguage.JULIA:
+        return list(_julia_constants(module_root))
+    if language == cs.SupportedLanguage.LUA:
+        return list(_lua_constants(module_root))
+    if language is not None and language in cs.C_FAMILY_LANGUAGES:
+        return list(_c_family_constants(module_root, language, member=False))
+    if language is not None and language in cs.JS_TS_LANGUAGES:
+        return list(_js_ts_constants(module_root, language))
     return []
+
+
+def _constant(
+    statement: Node,
+    name: Node,
+    type_name: str | None,
+    value: Node | None,
+    doc: str | None,
+    namespace: str | None = None,
+) -> DeclaredConstant:
+    return DeclaredConstant(
+        safe_decode_with_fallback(name),
+        name.start_point.row + 1,
+        name.start_point.column,
+        type_name,
+        _value_text(value),
+        statement,
+        doc,
+        namespace,
+    )
+
+
+def _go_constants(root: Node) -> Iterator[DeclaredConstant]:
+    for group in root.named_children:
+        if group.type == cs.TS_GO_CONST_DECLARATION:
+            yield from _go_group_constants(group)
+
+
+def _go_group_constants(group: Node) -> Iterator[DeclaredConstant]:
+    shared = extract_definition_docstring(group, cs.SupportedLanguage.GO)
+    type_name = None
+    for spec in group.named_children:
+        if spec.type != cs.TS_GO_CONST_SPEC:
+            continue
+        own = extract_definition_docstring(spec, cs.SupportedLanguage.GO)
+        doc = "\n\n".join(text for text in (shared, own) if text) or None
+        # An omitted expression list repeats the preceding spec's type.
+        # Keep the source value absent: iota can change on every line.
+        values: list[Node] = []
+        if expressions := spec.child_by_field_name(cs.FIELD_VALUE):
+            type_name = _type_text(spec.child_by_field_name(cs.FIELD_TYPE))
+            values = _without_comments(expressions)
+        names = [
+            n
+            for n in spec.children_by_field_name(cs.FIELD_NAME)
+            if n.type == cs.TS_GO_IDENTIFIER
+        ]
+        for name, value in _paired(names, values):
+            if not name.is_missing and safe_decode_text(name) != cs.GO_BLANK_IDENTIFIER:
+                yield _constant(spec, name, type_name, value, doc)
+
+
+def _without_comments(parent: Node) -> list[Node]:
+    return [child for child in parent.named_children if child.type != cs.TS_COMMENT]
+
+
+def _paired(
+    names: list[Node], values: list[Node]
+) -> Iterator[tuple[Node, Node | None]]:
+    # One value for several names (a call's results) is no one name's own.
+    if len(names) == len(values):
+        yield from zip(names, values, strict=True)
+    else:
+        yield from ((name, None) for name in names)
+
+
+def _rust_constants(root: Node) -> Iterator[DeclaredConstant]:
+    for item in root.named_children:
+        if item.type not in (cs.TS_RS_CONST_ITEM, cs.TS_RS_STATIC_ITEM):
+            continue
+        if any(c.type == cs.TS_RS_MUTABLE_SPECIFIER for c in item.named_children):
+            continue
+        name = item.child_by_field_name(cs.FIELD_NAME)
+        if (
+            name is None
+            or name.is_missing
+            or safe_decode_text(name) == cs.CHAR_UNDERSCORE
+        ):
+            continue
+        yield _constant(
+            item,
+            name,
+            _type_text(item.child_by_field_name(cs.FIELD_TYPE)),
+            item.child_by_field_name(cs.FIELD_VALUE),
+            extract_definition_docstring(item, cs.SupportedLanguage.RUST),
+        )
+
+
+def _js_ts_constants(
+    root: Node, language: cs.SupportedLanguage
+) -> Iterator[DeclaredConstant]:
+    for outer in root.named_children:
+        if (statement := _js_const_statement(outer)) is None:
+            continue
+        doc = extract_definition_docstring(statement, language)
+        for binding in statement.named_children:
+            if binding.type == cs.TS_VARIABLE_DECLARATOR:
+                yield from _js_binding_constants(binding, doc)
+
+
+def _js_const_statement(outer: Node) -> Node | None:
+    """The `const` declaration a module-level statement is or wraps."""
+    statement: Node | None = outer
+    if outer.type == cs.TS_EXPORT_STATEMENT:
+        statement = outer.child_by_field_name(cs.FIELD_DECLARATION)
+    if statement is not None and statement.type == cs.TS_AMBIENT_DECLARATION:
+        statement = _child(statement, cs.TS_LEXICAL_DECLARATION)
+    if statement is None or statement.type != cs.TS_LEXICAL_DECLARATION:
+        return None
+    kind = statement.child_by_field_name(cs.FIELD_KIND)
+    return statement if kind is not None and kind.type == cs.JS_CONST_KEYWORD else None
+
+
+def _js_binding_constants(binding: Node, doc: str | None) -> Iterator[DeclaredConstant]:
+    target = binding.child_by_field_name(cs.FIELD_NAME)
+    # A destructuring pattern's initializer and annotation describe
+    # the entire object, not any one of the names it binds.
+    direct = target is not None and target.type == cs.TS_IDENTIFIER
+    value = binding.child_by_field_name(cs.FIELD_VALUE) if direct else None
+    type_name = _ts_annotation_text(binding) if direct else None
+    for name in _pattern_identifiers(target):
+        if not name.is_missing:
+            yield _constant(binding, name, type_name, value, doc)
+
+
+def _java_constants(owner: Node) -> Iterator[DeclaredConstant]:
+    for field, declarator in java_field_declarators(owner):
+        if not field.is_static or (
+            field.node.type != cs.TS_JAVA_CONSTANT_DECLARATION
+            and cs.JAVA_MODIFIER_FINAL not in field.modifiers
+        ):
+            continue
+        yield DeclaredConstant(
+            field.name,
+            field.start_line,
+            field.start_col,
+            field.type_name,
+            _value_text(declarator.child_by_field_name(cs.FIELD_VALUE)),
+            field.node,
+            extract_definition_docstring(field.node, cs.SupportedLanguage.JAVA),
+        )
+
+
+def _child(parent: Node, kind: str) -> Node | None:
+    return next((c for c in parent.named_children if c.type == kind), None)
+
+
+def _after_name(name: Node) -> Node | None:
+    """An initializer that has no value field in its grammar."""
+    value = name.next_named_sibling
+    while value is not None and value.type == cs.TS_COMMENT:
+        value = value.next_named_sibling
+    return value
+
+
+def _php_constants(
+    scope: Node, namespace: str | None = None
+) -> Iterator[DeclaredConstant]:
+    for statement in scope.named_children:
+        # `namespace App { ... }` holds its declarations; `namespace App;`
+        # stands beside them and is no part of their names.
+        if (
+            statement.type == cs.TS_PHP_NAMESPACE_DEFINITION
+            and (body := statement.child_by_field_name(cs.FIELD_BODY)) is not None
+        ):
+            name = statement.child_by_field_name(cs.FIELD_NAME)
+            yield from _php_constants(body, safe_decode_text(name) if name else None)
+            continue
+        if statement.type != cs.TS_PHP_CONST_DECLARATION:
+            continue
+        doc = extract_definition_docstring(statement, cs.SupportedLanguage.PHP)
+        type_name = _type_text(statement.child_by_field_name(cs.FIELD_TYPE))
+        for entry in statement.named_children:
+            if entry.type == cs.TS_PHP_CONST_ELEMENT and (
+                name := _child(entry, cs.TS_PHP_NAME)
+            ):
+                yield _constant(
+                    statement, name, type_name, _after_name(name), doc, namespace
+                )
+
+
+def _csharp_constants(body: Node) -> Iterator[DeclaredConstant]:
+    for field in body.named_children:
+        if field.type != cs.TS_CSHARP_FIELD_DECLARATION or not any(
+            c.type == cs.TS_CSHARP_MODIFIER
+            and safe_decode_text(c) == cs.CSHARP_CONST_MODIFIER
+            for c in field.named_children
+        ):
+            continue
+        declaration = _child(field, cs.TS_CSHARP_VARIABLE_DECLARATION)
+        if declaration is None:
+            continue
+        doc = extract_definition_docstring(field, cs.SupportedLanguage.CSHARP)
+        type_name = _type_text(declaration.child_by_field_name(cs.FIELD_TYPE))
+        for binding in declaration.named_children:
+            if binding.type == cs.TS_CSHARP_VARIABLE_DECLARATOR and (
+                name := binding.child_by_field_name(cs.FIELD_NAME)
+            ):
+                yield _constant(field, name, type_name, _after_name(name), doc)
+
+
+def _dart_constants(scope: Node, *, member: bool) -> Iterator[DeclaredConstant]:
+    read = _dart_member_entries if member else _dart_module_entries
+    for statement in scope.named_children:
+        entries, type_name = read(statement)
+        if entries is None or entries.type != cs.TS_DART_STATIC_FINAL_DECLARATION_LIST:
+            continue
+        doc = extract_definition_docstring(statement, cs.SupportedLanguage.DART)
+        for binding in entries.named_children:
+            if binding.type == cs.TS_DART_STATIC_FINAL_DECLARATION and (
+                name := _child(binding, cs.TS_DART_IDENTIFIER)
+            ):
+                yield _constant(statement, name, type_name, _after_name(name), doc)
+
+
+def _dart_member_entries(statement: Node) -> tuple[Node | None, str | None]:
+    # Inside a class the declaration owns the marker, optional type and list.
+    kinds = {c.type for c in statement.children}
+    if (
+        statement.type != cs.TS_DART_DECLARATION
+        or cs.TS_STATIC not in kinds
+        or kinds.isdisjoint((cs.TS_DART_CONST_BUILTIN, cs.TS_DART_FINAL_BUILTIN))
+    ):
+        return None, None
+    return (
+        _child(statement, cs.TS_DART_STATIC_FINAL_DECLARATION_LIST),
+        dart_field_type(statement.children),
+    )
+
+
+def _dart_module_entries(statement: Node) -> tuple[Node | None, str | None]:
+    # At module level the three are siblings.
+    if statement.type != cs.TS_DART_CONST_BUILTIN:
+        return None, None
+    entries = statement.next_named_sibling
+    annotation = []
+    while entries is not None and entries.type in cs.DART_CONSTANT_TYPE_PARTS:
+        annotation.append(entries)
+        entries = entries.next_named_sibling
+    return entries, dart_field_type(annotation)
+
+
+def _scala_constants(scope: Node) -> Iterator[DeclaredConstant]:
+    for declaration in scope.named_children:
+        if declaration.type != cs.TS_SCALA_VAL_DEFINITION:
+            continue
+        modifiers = _child(declaration, cs.TS_MODIFIERS)
+        if modifiers is None or not any(
+            c.type == cs.SCALA_FINAL for c in modifiers.children
+        ):
+            continue
+        name = declaration.child_by_field_name(cs.FIELD_PATTERN)
+        if name is not None and name.type == cs.TS_SCALA_IDENTIFIER:
+            yield _constant(
+                declaration,
+                name,
+                _type_text(declaration.child_by_field_name(cs.FIELD_TYPE)),
+                declaration.child_by_field_name(cs.FIELD_VALUE),
+                extract_definition_docstring(declaration, cs.SupportedLanguage.SCALA),
+            )
+
+
+def _julia_constants(root: Node) -> Iterator[DeclaredConstant]:
+    for statement in root.named_children:
+        if statement.type != "const_statement":
+            continue
+        assignment = _child(statement, cs.TS_JULIA_ASSIGNMENT)
+        if assignment is None or assignment.named_child_count < 3:
+            continue
+        name = assignment.named_children[0]
+        type_name = None
+        if name.type == cs.TS_JULIA_TYPED_EXPRESSION and name.named_child_count == 2:
+            type_name = _type_text(name.named_children[1])
+            name = name.named_children[0]
+        if name.type == cs.TS_JULIA_IDENTIFIER:
+            yield _constant(
+                statement, name, type_name, assignment.named_children[-1], None
+            )
+
+
+def _lua_constants(root: Node) -> Iterator[DeclaredConstant]:
+    for statement in root.named_children:
+        if statement.type != cs.TS_LUA_VARIABLE_DECLARATION:
+            continue
+        assignment = _child(statement, cs.TS_LUA_ASSIGNMENT_STATEMENT)
+        if assignment is None:
+            continue
+        targets = _child(assignment, cs.TS_LUA_VARIABLE_LIST)
+        expressions = _child(assignment, cs.TS_LUA_EXPRESSION_LIST)
+        if targets is None or expressions is None:
+            continue
+        doc = extract_definition_docstring(statement, cs.SupportedLanguage.LUA)
+        names = [c for c in targets.named_children if c.type == cs.TS_LUA_IDENTIFIER]
+        for name, value in _paired(names, _without_comments(expressions)):
+            if _is_lua_const(name):
+                yield _constant(statement, name, None, value, doc)
+
+
+def _is_lua_const(name: Node) -> bool:
+    """Whether the variable is marked `<const>`."""
+    attr = _after_name(name)
+    return (
+        attr is not None
+        and attr.type == cs.TS_ATTRIBUTE
+        and safe_decode_text(_child(attr, cs.TS_LUA_IDENTIFIER))
+        == cs.LUA_CONST_ATTRIBUTE
+    )
+
+
+def _c_family_constants(
+    scope: Node, language: cs.SupportedLanguage, *, member: bool
+) -> Iterator[DeclaredConstant]:
+    pending = list(reversed(scope.named_children))
+    while pending:
+        declaration = pending.pop()
+        if declaration.type in cs.CPP_CONSTANT_CONTAINER_TYPES:
+            pending.extend(reversed(declaration.named_children))
+        elif _is_c_family_constant(declaration, member):
+            yield from _c_family_bindings(declaration, language, member)
+
+
+def _has_specifier(declaration: Node, kind: str, words: Container[str | None]) -> bool:
+    return any(
+        c.type == kind and safe_decode_text(c) in words
+        for c in declaration.named_children
+    )
+
+
+def _is_c_family_constant(declaration: Node, member: bool) -> bool:
+    return (
+        declaration.type in (cs.TS_CPP_DECLARATION, cs.TS_CPP_FIELD_DECLARATION)
+        and _has_specifier(
+            declaration, cs.TS_CPP_TYPE_QUALIFIER, cs.CPP_CONSTANT_QUALIFIERS
+        )
+        and (
+            not member
+            or _has_specifier(
+                declaration, cs.TS_CPP_STORAGE_CLASS_SPECIFIER, (cs.CPP_KEYWORD_STATIC,)
+            )
+        )
+    )
+
+
+def _c_family_bindings(
+    declaration: Node, language: cs.SupportedLanguage, member: bool
+) -> Iterator[DeclaredConstant]:
+    doc = extract_definition_docstring(declaration, language)
+    type_name = _type_text(declaration.child_by_field_name(cs.FIELD_TYPE))
+    # A member's class already names the namespaces around it.
+    path = [] if member else extract_namespace_path(declaration)
+    namespace = cs.SEPARATOR_DOT.join(path) or None
+    for declarator in declaration.children_by_field_name(cs.FIELD_DECLARATOR):
+        # In 'const int *p', const qualifies the pointee, not p.
+        # Restrict this to simple bindings, excluding functions too.
+        if declarator.type == cs.TS_CPP_INIT_DECLARATOR:
+            name = declarator.child_by_field_name(cs.FIELD_DECLARATOR)
+            if name is not None and name.type == cs.TS_CPP_IDENTIFIER:
+                value = declarator.child_by_field_name(cs.FIELD_VALUE)
+                yield _constant(declaration, name, type_name, value, doc, namespace)
+        elif member and declarator.type == cs.TS_CPP_FIELD_IDENTIFIER:
+            value = _after_name(declarator)
+            if value is not None and value.type == cs.TS_CPP_FIELD_IDENTIFIER:
+                value = None
+            yield _constant(declaration, declarator, type_name, value, doc)
+
+
+def _member_constants(
+    owner: Node, language: cs.SupportedLanguage
+) -> Iterator[DeclaredConstant]:
+    if language == cs.SupportedLanguage.JAVA:
+        yield from _java_constants(owner)
+        return
+    body = owner.child_by_field_name(cs.FIELD_BODY)
+    if body is None:
+        return
+    if language == cs.SupportedLanguage.CSHARP:
+        yield from _csharp_constants(body)
+    elif language == cs.SupportedLanguage.PHP:
+        yield from _php_constants(body)
+    elif language == cs.SupportedLanguage.DART:
+        yield from _dart_constants(body, member=True)
+    elif language == cs.SupportedLanguage.CPP:
+        yield from _c_family_constants(body, language, member=True)
+    elif (
+        language == cs.SupportedLanguage.SCALA
+        and owner.type == cs.TS_SCALA_OBJECT_DEFINITION
+    ):
+        yield from _scala_constants(body)
 
 
 def python_declared_constants(root: Node) -> list[DeclaredConstant]:
@@ -170,7 +578,7 @@ def _python_constants(assignment: Node) -> list[DeclaredConstant]:
     # The annotation belongs to the outermost target; a chained assignment
     # cannot carry one (`A: int = B = 1` is a syntax error), so reading it
     # from `assignment` is correct for both shapes.
-    value = _value_text(current)
+    value = _value_text(current.child_by_field_name(cs.FIELD_RIGHT))
     out: list[DeclaredConstant] = []
     for left in names:
         constant = _python_constant(assignment, left, value)
@@ -229,14 +637,13 @@ def _type_name(annotation: str | None) -> str | None:
     return annotation
 
 
-def _value_text(assignment: Node) -> str | None:
+def _value_text(right: Node | None) -> str | None:
     """The right-hand side as written and stripped, capped by length.
 
     Over the cap the value is recorded as ABSENT rather than truncated: a
     generated lookup table can be megabytes on one line, and a truncated
     literal is indistinguishable from a complete one to every later reader.
     """
-    right = assignment.child_by_field_name(cs.FIELD_RIGHT)
     if right is None:
         return None
     text = safe_decode_text(right)
@@ -277,22 +684,52 @@ def emit_declared_constants(
     module_root: Node,
     language: cs.SupportedLanguage | None,
     module_props: dict,
+    *,
+    owner_label: cs.NodeLabel = cs.NodeLabel.MODULE,
+    owner_qn: str | None = None,
 ) -> int:
-    """Constant nodes and DEFINES_CONSTANT edges for one module.
+    """Constant nodes and DEFINES_CONSTANT edges for one module or class.
 
-    Returns the count. Must be called AFTER the Module node is queued: a batch
+    Returns the count. Must be called AFTER the owner node is queued: a batch
     flush writes nodes before relationships, so an edge emitted first could
     match nothing (#1891's CodeRabbit finding at the method site).
     """
     rel_gate = getattr(ingestor, "rel_enabled", None)
     if callable(rel_gate) and not rel_gate(cs.RelationshipType.DEFINES_CONSTANT):
         return 0
-    declared = declared_constants(module_root, language)
+    declared = (
+        list(_member_constants(module_root, language))
+        if owner_label != cs.NodeLabel.MODULE and language is not None
+        else declared_constants(module_root, language)
+    )
+    return emit_constant_rows(
+        ingestor,
+        sink,
+        module_qn,
+        declared,
+        module_props,
+        owner_label=owner_label,
+        owner_qn=owner_qn,
+    )
+
+
+def emit_constant_rows(
+    ingestor: IngestorProtocol,
+    sink: list[PendingConstantType] | None,
+    module_qn: str,
+    declared: list[DeclaredConstant],
+    module_props: dict,
+    *,
+    owner_label: cs.NodeLabel = cs.NodeLabel.MODULE,
+    owner_qn: str | None = None,
+) -> int:
+    """Write declarations from a Python tree or the engine's earlier Go read."""
     if not declared:
         return 0
     path = module_props.get(cs.KEY_PATH)
     absolute_path = module_props.get(cs.KEY_ABSOLUTE_PATH)
-    owner = (cs.NodeLabel.MODULE.value, cs.KEY_QUALIFIED_NAME, module_qn)
+    owner_qn = owner_qn or module_qn
+    owner = (owner_label.value, cs.KEY_QUALIFIED_NAME, owner_qn)
     # A repeated declaration (`THING: A = A()` then `THING = 1`) is ONE node:
     # the writes MERGE on the qualified name. But the merge is ADDITIVE, so
     # emitting both rows left the node carrying `type_name` from the first and
@@ -304,7 +741,10 @@ def emit_declared_constants(
     # then genuinely clears rather than leaving the earlier one showing.
     final: dict[str, DeclaredConstant] = {}
     for constant in declared:
-        final[f"{module_qn}{cs.SEPARATOR_DOT}{constant.name}"] = constant
+        if not constant.name:
+            continue
+        parts = (owner_qn, constant.namespace, constant.name)
+        final[cs.SEPARATOR_DOT.join(part for part in parts if part)] = constant
     for constant_qn, constant in final.items():
         ingestor.ensure_node_batch(
             cs.NodeLabel.CONSTANT,
@@ -341,6 +781,8 @@ def _constant_props(
         props[cs.KEY_ABSOLUTE_PATH] = absolute_path
     if constant.type_name:
         props[cs.KEY_TYPE_NAME] = constant.type_name
+    if constant.docstring:
+        props[cs.KEY_DOCSTRING] = constant.docstring
     if constant.value:
         props[cs.KEY_VALUE] = constant.value
     return props

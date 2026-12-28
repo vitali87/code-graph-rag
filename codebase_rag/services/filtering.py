@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from ..capture import CaptureSelection
 from ..constants import NodeLabel, RelationshipType
 from ..types_defs import PropertyDict, PropertyParams, PropertyValue, ResultRow
@@ -13,9 +15,12 @@ class FilteringIngestor:
     def __init__(self, inner: IngestorProtocol, selection: CaptureSelection) -> None:
         self._inner = inner
         self._selection = selection
+        self.observe_node: Callable[[str, PropertyDict], None] | None = None
 
     def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
         if self._selection.node_enabled(NodeLabel(label)):
+            if self.observe_node is not None:
+                self.observe_node(label, properties)
             self._inner.ensure_node_batch(label, properties)
 
     def ensure_relationship_batch(

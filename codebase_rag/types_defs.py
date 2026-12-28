@@ -455,6 +455,7 @@ class OverloadSignature(NamedTuple):
 
 
 class FunctionRegistryTrieProtocol(Protocol):
+    def __len__(self) -> int: ...
     def __contains__(self, qualified_name: QualifiedName) -> bool: ...
     def __getitem__(self, qualified_name: QualifiedName) -> NodeType: ...
 
@@ -507,6 +508,8 @@ class FunctionRegistryTrieProtocol(Protocol):
         self, qualified_name: QualifiedName, language: SupportedLanguage
     ) -> bool: ...
 
+    def register_source(self, qualified_name: QualifiedName, path: str) -> None: ...
+
     def mark_language(
         self, qualified_name: QualifiedName, language: SupportedLanguage
     ) -> None: ...
@@ -554,6 +557,14 @@ class FunctionRegistryTrieProtocol(Protocol):
     def is_property(self, qualified_name: QualifiedName) -> bool: ...
 
     def property_names(self) -> set[str]: ...
+
+    def mark_python_accessor(
+        self, qualified_name: QualifiedName, decorators: Iterable[str]
+    ) -> None: ...
+
+    def python_property_target(
+        self, qualified_name: QualifiedName, role: str
+    ) -> QualifiedName | None: ...
 
     def mark_setter(self, qualified_name: QualifiedName) -> None: ...
 
@@ -823,11 +834,13 @@ class JavaSupertypes(NamedTuple):
 
 class JavaCandidateLookups(NamedTuple):
     """What ranking reads from a Java overload's declaration, only when a
-    parameter calls for it: the type variables it may name, and the types its
-    parameters name as its own file resolves them (None where unsure)."""
+    parameter calls for it: the type variables it may name, the types its
+    parameters name as its own file resolves them (None where unsure), and
+    what the element type of its trailing `T...` widens to."""
 
     type_variables: Callable[[str], frozenset[str]]
     parameter_types: Callable[[str], tuple[str | None, ...]]
+    tail_supertypes: Callable[[str], JavaSupertypes]
 
 
 class JavaMethodInfo(TypedDict):
@@ -1147,26 +1160,15 @@ class JsTsClaim(NamedTuple):
     module_qn: str
 
 
-class JsTsPrototypeLink(NamedTuple):
-    """A prototype link a JS/TS file writes (`Child.prototype =
-    Object.create(Parent.prototype)`): both constructors' qualified names and
-    where the parent is written."""
-
-    child: str
-    parent: str
-    site: tuple[int, int, int, int]
-
-
 class JsTsExtras(NamedTuple):
     """The tables pass 2's module extras fill for one JS/TS file: the
     definition a direct `module.exports = function ...` exports, the label
-    and name of each one an invoked direct export calls at load, the
-    definition the ESM default export names, and the prototype links."""
+    and name of each one an invoked direct export calls at load, and the
+    definition the ESM default export names."""
 
     direct_export: str | None
     load_calls: Sequence[tuple[str, str]]
     default_export: str | None
-    prototype_links: Sequence[JsTsPrototypeLink]
 
 
 class JsTsParentRef(NamedTuple):
@@ -1391,25 +1393,23 @@ class GoProjectIndex(NamedTuple):
     builds: GoBuilds
 
 
-class TsconfigRules(NamedTuple):
-    """One tsconfig or jsconfig file as JS/TS module resolution reads it: its
-    path from the root, its folder as a path prefix from the root (empty at
-    the root), and its own `paths` aliases, each a match prefix, a target
-    prefix from the root and whether it is a wildcard.
+# The prefix a specifier starts with, or the whole of one, the path it stands
+# for and whether it is a prefix.
+type TsAlias = tuple[str, str, bool]
 
-    A folder's `baseUrl` and `customConditions` come from the first file
-    found in it, by its path (`governs_base_url`, `governs_conditions`, the
-    two always alike). Only that file's are read, each through `extends`:
-    `base_url` is a path prefix from the root, or None where no file of the
-    chain sets one as a string, and `custom_conditions` is empty where none
-    does. Another file's are None and empty, unread."""
+
+class TsconfigRules(NamedTuple):
+    """Effective options of a tsconfig or jsconfig, following extends.
+
+    Paths and target prefixes are relative to the repo root. Only the first
+    config in a directory governs imports from that directory.
+    """
 
     path: str
     directory: str
-    aliases: tuple[tuple[str, str, bool], ...]
-    governs_base_url: bool
+    aliases: tuple[TsAlias, ...]
+    governs: bool
     base_url: str | None
-    governs_conditions: bool
     custom_conditions: frozenset[str]
 
 
@@ -1503,6 +1503,7 @@ class MCPInputSchemaProperty(TypedDict, total=False):
     type: str
     description: str
     default: str | int | float | bool
+    enum: list[str | bool]
     # JSON Schema's lower bound for a number, enforced by the MCP layer.
     minimum: int
     maximum: int
@@ -1541,6 +1542,7 @@ class CodeSnippetResultDict(TypedDict, total=False):
 
 
 class DeadCodeRow(TypedDict):
+    reason: NotRequired[str]
     label: str
     name: str
     qualified_name: str
@@ -1939,6 +1941,10 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
             if not keys:
                 del self._by_qn[qualified_name]
 
+    def spans_of(self, qualified_name: str) -> Collection[FunctionSpanKey]:
+        """Locations of this definition, including a separate C++ declaration."""
+        return self._by_qn.get(qualified_name, ())
+
     def recorded_by(self, modules: Collection[str]) -> set[str]:
         """The qns the spans of `modules` record."""
         return {
@@ -2245,6 +2251,8 @@ class DeferredImportEdge(NamedTuple):
     # Import-site edge properties (statement span, alias, imported name;
     # issue #1522), or None for an import shape that records no site.
     site: PropertyDict | None = None
+    # A PHP class and function may be imported under the same alias.
+    php_kind: NodeLabel | None = None
 
 
 class ScalaPackageBlock(NamedTuple):
@@ -2283,6 +2291,12 @@ class ScalaPackageScan(NamedTuple):
     # Class qn relative to the module -> where it sits and its bases as
     # written, so a base resolves through the imports of its own block.
     class_bases: dict[str, ScalaClassBases]
+    # The file-local path of a method -> position and written result type.
+    method_results: dict[str, tuple[int, str]]
+    # A name that only stands for another -> position and the name written
+    # for it: `type Cart = impl.Cart` under `Cart`, and `val Cart = CartImpl`,
+    # which names an object, under `Cart$` as a companion object is.
+    aliases: dict[str, tuple[int, str]]
 
 
 class ScalaImportBinding(NamedTuple):
@@ -2302,6 +2316,14 @@ class ScalaBlockImports(NamedTuple):
 
     block: ScalaPackageBlock
     mapping: dict[str, str]
+
+
+class ScalaAlias(NamedTuple):
+    """The name a Scala alias stands for, and where it is written."""
+
+    module_qn: str
+    position: int
+    written: str
 
 
 class ScalaBinding(NamedTuple):
@@ -2430,11 +2452,11 @@ _ENUM_VARIANT_NODE_PROPS = (
     "start_line: int?, start_col: int?, index: int, value: string?, docstring: string?}"
 )
 
-# A module-level constant (issue #1806). `value` is the right-hand side as
+# A constant declared by a module or type (issue #1806). `value` is the right-hand side as
 # written, absent when it is longer than CONSTANT_VALUE_MAX_CHARS.
 _CONSTANT_NODE_PROPS = (
     "{qualified_name: string, name: string, path: string, absolute_path: string, "
-    "start_line: int?, start_col: int?, type_name: string?, value: string?}"
+    "start_line: int?, start_col: int?, type_name: string?, value: string?, docstring: string?}"
 )
 
 _GLOSS_NODE_PROPS = (
@@ -2446,6 +2468,12 @@ _GLOSS_NODE_PROPS = (
     "write_id: string?, mention_qns: list[string]?, "
     "mention_hashes: list[string]?, mention_quotes: list[string]?, "
     "mentions_lost: list[string]?}"
+)
+
+# Live sync state, audited like any other property. The snapshot and the
+# model-facing query schema expose the resulting edges, not the relink cache.
+INDEX_NODE_SCHEMAS: tuple[NodeSchema, ...] = (
+    NodeSchema(NodeLabel.PROJECT, "{_topic_bindings: list[string]?}"),
 )
 
 NODE_SCHEMAS: tuple[NodeSchema, ...] = (
@@ -2472,23 +2500,23 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.CLASS,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, kind: string?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, kind: string?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.FUNCTION,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, rust_visibility: string?, is_macro: boolean?, is_object_member: boolean?, object_binding: string?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, first_return_type: string?, chain_return_type: string?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, rust_visibility: string?, is_macro: boolean?, namespace: string?, is_object_member: boolean?, object_binding: string?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, first_return_type: string?, chain_return_type: string?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
     ),
     NodeSchema(
         NodeLabel.METHOD,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, chain_return_type: string?, signature: string?, declared_in_class: boolean?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, implicit_conversion: list[string]?, parameter_modes: list[string]?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, chain_return_type: string?, signature: string?, declared_in_class: boolean?, generated: boolean?, generator: string?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, implicit_conversion: list[string]?, parameter_modes: list[string]?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
     ),
     NodeSchema(
         NodeLabel.INTERFACE,
-        "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, type_parameter_variances: list[string]?, generic_bases: list[string]?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?, embeds: list[string]?, implementers_unknown: string?}",
+        "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, anchor_hash: string?, namespace: string?, generic_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, type_parameter_variances: list[string]?, generic_bases: list[string]?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?, embeds: list[string]?, implementers_unknown: string?}",
     ),
     NodeSchema(
         NodeLabel.ENUM,
-        "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?}",
+        "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, anchor_hash: string?, namespace: string?}",
     ),
     NodeSchema(
         NodeLabel.TYPE,
@@ -2520,6 +2548,35 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
         "{qualified_name: string, name: string, kind: string, project: string?}",
     ),
     NodeSchema(
+        NodeLabel.TABLE,
+        "{qualified_name: string, name: string, schema: string, project: string, "
+        "path: string, start_line: int, end_line: int, source_kind: string, "
+        "database_ids: list[string]?}",
+    ),
+    NodeSchema(
+        NodeLabel.COLUMN,
+        "{qualified_name: string, name: string, project: string, path: string, "
+        "start_line: int, data_type: string?, nullable: boolean?, is_primary_key: boolean?}",
+    ),
+    NodeSchema(
+        NodeLabel.SERVICE,
+        "{qualified_name: string, name: string, project: string, "
+        "environment: string, hostnames: list[string], ports: list[string], "
+        "image: string?, build_context: string?, source: string, path: string, "
+        "start_line: int}",
+    ),
+    NodeSchema(
+        NodeLabel.ENVIRONMENT,
+        "{qualified_name: string, name: string, project: string, source: string, "
+        "path: string, start_line: int}",
+    ),
+    NodeSchema(
+        NodeLabel.CONFIG_KEY,
+        "{qualified_name: string, key: string, kind: string, project: string, "
+        "environment: string, origin: string?, path: string, start_line: int, "
+        "has_value: boolean}",
+    ),
+    NodeSchema(
         NodeLabel.SECTION,
         "{qualified_name: string, name: string, heading_level: int, "
         "start_line: int, end_line: int, path: string, absolute_path: string}",
@@ -2545,6 +2602,40 @@ class RelationshipPropertySchema(NamedTuple):
 # and every IMPORTS edge its statement; FLOWS_TO carries its conduit shape.
 RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
     RelationshipPropertySchema(
+        (RelationshipType.PUBLISHES_TO, RelationshipType.CONSUMES_FROM),
+        "{line: int, col: int, end_line: int, end_col: int, project: string, path: string, env: string?, parameter: int?}",
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.INJECTS,),
+        "{as_name: string, container: string?, image: string?}",
+    ),
+    RelationshipPropertySchema((RelationshipType.DEFINES_ENV,), "{project: string}"),
+    RelationshipPropertySchema(
+        (RelationshipType.BUILDS, RelationshipType.MAY_REACH), "{via: string}"
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.RESOLVES_TO,),
+        "{resolution: string?, lead_prefix: string?, mount_prefix: string?}",
+    ),
+    RelationshipPropertySchema((RelationshipType.DEFINES_TABLE,), "{step: int}"),
+    RelationshipPropertySchema(
+        (RelationshipType.ALTERS_TABLE,),
+        "{step: int, op: string, column: string?, to_name: string?, line: int}",
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.MAPS_TO,),
+        "{fields: list[string], field_types: list[string]}",
+    ),
+    RelationshipPropertySchema(
+        (
+            RelationshipType.READS_TABLE,
+            RelationshipType.WRITES_TABLE,
+            RelationshipType.READS_COLUMN,
+            RelationshipType.WRITES_COLUMN,
+        ),
+        "{line: int, col: int, via: string, language: string, column: string?, bind_site: string?}",
+    ),
+    RelationshipPropertySchema(
         (
             RelationshipType.CALLS,
             RelationshipType.REFERENCES,
@@ -2552,7 +2643,13 @@ RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
         ),
         "{line: int?, col: int?, end_line: int?, end_col: int?, "
         "arg_count: int?, kwarg_names: list[string]?, star_args: boolean?, star_kwargs: boolean?, "
-        "resolution: string?, unlocatable: boolean?, dispatch_literal: boolean?}",
+        "resolution: string?, candidates: int?, heuristic_kind: string?, "
+        "unlocatable: boolean?, dispatch_literal: boolean?}",
+    ),
+    # A call pytest makes to a fixture some test or fixture requests.
+    RelationshipPropertySchema(
+        (RelationshipType.CALLS,),
+        "{via: string?, requested_as: string?}",
     ),
     RelationshipPropertySchema(
         (RelationshipType.IMPORTS,),
@@ -2757,12 +2854,28 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
     RelationshipSchema(
         (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
         RelationshipType.REFERENCES,
-        (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
+        (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS, NodeLabel.MODULE),
     ),
     RelationshipSchema(
         (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
         RelationshipType.INSTANTIATES,
         (NodeLabel.CLASS,),
+    ),
+    # PHP instanceof can test a value against interfaces and enums too.
+    RelationshipSchema(
+        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
+        RelationshipType.REFERENCES,
+        (NodeLabel.INTERFACE, NodeLabel.ENUM),
+    ),
+    RelationshipSchema(
+        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
+        RelationshipType.PUBLISHES_TO,
+        (NodeLabel.RESOURCE,),
+    ),
+    RelationshipSchema(
+        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
+        RelationshipType.CONSUMES_FROM,
+        (NodeLabel.RESOURCE,),
     ),
     RelationshipSchema(
         (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
@@ -2783,6 +2896,90 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
         (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.FILE),
         RelationshipType.EXPOSES,
         (NodeLabel.RESOURCE,),
+    ),
+    RelationshipSchema(
+        (NodeLabel.PROJECT,), RelationshipType.HAS_SERVICE, (NodeLabel.SERVICE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.PROJECT,), RelationshipType.HAS_ENVIRONMENT, (NodeLabel.ENVIRONMENT,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.ENVIRONMENT,), RelationshipType.HAS_CONFIG, (NodeLabel.CONFIG_KEY,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.ENVIRONMENT,), RelationshipType.DEPLOYS, (NodeLabel.SERVICE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.SERVICE,), RelationshipType.BUILDS, (NodeLabel.PROJECT,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.SERVICE,), RelationshipType.INJECTS, (NodeLabel.CONFIG_KEY,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.CONFIG_KEY,), RelationshipType.DEFINES_ENV, (NodeLabel.RESOURCE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.SERVICE,), RelationshipType.MAY_REACH, (NodeLabel.SERVICE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.PROJECT,), RelationshipType.HAS_TABLE, (NodeLabel.TABLE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.FILE,), RelationshipType.DEFINES_TABLE, (NodeLabel.TABLE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.FILE,), RelationshipType.ALTERS_TABLE, (NodeLabel.TABLE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.TABLE,), RelationshipType.HAS_COLUMN, (NodeLabel.COLUMN,)
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.CLASS,
+            NodeLabel.TYPE,
+            NodeLabel.INTERFACE,
+        ),
+        RelationshipType.MAPS_TO,
+        (NodeLabel.TABLE,),
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.MODULE,
+            NodeLabel.FUNCTION,
+            NodeLabel.METHOD,
+        ),
+        RelationshipType.READS_TABLE,
+        (NodeLabel.TABLE,),
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.MODULE,
+            NodeLabel.FUNCTION,
+            NodeLabel.METHOD,
+        ),
+        RelationshipType.WRITES_TABLE,
+        (NodeLabel.TABLE,),
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.MODULE,
+            NodeLabel.FUNCTION,
+            NodeLabel.METHOD,
+        ),
+        RelationshipType.READS_COLUMN,
+        (NodeLabel.COLUMN,),
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.MODULE,
+            NodeLabel.FUNCTION,
+            NodeLabel.METHOD,
+        ),
+        RelationshipType.WRITES_COLUMN,
+        (NodeLabel.COLUMN,),
+    ),
+    RelationshipSchema(
+        (NodeLabel.TABLE,), RelationshipType.SAME_TABLE, (NodeLabel.TABLE,)
     ),
     RelationshipSchema(
         (NodeLabel.RESOURCE,),
@@ -2835,10 +3032,8 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
         RelationshipType.HAS_VARIANT,
         (NodeLabel.ENUM_VARIANT,),
     ),
-    # Only a Module declares one today: a class-level member is a Field
-    # (issue #1805), so the two labels never share a qualified name.
     RelationshipSchema(
-        (NodeLabel.MODULE,),
+        (NodeLabel.MODULE, *_FIELD_OWNER_LABELS),
         RelationshipType.DEFINES_CONSTANT,
         (NodeLabel.CONSTANT,),
     ),

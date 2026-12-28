@@ -1,15 +1,15 @@
 # C# tree-sitter node types and field names (tree-sitter-c-sharp).
 
-# Compilation unit is the file root, and a FQN scope so a file-scoped namespace
-# (a SIBLING of its declarations, not their ancestor) folds into every type's qn
-# via _csharp_get_name.
 TS_CSHARP_COMPILATION_UNIT = "compilation_unit"
 
-# Namespace forms: block `namespace N { ... }` nests declarations under a
-# declaration_list child (ordinary ancestor scope); file-scoped
-# `namespace N;` does not (handled via the compilation_unit shim).
+# Namespace forms: a block `namespace N { ... }` holds its declarations in a
+# declaration_list, a file-scoped `namespace N;` holds the rest of the file
+# directly.
 TS_CSHARP_NAMESPACE_DECLARATION = "namespace_declaration"
 TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION = "file_scoped_namespace_declaration"
+CSHARP_NAMESPACE_DECLARATIONS = frozenset(
+    {TS_CSHARP_NAMESPACE_DECLARATION, TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION}
+)
 # A type/member body; a block namespace also nests its top-level types under
 # one. Used to tell a top-level type (default `internal`) from a nested type
 # or member (default `private`) for export detection.
@@ -30,23 +30,17 @@ TS_CSHARP_CLASS_DECLARATION = "class_declaration"
 TS_CSHARP_STRUCT_DECLARATION = "struct_declaration"
 # `record`, `record struct`, and `record class` all parse as
 # record_declaration (the struct/class kind is a keyword child), so there is
-# no separate record_struct_declaration node in tree-sitter-c-sharp 0.23.5.
+# no separate record_struct_declaration node.
 TS_CSHARP_RECORD_DECLARATION = "record_declaration"
 TS_CSHARP_INTERFACE_DECLARATION = "interface_declaration"
 TS_CSHARP_ENUM_DECLARATION = "enum_declaration"
 TS_CSHARP_DELEGATE_DECLARATION = "delegate_declaration"
 
-# The nodes that can hold a type declaration without being a scope of their
-# own: a namespace or type body, and a conditional-compilation branch around
-# a declaration (`#if X class Foo<T> { } #endif`).
-CSHARP_TYPE_DECLARATION_HOLDERS = frozenset(
-    {
-        TS_CSHARP_DECLARATION_LIST,
-        "preproc_if",
-        "preproc_elif",
-        "preproc_else",
-    }
-)
+# What a conditional directive's `#` is read as: a token of its own, or, from
+# the `#elif` or `#else` of an `#if` to its `#endif`, one token of the
+# branches between.
+TS_CSHARP_PREPROC_ELSE = "preproc_else"
+CSHARP_DIRECTIVE_NODES = frozenset({"#", TS_CSHARP_PREPROC_ELSE})
 # Files whose type-name twins are remembered at once: ingestion reads one
 # file's declarations together, so a handful covers every reuse.
 CSHARP_ARITY_TWIN_CACHE_SIZE = 4
@@ -74,6 +68,8 @@ CSHARP_GENERIC_DECLARATIONS = frozenset(
         TS_CSHARP_LOCAL_FUNCTION_STATEMENT,
     }
 )
+# `public T this[int i] { ... }`: return-typed via `type` like a property.
+TS_CSHARP_INDEXER_DECLARATION = "indexer_declaration"
 TS_CSHARP_OPERATOR_DECLARATION = "operator_declaration"
 TS_CSHARP_CONVERSION_OPERATOR_DECLARATION = "conversion_operator_declaration"
 TS_CSHARP_PROPERTY_DECLARATION = "property_declaration"
@@ -86,6 +82,9 @@ CSHARP_LOCAL_FN_HOST_TYPES = frozenset(
     {
         TS_CSHARP_METHOD_DECLARATION,
         TS_CSHARP_CONSTRUCTOR_DECLARATION,
+        TS_CSHARP_OPERATOR_DECLARATION,
+        TS_CSHARP_CONVERSION_OPERATOR_DECLARATION,
+        TS_CSHARP_INDEXER_DECLARATION,
         TS_CSHARP_LOCAL_FUNCTION_STATEMENT,
     }
 )
@@ -96,6 +95,7 @@ CSHARP_SYNTHESIZED_NAME_TYPES = frozenset(
     {
         TS_CSHARP_OPERATOR_DECLARATION,
         TS_CSHARP_CONVERSION_OPERATOR_DECLARATION,
+        TS_CSHARP_INDEXER_DECLARATION,
         TS_CSHARP_DESTRUCTOR_DECLARATION,
     }
 )
@@ -115,6 +115,7 @@ CSHARP_MEMBER_ONLY_TYPES = frozenset(
         TS_CSHARP_DESTRUCTOR_DECLARATION,
         TS_CSHARP_OPERATOR_DECLARATION,
         TS_CSHARP_CONVERSION_OPERATOR_DECLARATION,
+        TS_CSHARP_INDEXER_DECLARATION,
         TS_CSHARP_PROPERTY_DECLARATION,
     }
 )
@@ -199,6 +200,7 @@ CSHARP_OBJECT_VIRTUALS = frozenset(
 )
 TS_CSHARP_LAMBDA_EXPRESSION = "lambda_expression"
 TS_CSHARP_BLOCK = "block"
+TS_CSHARP_LOCAL_DECLARATION = "local_declaration_statement"
 TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE = "primary_constructor_base_type"
 
 # A `modifier` child wraps a single keyword (`public`, `override`, `new`,
@@ -206,6 +208,7 @@ TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE = "primary_constructor_base_type"
 # (`override`) from an explicit `new` hide (which must not become OVERRIDES).
 TS_CSHARP_MODIFIER = "modifier"
 TS_CSHARP_MODIFIER_OVERRIDE = "override"
+TS_CSHARP_MODIFIER_PUBLIC = "public"
 TS_CSHARP_MODIFIER_STATIC = "static"
 TS_CSHARP_MODIFIER_PUBLIC = "public"
 TS_CSHARP_MODIFIER_PROTECTED = "protected"
@@ -281,6 +284,68 @@ CSHARP_ENUMERABLE_GENERICS = frozenset(
         "BlockingCollection",
     }
 )
+# `Expression<Func<T, bool>>`: a callback handed over as a syntax tree.
+CSHARP_EXPRESSION_TYPE = "Expression"
+CSHARP_SEQUENCE_ELEMENTS = frozenset(
+    {
+        "First",
+        "FirstOrDefault",
+        "Last",
+        "LastOrDefault",
+        "Single",
+        "SingleOrDefault",
+        "ElementAt",
+        "ElementAtOrDefault",
+    }
+)
+CSHARP_SEQUENCE_CALLBACKS = frozenset(
+    {
+        "ForEach",
+        "Where",
+        "Select",
+        "SelectMany",
+        "Any",
+        "All",
+        "Count",
+        "LongCount",
+        "First",
+        "FirstOrDefault",
+        "Last",
+        "LastOrDefault",
+        "Single",
+        "SingleOrDefault",
+        "OrderBy",
+        "OrderByDescending",
+        "ThenBy",
+        "ThenByDescending",
+        "GroupBy",
+        "TakeWhile",
+        "SkipWhile",
+        "Find",
+        "FindLast",
+        "FindAll",
+        "Exists",
+        "TrueForAll",
+    }
+)
+CSHARP_SEQUENCE_PRESERVING = frozenset(
+    {
+        "Where",
+        "OrderBy",
+        "OrderByDescending",
+        "ThenBy",
+        "ThenByDescending",
+        "Skip",
+        "Take",
+        "SkipWhile",
+        "TakeWhile",
+        "Distinct",
+        "Reverse",
+        "ToArray",
+        "ToList",
+        "AsEnumerable",
+    }
+)
 TS_CSHARP_VARIABLE_DECLARATOR = "variable_declarator"
 TS_CSHARP_IMPLICIT_TYPE = "implicit_type"
 TS_CSHARP_FIELD_DECLARATION = "field_declaration"
@@ -296,11 +361,21 @@ TS_CSHARP_IMPLICIT_OBJECT_CREATION_EXPRESSION = "implicit_object_creation_expres
 TS_CSHARP_MEMBER_ACCESS_EXPRESSION = "member_access_expression"
 # The `base` receiver of a member access (`base.Handle`).
 TS_CSHARP_BASE = "base"
-# A conditional call `recv?.Method(...)`: the invocation's `function` field
-# is a conditional_access_expression whose member_binding_expression child
-# carries the method name.
+# `recv?.Method(...)` is a conditional_access_expression: its `condition` is
+# the receiver, and its other child is the rest of the chain, which starts
+# with the member_binding_expression `.Method` or the
+# element_binding_expression `[0]`.
 TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION = "conditional_access_expression"
 TS_CSHARP_MEMBER_BINDING_EXPRESSION = "member_binding_expression"
+TS_CSHARP_ELEMENT_BINDING_EXPRESSION = "element_binding_expression"
+CSHARP_BINDINGS = frozenset(
+    {TS_CSHARP_MEMBER_BINDING_EXPRESSION, TS_CSHARP_ELEMENT_BINDING_EXPRESSION}
+)
+CSHARP_BINDING_STARTS = ".["
+# `x.M` and the `.M` of `x?.M`: each holds the name of the member.
+CSHARP_MEMBER_READS = frozenset(
+    {TS_CSHARP_MEMBER_ACCESS_EXPRESSION, TS_CSHARP_MEMBER_BINDING_EXPRESSION}
+)
 TS_CSHARP_FIELD_EXPRESSION = "expression"
 TS_CSHARP_THIS = "this"
 TS_CSHARP_ARGUMENT = "argument"
@@ -324,14 +399,10 @@ TS_CSHARP_NESTED_SCOPE_TYPES = (
 
 # Import form: `using System;`, `using X = Y;`, `global using System.Linq;`.
 TS_CSHARP_USING_DIRECTIVE = "using_directive"
-# Where a `using` directive can stand: the file, a namespace (block or
-# file-scoped), its body, and a conditional-compilation branch.
+# Where a `using` directive can stand beside the file itself: a namespace
+# (block or file-scoped) and its body.
 CSHARP_USING_HOLDERS = frozenset(
-    {
-        TS_CSHARP_NAMESPACE_DECLARATION,
-        TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION,
-        *CSHARP_TYPE_DECLARATION_HOLDERS,
-    }
+    {*CSHARP_NAMESPACE_DECLARATIONS, TS_CSHARP_DECLARATION_LIST}
 )
 TS_CSHARP_STATIC = "static"
 TS_CSHARP_GLOBAL = "global"
@@ -347,11 +418,10 @@ TS_CSHARP_QUALIFIED_NAME = "qualified_name"
 TS_CSHARP_ALIAS_QUALIFIED_NAME = "alias_qualified_name"
 TS_CSHARP_IDENTIFIER = "identifier"
 
-# `public T this[int i] { ... }`: return-typed via `type` like a property.
-TS_CSHARP_INDEXER_DECLARATION = "indexer_declaration"
 # Between the two halves of a pair a C# type node stores: an indexer's
 # return type and parameters, a field's name and type.
 CSHARP_STORED_PAIR_SEPARATOR = "=>"
+CSHARP_INDEXER_METHOD = "this[]"
 # Some grammar versions wrap a declarator's `= value` initializer in an
 # equals_value_clause node (the pinned grammar hangs the value directly off
 # the declarator); the target-typed-new walk skips it either way, mirroring
@@ -360,6 +430,7 @@ TS_CSHARP_EQUALS_VALUE_CLAUSE = "equals_value_clause"
 
 # Field names used with child_by_field_name.
 TS_CSHARP_FIELD_NAME = "name"
+CSHARP_DELEGATE_ASSIGNMENTS = frozenset({"=", "+=", "-="})
 TS_CSHARP_FIELD_TYPE = "type"
 TS_CSHARP_TYPE_ARGUMENT_LIST = "type_argument_list"
 # method_declaration/local_function_statement expose the return type via
@@ -428,7 +499,7 @@ CSHARP_RESERVED_KEYWORDS = frozenset(
         "params",
         "private",
         "protected",
-        "public",
+        TS_CSHARP_MODIFIER_PUBLIC,
         "readonly",
         "ref",
         "return",
@@ -477,7 +548,9 @@ CSHARP_TAINT_TRANSPARENT_METHODS = frozenset(
 
 # Deconstructing declaration: `var (a, b) = (x, y)` binds through a pattern
 # child and a tuple child rather than the usual name/value fields.
-TS_CSHARP_TUPLE_PATTERN = "tuple_pattern"
+TS_CSHARP_SWITCH_SECTION = "switch_section"
+# The `(a, (b, c))` of `var (a, (b, c))`.
+TS_CSHARP_VARIABLE_DESIGNATION = "parenthesized_variable_designation"
 TS_CSHARP_DECLARATION_EXPRESSION = "declaration_expression"
 TS_CSHARP_DECLARATION_PATTERN = "declaration_pattern"
 # More binders of a value name (issue #2517): `catch (E ex)`, `from x in xs`,
@@ -895,5 +968,35 @@ CSHARP_NULLABLE_VALUE_TYPES = frozenset(
         "TimeSpan",
         "Guid",
         "Half",
+    }
+)
+
+# What gives a local name its value: `Each = ...`, a parameter, `out var Each`,
+# `is Func<int> Each`, `catch (Error each)`. A `foreach` names its own apart.
+CSHARP_VALUE_DECLARATIONS = frozenset(
+    {
+        TS_CSHARP_VARIABLE_DECLARATOR,
+        TS_CSHARP_PARAMETER,
+        TS_CSHARP_DECLARATION_EXPRESSION,
+        TS_CSHARP_DECLARATION_PATTERN,
+        TS_CSHARP_RECURSIVE_PATTERN,
+        "var_pattern",
+        TS_CSHARP_CATCH_DECLARATION,
+    }
+)
+CSHARP_FIELD_DECLARATIONS = frozenset(
+    {TS_CSHARP_FIELD_DECLARATION, TS_CSHARP_EVENT_FIELD_DECLARATION}
+)
+# A local ends with the nearest of these around it.
+CSHARP_LOCAL_SCOPE_TYPES = frozenset(
+    {
+        TS_CSHARP_BLOCK,
+        *TS_CSHARP_NESTED_SCOPE_TYPES,
+        TS_CSHARP_FOREACH_STATEMENT,
+        "for_statement",
+        "using_statement",
+        "fixed_statement",
+        "switch_body",
+        "catch_clause",
     }
 )

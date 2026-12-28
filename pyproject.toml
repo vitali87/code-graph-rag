@@ -84,7 +84,7 @@ dependencies = [
     # Windows x64, and has no sdist, so other platforms cannot install cgr.
     # The floor is the crate version this code was written against, raised
     # with each crate release.
-    "cgr-graph-rs>=0.1.70,<0.2",
+    "cgr-graph-rs>=0.1.74,<0.2",
 ]
 
 [project.scripts]
@@ -125,6 +125,12 @@ codebase_rag = [
     "parsers/go_frontend/gotypes/go.mod",
     "parsers/go_frontend/gotypes/go.sum",
     "parsers/java_frontend/javac/cgr/*.java",
+    "parsers/php_frontend/*.php",
+    "parsers/dart_frontend/*.dart",
+    "parsers/dart_frontend/pubspec.yaml",
+    "parsers/dart_frontend/pubspec.lock",
+    "parsers/ts_frontend/*.cjs",
+    "parsers/ts_frontend/*.json",
     "parsers/ast_grep_patterns/*.yaml",
     "analyzers/ast_grep_rules/*/*.yaml",
     # Julia's pip grammar ships no HIGHLIGHTS_QUERY, so its highlights come
@@ -204,10 +210,11 @@ treesitter-full = [
     "tree-sitter-lua>=0.0.19",
     "tree-sitter-julia>=0.23.1",
     "tree-sitter-php>=0.24.1",
-    "tree-sitter-c-sharp>=0.23.5",
+    "tree-sitter-c-sharp>=0.25.1",
     # Exact pin: PyPI's tree-sitter-dart is a single-maintainer repackaging of
     # a fork, so a new release is a new publisher decision, not a grammar fix.
     "tree-sitter-dart==0.1.0",
+    "tree-sitter-systemverilog==0.5.0",
     "tree-sitter-sql>=0.3.11",
     "tree-sitter-markdown>=0.5.1",
 ]

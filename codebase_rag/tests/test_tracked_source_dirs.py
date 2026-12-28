@@ -15,6 +15,7 @@ from watchdog.events import (
     FileCreatedEvent,
     FileModifiedEvent,
     FileMovedEvent,
+    FileSystemEvent,
     FileSystemEventHandler,
 )
 
@@ -442,8 +443,12 @@ def test_linked_worktree_watches_its_index_outside_the_checkout(
     index = git_index_path(linked)
     assert index is not None
     assert not index.is_relative_to(linked)
-    assert rules.outside_dirs() == {index.parent}
-    assert index in rules.inputs
+    info = git_repo / ".git/info/exclude"
+    assert rules.outside_dirs() == {index.parent, info.parent}
+    assert {index, info} <= rules.inputs
+    info.write_text("private.ts\n", encoding="utf-8")
+    assert rules.reload()
+    assert "private.ts" in rules.patterns.exclude
 
 
 def test_rules_change_restores_partial_graph_after_failed_reingest(
@@ -564,6 +569,9 @@ def test_rules_change_rebuild_flag_transitions(tmp_path: Path) -> None:
             self.repo_path = repo
             self.inputs = frozenset({repo / ".git" / "index"})
             self._built = built
+
+        def changed_by(self, event: FileSystemEvent, paths: list[Path]) -> bool:
+            return True
 
         def reload(self) -> bool:
             return True

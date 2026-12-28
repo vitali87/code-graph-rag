@@ -65,6 +65,7 @@ class DispatchRegistryProcessor:
         "_module_registrations",
         "_module_producers",
         "_module_constants",
+        "celery_decorators",
         "_module_deferred",
     )
 
@@ -74,6 +75,7 @@ class DispatchRegistryProcessor:
         selection: CaptureSelection,
         function_registry: FunctionRegistryTrieProtocol,
     ) -> None:
+        self.celery_decorators: frozenset[int] = frozenset()
         self._ingestor = ingestor
         self._function_registry = function_registry
         self._exposes_enabled = selection.rel_enabled(cs.RelationshipType.EXPOSES)
@@ -101,6 +103,7 @@ class DispatchRegistryProcessor:
         self._module_constants[module_qn] = {}
         self._module_deferred[module_qn] = []
         self._process_module_scope(root_node, module_qn)
+        self.celery_decorators = frozenset()
         self._process_producers(root_node, module_qn)
 
     def finalize(self) -> None:
@@ -204,7 +207,9 @@ class DispatchRegistryProcessor:
         # default); `@flow(name="x")` under the explicit name. A same-module
         # function named like a registrar is NOT the external registrar.
         inner = decorator.named_children[0] if decorator.named_children else None
-        if inner is None:
+        # The broker pass resolves client and decorator aliases. A task
+        # registered with Celery must not also register a Prefect handler.
+        if inner is None or inner.start_point.row + 1 in self.celery_decorators:
             return None
         if inner.type == cs.TS_PY_CALL:
             callee = inner.child_by_field_name(cs.TS_FIELD_FUNCTION)

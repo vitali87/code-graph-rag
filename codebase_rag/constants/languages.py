@@ -32,6 +32,10 @@ EXT_TS = ".ts"
 EXT_MTS = ".mts"
 EXT_CTS = ".cts"
 EXT_TSX = ".tsx"
+EXT_VUE = ".vue"
+EXT_SVELTE = ".svelte"
+EXT_ASTRO = ".astro"
+COMPONENT_EXTENSIONS = (EXT_VUE, EXT_SVELTE, EXT_ASTRO)
 EXT_RS = ".rs"
 EXT_GO = ".go"
 EXT_SCALA = ".scala"
@@ -56,6 +60,10 @@ EXT_DART = ".dart"
 EXT_SQL = ".sql"
 EXT_JL = ".jl"
 EXT_LEAN = ".lean"
+EXT_SV = ".sv"
+EXT_SVH = ".svh"
+EXT_V = ".v"
+EXT_VH = ".vh"
 # Data file extensions
 EXT_JSON = ".json"
 
@@ -63,7 +71,7 @@ EXT_JSON = ".json"
 PY_EXTENSIONS = (EXT_PY, EXT_PYI)
 JS_EXTENSIONS = (EXT_JS, EXT_JSX, EXT_MJS, EXT_CJS)
 TS_EXTENSIONS = (EXT_TS, EXT_MTS, EXT_CTS)
-TSX_EXTENSIONS = (EXT_TSX,)
+TSX_EXTENSIONS = (EXT_TSX, *COMPONENT_EXTENSIONS)
 JS_TS_ALL_EXTENSIONS = (
     EXT_JS,
     EXT_JSX,
@@ -72,7 +80,7 @@ JS_TS_ALL_EXTENSIONS = (
     EXT_TS,
     EXT_MTS,
     EXT_CTS,
-    EXT_TSX,
+    *TSX_EXTENSIONS,
 )
 RS_EXTENSIONS = (EXT_RS,)
 GO_EXTENSIONS = (EXT_GO,)
@@ -109,6 +117,7 @@ DART_EXTENSIONS = (EXT_DART,)
 SQL_EXTENSIONS = (EXT_SQL,)
 JULIA_EXTENSIONS = (EXT_JL,)
 LEAN_EXTENSIONS = (EXT_LEAN,)
+SYSTEMVERILOG_EXTENSIONS = (EXT_SV, EXT_SVH, EXT_V, EXT_VH)
 
 # Package indicator files
 PKG_INIT_PY = "__init__.py"
@@ -136,6 +145,23 @@ class CSharpFrontend(StrEnum):
     HYBRID = "hybrid"
 
 
+class TsFrontend(StrEnum):
+    AUTO = "auto"
+    TREESITTER = "treesitter"
+    TYPESCRIPT = "typescript"
+
+
+TS_COMPILER_SOURCES = (*JS_EXTENSIONS, *TS_EXTENSIONS, EXT_TSX)
+TS_NODE_BINARY = "node"
+TS_NPM_BINARY = "npm"
+
+
+class PhpFrontend(StrEnum):
+    TREESITTER = "treesitter"
+    PHP_PARSER = "php-parser"
+    PHPSTAN = "phpstan"
+
+
 class JavaFrontend(StrEnum):
     # HEURISTIC is the default: the tree-sitter walkers plus the name trie.
     # JAVAC layers the Compiler Tree API's attributed facts on top (issue
@@ -152,6 +178,23 @@ class PythonFrontend(StrEnum):
     # records the RESOLVED mode.
     HEURISTIC = "heuristic"
     JEDI = "jedi"
+
+
+class LuaFrontend(StrEnum):
+    HEURISTIC = "heuristic"
+    LUALS = "luals"
+
+
+class DartFrontend(StrEnum):
+    AUTO = "auto"
+    TREESITTER = "treesitter"
+    ANALYZER = "analyzer"
+
+
+class RustFrontend(StrEnum):
+    AUTO = "auto"
+    TREESITTER = "treesitter"
+    SCIP = "scip"
 
 
 class GoFrontend(StrEnum):
@@ -193,6 +236,7 @@ GO_WORK_EDIT_JSON_ARGS = ("work", "edit", "-json")
 GO_ENV_GOWORK_ARGS = ("env", "GOWORK")
 GO_QUERY_TIMEOUT_S = 30
 GO_ENV_GOWORK = "GOWORK"
+GO_WORK_FILENAME = "go.work"
 GO_WORK_OFF = "off"
 # The GOWORK values that have Go look for a go.work in the folders above.
 GO_WORK_SEARCH = frozenset({"", "auto"})
@@ -255,9 +299,6 @@ TSCONFIG_FILENAMES: tuple[str, ...] = (
     "tsconfig.base.json",
     "jsconfig.json",
 )
-# How many folders below the repository root the search for those files goes
-# (a monorepo's `frontend/` or `packages/web/`).
-TSCONFIG_SEARCH_DEPTH = 2
 # How many configs one `extends` walk reads at most. Folder links can spell
 # the files of a chain in ever more ways without a cycle, doubling the walk at
 # each level (`_ConfigReader.chain`); a real chain is a handful of files.
@@ -305,14 +346,23 @@ JS_REQUIRE_CONDITIONS: frozenset[str] = frozenset({"require", "default"})
 # (`./dist/src/a.js` -> `src/a.ts`).
 JS_BUILD_OUTPUT_DIRS: frozenset[str] = frozenset({"dist", "build", "out", "lib"})
 JS_SOURCE_DIR = "src"
+SVELTE_LIB_PREFIX = "$lib/"
+SVELTE_LIB_DIRECTORY = "lib/"
 TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
 TS_EXTENDS_KEY = "extends"
+TS_REFERENCES_KEY = "references"
+TS_REFERENCE_PATH_KEY = "path"
 # TypeScript 5 conditions a tsconfig adds to the `exports` keys it selects
 # (issue #2935).
 TS_CUSTOM_CONDITIONS_KEY = "customConditions"
 TSCONFIG_EXTENSION = EXT_JSON
+# What TypeScript resolves an `extends` naming a package with: the `exports`
+# conditions beside those of a `require`, and the manifest field naming the
+# package's own config.
+TSCONFIG_EXTENDS_CONDITIONS: frozenset[str] = frozenset({"node", "types"})
+JS_PACKAGE_TSCONFIG_KEY = "tsconfig"
 
 
 class SupportedLanguage(StrEnum):
@@ -333,6 +383,7 @@ class SupportedLanguage(StrEnum):
     SQL = "sql"
     JULIA = "julia"
     LEAN = "lean"
+    SYSTEMVERILOG = "systemverilog"
 
 
 # The languages the C/C++ frontends cover (issue #1524 re-runs them per file).
@@ -347,6 +398,11 @@ C_FAMILY_LANGUAGES = frozenset({SupportedLanguage.C, SupportedLanguage.CPP})
 CRATE_GRAMMAR_LANGUAGES = frozenset(
     {SupportedLanguage.C, SupportedLanguage.CPP, SupportedLanguage.LEAN}
 )
+
+# The languages whose modifiers come from cgr's own query alone
+# (queries/highlights). tree-sitter-c-sharp packages one since 0.25 that also
+# names a property's `get` and `set`, and an attribute without its arguments.
+OWN_HIGHLIGHTS_LANGUAGES = frozenset({SupportedLanguage.CSHARP})
 
 # The languages py-tree-sitter parses with the extension's copy of the Python
 # package's grammar whose external scanner cannot write past the runtime's
@@ -449,7 +505,7 @@ LANGUAGE_METADATA: dict[SupportedLanguage, LanguageMetadata] = {
     ),
     SupportedLanguage.TSX: LanguageMetadata(
         LanguageStatus.FULL,
-        "All TypeScript features plus JSX elements and components",
+        "JSX elements, component scripts and template expressions",
         "TypeScript (TSX)",
     ),
     SupportedLanguage.C: LanguageMetadata(
@@ -512,6 +568,11 @@ LANGUAGE_METADATA: dict[SupportedLanguage, LanguageMetadata] = {
         "Modules, struct/abstract/primitive types with single-supertype <: inheritance (the grammar error-recovers a comma supertype list), concise methods, inner constructors, macros (separate @ namespace), arrow functions, using/import, broadcast calls",
         "Julia",
     ),
+    SupportedLanguage.SYSTEMVERILOG: LanguageMetadata(
+        LanguageStatus.DEV,
+        "Design units, packages, classes, functions, tasks, instances, static calls, package imports and includes",
+        "SystemVerilog",
+    ),
     SupportedLanguage.LEAN: LanguageMetadata(
         LanguageStatus.FULL,
         "def/theorem/lemma/abbrev/instance/opaque/axiom declarations, structures, type classes and inductive types with their fields and constructors, extends inheritance, instances as implementations, namespaces, sections and open, attributes, modifiers and doc comments, imports resolved to modules, Lake packages, every use of a declaration as a call (applications, proof terms, tactic arguments, dot notation on typed locals). The grammar reads a subset of Lean's extensible syntax: a command it cannot parse keeps its declaration and loses only what could not be read",
@@ -564,6 +625,7 @@ class TreeSitterModule(StrEnum):
     DART = "tree_sitter_dart"
     SQL = "tree_sitter_sql"
     JULIA = "tree_sitter_julia"
+    SYSTEMVERILOG = "tree_sitter_systemverilog"
 
 
 # Directory names with a context-dependent ignore: `bin` is build output
@@ -586,6 +648,8 @@ TRACKED_SOURCE_DIR_NAMES = frozenset(
 TRACKED_PATH_PATTERN_CHARS = re.compile(r"[*?\[\]\\!]")
 GIT_LS_FILES_TIMEOUT_S = 30
 GIT_INDEX_FILENAME = "index"
+GIT_INFO_EXCLUDE = "info/exclude"
+GITIGNORE_SCOPE_CHARS = frozenset("!#*?[]\\")
 
 # Patterns detected at repo root and offered as exclude candidates (user picks which)
 IGNORE_PATTERNS = frozenset(
@@ -711,3 +775,17 @@ GITIGNORE_DIRS_INSIDE_SUFFIX = "/**/"
 # JDK binaries the Java frontend probes and runs (issue #1181).
 JAVAC_BIN = "javac"
 JAVA_BIN = "java"
+
+# In the order Vite looks for them: it reads the first one there.
+VITE_CONFIG_FILENAMES = tuple(
+    f"vite.config{suffix}"
+    for suffix in (EXT_JS, EXT_MJS, EXT_TS, EXT_CJS, EXT_MTS, EXT_CTS)
+)
+JS_RESOLUTION_CONFIGS = (*TSCONFIG_FILENAMES, *VITE_CONFIG_FILENAMES)
+VITE_DEFINE_CONFIG = "defineConfig"
+VITE_RESOLVE = "resolve"
+VITE_ALIAS = "alias"
+JS_FILE_URL_TO_PATH = "fileURLToPath"
+JS_URL_CONSTRUCTOR = "URL"
+JS_IMPORT_META_URL = "import.meta.url"
+JS_PATH_RESOLVE = frozenset({"path.resolve", "resolve", "path.join", "join"})

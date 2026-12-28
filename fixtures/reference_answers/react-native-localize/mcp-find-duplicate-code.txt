@@ -2,4 +2,4 @@
 isError: false
 --- text
 No duplicated functions or methods found in project 'react-native-localize' (threshold 0.8, min size 15).
-68 symbol(s) had no structural fingerprint and were not analyzed.
+83 symbol(s) had no structural fingerprint and were not analyzed.

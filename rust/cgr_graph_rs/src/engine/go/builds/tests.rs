@@ -509,8 +509,14 @@ fn variants_are_the_files_no_build_compiles_together() {
         builds.variants(vec![(&b, "b.go"), (&a, "a.go")], "c.go"),
         Some(vec![&a, &b])
     );
-    assert_eq!(builds.variants(vec![(&a, "a.go")], "x_windows.go"), Some(vec![]));
-    assert_eq!(builds.variants(vec![(&a, "a.go"), (&c, "c.go")], "c.go"), None);
+    assert_eq!(
+        builds.variants(vec![(&a, "a.go")], "x_windows.go"),
+        Some(vec![])
+    );
+    assert_eq!(
+        builds.variants(vec![(&a, "a.go"), (&c, "c.go")], "c.go"),
+        None
+    );
     // Every build compiling c.go compiles a.go or b.go, not a.go alone.
     assert!(builds.covered("c.go", &["a.go", "b.go"]));
     assert!(!builds.covered("c.go", &["a.go"]));

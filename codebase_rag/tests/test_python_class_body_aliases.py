@@ -511,7 +511,7 @@ class TestNeighboursUnchanged:
         assert f"{MODULE}.Base.run" in calls
         assert f"{CLS}._impl" not in calls
 
-        # `prop = property(_get, _set)` keeps heuristic call edges.
+        # Passing accessors to property keeps their heuristic references.
         ing = _index_case(
             temp_repo,
             "property_args",
@@ -520,9 +520,11 @@ class TestNeighboursUnchanged:
             "    def _set(self, value):\n        pass\n"
             "    prop = property(_get, _set)\n",
         )
+        refs = _targets(_edges(ing, _REFERENCES), MODULE)
         calls = _targets(_edges(ing, _CALLS), MODULE)
-        assert calls.get(f"{CLS}._get") == cs.EdgeResolution.HEURISTIC
-        assert calls.get(f"{CLS}._set") == cs.EdgeResolution.HEURISTIC
+        for accessor in (f"{CLS}._get", f"{CLS}._set"):
+            assert refs.get(accessor) == cs.EdgeResolution.HEURISTIC
+            assert accessor not in calls
 
     def test_registry_alias_and_non_method_cleanup(self) -> None:
         registry = FunctionRegistryTrie()

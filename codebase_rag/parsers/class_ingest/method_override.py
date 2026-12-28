@@ -74,6 +74,7 @@ class CSharpOverrideFacts:
     class_namespaced: Mapping[str, str] | None = None
     call_shapes: Mapping[str, CSharpCallShape] | None = None
     type_scopes: ScopeOf | None = None
+    targets: Mapping[str, set[str]] | None = None
 
 
 def methods_named(function_registry: FunctionRegistryTrieProtocol) -> MethodsNamed:
@@ -110,13 +111,16 @@ def process_all_method_overrides(
     logger.info(ls.CLASS_PASS_4)
 
     facts = csharp or CSharpOverrideFacts()
+    inherent = inherent_impl_methods or set()
     implemented_interfaces = _invert_implementers(interface_implementers or {})
     members = methods_named(function_registry)
     type_scopes = TypeScopes(function_registry, module_qns)
     for method_qn in function_registry.keys():
         if function_registry[method_qn] != NodeType.METHOD:
             continue
-        if _emit_csharp_explicit_override(
+        if _emit_known_overrides(
+            method_qn, facts, ingestor
+        ) or _emit_csharp_explicit_override(
             method_qn,
             function_registry,
             (class_inheritance, implemented_interfaces),
@@ -131,19 +135,21 @@ def process_all_method_overrides(
         # Positive evidence first: a recorded trait binding names the parent
         # outright, so it outranks a classification drawn from absence,
         # whichever way the two ever disagree.
-        if _emit_recorded_impl_override(
-            method_qn,
-            method_name,
-            function_registry,
-            ingestor,
-            impl_method_traits,
+        #
+        # And a method written in an inherent `impl Type` block implements
+        # nothing. Rust has no inheritance, and the walk below would
+        # otherwise hand it the first trait the type implements that
+        # happens to declare this name.
+        if (
+            _emit_recorded_impl_override(
+                method_qn,
+                method_name,
+                function_registry,
+                ingestor,
+                impl_method_traits,
+            )
+            or method_qn in inherent
         ):
-            continue
-        if inherent_impl_methods and method_qn in inherent_impl_methods:
-            # Written in an inherent `impl Type` block, so it implements
-            # nothing. Rust has no inheritance, and the walk below would
-            # otherwise hand it the first trait the type implements that
-            # happens to declare this name.
             continue
         # A base's overloads are the overriding method's language's only: a
         # namesake another language holds has no signature to match (#3954).
@@ -163,6 +169,16 @@ def process_all_method_overrides(
     _process_mro_shadow_overrides(
         function_registry, class_inheritance, ingestor, linked_apart
     )
+
+
+def _emit_known_overrides(
+    method_qn: str, csharp: CSharpOverrideFacts, ingestor: IngestorProtocol
+) -> bool:
+    """Link what the C# compiler says `method_qn` overrides, if it did."""
+    targets = csharp.targets.get(method_qn) if csharp.targets else None
+    for target in sorted(targets or ()):
+        _emit_shadow_override(ingestor, (method_qn, target))
+    return bool(targets)
 
 
 def _emit_csharp_explicit_override(

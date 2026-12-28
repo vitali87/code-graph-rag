@@ -500,6 +500,21 @@ class _ReexportWalk:
             ),
         )
 
+    def _starred_names(self, barrel: str, name: str) -> Iterator[str]:
+        """`name` in each module `barrel` stars. A file the project does not
+        hold exports nothing. Its name looked up as a namespace asked every
+        star of the barrel about it in turn: nine missing files took
+        minutes."""
+        for key, source in self._imports.get(barrel, {}).items():
+            if not key.startswith(cs.IMPORTED_NAME_WILDCARD):
+                continue
+            exported = f"{source}{cs.SEPARATOR_DOT}{name}"
+            if (
+                exported in self._registry
+                or js_ts_module_qn(source, self._modules) is not None
+            ):
+                yield exported
+
     def _star_source(self, barrel: str, name: str) -> tuple[str | None, _Walked]:
         # Each `export * from` source may export the name, itself possibly
         # through further barrels. Two that reach different definitions make
@@ -514,10 +529,7 @@ class _ReexportWalk:
         # number for a barrel that stars a long chain (review on #4017).
         cut = False
         met: set[_Step] = set()
-        for key, source in self._imports.get(barrel, {}).items():
-            if not key.startswith(cs.IMPORTED_NAME_WILDCARD):
-                continue
-            exported = f"{source}{cs.SEPARATOR_DOT}{name}"
+        for exported in self._starred_names(barrel, name):
             target, resolved, branch = self.follow(exported)
             cut = cut or branch.cut
             met.update(branch.met)

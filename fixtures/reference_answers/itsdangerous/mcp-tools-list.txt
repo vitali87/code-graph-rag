@@ -82,6 +82,9 @@
         "project": {
           "type": "string"
         },
+        "service": {
+          "type": "string"
+        },
         "target": {
           "type": "string"
         }
@@ -101,6 +104,9 @@
         },
         "qualified_name": {
           "type": "string"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [
@@ -119,10 +125,24 @@
         "limit": {
           "type": "integer"
         },
+        "min_resolution": {
+          "enum": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "type": "string"
+        },
         "project": {
           "type": "string"
         },
         "qualified_name": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         }
       },
@@ -142,10 +162,24 @@
         "limit": {
           "type": "integer"
         },
+        "min_resolution": {
+          "enum": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "type": "string"
+        },
         "project": {
           "type": "string"
         },
         "qualified_name": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         }
       },
@@ -170,6 +204,9 @@
         },
         "qualified_name": {
           "type": "string"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [
@@ -189,6 +226,9 @@
           "type": "string"
         },
         "qualified_name": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         }
       },
@@ -234,6 +274,9 @@
     "inputSchema": {
       "properties": {
         "project": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         },
         "target": {
@@ -286,11 +329,25 @@
           "minimum": 1,
           "type": "integer"
         },
+        "min_resolution": {
+          "enum": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "type": "string"
+        },
         "project": {
           "type": "string"
         },
         "public_roots": {
           "type": "boolean"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [],
@@ -346,6 +403,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "service": {
+          "type": "string"
         },
         "sink": {
           "type": "string"
@@ -453,6 +513,9 @@
         "project": {
           "type": "string"
         },
+        "service": {
+          "type": "string"
+        },
         "through_reexports": {
           "type": "boolean"
         }
@@ -473,10 +536,24 @@
         "max_depth": {
           "type": "integer"
         },
+        "min_resolution": {
+          "enum": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "type": "string"
+        },
         "project": {
           "type": "string"
         },
         "qualified_name": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         }
       },
@@ -492,6 +569,267 @@
       "properties": {
         "project": {
           "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "services"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "name": "config_readers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "name": "config_definitions"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "environment": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "unresolved_config"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "topics"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    },
+    "name": "topic_consumers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    },
+    "name": "topic_publishers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "topology"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "tables"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "type": "object"
+    },
+    "name": "columns"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column"
+      ],
+      "type": "object"
+    },
+    "name": "column_readers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column"
+      ],
+      "type": "object"
+    },
+    "name": "column_writers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "table_for_model"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "migration_impact"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [],
@@ -503,6 +841,9 @@
     "inputSchema": {
       "properties": {
         "project": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         },
         "target": {
@@ -521,6 +862,9 @@
       "properties": {
         "project": {
           "type": "string"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [],
@@ -535,7 +879,11 @@
           "type": "boolean"
         },
         "allow_heuristic": {
-          "type": "boolean"
+          "enum": [
+            false,
+            true,
+            "unique_name"
+          ]
         },
         "dry_run": {
           "type": "boolean"
@@ -873,6 +1221,9 @@
           "type": "integer"
         },
         "project": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         },
         "target": {

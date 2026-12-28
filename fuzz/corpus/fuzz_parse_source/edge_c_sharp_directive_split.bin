@@ -1,9 +1,9 @@
-public interface ILogger {
-    void M()
-#if NET
-        => Impl()
+#if (NET)
+public class C
+#elseif (OLD)
+class C
 #endif
-    ;
+{
     void N() { }
 }
 

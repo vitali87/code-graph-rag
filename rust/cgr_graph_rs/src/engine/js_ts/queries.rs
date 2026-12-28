@@ -8,10 +8,9 @@
 //! to the constants), compiled once per grammar. Python zips a query's
 //! capture lists by position, so a capture list must be the very nodes, in
 //! the very order, Python's holds. py-tree-sitter's `captures` keeps the
-//! captures of the matches that pass the query's `#eq?` predicates, each
-//! node once under each name (it gathers them as a dict's keys): one
-//! `Object.create(A.prototype, B.prototype)` matches twice, once for each
-//! argument, and holds its child once. The lists are then sorted by start
+//! captures of the matches that pass the query's predicates (`#eq?`,
+//! `#any-of?`), each node once under each name (it gathers them as a dict's
+//! keys): one matched twice is held once. The lists are then sorted by start
 //! and end byte, ties left in the order first met.
 
 use std::collections::{HashMap, HashSet};
@@ -88,18 +87,14 @@ impl Pass {
 }
 
 const PROTOTYPE_INHERITANCE: &str = r#"
-(assignment_expression
-  left: (member_expression
-    object: (identifier) @child_class
-    property: (property_identifier) @prototype (#eq? @prototype "prototype"))
-  right: (call_expression
-    function: (member_expression
-      object: (identifier) @object_name (#eq? @object_name "Object")
-      property: (property_identifier) @create_method (#eq? @create_method "create"))
-    arguments: (arguments
-      (member_expression
-        object: (identifier) @parent_class
-        property: (property_identifier) @parent_prototype (#eq? @parent_prototype "prototype")))))
+[
+  (assignment_expression
+    left: (member_expression property: (property_identifier) @key
+      (#any-of? @key "prototype" "__proto__")))
+  (call_expression
+    function: (member_expression property: (property_identifier) @method
+      (#any-of? @method "inherits" "setPrototypeOf")))
+] @prototype_link
 "#;
 
 const PROTOTYPE_METHOD: &str = r#"
@@ -187,8 +182,7 @@ const ES6_EXPORT_FUNCTION: &str = r#"
   [(function_declaration) (generator_function_declaration)] @export_function)
 "#;
 
-const CALL_STATEMENT: &str =
-    "(expression_statement [(call_expression) (await_expression) (unary_expression)]) @statement";
+const CALL_STATEMENT: &str = "(expression_statement [(call_expression) (await_expression) (unary_expression)]) @statement (call_expression function: (import)) @dynamic_import";
 
 /// The imports query the parser loader builds from the spec's import node
 /// types (`_build_combined_import_pattern`): only its `import` captures are

@@ -1,4 +1,4 @@
-"""A Rust or C++ member call never binds to a free function.
+"""Member syntax alone cannot reach an unrelated free function.
 
 `recv.name()` / `p->name()` can only call a method. When cgr could not type
 the receiver, its name fallbacks still offered free functions, so
@@ -148,6 +148,75 @@ def test_a_rust_method_call_skips_free_functions(rust: _Calls) -> None:
     assert not callees & {"tests.basic.is_none", "tests.basic.len"}, rust
 
 
+def test_compound_cpp_calls_do_not_resolve_as_bare_names(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path / "compound",
+        {
+            "site.cpp": """#include <string>
+void swap(std::string&, std::string&) {}
+int data() { return 1; }
+int read() { return 0; }
+struct Channel { int read() { return 2; } };
+struct Info { std::string socket; Channel channel; };
+void send(Info* info, std::string other) {
+    info->socket.swap(other);
+    (info->socket).data();
+    info->channel.read();
+}
+auto make() { return std::string(); }
+void chained() { make().data(); }
+void direct(std::string& a, std::string& b) { swap(a, b); data(); }
+struct Derived: std::string { void check() { this->data(); } };
+struct Device: Channel { int parse() { return this->read(); } };
+template<class T> int relay(T* info) { return info->channel.read(); }
+int run() { return 1; }
+struct Callback { int (*run)(); };
+struct App { Callback cb; };
+int invoke(App* app) { return app->cb.run(); }
+void clear() {}
+struct A { void clear() {} };
+struct B { void clear() {} };
+void reset(Info* info) { info->socket.clear(); }
+"""
+        },
+        "cpp",
+    )
+    for source in ("send", "chained", "Derived.check"):
+        for name in ("swap", "data", "read"):
+            assert (f"site.{source}", f"site.{name}") not in calls, calls
+    assert calls[("site.send", "site.Channel.read")] == "exact"
+    assert calls[("site.relay", "site.Channel.read")] == "heuristic"
+    assert calls[("site.Device.parse", "site.Channel.read")] == "exact"
+    assert ("site.invoke", "site.run") in calls
+    assert not [to for src, to in calls if src == "site.reset"]
+    assert ("site.chained", "site.make") in calls
+    assert calls[("site.direct", "site.swap")] == "exact"
+    assert calls[("site.direct", "site.data")] == "exact"
+
+
+def test_rust_generic_and_chained_member_calls_skip_free_functions(
+    tmp_path: Path,
+) -> None:
+    calls = _calls(
+        tmp_path / "rust",
+        {
+            "Cargo.toml": _RUST["Cargo.toml"],
+            "src/lib.rs": """fn parse() {}
+fn is_none() {}
+pub fn check(digits: &str) -> bool {
+    let _ = digits.parse::<u64>();
+    digits.chars().next().is_none()
+}
+""",
+            "examples/run.rs": "struct Local; impl Local { fn chars(&self) {} }",
+            "tests/check.rs": "struct Local; impl Local { fn parse(&self) {} }",
+            "benches/run.rs": "struct Local; impl Local { fn next(&self) {} }",
+        },
+        "rust",
+    )
+    assert not [to for src, to in calls if src == "src.lib.check"], calls
+
+
 def test_a_cpp_member_call_skips_free_functions(cpp: _Calls) -> None:
     callees = {to for (src, to) in cpp if src == "a.use"}
     assert "a.data" not in callees, cpp
@@ -287,3 +356,169 @@ def test_a_deleted_type_takes_its_callable_members_with_it(tmp_path: Path) -> No
     (root / "hooks.h").write_text("struct Hooks { int cb; };\n", encoding="utf-8")
     updater.remove_file_from_state(root / "hooks.h")
     assert not fields, fields
+
+
+_PYTHON_MEMBERS = {
+    "filters.py": """\
+def lower(value):
+    return value.lower()
+
+def join(value, sep):
+    return sep.join(value)
+""",
+    "util.py": """\
+def close(): pass
+""",
+    "views.py": """\
+import util as helper
+
+def flush(): pass
+def request(): pass
+def render(): pass
+
+def norm(value): return value.lower()
+def csv(items): return ", ".join(items)
+def done(stream): stream.flush()
+def shut(stream): stream.close()
+def real(): helper.close()
+def run(x): return x.render()
+def local(): return flush()
+
+class Widget:
+    def render(self): pass
+
+class Client:
+    def request(self): pass
+    def send(self): self.request()
+""",
+}
+
+_PHP_MEMBERS = {
+    "helpers.php": """\
+<?php
+namespace App;
+function close() {}
+""",
+    "Views.php": """\
+<?php
+namespace App;
+function flush() {}
+class Views {
+    public function shut($conn) { $conn->close(); }
+    public function optional($conn) { $conn?->flush(); }
+    public function local() { flush(); }
+}
+""",
+}
+
+_LUA_MEMBERS = {
+    "util.lua": """\
+local function flush() end
+return {}
+""",
+    "views.lua": """\
+local function close() end
+local function done(stream) stream.flush() end
+local function shut(stream) stream.close() end
+local function real() close() end
+local M = {}
+function M.flushTable() end
+function M.dispatch() M.flushTable() end
+function M.untyped(other) other.flushTable() end
+return M
+""",
+}
+
+
+def test_python_member_lookups_skip_free_functions(tmp_path: Path) -> None:
+    calls = _calls(tmp_path, _PYTHON_MEMBERS, "python")
+    external = {
+        "filters.lower",
+        "filters.join",
+        "views.norm",
+        "views.csv",
+        "views.done",
+        "views.shut",
+    }
+    assert not {src for src, _ in calls} & external
+    assert calls.get(("views.real", "util.close")) == "exact"
+    assert calls.get(("views.local", "views.flush")) == "exact"
+    assert ("views.run", "views.render") not in calls
+    assert {dst for src, dst in calls if src == "views.Client.send"} == {
+        "views.Client.request"
+    }
+
+
+def test_script_import_uses_its_sibling_and_does_not_borrow_other_modules(
+    tmp_path: Path,
+) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "tasks/tool.py": (
+                "import helper as local\nimport external\n"
+                "def main():\n    local.run()\n    external.flush()\n"
+            ),
+            "tasks/helper.py": "def run(): pass\n",
+            "other/helper.py": "def run(): pass\n",
+            "other/external.py": "def flush(): pass\n",
+            "other/client.py": "class Client:\n    def run(self): pass\n",
+        },
+        "python",
+    )
+    assert {dst for src, dst in calls if src == "tasks.tool.main"} == {
+        "tasks.helper.run"
+    }
+
+
+def test_php_member_lookups_skip_free_functions(tmp_path: Path) -> None:
+    calls = _calls(tmp_path, _PHP_MEMBERS, "php")
+    assert not {dst for src, dst in calls if src.endswith((".shut", ".optional"))}
+    assert any(src.endswith(".local") and dst.endswith(".flush") for src, dst in calls)
+
+
+def test_lua_member_lookups_skip_free_functions(tmp_path: Path) -> None:
+    calls = _calls(tmp_path, _LUA_MEMBERS, "lua")
+    assert not {dst for src, dst in calls if src in {"views.done", "views.shut"}}
+    assert calls.get(("views.real", "views.close")) == "exact"
+    assert calls.get(("views.M.dispatch", "views.M.flushTable")) == "exact"
+    assert calls.get(("views.M.untyped", "views.M.flushTable")) == "heuristic"
+
+
+def test_a_returned_lua_table_offers_its_own_functions(tmp_path: Path) -> None:
+    parsers, queries = load_parsers()
+    if cs.SupportedLanguage.LUA not in parsers:
+        pytest.skip("lua parser not available")
+    root = tmp_path / "luaret"
+    root.mkdir()
+    (root / "plugin.lua").write_text(
+        """local function named() end
+local function hidden() end
+function global() hidden() end
+return { setup = function() end, named = named }
+""",
+        encoding="utf-8",
+    )
+    caller = """local M = {}
+function M.start(value)
+  value.setup()
+  value.named()
+  value.hidden()
+  value.global()
+end
+return M
+"""
+    (root / "main.lua").write_text(caller, encoding="utf-8")
+    store = _StatefulIngestor()
+
+    def sync(force: bool) -> set[str]:
+        GraphUpdater(
+            ingestor=store, repo_path=root, parsers=parsers, queries=queries
+        ).run(force=force)
+        return _stored_calls(store, "luaret.main.M.start")
+
+    expected = {"luaret.plugin.setup", "luaret.plugin.named"}
+    assert sync(force=True) == expected
+    # The caller alone is read again; the table's file comes from the graph.
+    (root / "main.lua").write_text(caller + "-- touched\n", encoding="utf-8")
+    assert sync(force=False) == expected

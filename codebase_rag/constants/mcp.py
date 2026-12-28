@@ -23,6 +23,20 @@ class MCPToolName(StrEnum):
     # Cross-service edges as questions (issue #1603): the endpoints a project
     # exposes, the call sites in any project that reach one, and the remote
     # dependencies a project has through the network.
+    SERVICES = "services"
+    CONFIG_READERS = "config_readers"
+    CONFIG_DEFINITIONS = "config_definitions"
+    UNRESOLVED_CONFIG = "unresolved_config"
+    TOPICS = "topics"
+    TOPIC_CONSUMERS = "topic_consumers"
+    TOPIC_PUBLISHERS = "topic_publishers"
+    TOPOLOGY = "topology"
+    TABLES = "tables"
+    COLUMNS = "columns"
+    COLUMN_READERS = "column_readers"
+    COLUMN_WRITERS = "column_writers"
+    TABLE_FOR_MODEL = "table_for_model"
+    MIGRATION_IMPACT = "migration_impact"
     ENDPOINTS = "endpoints"
     ENDPOINT_CALLERS = "endpoint_callers"
     REMOTE_DEPENDENCIES = "remote_dependencies"
@@ -71,13 +85,39 @@ class MCPToolName(StrEnum):
     SEARCH_TEXT = "search_text"
 
 
-# The tools that only read the graph or the project's files. Named this way
-# round so a new tool counts as writing, and `--read-only` withholds it, until
-# someone adds it here; `test_every_tool_is_classified` keeps these sets in
-# step (#3458).
-MCP_READ_ONLY_TOOLS = frozenset(
+MCP_DEPLOYMENT_TOOLS = frozenset(
     {
-        MCPToolName.LIST_PROJECTS,
+        MCPToolName.SERVICES,
+        MCPToolName.CONFIG_READERS,
+        MCPToolName.CONFIG_DEFINITIONS,
+        MCPToolName.UNRESOLVED_CONFIG,
+        MCPToolName.TOPOLOGY,
+    }
+)
+
+MCP_TOPIC_TOOLS = frozenset(
+    {
+        MCPToolName.TOPICS,
+        MCPToolName.TOPIC_CONSUMERS,
+        MCPToolName.TOPIC_PUBLISHERS,
+    }
+)
+
+MCP_SCHEMA_TOOLS = frozenset(
+    {
+        MCPToolName.TABLES,
+        MCPToolName.COLUMNS,
+        MCPToolName.COLUMN_READERS,
+        MCPToolName.COLUMN_WRITERS,
+        MCPToolName.TABLE_FOR_MODEL,
+        MCPToolName.MIGRATION_IMPACT,
+    }
+)
+
+# Readers that take a project and resolve it in the locked graph dispatcher.
+# A new tool opts into the alternate service scope with its input schema.
+MCP_SERVICE_SCOPED_TOOLS = frozenset(
+    {
         MCPToolName.RESOLVE,
         MCPToolName.DEFINITION,
         MCPToolName.CALLERS,
@@ -86,10 +126,27 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.OVERRIDES,
         MCPToolName.IMPORTERS,
         MCPToolName.TESTS_REACHING,
+        *MCP_DEPLOYMENT_TOOLS,
+        *MCP_TOPIC_TOOLS,
+        *MCP_SCHEMA_TOOLS,
         MCPToolName.ENDPOINTS,
         MCPToolName.ENDPOINT_CALLERS,
         MCPToolName.REMOTE_DEPENDENCIES,
         MCPToolName.CONTEXT,
+        MCPToolName.GLOSSES,
+        MCPToolName.DEAD_CODE,
+        MCPToolName.FIND_PATH,
+    }
+)
+
+# The tools that only read the graph or the project's files. Named this way
+# round so a new tool counts as writing, and `--read-only` withholds it, until
+# someone adds it here; `test_every_tool_is_classified` keeps these sets in
+# step (#3458).
+MCP_READ_ONLY_TOOLS = frozenset(
+    {
+        MCPToolName.LIST_PROJECTS,
+        *MCP_SERVICE_SCOPED_TOOLS,
         MCPToolName.GET_CODE_SNIPPET,
         MCPToolName.READ_FILE,
         MCPToolName.LIST_DIRECTORY,
@@ -102,10 +159,7 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.FLOW_VERDICT,
         MCPToolName.EXPLAIN_TRACEBACK,
         MCPToolName.RANK_ROOT_CAUSES,
-        MCPToolName.GLOSSES,
-        MCPToolName.DEAD_CODE,
         MCPToolName.GRAPH_STATS,
-        MCPToolName.FIND_PATH,
         MCPToolName.RUN_CYPHER,
         MCPToolName.FIND_FILES,
         MCPToolName.SEARCH_TEXT,
@@ -201,6 +255,13 @@ class MCPParamName(StrEnum):
     PROJECT = "project"
     CONFIRM = "confirm"
     NATURAL_LANGUAGE_QUERY = "natural_language_query"
+    SERVICE = "service"
+    ENVIRONMENT = "environment"
+    KEY = "key"
+    BROKER_TOPIC = "topic"
+    TABLE = "table"
+    COLUMN = "column"
+    PATH = "path"
     QUALIFIED_NAME = "qualified_name"
     FILE_PATH = "file_path"
     TARGET_CODE = "target_code"
@@ -234,6 +295,7 @@ class MCPParamName(StrEnum):
     DELETED = "deleted"
     TARGET = "target"
     DEPTH = "depth"
+    MIN_RESOLUTION = "min_resolution"
     MAX_DEPTH = "max_depth"
     BODY = "body"
     KIND = "kind"
@@ -350,6 +412,7 @@ RETRIEVAL_BLOCKED = "A required earlier step yielded no results."
 RETRIEVAL_PLANNER_TIMEOUT = 15.0
 
 CONTEXT_DEFAULT_BUDGET = 4000
+MCP_RESOLUTION_INVALID = "min_resolution must be one of {choices}"
 MCP_CONTEXT_BUDGET_INVALID = "budget_tokens must be at least 1, got {budget}"
 MCP_DELTA_ERROR = "Structural delta unavailable: {error}"
 # Leads a write's result when the write left a file unparsable (issue #3232).

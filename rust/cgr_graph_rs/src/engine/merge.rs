@@ -14,6 +14,8 @@
 //!   with the module extension removed, a compound one (`.d.ts`) whole,
 //!   joined by dots. A package's `__init__.py` and `__init__.pyi`, and a
 //!   Rust `mod.rs`, take their folder's name.
+//! - **A script**, a file without an extension, is `script` below its name,
+//!   so `tool` leaves `proj.tool` to `tool.py`.
 //! - **A notebook** keeps its extension (`proj.analysis.ipynb`, #2480).
 //! - **A same-stem file of another language family on disk** makes both
 //!   keep their extensions (#2586).
@@ -74,6 +76,8 @@ pub use registry::{Held, Label, Registered, Registry};
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`), and before an
 /// extension.
 const DOT: char = '.';
+/// The last part of a script's name (`cs.SCRIPT_MODULE_SEGMENT`).
+const SCRIPT_SEGMENT: &str = "script";
 /// Between the parts of a path from the root.
 const SLASH: &str = "/";
 
@@ -355,6 +359,11 @@ impl NamingRules {
             qn.push(DOT);
             qn.push_str(part);
         }
+        // A script without an extension leaves the bare name to `tool.py`.
+        if stem.is_some() && suffix(file.name, dot_suffix).is_empty() {
+            qn.push(DOT);
+            qn.push_str(SCRIPT_SEGMENT);
+        }
         qn
     }
 
@@ -497,7 +506,10 @@ impl Engine {
             let qn = match index.modules.get(&candidate) {
                 Some(claimed) if claimed.path != summary.path => {
                     let name = FilePath::new(&summary.path).name;
-                    let last = suffix(name, inputs.dot_suffix).trim_start_matches(DOT);
+                    let last = match suffix(name, inputs.dot_suffix).trim_start_matches(DOT) {
+                        "" => SCRIPT_SEGMENT,
+                        own => own,
+                    };
                     format!("{candidate}{DOT}{last}")
                 }
                 _ => candidate,
@@ -538,7 +550,12 @@ impl Namer<'_> {
         let naming = self.inputs.naming;
         let dot_suffix = self.inputs.dot_suffix;
         let mut qn = naming.base_name(self.inputs.project_name, file, dot_suffix);
-        if suffix(file.name, dot_suffix) == naming.notebook_suffix {
+        // A script claimed by its shebang has no grammar suffix to strip.
+        // Keep an unknown suffix as part of the name, just as Python does.
+        let extension = suffix(file.name, dot_suffix);
+        if extension == naming.notebook_suffix
+            || (!extension.is_empty() && !naming.languages.contains_key(extension))
+        {
             qn = naming.own_extension(&qn, file.name, dot_suffix);
         }
         if self.has_other_language_sibling(file, listing)? {

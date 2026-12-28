@@ -110,7 +110,7 @@ class FilePlan(NamedTuple):
 
 
 class IgnoreFiles(NamedTuple):
-    """What the frame reads from the root's two ignore files.
+    """What the frame reads from CGR and Git ignore files.
 
     `exclude` and `unignore` are `config.load_ignore_patterns`' sets, the
     tracked-source rescue included. The rest is what Python logs while
@@ -335,7 +335,7 @@ type RawGoCaller = tuple[
 # One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
 # fields in order, its callers raw, then the md5 of the bytes it read.
 type RawGoFileCalls = tuple[
-    str, str, list[GoCallRow], list[str], list[RawGoCaller], str | None
+    str, str, Sequence[GoCallRow], list[str], list[RawGoCaller], str | None
 ]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
@@ -362,7 +362,7 @@ type RawGoDefinitionLink = tuple[
 # A Go file's rows: its path from the root, its node rows, then its
 # relationship rows.
 type RawGoDefinitionRows = tuple[
-    str, list[RawGoDefinitionRow], list[RawGoDefinitionLink]
+    str, Sequence[RawGoDefinitionRow], Sequence[RawGoDefinitionLink]
 ]
 # An annotation's span as a `GoIndexHandle` hands it back: its masked text,
 # its row from 0 and its byte column (`AnnotationSpan`).
@@ -405,12 +405,14 @@ type RawGoSlotDefinition = tuple[str, list[str], str, int, int, int | None, bool
 # What `GoIndexHandle.go_records` hands back: each location `((module, line,
 # column), (label, qn, container or None))`, each single result's type
 # `(natural name, type)`, each struct's fields `(qn, [(field, type), ...])`
-# and each callable's invoked parameters `(qn, [(parameter, place), ...])`.
+# each callable's invoked parameters `(qn, [(parameter, place), ...])`, and
+# the types embedded in each struct, in declaration order.
 type RawGoRecords = tuple[
     list[tuple[tuple[str, int, int], tuple[str, str, str | None]]],
     list[tuple[str, str]],
     list[tuple[str, list[tuple[str, str]]]],
     list[tuple[str, list[tuple[str, int]]]],
+    list[tuple[str, list[str]]],
 ]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
@@ -428,17 +430,11 @@ type RawGoLink = tuple[
 
 # `Engine.js_ts_read`: for each file it read, its path from the root, the md5
 # of the bytes read, its rows `(label, qualified name, properties)`, the
-# module extras' tables `(direct export, load calls, default export,
-# prototype links)` and each class's parents `(name, label, append, extends,
-# implements)`, each parent `(as written, site, what the module's imports bind
-# it to)`.
+# module extras' tables `(direct export, load calls, default export)` and
+# each class's parents `(name, label, append, extends, implements)`, each
+# parent `(as written, site, what the module's imports bind it to)`.
 type RawSite = tuple[int, int, int, int]
-type RawJsTsExtras = tuple[
-    str | None,
-    list[tuple[str, str]],
-    str | None,
-    list[tuple[str, str, RawSite]],
-]
+type RawJsTsExtras = tuple[str | None, list[tuple[str, str]], str | None]
 type RawJsTsParent = tuple[str, RawSite, str | None]
 type RawJsTsClass = tuple[str, str, bool, list[RawJsTsParent], list[RawJsTsParent]]
 # A module's import tables: the map, each binding's site `(local, site,
@@ -574,6 +570,10 @@ class GoReadHandle(Protocol):
     """A run's Go files `Engine.go_read` read before pass 2, held for
     `Engine.go_index` to fold at stage 6. Meanwhile it hands back what pass
     2 registers of each file."""
+
+    def go_constants(
+        self, path: str
+    ) -> list[tuple[str, int, int, str | None, str | None, str | None]]: ...
 
     def go_definitions(
         self, paths: Sequence[str]
@@ -764,6 +764,7 @@ class Engine(Protocol):
         rules: TreeRules | None = None,
         rows_paths: Sequence[str] | None = None,
         members: tuple[bool, bool] = (False, False),
+        constant_limit: int | None = None,
     ) -> GoReadHandle: ...
 
     # JavaScript, TypeScript and TSX (phase 4, step 4a; js_ts_engine.py):
@@ -859,7 +860,7 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
-    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str], list[str]]: ...
+    ) -> tuple[list[RawGoFileCalls], Sequence[GoCallRow], list[str], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
     # files a sync re-parses beside its changed Go files and the method
@@ -1075,8 +1076,11 @@ def frame_ignore_patterns(repo_path: Path) -> IgnoreFiles | None:
     if made is None or not hasattr(made, "ignore_patterns"):
         return None
     exclude, unignore, refused, unreadable, tracked = made.ignore_patterns(repo_path)
+    # Config imports the frame to validate the index-engine setting.
+    from .config import index_exclusions
+
     return IgnoreFiles(
-        exclude=frozenset(exclude),
+        exclude=index_exclusions(repo_path, set(exclude)),
         unignore=frozenset(unignore),
         refused_lines=tuple(refused),
         unreadable=tuple(unreadable),
@@ -1719,7 +1723,10 @@ def naming_rules() -> ModuleNaming | None:
         extension: language
         for spec in LANGUAGE_SPECS.values()
         for extension in spec.file_extensions
-        if (language := get_language_for_extension(extension)) is not None
+        # A component keeps its full name (Card.vue and Card.ts can coexist).
+        # Only suffixes stripped for naming belong in the native plan.
+        if extension not in cs.COMPONENT_EXTENSIONS
+        and (language := get_language_for_extension(extension)) is not None
     }
     return naming_type(
         sorted(languages.items()),

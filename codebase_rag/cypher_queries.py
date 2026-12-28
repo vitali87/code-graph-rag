@@ -107,6 +107,15 @@ CYPHER_PROJECT_CAPTURE = (
     "p.python_frontend AS python_frontend, "
     "p.root_path AS root_path"
 )
+# Internal linker state. Exported snapshots carry the resulting RESOLVES_TO
+# links. The live index also needs rules for projects indexed later.
+CYPHER_TOPIC_BINDINGS = (
+    "MATCH (p:Project) WHERE p._topic_bindings IS NOT NULL "
+    "RETURN p.name AS project, p._topic_bindings AS bindings"
+)
+CYPHER_DEPLOYMENT_PRESENT = (
+    "MATCH (e:Environment) RETURN e.qualified_name AS qualified_name LIMIT 1"
+)
 # A sync's claim on a project name (issue #2411): one statement, so two syncs
 # of the same unowned name cannot both read "no owner" before either writes.
 # The first claim records its root; every later one, this repository's own
@@ -344,7 +353,8 @@ _CONTAINMENT_REL_LIST = (
 # orphan (issue #2536).
 _DEFINITION_RELS = (
     "DEFINES|DEFINES_METHOD|HAS_PARAMETER|HAS_FIELD|HAS_VARIANT|DEFINES_CONSTANT|"
-    "IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY"
+    "IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY|HAS_TABLE|HAS_COLUMN"
+    "|HAS_SERVICE|HAS_ENVIRONMENT|HAS_CONFIG"
 )
 
 
@@ -524,6 +534,17 @@ CYPHER_DELETE_PROJECT_IF_ROOT = _delete_project(
 )
 
 
+# Namespaced identities such as table::api::public.users are outside
+# the dotted code namespace. Their project property is exact.
+_EXPLICIT_PROJECT_LABELS = (
+    NodeLabel.TABLE,
+    NodeLabel.COLUMN,
+    NodeLabel.SERVICE,
+    NodeLabel.ENVIRONMENT,
+    NodeLabel.CONFIG_KEY,
+)
+
+
 # The labels a project owns by name alone: each one's qualified name carries
 # its project's name, as a Module's does (the fact CYPHER_DELETE_MODULE
 # relies on). An ALLOWLIST, because a delete that fails open takes another
@@ -531,6 +552,7 @@ CYPHER_DELETE_PROJECT_IF_ROOT = _delete_project(
 # project owns, a Gloss outlives the rebuild it is meant to survive (issue
 # #1828), and Package and Module are the units the sweep walks from.
 _DETACHABLE_LABELS: tuple[NodeLabel, ...] = (
+    *_EXPLICIT_PROJECT_LABELS,
     NodeLabel.CLASS,
     NodeLabel.CODE_SMELL,
     NodeLabel.CONSTANT,
@@ -565,8 +587,15 @@ def _sweep_detached() -> str:
     # One label at a time, deleting as it goes and carrying only the short
     # `nested` list: grouping on a large list cost seconds per thousand
     # nodes (see CYPHER_DELETE_PROJECT).
+    def belongs(label: NodeLabel) -> str:
+        return (
+            "d.project = $project_name"
+            if label in _EXPLICIT_PROJECT_LABELS
+            else _belongs_to_named("d")
+        )
+
     return "".join(
-        f"OPTIONAL MATCH (d:{label.value}) WHERE {_belongs_to_named('d')}\n"
+        f"OPTIONAL MATCH (d:{label.value}) WHERE {belongs(label)}\n"
         "WITH nested, collect(d) AS detached\n"
         "FOREACH (n IN detached | DETACH DELETE n)\n"
         "WITH nested\n"
@@ -868,10 +897,10 @@ RETURN max(id(r)) as max_id
 # from the Project node rather than matching a qualified-name prefix keeps
 # `foo.bar`'s nodes out of `foo`, and takes File and Folder nodes, which have
 # no qualified name. `cgr stats -n` (#2391) counts the same set.
-_CYPHER_PROJECT_OWNED_NODES = """
+_CYPHER_PROJECT_OWNED_NODES = f"""
 MATCH (p:Project) WHERE p.name IN $project_names
-OPTIONAL MATCH (p)-[:CONTAINS_PACKAGE|CONTAINS_FOLDER|CONTAINS_FILE|CONTAINS_MODULE|CONTAINS_SECTION*]->(container)
-OPTIONAL MATCH (container)-[:DEFINES|DEFINES_METHOD|HAS_PARAMETER|HAS_FIELD|HAS_VARIANT|DEFINES_CONSTANT|IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY*]->(defined)
+OPTIONAL MATCH (p)-[:{_CONTAINMENT_RELS}*0..]->(container)
+OPTIONAL MATCH (container)-[:{_DEFINITION_RELS}*]->(defined)
 WITH collect(DISTINCT p) + collect(DISTINCT container) + collect(DISTINCT defined) AS owned
 UNWIND owned AS n
 WITH DISTINCT n
@@ -1241,6 +1270,8 @@ _DEAD_CODE_REL_TYPES = "|".join(
         RelationshipType.DEFINES.value,
         RelationshipType.DEFINES_METHOD.value,
         RelationshipType.OVERRIDES.value,
+        RelationshipType.CONSUMES_FROM.value,
+        RelationshipType.MAPS_TO.value,
         RelationshipType.IMPLEMENTS.value,
     )
 )
@@ -1275,7 +1306,8 @@ WHERE {_any_label("a", _DEAD_CODE_NODE_LABELS)}
   AND a.qualified_name STARTS WITH $project_prefix
 RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
        type(r) AS rel_type, labels(b)[0] AS to_label,
-       b.qualified_name AS to_qn, r.resolution AS resolution"""
+       b.qualified_name AS to_qn, r.resolution AS resolution,
+       r.candidates AS candidates, r.heuristic_kind AS heuristic_kind"""
 
 
 # Duplicate-detection fetch. Grouping and overlap scoring run client-side in
@@ -1927,7 +1959,9 @@ RETURN {_GLOSS_ROW}"""
 _CALL_SITE_FIELDS = """caller.path AS path, callee.path AS callee_path,
        r.line AS line, r.col AS col, r.end_line AS end_line, r.end_col AS end_col,
        r.arg_count AS arg_count, r.kwarg_names AS kwarg_names,
-       r.resolution AS resolution"""
+       r.resolution AS resolution, r.candidates AS candidates,
+       r.heuristic_kind AS heuristic_kind, r.via AS via,
+       r.requested_as AS requested_as"""
 _CALLER_ROW = (
     "labels(caller)[0] AS label, caller.qualified_name AS qualified_name,\n       "
     + _CALL_SITE_FIELDS
@@ -2023,6 +2057,12 @@ WHERE {_HTTP_ROUTE_MATCH}
 RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
        n.name AS url, type(r) AS direction, e.name AS endpoint,
        h.qualified_name AS handler, e.project AS handler_project
+UNION ALL
+MATCH (c)-[r:PUBLISHES_TO]->(n:Resource)
+WHERE r.project + '.' = $project_prefix
+RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
+       n.name AS url, type(r) AS direction, NULL AS endpoint,
+       NULL AS handler, NULL AS handler_project
 ORDER BY qualified_name, url, handler"""
 # The dead-code walk's view of the same joins: per exposing handler, how many
 # call sites reach its resource (through RESOLVES_TO, or directly). Each
@@ -2187,6 +2227,7 @@ WHERE a.qualified_name STARTS WITH $project_prefix
   AND (a.path IN $paths OR b.path IN $paths)
 RETURN a.qualified_name AS from_qn, a.path AS from_path, type(r) AS rel_type,
        r.resolution AS resolution, r.spread_args AS spread_args,
+       r.candidates AS candidates, r.heuristic_kind AS heuristic_kind,
        r.call_qualifier AS call_qualifier,
        b.qualified_name AS to_qn, b.path AS to_path, r.line AS line, r.col AS col,
        r.arg_count AS arg_count, r.kwarg_names AS kwarg_names,
@@ -2223,7 +2264,7 @@ RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
 CYPHER_DELTA_CALLERS_OF = f"""UNWIND $qns AS qn
 MATCH (b {{qualified_name: qn}})
 WHERE {_any_label("b", _GRAPH_DEFINITION_LABELS)}
-MATCH (a)-[:CALLS|REFERENCES|INSTANTIATES]->(b)
+MATCH (a)-[r:CALLS|REFERENCES|INSTANTIATES]->(b)
 WHERE a.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE a.qualified_name <> longer_project
@@ -2232,7 +2273,9 @@ RETURN DISTINCT labels(a)[0] AS label, a.qualified_name AS qualified_name,
        a.name AS name, a.path AS path, a.start_line AS start_line,
        a.end_line AS end_line, a.decorated_start_line AS decorated_start_line,
        a.decorators AS decorators,
-       a.is_exported AS is_exported, b.qualified_name AS to_qn"""
+       a.is_exported AS is_exported, b.qualified_name AS to_qn,
+       r.resolution AS resolution, r.candidates AS candidates,
+       r.heuristic_kind AS heuristic_kind, r.via AS via"""
 # Rust test classification inputs, fetched only when the walk reaches Rust.
 # An inline `mod checks { ... }` has a synthesised path, not its file's.
 CYPHER_DELTA_RUST_MODULES = f"""MATCH (m:Module)
@@ -2504,7 +2547,7 @@ def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
         f"MATCH (a:{from_label} {{qualified_name: $from_qn}})"
         f"-[r:CALLS]->(b:{to_label} {{qualified_name: $to_qn}})\n"
         "WHERE coalesce(r.static_missed, false) = false\n"
-        f"SET {_TRACE_CONFIRM_ASSIGNMENTS}"
+        f"SET {_TRACE_CONFIRM_ASSIGNMENTS}, r.candidates = null, r.heuristic_kind = null"
     )
 
 
@@ -2530,6 +2573,7 @@ WHERE target.qualified_name = $qn AND $label IN labels(target)
 RETURN labels(src)[0] AS label, src.qualified_name AS qualified_name,
        src.path AS path, type(r) AS rel_type, r.line AS line, r.col AS col,
        r.end_line AS end_line, r.end_col AS end_col, r.resolution AS resolution,
+       r.candidates AS candidates, r.heuristic_kind AS heuristic_kind,
        r.via_param AS via_param"""
 # The CALLS sites where a function runs `$qn` after receiving it as an
 # argument (issue #2459). Each spells the parameter, not `$qn`'s name, so a

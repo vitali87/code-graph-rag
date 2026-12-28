@@ -8,7 +8,6 @@ from loguru import logger
 from tree_sitter import QueryCursor
 
 from .. import constants as cs
-from ..language_spec import has_other_language_sibling, own_extension_module_qn
 from ..parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from ..types_defs import (
     ASTNode,
@@ -31,8 +30,6 @@ from ..utils.path_utils import (
     base_module_qn,
     cached_relative_path,
     cached_resolve_posix,
-    declaration_extension,
-    has_implementation_sibling,
 )
 from ..utils.source_encoding import grammar_bytes
 from .class_ingest import ClassIngestMixin
@@ -56,9 +53,10 @@ from .interface_fingerprint import interface_fingerprint
 from .java_generated import generator_hint
 from .js_ts.ingest import JsTsIngestMixin
 from .js_ts.overloads import folded_overload_signatures, implementation_signatures
+from .jvm_manifests import ParsedBuildFiles
 from .lean.recovery import lost_lean_declarations
 from .module_docstring import extract_module_docstring
-from .notebook import is_notebook_path
+from .module_names import disambiguate_module_qn
 from .parameter_nodes import PendingParameterType
 from .php.namespaces import declared_namespace
 from .py.descriptors import property_decorator
@@ -238,6 +236,7 @@ class DefinitionProcessor(
         # interface implementations need no modifier and are unaffected.
         self.csharp_methods: set[str] = set()
         self.csharp_override_methods: set[str] = set()
+        self.csharp_override_targets: dict[str, set[str]] = {}
         # C# partial-class unification. A `partial` type split across files
         # becomes N path-distinct Class nodes; parts sharing a
         # namespace-qualified name are one logical type. Each part qn maps to
@@ -362,6 +361,7 @@ class DefinitionProcessor(
         # written, and the interfaces this run parsed, from which implicit
         # satisfaction is computed once every type is registered.
         self.go_methods: dict[str, GoMethodSpec] = {}
+        self.go_struct_embeds: dict[str, tuple[str, ...]] = {}
         self.go_interfaces: dict[str, GoInterfaceDecl] = {}
         self.go_interfaces_parsed: dict[str, str] = {}
         # The Go pairs in interface_implementers by source, replaced each
@@ -397,6 +397,7 @@ class DefinitionProcessor(
         # the reverse of the Roslyn fact keys, so partial declaration groups
         # join back to the Pass-2 Class nodes.
         self.csharp_type_locations: dict[tuple[str, int], str] = {}
+        self.csharp_type_positions: dict[tuple[str, int, int], str] = {}
         # {class_qn: {field_name: inner_type}} for Rust guard-container fields
         # (`state: Mutex<State>` -> {"state": "State"}). The field map above keeps
         # the WRAPPER; this inner is applied only when a receiver chain reaches a
@@ -490,6 +491,9 @@ class DefinitionProcessor(
         # {manifest path: why its content could not be parsed}, for the one
         # WARNING the updater logs per run in place of a line per file.
         self.unparsable_manifests: dict[Path, str] = {}
+        # Parent POMs and version catalogs, which every module of a build
+        # reads: held for one run.
+        self.parsed_build_files = ParsedBuildFiles()
         self._deferred_cpp_module_impls: list[tuple[str, str]] = []
         # Inline (non-file) module qns, e.g. Rust `mod x {}`; deferred
         # import verification counts them as real internal targets.
@@ -583,68 +587,13 @@ class DefinitionProcessor(
         )
 
     def _disambiguate_module_qn(self, module_qn: str, file_path: Path) -> str:
-        # A notebook always carries its extension (`proj.analysis.ipynb`). No
-        # import can load it, so the bare name belongs to `analysis.py` or the
-        # package `analysis/` whether or not one exists yet, and adding one
-        # beside it never renames the notebook's definitions (issue #2480).
-        if is_notebook_path(file_path):
-            module_qn = own_extension_module_qn(module_qn, file_path.name)
-        # A TypeScript declaration file and its implementation strip to the
-        # SAME module qn once `.d.ts` is treated as one extension (#1720), and
-        # the rule below would award it to whichever is walked first. That is
-        # the stub: `"foo.d.ts" < "foo.ts"` in the ascending within-directory
-        # walk. The type-only file would own the name every importer resolves
-        # to while the callable definitions sat under `proj.foo.ts`, which
-        # nothing asks for -- the regression that closed PR #1721.
-        #
-        # So a declaration yields whenever an implementation EXISTS ON DISK,
-        # which is a fact about the repository rather than about parse order.
-        # A declaration with no implementation still takes the bare name: for
-        # `@types/*` packages and for a compiled library shipped beside its
-        # types, that file IS the module, and an unconditional yield would put
-        # it back under a name nothing resolves to.
-        # Note this REWRITES the candidate rather than returning it: the
-        # yielded name is itself a qn like any other and can collide with a
-        # real module (`foo/d/ts.py` derives `proj.foo.d.ts`), so it still has
-        # to go through the check below rather than skip it.
-        #
-        # A stem shared ACROSS language families (`util.py` beside `util.js`)
-        # has no bare name: every file on it takes its extension (issue
-        # #2586). Awarding it by walk order handed it to whichever file sorts
-        # first, so adding `util.js` beside an indexed `util.py` re-pointed
-        # `proj.util.helper`, and everything stored against it, at the JS
-        # function. Names stay a function of the tree (#1569), so one of the
-        # two must lose the name it had alone; retiring it for both is the one
-        # rule under which an addition never hands a name to another file.
-        # Importers still write the bare name and land on their own family's
-        # file (ImportProcessor.point_imports_at_own_language_siblings).
-        if has_other_language_sibling(
+        return disambiguate_module_qn(
+            module_qn,
             file_path,
             self.repo_path,
-            exclude_paths=self.exclude_paths,
-            unignore_paths=self.unignore_paths,
-        ):
-            module_qn = own_extension_module_qn(module_qn, file_path.name)
-        elif (declaration := declaration_extension(file_path.name)) and (
-            has_implementation_sibling(
-                file_path,
-                self.repo_path,
-                exclude_paths=self.exclude_paths,
-                unignore_paths=self.unignore_paths,
-            )
-        ):
-            suffix = declaration.lstrip(cs.SEPARATOR_DOT)
-            module_qn = f"{module_qn}{cs.SEPARATOR_DOT}{suffix}"
-
-        # Two files that share a basename but differ by extension (foo.py /
-        # foo.cpp) strip to the same module qn. Append the extension to the
-        # later one so their module nodes and all derived class/method qns stay
-        # distinct instead of colliding under the qualified_name constraint.
-        existing = self.module_qn_to_file_path.get(module_qn)
-        if existing is None or existing == file_path:
-            return module_qn
-        return (
-            f"{module_qn}{cs.SEPARATOR_DOT}{file_path.suffix.lstrip(cs.SEPARATOR_DOT)}"
+            self.module_qn_to_file_path,
+            self.exclude_paths,
+            self.unignore_paths,
         )
 
     def resolve_python_properties(self) -> None:
@@ -672,6 +621,7 @@ class DefinitionProcessor(
         self,
         restore_imports: Callable[[str], None] | None = None,
         recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
+        resolve_java_type: Callable[[str, str, str], str | None] | None = None,
     ) -> int:
         """Resolve queued return/parameter annotations into RETURNS/ACCEPTS.
 
@@ -707,6 +657,7 @@ class DefinitionProcessor(
             self.import_processor.import_mapping,
             self.project_name,
             self.csharp_class_generic_arity,
+            resolve_java_type=resolve_java_type,
         )
         resolver.join_partial_groups(self.csharp_partial_groups)
         resolver.join_csharp_namespaces(
@@ -871,6 +822,7 @@ class DefinitionProcessor(
             # first-claim guard would block the live registration, filing body
             # `use` imports under the dead qn (issue #1019).
             self.function_locations.drop_module(module_qn)
+            self.import_processor.ts_bindings.drop_module(module_qn)
             # Before the function pass below, which would otherwise take a
             # class's plain name first (issue #2621).
             if language == cs.SupportedLanguage.PYTHON:
@@ -1306,7 +1258,13 @@ class DefinitionProcessor(
     def process_dependencies(self, filepath: Path) -> None:
         logger.debug(f"  Parsing dependency file: {filepath}")
 
-        manifest = read_manifest(filepath, self.repo_path)
+        manifest = read_manifest(
+            filepath,
+            repo_path=self.repo_path,
+            exclude_paths=self.exclude_paths,
+            unignore_paths=self.unignore_paths,
+            parsed=self.parsed_build_files,
+        )
         if manifest.unparsable is not None:
             self.unparsable_manifests[filepath] = manifest.unparsable
         for dep in manifest.dependencies:

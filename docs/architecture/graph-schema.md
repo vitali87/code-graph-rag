@@ -18,11 +18,11 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 | Folder | `{path: string, name: string, absolute_path: string}` |
 | File | `{path: string, name: string, extension: string?, absolute_path: string}` |
 | Module | `{qualified_name: string, name: string, path: string, absolute_path: string, docstring: string?, flow_covered: boolean?, generated: boolean?, generator: string?, go_package: string?, start_line: int?, end_line: int?, decorators: list[string]?, rust_cfg_test_mods: list[string]?, rust_ungated_mods: list[string]?, front_matter: list[string]?, broken_links: list[string]?, unresolved_specifiers: list[string]?, unresolved_references: list[string]?, interface_fingerprint: string?, php_namespace: string?, python_runtime_reexports: list[string]?}` |
-| Class | `{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, kind: string?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}` |
-| Function | `{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, rust_visibility: string?, is_macro: boolean?, is_object_member: boolean?, object_binding: string?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, first_return_type: string?, chain_return_type: string?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}` |
-| Method | `{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, chain_return_type: string?, signature: string?, declared_in_class: boolean?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, implicit_conversion: list[string]?, parameter_modes: list[string]?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}` |
-| Interface | `{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, type_parameter_variances: list[string]?, generic_bases: list[string]?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?, embeds: list[string]?, implementers_unknown: string?}` |
-| Enum | `{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?}` |
+| Class | `{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, kind: string?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}` |
+| Function | `{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, rust_visibility: string?, is_macro: boolean?, namespace: string?, is_object_member: boolean?, object_binding: string?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, first_return_type: string?, chain_return_type: string?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}` |
+| Method | `{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, chain_return_type: string?, signature: string?, declared_in_class: boolean?, generated: boolean?, generator: string?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, implicit_conversion: list[string]?, parameter_modes: list[string]?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}` |
+| Interface | `{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, anchor_hash: string?, namespace: string?, generic_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, type_parameter_variances: list[string]?, generic_bases: list[string]?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?, embeds: list[string]?, implementers_unknown: string?}` |
+| Enum | `{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, anchor_hash: string?, namespace: string?}` |
 | Type | `{qualified_name: string, name: string, path: string?, absolute_path: string?, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?}` |
 | Union | `{qualified_name: string, name: string, path: string?, absolute_path: string?, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, callable_fields: list[string]?, field_types: list[string]?}` |
 | ModuleInterface | `{qualified_name: string, name: string, path: string, absolute_path: string, module_type: string}` |
@@ -30,6 +30,11 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 | ExternalPackage | `{name: string}` |
 | ExternalModule | `{qualified_name: string, name: string, path: string}` |
 | Resource (opt-in: [`io`](#capture-groups)) | `{qualified_name: string, name: string, kind: string, project: string?}` |
+| Table (opt-in: [`schema`](#capture-groups)) | `{qualified_name: string, name: string, schema: string, project: string, path: string, start_line: int, end_line: int, source_kind: string, database_ids: list[string]?}` |
+| Column (opt-in: [`schema`](#capture-groups)) | `{qualified_name: string, name: string, project: string, path: string, start_line: int, data_type: string?, nullable: boolean?, is_primary_key: boolean?}` |
+| Service (opt-in: [`deployment`](#capture-groups)) | `{qualified_name: string, name: string, project: string, environment: string, hostnames: list[string], ports: list[string], image: string?, build_context: string?, source: string, path: string, start_line: int}` |
+| Environment (opt-in: [`deployment`](#capture-groups)) | `{qualified_name: string, name: string, project: string, source: string, path: string, start_line: int}` |
+| ConfigKey (opt-in: [`deployment`](#capture-groups)) | `{qualified_name: string, key: string, kind: string, project: string, environment: string, origin: string?, path: string, start_line: int, has_value: boolean}` |
 | Section | `{qualified_name: string, name: string, heading_level: int, start_line: int, end_line: int, path: string, absolute_path: string}` |
 | Pattern (opt-in: [`findings`](#capture-groups)) | `{qualified_name: string, name: string, message: string, start_line: int, end_line: int, path: string, snippet: string?}` |
 | CodeSmell (opt-in: [`findings`](#capture-groups)) | `{qualified_name: string, name: string, message: string, start_line: int, end_line: int, path: string, snippet: string?}` |
@@ -38,7 +43,7 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 | Parameter (opt-in: [`parameters`](#capture-groups)) | `{qualified_name: string, name: string, index: int, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, is_variadic: boolean?, has_default: boolean?}` |
 | Field (opt-in: [`fields`](#capture-groups)) | `{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, modifiers: list[string]?, is_static: boolean?, docstring: string?}` |
 | EnumVariant (opt-in: [`enum_variants`](#capture-groups)) | `{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, index: int, value: string?, docstring: string?}` |
-| Constant (opt-in: [`constants`](#capture-groups)) | `{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, value: string?}` |
+| Constant (opt-in: [`constants`](#capture-groups)) | `{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, value: string?, docstring: string?}` |
 <!-- /SECTION:node_schemas -->
 
 `start_col` and `name_start_col` are 0-based UTF-8 byte offsets into their line, the unit tree-sitter counts, not characters: on a line with non-ASCII text before the definition they are larger than the column an editor shows (issue #3162).
@@ -85,12 +90,33 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 | Project | DEPENDS_ON_EXTERNAL | ExternalPackage |
 | Module, Section | LINKS_TO | File, Section |
 | Module, Function, Method, Class | CALLS | Function, Method, Enum, Type |
-| Module, Function, Method, Class | REFERENCES | Function, Method, Class |
+| Module, Function, Method, Class | REFERENCES | Function, Method, Class, Module |
 | Module, Function, Method, Class | INSTANTIATES | Class |
+| Module, Function, Method | REFERENCES | Interface, Enum |
+| Module, Function, Method | PUBLISHES_TO (opt-in: [`io`](#capture-groups)) | Resource |
+| Module, Function, Method | CONSUMES_FROM (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method | READS_FROM (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method | WRITES_TO (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method, Resource | FLOWS_TO (opt-in: [`io`](#capture-groups)) | Module, Function, Method, Resource |
 | Function, Method, File | EXPOSES (opt-in: [`io`](#capture-groups)) | Resource |
+| Project | HAS_SERVICE (opt-in: [`deployment`](#capture-groups)) | Service |
+| Project | HAS_ENVIRONMENT (opt-in: [`deployment`](#capture-groups)) | Environment |
+| Environment | HAS_CONFIG (opt-in: [`deployment`](#capture-groups)) | ConfigKey |
+| Environment | DEPLOYS (opt-in: [`deployment`](#capture-groups)) | Service |
+| Service | BUILDS (opt-in: [`deployment`](#capture-groups)) | Project |
+| Service | INJECTS (opt-in: [`deployment`](#capture-groups)) | ConfigKey |
+| ConfigKey | DEFINES_ENV (opt-in: [`deployment`](#capture-groups)) | Resource |
+| Service | MAY_REACH (opt-in: [`deployment`](#capture-groups)) | Service |
+| Project | HAS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| File | DEFINES_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| File | ALTERS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| Table | HAS_COLUMN (opt-in: [`schema`](#capture-groups)) | Column |
+| Class, Type, Interface | MAPS_TO (opt-in: [`schema`](#capture-groups)) | Table |
+| Module, Function, Method | READS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| Module, Function, Method | WRITES_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| Module, Function, Method | READS_COLUMN (opt-in: [`schema`](#capture-groups)) | Column |
+| Module, Function, Method | WRITES_COLUMN (opt-in: [`schema`](#capture-groups)) | Column |
+| Table | SAME_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
 | Resource | RESOLVES_TO (opt-in: [`io`](#capture-groups)) | Resource |
 | Module | IMPLEMENTS_PATTERN (opt-in: [`findings`](#capture-groups)) | Pattern |
 | Module | HAS_SMELL (opt-in: [`findings`](#capture-groups)) | CodeSmell |
@@ -100,11 +126,75 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 | Function, Method | HAS_PARAMETER (opt-in: [`parameters`](#capture-groups)) | Parameter |
 | Class, Interface, Enum, Type, Union | HAS_FIELD (opt-in: [`fields`](#capture-groups)) | Field |
 | Enum, Class | HAS_VARIANT (opt-in: [`enum_variants`](#capture-groups)) | EnumVariant |
-| Module | DEFINES_CONSTANT (opt-in: [`constants`](#capture-groups)) | Constant |
+| Module, Class, Interface, Enum, Type, Union | DEFINES_CONSTANT (opt-in: [`constants`](#capture-groups)) | Constant |
 | Parameter, Field, Constant | OF_TYPE (opt-in: [`parameters`](#capture-groups)) | Class, Interface, Enum, Type, Union |
 <!-- /SECTION:relationship_schemas -->
 
-`REFERENCES` records a non-call mention of a callable or class (a function passed as a value, a callback stored in a dict, a Java method reference such as `Acc::add`). `INSTANTIATES` records a class being constructed; a Java constructor reference (`Acc::new`) instantiates its class and references each declared constructor. Both belong to the default `calls` capture group. The findings relationships (`IMPLEMENTS_PATTERN`, `HAS_SMELL`, `HAS_VULNERABILITY`) are opt-in with the `findings` capture group.
+`REFERENCES` records a non-call mention of a callable or class (a function passed as a value, a callback stored in a dict, a Java method reference such as `Acc::add`). A template tag such as `<ArticleMeta />` can also reference an imported component module in [Vue, Svelte or Astro](language-support.md#vue-svelte-and-astro-components). `INSTANTIATES` records a class being constructed; a Java constructor reference (`Acc::new`) instantiates its class and references each declared constructor. Both belong to the default `calls` capture group. The findings relationships (`IMPLEMENTS_PATTERN`, `HAS_SMELL`, `HAS_VULNERABILITY`) are opt-in with the `findings` capture group.
+
+### Deployment and configuration
+
+The [deployment](../guide/deployment.md) capture group connects a manifest
+owner to `Service` through `HAS_SERVICE` and to `Environment` through
+`HAS_ENVIRONMENT`. An environment `DEPLOYS` services and owns `ConfigKey`
+nodes through `HAS_CONFIG`. For example, `environment::infra::compose:default`
+can deploy `service::infra::api` and define
+`config::infra::compose:default::RATE_LIMIT`. Duplicate service names add
+the environment to the identity, and the kind where two Kubernetes workloads
+of one namespace share a name. Duplicate declarations add their origin and
+line. A configuration node keeps `has_value`, kind, key and location only.
+
+`BUILDS` goes from a service to its code project. The `via` property records
+whether the match came from context, image or Dockerfile. `INJECTS.as_name`
+is the variable a service sees, which may differ from a secret's key. The
+variables of a pod's second and later containers carry `container` and
+`image`. They reach the readers of that image's project, not the service's.
+`DEFINES_ENV.project` identifies the consuming project on a link from the
+definition to a shared `ENV` resource. Follow `READS_FROM` backwards to the
+code, limiting readers to that project. In the absence of a build match a
+key may link to readers in multiple projects by spelling alone.
+
+`MAY_REACH` is directed. Its `via` identifies the source of the declaration.
+A project whose manifests would take too many comparisons, about 550 pods that
+can all reach each other, keeps its services and settings without these links.
+The index run then logs a warning.
+With `io` capture the network-to-endpoint `RESOLVES_TO` link records
+`resolution` as `exact` for an unambiguous deployment host or `heuristic`
+for a fallback. With `schema` capture, shared injection of one
+`DATABASE_URL` declaration can produce `SAME_TABLE` with `via=deployment`.
+
+### Tables and columns
+
+The opt-in `schema` group gives every table an identity of the form
+`table::<project>::<schema>.<name>`. The default schema is `public`. A column
+appends its name, for example `table::api::public.users.email`. `HAS_TABLE`
+and `HAS_COLUMN` carry ownership through scoped exports and project deletion.
+`SAME_TABLE` links separate project identities. Follow it in either direction.
+
+`DEFINES_TABLE` and `ALTERS_TABLE` connect source files to a surviving table.
+Both carry a replay `step`. The latter also records `line`, `op`, the
+affected `column` and the new name
+`to_name` where applicable. Only head columns have nodes. The table records
+its `source_kind` as `ddl`, `migration`, `orm` or `inferred`. `MAPS_TO`
+records a model's physical fields and their declared types.
+
+Each read or write records `language`, `via` (`sql` or `orm`), `line` and `col`.
+An access to a missing column keeps its name on a table edge for
+[migration checks](../guide/schema.md#review-a-migration). A single-value
+write may carry a `bind_site` matching a database `FLOWS_TO` edge's `via`
+in the same function. The query uses both to resolve a column sink.
+
+### JVM build dependencies
+
+With the `imports` group enabled, a project links to each declared JVM package by its `groupId:artifactId` name. A `DEPENDS_ON_EXTERNAL` edge records the configuration or scope in `group` and the requested version in `version_spec` when known.
+
+| Manifest | What the index reads |
+| --- | --- |
+| Maven `pom.xml` | Project, profile and build plugin dependencies, including imported BOMs. Local parent POMs can supply properties and managed versions. A managed version alone creates no edge. |
+| Gradle `build.gradle` and `build.gradle.kts` | Dependency blocks with literal coordinates, platforms, and library or bundle accessors from `gradle/libs.versions.toml`. Unused catalog entries create no edges. |
+| sbt `build.sbt` | `libraryDependencies` entries and sequences using `%`, `%%` or `%%%`. Cross-built artifacts keep their declared names. |
+
+The indexer reads repository files without running build scripts or downloading parents, plugins or transitive dependencies. When a version depends on a plugin or a remote BOM, the package can still appear without a version. A dependency declared in a profile can appear even when that profile is inactive.
 
 ### Edge-site properties
 
@@ -112,15 +202,19 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 
 | Edge types | Property | Meaning |
 |---|---|---|
+| PUBLISHES_TO, CONSUMES_FROM | `project: string`, `path: string`, `line: int`, `col: int`, `end_line: int`, `end_col: int`, `env: string?`, `parameter: int?` | One edge per source site. Its merge key includes the registration path and start position. `env` is a key name. `parameter` is the zero-based message argument of a resolved handler. |
 | CALLS, REFERENCES, INSTANTIATES, IMPORTS | `line: int`, `col: int`, `end_line: int`, `end_col: int` | Span of the producing expression (the call, the referencing name, the constructor invocation) or of the import statement. Lines are 1-based, columns are 0-based UTF-8 byte offsets into the line, and the end is exclusive, matching node `start_line` / `start_col`. |
 | CALLS, REFERENCES, INSTANTIATES | `arg_count: int?`, `kwarg_names: list[string]?` | Present when the site has an argument list: the number of arguments passed (positional plus keyword) and the keyword names in source order. A Python `*rest` or `**opts` unpacking is not counted: it passes an unknown number of arguments, and `star_args` / `star_kwargs` record it instead. A reference site (a bare function value) carries neither. |
 | CALLS, REFERENCES, INSTANTIATES | `star_args: boolean?`, `star_kwargs: boolean?` | `true` when the Python argument list unpacks a sequence (`f(*rest)`) or a mapping (`f(**opts)`); absent otherwise (issue #2635). The arguments written beside a `*rest` are a lower bound on the positionals passed, which is how `cgr check` reads them. |
 | IMPORTS | `alias: string?` | The name the statement binds in the importing scope: the `as` name when renamed, otherwise the imported symbol or module name. Wildcard imports and Go dot-imports bind no name and carry no alias. |
 | IMPORTS | `imported_name: string?` | For symbol-level imports (`from x import y`, `import { y as z }`, `use a::b::y`, Java `import a.b.C`, `const { y } = require(...)`) the symbol's own name; `*` for wildcards; absent for whole-module imports. |
 | CALLS, REFERENCES, INSTANTIATES | `resolution: string?` | How the edge was bound (issue #1526): `exact` (scope, import, type or signature), `overload` (one edge per same-named candidate), `heuristic` (name-only: trie suffix, wildcard import, package member, or a Python receiver typed only by its parameter's name, e.g. `payload` as `Payload`; a Rust glob `use` is `exact` when exactly one function it supplies is visible to the caller, judged by the function's `rust_visibility`: the path a `pub(crate)`, `pub(super)` or `pub(in ...)` restricts it to, `self` when private or a `macro_rules!` macro, which no glob of its module imports, absent when plain `pub`), `trace_confirmed` (a static edge a runtime trace observed), `dynamic` (a call only a trace saw). Absent on edges emitted before the label existed; they rank as `exact`. |
+| CALLS, REFERENCES, INSTANTIATES | `candidates: int?` | Number of eligible definitions at the name lookup (issue #3165). Visibility, language and receiver rules can narrow this set. An absent count means the edge carries no such evidence. |
+| CALLS, REFERENCES, INSTANTIATES | `heuristic_kind: string?` | `unique_name` for one eligible name match, `ranked` for a choice among several. Both retain `resolution: "heuristic"`. SQL `schema_fan_out` records the count on every matching routine. Other guesses can identify a wildcard import, an unimported declaration, receiver inference, dispatch, overload fallback or a build variant without claiming a count. |
 | INHERITS, IMPLEMENTS (C#) | `resolution: string?` | `heuristic` when neither the class's namespace, an enclosing namespace, nor a `using` alias or namespace declares the base, and it was bound by a project-wide name match instead (issue #2534). Absent when scope resolved it. |
 | IMPLEMENTS, OVERRIDES (Go) | `resolution: string?` | `heuristic` when a type was matched to an interface by method names and parameter counts alone, where the go/types frontend did not analyse both (issue #2483), on the IMPLEMENTS edge and on each OVERRIDES edge the pair implies. Absent for a pair go/types proved. A `CALLS` edge from a call through the interface to such an implementation is `heuristic` too, and `cgr rename` asks for `allow_heuristic` before rewriting a declaration reached only through these edges. |
 | CALLS, INSTANTIATES | `via_param: string?` | Present when the source runs a callable it was handed (issue #2459): the parameter it invokes it through. `apply(double, 3)` in `main.py` with `f(y)` in `apply` yields `apply -[:CALLS {via_param: "f"}]-> double` located at `f(y)`, one edge per invocation, in `apply`'s own file. The text at that site is the parameter, not the callee's name; where `double` is named is the passing scope's `REFERENCES` edge. |
+| CALLS | `via: string?`, `requested_as: string?` | `via: "fixture"` marks a call pytest makes: a test or a fixture requests the fixture through a parameter, a `usefixtures` mark or `autouse`. `requested_as` is the name it is requested by, which `name=` in the decorator or an import can make another than the function's own. No source line writes such a call, so the edge has no `line` or `col`. |
 | CALLS (`dynamic` only) | `dispatch_literal: boolean?`, `unlocatable: boolean?` | `dispatch_literal: true` with `line`/`col` pointing at the `getattr(obj, "name")` argument or the registry-key literal the call went through; `unlocatable: true` when the caller's own body (nested definitions excluded) holds no such literal, or more than one, since two candidates cannot be told apart statically. |
 | CALLS, REFERENCES, INSTANTIATES | `spread_args: boolean?` | `true` when a TypeScript, JavaScript, PHP or Go call passes a number of values its written arguments do not show: `f(...xs)`, `f(...$xs)`, `f(xs...)`, a Go call whose lone argument is itself a call (`f(pair())` passes every result of `pair`), or a tagged template, which passes its strings array and one value per substitution. `arg_count` keeps what is written; absent otherwise (issue #2517). `cgr check` gives such a site no definite arity verdict. |
 | CALLS, REFERENCES, INSTANTIATES | `call_qualifier: string?` | What a Rust or C# call is written through: the last name of a Rust path (`S` in `S::m(s, 1)`, `Self`, `<S as Trait>`) or of a C# member call's left side when that name binds no local, parameter, field or property at the call (`Util` in `Util.Ext(s, 1)`), and `""` when the left side is a value (every Rust `s.m(1)`; C# `s.Ext(1)` for a parameter `s`, `"x".Ext(1)`, `this.Ext(1)`, `s?.Ext(1)`). Absent for a bare call and in other languages (issue #2517). `cgr check` reads it to count a Rust `self` or C# extension receiver only where the call passes it. |
@@ -224,13 +318,15 @@ Which parts of the schema above an index writes is chosen per capture group. Eve
 | `calls` | ✓ | - | CALLS, REFERENCES, INSTANTIATES | Call sites, functions and classes used as values, and class instantiations. |
 | `types` | ✓ | - | IMPLEMENTS_MODULE, INHERITS, IMPLEMENTS, OVERRIDES, RETURNS, ACCEPTS | Inheritance, interface and module implementation, method overrides, and the project types a signature returns or accepts. |
 | `imports` | ✓ | - | IMPORTS, EXPORTS, EXPORTS_MODULE, DEPENDS_ON_EXTERNAL, LINKS_TO | Imports and exports between modules, the project's external package dependencies, and document links to files. |
-| `io` | - | Resource | READS_FROM, WRITES_TO, FLOWS_TO, EXPOSES, RESOLVES_TO | External resources code reads, writes or exposes (files, environment variables, network, databases, endpoints), value flow between them, and client calls resolved to the endpoints they reach. |
+| `schema` | - | Table, Column | HAS_TABLE, DEFINES_TABLE, ALTERS_TABLE, HAS_COLUMN, MAPS_TO, READS_TABLE, WRITES_TABLE, READS_COLUMN, WRITES_COLUMN, SAME_TABLE | Database tables and columns, migrations, ORM mappings and the code that reads and writes them. |
+| `deployment` | - | Service, Environment, ConfigKey | HAS_SERVICE, HAS_ENVIRONMENT, HAS_CONFIG, DEPLOYS, BUILDS, INJECTS, DEFINES_ENV, MAY_REACH | Deployment services, environments and configuration keys, with network paths and links to code that reads them. |
+| `io` | - | Resource | PUBLISHES_TO, CONSUMES_FROM, READS_FROM, WRITES_TO, FLOWS_TO, EXPOSES, RESOLVES_TO | External resources code reads, writes or exposes (files, environment variables, network, databases, endpoints, message topics), value flow between them, and client calls resolved to the endpoints they reach. |
 | `findings` | - | Pattern, CodeSmell, SecurityIssue | IMPLEMENTS_PATTERN, HAS_SMELL, HAS_VULNERABILITY | ast-grep findings on each module: design patterns, code smells and security issues. |
 | `glosses` | - | Gloss | ANNOTATES, MENTIONS | Notes agents write about definitions with the annotate MCP tool, rather than anything parsed from source. |
 | `parameters` | - | Parameter | HAS_PARAMETER, OF_TYPE | One node per declared parameter of a function or method, and the OF_TYPE edge from a parameter or field to the project type its annotation names. |
 | `fields` | - | Field | HAS_FIELD | One node per field of a class, interface, enum, type or union. A field's OF_TYPE edge belongs to parameters, so field types need both. |
 | `enum_variants` | - | EnumVariant | HAS_VARIANT | One node per enum member, with its position and value. |
-| `constants` | - | Constant | DEFINES_CONSTANT | One node per module-level constant, with its declared type and value. A constant's OF_TYPE edge belongs to parameters, so constant types need both. |
+| `constants` | - | Constant | DEFINES_CONSTANT | One node per constant declared by a module or type, with its declared type and value. A constant's OF_TYPE edge belongs to parameters, so constant types need both. |
 <!-- /SECTION:capture_groups -->
 
 ### Choosing Groups
@@ -267,6 +363,35 @@ cgr start --repo-path . --update-graph --capture -OVERRIDES
 
 The selection is part of the parser fingerprint, so enabling a group on an indexed project needs no `--clean`: the next `--update-graph` re-parses the project once and writes the group's nodes and relationships (see [Document Support](language-support.md#document-support-document-tier)).
 
+### Constants
+
+Use `--capture constants` to add a `Constant` for each named declaration below. Add `--capture parameters` for `OF_TYPE` links to project types. For example, the following query lists the stored names and initializers.
+
+```cypher
+MATCH (owner)-[:DEFINES_CONSTANT]->(c:Constant)
+RETURN owner.qualified_name, c.name, c.type_name, c.value, c.docstring
+ORDER BY c.qualified_name
+```
+
+| Language | Declarations captured |
+|---|---|
+| Python | Module-level uppercase names and bindings annotated with `Final`. |
+| Go | Package `const`, including grouped declarations. Blank names are skipped. |
+| Rust | Module `const` and immutable `static`, including inside inline modules. |
+| JavaScript, TypeScript, TSX | Top-level `const`, including exports and destructured names. |
+| Java | `static final` fields and implicit interface constants. |
+| C# | `const` fields. |
+| Dart | Top-level `const`, `static const` and `static final` fields. |
+| PHP | File and class-like `const` declarations. |
+| C, C++ | Simple file-scope `const` and `constexpr` bindings, plus static C++ members. Pointer declarators are excluded. |
+| Scala | Simple `final val` bindings at file scope or in singleton objects. |
+| Julia | File-scope `const` assignments to a single name. |
+| Lua | File-scope locals marked `<const>`. |
+
+The graph records the initializer as written, without evaluating it. Values longer than 200 characters are omitted. A destructured name has no individual initializer. In a Go group, a declaration with an omitted initializer keeps the preceding explicit type and has no stored value. Each named constant receives the group comment and any documentation on its own declaration.
+
+A class constant can also appear as a `Field` when you enable `fields`. The two nodes share a qualified name. Match by label to select the one you need.
+
 ## Resource Kinds
 
 A `Resource` node stands for something outside the code that code reads,
@@ -287,6 +412,15 @@ writes, exposes or calls. Its `kind` is one of:
 | CONTRACT | A codegen contract operation shared by client stubs and server implementations |
 | RPC | An RPC method a handler exposes; callers join it directly |
 | DISPATCH | A string-keyed dispatch target (a queue name, a command key); callers join it directly, or through `RESOLVES_TO` from a `key/deployment` variant of the key |
+| TOPIC | A broker and destination shared across projects. The qualified name is `resource::TOPIC::<broker>::<name>`. |
+
+`PUBLISHES_TO` and `CONSUMES_FROM` join a module, function or method to a
+TOPIC. The broker is part of its identity across projects. A queue
+`RESOLVES_TO` the source topic it is bound to. A dynamic topic can also
+resolve to the ENV key read at the site. Dynamic names never join two
+sites in a messaging report. The live index retains per-project binding
+rules in `Project._topic_bindings` to relink when another project arrives.
+See [Messaging](../guide/messaging.md).
 
 `EXPOSES` joins a handler to the ENDPOINT, RPC or DISPATCH resource it
 serves. `RESOLVES_TO` joins a client's NETWORK resource to the ENDPOINT its
@@ -417,7 +551,7 @@ A Scala singleton `object` has a `Class` node with `kind` set to `object`. When 
 
 The first definition keeps the plain dotted qualified name; each later definition is suffixed with `@<start_line>` (for example `pkg.module.store_embedding@161`) so both survive instead of one overwriting the other. The `name` property stays the plain name on every variant. Source order decides across labels too: a Python `class Tool` followed by a same-named `def Tool` in an `if` block (a docs or `TYPE_CHECKING` shim) keeps `m.Tool` for the class, and the `def` becomes `m.Tool@<line>`.
 
-A `CALLS` edge to a name that has more than one definition links to every variant, since each is a runtime-possible target. When a Python name has both a class and a function variant, a call such as `Tool()` records `INSTANTIATES` to each class variant and `CALLS` to each function variant, and a method call on the result (`Tool().run()`) resolves through the class. A bare decorator `@Tool` runs `Tool(func)` and binds the same way: the module `INSTANTIATES` a class decorator (and `CALLS` its `__init__`), whether or not a same-named function shares its name.
+A `CALLS` edge to a name that has more than one definition can link to several variants. For C++ and Scala overloads, the argument count narrows the candidates when it is known. A parameter with a default can be omitted and a variadic parameter accepts extra arguments. A spread or a call that fits no known signature keeps all candidates. When a Python name has both a class and a function variant, a call such as `Tool()` records `INSTANTIATES` to each class variant and `CALLS` to each function variant, and a method call on the result (`Tool().run()`) resolves through the class. A bare decorator `@Tool` runs `Tool(func)` and binds the same way: the module `INSTANTIATES` a class decorator (and `CALLS` its `__init__`), whether or not a same-named function shares its name.
 
 A JavaScript or TypeScript function written as an object literal's property value (`{retry: {delay: () => 0}}`, `{delay: function () {}}`, `{delay () {}}`) is named by its key under the enclosing scope, without the object's path, and carries `is_object_member: true`. Only its object reaches it (`options.retry.delay()`), so a bare call such as `delay(5)` never links to it by name, and a bare call to a real `delay` does not fan out onto such a variant. A binding imported from a module that exports the object (`const { delay } = require('./opts')`) still resolves to it. When the object is bound to a name (`const api = { fetchUser() {} }`, or `export default { ... }`), the function also carries `object_binding`, that binding's qualified name (`<module>.api`), and a call through the binding resolves to it exactly: `api.fetchUser()` in the same module or function, or through a named, namespace, default or CommonJS import of `api`.
 
@@ -435,7 +569,10 @@ Language notes:
 - **C/C++** (macro semantics, shared by the libclang-backed modes): compiler builtins, system-header macros, and empty-bodied object-like macros (include guards, feature flags) are not nodes. A macro use inside a function body emits `CALLS` from that function; a use outside any function attributes to the `Module`. A macro whose definition body references another macro emits a macro-to-macro `CALLS` edge, since nested expansions are never reported as individual uses.
 - **C/C++ hybrid mode** (the default: `CPP_FRONTEND=hybrid`; `libclang` forces the pure libclang frontend and `treesitter` disables libclang entirely; the libclang bindings ship in the `cpp` extra, `pip install "code-graph-rag[cpp]"`): tree-sitter remains the backbone (every file gets its tree-sitter definitions and calls; nothing is skipped) and libclang layers on only macro `Function` nodes and `#include` `IMPORTS` edges, whose qualified names are identical between the two schemes. Macro uses are attributed to the tightest enclosing tree-sitter definition span after the definition pass, so macro `CALLS` edges join the qualified-name scheme the rest of the graph uses. Each macro-use `CALLS` edge and `#include` `IMPORTS` edge carries the same site as the edge tree-sitter emits for that construct (the macro name's span; the directive's line, `#` column, `alias` and `imported_name`), so where both passes see a function-like macro call or an include, the two `MERGE` into one located edge (issue #2944). An object-like macro use is a bare identifier to tree-sitter, so its libclang edge is its only one.
 - **C#**: a namespace that mirrors the file's directory is not repeated in the qualified name: `src/Serilog/Capturing/PropertyBinder.cs` under `namespace Serilog.Capturing` is `proj.src.Serilog.Capturing.PropertyBinder.PropertyBinder`, not `…PropertyBinder.Serilog.Capturing.PropertyBinder`. A namespace the directory does not spell stays in the qualified name, so two same-named types in one file remain distinct. The declared namespace is always on the type node as `namespace`, and `resolve` finds a type by `<namespace>.<name>` through it.
-- **C# hybrid mode** (opt-in: the default is `CSHARP_FRONTEND=treesitter`; selecting `auto` uses hybrid mode when `dotnet` is on PATH, while `hybrid`/`roslyn` explicitly request Roslyn-backed analysis; unavailable toolchains fall back to tree-sitter): tree-sitter remains the backbone and a bundled Roslyn tool (requires `dotnet`) layers on location-keyed semantic facts. Base lists get exact `INHERITS`-vs-`IMPLEMENTS` classification; each invocation site gets the compiler's own overload resolution (argument types, not arity) and extension-method binding, overriding the syntactic heuristics per call; `partial` types merge by symbol identity instead of the directory heuristic; and LINQ query-syntax operators that resolve to first-party methods emit `CALLS` edges tree-sitter cannot see (query syntax has no invocation nodes). Source generators run inside the workspace compilation, so resolution through generated members works, but generated code has no repo file and gets no nodes. Any missing fact degrades to the tree-sitter heuristic for that site. See the [security model](security.md#repository-parsing-and-toolchains) before enabling toolchain-backed analysis on untrusted repositories.
+- **C# hybrid mode** uses Roslyn to classify base types, select overloads and extension methods, group partial declarations, and link LINQ query operators to project methods. Set `CSHARP_FRONTEND=hybrid` or `roslyn` to enable it. The default is `treesitter`. With `auto`, the tool runs when `dotnet` is available. Review the [security model](security.md#repository-parsing-and-toolchains) before enabling build tools.
+    - `FLOWS_TO` follows values that LINQ selectors and switch arms return. For example, `from x in items where x == secret select x` carries values from `items`. Reading `secret` in the filter alone adds no flow. A helper can also write a resource it reads into a specific `out` or `ref` parameter.
+    - Roslyn adds inherited `IMPLEMENTS` relationships and matches `OVERRIDES` to individual interface methods, including methods inherited from a parent class. Each project has a 15-second budget for these searches. Missing compiler facts leave the normal syntax-based lookup in place.
+    - A source generator can add methods to a partial type in the repository. Each generated `Method` has `generated=true`, `generator=roslyn` and the owner’s source path. It has no editable source span. Calls target the selected overload. When the source already declares a partial method, its declaration remains the target.
 - **Java** (default `JAVA_FRONTEND=heuristic`): a call to same-arity overloads is bound by the argument types the parser can see: literals, declared and cast types, and widening up the project's own classes and interfaces or common JDK collection, map and reflection types. Overloads a class inherits compete with the ones it declares. When the argument types cannot tell candidates apart, each tied overload gets a `CALLS` edge labelled `overload` instead of the first declaration getting one labelled `exact`. The same happens when a candidate the parser cannot rule out could beat the pick: a type-variable parameter, or a JDK supertype outside that table (an `IOException` argument beside `f(Throwable)` and `f(Object)`).
 
 ## Language-Specific AST Mappings
@@ -444,9 +581,9 @@ The function- and class-defining AST node types captured per language (auto-gene
 
 <!-- SECTION:language_mappings -->
 - **C**: `enum_specifier`, `function_definition`, `struct_specifier`, `union_specifier`
-- **C#**: `class_declaration`, `constructor_declaration`, `conversion_operator_declaration`, `destructor_declaration`, `enum_declaration`, `interface_declaration`, `local_function_statement`, `method_declaration`, `operator_declaration`, `property_declaration`, `record_declaration`, `struct_declaration`
+- **C#**: `class_declaration`, `constructor_declaration`, `conversion_operator_declaration`, `destructor_declaration`, `enum_declaration`, `indexer_declaration`, `interface_declaration`, `local_function_statement`, `method_declaration`, `operator_declaration`, `property_declaration`, `record_declaration`, `struct_declaration`
 - **C++**: `class_specifier`, `declaration`, `enum_specifier`, `field_declaration`, `function_definition`, `lambda_expression`, `struct_specifier`, `template_declaration`, `union_specifier`
-- **Dart**: `class_definition`, `constant_constructor_signature`, `constructor_signature`, `enum_declaration`, `extension_declaration`, `extension_type_declaration`, `factory_constructor_signature`, `function_signature`, `getter_signature`, `mixin_declaration`, `setter_signature`
+- **Dart**: `class_definition`, `constant_constructor_signature`, `constructor_signature`, `enum_declaration`, `extension_declaration`, `extension_type_declaration`, `factory_constructor_signature`, `function_signature`, `getter_signature`, `mixin_declaration`, `operator_signature`, `setter_signature`
 - **Go**: `function_declaration`, `method_declaration`, `type_alias`, `type_spec`
 - **Java**: `annotation_type_declaration`, `class_declaration`, `compact_constructor_declaration`, `constructor_declaration`, `enum_declaration`, `interface_declaration`, `method_declaration`, `record_declaration`
 - **JavaScript**: `arrow_function`, `class`, `class_declaration`, `function_declaration`, `function_expression`, `generator_function`, `generator_function_declaration`, `method_definition`
@@ -458,6 +595,7 @@ The function- and class-defining AST node types captured per language (auto-gene
 - **Rust**: `closure_expression`, `enum_item`, `function_item`, `function_signature_item`, `impl_item`, `macro_definition`, `struct_item`, `trait_item`, `type_item`, `union_item`
 - **TypeScript (TSX)**: `abstract_class_declaration`, `arrow_function`, `class`, `class_declaration`, `enum_declaration`, `function_declaration`, `function_expression`, `function_signature`, `generator_function`, `generator_function_declaration`, `interface_declaration`, `internal_module`, `method_definition`, `type_alias_declaration`
 - **TypeScript**: `abstract_class_declaration`, `arrow_function`, `class`, `class_declaration`, `enum_declaration`, `function_declaration`, `function_expression`, `function_signature`, `generator_function`, `generator_function_declaration`, `interface_declaration`, `internal_module`, `method_definition`, `type_alias_declaration`
-- **Scala**: `class_definition`, `function_declaration`, `function_definition`, `object_definition`, `trait_definition`
+- **Scala**: `class_definition`, `function_declaration`, `function_definition`, `given_definition`, `object_definition`, `trait_definition`
 - **SQL (PostgreSQL)**: `create_function`
+- **SystemVerilog**: `class_constructor_declaration`, `class_declaration`, `function_declaration`, `interface_ansi_header`, `interface_declaration`, `interface_nonansi_header`, `module_ansi_header`, `module_declaration`, `module_nonansi_header`, `package_declaration`, `program_ansi_header`, `program_declaration`, `program_nonansi_header`, `task_declaration`
 <!-- /SECTION:language_mappings -->

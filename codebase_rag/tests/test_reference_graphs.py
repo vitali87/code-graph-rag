@@ -199,15 +199,17 @@ def test_manifest_recorded_graphs_environment_and_go_interface_edges() -> None:
 
 
 # What each repository of several languages is pinned for: the suffixes of the
-# files its graph has functions or methods from.
+# files its graph has functions or methods from. `gradlew` has none: its
+# shebang makes it a shell script.
 _SEVERAL_LANGUAGES = {
     "open-location-code": {
-        ".c", ".cc", ".dart", ".go", ".h", ".java", ".js", ".py", ".rb", ".rs", ".sh", ".sql",
+        "", ".c", ".cc", ".dart", ".go", ".h", ".java", ".js", ".py", ".rb", ".rs", ".sh",
+        ".sql",
     },
     "rtoml": {".py", ".pyi", ".rs"},
     "bcrypt-ruby": {".c", ".java", ".rb"},
     "bcrypt-elixir": {".c", ".ex", ".exs"},
-    "react-native-localize": {".js", ".kt", ".swift", ".ts", ".tsx"},
+    "react-native-localize": {"", ".js", ".kt", ".swift", ".ts", ".tsx"},
 }  # fmt: skip
 
 

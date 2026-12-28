@@ -89,7 +89,7 @@ status: 0
     "line": 76,
     "path": "src/Differ.php",
     "qualified_name": "php-diff.src.LongestCommonSubsequenceCalculator.LongestCommonSubsequenceCalculator.calculate",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Differ.Differ.diffToArray"
   }
 ]

@@ -23,9 +23,9 @@ from __future__ import annotations
 import difflib
 import os
 import subprocess
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import NamedTuple, NotRequired, TypedDict
+from typing import TYPE_CHECKING, NamedTuple, NotRequired, TypedDict
 
 from . import constants as cs
 from . import cypher_queries as cq
@@ -37,7 +37,9 @@ from .dead_code import (
     _NodeId,
     _rust_test_fn_spans,
     _rust_test_modules_from_nodes,
+    normalize_decorator_root,
 )
+from .edge_resolution import passes_resolution
 from .project_git import project_git
 from .source_freshness import changed_since_sync
 from .types_defs import PropertyDict, PropertyParams, ResultRow
@@ -45,6 +47,9 @@ from .utils import qn_markers
 from .utils.char_columns import CharColumns
 from .utils.path_utils import portable_posix, project_roots_from_rows
 from .utils.source_extraction import extract_source_lines
+
+if TYPE_CHECKING:
+    from .messaging.queries import Topics
 
 QueryFn = Callable[[str, PropertyParams | None], list[ResultRow]]
 OwnerCheck = Callable[[str], bool]
@@ -111,6 +116,7 @@ class EndpointCallerRow(TypedDict):
 
 
 class RemoteDependencyRow(TypedDict):
+    via: NotRequired[str]
     label: str
     qualified_name: str
     path: str | None
@@ -119,6 +125,8 @@ class RemoteDependencyRow(TypedDict):
     endpoint: str | None
     handler: str | None
     handler_project: str | None
+    # How many handlers take the message, where they are too many to list.
+    handlers: NotRequired[int]
 
 
 class CaptureGap(TypedDict):
@@ -141,6 +149,12 @@ class CallSiteRow(TypedDict):
     arg_count: int | None
     kwarg_names: list[str] | None
     resolution: str | None
+    # A call pytest makes, "fixture", which no source line writes, and the
+    # name the caller requests the fixture by.
+    via: NotRequired[str]
+    requested_as: NotRequired[str]
+    candidates: NotRequired[int]
+    heuristic_kind: NotRequired[str]
     depth: int
     through: str
 
@@ -932,7 +946,7 @@ def _site_row(
 ) -> CallSiteRow:
     kwargs = row.get(cs.KEY_KWARG_NAMES)
     path = _opt_str(row.get(cs.KEY_PATH))
-    return CallSiteRow(
+    site = CallSiteRow(
         label=str(row.get(cs.KEY_LABEL, "")),
         qualified_name=str(row.get(cs.KEY_QUALIFIED_NAME, "")),
         path=path,
@@ -944,6 +958,16 @@ def _site_row(
         depth=depth,
         through=through,
     )
+    if via := _opt_str(row.get(cs.KEY_VIA)):
+        site["via"] = via
+    if requested_as := _opt_str(row.get(cs.KEY_REQUESTED_AS)):
+        site["requested_as"] = requested_as
+    if site["resolution"] == cs.EdgeResolution.HEURISTIC:
+        if (count := _opt_int(row.get(cs.KEY_CANDIDATES))) is not None and count > 0:
+            site["candidates"] = count
+        if kind := _opt_str(row.get(cs.KEY_HEURISTIC_KIND)):
+            site["heuristic_kind"] = kind
+    return site
 
 
 def _site_sort_key(row: CallSiteRow) -> tuple[int, str, str, int, int]:
@@ -976,6 +1000,25 @@ _CALLEES_READS = _CallReads(
 )
 
 
+def _hops(
+    fetch_all: QueryFn,
+    prefix: str,
+    reads: _CallReads,
+    start: str | None,
+    frontier: list[str],
+) -> list[tuple[str, ResultRow]]:
+    """One level of the walk: each row with the endpoint it was read from."""
+    if start is not None:
+        rows = fetch_all(
+            reads["start"], {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QN: start}
+        )
+        return [(start, row) for row in rows]
+    rows = fetch_all(
+        reads["level"], {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QNS: sorted(frontier)}
+    )
+    return [(str(row.get(reads["through"], "")), row) for row in rows]
+
+
 def _walk_sites(
     fetch_all: QueryFn,
     project_name: str,
@@ -985,6 +1028,7 @@ def _walk_sites(
     chars: CharColumns,
     *,
     owner_check: OwnerCheck | None = None,
+    min_resolution: str | None = None,
 ) -> list[CallSiteRow]:
     # Breadth-first over endpoints, one query per LEVEL: one per frontier
     # node was 886 round trips for a depth-2 walk on django (issue #2597).
@@ -998,22 +1042,12 @@ def _walk_sites(
     frontier: list[str] = [start]
     out: list[CallSiteRow] = []
     for level in range(1, max(1, depth) + 1):
-        if level == 1:
-            rows = fetch_all(
-                reads["start"], {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QN: start}
-            )
-            hops = [(start, row) for row in rows]
-        else:
-            rows = fetch_all(
-                reads["level"],
-                {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QNS: sorted(frontier)},
-            )
-            hops = [(str(row.get(reads["through"], "")), row) for row in rows]
         next_frontier: list[str] = []
-        for through, row in hops:
+        origin = start if level == 1 else None
+        for through, row in _hops(fetch_all, prefix, reads, origin, frontier):
             # A foreign row is neither reported nor a hop the walk continues
             # through (issue #1982).
-            if not owns(_text_qn(row)):
+            if not owns(_text_qn(row)) or not passes_resolution(row, min_resolution):
                 continue
             site = _site_row(row, level, through, chars)
             out.append(site)
@@ -1035,6 +1069,7 @@ def callers(
     repo_root: Path | None = None,
     *,
     owner_check: OwnerCheck | None = None,
+    min_resolution: str | None = None,
 ) -> list[CallSiteRow]:
     """Call sites that reach `qualified_name`, one row per site.
 
@@ -1051,6 +1086,7 @@ def callers(
         depth,
         CharColumns(repo_root),
         owner_check=owner_check,
+        min_resolution=min_resolution,
     )
 
 
@@ -1060,6 +1096,8 @@ def callees(
     qualified_name: str,
     depth: int = 1,
     repo_root: Path | None = None,
+    *,
+    min_resolution: str | None = None,
 ) -> list[CallSiteRow]:
     """Call sites inside `qualified_name`, one row per site (`through` = caller).
 
@@ -1074,6 +1112,7 @@ def callees(
         qualified_name,
         depth,
         CharColumns(repo_root),
+        min_resolution=min_resolution,
     )
 
 
@@ -1498,6 +1537,60 @@ def _rust_test_inputs(
     }
 
 
+def requested_fixtures(rows: Iterable[ResultRow]) -> set[str]:
+    """What the callers in `CYPHER_DELTA_CALLERS_OF`'s rows request as a
+    pytest fixture."""
+    return {
+        str(row.get(cs.KEY_TO_QN))
+        for row in rows
+        if row.get(cs.KEY_VIA) == cs.PYTEST_INJECTION
+    }
+
+
+def is_pytest_fixture(props: PropertyDict, requested: bool) -> bool:
+    """Whether a reached definition is a pytest fixture: one some caller
+    requests (`requested`), or one whose decorator is written as pytest's."""
+    if requested:
+        return True
+    decorators = props.get(cs.KEY_DECORATORS)
+    return (
+        str(props.get(cs.KEY_PATH) or "").endswith((cs.EXT_PY, cs.EXT_PYI))
+        and isinstance(decorators, list)
+        and any(
+            normalize_decorator_root(str(decorator)) in cs.PYTEST_FIXTURE_DECORATORS
+            for decorator in decorators
+        )
+    )
+
+
+def _callers_of(
+    fetch_all: QueryFn, project_name: str, qualified_names: list[str]
+) -> list[ResultRow]:
+    """Everything that calls, references or constructs one of the names. The
+    reader decides by the project list whose callers they are."""
+    return fetch_all(
+        cq.CYPHER_DELTA_CALLERS_OF,
+        {
+            cs.KEY_PROJECT_PREFIX: _prefix(project_name),
+            cs.KEY_LONGER_PROJECT_PREFIXES: [],
+            cs.KEY_QNS: qualified_names,
+        },
+    )
+
+
+def _decorated_python(
+    nodes: Mapping[_NodeId, PropertyDict], qualified_names: Collection[str]
+) -> list[str]:
+    wanted = set(qualified_names)
+    return sorted(
+        qn
+        for (_label, node_qn), props in nodes.items()
+        if (qn := str(node_qn)) in wanted
+        and props.get(cs.KEY_DECORATORS)
+        and str(props.get(cs.KEY_PATH) or "").endswith(cs.EXT_PY)
+    )
+
+
 class ReachIndex:
     """The callers leading to one symbol plus the test classifier's inputs.
 
@@ -1509,11 +1602,14 @@ class ReachIndex:
         self,
         nodes: dict[_NodeId, PropertyDict],
         reverse: dict[str, set[str]],
+        fixtures: Collection[str] = (),
     ) -> None:
         self._by_qn: dict[str, tuple[str, PropertyDict]] = {
             str(qn): (label, props) for (label, qn), props in nodes.items()
         }
         self._reverse = reverse
+        # What some caller requests as a pytest fixture.
+        self._fixtures = frozenset(fixtures)
         self._rust_modules = _rust_test_modules_from_nodes(nodes)
         self._rust_spans = _rust_test_fn_spans(nodes)
 
@@ -1524,25 +1620,24 @@ class ReachIndex:
         project_name: str,
         qualified_name: str,
         max_depth: int | None = None,
+        *,
+        min_resolution: str | None = None,
     ) -> ReachIndex:
         owns = _owner_check(fetch_all, project_name)
         nodes: dict[_NodeId, PropertyDict] = {}
         reverse: dict[str, set[str]] = {}
+        fixtures: set[str] = set()
         seen = {qualified_name}
         frontier = [qualified_name] if owns(qualified_name) else []
         depth = 0
         while frontier and (max_depth is None or depth < max_depth):
             depth += 1
             callers: set[str] = set()
-            for row in fetch_all(
-                cq.CYPHER_DELTA_CALLERS_OF,
-                {
-                    cs.KEY_PROJECT_PREFIX: _prefix(project_name),
-                    # `owns` below decides, by the project list already read.
-                    cs.KEY_LONGER_PROJECT_PREFIXES: [],
-                    cs.KEY_QNS: frontier,
-                },
-            ):
+            rows = _callers_of(fetch_all, project_name, frontier)
+            fixtures |= requested_fixtures(rows)
+            for row in rows:
+                if not passes_resolution(row, min_resolution):
+                    continue
                 caller = _text_qn(row)
                 # A foreign caller must neither be reported nor be a hop the
                 # walk continues through (issue #1982).
@@ -1553,8 +1648,14 @@ class ReachIndex:
                 callers.add(caller)
             frontier = sorted(callers - seen)
             seen |= callers
+        # What a depth limit stopped at may be a fixture too: one more read
+        # says which are requested, for the decorated Python ones alone.
+        if decorated := _decorated_python(nodes, frontier):
+            fixtures |= requested_fixtures(
+                _callers_of(fetch_all, project_name, decorated)
+            )
         around = _rust_test_inputs(fetch_all, project_name, nodes, owns)
-        return cls({**around, **nodes}, reverse)
+        return cls({**around, **nodes}, reverse, fixtures)
 
     def _walk(
         self, qualified_name: str, max_depth: int | None = None
@@ -1603,6 +1704,8 @@ class ReachIndex:
                 continue
             label, props = entry
             path = str(props.get(cs.KEY_PATH) or "")
+            if is_pytest_fixture(props, qn in self._fixtures):
+                continue
             if _is_test_symbol(props, qn, path, self._rust_modules, self._rust_spans):
                 out.append(
                     TestReachRow(
@@ -1621,6 +1724,8 @@ def tests_reaching(
     project_name: str,
     qualified_name: str,
     max_depth: int | None = None,
+    *,
+    min_resolution: str | None = None,
 ) -> list[TestReachRow]:
     """Test symbols from which `qualified_name` is reachable, with distance.
 
@@ -1629,7 +1734,13 @@ def tests_reaching(
     so Rust `#[cfg(test)]` modules count exactly as they do there. `max_depth`
     stops the walk that many hops out; None walks the whole closure.
     """
-    index = ReachIndex.build(fetch_all, project_name, qualified_name, max_depth)
+    index = ReachIndex.build(
+        fetch_all,
+        project_name,
+        qualified_name,
+        max_depth,
+        min_resolution=min_resolution,
+    )
     return index.tests_reaching(qualified_name, max_depth)
 
 
@@ -1807,15 +1918,46 @@ def _unknown_endpoint(exposed: list[ResultRow], project_name: str, target: str) 
     )
 
 
-def remote_dependencies(
-    fetch_all: QueryFn, project_name: str
+def _delivered(
+    dependency: RemoteDependencyRow, topics: Topics, room: int
 ) -> list[RemoteDependencyRow]:
-    """Every network access a project makes, with the handler and project it
-    resolves to; an unresolved row (no endpoint) is a dependency the graph
-    cannot place -- a dynamic URL, or a service not indexed."""
+    """A publish, once for each function that takes its message."""
+    from .messaging.queries import dynamic
+
+    name = dependency["url"] or ""
+    handlers = topics.handlers(name) if not dynamic(name) else []
+    if not handlers:
+        return [dependency]
+    if len(handlers) > room:
+        dependency["handlers"] = len(handlers)
+        return [dependency]
+    rows = []
+    for handler in handlers:
+        row = dependency.copy()
+        row["handler"] = handler.caller
+        row["handler_project"] = handler.project
+        row["endpoint"] = handler.topic
+        rows.append(row)
+    return rows
+
+
+def remote_dependencies(
+    fetch_all: QueryFn, project_name: str, *, allowed: frozenset[str] | None = None
+) -> list[RemoteDependencyRow]:
+    """Network requests and publishes, including destinations with no handler.
+
+    Once the publishes fill `MAX_DELIVERIES` rows, each further one is a
+    single row that counts its handlers.
+    """
+    from .messaging.constants import ASYNC_HOP
+    from .messaging.queries import MAX_DELIVERIES, Topics
+
     params = {cs.KEY_PROJECT_PREFIX: _prefix(project_name)}
-    return [
-        RemoteDependencyRow(
+    result: list[RemoteDependencyRow] = []
+    topics: Topics | None = None
+    room = MAX_DELIVERIES
+    for row in fetch_all(cq.CYPHER_GRAPH_REMOTE_DEPENDENCIES, params):
+        dependency = RemoteDependencyRow(
             label=str(row.get(cs.KEY_LABEL) or ""),
             qualified_name=str(row.get(cs.KEY_QUALIFIED_NAME) or ""),
             path=_opt_str(row.get(cs.KEY_PATH)),
@@ -1825,8 +1967,15 @@ def remote_dependencies(
             handler=_opt_str(row.get(cs.KEY_HANDLER)),
             handler_project=_opt_str(row.get(cs.KEY_HANDLER_PROJECT)),
         )
-        for row in fetch_all(cq.CYPHER_GRAPH_REMOTE_DEPENDENCIES, params)
-    ]
+        if dependency["direction"] != cs.RelationshipType.PUBLISHES_TO:
+            result.append(dependency)
+            continue
+        dependency["via"] = ASYNC_HOP
+        topics = topics or Topics(fetch_all, allowed)
+        delivered = _delivered(dependency, topics, room)
+        room = max(0, room - len(delivered))
+        result.extend(delivered)
+    return result
 
 
 # --- unknown projects and names (issue #2461) ----------------------------------

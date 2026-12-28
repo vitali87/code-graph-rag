@@ -8,14 +8,15 @@ leading `\\` is absolute. The two resolvers must not be shared.
 
 import math
 import re
+from collections.abc import Iterator
 from typing import NamedTuple
 
 from tree_sitter import Node
 
 from ... import constants as cs
-from ..call_resolver import _php_fold
 from ..utils import safe_decode_text, unparenthesized
 from . import class_names as php_class_names
+from .class_names import ascii_fold
 
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 _STRING_CALLABLE = re.compile(
@@ -84,7 +85,7 @@ class _ParamClass(NamedTuple):
 
 
 def relative_scope(text: str) -> cs.PhpRelativeScope | None:
-    folded = _php_fold(text)
+    folded = ascii_fold(text)
     if folded not in cs.PhpRelativeScope:
         return None
     return cs.PhpRelativeScope(folded)
@@ -212,7 +213,7 @@ def class_const_scope(node: Node) -> Node | None:
     if len(named) < 2 or named[-1].type != cs.TS_PHP_NAME:
         return None
     const = safe_decode_text(named[-1])
-    if const is None or _php_fold(const) != "class":
+    if const is None or ascii_fold(const) != "class":
         return None
     return named[0]
 
@@ -235,7 +236,7 @@ def in_value_position(node: Node) -> bool:
     # A ternary's results are values when the ternary itself is stored,
     # returned, or passed. The condition is not. Elvis has no body, so the
     # condition is a result too.
-    if parent.type == "conditional_expression":
+    if parent.type == cs.TS_PHP_CONDITIONAL_EXPRESSION:
         return _conditional_result(parent, climbed) and in_value_position(parent)
     # tree-sitter builds a fresh Node object per lookup, so `is` never
     # matches a field against the node the walk is holding. Equality does.
@@ -270,8 +271,11 @@ def parameter_class_type(var_node: Node) -> Node | None:
 
     PHP has no typed locals. A union is used only when exactly one member is
     a class; `?Resolver` unwraps. Two classes (`Resolver|Child`) are ambiguous.
-    A closure does not declare the variables it captures, so the search
-    continues outward. A parameter of the same name, typed or not, stops it.
+    A closure can read the parameters of the function it is written in: an
+    arrow function all of them, any other closure those its `use` names. The
+    search continues outward through those only; a named function sees none of
+    what surrounds it (PR #4203 review). A parameter of the same name, typed or
+    not, stops it.
     """
     if var_node.type != cs.TS_PHP_VARIABLE_NAME:
         return None
@@ -281,12 +285,14 @@ def parameter_class_type(var_node: Node) -> Node | None:
     owner = var_node.parent
     while owner is not None:
         if owner.type in cs.FQN_PHP_FUNCTION_TYPES:
+            if php_class_names.variable_rebound(owner, var_node):
+                # `$h = new Other()` in the body: the declared type is stale.
+                return None
             found = _parameter_class_on(owner, wanted)
             if found.declared:
-                # `$h = new Other()` in the body: the declared type is stale.
-                if php_class_names.variable_rebound(owner, var_node):
-                    return None
                 return found.node
+            if php_class_names.captured_variable(owner, wanted) is None:
+                return None
         owner = owner.parent
     return None
 
@@ -299,15 +305,95 @@ def _parameter_class_on(owner: Node, wanted: str) -> _ParamClass:
         name = param.child_by_field_name(cs.FIELD_NAME)
         if name is None or safe_decode_text(name) != wanted:
             continue
-        type_node = param.child_by_field_name(cs.FIELD_TYPE)
-        if type_node is None:
-            return _ParamClass(True, None)
-        classes = _class_types(type_node)
-        if classes is None or len(classes) != 1:
-            return _ParamClass(True, None)
-        children = classes[0].named_children
-        return _ParamClass(True, children[0] if children else None)
+        return _ParamClass(True, declared_class(param))
     return _ParamClass(False, None)
+
+
+def declared_class(declaration: Node, field: str = cs.FIELD_TYPE) -> Node | None:
+    """The one class a parameter, property or return type names."""
+    type_node = declaration.child_by_field_name(field)
+    classes = _class_types(type_node) if type_node else None
+    if classes and len(classes) == 1 and classes[0].named_children:
+        return classes[0].named_children[0]
+    return None
+
+
+def _property_types(owner: Node) -> dict[str, Node]:
+    """Written types of properties, including constructor promotion."""
+    body = owner.child_by_field_name(cs.FIELD_BODY)
+    return {
+        name: written
+        for declaration in (body.named_children if body else ())
+        for name_node, written in typed_properties(declaration)
+        if written and (name := safe_decode_text(name_node))
+    }
+
+
+def typed_properties(declaration: Node) -> Iterator[tuple[Node | None, Node | None]]:
+    """The name and the written class of each property a member declares."""
+    if declaration.type == cs.TS_PHP_PROPERTY_DECLARATION:
+        written = declared_class(declaration)
+        for element in declaration.named_children:
+            if element.type == cs.TS_PHP_PROPERTY_ELEMENT:
+                yield element.child_by_field_name(cs.FIELD_NAME), written
+    elif declaration.type == cs.TS_PHP_METHOD_DECLARATION and _is_constructor(
+        declaration
+    ):
+        params = declaration.child_by_field_name(cs.FIELD_PARAMETERS)
+        for param in params.named_children if params else ():
+            if param.type == cs.TS_PHP_PROPERTY_PROMOTION_PARAMETER:
+                yield param.child_by_field_name(cs.FIELD_NAME), declared_class(param)
+
+
+def _is_constructor(method: Node) -> bool:
+    name = safe_decode_text(method.child_by_field_name(cs.FIELD_NAME))
+    return bool(name) and ascii_fold(name) == cs.PHP_METHOD_CONSTRUCT
+
+
+def declared_receiver(
+    call: Node, properties: dict[Node, dict[str, Node]]
+) -> Node | None:
+    """The written class at a scoped call or at the receiver's declaration."""
+    if call.type == cs.TS_PHP_SCOPED_CALL_EXPRESSION:
+        return call.child_by_field_name(cs.FIELD_SCOPE)
+    if call.type not in cs.PHP_MEMBER_CALL_TYPES:
+        return None
+    receiver = call.child_by_field_name(cs.FIELD_OBJECT)
+    while (
+        receiver
+        and receiver.type == cs.TS_PARENTHESIZED_EXPRESSION
+        and receiver.named_child_count == 1
+    ):
+        receiver = receiver.named_children[0]
+    if not receiver:
+        return None
+    if receiver.type == cs.TS_PHP_VARIABLE_NAME:
+        return (
+            parameter_class_type(receiver)
+            if safe_decode_text(receiver) != cs.PHP_THIS
+            else None
+        )
+    if receiver.type not in (
+        cs.TS_PHP_MEMBER_ACCESS_EXPRESSION,
+        cs.TS_PHP_NULLSAFE_MEMBER_ACCESS_EXPRESSION,
+    ):
+        return None
+    name = receiver.child_by_field_name(cs.FIELD_NAME)
+    if (
+        not name
+        or name.type != cs.TS_PHP_NAME
+        or safe_decode_text(receiver.child_by_field_name(cs.FIELD_OBJECT))
+        != cs.PHP_THIS
+    ):
+        return None
+    owner = receiver.parent
+    while owner and owner.type not in cs.SPEC_PHP_CLASS_TYPES:
+        owner = owner.parent
+    if not owner:
+        return None
+    if owner not in properties:
+        properties[owner] = _property_types(owner)
+    return properties[owner].get(f"${safe_decode_text(name)}")
 
 
 def php_literal_text(node: Node) -> str | None:
@@ -355,7 +441,7 @@ def _array_key(node: Node) -> int | str | None:
         return _integer_literal(safe_decode_text(node))
     if node.type == cs.TS_PHP_FLOAT:
         return _float_key(safe_decode_text(node))
-    if node.type == "boolean":
+    if node.type == cs.TS_PHP_BOOLEAN:
         return _boolean_key(safe_decode_text(node))
     text = php_literal_text(node)
     if text is None:
@@ -425,7 +511,7 @@ def _float_key(text: str | None) -> int | None:
 
 
 def _boolean_key(text: str | None) -> int | None:
-    folded = _php_fold(text or "")
+    folded = ascii_fold(text or "")
     if folded == "true":
         return 1
     if folded == "false":

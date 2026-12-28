@@ -54,7 +54,12 @@ TS_PY_DECORATED_DEFINITION = "decorated_definition"
 TS_PY_DECORATOR = "decorator"
 # `@x.setter`, `@x.getter` and `@x.deleter` add an accessor to the property
 # `x`; the decorated `def` takes the same name and so does the property.
-PY_PROPERTY_ACCESSOR_ATTRS = frozenset({"getter", "setter", "deleter"})
+PY_PROPERTY_GETTER = "getter"
+PY_PROPERTY_SETTER = "setter"
+PY_PROPERTY_DELETER = "deleter"
+PY_PROPERTY_ACCESSOR_ATTRS = frozenset(
+    {PY_PROPERTY_GETTER, PY_PROPERTY_SETTER, PY_PROPERTY_DELETER}
+)
 # `@property`, also spelled through the module it lives in (bot review on
 # PR #2725).
 PY_PROPERTY_DECORATORS = frozenset({"property", "builtins.property"})
@@ -98,6 +103,7 @@ PY_ANNOTATED_ASSIGNMENT_QUERY = f"(assignment type: (type) @{CAPTURE_PY_ANNOTATI
 # signature change keeps it in place and never remaps it.
 PY_RECEIVER_NAMES = frozenset({"self", "cls"})
 TS_PY_SUBSCRIPT = "subscript"
+TS_PY_SLICE = "slice"
 # The `subscript` node's index field (`os.environ["K"]` -> the `"K"` string).
 TS_PY_FIELD_SUBSCRIPT = "subscript"
 TS_PY_AUGMENTED_ASSIGNMENT = "augmented_assignment"
@@ -184,6 +190,7 @@ PY_MODULE_LEVEL_BLOCKS = frozenset(
 # folded into the implementation that follows (issue #2590).
 PY_OVERLOAD = "overload"
 PY_OVERLOAD_MODULES = frozenset({"typing", "typing_extensions"})
+PY_ABC_MODULE = "collections.abc"
 TS_PY_CONDITIONAL_EXPRESSION = "conditional_expression"
 TS_PY_BOOLEAN_OPERATOR = "boolean_operator"
 TS_PY_BINARY_OPERATOR = "binary_operator"
@@ -205,6 +212,7 @@ TS_PY_ASSERT_STATEMENT = "assert_statement"
 TS_PY_IF_CLAUSE = "if_clause"
 TS_PY_RAISE_STATEMENT = "raise_statement"
 TS_PY_YIELD = "yield"
+TS_PY_FROM = "from"
 TS_PY_WITH_ITEM = "with_item"
 TS_PY_TYPE = "type"
 TS_PY_AWAIT = "await"
@@ -349,6 +357,51 @@ PY_BINARY_OPERATOR_DUNDERS: dict[str, str] = {
     ">>": "__rshift__",
 }
 PY_BUILTIN_GETATTR = "getattr"
+
+# These calls inspect or store a class object. The exception assertions
+# below can also take a callable, so only their first argument is a type.
+PY_CLASS_VALUE_CALLS = frozenset(
+    {
+        "isinstance",
+        "issubclass",
+        "type",
+        "super",
+        "id",
+        "repr",
+        "vars",
+        "dir",
+        "hasattr",
+        "getattr",
+        "setattr",
+        "delattr",
+        "typing.cast",
+        "typing_extensions.cast",
+        "contextlib.suppress",
+        "self.assertIsInstance",
+        "self.assertNotIsInstance",
+    }
+)
+PY_EXCEPTION_TYPE_CALLS = frozenset(
+    {
+        "pytest.raises",
+        "pytest.warns",
+        "self.assertRaises",
+        "self.assertRaisesRegex",
+        "self.assertWarns",
+        "self.assertWarnsRegex",
+    }
+)
+PY_CLASS_ARG_WRAPPERS = frozenset(
+    {
+        TS_PY_KEYWORD_ARGUMENT,
+        TS_PY_TUPLE,
+        TS_PY_LIST,
+        TS_PY_SET,
+        TS_PY_PARENTHESIZED_EXPRESSION,
+        TS_PY_CONDITIONAL_EXPRESSION,
+        TS_PY_BOOLEAN_OPERATOR,
+    }
+)
 TS_PY_STRING_CONTENT = "string_content"
 PY_DUNDER_LEN = "__len__"
 # `obj(...)` on an instance runs `type(obj).__call__`.
@@ -376,14 +429,27 @@ PY_UNION_SEPARATOR = "|"
 PY_NONE = "None"
 # `-> Self` names the enclosing class, not a class called Self.
 PY_ANNOTATION_SELF = "Self"
+PY_RECEIVER_ANNOTATIONS = frozenset(
+    {PY_ANNOTATION_SELF, "typing.Self", "typing_extensions.Self"}
+)
 # Homogeneous-container return annotations (`-> list[Widget]`): the container
 # spelling is irrelevant downstream, only "iterable of element" survives, in
 # the canonical `list[<element>]` marker consumed by loop-variable inference.
-PY_GENERIC_CONTAINER_PATTERN = (
-    r"^(?:typing\.)?(?P<name>list|List|set|Set|frozenset|FrozenSet|tuple|Tuple|"
-    r"Sequence|Collection|Iterable|Iterator|Generator|AsyncGenerator|"
-    r"AsyncIterator|AsyncIterable)\[(?P<inner>.+)\]$"
+PY_ITERABLE_LITERALS = frozenset({TS_PY_LIST, TS_PY_SET, TS_PY_TUPLE})
+_PY_CONTAINER_ARGUMENTS = (
+    r"(?P<name>list|List|set|Set|frozenset|FrozenSet|tuple|Tuple|deque|Deque|"
+    r"Sequence|MutableSequence|Collection|Iterable|Iterator|AbstractSet|MutableSet|"
+    r"Generator|AsyncGenerator|AsyncIterator|AsyncIterable)\[(?P<inner>.+)\]$"
 )
+PY_GENERIC_CONTAINER_PATTERN = r"^(?:typing\.)?" + _PY_CONTAINER_ARGUMENTS
+PY_ITERATION_CONTAINER_PATTERN = r"^(?:\w+\.)*" + _PY_CONTAINER_ARGUMENTS
+# Where a container named in an annotation has to come from: a project's own
+# `Sequence[Widget]` says nothing of what it iterates.
+PY_STANDARD_CONTAINER_MODULES = frozenset(
+    {"builtins", "collections", PY_ABC_MODULE, "typing", "typing_extensions"}
+)
+# The operators whose result holds the elements of both operands.
+PY_JOINING_DUNDERS = frozenset({"__add__", "__or__", "__xor__"})
 PY_TUPLE_CONTAINERS = frozenset({"tuple", "Tuple"})
 # Yield type first; Generator[Y, S, R] takes up to three parameters while
 # AsyncGenerator[Y, S] takes up to two.
@@ -391,6 +457,7 @@ PY_GENERATOR_ARG_LIMITS = {"Generator": 3, "AsyncGenerator": 2}
 PY_ELLIPSIS = "..."
 PY_OPTIONAL_PATTERN = r"^(?:typing\.)?Optional\[(?P<inner>.+)\]$"
 PY_ANNOTATION_ARGS_OPEN = "["
+PY_ANNOTATION_ARGS_CLOSE = "]"
 # A forward reference is the annotation as a string literal (`"Repo"`).
 PY_ANNOTATION_QUOTES = "\"'"
 # `type[A]` and `typing.Type[A]` annotate the class `A` itself.
@@ -402,7 +469,7 @@ PY_CLASS_OBJECT_QNS = PY_CLASS_OBJECT_TYPES | {
 }
 PY_FACTORY_STAR_MODULES = {
     "Type": PY_OVERLOAD_MODULES,
-    "Callable": PY_OVERLOAD_MODULES | {"collections.abc"},
+    "Callable": PY_OVERLOAD_MODULES | {PY_ABC_MODULE},
 }
 PY_TYPEVAR_QNS = frozenset({"typing.TypeVar", "typing_extensions.TypeVar"})
 PY_TYPEVAR_BOUND = "bound"
@@ -487,6 +554,7 @@ ABSTRACT_DECORATORS: frozenset[str] = frozenset({"abstractmethod", "abstractprop
 STATIC_DECORATORS: frozenset[str] = frozenset({"staticmethod"})
 # A class method binds `cls` even when called through its class.
 CLASSMETHOD_DECORATORS: frozenset[str] = frozenset({"classmethod"})
+PY_CLASS_PROPERTY_DECORATORS = frozenset({"classproperty"})
 # Methods Python binds to the class without a decorator.
 PY_IMPLICIT_CLASS_RECEIVERS: frozenset[str] = frozenset(
     {"__new__", "__init_subclass__", "__class_getitem__"}
@@ -497,7 +565,7 @@ PY_CONTEXTLIB_MODULE = "contextlib"
 # Where generator annotations live: an aliased annotation base counts only
 # when the import map resolves it here (#3340).
 PY_GENERATOR_ANNOTATION_MODULES: frozenset[str] = frozenset(
-    {"typing", "typing_extensions", "collections.abc"}
+    {"typing", "typing_extensions", PY_ABC_MODULE}
 )
 CONTEXTMANAGER_DECORATORS: frozenset[str] = frozenset(
     {"contextmanager", "asynccontextmanager"}
@@ -517,12 +585,6 @@ PY_GENERATOR_ANNOTATION_QNS: frozenset[str] = frozenset(
     for module in PY_GENERATOR_ANNOTATION_MODULES
     for name in PY_GENERATOR_ANNOTATIONS
 )
-
-# Eager builtins that invoke a callable argument synchronously in the caller's
-# stack frame, so the trace attributes the call to the enclosing function (no
-# Python frame exists for the builtin). Lazy higher-order builtins (map/filter)
-# are excluded: they defer invocation until the result is consumed, elsewhere.
-HIGHER_ORDER_BUILTINS: frozenset[str] = frozenset({"sorted", "min", "max", "reduce"})
 
 PY_SELF_PREFIX = "self."
 
@@ -632,6 +694,32 @@ PY_READONLY_SEQUENCE_BUILTINS: frozenset[str] = frozenset(
 PY_DUNDER_ALL_MUTATORS = frozenset({PY_LIST_APPEND, PY_LIST_EXTEND})
 PY_PRIVATE_PREFIX = "_"
 
+PY_BUILTIN_ISINSTANCE = "isinstance"
+PY_BUILTIN_ENUMERATE = "enumerate"
+PY_BUILTIN_ZIP = "zip"
+PY_BUILTIN_NEXT = "next"
+PY_BUILTIN_ITER = "iter"
+PY_MAPPING_ITEMS = "items"
+PY_MAPPING_VALUES = "values"
+PY_MAPPING_ANNOTATIONS = frozenset({"dict", "Dict", "Mapping", "MutableMapping"})
+PY_INDEXABLE_ANNOTATIONS = frozenset(
+    {"list", "List", "Sequence", "MutableSequence", "tuple", "Tuple", "deque", "Deque"}
+)
+PY_RECEIVER_BUILTINS = frozenset(
+    {
+        PY_BUILTIN_ISINSTANCE,
+        PY_BUILTIN_ENUMERATE,
+        PY_BUILTIN_ZIP,
+        PY_BUILTIN_NEXT,
+        PY_BUILTIN_ITER,
+    }
+)
+PY_CAST_MODULES = frozenset({"typing", "typing_extensions"})
+PY_TYPEVAR_FUNCTIONS = frozenset({"typing.TypeVar", "typing_extensions.TypeVar"})
+PY_TYPEVAR_BOUND = "bound"
+PY_CAST_NAME = "cast"
+PY_CAST_FUNCTIONS = frozenset(f"{module}.{PY_CAST_NAME}" for module in PY_CAST_MODULES)
+
 PY_AST_EVAL_MODE = "eval"
 
 # The Python scope walks (parsers/py/ast_analyzer.py), which the Rust tree
@@ -725,3 +813,25 @@ PY_CAPTURE_SHADOW_BINDERS = frozenset({TS_PY_ASSIGNMENT, TS_PY_FOR_STATEMENT})
 PY_DECORATED_DEFINITION_TYPES = frozenset(
     {TS_PY_FUNCTION_DEFINITION, TS_PY_CLASS_DEFINITION}
 )
+
+PYTEST_MODULE = "pytest"
+# What a fixture decorator's name resolves to through the module's imports.
+PYTEST_FIXTURE_NAMES = frozenset({"pytest.fixture", "pytest_asyncio.fixture"})
+# The same on a node's `decorators`, which hold them as they are written.
+PYTEST_FIXTURE_DECORATORS = PYTEST_FIXTURE_NAMES | {"fixture"}
+PYTEST_CONFTEST = "conftest.py"
+PYTEST_AUTOUSE = "autouse"
+PYTEST_TEST_PREFIX = "test"
+# The `via` of a CALLS edge pytest makes by injecting a fixture, and the
+# prefix of a requested fixture's name among a module's unresolved
+# references: `fixture:store` waits for a conftest.py, not for any `store`.
+PYTEST_INJECTION = "fixture"
+PYTEST_WAITING_PREFIX = f"{PYTEST_INJECTION}:"
+PYTEST_USEFIXTURES = "pytest.mark.usefixtures"
+PYTEST_MODULE_MARKS = "pytestmark"
+PYTEST_PARAMETRIZE = "pytest.mark.parametrize"
+PYTEST_ARGNAMES = "argnames"
+PYTEST_INDIRECT = "indirect"
+# `parametrize(argnames, argvalues, indirect)` by position.
+PYTEST_ARGNAMES_INDEX = 0
+PYTEST_INDIRECT_INDEX = 2

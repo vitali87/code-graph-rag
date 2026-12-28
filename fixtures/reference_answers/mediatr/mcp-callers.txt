@@ -85,7 +85,8 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClose(Type, Type)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClose(Type, Type)",
+    "heuristic_kind": "overload_fallback"
   },
   {
     "label": "Method",
@@ -102,6 +103,7 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClose(Type, Type)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClose(Type, Type)",
+    "heuristic_kind": "overload_fallback"
   }
 ]

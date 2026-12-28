@@ -40,7 +40,14 @@ from .dead_code import (
     _rust_test_modules_from_nodes,
 )
 from .duplicates import _jaccard, duplicate_sources
-from .graph_query import QueryFn, _longer_project_prefixes, _opt_int, _prefix
+from .graph_query import (
+    QueryFn,
+    _longer_project_prefixes,
+    _opt_int,
+    _prefix,
+    is_pytest_fixture,
+    requested_fixtures,
+)
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .parser_loader import load_parsers
 from .types_defs import PropertyDict, ReingestReport, ResultRow
@@ -109,6 +116,8 @@ class CallSite(NamedTuple):
     star_args: bool
     # `**opts` at the site: it may supply any keyword, required ones too.
     star_kwargs: bool = False
+    candidates: int | None = None
+    heuristic_kind: str | None = None
 
 
 class ImportBinding(NamedTuple):
@@ -235,6 +244,8 @@ class ArityAtSite(TypedDict):
     # (issue #2639): a finding against a guess can be told from a real one.
     callee: str
     resolution: str
+    candidates: NotRequired[int]
+    heuristic_kind: NotRequired[str]
 
 
 class RemoteCaller(TypedDict):
@@ -438,6 +449,8 @@ def _site(row: ResultRow) -> CallSite:
         caller_path=_text(row.get(cs.KEY_FROM_PATH)),
         rel=_text(row.get(cs.KEY_REL_TYPE)),
         resolution=_text(row.get(cs.KEY_RESOLUTION)),
+        candidates=_opt_int(row.get(cs.KEY_CANDIDATES)),
+        heuristic_kind=_text(row.get(cs.KEY_HEURISTIC_KIND)) or None,
         spread_args=row.get(cs.KEY_SPREAD_ARGS) is True,
         call_qualifier=qualifier if isinstance(qualifier, str) else None,
         callee=_text(row.get(cs.KEY_TO_QN)),
@@ -3462,7 +3475,7 @@ def _site_finding(
         # failure against it says nothing certain (issue #2639). A count
         # that fits stays `ok`, as the declared-arity path answers it.
         verdict = cs.DELTA_ARITY_UNKNOWN
-    return ArityAtSite(
+    finding = ArityAtSite(
         caller=site.caller,
         path=site.caller_path,
         line=site.line,
@@ -3474,6 +3487,12 @@ def _site_finding(
         callee=site.callee,
         resolution=site.resolution or cs.EdgeResolution.EXACT.value,
     )
+    if site.resolution == cs.EdgeResolution.HEURISTIC:
+        if site.candidates is not None:
+            finding["candidates"] = site.candidates
+        if site.heuristic_kind:
+            finding["heuristic_kind"] = site.heuristic_kind
+    return finding
 
 
 def _site_order(finding: ArityAtSite) -> tuple[str, int, int]:
@@ -5125,6 +5144,7 @@ class _Reach(NamedTuple):
     depth: dict[str, int]
     through: dict[str, str]
     nodes: dict[_NodeId, PropertyDict]
+    fixtures: set[str]
 
 
 class _GoneCaller(NamedTuple):
@@ -5187,6 +5207,7 @@ def _walk_callers(
     depth = dict.fromkeys(targets, 0)
     through = {qn: qn for qn in targets}
     nodes: dict[_NodeId, PropertyDict] = {}
+    fixtures: set[str] = set()
     frontier = sorted(targets)
     first_hop_extra = _gone_caller_rows(
         fetch_all, prefix, gone_callers or {}, longer_project_prefixes
@@ -5209,6 +5230,7 @@ def _walk_callers(
         ]
         if not rows:
             break
+        fixtures |= requested_fixtures(rows)
         next_frontier: list[str] = []
         for row in sorted(
             rows,
@@ -5225,7 +5247,7 @@ def _walk_callers(
             nodes[(_text(row.get(cs.KEY_LABEL)), qn)] = _node_props(row)
             next_frontier.append(qn)
         frontier = next_frontier
-    return _Reach(depth, through, nodes)
+    return _Reach(depth, through, nodes, fixtures)
 
 
 def _rust_inputs(
@@ -5292,6 +5314,8 @@ def _tests_reaching(
     for (_label, raw_qn), props in reach.nodes.items():
         qn = str(raw_qn)
         path = str(props.get(cs.KEY_PATH) or "")
+        if is_pytest_fixture(props, qn in reach.fixtures):
+            continue
         if _is_test_symbol(props, qn, path, rust_modules, rust_spans):
             out.append(
                 TestReach(
@@ -5414,7 +5438,7 @@ def structural_delta(
             include_generated=include_generated,
         ),
         new_import_cycles=_new_import_cycles(before, after),
-        stale_importers=_stale_importers(after, symbols),
+        stale_importers=_stale_importers(after, symbols, repo_root),
         tests_reaching=_tests_reaching(
             fetch_all, project_name, touched, longer_prefixes, gone_callers
         )
@@ -5444,7 +5468,9 @@ def _module_of(qualified_name: str) -> str:
     return head if sep else ""
 
 
-def _stale_importers(after: Snapshot, symbols: SymbolDelta) -> list[StaleImporter]:
+def _stale_importers(
+    after: Snapshot, symbols: SymbolDelta, repo_root: Path | None = None
+) -> list[StaleImporter]:
     """Importers still naming a module every moved symbol has left.
 
     A MOVE is a rename whose module segment changed; a plain rename keeps the
@@ -5459,12 +5485,14 @@ def _stale_importers(after: Snapshot, symbols: SymbolDelta) -> list[StaleImporte
     """
     vacated: set[str] = set()
     moved_names: dict[str, set[str]] = {}
+    destinations: dict[str, set[str]] = {}
     for renamed in symbols["renamed"]:
         old_qn = str(renamed["old"])
         old_module = _module_of(old_qn)
         new_module = _module_of(str(renamed["new"]))
         if old_module and old_module != new_module:
             vacated.add(old_module)
+            destinations.setdefault(old_module, set()).add(renamed["new"])
             moved_names.setdefault(old_module, set()).add(
                 old_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
             )
@@ -5478,13 +5506,21 @@ def _stale_importers(after: Snapshot, symbols: SymbolDelta) -> list[StaleImporte
     vacated -= still_defined
     if not vacated:
         return []
+    sources = _SourceTrees(repo_root)
     stale: list[StaleImporter] = []
     for importer, targets in after.imports.items():
         # One entry per IMPORTER, not per stale target: the finding is that
         # this module still points at somewhere the move emptied, and naming
         # the same importer once per vacated target would repeat it.
         if not any(
-            _imports_what_left(after, importer, target, moved_names[target])
+            _imports_what_left(
+                after,
+                importer,
+                target,
+                moved_names[target],
+                destinations[target],
+                sources,
+            )
             for target in targets & vacated
         ):
             continue
@@ -5498,17 +5534,80 @@ def _stale_importers(after: Snapshot, symbols: SymbolDelta) -> list[StaleImporte
     return sorted(stale, key=lambda entry: (entry["path"], entry["importer"]))
 
 
+def _followed_dotted_move(
+    after: Snapshot,
+    importer: str,
+    target: str,
+    destinations: set[str],
+    sources: _SourceTrees,
+) -> bool:
+    """Prove a retained `import pkg.old` no longer reaches a moved symbol.
+
+    The move keeps the import for its side effects and adds `import pkg.new`.
+    Both edges now survive (#2653). Clear the old one only in a rewritten
+    Python file where every use of the package goes to a new location.
+    """
+    path = after.module_paths.get(importer, "")
+    if path not in after.paths or not path.endswith(".py"):
+        return False
+    parsed = sources.python_ast(path)
+    if parsed is None:
+        return False
+    imports = [
+        alias
+        for stmt in ast.walk(parsed)
+        if isinstance(stmt, ast.Import)
+        for alias in stmt.names
+        if target.endswith(cs.SEPARATOR_DOT + alias.name)
+    ]
+    if (
+        len(imports) != 1
+        or imports[0].asname
+        or cs.SEPARATOR_DOT not in imports[0].name
+    ):
+        return False
+    root = imports[0].name.partition(cs.SEPARATOR_DOT)[0]
+    prefix = target.removesuffix(imports[0].name)
+    relocated = {
+        name for name in destinations if _module_of(name) in after.imports[importer]
+    }
+    # Follow each package reference outwards. A bare package passed on to
+    # another function, or any access through the old path, stays suspect.
+    parents = {n.value: n for n in ast.walk(parsed) if isinstance(n, ast.Attribute)}
+    seen = False
+    for node in ast.walk(parsed):
+        if not isinstance(node, ast.Name) or node.id != root:
+            continue
+        seen = True
+        expr: ast.expr = node
+        name = prefix + root
+        while expr in parents:
+            attr = parents[expr]
+            name += cs.SEPARATOR_DOT + attr.attr
+            if name in relocated:
+                break
+            expr = attr
+        else:
+            return False
+    return seen
+
+
 def _imports_what_left(
-    after: Snapshot, importer: str, target: str, moved: set[str]
+    after: Snapshot,
+    importer: str,
+    target: str,
+    moved: set[str],
+    destinations: set[str],
+    sources: _SourceTrees,
 ) -> bool:
     """Whether `importer`'s import of the vacated `target` can reach a moved name.
 
     The graph has no node for a module constant, so a module left holding
     only `TAX_RATE = 0.2` reads as vacated; the moved function's own
     `from old import TAX_RATE` then failed the move it was carried for.
-    Only a named import of something that did NOT move is cleared; a
-    whole-module import, or one the graph recorded without names, may still
-    reach the moved symbol and stays stale. So does a wildcard (`from old
+    An import of a name that stayed is safe. A whole-module import stays
+    suspect unless the caller demonstrably followed the move through its
+    package. So does a wildcard (`from old
     import *`, recorded as `*`), unless the vacated module imports every
     moved name back for the star to carry. A `from pkg import util` binds
     the module itself under its last segment, so `util.helper()` still
@@ -5518,6 +5617,8 @@ def _imports_what_left(
     names = {
         name for (src, dst, name) in after.imported if src == importer and dst == target
     }
+    if names == {""}:
+        return not _followed_dotted_move(after, importer, target, destinations, sources)
     if cs.IMPORTED_NAME_WILDCARD in names:
         kept = {name for (src, _dst, name) in after.imported if src == target}
         if not moved <= kept:

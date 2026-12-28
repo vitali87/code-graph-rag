@@ -31,6 +31,8 @@ from .definition_index import PythonDefinitionIndexes
 from .utils import (
     annotation_text,
     call_head,
+    literal_element_type,
+    pattern_names,
     python_literal_type,
     unshadowed_literal_type,
 )
@@ -38,14 +40,14 @@ from .utils import split_top_level as _split_top_level
 from .with_analyzer import WithTarget
 
 _WITH_STMT_CAPTURE = "with_stmt"
+_COMPREHENSIONS = " ".join(f"({kind})" for kind in sorted(cs.PY_COMPREHENSION_TYPES))
 _PY_TRAVERSE_QUERY = (
     f"({cs.TS_PY_ASSIGNMENT}) @assignment "
-    f"({cs.TS_PY_LIST_COMPREHENSION}) @comprehension "
+    f"[{_COMPREHENSIONS}] @comprehension "
     f"({cs.TS_PY_FOR_STATEMENT}) @for_stmt "
     f"({cs.TS_PY_WITH_STATEMENT}) @{_WITH_STMT_CAPTURE} "
     f"({cs.TS_PY_NAMED_EXPRESSION}) @named_expr "
-    f"({cs.TS_PY_CASE_CLAUSE}) @case_clause "
-    f"({cs.TS_PY_RETURN_STATEMENT}) @return_stmt"
+    f"({cs.TS_PY_CASE_CLAUSE}) @case_clause"
 )
 
 
@@ -160,16 +162,6 @@ def _match_pattern_class(pattern: Node) -> str | None:
         children = pattern.named_children
         return _match_pattern_class(children[0]) if children else None
     return None
-
-
-def identifiers_in(target: Node) -> Iterator[Node]:
-    """The local names a binding target binds: itself, or every one inside a
-    pattern; nothing for an attribute or subscript target."""
-    if target.type == cs.TS_PY_IDENTIFIER:
-        yield target
-    elif target.type in cs.PY_BINDING_PATTERN_TYPES:
-        for child in target.named_children:
-            yield from identifiers_in(child)
 
 
 def _with_aliases(statement: Node) -> Iterator[Node]:
@@ -510,18 +502,81 @@ def _names_bound_by_others(
     return found
 
 
-def _bindings_in(scope: Node) -> Iterator[tuple[Node, Node]]:
+def _deleted_names(statement: Node) -> Iterator[tuple[Node, Node]]:
+    """(statement, identifier) for each name a `del a, b` unbinds."""
+    for target in statement.named_children:
+        names = (
+            target.named_children
+            if target.type == cs.TS_PY_EXPRESSION_LIST
+            else [target]
+        )
+        for name in names:
+            for identifier in pattern_names(name):
+                yield statement, identifier
+
+
+def _bindings_in(
+    scope: Node, *, include_deletions: bool = False
+) -> Iterator[tuple[Node, Node]]:
     """(binding node, identifier bound) for every name the statements
     directly in `scope` bind, without entering a nested def, class or
     lambda."""
     stack = list(scope.children)
     while stack:
         node = stack.pop()
+        if include_deletions and node.type == cs.TS_PY_DELETE_STATEMENT:
+            yield from _deleted_names(node)
         for target in binding_targets(node):
-            for identifier in identifiers_in(target):
+            for identifier in pattern_names(target):
                 yield node, identifier
         if node.type not in cs.PY_NESTED_SCOPE_TYPES:
             stack.extend(node.children)
+
+
+def _executing_class_body(call: Node) -> Node | None:
+    child = call
+    while (scope := child.parent) is not None:
+        if scope.type in cs.PY_COMPREHENSION_TYPES:
+            return None
+        if (
+            scope.type in cs.PY_NESTED_SCOPE_TYPES
+            and scope.child_by_field_name(cs.FIELD_BODY) == child
+        ):
+            # A def's defaults run in the enclosing scope. Its body starts
+            # a new scope that cannot see the class namespace (#3337).
+            return child if scope.type == cs.TS_PY_CLASS_DEFINITION else None
+        child = scope
+    return None
+
+
+def class_method_at(
+    call: Node, name: str, cache: dict[int, dict[str, list[Node]]]
+) -> Node | None:
+    """A direct def already bound by the class body executing this call."""
+    body = _executing_class_body(call)
+    if body is None:
+        return None
+    if body.id not in cache:
+        bindings: dict[str, list[Node]] = {}
+        for binder, identifier in _bindings_in(body, include_deletions=True):
+            if key := safe_decode_text(identifier):
+                bindings.setdefault(key, []).append(binder)
+        cache[body.id] = bindings
+    previous = max(
+        (
+            node
+            for node in cache[body.id].get(name, ())
+            if node.end_byte <= call.start_byte
+        ),
+        key=lambda node: node.end_byte,
+        default=None,
+    )
+    if previous is None or previous.type != cs.TS_PY_FUNCTION_DEFINITION:
+        return None
+    parent = previous.parent
+    if parent and parent.type == cs.TS_PY_DECORATED_DEFINITION:
+        parent = parent.parent
+    return previous if parent == body else None
 
 
 def _import_bound_leaf(item: Node, name: str, from_import: bool) -> str | None:
@@ -555,12 +610,7 @@ def _import_binding_path(statement: Node, name: str) -> str | None:
     return None
 
 
-def _reimported(
-    name: str,
-    qn: str | None,
-    paths: Iterable[str],
-    pkg_root: str | None = None,
-) -> bool:
+def _reimported(qn: str | None, paths: Iterable[str]) -> bool:
     """Whether the import map's `qn` for a name is what one of `paths` binds
     it to: then a body-level import of the name is a re-import the map
     resolves, not a shadow. The map keeps a module-level entry over a body
@@ -569,20 +619,9 @@ def _reimported(
     something the project does not hold (CodeRabbit)."""
     if not qn:
         return False
-    for path in paths:
-        if path and (qn == path or qn.endswith(cs.SEPARATOR_DOT + path)):
-            return True
-        # `import pkg.child` records the child in the map under `pkg` even
-        # though Python binds `pkg` itself. Only accept that when the map
-        # entry came from an unaliased top-level `import pkg...`, not an
-        # unrelated alias like `import vendor.pkg.impl as pkg` (PR #4032).
-        if (
-            path == name
-            and pkg_root is not None
-            and (qn == pkg_root or qn.startswith(pkg_root + cs.SEPARATOR_DOT))
-        ):
-            return True
-    return False
+    return any(
+        path and (qn == path or qn.endswith(cs.SEPARATOR_DOT + path)) for path in paths
+    )
 
 
 def _guarded_try_body(binder: Node) -> Node | None:
@@ -818,7 +857,6 @@ scope_facts = _TreeBoundedCache(_walk_scope_facts, cs.PY_SCOPE_CACHE_TREES)
 def _locally_bound_names(
     caller: Node,
     import_map: dict[str, str],
-    pkg_roots: Mapping[str, str] | None = None,
 ) -> frozenset[str]:
     """Every name the caller's body reads as a local rather than as the
     module's: its parameters, whatever its own statements bind, and whatever
@@ -829,23 +867,22 @@ def _locally_bound_names(
     Python skips it; a body-level import the import map reflects is a
     re-import, not a shadow."""
     names: set[str] = set()
+    # What an inner def declares `global` is the module's name for it and for
+    # the defs inside it, whatever the defs further out bind.
+    module_names: set[str] = set()
     scope: Node | None = caller
     while scope is not None:
         if scope.id == caller.id or scope.type == cs.TS_PY_FUNCTION_DEFINITION:
             facts = scope_facts(scope)
-            names.update(facts.params)
-            names.update(facts.plain - facts.declared)
-            names.update(
+            bound = {*facts.params, *(facts.plain - facts.declared)}
+            bound.update(
                 name
                 for name, paths in facts.conditional
                 if name not in facts.declared
-                and not _reimported(
-                    name,
-                    import_map.get(name),
-                    paths,
-                    pkg_roots.get(name) if pkg_roots else None,
-                )
+                and not _reimported(import_map.get(name), paths)
             )
+            names |= bound - module_names
+            module_names |= facts.declared - facts.nonlocals - names
         scope = scope.parent
     return frozenset(names)
 
@@ -948,7 +985,7 @@ def _inner_scope_bindings(scope: Node) -> set[str]:
         if (target := clause.child_by_field_name(cs.TS_FIELD_LEFT)) is not None:
             names.update(
                 name
-                for identifier in identifiers_in(target)
+                for identifier in pattern_names(target)
                 if (name := safe_decode_text(identifier))
             )
     return names
@@ -1013,16 +1050,115 @@ _inner_scope_only_names = _TreeBoundedCache(
 )
 
 
+def _single_module_bindings(root: Node) -> dict[str, Node]:
+    """The sole unconditional binding of a name, excluding later writes and deletes."""
+    bindings: dict[str, Node] = {}
+    seen: set[str] = set()
+    for binder, identifier in _bindings_in(root, include_deletions=True):
+        if not (name := safe_decode_text(identifier)):
+            continue
+        if name in seen:
+            bindings.pop(name, None)
+            continue
+        seen.add(name)
+        parent = binder.parent
+        if parent and parent.type in (
+            cs.TS_PY_EXPRESSION_STATEMENT,
+            cs.TS_PY_DECORATED_DEFINITION,
+        ):
+            parent = parent.parent
+        if parent == root:
+            bindings[name] = binder
+    if b"global" in (root.text or b""):
+        for name in _declared_anywhere_in(root):
+            bindings.pop(name, None)
+    return bindings
+
+
+_module_bindings = _TreeBoundedCache(_single_module_bindings, cs.PY_SCOPE_CACHE_TREES)
+
+
+def _module_call(bindings: dict[str, Node], name: str) -> Node | None:
+    binder = bindings.get(name)
+    return _call_bound_by(binder) if binder is not None else None
+
+
+def _makes_a_typevar(call: Node, bindings: dict[str, Node]) -> bool:
+    """Whether a call is `TypeVar(...)` as the module imports it."""
+    function = safe_decode_text(call.child_by_field_name(cs.FIELD_FUNCTION)) or ""
+    head, dot, tail = function.partition(cs.SEPARATOR_DOT)
+    imported = bindings.get(head)
+    if imported is None or imported.type not in cs.PY_IMPORT_TYPES:
+        return False
+    module = imported.child_by_field_name(cs.FIELD_MODULE_NAME)
+    if module and (safe_decode_text(module) or "").startswith(cs.SEPARATOR_DOT):
+        return False
+    path = _import_binding_path(imported, head)
+    return bool(path) and f"{path}{dot}{tail}" in cs.PY_TYPEVAR_FUNCTIONS
+
+
+def _typevar_bound(node: Node, name: str) -> str | None:
+    scope = _own_scope(node)
+    if (
+        scope is None
+        or scope.type != cs.TS_PY_MODULE
+        or any(c.type == cs.TS_PY_TYPE_PARAMETER for c in node.named_children)
+    ):
+        return None
+    bindings = _module_bindings(scope)
+    call = _module_call(bindings, name)
+    if call is None or not _makes_a_typevar(call, bindings):
+        return None
+    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+    for arg in args.named_children if args else []:
+        if (
+            arg.type == cs.TS_PY_KEYWORD_ARGUMENT
+            and safe_decode_text(arg.child_by_field_name(cs.FIELD_NAME))
+            == cs.PY_TYPEVAR_BOUND
+        ):
+            value = (
+                safe_decode_text(arg.child_by_field_name(cs.FIELD_VALUE)) or ""
+            ).strip("\"'")
+            declared = bindings.get(value)
+            if declared and declared.type == cs.TS_PY_CLASS_DEFINITION:
+                return value
+    return None
+
+
+def module_instance_class(
+    node: Node, name: str, module: str, imports: dict[str, str]
+) -> str | None:
+    """Constructor of an unshadowed module instance passed as `instance.method`."""
+    scope = _own_scope(node)
+    if (
+        not scope
+        or scope.type != cs.TS_PY_FUNCTION_DEFINITION
+        or name in local_names(scope, imports)
+        or _bound_around(node, name, scope)
+    ):
+        return None
+    bindings = _module_bindings(_root_of(node))
+    if not (call := _module_call(bindings, name)):
+        return None
+    constructor = safe_decode_text(call.child_by_field_name(cs.FIELD_FUNCTION)) or ""
+    source = bindings.get(constructor)
+    if source is None or source.start_byte >= call.start_byte:
+        return None
+    if source.type == cs.TS_PY_CLASS_DEFINITION:
+        return f"{module}{cs.SEPARATOR_DOT}{constructor}"
+    return imports.get(constructor) if source.type in cs.PY_IMPORT_TYPES else None
+
+
 def clear_scope_facts() -> None:
     """Drop the cached scope walks, and with them the trees their keys hold."""
     scope_facts.clear()
     _inner_scope_only_names.clear()
+    _module_bindings.clear()
 
 
 def local_names(
     caller: Node,
     import_map: dict[str, str],
-    pkg_roots: Mapping[str, str] | None = None,
 ) -> frozenset[str]:
     """Every name a function's body reads as its own rather than the
     module's or the class's: parameters, what its statements bind, what an
@@ -1030,9 +1166,7 @@ def local_names(
     `apply(key, item)` calling `key(item)` calls the argument, not a module
     function named `key` (issue #2666). The import map only tells a
     body-level re-import from a shadow."""
-    return _locally_bound_names(
-        caller, import_map, pkg_roots
-    ) | _inner_scope_only_names(caller)
+    return _locally_bound_names(caller, import_map) | _inner_scope_only_names(caller)
 
 
 def names_bound_within(node: Node) -> frozenset[str]:
@@ -1050,7 +1184,7 @@ def names_bound_within(node: Node) -> frozenset[str]:
 
 def _names_bound_by(node: Node) -> Iterator[str]:
     for target in binding_targets(node):
-        for identifier in identifiers_in(target):
+        for identifier in pattern_names(target):
             if name := safe_decode_text(identifier):
                 yield name
     if node.type == cs.TS_PY_FUNCTION_DEFINITION:
@@ -1072,6 +1206,19 @@ def _call_bound_by(binder: Node) -> Node | None:
     return value if value is not None and value.type == cs.TS_PY_CALL else None
 
 
+def _bound_around(read: Node, name: str, scope: Node) -> bool:
+    """Whether a lambda or a comprehension between the read and its def binds
+    the name for itself."""
+    current = read.parent
+    while current is not None and current.id != scope.id:
+        if (
+            current.type == cs.TS_PY_LAMBDA or current.type in cs.PY_COMPREHENSION_TYPES
+        ) and name in _inner_scope_bindings(current):
+            return True
+        current = current.parent
+    return False
+
+
 def sole_bound_call(name: Node) -> Node | None:
     """The call the name read at `name` holds, if it holds anything: the def
     the read sits in binds it once, by a plain `name = call()`, annotated or
@@ -1087,13 +1234,8 @@ def sole_bound_call(name: Node) -> Node | None:
     scope = _own_scope(name)
     if not text or scope is None or scope.type != cs.TS_PY_FUNCTION_DEFINITION:
         return None
-    current = name.parent
-    while current is not None and current.id != scope.id:
-        if (
-            current.type == cs.TS_PY_LAMBDA or current.type in cs.PY_COMPREHENSION_TYPES
-        ) and text in _inner_scope_bindings(current):
-            return None
-        current = current.parent
+    if _bound_around(name, text, scope):
+        return None
     if text in _parameter_names(scope) or text in _declared_anywhere_in(scope):
         return None
     binders = [
@@ -1303,7 +1445,7 @@ def _rebinds_nonlocal(binding: Node, scope: Node) -> bool:
     if not (declared := _nonlocal_names(binding, scope)):
         return False
     return any(
-        safe_decode_text(identifier) in declared for identifier in identifiers_in(left)
+        safe_decode_text(identifier) in declared for identifier in pattern_names(left)
     )
 
 
@@ -1398,7 +1540,7 @@ def _comprehension_names(comprehension: Node) -> frozenset[str]:
         if clause.type != cs.TS_PY_FOR_IN_CLAUSE:
             continue
         left = clause.child_by_field_name(cs.TS_FIELD_LEFT)
-        for identifier in identifiers_in(left) if left is not None else ():
+        for identifier in pattern_names(left) if left is not None else ():
             if name := safe_decode_text(identifier):
                 names.add(name)
     return frozenset(names)
@@ -1526,8 +1668,7 @@ class PythonAstAnalyzerMixin(_AstBase):
     def locally_bound_names(self, caller: Node, module_qn: str) -> frozenset[str]:
         """`local_names` under the caller's module's import map."""
         import_map = self.import_processor.import_mapping.get(module_qn) or {}
-        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
-        return local_names(caller, import_map, pkg_roots)
+        return local_names(caller, import_map)
 
     def is_name_shadowed_at(self, node: Node, name: str, module_qn: str) -> bool:
         """Whether `name` at `node`'s position is shadowed by an enclosing
@@ -1559,7 +1700,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         return [
             name
             for target in binding_targets(node)
-            for identifier in identifiers_in(target)
+            for identifier in pattern_names(target)
             if (name := safe_decode_text(identifier))
         ]
 
@@ -1612,10 +1753,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         import_map = self.import_processor.import_mapping.get(module_qn)
         if not import_map:
             return frozenset()
-        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
-        return _locally_bound_names(caller, import_map, pkg_roots) & frozenset(
-            import_map
-        )
+        return _locally_bound_names(caller, import_map) & frozenset(import_map)
 
     def shadowed_local_names(self, caller: Node, module_qn: str) -> frozenset[str]:
         """Every name bound locally in `caller` or any enclosing def, including
@@ -1653,7 +1791,11 @@ class PythonAstAnalyzerMixin(_AstBase):
 
     @abstractmethod
     def _infer_method_call_return_type(
-        self, method_qn: str, module_qn: str, local_var_types: dict[str, str] | None
+        self,
+        method_qn: str,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        scope: Node | None = None,
     ) -> str | None: ...
 
     @abstractmethod
@@ -1667,7 +1809,6 @@ class PythonAstAnalyzerMixin(_AstBase):
     @abstractmethod
     def _resolved_type(self, type_name: str, module_qn: str) -> str | None: ...
 
-    _return_stmt_cache: dict[Node, list[Node]]
     _definition_indexes: PythonDefinitionIndexes
 
     def _traverse_single_pass(
@@ -1973,8 +2114,6 @@ class PythonAstAnalyzerMixin(_AstBase):
                 q = get_cached_query(py_lang_obj, _PY_TRAVERSE_QUERY)
                 cursor = QueryCursor(q)
                 captures = sorted_captures(cursor, node)
-                if return_stmts := captures.get("return_stmt"):
-                    self._return_stmt_cache[node] = return_stmts
                 return (
                     captures.get("assignment", []),
                     captures.get("comprehension", []),
@@ -1999,7 +2138,7 @@ class PythonAstAnalyzerMixin(_AstBase):
 
             if node_type == cs.TS_PY_ASSIGNMENT:
                 assignments.append(current)
-            elif node_type == cs.TS_PY_LIST_COMPREHENSION:
+            elif node_type in cs.PY_COMPREHENSION_TYPES:
                 comprehensions.append(current)
             elif node_type == cs.TS_PY_FOR_STATEMENT:
                 for_statements.append(current)
@@ -2117,9 +2256,26 @@ class PythonAstAnalyzerMixin(_AstBase):
         says more than the literal does."""
         if assignment.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
             return None
-        return unshadowed_literal_type(
+        return self._literal_type(value, module_qn)
+
+    def _literal_type(self, value: Node, module_qn: str) -> str | None:
+        """The builtin a literal is, with its element for a container of like
+        constructors: `[Widget()]` is a `list[Widget]`."""
+        builtin = unshadowed_literal_type(
             value, module_qn, self.import_processor, self.function_registry
         )
+        if builtin and (element := self._literal_element_type(value, module_qn)):
+            return f"{builtin}[{element}]"
+        return builtin
+
+    def _literal_element_type(self, literal: Node, module_qn: str) -> str | None:
+        """The class a literal's elements all construct, unless its name is a
+        parameter's or another local's there: `def show(Widget)` can hand
+        over any class."""
+        element = literal_element_type(literal)
+        if element and self.is_name_shadowed_at(literal, element, module_qn):
+            return None
+        return element
 
     def _process_assignment_complex(
         self, assignment_node: Node, local_var_types: dict[str, str], module_qn: str
@@ -2165,9 +2321,7 @@ class PythonAstAnalyzerMixin(_AstBase):
             or (
                 None
                 if rebound is not None and name in rebound
-                else unshadowed_literal_type(
-                    value_node, module_qn, self.import_processor, self.function_registry
-                )
+                else self._literal_type(value_node, module_qn)
             )
         )
         if inferred_type:
@@ -2571,8 +2725,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         if not unpackings:
             return
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
-        bound = _locally_bound_names(caller, import_map, pkg_roots)
+        bound = _locally_bound_names(caller, import_map)
         for assignment in unpackings:
             reads = (
                 decisions.reads_at(local_var_types, assignment.start_byte)
@@ -2786,10 +2939,8 @@ class PythonAstAnalyzerMixin(_AstBase):
         # imports) and follow package re-exports (CodeRabbit, PR #4032).
         head, _, rest = text.partition(cs.SEPARATOR_DOT)
         if rest and head not in bound and (module := import_map.get(head)):
-            pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
-            base = (pkg_roots.get(head) if pkg_roots else None) or module
             qn = follow_reexports(
-                f"{base}{cs.SEPARATOR_DOT}{rest}",
+                f"{module}{cs.SEPARATOR_DOT}{rest}",
                 self.import_processor.import_mapping,
                 self.function_registry,
                 self.import_processor.python_star_rules,
@@ -2943,6 +3094,26 @@ class PythonAstAnalyzerMixin(_AstBase):
 
         return None
 
+    def _returns_receiver(self, method: Node, name: str, factory: bool) -> bool:
+        """Every return in the method itself is the receiver or, for a factory, cls()."""
+        returns: list[Node] = []
+        self._find_return_statements(method, returns)
+        found = False
+        for stmt in returns:
+            if not _returns_for(stmt, method):
+                continue
+            if len(stmt.named_children) != 1:
+                return False
+            value = stmt.named_children[0]
+            if factory and value.type == cs.TS_PY_CALL:
+                if not (func := value.child_by_field_name(cs.FIELD_FUNCTION)):
+                    return False
+                value = func
+            if value.type != cs.TS_PY_IDENTIFIER or safe_decode_text(value) != name:
+                return False
+            found = True
+        return found
+
     def _annotated_return_type(
         self, method_node: Node, method_qn: str, module_qn: str
     ) -> str | None:
@@ -2955,9 +3126,11 @@ class PythonAstAnalyzerMixin(_AstBase):
         type_node = method_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
         if type_node is None or type_node.text is None:
             return None
-        return self._annotation_type_from_text(
-            annotation_text(type_node) or "", method_qn, module_qn
-        )
+        text = annotation_text(type_node) or ""
+        if text.isidentifier() and method_node.type == cs.TS_PY_FUNCTION_DEFINITION:
+            if bound := _typevar_bound(method_node, text):
+                return f"{module_qn}{cs.SEPARATOR_DOT}{bound}"
+        return self._annotation_type_from_text(text, method_qn, module_qn)
 
     def _annotation_type_from_text(
         self, text: str, owner_qn: str, module_qn: str
@@ -2996,7 +3169,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         """A simple or dotted annotation name resolved in scope, else ``None``."""
         if not all(part.isidentifier() for part in candidate.split(cs.SEPARATOR_DOT)):
             return None
-        if candidate == cs.PY_ANNOTATION_SELF:
+        if candidate in cs.PY_RECEIVER_ANNOTATIONS:
             # `-> Self` names the enclosing class (the method qn minus its leaf,
             # kept fully qualified so cross-module receivers resolve); a free
             # function has none.
@@ -3009,10 +3182,6 @@ class PythonAstAnalyzerMixin(_AstBase):
         return self._find_class_in_scope(candidate, module_qn) or candidate
 
     def _find_return_statements(self, node: Node, return_nodes: list[Node]) -> None:
-        cached = self._return_stmt_cache.get(node)
-        if cached is not None:
-            return_nodes.extend(cached)
-            return
         py_lang_queries = self.queries.get(cs.SupportedLanguage.PYTHON)
         py_lang_obj = py_lang_queries["language"] if py_lang_queries else None
         if py_lang_obj is not None:
@@ -3068,7 +3237,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         if func_node.type == cs.TS_PY_ATTRIBUTE:
             if method_call_text := self._extract_method_call_from_attr(func_node):
                 return self._infer_method_call_return_type(
-                    method_call_text, module_qn, None
+                    method_call_text, module_qn, None, expr_node
                 )
 
         return None

@@ -120,6 +120,13 @@ def _waiting(
 
 
 _ALIAS_IMPORTER = {"src/app.ts": _importer("@lib/util", "helper")}
+_DYNAMIC_IMPORTER = {
+    "src/app.ts": (
+        "export async function start() {\n"
+        "  const { helper } = await import('@lib/util')\n"
+        "  return helper()\n}\n"
+    )
+}
 _BASE_URL_IMPORTER = {"src/app.ts": _importer("lib/util", "helper")}
 _SUBPATH_IMPORTER = {"app/main.ts": _importer("@acme/a/sub")}
 _ENTRY_IMPORTER = {"app/main.ts": _importer("@acme/a")}
@@ -134,6 +141,7 @@ _REQUIRE_IMPORTER = {
 # Its edge into that file re-parses it, and a held updater must not answer
 # from the layout it remembered.
 _DELETED_TARGETS = {
+    "dynamic-alias-deleted": _left(_ALIAS, _UTIL, _DYNAMIC_IMPORTER),
     "alias-target-deleted": _left(_ALIAS, _UTIL, _ALIAS_IMPORTER),
     "base-url-target-deleted": _left(_BASE_URL, _UTIL, _BASE_URL_IMPORTER),
     "package-subpath-deleted": _left({**_PACKAGE, **_ENTRY}, _SUB, _SUBPATH_IMPORTER),
@@ -144,6 +152,7 @@ _DELETED_TARGETS = {
 # The importer is unchanged on disk: only the file its import waits for
 # comes. Nothing leads from that file to it but the specifier it recorded.
 _ADDED_TARGETS = {
+    "dynamic-alias-added": _waiting(_ALIAS, _UTIL, _DYNAMIC_IMPORTER),
     "alias-target-added": _waiting(_ALIAS, _UTIL, _ALIAS_IMPORTER),
     "base-url-target-added": _waiting(_BASE_URL, _UTIL, _BASE_URL_IMPORTER),
     "package-subpath-added": _waiting({**_PACKAGE, **_ENTRY}, _SUB, _SUBPATH_IMPORTER),
@@ -516,7 +525,7 @@ def test_unencodable_tsconfig_extends_is_ignored_without_raising(
         '{"extends": "./\\ud800", "compilerOptions": {"baseUrl": "src"}}',
         encoding="utf-8",
     )
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
     assert index.extended.keys == frozenset()
 
 
@@ -561,7 +570,7 @@ def test_extensionless_extends_recorded_even_after_visit_budget_exhausted(
         '{"extends": "../rules/base"}', encoding="utf-8"
     )
     monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 0)
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
     assert index.extended.cut is True
     assert "rules/base" in index.extended.keys
 

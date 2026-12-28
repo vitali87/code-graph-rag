@@ -15,7 +15,7 @@ isError: false
     "end_col_char": 47,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "php-diff.src.Parser.Parser.parse"
   },
@@ -32,7 +32,7 @@ isError: false
     "end_col_char": 47,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "php-diff.src.Parser.Parser.parse"
   },
@@ -49,7 +49,7 @@ isError: false
     "end_col_char": 47,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "php-diff.src.Parser.Parser.parse"
   },
@@ -66,7 +66,7 @@ isError: false
     "end_col_char": 47,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "php-diff.src.Parser.Parser.parse"
   },
@@ -83,7 +83,7 @@ isError: false
     "end_col_char": 47,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "php-diff.src.Parser.Parser.parse"
   },
@@ -100,7 +100,7 @@ isError: false
     "end_col_char": 47,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "php-diff.src.Parser.Parser.parse"
   },
@@ -117,7 +117,7 @@ isError: false
     "end_col_char": 47,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "php-diff.src.Parser.Parser.parse"
   },
@@ -134,7 +134,7 @@ isError: false
     "end_col_char": 45,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "php-diff.src.Parser.Parser.parse"
   }

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from time import monotonic
+from typing import TYPE_CHECKING, Protocol
 
 from loguru import logger
 
@@ -20,13 +22,17 @@ from ...types_defs import (
 )
 from ...utils.path_utils import cached_resolve_posix, is_regular_file
 from ..cpp.utils import cpp_include_local_name
+from ..cpp_calls import Declaration, Invocation
 from ..definition_docstring import libclang_docstring
+from ..emissions import EdgeFact, FrontendEmitResult, NodeFact
+from ..module_names import build_module_qn_map
 from . import constants as fc
 from .compdb_args import parse_arguments
-from .qn import CppQnResolver
+from .cursors import CppQnResolver
+from .units import UnitCache, UnitFacts
 
 if TYPE_CHECKING:
-    from clang.cindex import Cursor, Token
+    from clang.cindex import CompileCommand, Cursor, Index, Token, TranslationUnit
 
 _NodeKey = tuple[str, str]
 _EdgeKey = tuple[str, str, str, str, str]
@@ -124,6 +130,35 @@ def _classify(cursor: Cursor) -> str | None:
     return None
 
 
+def _specialization(callee: Cursor) -> str:
+    """A concrete spelling is edge metadata. The definition is joined by position."""
+    owner = callee.semantic_parent
+    if (
+        owner
+        and owner.kind.name in fc.CLASS_KIND_NAMES
+        and owner.displayname != owner.spelling
+    ):
+        return owner.displayname
+    count = callee.get_num_template_arguments()
+    if count < 1:
+        return ""
+    arguments: list[str] = []
+    for i in range(count):
+        spelling = callee.get_template_argument_type(i).spelling
+        if not spelling:
+            # Some bindings have no enumeration member for packs and
+            # template-template arguments. Do not invent an argument.
+            try:
+                kind = callee.get_template_argument_kind(i)
+            except (ValueError, IndexError):
+                return ""
+            if kind.name != fc.TEMPLATE_INTEGRAL:
+                return ""
+            spelling = str(callee.get_template_argument_value(i))
+        arguments.append(spelling)
+    return f"{callee.spelling}<{', '.join(arguments)}>"
+
+
 def _macro_body_identifiers(cursor: Cursor) -> set[str]:
     """Identifiers a macro's body references, excluding its own name and its
     parameters.
@@ -165,21 +200,22 @@ def _macro_parameter_list(tokens: list[Token]) -> tuple[int, set[str]]:
     return len(tokens), params
 
 
+class _TypeLookup(Protocol):
+    """Hybrid passes can consult tree-sitter tags without publishing definitions."""
+
+    def type_kind(self, qualified_name: str) -> NodeType | None: ...
+
+
 class _Collector:
     def __init__(
         self,
         resolver: CppQnResolver,
-        function_registry: FunctionRegistryTrieProtocol | None = None,
-        simple_name_lookup: SimpleNameLookup | None = None,
+        function_registry: _TypeLookup | None = None,
         structural_elements: dict[Path, str | None] | None = None,
         hybrid: bool = False,
-        owned_qns: dict[str, set[str]] | None = None,
     ) -> None:
         self.resolver = resolver
-        # Per-file ownership of every registered qn: frontend registrations
-        # have no tree-sitter span records, so the watch prefix sweep needs
-        # its own record of which FILE registered each qn (issue #1025).
-        self.owned_qns = owned_qns
+        self.deadline: float | None = None
         # Hybrid mode: tree-sitter remains the backbone (its definitions and
         # CALLS stand), so collect ONLY the facts libclang is uniquely right
         # about: macro definitions/uses and includes. Definition qns diverge
@@ -188,7 +224,6 @@ class _Collector:
         # safe.
         self.hybrid = hybrid
         self.function_registry = function_registry
-        self.simple_name_lookup = simple_name_lookup
         self.structural_elements = structural_elements
         self.nodes: dict[_NodeKey, tuple[str, PropertyDict, bool]] = {}
         self.modules: dict[str, PropertyDict] = {}
@@ -237,8 +272,10 @@ class _Collector:
         # across all TUs: a cross-TU callee's get_definition() is None in the
         # calling TU (only the header declaration is visible), but another TU
         # parses the definition; prefer its location so the span join targets
-        # the definition node, not the prototype.
-        self._usr_definitions: dict[str, tuple[str, int]] = {}
+        # the definition node, not the prototype. Two units can define one
+        # function apart, by a macro or in two programs of the repository.
+        self._usr_definitions: dict[str, set[Declaration]] = {}
+        self._invocations: set[Invocation] = set()
         # Function node keys with INTERNAL linkage (`static`, anonymous
         # namespace): each TU owns a separate function, so the prototype
         # dedupe never drops them.
@@ -560,12 +597,13 @@ class _Collector:
         )
 
     def _process_hybrid(self, cursor: Cursor) -> None:
-        # The hybrid subset: expansion-produced calls, scope-safe type aliases,
-        # and definition LOCATIONS (for cross-TU callee joins). Everything else
-        # emits definition nodes or CALLS with libclang-scheme qns,
-        # tree-sitter's territory in hybrid.
+        # Definitions and calls must use tree-sitter names even when a macro
+        # hides a namespace from the parser. Only locations cross this seam.
         if cursor.kind.name == fc.KIND_CALL_EXPR:
-            self._queue_expansion_call(cursor)
+            if self._inside_instantiation(cursor):
+                self._queue_expansion_call(cursor)
+            else:
+                self._queue_invocation(cursor)
             return
         match _classify(cursor):
             case fc.LABEL_TYPE:
@@ -574,8 +612,7 @@ class _Collector:
                 self._record_usr_definition(cursor)
 
     def _record_usr_definition(self, cursor: Cursor) -> None:
-        # No node is emitted: only the definition's location is kept so a
-        # cross-TU expansion callee can join to the definition's span.
+        # Another unit may see only this function's prototype.
         if not cursor.is_definition() or cursor.location.file is None:
             return
         rel = self.resolver.rel_path(cursor.location.file.name)
@@ -583,15 +620,70 @@ class _Collector:
             return
         usr = cursor.get_usr()
         if usr:
-            self._usr_definitions[usr] = (rel, cursor.location.line)
+            self._usr_definitions.setdefault(usr, set()).add(
+                Declaration(rel, cursor.location.line, cursor.location.column - 1)
+            )
+
+    def _queue_invocation(self, cursor: Cursor) -> None:
+        file = cursor.location.file
+        if not file or not (caller := self._include_info(file.name)):
+            return
+        referenced = cursor.referenced
+        if not referenced:
+            return
+        callee = referenced.get_definition() or referenced
+        if _classify(callee) not in (fc.LABEL_FUNCTION, fc.LABEL_METHOD):
+            return
+        loc = callee.location
+        if not loc.file:
+            return
+        extent = cursor.extent
+        start, end = extent.start.offset, extent.end.offset
+        if end <= start:
+            return
+        decl = None
+        if info := self._include_info(loc.file.name):
+            decl = Declaration(info[0], loc.line, loc.column - 1)
+        elif self.resolver.rel_path(loc.file.name) is not None:
+            # An ignored or unparsed file inside the checkout is not evidence
+            # that the symbol is external.
+            return
+        self._invocations.add(
+            Invocation(
+                caller[0],
+                start,
+                end,
+                decl,
+                callee.get_usr() or "",
+                _specialization(callee) if decl else "",
+                callee.kind.name == fc.KIND_CONSTRUCTOR,
+                callee.kind.name == fc.KIND_CONVERSION,
+            )
+        )
+
+    def _resolved_invocations(self) -> list[Invocation]:
+        calls: list[Invocation] = []
+        undecided: set[tuple[str, int, int]] = set()
+        for call in sorted(
+            self._invocations, key=lambda c: (c.path, c.start, c.end, c.usr)
+        ):
+            definitions = self._usr_definitions.get(call.usr, set())
+            if call.declaration in definitions or not definitions:
+                # The unit that calls it saw what it runs, or no unit did.
+                calls.append(call)
+            elif len(definitions) == 1:
+                calls.append(call._replace(declaration=next(iter(definitions))))
+            else:
+                # The unit saw a prototype and other units disagree on what is
+                # behind it: the site is the parser's, whatever they say of it.
+                undecided.add((call.path, call.start, call.end))
+        return [c for c in calls if (c.path, c.start, c.end) not in undecided]
 
     def _queue_expansion_call(self, cursor: Cursor) -> None:
         # Only expansion-produced calls: everything else is tree-sitter's.
         # Both ends are kept as locations; qns are joined to tree-sitter spans
         # after Pass 2 (libclang's own qns are wrong-scheme wherever macros
         # hide namespaces, which is exactly where macros live).
-        if not self._inside_instantiation(cursor):
-            return
         referenced = cursor.referenced
         if referenced is None:
             return
@@ -720,16 +812,19 @@ class _Collector:
                 callee_qn,
             )
 
-    def process_includes(self, tu) -> None:
+    def process_includes(self, tu) -> set[str]:
         # `#include` is the C++ import: emit IMPORTS Module -> Module for every
         # within-repo inclusion, at any depth (calc.h including util.h counts,
         # attributed to calc.h, since FileInclusion.source is the INCLUDING
         # file). System headers resolve outside the repo (module_qn None) and
         # emit nothing; the source != include guard keeps the tree-sitter
         # path's self-import bug out of the frontend.
+        headers: set[str] = set()
         for inclusion in tu.get_includes():
             source = inclusion.source
             included = inclusion.include
+            if included is not None:
+                headers.add(self.resolver.absolute_name(included.name))
             if source is None or included is None:
                 continue
             src = self._include_info(source.name)
@@ -757,6 +852,40 @@ class _Collector:
                 (src_qn, inc_qn, line, col, cpp_include_local_name(written), written)
             )
         self._include_directives.clear()
+        return headers
+
+    def unit_facts(self) -> UnitFacts:
+        return UnitFacts(
+            modules=self.modules,
+            nodes=[
+                (label, qn, props, defined)
+                for (_, qn), (label, props, defined) in self.nodes.items()
+            ],
+            edges=self.edges,
+            includes=self._include_sites,
+            macros=self._macro_body_refs,
+            uses=self._pending_macro_calls,
+            expansions=self._pending_expansion_calls,
+            definitions=self._usr_definitions,
+            invocations=self._invocations,
+        )
+
+    def merge_unit(self, unit: UnitFacts) -> None:
+        # Resolve cross-unit calls and macro body references only once every
+        # translation unit, cached or fresh, has contributed its definitions.
+        for qn, props in unit.modules.items():
+            self.modules.setdefault(qn, props)
+        for label, qn, props, defined in unit.nodes:
+            self._add_node(label, qn, props, defined)
+        self.edges.update(unit.edges)
+        self._include_sites.update(unit.includes)
+        for name, refs in unit.macros.items():
+            self._macro_body_refs.setdefault(name, set()).update(refs)
+        self._pending_macro_calls.update(unit.uses)
+        self._pending_expansion_calls.update(unit.expansions)
+        for usr, places in unit.definitions.items():
+            self._usr_definitions.setdefault(usr, set()).update(places)
+        self._invocations.update(unit.invocations)
 
     def _include_info(self, file_name: str) -> tuple[str, str] | None:
         # Resolve rel + module_qn together, once per file: rel_path is the
@@ -807,27 +936,6 @@ class _Collector:
             )
         return (cs.NodeLabel.PROJECT, cs.KEY_NAME, self.resolver.project_name)
 
-    def _register(self, label: str, props: PropertyDict) -> None:
-        if self.function_registry is None:
-            return
-        qn = props[cs.KEY_QUALIFIED_NAME]
-        if not isinstance(qn, str):
-            return
-        self.function_registry[qn] = NodeType(label)
-        path = props.get(cs.KEY_PATH)
-        # The pass runs outside any file's own, so the language is recorded
-        # here: a call fans out only over its own family's variants (#3954).
-        self.function_registry.mark_language(
-            qn,
-            (isinstance(path, str) and get_language_for_extension(Path(path).suffix))
-            or cs.SupportedLanguage.CPP,
-        )
-        if self.owned_qns is not None and isinstance(path, str):
-            self.owned_qns.setdefault(path, set()).add(qn)
-        name = props[cs.KEY_NAME]
-        if self.simple_name_lookup is not None and isinstance(name, str):
-            self.simple_name_lookup[name].add(qn)
-
     def _resolve_macro_body_refs(self) -> None:
         # Macros share one global, unscoped namespace, so match body
         # identifiers by simple name; a name defined in several files gets
@@ -867,10 +975,12 @@ class _Collector:
             if module_qn is None:
                 continue
             # Prefer the DEFINITION's location (recorded from whichever TU
-            # parsed it) over the declaration the calling TU could see.
-            callee_rel, callee_line = self._usr_definitions.get(
-                usr, (callee_rel, callee_line)
-            )
+            # parsed it) over the declaration the calling TU could see, unless
+            # the units disagree on it.
+            definitions = self._usr_definitions.get(usr, set())
+            if len(definitions) == 1:
+                (definition,) = definitions
+                callee_rel, callee_line = definition.path, definition.line
             pending.append(
                 PendingExpansionCall(
                     caller_rel, caller_line, callee_rel, callee_line, module_qn
@@ -891,38 +1001,62 @@ class _Collector:
             pending.append(PendingMacroCall(rel, *site, callee_qn, module_qn))
         return pending
 
-    def flush(self, ingestor: IngestorProtocol) -> None:
+    def facts(self) -> FrontendEmitResult:
+        result = FrontendEmitResult()
+        if self.hybrid:
+            result.cpp_calls = self._resolved_invocations()
+            result.pending_macro_calls = self.pending_macro_calls()
+            result.pending_expansion_calls = self.pending_expansion_calls()
+        else:
+            result.covered_files = frozenset(self.covered)
         self._resolve_macro_body_refs()
         if not self.hybrid:
             self._resolve_macro_calls()
+        dropped = self._duplicate_prototype_keys()
+        result.facts.extend(self._module_facts())
+        result.facts.extend(self._definition_facts(dropped))
+        result.facts.extend(self._include_facts())
+        return result
+
+    def _module_facts(self) -> Iterator[NodeFact | EdgeFact]:
         for module_qn, props in self.modules.items():
-            ingestor.ensure_node_batch(fc.LABEL_MODULE, props)
+            yield NodeFact(fc.LABEL_MODULE, props)
             path = props[cs.KEY_PATH]
             if self.structural_elements is not None and isinstance(path, str):
-                ingestor.ensure_relationship_batch(
+                yield EdgeFact(
                     self._contains_module_parent(path),
                     cs.RelationshipType.CONTAINS_MODULE,
                     (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
                 )
-        dropped = self._duplicate_prototype_keys()
+
+    def _definition_facts(
+        self, dropped: set[_NodeKey]
+    ) -> Iterator[NodeFact | EdgeFact]:
         for key, (label, props, _) in self.nodes.items():
             if key in dropped:
                 continue
-            ingestor.ensure_node_batch(label, props)
-            self._register(label, props)
+            path = props.get(cs.KEY_PATH)
+            language = (
+                get_language_for_extension(Path(path).suffix)
+                if isinstance(path, str)
+                else None
+            )
+            yield NodeFact(label, props, language or cs.SupportedLanguage.CPP)
         for rel_type, from_label, from_qn, to_label, to_qn in self.edges:
             if (from_label, from_qn) in dropped or (to_label, to_qn) in dropped:
                 continue
-            ingestor.ensure_relationship_batch(
+            yield EdgeFact(
                 (from_label, cs.KEY_QUALIFIED_NAME, from_qn),
                 rel_type,
                 (to_label, cs.KEY_QUALIFIED_NAME, to_qn),
             )
+
+    def _include_facts(self) -> Iterator[EdgeFact]:
         # Same site props as tree-sitter's IMPORTS for this `#include`
         # (line, `#` column, alias): where both passes see the include, the
         # two MERGE into one edge instead of a located and a site-less one.
         for src_qn, inc_qn, line, col, alias, written in sorted(self._include_sites):
-            ingestor.ensure_relationship_batch(
+            yield EdgeFact(
                 (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, src_qn),
                 cs.RelationshipType.IMPORTS,
                 (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, inc_qn),
@@ -965,9 +1099,39 @@ class _Collector:
 
 
 def _walk(cursor: Cursor, collector: _Collector, enclosing: _Scope = None) -> None:
+    if collector.deadline is not None and monotonic() >= collector.deadline:
+        raise TimeoutError
     for child in cursor.get_children():
         produced = collector.process(child, enclosing)
         _walk(child, collector, produced or enclosing)
+
+
+def collect_cpp_facts(
+    repo_path: Path,
+    project_name: str,
+    compdb_dir: Path,
+    structural_elements: dict[Path, str | None] | None,
+    modules: dict[str, str],
+    *,
+    hybrid: bool,
+    function_registry: _TypeLookup | None = None,
+    state_dir: Path | None = None,
+    fingerprint: str | None = None,
+) -> FrontendEmitResult:
+    """Parse the compilation database without publishing or mutating registries."""
+    collector = _Collector(
+        CppQnResolver(repo_path, project_name, modules=modules),
+        function_registry=function_registry,
+        structural_elements=structural_elements,
+        hybrid=hybrid,
+    )
+    cache = (
+        UnitCache(state_dir, fingerprint, modules)
+        if hybrid and state_dir is not None and fingerprint
+        else None
+    )
+    _parse_and_collect(collector, compdb_dir, cache)
+    return collector.facts()
 
 
 def run_cpp_frontend(
@@ -980,7 +1144,6 @@ def run_cpp_frontend(
     structural_elements: dict[Path, str | None] | None = None,
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
-    owned_qns: dict[str, set[str]] | None = None,
 ) -> frozenset[str]:
     """Index C/C++ via libclang + a compile_commands.json (macro-accurate).
 
@@ -998,16 +1161,18 @@ def run_cpp_frontend(
     ``structural_elements`` is supplied, each Module is linked to its parent via
     CONTAINS_MODULE (the full-replace path used by GraphUpdater).
     """
-    collector = _Collector(
-        CppQnResolver(repo_path, project_name, exclude_paths, unignore_paths),
-        function_registry,
-        simple_name_lookup,
+    result = collect_cpp_facts(
+        repo_path,
+        project_name,
+        compdb_dir,
         structural_elements,
-        owned_qns=owned_qns,
+        build_module_qn_map(
+            repo_path.resolve(), project_name, exclude_paths, unignore_paths
+        ),
+        hybrid=False,
     )
-    _parse_and_collect(collector, compdb_dir)
-    collector.flush(ingestor)
-    return frozenset(collector.covered)
+    result.publish(ingestor, function_registry, simple_name_lookup)
+    return result.covered_files
 
 
 def run_cpp_frontend_hybrid(
@@ -1020,7 +1185,6 @@ def run_cpp_frontend_hybrid(
     structural_elements: dict[Path, str | None] | None = None,
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
-    owned_qns: dict[str, set[str]] | None = None,
 ) -> tuple[list[PendingMacroCall], list[PendingExpansionCall]]:
     """Layer libclang's macro, alias, and include facts onto a tree-sitter index.
 
@@ -1033,54 +1197,119 @@ def run_cpp_frontend_hybrid(
     skipped. Returns the macro uses and the expansion-produced calls it saw;
     the caller joins each to tree-sitter definition spans after Pass 2.
     """
-    collector = _Collector(
-        CppQnResolver(repo_path, project_name, exclude_paths, unignore_paths),
-        function_registry,
-        simple_name_lookup,
+    result = collect_cpp_facts(
+        repo_path,
+        project_name,
+        compdb_dir,
         structural_elements,
+        build_module_qn_map(
+            repo_path.resolve(), project_name, exclude_paths, unignore_paths
+        ),
         hybrid=True,
-        owned_qns=owned_qns,
+        function_registry=function_registry,
     )
-    _parse_and_collect(collector, compdb_dir)
-    collector.flush(ingestor)
-    return collector.pending_macro_calls(), collector.pending_expansion_calls()
+    result.publish(ingestor, function_registry, simple_name_lookup)
+    return result.pending_macro_calls, result.pending_expansion_calls
 
 
-def _parse_and_collect(collector: _Collector, compdb_dir: Path) -> None:
+def _command_args(
+    collector: _Collector, command: CompileCommand, compdb_root: Path
+) -> list[str]:
+    # Only the options that change how the source parses reach libclang,
+    # which would otherwise also write the build's dependency and output
+    # files named in the entry.
+    args = parse_arguments(list(command.arguments)[1:], command.filename)
+    # An entry's relative paths (source, -I, -include) are relative to its
+    # `directory`, per the JSON Compilation Database spec; libclang would
+    # resolve them against cgr's cwd, failing every TU of a `bear -- make`
+    # database indexed via --repo-path from elsewhere (issue #2943).
+    directory = os.path.join(compdb_root, command.directory or "")
+    # Only a directory clang is told to work in names what it reports: an
+    # entry whose directory is gone loads from the process cwd instead.
+    collector.resolver.working_dir = None
+    if os.path.isdir(directory):
+        collector.resolver.working_dir = directory
+        args = [fc.CLANG_WORKING_DIRECTORY_FLAG, directory, *args]
+    return args
+
+
+def _parse_unit(
+    index: Index, command: CompileCommand, args: list[str], compdb_root: Path
+) -> TranslationUnit | None:
+    import clang.cindex as ci
+
+    try:
+        # the detailed record exposes MACRO_DEFINITION /
+        # MACRO_INSTANTIATION cursors (preprocessing entities are
+        # otherwise absent from the cursor tree)
+        return index.parse(
+            None,
+            args=args,
+            options=ci.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD,
+        )
+    except ci.TranslationUnitLoadError:
+        directory = os.path.join(compdb_root, command.directory or "")
+        logger.warning(
+            f"C/C++ libclang frontend could not parse {command.filename} (compile directory {directory}); its macros, includes and aliases are skipped"
+        )
+        return None
+
+
+def _collect_unit(
+    collector: _Collector, tu: TranslationUnit, filename: str, deadline: float
+) -> tuple[set[str], UnitFacts] | None:
+    """One translation unit's headers and facts, None when it took too long."""
+    unit = _Collector(
+        collector.resolver,
+        function_registry=collector.function_registry,
+        hybrid=True,
+    )
+    unit.deadline = deadline
+    try:
+        _walk(tu.cursor, unit)
+        headers = unit.process_includes(tu)
+        if monotonic() >= deadline:
+            raise TimeoutError
+    except TimeoutError:
+        logger.warning(
+            "C/C++ libclang exceeded {seconds}s on {file}. Using parser calls for this translation unit.",
+            seconds=fc.TU_BUDGET_SECONDS,
+            file=filename,
+        )
+        return None
+    return headers, unit.unit_facts()
+
+
+def _parse_and_collect(
+    collector: _Collector, compdb_dir: Path, cache: UnitCache | None
+) -> None:
     import clang.cindex as ci
 
     compdb_root = Path(compdb_dir).resolve()
     db = ci.CompilationDatabase.fromDirectory(str(compdb_root))
     index = ci.Index.create()
     for command in db.getAllCompileCommands():
-        # Only the options that change how the source parses reach libclang,
-        # which would otherwise also write the build's dependency and output
-        # files named in the entry.
-        args = parse_arguments(list(command.arguments)[1:], command.filename)
-        # An entry's relative paths (source, -I, -include) are relative to its
-        # `directory`, per the JSON Compilation Database spec; libclang would
-        # resolve them against cgr's cwd, failing every TU of a `bear -- make`
-        # database indexed via --repo-path from elsewhere (issue #2943).
-        directory = os.path.join(compdb_root, command.directory or "")
-        # Only a directory clang is told to work in names what it reports: an
-        # entry whose directory is gone loads from the process cwd instead.
-        collector.resolver.working_dir = None
-        if os.path.isdir(directory):
-            collector.resolver.working_dir = directory
-            args = [fc.CLANG_WORKING_DIRECTORY_FLAG, directory, *args]
-        try:
-            # the detailed record exposes MACRO_DEFINITION /
-            # MACRO_INSTANTIATION cursors (preprocessing entities are
-            # otherwise absent from the cursor tree)
-            tu = index.parse(
-                None,
-                args=args,
-                options=ci.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD,
-            )
-        except ci.TranslationUnitLoadError:
-            logger.warning(
-                f"C/C++ libclang frontend could not parse {command.filename} (compile directory {directory}); its macros, includes and aliases are skipped"
-            )
+        args = _command_args(collector, command, compdb_root)
+        source = collector.resolver.absolute_name(command.filename)
+        key = cache.key(source, args) if cache else None
+        if cache and key and (cached := cache.read(key)):
+            collector.merge_unit(cached)
             continue
-        _walk(tu.cursor, collector)
-        collector.process_includes(tu)
+        deadline = monotonic() + fc.TU_BUDGET_SECONDS
+        tu = _parse_unit(index, command, args, compdb_root)
+        if tu is None:
+            continue
+        if not collector.hybrid:
+            _walk(tu.cursor, collector)
+            collector.process_includes(tu)
+            continue
+        if (found := _collect_unit(collector, tu, command.filename, deadline)) is None:
+            continue
+        headers, facts = found
+        collector.merge_unit(facts)
+        if (
+            cache
+            and key
+            and not any(d.severity >= ci.Diagnostic.Error for d in tu.diagnostics)
+        ):
+            cache.write(key, headers, facts)

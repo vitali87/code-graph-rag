@@ -70,16 +70,19 @@ print(json.dumps({
     "environ": {n: os.environ.get(n) for n in json.loads(sys.argv[1])},
     "csharp": settings.CSHARP_FRONTEND.value,
     "lombok": settings.LOMBOK_JAR,
+    "rust": settings.RUST_FRONTEND.value,
     "diff": settings.CGR_DIFF_COMMAND,
     "home": str(settings.CGR_HOME),
     "user": settings.MEMGRAPH_USERNAME,
     "ignored": list(config.dotenv_ignored),
 }))
 """
-# Choices that start a program, so only the user's own environment makes them.
+# Choices that start a program or run the project's build, so only the user's
+# own environment makes them.
 _PROGRAM_SETTINGS = {
     "CSHARP_FRONTEND": "roslyn",
     "LOMBOK_JAR": "cgr-test-marker.jar",
+    "RUST_FRONTEND": "scip",
     "CGR_DIFF_COMMAND": "cgr-test-marker {left} {right}",
 }
 # Variables of git, the loader and the toolchains cgr starts.
@@ -91,6 +94,7 @@ _FOREIGN = {
     "JAVA_TOOL_OPTIONS": "-Dcgr-test-marker",
     "HF_ENDPOINT": "http://cgr-test-marker.invalid",
     "LD_PRELOAD": "cgr-test-marker.so",
+    "NODE_OPTIONS": "--require=cgr-test-marker.cjs",
     "DYLD_INSERT_LIBRARIES": "cgr-test-marker.dylib",
 }
 
@@ -127,9 +131,10 @@ def test_a_projects_dotenv_starts_no_program_and_reaches_no_child(
     found = _probe(tmp_path, names, env)
 
     assert {n for n in in_file if found["environ"][n] is not None} == set()
-    assert (found["csharp"], found["lombok"], found["diff"]) == (
+    assert (found["csharp"], found["lombok"], found["rust"], found["diff"]) == (
         cs.CSharpFrontend.TREESITTER.value,
         None,
+        cs.RustFrontend.TREESITTER.value,
         None,
     )
     assert sorted(found["ignored"]) == sorted(_PROGRAM_SETTINGS)
@@ -140,7 +145,7 @@ def test_a_projects_dotenv_starts_no_program_and_reaches_no_child(
     # Exported by the user, the same choices apply, whatever the file says.
     exported = _probe(tmp_path, names, {**env, **_PROGRAM_SETTINGS})
 
-    applied = [exported[key] for key in ("csharp", "lombok", "diff")]
+    applied = [exported[key] for key in ("csharp", "lombok", "rust", "diff")]
     assert applied == list(_PROGRAM_SETTINGS.values())
     assert exported["ignored"] == []
 
@@ -156,7 +161,11 @@ from unittest.mock import patch
 from codebase_rag.config import settings
 from codebase_rag.parsers.csharp_frontend import frontend as csharp
 from codebase_rag.parsers.go_frontend import frontend as go
+from codebase_rag.parsers.dart_frontend import frontend as dart
 from codebase_rag.parsers.java_frontend import frontend as java
+from codebase_rag.parsers.php_frontend import frontend as php
+from codebase_rag.parsers.rust_frontend import frontend as rust
+from codebase_rag.parsers.ts_frontend import frontend as ts
 from codebase_rag import go_type_checker
 from codebase_rag.stack.manager import StackManager
 from pathlib import Path
@@ -177,6 +186,7 @@ print(json.dumps({
     "home": str(settings.CGR_HOME),
     "programs": [str(p) for p in (
         csharp._cache_dir(), go._cache_dir(), java._cache_dir(), *homes,
+        dart._cache(), php._vendor(), rust._cache(), ts._cache(),
         StackManager().home,
     )],
 }))
@@ -192,7 +202,7 @@ print(json.dumps({
     answer = json.loads(found.stdout.splitlines()[-1])
     # cgr's own data still follows the file.
     assert answer["home"] == str(planted)
-    assert len(answer["programs"]) == 5
+    assert len(answer["programs"]) == 9
     assert [p for p in answer["programs"] if Path(p).is_relative_to(repo)] == []
 
     # A home the user exports holds the programs too.

@@ -9,9 +9,13 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from ...constants.graph import EdgeResolution
 from ...constants.languages import SupportedLanguage
 from ...services import IngestorProtocol
-from ...types_defs import FunctionRegistryTrieProtocol, SimpleNameLookup
+from ...types_defs import FunctionRegistryTrieProtocol, SimpleNameLookup, SiteSpan
+from ..csharp_frontend.schemas import MemberFacts
+from ..emissions import FrontendEmitResult
+from ..scip.schema import GeneratedItem, Point
 
 # Call-site join key: (rel_file, name_token_line, name_token_byte_col, simple_name).
 # The NAME token, not the expression start: nested invocations (`Make().Handle(x)`)
@@ -34,12 +38,16 @@ class ResolvedCallSite:
     target_file: str
     target_line: int
     target_col: int
+    # Generated members join on their owning declaration and signature.
+    generated_target: tuple[str, str] | None = None
+    # For a call writing through arguments, indexed by the call-site
+    # argument position. A negative slot denotes a non-output argument.
+    output_ordinals: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
 class QueryCall:
-    """A generated/implicit operator call keyed on the enclosing member's decl
-    (C# LINQ today); other frontends leave this family empty."""
+    """An implicit call keyed on the enclosing member (LINQ or Scala synthetics)."""
 
     caller_file: str
     caller_line: int
@@ -47,16 +55,19 @@ class QueryCall:
     target_file: str
     target_line: int
     target_col: int
+    site: SiteSpan | None = None
+    resolution: EdgeResolution = EdgeResolution.EXACT
 
 
 @dataclass(frozen=True)
 class ImplementsPair:
-    """A compiler-proven IMPLEMENTS edge for a structurally-typed language, where
-    there is no syntactic base list to read (Go today). A pure position-join like
-    QueryCall: both the implementer and the interface carry their declaring
-    identifier's (file, line, col), which the consumer resolves to graph nodes
-    through the type-location map -- never by simple name, which Go reuses across
-    packages. Languages with a syntactic base list use `base_kinds` instead."""
+    """A compiler-proven IMPLEMENTS edge between two declarations.
+
+    Join by relative path, line and byte column. Both sides supply the
+    location their language indexes, such as a Go type identifier or
+    the start of a Rust declaration. An impl block can live apart from
+    either declaration.
+    """
 
     impl_file: str
     impl_line: int
@@ -81,7 +92,24 @@ class SemanticFacts:
     # Sites the compiler resolved to a metadata/external declaration: proof the call
     # leaves the repo, so the name-trie fallback must not fabricate a first-party edge.
     external_sites: set[CallSiteKey] = field(default_factory=set)
-    # C#-specific families today (generalization deferred until a second consumer).
+    # Conflicting exports are invalid in TypeScript. Neither a checker
+    # recovery symbol nor the fallback's first matching name proves a call.
+    ambiguous_sites: set[CallSiteKey] = field(default_factory=set)
+    # Declared names in PHP lookup order, keyed by relative path, line
+    # and byte column. The graph can also join inherited methods by name.
+    php_names: dict[tuple[str, int, int], tuple[str, ...]] = field(default_factory=dict)
+    # A missing key is unanalysed. None is a module outside the selected
+    # files. An import and a require can select different package exports.
+    module_resolutions: dict[tuple[str, str, bool], str | None] = field(
+        default_factory=dict
+    )
+    expression_types: dict[tuple[str, int, int], ResolvedCallSite] = field(
+        default_factory=dict
+    )
+    # One symbol can have multiple interface declarations.
+    base_targets: dict[tuple[str, int, int], tuple[ResolvedCallSite, ...]] = field(
+        default_factory=dict
+    )
     base_kinds: BaseKindMap = field(default_factory=dict)
     partial_groups: list[list[tuple[str, int]]] = field(default_factory=list)
     query_calls: list[QueryCall] = field(default_factory=list)
@@ -122,10 +150,19 @@ class SemanticFacts:
     # filled by the call carries what the call produced.
     out_writes: dict[CallSiteKey, dict[int, str]] = field(default_factory=dict)
 
+    members: MemberFacts | None = None
+    invisible_constructs: list[GeneratedItem] = field(default_factory=list)
+    override_pairs: set[tuple[Point, Point]] = field(default_factory=set)
+
     def is_empty(self) -> bool:
         return not (
             self.resolved_call_sites
             or self.external_sites
+            or self.ambiguous_sites
+            or self.php_names
+            or self.module_resolutions
+            or self.expression_types
+            or self.base_targets
             or self.base_kinds
             or self.partial_groups
             or self.query_calls
@@ -133,6 +170,9 @@ class SemanticFacts:
             or self.arg_flows
             or self.bind_flows
             or self.out_writes
+            or self.members
+            or self.invisible_constructs
+            or self.override_pairs
         )
 
 
@@ -176,33 +216,24 @@ class FrontendPhase(StrEnum):
 
 @dataclass
 class FrontendEmitContext:
-    """What an emitting frontend needs to write graph elements directly (the C++
-    libclang integration): the ingestor plus the graph's already-computed
-    registries and file-selection state (issue #1178)."""
+    """The builder's file selection and module names for an emitting pass.
+
+    Existing adapters can still use the sink. New ones return ordered facts
+    so publication and source tracking happen together in the builder.
+    """
 
     ingestor: IngestorProtocol
     repo_path: Path
     project_name: str
     compdb_dir: Path
+    module_names: dict[str, str]
     function_registry: FunctionRegistryTrieProtocol | None = None
     simple_name_lookup: SimpleNameLookup | None = None
     structural_elements: dict[Path, str | None] | None = None
     exclude_paths: frozenset[str] | None = None
     unignore_paths: frozenset[str] | None = None
-    owned_qns: dict[str, set[str]] | None = None
-
-
-@dataclass
-class FrontendEmitResult:
-    """What an emitting frontend returns to the graph builder: the set of files it
-    fully covered (so the definition pass skips them, LIBCLANG mode) and any calls
-    to be joined to tree-sitter spans in a later phase (HYBRID mode). The pending
-    lists stay untyped here to avoid importing the cpp_frontend internals; the C++
-    frontend adapter narrows them."""
-
-    covered_files: frozenset[str] = frozenset()
-    pending_macro_calls: list[object] = field(default_factory=list)
-    pending_expansion_calls: list[object] = field(default_factory=list)
+    state_dir: Path | None = None
+    parser_fingerprint: str | None = None
 
 
 @runtime_checkable

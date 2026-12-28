@@ -11,11 +11,11 @@ project's own packages (`package.json` names that are prefixes of each
 other, nested and duplicated, unreadable or not objects; `exports` maps of
 strings, conditions in any order, `customConditions` among them, patterns
 with prefixes and suffixes, `null` blocks, fallback lists; `main`,
-`module`, `types`), and tsconfigs and jsconfigs at every depth the search
-reaches and one past it, read as JSONC (comments, trailing commas, a BOM),
-with `paths` of every shape, a `baseUrl` of any JSON type, `customConditions`
-and `extends` chains that are relative, lists, missing `.json`, cyclic,
-outside the root or past it. The specifiers are relative, aliases,
+`module`, `types`, and `tsconfig`), and tsconfigs and jsconfigs at any
+depth, read as JSONC (comments, trailing commas, a BOM), with `paths` of
+every shape, an empty table too, a `baseUrl` of any JSON type,
+`customConditions` and `extends` chains that are relative, lists, missing
+`.json`, cyclic, outside the root or past it, or name a package. The specifiers are relative, aliases,
 `baseUrl` names, package names and subpaths, externals and schemes, each
 asked from files at every depth, as an import and as a `require`.
 """
@@ -111,6 +111,11 @@ TARGETS = (
     "./node_modules/dep/x.js",
     "./x*y.js",
     "",
+    "./base.json",
+    "./*.json",
+    "./*",
+    "./tsconfig.json",
+    "../../base.json",
 )
 EXPORT_KEYS = (
     ".",
@@ -125,6 +130,10 @@ EXPORT_KEYS = (
     "*",
     "import",
     "./",
+    "./base",
+    "./base*",
+    "./*.json",
+    "./b*.json",
 )
 BASE_URLS: tuple[JsonValue, ...] = (
     ".",
@@ -164,11 +173,24 @@ EXTENDS = (
     "../../shared/tsconfig.json",
     "./missing.json",
     ".",
+    "@acme/sdk",
+    "@acme/sdk/base.json",
+    "@acme/sdk/base",
+    "@acme/sdk/src",
+    "lib",
+    "util/tsconfig.base",
+    "@scope/pkg/base.json",
+    "x/../base",
+    "/base.json",
 )
 CONFIG_FOLDERS = (
     "",
     "apps/web",
+    "apps/web/src",
     "packages/a",
+    "packages/a/src",
+    "packages/b",
+    "lib",
     "a.b",
     "a/b",
     "shared",
@@ -281,6 +303,8 @@ def _manifest(rng: random.Random) -> bytes:
     for key in ("main", "module", "types"):
         if rng.random() < 0.25:
             data[key] = _pick(rng, (*TARGETS, 1))
+    if rng.random() < 0.3:
+        data["tsconfig"] = _pick(rng, ("base.json", "./base", "../base.json", 1, ""))
     text = json.dumps(data, indent=rng.choice((None, 2)))
     if rng.random() < 0.1:
         # A duplicated key: a dict keeps its first place and its last value.
@@ -320,7 +344,7 @@ def _tsconfig(rng: random.Random) -> bytes:
                     [3],
                 )
             )
-            for _ in range(rng.randint(1, 4))
+            for _ in range(rng.randint(0, 4))
         }
     if rng.random() < 0.3:
         options["customConditions"] = rng.choice(
@@ -349,7 +373,7 @@ def workspace(rng: random.Random, requests: int) -> Workspace:
         files[_joined(folder, name)] = b"export const x = 1;\n"
     for folder in rng.sample(FOLDERS, rng.randint(1, 6)):
         files[_joined(folder, "package.json")] = _manifest(rng)
-    for _ in range(rng.randint(0, 5)):
+    for _ in range(rng.randint(0, 9)):
         folder = _pick(rng, CONFIG_FOLDERS)
         files[_joined(folder, _pick(rng, CONFIG_NAMES))] = _tsconfig(rng)
     importers = [path for path in files if not path.endswith(".json")]

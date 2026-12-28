@@ -174,7 +174,9 @@ class ProcessorFactory:
                 ),
                 method_return_types=self.definition_processor.method_return_types,
                 go_function_return_types=self.definition_processor.go_function_return_types,
+                go_methods=self.definition_processor.go_methods,
                 go_package_names=self.definition_processor.go_package_names,
+                go_struct_embeds=self.definition_processor.go_struct_embeds,
                 go_declaration_variants=(
                     self.definition_processor.go_declaration_variants
                 ),

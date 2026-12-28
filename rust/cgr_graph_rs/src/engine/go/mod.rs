@@ -247,8 +247,7 @@ fn anchored(root: &Path) -> Option<PathBuf> {
 /// path from the root: a test that moves the process to another working
 /// folder in the middle of a read sets it, in a process of its own.
 #[cfg(test)]
-pub(crate) static AFTER_READING: std::sync::Mutex<Option<fn(&str)>> =
-    std::sync::Mutex::new(None);
+pub(crate) static AFTER_READING: std::sync::Mutex<Option<fn(&str)>> = std::sync::Mutex::new(None);
 
 #[cfg(test)]
 fn after_reading(rel_path: &str) {
@@ -288,6 +287,22 @@ impl GoRead {
     pub fn definitions(&self, path: &str) -> Option<&[Definition]> {
         let (extracted, _digest) = self.files.get(path)?.as_ref()?;
         extracted.as_ref().map(|file| file.definitions.as_slice())
+    }
+
+    /// The constant rows are consumed by pass 2 before the fold, alongside
+    /// the slot definitions. No second file read or parse is needed.
+    pub fn constants(&self, path: &str) -> &[facts::DeclaredConstant] {
+        self.files
+            .get(path)
+            .and_then(|file| file.as_ref())
+            .and_then(|(extracted, _)| extracted.as_ref())
+            .and_then(|file| file.go.props.as_ref())
+            .map(|props| props.constants.as_slice())
+            .unwrap_or_default()
+    }
+
+    pub fn constant_limit(&self) -> Option<usize> {
+        self.groups.constant_limit
     }
 
     /// The md5 of the bytes this read read of the Go file at `path`; None

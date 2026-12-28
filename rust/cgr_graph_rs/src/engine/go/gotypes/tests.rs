@@ -13,9 +13,9 @@ use super::events::{self, Events, Field};
 use super::goflags::{self, GOFLAGS};
 use super::payload::{self, InRepoModules, Pair, Position, SiteKey};
 use super::process::Env;
+use super::pypath::posix_relative;
 #[cfg(unix)]
 use super::pypath::{dirname, is_within, join, normpath, parts_below};
-use super::pypath::posix_relative;
 use super::pytext::{int_of_str, list_repr, repr, seconds_text, shlex_join, shlex_quote};
 use super::{build, overlay, Limits};
 
@@ -99,7 +99,11 @@ fn a_payload_reads_into_every_section() {
         }]
     );
     assert_eq!(
-        facts.checked_files.iter().map(String::as_str).collect::<Vec<_>>(),
+        facts
+            .checked_files
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         ["a.go", "b.go"]
     );
     assert_eq!(
@@ -872,7 +876,7 @@ fn a_failed_anchor_degrades_only_itself() {
     assert_eq!(
         errors,
         vec![
-            Field::Text("exit 2".into()),
+            Field::Text("exit 2: boom".into()),
             Field::Text(format!(
                 "Command '['{binary}', '{}']' timed out after 0.3 seconds",
                 repo.join("slow").display()

@@ -29,6 +29,11 @@ LABEL_TO_ONEOF_FIELD: dict[cs.NodeLabel, str] = {
     cs.NodeLabel.ENUM: "enum_node",
     cs.NodeLabel.TYPE: "type_node",
     cs.NodeLabel.UNION: "union_node",
+    cs.NodeLabel.TABLE: "table",
+    cs.NodeLabel.COLUMN: "column",
+    cs.NodeLabel.SERVICE: "service",
+    cs.NodeLabel.ENVIRONMENT: "environment",
+    cs.NodeLabel.CONFIG_KEY: "config_key",
     cs.NodeLabel.RESOURCE: cs.ONEOF_RESOURCE,
     cs.NodeLabel.SECTION: "section",
     cs.NodeLabel.PATTERN: "pattern",
@@ -65,6 +70,32 @@ def _message_class_for(label: str) -> type | None:
     if label not in _MSG_CLASS_CACHE:
         _MSG_CLASS_CACHE[label] = getattr(pb, label, None)
     return _MSG_CLASS_CACHE[label]
+
+
+def _relationship_type(rel_type: str) -> pb.Relationship.RelationshipType:
+    known = _REL_TYPE_CACHE.get(rel_type)
+    if known is None:
+        known = getattr(pb.Relationship.RelationshipType, rel_type, None)
+        if known is None:
+            logger.warning(
+                f"Unknown relationship type '{rel_type}'. Setting to UNSPECIFIED."
+            )
+            known = pb.Relationship.RelationshipType.RELATIONSHIP_TYPE_UNSPECIFIED
+        _REL_TYPE_CACHE[rel_type] = known
+    return known
+
+
+def _update_relationship(
+    known: pb.Relationship, rel_type: str, properties: PropertyDict
+) -> None:
+    """Merge a second record of one edge. A new resolution takes the evidence
+    of the one before it along."""
+    previous = known.properties
+    if cs.KEY_RESOLUTION in properties and rel_type in cs.RESOLUTION_RELATIONSHIPS:
+        for key in cs.RESOLUTION_EVIDENCE:
+            if key in previous and key not in properties:
+                del previous[key]
+    previous.update(properties)
 
 
 class ProtobufFileIngestor:
@@ -190,6 +221,10 @@ class ProtobufFileIngestor:
         self, payload_message: Message, properties: PropertyDict
     ) -> None:
         for key, value in properties.items():
+            # Enforce checkout independence even if a future payload declares
+            # one of the graph's machine-local properties (#2671).
+            if key in (cs.KEY_ABSOLUTE_PATH, cs.KEY_ROOT_PATH):
+                continue
             if value is not None and hasattr(payload_message, key):
                 self._assign_payload_field(payload_message, key, value)
 
@@ -217,20 +252,7 @@ class ProtobufFileIngestor:
         properties: PropertyDict | None = None,
     ) -> None:
         self._unflushed = True
-        if rel_type in _REL_TYPE_CACHE:
-            rel_type_enum = _REL_TYPE_CACHE[rel_type]
-        else:
-            resolved = getattr(pb.Relationship.RelationshipType, rel_type, None)
-            if resolved is None:
-                logger.warning(
-                    f"Unknown relationship type '{rel_type}'. Setting to UNSPECIFIED."
-                )
-                resolved = (
-                    pb.Relationship.RelationshipType.RELATIONSHIP_TYPE_UNSPECIFIED
-                )
-            rel_type_enum = resolved
-            _REL_TYPE_CACHE[rel_type] = rel_type_enum
-
+        rel_type_enum = _relationship_type(rel_type)
         from_label, _, from_val_raw = from_spec
         to_label, _, to_val_raw = to_spec
 
@@ -256,9 +278,9 @@ class ProtobufFileIngestor:
             str(from_label),
             str(to_label),
         )
-        if unique_key in self._relationships:
+        if (known := self._relationships.get(unique_key)) is not None:
             if properties:
-                self._relationships[unique_key].properties.update(properties)
+                _update_relationship(known, rel_type, properties)
             return
 
         if not from_val.strip() or not to_val.strip():

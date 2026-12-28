@@ -33,7 +33,7 @@ _DEFINITIONS = frozenset({_METHOD_DECL, "local_function_statement"})
 _CONSTRUCTORS = frozenset({"constructor_declaration"})
 _FORBIDDEN_PARAM_MODIFIERS = frozenset({"ref", "out", "in", "this", "params", "scoped"})
 _FORBIDDEN_ARG_KEYWORDS = frozenset({"ref", "out", "in"})
-_FORBIDDEN_ARG_TYPES = frozenset({"comment"})
+_FORBIDDEN_ARG_TYPES = frozenset({cs.TS_COMMENT, cs.TS_DOCUMENTATION_COMMENT})
 _INERT = frozenset(
     {
         "integer_literal",

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::{rows, FileRows, RowInputs, FUNCTION, INHERITS, UNRESOLVED_SPECIFIERS};
+use super::{rows, FileRows, RowInputs, FUNCTION, UNRESOLVED_SPECIFIERS};
 use crate::engine::go::calls::walk::CALLS;
 use crate::engine::go::facts::{FIELD, HAS_FIELD, HAS_PARAMETER, INDEX, PARAMETER};
 use crate::engine::go::props::{Value, IS_EXPORTED, MODULE};
@@ -222,21 +222,9 @@ fn the_module_extras_link_prototypes_and_call_at_load() {
     let found = rows_of("rows-extras", &[("a.js", source)], &[(".", None)]);
 
     let file = &found[0];
-    let inherits = file
-        .relationships
-        .iter()
-        .find(|row| row.rel_type == INHERITS)
-        .unwrap();
-    assert_eq!(inherits.start.value, OsString::from("proj.a.Child"));
-    assert_eq!(inherits.end.value, OsString::from("proj.a.Parent"));
-    let site: Vec<&str> = inherits
-        .properties
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(|(key, _)| *key)
-        .collect();
-    assert_eq!(site, ["line", "col", "end_line", "end_col"]);
+    // The link's INHERITS waits for stage 6 with the classes'.
+    let types: Vec<&str> = file.relationships.iter().map(|row| row.rel_type).collect();
+    assert_eq!(types, [CONTAINS_MODULE, DEFINES, DEFINES, DEFINES, CALLS]);
     let calls: Vec<_> = file
         .relationships
         .iter()

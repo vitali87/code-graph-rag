@@ -19,6 +19,10 @@ class CLICommandName(StrEnum):
     WORKSPACE = "workspace"
     TRACE = "trace"
     EDITS = "edits"
+    CONFIG = "config"
+    TOPICS = "topics"
+    TOPOLOGY = "topology"
+    SCHEMA = "schema"
     GRAPH = "graph"
     CHECK = "check"
     RENAME = "rename"
@@ -125,6 +129,39 @@ HELP_EDITS_REPO_PATH = (
     "Repository whose edit history to use (default: current directory)."
 )
 HELP_EDITS_DIFF = "Print each transaction's unified diff."
+CMD_CONFIG = "Find missing or unused configuration and trace keys to readers."
+CMD_TOPICS = "List message topics and counts of publish and consume sites by project."
+HELP_TOPICS_DEAD = (
+    "Show destinations with no indexed publishers or no indexed consumers."
+)
+HELP_TOPICS_IMPACT = "Follow message deliveries from this topic to downstream handlers."
+CMD_TOPOLOGY = "Compare declared service paths with observed requests."
+HELP_CONFIG_JSON = "Print the report as JSON."
+HELP_CONFIG_DOT = "Print the service graph in Graphviz DOT format."
+HELP_CONFIG_ENVIRONMENT = "Only report reads in this environment."
+HELP_CONFIG_UNRESOLVED = (
+    "Find environment reads without a definition for that deployment."
+)
+HELP_CONFIG_STRICT = "Exit with status 1 for unresolved variables."
+HELP_CONFIG_UNUSED = "Find keys with no indexed reads."
+HELP_CONFIG_SECRET = "Only show unused Kubernetes Secret keys."
+HELP_CONFIG_DOCKERFILE = "Only show unused Dockerfile keys."
+HELP_CONFIG_IMPACT = "Find definitions, services, readers and HTTP handlers for KEY."
+CMD_SCHEMA = (
+    "Find database columns, their readers and writers, migration risks and ORM drift."
+)
+HELP_SCHEMA_JSON = "Print the full report as JSON."
+HELP_SCHEMA_UNUSED = (
+    "Show only columns with no known reads, including written-only columns."
+)
+HELP_SCHEMA_WRITTEN = "Show only columns with writes and no known reads."
+HELP_SCHEMA_STRICT = "Exit with status 1 if an affected column has readers or writers."
+HELP_SCHEMA_COLUMNS = "Count reads and writes of columns in the current schema."
+HELP_SCHEMA_IMPACT = "List readers, writers and upstream handlers of TABLE.COLUMN."
+HELP_SCHEMA_MIGRATION = (
+    "Check drops, renames and type changes in PATH or an inclusive FIRST..LAST range."
+)
+HELP_SCHEMA_DRIFT = "Compare ORM fields to the head of the migration or DDL schema."
 CMD_GRAPH = "Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM."
 CMD_GRAPH_GROUP = CMD_GRAPH
 CMD_GRAPH_RESOLVE = "Resolve a name, dotted suffix, or path:line to qualified names."
@@ -208,10 +245,15 @@ CMD_RENAME = (
 )
 EXAMPLES_RENAME = (
     "Examples:\n  cgr rename myproj.pkg.util.helper assist --dry-run\n"
+    "  cgr rename myproj.pkg.Invoice.release publish --allow-unique-heuristic --dry-run\n"
     "  cgr rename myproj.pkg.Store.get fetch --allow-heuristic"
 )
 HELP_RENAME_QN = "Qualified name of the definition to rename."
 HELP_RENAME_NEW_NAME = "The new identifier."
+HELP_RENAME_ALLOW_UNIQUE_HEURISTIC = (
+    "Also rewrite heuristic sites where the resolver found just one eligible "
+    "name match. Ranked guesses and unplanned occurrences still refuse."
+)
 HELP_RENAME_ALLOW_HEURISTIC = (
     "Rewrite through heuristic, overload and trace-only sites, and through "
     "occurrences of the old name the graph has no site for, as well."
@@ -610,6 +652,10 @@ HELP_MEMGRAPH_PORT = "Memgraph port."
 HELP_REPO_PATH_RETRIEVAL = (
     "Repository to sync or clean. Defaults to the current directory."
 )
+HELP_PROJECT_NAME_INDEX = (
+    "Project prefix for this snapshot. Defaults to the repository name from "
+    "the Git origin, then the directory name. Use the same name for both sides of a diff."
+)
 HELP_REPO_PATH_INDEX = "Repository to index. Defaults to the current directory."
 HELP_REPO_PATH_WATCH = "Repository to watch. Defaults to the current directory."
 HELP_PROJECT_NAME_WATCH = (
@@ -776,10 +822,12 @@ HELP_DEADCODE_ENDPOINT_ROOTS = (
     "through that call. Endpoints are recorded only by the io capture group: "
     "index the project with --capture io first, or the command refuses."
 )
-HELP_DEADCODE_MIN_RESOLUTION = (
-    "Ignore call edges below this confidence when deciding liveness: "
-    "heuristic < overload < exact < trace_confirmed (dynamic counts as confirmed)."
+HELP_GRAPH_MIN_RESOLUTION = (
+    "Ignore weaker edges at every hop. In order of confidence, heuristic < "
+    "unique_name < overload < exact < trace_confirmed (dynamic counts as confirmed). "
+    "unique_name requires one recorded name match for a heuristic to pass."
 )
+HELP_DEADCODE_MIN_RESOLUTION = HELP_GRAPH_MIN_RESOLUTION
 HELP_DEADCODE_FAIL_ON_FOUND = (
     "Exit with status 1 when any candidate is found. Useful in CI."
 )
@@ -861,6 +909,10 @@ CLI_COMMANDS: dict[CLICommandName, str] = {
     CLICommandName.DAEMON: CMD_DAEMON,
     CLICommandName.TRACE: CMD_TRACE,
     CLICommandName.EDITS: CMD_EDITS,
+    CLICommandName.CONFIG: CMD_CONFIG,
+    CLICommandName.TOPICS: CMD_TOPICS,
+    CLICommandName.TOPOLOGY: CMD_TOPOLOGY,
+    CLICommandName.SCHEMA: CMD_SCHEMA,
     CLICommandName.GRAPH: CMD_GRAPH,
     CLICommandName.CHECK: CMD_CHECK,
     CLICommandName.RENAME: CMD_RENAME,

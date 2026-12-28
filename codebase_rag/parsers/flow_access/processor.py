@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from collections import defaultdict, deque
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
@@ -9,6 +10,9 @@ from typing import TYPE_CHECKING, NamedTuple
 from tree_sitter import Node
 
 if TYPE_CHECKING:
+    from ...messaging.facts import TaskArguments
+    from ...messaging.plan import Payload
+    from ...messaging.plan import Plan as MessagePlan
     from ...types_defs import FunctionLocation, FunctionSpanKey
 
 from ... import constants as cs
@@ -162,6 +166,13 @@ _VIA_KW_KIND = VIA_KW_FORMAT.split(_VIA_SEPARATOR, 1)[0]
 _PASSTHROUGH_TOKEN_PREFIX = "\x00passthrough\x00"
 
 
+_OUTPUT_PREFIX = "\x00out\x00"
+
+
+def _output_token(callee_qn: str, ordinal: int) -> str:
+    return f"{_OUTPUT_PREFIX}{ordinal}\x00{callee_qn}"
+
+
 def _passthrough_result_token(caller_qn: str, call_node: Node) -> str:
     return f"{_PASSTHROUGH_TOKEN_PREFIX}{caller_qn}\x00{call_node.start_byte}"
 
@@ -289,7 +300,7 @@ def _scala_body_value(func_node: Node) -> Node | None:
     if body is None:
         return None
     # Scala 3 significant indentation spells the same block `indented_block`.
-    if body.type not in (cs.TS_SCALA_BLOCK, "indented_block"):
+    if body.type not in (cs.TS_SCALA_BLOCK, cs.TS_SCALA_INDENTED_BLOCK):
         return body
     children = [c for c in body.named_children if c.type != cs.TS_COMMENT]
     if not children:
@@ -874,6 +885,7 @@ _SWITCH_ARM_TYPES = frozenset(
         cs.TS_GO_COMMUNICATION_CASE,
         cs.TS_GO_DEFAULT_CASE,
         cs.TS_JAVA_SWITCH_RULE,
+        cs.TS_CSHARP_SWITCH_SECTION,
         cs.TS_JAVA_SWITCH_BLOCK_STATEMENT_GROUP,
         cs.TS_CPP_CASE_STATEMENT,
         cs.TS_JS_SWITCH_CASE,
@@ -968,6 +980,80 @@ def _merge_optional_taints(left: Taint | None, right: Taint | None) -> Taint | N
     return _merge_taint(left, right)
 
 
+def _numbered(nodes: Iterable[Node]) -> Iterator[tuple[str, Node]]:
+    """Positional arguments by place; one after a `*items` can be any."""
+    known = True
+    for index, node in enumerate(n for n in nodes if n.type != cs.TS_COMMENT):
+        known = known and node.type != cs.TS_PY_LIST_SPLAT
+        yield VIA_ARG_FORMAT.format(index=index) if known else "", node
+
+
+def _string_content(node: Node) -> str | None:
+    """The text of a plain string literal."""
+    if node.type != cs.TS_PY_STRING:
+        return None
+    # An f-string holds its names and values between the quotes as well.
+    parts = node.named_children[1:-1]
+    if len(parts) != 1 or parts[0].type != cs.TS_PY_STRING_CONTENT:
+        return None
+    return safe_decode_text(parts[0])
+
+
+def _keyed(node: Node) -> Iterator[tuple[str, Node]]:
+    """The entries of a literal mapping by key, or the whole mapping."""
+    if node.type != cs.TS_PY_DICTIONARY:
+        yield "", node
+        return
+    for item in node.named_children:
+        key, value = item.child_by_field_name("key"), item.child_by_field_name("value")
+        name = _string_content(key) if key is not None else None
+        yield VIA_KW_FORMAT.format(name=name) if name else "", value or item
+
+
+def _task_arguments(call: Node, arguments: TaskArguments) -> Iterator[tuple[str, Node]]:
+    """Each argument a call sends a task, by the place or the name it arrives
+    in. One whose place the call leaves open has none."""
+    given = _py_call_arguments(call)
+    positional = [node for node in given if node.type != cs.TS_PY_KEYWORD_ARGUMENT]
+    placed = list(_numbered(positional))
+    for node in given:
+        if (keyword := _keyword_argument(node)) is not None:
+            placed.append((VIA_KW_FORMAT.format(name=keyword[0]), keyword[1]))
+        elif node.type == cs.TS_PY_DICTIONARY_SPLAT:
+            placed.append(("", node))
+    for via, node in placed:
+        if arguments.every:
+            yield via, node
+        elif via in arguments.positional:
+            listed = node.type in (cs.TS_PY_LIST, cs.TS_PY_TUPLE)
+            yield from _numbered(node.named_children) if listed else (("", node),)
+        elif via in arguments.named:
+            yield from _keyed(node)
+
+
+def _body_taints(
+    payload: Payload, args: list[tuple[Taint, str]], tainted: _TaintMap
+) -> Iterator[tuple[Taint, str]]:
+    # For SDK objects, examine only their body fields. The whole request also
+    # contains the address, credentials and headers.
+    for value, via in args:
+        if via.replace("_", "").lower() in payload.channels:
+            yield value, ""
+    if payload.channels:
+        return
+    for field in payload.nested:
+        if field.env:
+            source = HandleBinding(ResourceKind.ENV, field.env)
+            yield Taint(frozenset((source,)), frozenset()), ""
+        elif value := tainted.get(field.reference.partition(".")[0]):
+            yield value, ""
+
+
+def _simple_name(qn: str) -> str:
+    """A function's own name, without its parameter list or `@line` mark."""
+    return re.split(r"[(@]", qn, maxsplit=1)[0].rpartition(cs.SEPARATOR_DOT)[2]
+
+
 def _keyword_argument(node: Node) -> tuple[str, Node] | None:
     key = node.child_by_field_name(cs.TS_FIELD_NAME)
     value = node.child_by_field_name(cs.FIELD_VALUE)
@@ -1011,6 +1097,14 @@ def _resume_if[S](paused: _PausedWalks[S], sent: S | None) -> tuple[list[Node], 
         paused.pop()
         return pending, done.value
     return [node], state
+
+
+def _unbind(names: list[str], state: _LeanState, outer: _LeanState) -> None:
+    """Give the names back the meaning they have outside of their scope."""
+    for name in names:
+        state.taint.pop(name, None)
+        if name in outer.taint:
+            state.taint[name] = outer.taint[name]
 
 
 def _switch_arm_is_default(arm: Node) -> bool:
@@ -1121,6 +1215,7 @@ class FlowProcessor:
         self._function_locations = (
             function_locations if function_locations is not None else {}
         )
+        self.messages: MessagePlan | None = None
         self._enabled = selection.rel_enabled(cs.RelationshipType.FLOWS_TO)
         # Per-function return-taint SUMMARY collected during the walk: caller QN
         # -> the Taint it returns (resolved origins + pending callee QNs whose
@@ -1166,6 +1261,9 @@ class FlowProcessor:
         # call processor drives one caller at a time).
         self._acc_returns_taint = False
         self._acc_return_taint = _EMPTY_TAINT
+        # The same for a C# method's `out` and `ref` parameters, by place and
+        # name.
+        self._acc_outputs: dict[tuple[int, str], Taint] = {}
         # Whether a nested inline callable gets a caller pass of its own, set
         # per caller, and how deep the walk is inside callbacks it walks inline
         # (a `return` there leaves the callback, not the caller; issue #2772).
@@ -1311,6 +1409,7 @@ class FlowProcessor:
     ) -> None:
         self._acc_returns_taint = False
         self._acc_return_taint = _EMPTY_TAINT
+        self._acc_outputs = dict.fromkeys(self._csharp_output_names(ctx), _EMPTY_TAINT)
         jc = _JsCtx(
             flow=ctx,
             descriptor=descriptor,
@@ -1337,6 +1436,38 @@ class FlowProcessor:
             self._accumulate_lean_tail_return(caller_node, ctx, state, jc)
         if self._acc_returns_taint:
             self._summaries[ctx.caller_qn] = self._acc_return_taint
+
+        # A helper can acquire a resource itself. Store each output
+        # independently of its ordinary return and the other outputs.
+        self._accumulate_outputs(state.taint)
+        for (ordinal, _name), value in self._acc_outputs.items():
+            if value.origins or value.pending:
+                self._summaries[_output_token(ctx.caller_qn, ordinal)] = value
+
+    def _csharp_output_names(self, ctx: _FlowCtx) -> list[tuple[int, str]]:
+        """The `out` and `ref` parameters of a C# method, with their places."""
+        inference = self._resolver.type_inference
+        if (
+            ctx.language != cs.SupportedLanguage.CSHARP
+            or not inference.csharp_out_writes
+            or not (shape := inference.csharp_call_shapes.get(ctx.caller_qn))
+        ):
+            return []
+        return [
+            (ordinal, name)
+            for ordinal, (mode, name) in enumerate(
+                zip(shape.modes, shape.names, strict=False)
+            )
+            if mode in (cs.CSHARP_MODE_OUT, cs.CSHARP_MODE_REF)
+        ]
+
+    def _accumulate_outputs(self, tainted: _TaintMap) -> None:
+        # The caller sees what an output holds where the method LEAVES, so
+        # each `return` counts and not only the end: the walk goes on past an
+        # early one, and a later assignment replaces what it gave back.
+        for output, held in self._acc_outputs.items():
+            if value := tainted.get(output[1]):
+                self._acc_outputs[output] = _merge_taint(held, value)
 
     def _lean_body_statements(
         self, caller_node: Node, ctx: _FlowCtx, descriptor: LanguageDescriptor
@@ -1496,9 +1627,47 @@ class FlowProcessor:
     def _walk_flat_loop(self, node: Node, state: _LeanState, jc: _JsCtx) -> _LeanState:
         self._shield_breaks()
         try:
+            if (
+                jc.flow.language == cs.SupportedLanguage.CSHARP
+                and node.type == cs.TS_CSHARP_FOREACH_STATEMENT
+            ):
+                return self._walk_csharp_iteration(node, state, jc)
             return self._walk_flat_loop_inner(node, state, jc)
         finally:
             self._unshield_breaks()
+
+    def _walk_csharp_iteration(
+        self, node: Node, state: _LeanState, jc: _JsCtx
+    ) -> _LeanState:
+        left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_CSHARP_IDENTIFIER or not left.text:
+            return self._walk_flat_loop_inner(node, state, jc)
+        name = left.text.decode(cs.ENCODING_UTF8)
+        # Only the body sees the iteration variable. Successive loops may
+        # bind the same spelling to elements from unrelated projections.
+        body = state.copy()
+        if not self._bind_csharp_value(node, name, body.taint, jc):
+            return self._walk_flat_loop_inner(node, state, jc)
+        result = self._walk_flat_loop_inner(node, body, jc)
+        result.taint.pop(name, None)
+        if name in state.taint:
+            result.taint[name] = state.taint[name]
+        return result
+
+    def _bind_csharp_value(
+        self, node: Node, name: str, tainted: _TaintMap, jc: _JsCtx
+    ) -> bool:
+        symbols = self._csharp_bind_symbols(node, name, jc)
+        if not symbols:
+            return False
+        sources: Taint | None = None
+        for symbol in symbols:
+            sources = _merge_optional_taints(sources, tainted.get(symbol))
+        if sources:
+            tainted[name] = sources
+        else:
+            tainted.pop(name, None)
+        return True
 
     def _walk_flat_loop_inner(
         self, node: Node, state: _LeanState, jc: _JsCtx
@@ -1638,6 +1807,19 @@ class FlowProcessor:
         self._restore_shadows(pre_switch_shadows, jc)
         return self._merge_lean(exits)
 
+    def _bind_csharp_section(
+        self, arm: Node, entry: _LeanState, jc: _JsCtx
+    ) -> list[str]:
+        """The names a C# switch section's patterns bind for its body."""
+        if arm.type != cs.TS_CSHARP_SWITCH_SECTION:
+            return []
+        bound: list[str] = []
+        for pattern in arm.named_children:
+            name = safe_decode_text(pattern.child_by_field_name(cs.TS_FIELD_NAME))
+            if name and self._bind_csharp_value(pattern, name, entry.taint, jc):
+                bound.append(name)
+        return bound
+
     def _walk_switch_arms(
         self, arms: list[Node], state: _LeanState, jc: _JsCtx
     ) -> tuple[list[_LeanState], bool]:
@@ -1650,12 +1832,18 @@ class FlowProcessor:
             entry = state.copy()
             if fall_in is not None:
                 entry = self._merge_lean([entry, fall_in])
+            bound = self._bind_csharp_section(arm, entry, jc)
+            # Each break inside the arm exits the switch with the state it
+            # saw THEN (a conditional break before a later kill carries the
+            # live taint out), captured by the arm's own collector.
             self._break_exit_stack.append([])
             try:
                 arm_exit = self._walk_flat_stmt(arm, entry, jc)
             finally:
                 break_exits = self._break_exit_stack.pop() or []
             self._restore_shadows(pre_arm_shadows, jc)
+            for path in (arm_exit, *break_exits):
+                _unbind(bound, path, state)
             exits.extend(break_exits)
             falls = index < len(arms) - 1 and _arm_falls_into_next(arm)
             if not falls:
@@ -1826,6 +2014,7 @@ class FlowProcessor:
             and not self._inline_callback_depth
         ):
             self._accumulate_return_taint(self._js_return_taint(node, tainted, jc))
+            self._accumulate_outputs(tainted)
 
     def _accumulate_return_taint(self, returned: Taint | None) -> None:
         if returned is not None:
@@ -2023,6 +2212,23 @@ class FlowProcessor:
             self._js_expr_taint(receiver, tainted, jc) if receiver is not None else None
         )
 
+    def _js_request(
+        self, node: Node, raw: str, args: list[tuple[str, Taint | None]], jc: _JsCtx
+    ) -> bool:
+        """Send the arguments of a call through an HTTP client to its URL."""
+        request = self._urls.client_request(
+            node, raw, jc.descriptor.url_grammar, jc.flow.import_map
+        )
+        if not request:
+            return False
+        direction, identity, _ = request
+        sent = args if direction != IODirection.READ else []
+        for taint in filter(None, (taint for _, taint in sent)):
+            self._emit_taint_to_sink(
+                taint, ResourceKind.NETWORK, identity, jc.flow.caller_qn
+            )
+        return True
+
     def _js_call(
         self, node: Node, tainted: _TaintMap, handles: _HandleMap, jc: _JsCtx
     ) -> None:
@@ -2032,16 +2238,12 @@ class FlowProcessor:
         args = self._js_arg_taints(node, tainted, jc)
         if not args:
             return
+        if self.messages and self.messages.in_file:
+            self._message_payloads(
+                node, tainted, [(taint, via) for via, taint in args if taint], jc.flow
+            )
         self._apply_csharp_out_writes(node, args, tainted, jc)
-        if request := self._urls.client_request(
-            node, raw, jc.descriptor.url_grammar, jc.flow.import_map
-        ):
-            direction, identity, _ = request
-            sent = args if direction != IODirection.READ else []
-            for taint in filter(None, (taint for _, taint in sent)):
-                self._emit_taint_to_sink(
-                    taint, ResourceKind.NETWORK, identity, jc.flow.caller_qn
-                )
+        if self._js_request(node, raw, args, jc):
             return
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._js_emit_sink_flows(node, sink, args, jc)
@@ -2056,6 +2258,8 @@ class FlowProcessor:
             if jc.handles.arg_sinks:
                 self._emit_arg_handle_write(raw, node, args, handles, jc)
             return
+        if jc.flow.language == cs.SupportedLanguage.CSHARP:
+            self._apply_csharp_output_summaries(node, callee[1], tainted, jc)
         self._js_emit_arg_edges(node, callee, args, jc)
 
     def _js_target(self, node: Node, sink: IOSink, jc: _JsCtx) -> str:
@@ -2101,6 +2305,40 @@ class FlowProcessor:
         )
         return resolve_lean_handles(rhs, env)
 
+    def _emit_bound_value(
+        self, node: Node, binding: HandleBinding, taint: Taint, scope: str
+    ) -> None:
+        # Direct origins can be matched to a SQL bind at this exact call.
+        # Pending and parameter summaries still only prove a database sink.
+        if taint.pending or taint.params:
+            self._emit_taint_to_sink(
+                taint._replace(origins=frozenset()),
+                binding.kind,
+                binding.identity,
+                scope,
+            )
+        for origin in taint.origins:
+            self.ingestor.ensure_relationship_batch(
+                (
+                    cs.NodeLabel.RESOURCE,
+                    cs.KEY_QUALIFIED_NAME,
+                    self._ensure_resource(origin.kind, origin.identity),
+                ),
+                cs.RelationshipType.FLOWS_TO,
+                (
+                    cs.NodeLabel.RESOURCE,
+                    cs.KEY_QUALIFIED_NAME,
+                    self._ensure_resource(binding.kind, binding.identity),
+                ),
+                properties={
+                    KEY_KIND: FlowKind.RESOURCE.value,
+                    KEY_SCOPE: scope,
+                    KEY_VIA: cs.SQL_BIND_SITE.format(
+                        line=node.start_point.row + 1, col=node.start_point.column
+                    ),
+                },
+            )
+
     def _emit_handle_write(
         self,
         node: Node,
@@ -2112,26 +2350,29 @@ class FlowProcessor:
         recv, sep, method = raw.rpartition(jc.descriptor.handle_method_separator)
         if not sep:
             return False
-        bindings = handles.get(recv)
-        if not bindings:
-            return False
-        emitted = False
-        for binding in bindings:
-            direction = jc.handles.methods.get(binding.kind, {}).get(method)
-            if direction is None or direction == IODirection.READ:
-                continue
-            emitted = True
-            for _via, taint in args:
-                if taint is not None:
-                    self._emit_taint_to_sink(
-                        taint,
-                        binding.kind,
-                        self._urls.handle_identity(
-                            node, binding, jc.descriptor, method
-                        ),
-                        jc.flow.caller_qn,
-                    )
-        return emitted
+        bindings = handles.get(recv) or ()
+        written = [
+            binding
+            for binding in bindings
+            if jc.handles.methods.get(binding.kind, {}).get(method)
+            not in (None, IODirection.READ)
+        ]
+        taints = [taint for _via, taint in args if taint is not None]
+        to_columns = len(bindings) == 1 and self._selection.rel_enabled(
+            cs.RelationshipType.WRITES_COLUMN
+        )
+        caller = jc.flow.caller_qn
+        for binding in written:
+            if to_columns and binding.kind == ResourceKind.DATABASE:
+                for taint in taints:
+                    self._emit_bound_value(node, binding, taint, caller)
+            elif taints:
+                identity = self._urls.handle_identity(
+                    node, binding, jc.descriptor, method
+                )
+                for taint in taints:
+                    self._emit_taint_to_sink(taint, binding.kind, identity, caller)
+        return bool(written)
 
     def _emit_arg_handle_write(
         self,
@@ -2388,7 +2629,11 @@ class FlowProcessor:
     @staticmethod
     def _dart_lambda_body_statements(fn: Node) -> list[Node]:
         body = next(
-            (c for c in fn.named_children if c.type == "function_expression_body"),
+            (
+                c
+                for c in fn.named_children
+                if c.type == cs.TS_DART_FUNCTION_EXPRESSION_BODY
+            ),
             None,
         )
         if body is None:
@@ -2794,8 +3039,7 @@ class FlowProcessor:
         # written variable looks untouched and a sink fed from it has no edge.
         # Additive only, and the written argument's own prior taint is excluded
         # so a variable cannot reinforce itself.
-        writes = self._csharp_out_write_symbols(node, jc)
-        if not writes:
+        if not (writes := self._csharp_out_write_symbols(node, jc)):
             return
         inputs: Taint | None = None
         for index, (_via, taint) in enumerate(args):
@@ -2809,13 +3053,31 @@ class FlowProcessor:
         inputs = _merge_optional_taints(
             inputs, self._js_receiver_taint(node, tainted, jc)
         )
-        if inputs is None:
+        if inputs is not None:
+            for symbol in writes.values():
+                tainted[symbol] = _merge_taint(
+                    tainted.get(symbol, _EMPTY_TAINT), inputs
+                )
+
+    def _apply_csharp_output_summaries(
+        self, node: Node, callee_qn: str, tainted: _TaintMap, jc: _JsCtx
+    ) -> None:
+        inference = self._resolver.type_inference
+        if (
+            not inference.csharp_out_writes
+            or (key := self._csharp_call_site_key(node, jc)) is None
+            or not (writes := inference.csharp_out_writes.get(key))
+            or not (site := inference.csharp_call_sites.get(key))
+        ):
             return
-        for symbol in writes.values():
-            if (
-                merged := _merge_optional_taints(tainted.get(symbol), inputs)
-            ) is not None:
-                tainted[symbol] = merged
+        for index, ordinal in enumerate(site.output_ordinals):
+            if ordinal < 0 or not (symbol := writes.get(index)):
+                continue
+            token = _output_token(callee_qn, ordinal)
+            tainted[symbol] = _merge_taint(
+                tainted.get(symbol, _EMPTY_TAINT),
+                Taint(frozenset(), frozenset({token})),
+            )
 
     def _js_receiver_taint(
         self, node: Node, tainted: _TaintMap, jc: _JsCtx
@@ -2865,25 +3127,11 @@ class FlowProcessor:
     def _csharp_name_token(cls, node: Node | None) -> Node | None:
         if node is None:
             return None
-        if node.type in (
-            cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION,
-            cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION,
-        ):
+        if node.type in cs.CSHARP_MEMBER_READS:
             named = node.child_by_field_name(cs.TS_CSHARP_FIELD_NAME)
             if named is None:
                 named = next(iter(node.named_children), None)
             return cls._csharp_name_token(named)
-        if node.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
-            return cls._csharp_name_token(
-                next(
-                    (
-                        child
-                        for child in node.named_children
-                        if child.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION
-                    ),
-                    None,
-                )
-            )
         if node.type == cs.TS_CSHARP_GENERIC_NAME:
             return next(
                 (
@@ -3832,6 +4080,53 @@ class FlowProcessor:
             scope = scope.parent
         return None
 
+    def _message_payloads(
+        self,
+        node: Node,
+        tainted: _TaintMap,
+        args: list[tuple[Taint, str]],
+        ctx: _FlowCtx,
+    ) -> None:
+        if not self.messages:
+            return
+        start = node.start_point
+        for payload in self.messages.in_file.get((start.row + 1, start.column), ()):
+            values = (
+                _body_taints(payload, args, tainted)
+                if payload.arguments is None
+                else self._task_taints(node, payload.arguments, tainted, ctx)
+            )
+            for value, sent in values:
+                self._emit_taint_to_sink(
+                    value, ResourceKind.TOPIC, payload.identity, ctx.caller_qn, sent
+                )
+                if value.params:
+                    self.ingestor.ensure_relationship_batch(
+                        ctx.caller_spec,
+                        cs.RelationshipType.FLOWS_TO,
+                        (
+                            cs.NodeLabel.RESOURCE,
+                            cs.KEY_QUALIFIED_NAME,
+                            self._ensure_resource(ResourceKind.TOPIC, payload.identity),
+                        ),
+                        properties={
+                            KEY_KIND: FlowKind.ARG.value,
+                            KEY_VIA: sent or "payload",
+                        },
+                    )
+
+    def _task_taints(
+        self,
+        call: Node,
+        arguments: TaskArguments,
+        tainted: _TaintMap,
+        ctx: _FlowCtx,
+    ) -> Iterator[tuple[Taint, str]]:
+        """What each argument of a task carries, and which argument it is."""
+        for sent, node in _task_arguments(call, arguments):
+            if (taint := self._py_value_taint(node, tainted, ctx)) is not None:
+                yield taint, sent
+
     def _apply_call(self, node: Node, tainted: _TaintMap, ctx: _FlowCtx) -> None:
         raw = call_name(node)
         if raw is None:
@@ -3839,6 +4134,8 @@ class FlowProcessor:
         # Before the no-args early return: zero-arg `send()` commits closure cell state.
         self._note_capture_call(raw, tainted)
         arg_taints = self._arg_taints(node, tainted, ctx)
+        if self.messages and self.messages.in_file:
+            self._message_payloads(node, tainted, arg_taints, ctx)
         if not arg_taints:
             return
         sink = registry_match(ctx.write_sinks, raw, ctx.import_map)
@@ -3868,6 +4165,14 @@ class FlowProcessor:
             for binding, direction in self._py_handle_accesses(node, tainted, ctx)
             if direction in (IODirection.WRITE, IODirection.READ_WRITE)
         ]
+        if (
+            len(writes) == 1
+            and writes[0].kind == ResourceKind.DATABASE
+            and self._selection.rel_enabled(cs.RelationshipType.WRITES_COLUMN)
+        ):
+            for taint, _ in arg_taints:
+                self._emit_bound_value(node, writes[0], taint, ctx.caller_qn)
+            return True
         for binding in writes:
             verb = python_http_method(node, binding.kind, call_name(node) or "")
             for taint, via in arg_taints:
@@ -4410,7 +4715,10 @@ class FlowProcessor:
             if item.startswith(_PASSTHROUGH_TOKEN_PREFIX):
                 stack.extend(self._token_pending.get(item, ()))
                 continue
-            chain.add(item)
+            if item.startswith(_OUTPUT_PREFIX):
+                chain.add(item.rsplit("\x00", 1)[-1])
+            else:
+                chain.add(item)
             summary = self._summaries.get(item)
             stack.extend(summary.pending if summary is not None else ())
         return chain
@@ -4525,6 +4833,9 @@ class FlowProcessor:
         self, resolved: dict[str, frozenset[HandleBinding]], handoffs: _HandoffIndex
     ) -> None:
         param_sink_closure = self._resolve_param_sinks()
+        if self.messages:
+            self._summarize_messages(self.messages, param_sink_closure, handoffs)
+            self.messages = None
         for arg_taint, callee_qn, via, _token, scope in self._param_call_sites:
             pname = self._param_name_for_via(callee_qn, via)
             if pname is None:
@@ -4546,6 +4857,54 @@ class FlowProcessor:
                     self._compose_flow(
                         origin, sink_kind, sink_identity, scope, through, channel
                     )
+
+    def _summarize_messages(
+        self, plan: MessagePlan, sinks: _ParamSinks, handoffs: _HandoffIndex
+    ) -> None:
+        """Tell the message plan where its handlers' parameters go on to."""
+        from ...messaging.plan import Summaries, prior_delivery
+
+        handlers = {
+            qn: names
+            for qn, names in self._positional_params.items()
+            if _simple_name(qn) in plan.handlers
+        }
+        prior = {
+            qn: frozenset(
+                filter(
+                    None,
+                    (
+                        prior_delivery(
+                            {
+                                "src": flow.src,
+                                "kind": flow.dst_kind,
+                                "name": flow.dst_name,
+                                KEY_VIA: flow.via,
+                                KEY_THROUGH: flow.through,
+                            }
+                        )
+                        for flow in self._prior_flows.get(qn, ())
+                    ),
+                )
+            )
+            for qn in handlers
+        }
+        plan.summarize(
+            Summaries(
+                walked=frozenset(self._walked),
+                params=handlers,
+                sinks={key: set(sinks[key]) for key in sinks if key[0] in handlers},
+                chains={
+                    (qn, name): frozenset(
+                        callee for callee, _ in self._param_walk(qn, name, handoffs)
+                    )
+                    for qn, names in handlers.items()
+                    for name in names
+                    if name is not None
+                },
+                prior=prior,
+            )
+        )
 
     def _resolve_summaries(
         self,

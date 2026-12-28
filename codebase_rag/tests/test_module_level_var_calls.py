@@ -136,6 +136,9 @@ def test_go_package_level_var_function_binding_edges(tmp_path: Path) -> None:
         "func Run() {\n"
         '\t_ = ShowHelp("root")\n'
         '\t_ = ShowHelpGrouped("root")\n'
+        "}\n\n"
+        "func Given(ShowHelp func(string) error) {\n"
+        '\t_ = ShowHelp("root")\n'
         "}\n",
         encoding="utf-8",
     )
@@ -155,6 +158,8 @@ def test_go_package_level_var_function_binding_edges(tmp_path: Path) -> None:
     assert "demo.app.help.DefaultShowHelp" in calls.get("demo.cmd.main.Main", set()), (
         calls
     )
+    # A parameter of the variable's name is what its function calls.
+    assert "demo.app.help.Given" not in calls
 
 
 def test_python_module_var_rebound_in_control_flow_is_conservative(

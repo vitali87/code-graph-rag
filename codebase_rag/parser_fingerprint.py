@@ -379,7 +379,36 @@ def _tool_versions(
         values[key] = value
     if values != hashed:
         _write_state_map(state_dir, cs.TOOL_VERSIONS_HASHED_FILENAME, values)
-    return [f"{key}={value}" for key, value in values.items()]
+    versions = [f"{key}={value}" for key, value in values.items()]
+    if active.get("GO_VERSION"):
+        # The version probe sees the installed Go. The indexed module may
+        # select another toolchain, even with unchanged source (#3027).
+        from .parsers.go_frontend.go_env import go_setting
+
+        selection = go_setting(cs.GO_ENV_GOTOOLCHAIN, str(repo_path or os.curdir))
+        versions.append(f"{cs.GO_ENV_GOTOOLCHAIN}={selection!a}")
+        versions.extend(_requested_toolchains(repo_path, values["GO_VERSION"]))
+    return versions
+
+
+def _requested_toolchains(repo_path: Path | None, installed: str) -> list[str]:
+    """`GO_TOOLCHAIN:module=version` for each module that has Go run a newer
+    toolchain than the `installed` one: its `toolchain` line, or its
+    workspace's, moves the build tags of files the edit does not touch."""
+    from .parsers.go.module_paths import discover_go_module_paths
+    from .parsers.go_frontend.toolchain import requested_toolchain
+
+    if repo_path is None:
+        return []
+    try:
+        anchors = sorted({anchor for *_, anchor in discover_go_module_paths(repo_path)})
+    except OSError:
+        return []
+    return [
+        f"GO_TOOLCHAIN:{anchor.relative_to(repo_path).as_posix()}={version}"
+        for anchor in anchors
+        if (version := requested_toolchain(str(anchor), installed))
+    ]
 
 
 def compute_parser_fingerprint(
@@ -406,6 +435,22 @@ def compute_parser_fingerprint(
         hasher.update(source.relative_to(root).as_posix().encode())
         hasher.update(source.read_bytes())
     for entry in _grammar_versions():
+        hasher.update(entry.encode())
+    from .parsers.dart_frontend import dart_fingerprint
+    from .parsers.lua_frontend import lua_fingerprint
+    from .parsers.rust_frontend import rust_fingerprint
+    from .parsers.scala_frontend.frontend import scala_fingerprint
+    from .parsers.ts_frontend import ts_fingerprint
+
+    for entry in dart_fingerprint(repo_path):
+        hasher.update(entry.encode())
+    for entry in lua_fingerprint():
+        hasher.update(entry.encode())
+    for entry in rust_fingerprint(repo_path):
+        hasher.update(entry.encode())
+    for entry in scala_fingerprint(repo_path):
+        hasher.update(entry.encode())
+    for entry in ts_fingerprint(repo_path):
         hasher.update(entry.encode())
     for entry in _repo_frontend_inputs(repo_path):
         hasher.update(entry.encode())
@@ -474,9 +519,21 @@ def _capture_entries(capture: "CaptureSelection | None") -> list[str]:
     selection = capture if capture is not None else default_capture()
     rels = sorted(rel.value for rel in selection.enabled_rels)
     labels = sorted(label.value for label in selection.enabled_node_labels)
+    shared: list[str] = []
+    if selection.rel_enabled(cs.RelationshipType.SAME_TABLE):
+        from .database_schema.sharing import sharing_groups
+
+        shared = [f"shared-database:{group!r}" for group in sharing_groups()]
+    if selection.topics_enabled and selection.rel_enabled(
+        cs.RelationshipType.RESOLVES_TO
+    ):
+        from .messaging.infrastructure import workspace_rules
+
+        shared.extend(f"topic-routes:{rules!r}" for rules in workspace_rules())
     # Prefixed and counted so a relationship named like a node label cannot
     # move between the two lists without changing the digest.
     return [
+        *shared,
         f"capture-rel:{len(rels)}",
         *rels,
         f"capture-node:{len(labels)}",
@@ -525,6 +582,7 @@ def _frontend_settings(python_frontend: cs.PythonFrontend | None = None) -> list
     from .parsers.go_frontend import resolve_go_frontend
     from .parsers.java_frontend import resolve_java_frontend
     from .parsers.java_lombok import current_lombok_version
+    from .parsers.php_frontend import php_fingerprint
     from .parsers.py_frontend import resolve_python_frontend
 
     return [
@@ -533,6 +591,7 @@ def _frontend_settings(python_frontend: cs.PythonFrontend | None = None) -> list
         f"GO_FRONTEND={resolve_go_frontend().value}",
         f"PYTHON_FRONTEND={resolve_python_frontend(python_frontend).value}",
         f"JAVA_FRONTEND={resolve_java_frontend().value}",
+        f"PHP_FRONTEND={php_fingerprint()}",
         f"LOMBOK={current_lombok_version() or 'absent'}",
         # Same reasoning for the ast-grep tier: without its extra, its
         # languages get only File nodes, and an unchanged repository synced

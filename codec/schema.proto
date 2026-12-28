@@ -131,6 +131,11 @@ message GraphCodeIndex {
       Field field = 24;
       EnumVariant enum_variant = 25;
       Constant constant = 26;
+      Table table = 27;
+      Column column = 28;
+      Service service = 29;
+      Environment environment = 30;
+      ConfigKey config_key = 31;
     }
   }
 
@@ -182,9 +187,29 @@ message GraphCodeIndex {
       HAS_FIELD = 34;
       // Enum variants (issue #1807).
       HAS_VARIANT = 35;
-      // Module-level constants (issue #1806). OF_TYPE is shared with
+      // Declared constants (issue #1806). OF_TYPE is shared with
       // Parameter and Field.
       DEFINES_CONSTANT = 36;
+      HAS_TABLE = 37;
+      DEFINES_TABLE = 38;
+      ALTERS_TABLE = 39;
+      HAS_COLUMN = 40;
+      MAPS_TO = 41;
+      READS_TABLE = 42;
+      WRITES_TABLE = 43;
+      READS_COLUMN = 44;
+      WRITES_COLUMN = 45;
+      SAME_TABLE = 46;
+      HAS_SERVICE = 47;
+      HAS_ENVIRONMENT = 48;
+      HAS_CONFIG = 49;
+      DEPLOYS = 50;
+      BUILDS = 51;
+      INJECTS = 52;
+      DEFINES_ENV = 53;
+      MAY_REACH = 54;
+      PUBLISHES_TO = 55;
+      CONSUMES_FROM = 56;
     }
 
     RelationshipType type = 1;
@@ -389,7 +414,9 @@ message GraphCodeIndex {
     string name = 2;
     int32 index = 3;
     string path = 4;
-    string absolute_path = 5;
+    // The checkout root is local to the writer (#2671).
+    reserved 5;
+    reserved "absolute_path";
     int32 start_line = 6;
     int32 start_col = 7;
     // The annotation as written, "" when there is none.
@@ -419,11 +446,9 @@ message GraphCodeIndex {
     string docstring = 10;
   }
 
-  // A named constant a Module declares (issue #1806). Python module scope
-  // only for now: a class-level member is already a Field (#1805), and the
-  // other languages' `const`/`static` forms follow in a later PR.
+  // A named constant a module or type declares (issue #1806).
   message Constant {
-    // Primary Key: <module qn>.<name>
+    // Primary Key: <owner qn>.<name>
     string qualified_name = 1;
 
     string name = 2;
@@ -438,6 +463,7 @@ message GraphCodeIndex {
     string type_name = 7;
     // The right-hand side as written, "" when absent or over the cap.
     string value = 8;
+    string docstring = 9;
   }
 
   // A variant an Enum declares (issue #1807).
@@ -456,6 +482,66 @@ message GraphCodeIndex {
     // The discriminant as written after `=`, "" when there is none.
     string value = 8;
     string docstring = 9;
+  }
+
+  // The current schema, with migration history on ALTERS_TABLE edges.
+  message Table {
+    string qualified_name = 1;
+    string name = 2;
+    string schema = 3;
+    string project = 4;
+    string path = 5;
+    int32 start_line = 6;
+    int32 end_line = 7;
+    string source_kind = 8;
+    repeated string database_ids = 9;
+  }
+
+  message Column {
+    string qualified_name = 1;
+    string name = 2;
+    string project = 3;
+    string path = 4;
+    int32 start_line = 5;
+    optional string data_type = 6;
+    optional bool nullable = 7;
+    optional bool is_primary_key = 8;
+  }
+
+  // Deployment metadata never contains configuration values.
+  message Service {
+    string qualified_name = 1;
+    string name = 2;
+    string project = 3;
+    string environment = 4;
+    repeated string hostnames = 5;
+    repeated string ports = 6;
+    optional string image = 7;
+    optional string build_context = 8;
+    string source = 9;
+    string path = 10;
+    int32 start_line = 11;
+  }
+
+  message Environment {
+    string qualified_name = 1;
+    string name = 2;
+    string project = 3;
+    string source = 4;
+    string path = 5;
+    int32 start_line = 6;
+  }
+
+  message ConfigKey {
+    string qualified_name = 1;
+    string key = 2;
+    string kind = 3;
+    string project = 4;
+    string environment = 5;
+    optional string origin = 6;
+    string path = 7;
+    int32 start_line = 8;
+    bool has_value = 9;
   }
 
   // An external I/O resource a callable reads from or writes to
@@ -481,7 +567,9 @@ message GraphCodeIndex {
     int32 start_line = 4;
     int32 end_line = 5;
     string path = 6;
-    string absolute_path = 7;
+    // The checkout root is local to the writer (#2671).
+    reserved 7;
+    reserved "absolute_path";
   }
 
   message Function {
@@ -525,6 +613,11 @@ message GraphCodeIndex {
     repeated string positional_params = 26;
     bool is_body_scoped_name = 27;
     bool is_macro = 28;
+    // PHP named functions retain their declaring namespace across snapshots.
+    string namespace = 29;
+    // Item and its expansion site share the declaration coordinates.
+    bool generated = 30;
+    string generator = 31;
   }
 
   message Method {
@@ -564,6 +657,9 @@ message GraphCodeIndex {
     repeated string positional_params = 26;
     bool is_property = 27;
     bool overrides_external = 28;
+    // Compiler-generated methods share their owner's source file.
+    bool generated = 30;
+    string generator = 31;
   }
 
   message Class {
@@ -592,6 +688,9 @@ message GraphCodeIndex {
     repeated string modifiers = 21;
     int32 start_col = 22;
     string anchor_hash = 23;
+    // Item and its expansion site share the declaration coordinates.
+    bool generated = 30;
+    string generator = 31;
   }
 
   message Interface {
@@ -600,7 +699,9 @@ message GraphCodeIndex {
 
     string name = 2;
     string path = 3;
-    string absolute_path = 4;
+    // The checkout root is local to the writer (#2671).
+    reserved 4;
+    reserved "absolute_path";
     string namespace = 5;
     // How many type parameters a generic C# interface declares; 0 when it
     // is not generic (issue #2579).
@@ -621,6 +722,9 @@ message GraphCodeIndex {
     repeated string modifiers = 25;
     int32 start_col = 26;
     string anchor_hash = 27;
+    // Item and its expansion site share the declaration coordinates.
+    bool generated = 30;
+    string generator = 31;
   }
 
   message Enum {
@@ -629,7 +733,9 @@ message GraphCodeIndex {
 
     string name = 2;
     string path = 3;
-    string absolute_path = 4;
+    // The checkout root is local to the writer (#2671).
+    reserved 4;
+    reserved "absolute_path";
     string namespace = 5;
     // Graph properties the index used to drop (#3206). Numbered from 20 so
     // fields other changes add below do not collide.
@@ -641,6 +747,9 @@ message GraphCodeIndex {
     repeated string modifiers = 25;
     int32 start_col = 26;
     string anchor_hash = 27;
+    // Item and its expansion site share the declaration coordinates.
+    bool generated = 30;
+    string generator = 31;
   }
 
   message Type {

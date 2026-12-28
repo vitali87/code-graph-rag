@@ -28,9 +28,14 @@ from ..parser_loader import grammar_installed
 from ..parsers import (
     cpp_frontend,
     csharp_frontend,
+    dart_frontend,
     go_frontend,
     java_frontend,
+    lua_frontend,
+    php_frontend,
     py_frontend,
+    rust_frontend,
+    ts_frontend,
 )
 from ..parsers.ast_grep_tier import (
     grammar_available,
@@ -177,6 +182,20 @@ def _frontend_entry[Mode: StrEnum](
     return FrontendEntry(name, names, shown_setting, active, active)
 
 
+def _semanticdb_entry() -> FrontendEntry:
+    # This frontend reads existing files. No compiler is needed on PATH.
+    root = settings.SCALA_SEMANTICDB_ROOT
+    configured = root is not None
+    status = "set" if configured else "unset"
+    return FrontendEntry(
+        cs.FrontendName.SEMANTICDB,
+        (_display_name(cs.SupportedLanguage.SCALA),),
+        f"{cs.SETTING_SCALA_SEMANTICDB_ROOT}={status}",
+        True,
+        configured,
+    )
+
+
 def frontend_catalog() -> list[FrontendEntry]:
     return [
         _frontend_entry(
@@ -214,6 +233,52 @@ def frontend_catalog() -> list[FrontendEntry]:
             cs.JavaFrontend.HEURISTIC,
             java_frontend.resolve_java_frontend,
             java_frontend.java_frontend_available,
+        ),
+        _frontend_entry(
+            cs.FrontendName.PHP_PARSER,
+            (cs.SupportedLanguage.PHP,),
+            cs.SETTING_PHP_FRONTEND,
+            settings.PHP_FRONTEND,
+            cs.PhpFrontend.TREESITTER,
+            php_frontend.resolve_php_frontend,
+            php_frontend.php_frontend_available,
+        ),
+        _frontend_entry(
+            cs.FrontendName.TYPESCRIPT,
+            sorted(cs.JS_TS_LANGUAGES),
+            cs.SETTING_TS_FRONTEND,
+            settings.TS_FRONTEND,
+            cs.TsFrontend.TREESITTER,
+            ts_frontend.resolve_ts_frontend,
+            ts_frontend.ts_frontend_available,
+        ),
+        _frontend_entry(
+            cs.FrontendName.DART,
+            (cs.SupportedLanguage.DART,),
+            cs.SETTING_DART_FRONTEND,
+            settings.DART_FRONTEND,
+            cs.DartFrontend.TREESITTER,
+            dart_frontend.resolve_dart_frontend,
+            dart_frontend.dart_frontend_available,
+        ),
+        _frontend_entry(
+            cs.FrontendName.LUALS,
+            (cs.SupportedLanguage.LUA,),
+            cs.SETTING_LUA_FRONTEND,
+            settings.LUA_FRONTEND,
+            cs.LuaFrontend.HEURISTIC,
+            lua_frontend.resolve_lua_frontend,
+            lua_frontend.lua_frontend_available,
+        ),
+        _semanticdb_entry(),
+        _frontend_entry(
+            cs.FrontendName.SCIP,
+            (cs.SupportedLanguage.RUST,),
+            cs.SETTING_RUST_FRONTEND,
+            settings.RUST_FRONTEND,
+            cs.RustFrontend.TREESITTER,
+            rust_frontend.resolve_rust_frontend,
+            rust_frontend.rust_frontend_available,
         ),
         _frontend_entry(
             cs.FrontendName.JEDI,
@@ -364,7 +429,7 @@ def node_types_table() -> Table:
 def frontends_table(entries: list[FrontendEntry]) -> Table:
     table = _new_table(
         "Optional Semantic Frontends",
-        "An active frontend adds compiler facts on top of tree-sitter. libclang needs a compile_commands.json, go/types a go.mod, Roslyn a .csproj or .sln.",
+        "An active frontend adds compiler facts on top of tree-sitter. libclang needs a compile_commands.json, go/types a go.mod, Roslyn a .csproj or .sln. TypeScript auto checks TS sources and projects with tsconfig.json or jsconfig.json.",
     )
     for header, style in (
         ("Frontend", cs.Color.CYAN),
@@ -373,7 +438,17 @@ def frontends_table(entries: list[FrontendEntry]) -> Table:
         ("Setting", None),
         ("Active", None),
     ):
-        table.add_column(header, style=style, overflow="fold")
+        # Keep setting names and their values together on an 80-column terminal.
+        # A legacy Windows console takes one cell of it, and two when both
+        # COLUMNS and LINES are set.
+        table.add_column(
+            header,
+            style=style,
+            overflow="fold",
+            min_width=min(_widest(entry.setting for entry in entries), 28)
+            if header == "Setting"
+            else None,
+        )
     for entry in entries:
         toolchain = (
             Text("found", style=cs.Color.GREEN)
@@ -382,7 +457,9 @@ def frontends_table(entries: list[FrontendEntry]) -> Table:
         )
         table.add_row(
             entry.name.value,
-            cs.LANG_TABLE_SEPARATOR.join(entry.languages),
+            "JS/TS/TSX"
+            if entry.name == cs.FrontendName.TYPESCRIPT
+            else cs.LANG_TABLE_SEPARATOR.join(entry.languages),
             toolchain,
             entry.setting,
             _yes_no(entry.active),

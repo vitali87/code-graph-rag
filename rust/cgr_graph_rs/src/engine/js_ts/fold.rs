@@ -26,8 +26,8 @@
 //!   the class pass read them (`bases::Search`). The `extends` replace what
 //!   the class held, a TypeScript class and interface of one name
 //!   appending; the prototype links append. Once every file is in, each
-//!   `extends` is named again against the whole registry, as stage 6's
-//!   deferred links name it (`bases::Stage`).
+//!   `extends` and prototype link is named again against the whole registry,
+//!   as stage 6's deferred links name it (`bases::Stage`).
 //! - **JS/TS's tables**, keyed by module and filled in walk order: the
 //!   import maps, the export tables, the default and CommonJS exports, the
 //!   Symbol constants, the workspace package imports and the folded
@@ -40,6 +40,7 @@ use super::bases::{Deferred, Others, Search, Stage};
 use super::extract::{self, Extracted, Kind, Names, Registration};
 use super::imports::{self, Imports, Request, Step, Target};
 use super::parents::{ClassParents, ParentRef};
+use super::prototypes::UTIL_MODULES;
 use super::reexports::{Members, Tables};
 use super::tables::{self, ExportStatement, Exports, Published};
 use super::{commonjs, read_source, Grammar, Parsers, WalkRules};
@@ -213,12 +214,7 @@ fn fold_file(
             ));
         held.extend(extends.iter().cloned());
     }
-    for link in &extracted.extras.prototype_links {
-        let held = index.parents.entry(link.child.clone()).or_default();
-        if !held.contains(&link.parent) {
-            held.push(link.parent.clone());
-        }
-    }
+    link_prototypes(index, pending, &extracted, &module_qn, &imports.mapping);
     index
         .imports
         .insert(module_qn.clone(), imports.mapping.clone());
@@ -242,6 +238,60 @@ fn fold_file(
         exports: table,
         symbols,
         reread,
+    }
+}
+
+/// Each prototype link's base named as the module's imports bind it, else
+/// under the module, and deferred with the classes' bases
+/// (`_process_prototype_inheritance_captures`): a `require` can name a
+/// module whose exported function is not registered yet.
+fn link_prototypes(
+    index: &mut ProjectIndex,
+    pending: &mut Pending,
+    extracted: &Extracted,
+    module_qn: &str,
+    mapping: &[(String, String)],
+) {
+    let links = &extracted.extras.prototype_links;
+    if links.is_empty() {
+        return;
+    }
+    let bound: HashMap<&str, &str> = mapping
+        .iter()
+        .filter(|(_, target)| !target.is_empty())
+        .map(|(local, target)| (local.as_str(), target.as_str()))
+        .collect();
+    let imported = |name: &str| bound.get(name).copied();
+    for link in links {
+        let loads_util =
+            |local: &String| imported(local).is_some_and(|m| UTIL_MODULES.contains(&m));
+        if !link.util.as_ref().is_none_or(loads_util) {
+            continue;
+        }
+        let written = link.written.as_str();
+        let member = || {
+            let (head, tail) = written.split_once(DOT)?;
+            Some(format!("{}{DOT}{tail}", imported(head)?))
+        };
+        let parent = imported(written)
+            .map(str::to_owned)
+            .or_else(member)
+            .unwrap_or_else(|| format!("{module_qn}{DOT}{written}"));
+        if link.child == parent {
+            continue;
+        }
+        let held = index.parents.entry(link.child.clone()).or_default();
+        if held.contains(&parent) {
+            continue;
+        }
+        pending.deferred.push(Deferred {
+            child: link.child.clone(),
+            module_qn: module_qn.to_owned(),
+            parent: parent.clone(),
+            written: String::new(),
+            base_index: held.len(),
+        });
+        held.push(parent);
     }
 }
 
@@ -402,8 +452,8 @@ fn bases(
     (named(&class.extends), named(&class.implements))
 }
 
-/// Stage 6: each deferred `extends` of a registered class named against
-/// the whole registry, in place of the class pass's name.
+/// Stage 6: each deferred base of a registered class or constructor named
+/// against the whole registry, in place of the name pass 2 gave it.
 fn deferred_bases(
     index: &mut ProjectIndex,
     folded: &[Folded],
@@ -449,6 +499,13 @@ fn deferred_bases(
             },
             tables: &tables,
             whole: &whole,
+            direct_exports: folded
+                .iter()
+                .filter_map(|file| {
+                    let exported = file.extracted.extras.direct_export.as_deref()?;
+                    Some((file.module_qn.as_str(), exported))
+                })
+                .collect(),
             project_name: inputs.project_name,
         };
         let mut resolved = Vec::new();
@@ -481,11 +538,14 @@ fn deferred_bases(
 pub fn searched_names(files: &[Read]) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for file in files {
-        for class in &file.extracted.classes {
-            for parent in class.extends.iter().chain(&class.implements) {
-                names.insert(parent.written.clone());
-                names.insert(last_part(&parent.written).to_owned());
-            }
+        let classes = file.extracted.classes.iter();
+        let written = classes
+            .flat_map(|class| class.extends.iter().chain(&class.implements))
+            .map(|parent| &parent.written);
+        let links = file.extracted.extras.prototype_links.iter();
+        for base in written.chain(links.map(|link| &link.written)) {
+            names.insert(base.clone());
+            names.insert(last_part(base).to_owned());
         }
         for step in &file.steps {
             if let Step::Import {
@@ -499,12 +559,16 @@ pub fn searched_names(files: &[Read]) -> BTreeSet<String> {
                     }
                 }
             }
-            if let Step::Require {
-                bound: imports::Required::Names(bound),
-                ..
-            } = step
-            {
-                names.extend(bound.iter().map(|(_, imported)| imported.clone()));
+            if let Step::Require { bound, .. } = step {
+                match bound {
+                    imports::Required::Names(bound) => {
+                        names.extend(bound.iter().map(|(_, imported)| imported.clone()));
+                    }
+                    imports::Required::Member { imported, .. } => {
+                        names.insert(imported.clone());
+                    }
+                    imports::Required::Whole(_) | imports::Required::Nothing => {}
+                }
             }
         }
     }

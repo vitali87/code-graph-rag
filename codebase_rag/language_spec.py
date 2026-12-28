@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -74,6 +75,10 @@ _python_file_to_module = partial(_file_to_module, package_marker=cs.INDEX_INIT)
 
 
 def _js_get_name(node: Node) -> str | None:
+    if node.type in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
+        from .parsers.js_ts.utils import named_expression_binding
+
+        return named_expression_binding(node)
     if node.type == cs.TS_CLASS_EXPRESSION:
         # An anonymous class expression carries its name on the binding it is
         # the value of (`static Proxy = class {...}`); recover it so the class
@@ -87,6 +92,19 @@ def _js_get_name(node: Node) -> str | None:
             decode_node_text(name_node.text) if name_node and name_node.text else None
         )
     return None
+
+
+def _js_scope_name(node: Node) -> str | None:
+    if node.type == cs.TS_ARROW_FUNCTION:
+        from .parsers.js_ts.utils import arrow_binding_name
+
+        return arrow_binding_name(node)
+    if node.type in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
+        name = node.child_by_field_name(cs.FIELD_NAME)
+        return _js_get_name(node) or (
+            decode_node_text(name.text) if name and name.text else None
+        )
+    return _js_get_name(node)
 
 
 _js_file_to_module = partial(_file_to_module, package_marker=cs.INDEX_INDEX)
@@ -235,15 +253,6 @@ def _cpp_get_name(node: Node) -> str | None:
     return _generic_get_name(node)
 
 
-_CSHARP_NAMESPACE_SCOPES = frozenset(
-    {
-        cs.TS_CSHARP_COMPILATION_UNIT,
-        cs.TS_CSHARP_NAMESPACE_DECLARATION,
-        cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION,
-    }
-)
-
-
 def module_directory_qn(module_qn: str, file_path: Path | None) -> str:
     # The module qn minus the file's own segment. The stem may carry dots
     # (`Foo.TResult.cs`), so it is removed by name rather than at the last
@@ -268,9 +277,7 @@ def _csharp_fold_scopes(
 ) -> list[str]:
     """Drop the namespace run the module's directory already spells.
 
-    The leading namespace scopes (a file-scoped `namespace N;` arrives as
-    the compilation unit's name, see `_csharp_get_name`) join to one dotted
-    run. When the module's directory qn ends with that run, as in
+    The leading namespace scopes join to one dotted run. When the module's directory qn ends with that run, as in
     `src/Serilog/Capturing/PropertyBinder.cs` under `namespace
     Serilog.Capturing`, the run says nothing the path does not and is left
     out of the qualified name. Otherwise it is kept whole: it is what tells
@@ -281,7 +288,7 @@ def _csharp_fold_scopes(
     names = [name for _node_type, name in parts]
     run = 0
     for node_type, _name in parts:
-        if node_type not in _CSHARP_NAMESPACE_SCOPES:
+        if node_type not in cs.CSHARP_NAMESPACE_DECLARATIONS:
             break
         run += 1
     if not run:
@@ -364,18 +371,6 @@ def _csharp_graph_scope(
 
 
 def _csharp_get_name(node: Node) -> str | None:
-    # A file-scoped `namespace N;` is a SIBLING of the declarations it
-    # governs, not their ancestor, so it never appears in a type's ancestor
-    # walk. compilation_unit IS every top-level type's ancestor, so fold the
-    # file-scoped namespace in here. Block `namespace N { }` is an ordinary
-    # ancestor and needs no shim.
-    if node.type == cs.TS_CSHARP_COMPILATION_UNIT:
-        for child in node.children:
-            if child.type == cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION:
-                name_node = child.child_by_field_name(cs.TS_CSHARP_FIELD_NAME)
-                if name_node and name_node.text:
-                    return decode_node_text(name_node.text)
-        return None
     # Operators expose no `name` field and a destructor's `name` collides
     # with the constructor; delegate to the shared synthesizer so the FQN
     # scope walk and the registered node qn agree. Local import avoids a
@@ -412,13 +407,22 @@ def _php_get_name(node: Node) -> str | None:
     return _generic_get_name(node)
 
 
+def scala_node_name(node: Node) -> str | None:
+    if node.type == cs.TS_SCALA_GIVEN_DEFINITION and not node.child_by_field_name(
+        cs.FIELD_NAME
+    ):
+        row, col = node.start_point
+        return f"{cs.PREFIX_ANONYMOUS}{row}_{col}"
+    return _generic_get_name(node)
+
+
 def scala_scope_name(node: Node) -> str | None:
     """Use the JVM singleton suffix only for an object with a sibling type.
 
     A companion can precede its class or trait, so consult the source scope
     before the registry assigns duplicate names (#3330).
     """
-    name = _generic_get_name(node)
+    name = scala_node_name(node)
     if (
         name
         and node.type == cs.TS_SCALA_OBJECT_DEFINITION
@@ -492,6 +496,31 @@ def _julia_get_name(node: Node) -> str | None:
     return _generic_get_name(node)
 
 
+def _systemverilog_head(node: Node) -> Node:
+    """The header or routine body, which holds the name. An optional closing
+    identifier after endmodule/endfunction repeats it."""
+    for i in range(node.named_child_count):
+        child = node.named_child(i)
+        if child is None:
+            break
+        if child.type in cs.SV_HEADERS or child.type in cs.SV_ROUTINE_BODIES:
+            return child
+    return node
+
+
+def systemverilog_name(node: Node) -> str | None:
+    if node.type == cs.SV_CONSTRUCTOR:
+        return "new"
+    if node.type in cs.SV_DESIGN_UNITS or node.type in cs.SV_ROUTINES:
+        node = _systemverilog_head(node)
+    name = node.child_by_field_name(cs.FIELD_NAME)
+    # In a computed name the grammar can recover the macro identifier
+    # alone, leaving just the backtick as a preceding error node.
+    if name and (previous := name.prev_named_sibling) and previous.is_error:
+        return None
+    return decode_node_text(name.text) if name and name.text else None
+
+
 def _lean_get_name(node: Node) -> str | None:
     # A Lean declaration's qn segment is its whole dotted name under the
     # namespaces open where it stands (`namespace` is a sibling command, not
@@ -526,6 +555,7 @@ JS_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_JS_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_JS_FUNCTION_TYPES),
     get_name=_js_get_name,
+    get_scope_name=_js_scope_name,
     file_to_module_parts=_js_file_to_module,
 )
 
@@ -533,6 +563,7 @@ TS_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_TS_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_TS_FUNCTION_TYPES),
     get_name=_js_get_name,
+    get_scope_name=_js_scope_name,
     file_to_module_parts=_js_file_to_module,
 )
 
@@ -589,7 +620,7 @@ SCALA_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_SCALA_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_SCALA_FUNCTION_TYPES),
     get_scope_name=scala_scope_name,
-    get_name=_generic_get_name,
+    get_name=scala_node_name,
     file_to_module_parts=_generic_file_to_module,
 )
 
@@ -623,6 +654,13 @@ JULIA_FQN_SPEC = FQNSpec(
     file_to_module_parts=_generic_file_to_module,
 )
 
+SYSTEMVERILOG_FQN_SPEC = FQNSpec(
+    scope_node_types=frozenset(cs.SV_CONTAINERS),
+    function_node_types=frozenset(cs.SV_CALLABLES),
+    get_name=systemverilog_name,
+    file_to_module_parts=_generic_file_to_module,
+)
+
 LEAN_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_LEAN_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_LEAN_FUNCTION_TYPES),
@@ -648,6 +686,7 @@ LANGUAGE_FQN_SPECS: dict[cs.SupportedLanguage, FQNSpec] = {
     cs.SupportedLanguage.DART: DART_FQN_SPEC,
     cs.SupportedLanguage.SQL: SQL_FQN_SPEC,
     cs.SupportedLanguage.JULIA: JULIA_FQN_SPEC,
+    cs.SupportedLanguage.SYSTEMVERILOG: SYSTEMVERILOG_FQN_SPEC,
     cs.SupportedLanguage.LEAN: LEAN_FQN_SPEC,
 }
 
@@ -662,16 +701,17 @@ _TS_CLASS_NODE_TYPES = cs.JS_TS_CLASS_NODES + (
     cs.TS_INTERNAL_MODULE,
 )
 # Bodiless members are captured by POSITION, not by type (issue #2524): see
-# TS_METHOD_SIGNATURE for the class-overload and object-type spellings of the
-# same node that must not register. They stay out of function_node_types, whose
-# consumers treat a listed type as a scope that can hold calls and closures.
+# a class overload or inline annotation may use the same grammar node. The
+# class pass reads a named alias's object literals and callable properties
+# directly (#3603). Signatures stay out of function_node_types, whose consumers
+# treat a listed type as a scope that can hold calls and closures.
 _TS_FUNCTION_QUERY = " ".join(
     [
         *(
             f"({node_type}) @{cs.CAPTURE_FUNCTION}"
             for node_type in _TS_FUNCTION_NODE_TYPES
         ),
-        f"({'interface_body'} ({cs.TS_METHOD_SIGNATURE}) @{cs.CAPTURE_FUNCTION})",
+        f"({cs.TS_INTERFACE_BODY} ({cs.TS_METHOD_SIGNATURE}) @{cs.CAPTURE_FUNCTION})",
         f"({cs.TS_CLASS_BODY} ({cs.TS_ABSTRACT_METHOD_SIGNATURE}) @{cs.CAPTURE_FUNCTION})",
     ]
 )
@@ -772,6 +812,10 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
             function: (generic_function) @name) @call
         (macro_invocation
             macro: (identifier) @name) @call
+        (binary_expression) @call
+        (unary_expression) @call
+        (compound_assignment_expr) @call
+        (index_expression) @call
         (token_tree
             (identifier) @name @call
             .
@@ -799,6 +843,11 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         class_node_types=cs.SPEC_GO_CLASS_TYPES,
         module_node_types=cs.SPEC_GO_MODULE_TYPES,
         call_node_types=cs.SPEC_GO_CALL_TYPES,
+        # With one value argument F[T](x) parses like a conversion (#3104).
+        call_query="""
+        (call_expression) @call
+        (type_conversion_expression type: (generic_type)) @call
+        """,
         import_node_types=cs.SPEC_GO_IMPORT_TYPES,
         import_from_node_types=cs.SPEC_GO_IMPORT_TYPES,
     ),
@@ -945,6 +994,10 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
             function: (name) @name) @call
         (function_call_expression
             function: (qualified_name) @name) @call
+        (binary_expression "instanceof"
+            right: [(name) (qualified_name) (relative_name)]) @call
+        (function_call_expression
+            function: (relative_name) @name) @call
         (member_call_expression
             name: (name) @name) @call
         (scoped_call_expression
@@ -986,6 +1039,7 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         (local_function_statement) @function
         (operator_declaration) @function
         (conversion_operator_declaration) @function
+        (indexer_declaration) @function
         (property_declaration) @function
         """,
         class_query="""
@@ -999,6 +1053,10 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         (invocation_expression) @call
         (object_creation_expression) @call
         (implicit_object_creation_expression) @call
+        (binary_expression) @call
+        (prefix_unary_expression) @call
+        (postfix_unary_expression) @call
+        (element_access_expression) @call
         """,
     ),
     cs.SupportedLanguage.DART: LanguageSpec(
@@ -1051,6 +1109,15 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         (broadcast_call_expression) @call
         """,
     ),
+    cs.SupportedLanguage.SYSTEMVERILOG: LanguageSpec(
+        language=cs.SupportedLanguage.SYSTEMVERILOG,
+        file_extensions=cs.SYSTEMVERILOG_EXTENSIONS,
+        function_node_types=cs.SV_CALLABLES,
+        class_node_types=cs.SV_CONTAINERS,
+        module_node_types=(cs.SV_SOURCE,),
+        call_node_types=cs.SV_CALLS,
+        import_node_types=cs.SV_IMPORTS,
+    ),
     cs.SupportedLanguage.LEAN: LanguageSpec(
         language=cs.SupportedLanguage.LEAN,
         file_extensions=cs.LEAN_EXTENSIONS,
@@ -1089,6 +1156,84 @@ for _config in LANGUAGE_SPECS.values():
         _EXTENSION_TO_SPEC[_ext] = _config
 
 
+_SHEBANG_LIMIT = 256
+_SCRIPT_BINARY_SAMPLE = 4096
+_INTERPRETER_VERSIONS = b"0123456789."
+_INTERPRETER_EXTENSIONS = {
+    b"sh": ".sh",
+    b"bash": ".sh",
+    b"dash": ".sh",
+    b"zsh": ".sh",
+    b"ksh": ".sh",
+    b"python": cs.EXT_PY,
+    b"pypy": cs.EXT_PY,
+    b"node": cs.EXT_JS,
+    b"nodejs": cs.EXT_JS,
+    b"ruby": ".rb",
+    b"lua": cs.EXT_LUA,
+    b"luajit": cs.EXT_LUA,
+    b"php": cs.EXT_PHP,
+}
+
+
+def _script_extension(line: bytes) -> str | None:
+    if not line.startswith(b"#!") or b"\x00" in line or len(line) > _SHEBANG_LIMIT:
+        return None
+    words = line[2:].split()
+    if not words:
+        return None
+    interpreter = words[0].rsplit(b"/", 1)[-1]
+    if interpreter == b"env":
+        index = 2 if words[1:2] == [b"-S"] else 1
+        if len(words) <= index:
+            return None
+        interpreter = words[index].rsplit(b"/", 1)[-1]
+    return _INTERPRETER_EXTENSIONS.get(interpreter.rstrip(_INTERPRETER_VERSIONS))
+
+
+def _open_script(path: str, flags: int) -> int:
+    return os.open(
+        path, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
+
+
+def parser_extension(path: Path) -> str:
+    """The extension selecting the parser, including a script's interpreter.
+
+    The path stays unchanged for module identity, exclusions and hash keys.
+    A suffix already owned by any tier always wins.
+    """
+    suffix = path.suffix
+    if suffix in _EXTENSION_TO_SPEC or suffix == cs.EXT_IPYNB:
+        return suffix
+    if suffix:
+        from .parsers.ast_grep_tier import structural_tier_extensions
+        from .parsers.document_tier import DOCUMENT_EXTENSIONS
+
+        if (
+            suffix in structural_tier_extensions()
+            or suffix.lower() in DOCUMENT_EXTENSIONS
+        ):
+            return suffix
+    if path.name.lower() in cs.DEPENDENCY_FILES or suffix.lower() == cs.CSPROJ_SUFFIX:
+        return suffix
+    if path_utils.is_symlink_entry(path) or not path_utils.is_regular_file(path):
+        return suffix
+    try:
+        # A pipe replacing an entry after the walk must never block the run.
+        with open(path, "rb", opener=_open_script) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return suffix
+            extension = _script_extension(stream.readline(_SHEBANG_LIMIT + 1))
+            # Executable archives (e.g. PHP's Composer PHAR) also start with
+            # an interpreter line. Keep their binary payload out of the parser.
+            if extension is None or b"\x00" in stream.read(_SCRIPT_BINARY_SAMPLE):
+                return suffix
+            return extension
+    except OSError:
+        return suffix
+
+
 def get_language_spec(file_extension: str) -> LanguageSpec | None:
     return _EXTENSION_TO_SPEC.get(file_extension)
 
@@ -1107,6 +1252,16 @@ def get_indexed_language(file_extension: str) -> cs.SupportedLanguage | None:
     if file_extension == cs.EXT_IPYNB:
         return cs.SupportedLanguage.PYTHON
     return get_language_for_extension(file_extension)
+
+
+def indexed_path_language(root: Path, relative: str) -> cs.SupportedLanguage | None:
+    """Read a stored path's interpreter only when the suffix cannot tell us."""
+    path = PurePosixPath(relative)
+    if language := get_indexed_language(path.suffix):
+        return language
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    return get_indexed_language(parser_extension(root / relative))
 
 
 def language_family(language: cs.SupportedLanguage) -> LanguageFamily:
@@ -1134,6 +1289,7 @@ def _other_family_extensions(
             for ext in {*_EXTENSION_TO_SPEC, *cs.JS_TS_MODULE_EXTENSIONS}
             if (other := get_language_for_extension(PurePosixPath(f"_{ext}").suffix))
             and other not in family
+            and ext not in cs.COMPONENT_EXTENSIONS
         )
     )
 
@@ -1163,7 +1319,11 @@ def has_other_language_sibling(
     # `__init__.py`, `__init__.pyi` and `mod.rs` are named after their
     # directory, not their stem, so they share no name with a file of the
     # same stem.
-    if language is None or path.name in _PACKAGE_NAMED_FILES:
+    if (
+        language is None
+        or path.name in _PACKAGE_NAMED_FILES
+        or path.suffix in cs.COMPONENT_EXTENSIONS
+    ):
         return False
     parent = os.fspath(path.parent)
     try:

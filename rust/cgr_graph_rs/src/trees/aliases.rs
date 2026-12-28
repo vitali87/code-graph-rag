@@ -139,13 +139,26 @@ impl<'a> Walk<'a> {
             return None;
         }
         let (candidates, dunder, reflected) = self.assignment_alias(right)?;
-        let indices = |nodes: Vec<Node>| nodes.into_iter().map(|leaf| descendant_index(caller, leaf)).collect();
-        Some(Alias { local: local.into_owned(), candidates: indices(candidates), dunder, reflected: indices(reflected) })
+        let indices = |nodes: Vec<Node>| {
+            nodes
+                .into_iter()
+                .map(|leaf| descendant_index(caller, leaf))
+                .collect()
+        };
+        Some(Alias {
+            local: local.into_owned(),
+            candidates: indices(candidates),
+            dunder,
+            reflected: indices(reflected),
+        })
     }
 
     /// `assignment_alias(right)`.
     #[allow(clippy::type_complexity)]
-    fn assignment_alias<'t>(&self, right: Node<'t>) -> Option<(Vec<Node<'t>>, Option<String>, Vec<Node<'t>>)> {
+    fn assignment_alias<'t>(
+        &self,
+        right: Node<'t>,
+    ) -> Option<(Vec<Node<'t>>, Option<String>, Vec<Node<'t>>)> {
         let rules = self.rules;
         if self.is(right, &rules.call) {
             return None;
@@ -154,7 +167,9 @@ impl<'a> Walk<'a> {
         let mut reflected = Vec::new();
         let mut dunder = None;
         if self.is(right, &rules.binary_operator) {
-            let token = right.child_by_field_name(&rules.operator_field).map(|op| self.decoded(op));
+            let token = right
+                .child_by_field_name(&rules.operator_field)
+                .map(|op| self.decoded(op));
             dunder = Some(rules.dunders.get(token.as_deref().unwrap_or(""))?.clone());
             if let Some(left) = right.child_by_field_name(&rules.left_field) {
                 self.value_leaves(left, 1, &mut candidates);
@@ -178,7 +193,10 @@ impl<'a> Walk<'a> {
             return;
         }
         let node_type = kind(node);
-        if [&rules.identifier, &rules.attribute, &rules.call].iter().any(|leaf| node_type == leaf.as_slice()) {
+        if [&rules.identifier, &rules.attribute, &rules.call]
+            .iter()
+            .any(|leaf| node_type == leaf.as_slice())
+        {
             out.push(node);
             return;
         }
@@ -193,7 +211,9 @@ impl<'a> Walk<'a> {
                 _ => Vec::new(),
             }
         } else if node_type == rules.binary_operator.as_slice() {
-            node.child_by_field_name(&rules.left_field).into_iter().collect()
+            node.child_by_field_name(&rules.left_field)
+                .into_iter()
+                .collect()
         } else if node_type == rules.parenthesized_expression.as_slice() {
             named_children(node).take(1).collect()
         } else {
@@ -211,7 +231,14 @@ impl<'a> Walk<'a> {
         let is_and = node
             .child_by_field_name(&rules.operator_field)
             .is_some_and(|op| self.decoded(op) == rules.and_operator.as_str());
-        let fields: &[&Vec<u8>] = if is_and { &[&rules.right_field] } else { &[&rules.left_field, &rules.right_field] };
-        fields.iter().filter_map(|field| node.child_by_field_name(field.as_slice())).collect()
+        let fields: &[&Vec<u8>] = if is_and {
+            &[&rules.right_field]
+        } else {
+            &[&rules.left_field, &rules.right_field]
+        };
+        fields
+            .iter()
+            .filter_map(|field| node.child_by_field_name(field.as_slice()))
+            .collect()
     }
 }

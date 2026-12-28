@@ -26,11 +26,101 @@ Run `cgr language list-languages` to see every language below, its tier, and whe
 | PHP | Fully Supported | .php | ✓ | ✓ | ✓ | - | Classes, interfaces, traits, enums, namespaces, PHP 8 attributes |
 | Python | Fully Supported | .py, .pyi | ✓ | ✓ | ✓ | ✓ | Type inference, decorators, nested functions |
 | Rust | Fully Supported | .rs | ✓ | ✓ | ✓ | ✓ | impl blocks, associated functions, macro_rules! macros |
-| TypeScript (TSX) | Fully Supported | .tsx | ✓ | ✓ | ✓ | - | All TypeScript features plus JSX elements and components |
+| TypeScript (TSX) | Fully Supported | .tsx, .vue, .svelte, .astro | ✓ | ✓ | ✓ | - | JSX elements, component scripts and template expressions |
 | TypeScript | Fully Supported | .ts, .mts, .cts | ✓ | ✓ | ✓ | - | Interfaces, type aliases, enums, namespaces, ES6/CommonJS modules |
 | Scala | In Development | .scala, .sc | ✓ | ✓ | ✓ | - | Case classes, objects |
 | SQL (PostgreSQL) | In Development | .sql | ✓ | - | ✓ | - | Stored functions (CREATE FUNCTION), each one a dead-code root, schema-qualified names, invocations between routines, and the DDL that runs a routine by name (trigger EXECUTE FUNCTION, aggregate SFUNC/FINALFUNC, cast WITH FUNCTION, operator FUNCTION, type INPUT/OUTPUT, HANDLER/VALIDATOR, SUPPORT). CREATE PROCEDURE and in-depth PL/pgSQL bodies await upstream grammar support: the published grammar parses plain SQL statements only |
+| SystemVerilog | In Development | .sv, .svh, .v, .vh | ✓ | ✓ | ✓ | - | Design units, packages, classes, functions, tasks, instances, static calls, package imports and includes |
 <!-- /SECTION:supported_languages -->
+
+## Database columns
+
+[Schema capture](../guide/schema.md) is opt-in. Recall below counts labelled
+file, line, column and direction combinations in the two
+[pinned samples](https://github.com/vitali87/code-graph-rag/blob/main/evals/README.md#database-column-access).
+It describes those files only.
+
+| Language | Sources | Read recall | Write recall |
+|---|---|---|---|
+| Python | Django, SQLAlchemy, Alembic, literal SQL | 30/30 | 2/2 |
+| Java | JPA mappings and accessors, JDBC calls, Flyway SQL | 9/13 | 10/10 |
+| Go | GORM tags, `TableName` and literal queries | Unmeasured | Unmeasured |
+| C# | EF Core attributes, `DbSet`, `ToTable` and SQL commands | Unmeasured | Unmeasured |
+| JavaScript, TypeScript | TypeORM, Drizzle, Knex, Prisma client and literal queries | Unmeasured | Unmeasured |
+| SQL, Prisma, Ruby | SQL DDL, Prisma models and Rails `schema.rb` | Declarations | Declarations |
+
+Neither sample produced extra accesses. The four missing Java reads came
+from untyped stream lambdas and the getters chained from them.
+
+## SystemVerilog
+
+Install the `treesitter-full` extra for [tree-sitter-systemverilog](https://pypi.org/project/tree-sitter-systemverilog/).
+The parser reads `.sv`, `.svh`, `.v` and `.vh` files. It treats a hardware module,
+interface, program, package or class as a `Class` inside the file's `Module`.
+A design unit also has a same-named `Method` for its executable body.
+
+```systemverilog
+module leaf;
+  task tick; endtask
+endmodule
+
+module top;
+  leaf u();
+  initial u.tick();
+endmodule
+```
+
+For `rtl/units.sv` in project `demo`, run
+`cgr graph callees demo.rtl.units.top.top -p demo`. The result includes
+`demo.rtl.units.leaf.leaf` for the instance and `demo.rtl.units.leaf.tick`
+for the task. The instance also has an `INSTANTIATES` edge to the container.
+Competing definitions leave the target unresolved. Changing a SystemVerilog
+file rechecks the project's HDL files because adding a second definition
+can invalidate a call anywhere in the design.
+
+Package imports and qualified references point to the declaring file.
+A literal include searches beside its source, then the repository root,
+then `include/`. Only indexed files participate. A macro that expands to a
+single design unit, function or task can introduce a generated definition
+at the invocation. Arguments must be identifiers. The parser skips nested
+expansion and token concatenation and does not evaluate conditional
+compilation, elaborate generate loops or trace port connectivity.
+
+## Vue, Svelte and Astro components
+
+With the TSX grammar installed, each `.vue`, `.svelte` and `.astro` file
+becomes one module. Its name keeps the extension, so `src/Card.vue` and
+`src/Card.ts` can coexist as `app.src.Card.vue` and `app.src.Card`.
+Reindex existing projects with `cgr start --update-graph` to include
+components that were previously stored as files.
+
+The indexer reads inline JavaScript and TypeScript, including Vue
+`<script setup>`, Svelte module scripts and Astro frontmatter. Calls in
+template expressions share those bindings. In a component that imports
+`formatDate`, both `{{ formatDate(date) }}` in Vue and `{formatDate(date)}`
+in Svelte or Astro appear in callers at their original lines and columns.
+An imported `<ArticleMeta />` tag adds a `REFERENCES` edge to the component
+module. Literal markup, comments and styles stay out of the script.
+
+Use explicit imports. Alongside relative paths and TypeScript path mappings,
+the indexer understands SvelteKit's default `$lib/` and static Vite aliases
+such as `'@': fileURLToPath(new URL('./src', import.meta.url))`. It reads
+the config without running it. It does not infer framework auto-imports,
+execute preprocessors or model separate component lifecycle scopes.
+
+## Scripts without a recognized extension
+
+For a regular file such as `scripts/report`, a first line like
+`#!/usr/bin/env -S python3.12 -u` selects the Python parser. The module is
+named `scripts.report.script`, so a `scripts/report.py` beside it, now or
+later, keeps `scripts.report`. Indexing, watch updates and structural
+search recognize Python and PyPy, Node.js, Lua and LuaJIT, PHP, Ruby and
+the shell interpreters sh, bash, dash, zsh and ksh. Ruby and shell scripts
+require the ast-grep extra for structural indexing.
+
+The interpreter must fit on the first line within 256 bytes. A recognized
+file extension takes precedence. If the next 4 KiB contain a NUL byte, the
+indexer skips the file as binary. The indexer never runs the script.
 
 ## Python Stubs and Source Encodings
 

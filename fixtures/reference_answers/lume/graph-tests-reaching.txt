@@ -10,7 +10,7 @@ status: 0
     "through": "lume.lume.lume.trim"
   },
   {
-    "depth": 2,
+    "depth": 3,
     "label": "Function",
     "path": "test/test.lua",
     "qualified_name": "lume.test.test.anonymous_575_24",

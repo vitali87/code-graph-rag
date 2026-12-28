@@ -16,7 +16,8 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ..utils import safe_decode_text
-from .ast_analyzer import binding_targets, identifiers_in
+from .ast_analyzer import binding_targets
+from .utils import pattern_names
 
 
 class Holds(Enum):
@@ -105,7 +106,7 @@ def _bound(statement: Node) -> Iterator[tuple[str, bool]]:
     """The names a statement binds, each with whether it takes the whole
     value rather than a part of it, as an unpacked one does."""
     for target in binding_targets(statement):
-        for identifier in identifiers_in(target):
+        for identifier in pattern_names(target):
             if name := safe_decode_text(identifier):
                 yield name, target.type == cs.TS_PY_IDENTIFIER
 

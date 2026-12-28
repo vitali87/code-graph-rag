@@ -51,6 +51,9 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 ## Latest News 🔥
 
 <!-- SECTION:latest_news -->
+- **Messaging** — Find publishers and consumers across services, check for unmatched topics and trace a payload to the receiving handler with `cgr topics` and MCP.
+- **Deployment** — Trace configuration keys to code, check for missing definitions and compare service calls with Compose and Kubernetes network paths.
+- **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
 - **JavaScript/TypeScript Fixes**: Several fixes addressing parameter binding, invocation ownership, and prototype inheritance in JavaScript and TypeScript code.
 - **Rust Improvements**: Enhanced handling of path-qualified impl methods, workspace paths, and resolver calls in Rust.
 - **Endpoint Indexing**: Expanded endpoint indexing to include Spring, ASP.NET Core, NestJS, and file-based JavaScript and TypeScript routes.
@@ -91,6 +94,8 @@ See the [Architecture Overview](docs/architecture/overview.md) and [Graph Schema
 ## Supported Languages
 
 Python, TypeScript, TSX, JavaScript, Rust, Go, Java, C, C++, C#, PHP, Lua, Dart, Julia, and Lean 4 are fully supported. Scala is in development, and Ruby, Perl, Kotlin, Swift, Elixir, Haskell, Solidity, Bash, Nix, COBOL, Fortran, PL/I and RPG have structural support (modules, functions, classes where the language has them, and imports) through the pluggable ast-grep tier. See the [Language Support](docs/architecture/language-support.md) matrix for per-language capabilities.
+
+[SystemVerilog](docs/architecture/language-support.md#systemverilog) support is in development. The `treesitter-full` extra indexes design units, packages, tasks, functions and instantiations in `.sv`, `.svh`, `.v` and `.vh` files.
 
 ## Installation
 
@@ -176,6 +181,7 @@ Code-Graph-RAG runs as an [MCP](https://modelcontextprotocol.io) server so Claud
 - [CLI Reference](docs/guide/cli-reference.md)
 - [Dead Code Detection](docs/guide/dead-code.md)
 - [Dynamic Call Tracing](docs/guide/dynamic-tracing.md)
+- [Deployment and configuration](docs/guide/deployment.md)
 - [Graph Export](docs/guide/graph-export.md)
 - [Real-Time Updates](docs/guide/realtime-updates.md)
 - [C/C++ Semantic Mode](docs/guide/cpp-semantic-mode.md)

@@ -73,7 +73,10 @@ REACHABLE = {
     ),
     "dart": (
         (L.DART, L.CPP),
-        {"app/main.dart": DART_CALLER, "zlib/greeter.dart": DART_TYPE},
+        {
+            "app/main.dart": f"import '../zlib/greeter.dart';\n{DART_CALLER}",
+            "zlib/greeter.dart": DART_TYPE,
+        },
         "zlib/greeter.dart",
     ),
     "scala-to-java": (

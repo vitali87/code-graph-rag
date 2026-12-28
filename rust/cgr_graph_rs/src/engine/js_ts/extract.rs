@@ -52,6 +52,7 @@ use super::parents;
 use super::props::{
     self, overloads, Reader, IS_BODY_SCOPED_NAME, IS_OBJECT_MEMBER, OBJECT_BINDING,
 };
+use super::prototypes::Prototypes;
 use super::syntax as sx;
 use super::{docs, Grammar, WalkRules};
 use crate::engine::go::extract::{children, named_children, text};
@@ -61,6 +62,9 @@ use crate::trees::interface::interface_fingerprint;
 
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
 const DOT: &str = ".";
+/// What a prototype member's assignment target spells
+/// (`cs.SEPARATOR_PROTOTYPE`).
+pub(super) const PROTOTYPE: &str = ".prototype.";
 /// Before a variant's line (`cs.DUP_QN_MARKER`) and its column
 /// (`cs.DUP_QN_COLUMN_MARKER`).
 const DUP_MARKER: &str = "@";
@@ -114,16 +118,23 @@ const CLASSES: [&str; 7] = [
     sx::INTERNAL_MODULE,
 ];
 /// The nodes the FQN walk takes a name from (`FQN_JS_SCOPE_TYPES`,
-/// `FQN_TS_SCOPE_TYPES`), of which `_js_get_name` names these alone.
-const NAMED_SCOPES: [&str; 5] = [
+/// `FQN_TS_SCOPE_TYPES`), of which `_js_scope_name` names these alone.
+const NAMED_SCOPES: [&str; 8] = [
     sx::CLASS_DECLARATION,
     sx::CLASS,
     sx::FUNCTION_DECLARATION,
+    sx::FUNCTION_EXPRESSION,
+    sx::GENERATOR_FUNCTION,
+    sx::ARROW_FUNCTION,
     sx::METHOD_DEFINITION,
     sx::INTERNAL_MODULE,
 ];
 /// The members repeated per overload (`TS_BODILESS_METHOD_TYPES`).
-const BODILESS_MEMBERS: [&str; 2] = [sx::METHOD_SIGNATURE, sx::ABSTRACT_METHOD_SIGNATURE];
+const BODILESS_MEMBERS: [&str; 3] = [
+    sx::METHOD_SIGNATURE,
+    sx::ABSTRACT_METHOD_SIGNATURE,
+    sx::PROPERTY_SIGNATURE,
+];
 /// Wrappers a value is bound through (`_BINDING_WRAPPER_TYPES`).
 const BINDING_WRAPPERS: [&str; 4] = [
     sx::PARENTHESIZED_EXPRESSION,
@@ -529,8 +540,15 @@ fn held_binding_name(holder: Node<'_>, value: Node<'_>, source: &[u8]) -> Option
     if !holds(holder, sx::FIELD_VALUE, value) {
         return None;
     }
+    // A JavaScript class field keeps its key under `property`; a TypeScript
+    // one and a declarator, under `name`.
+    let field = if holder.kind() == sx::FIELD_DEFINITION {
+        sx::FIELD_PROPERTY
+    } else {
+        sx::FIELD_NAME
+    };
     let name = holder
-        .child_by_field_name(sx::FIELD_NAME)
+        .child_by_field_name(field)
         .filter(|name| name.kind() == sx::IDENTIFIER || name.kind() == sx::PROPERTY_IDENTIFIER)?;
     Some(text(name, source))
 }
@@ -591,7 +609,19 @@ fn js_get_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Op
         | sx::CLASS_DECLARATION
         | sx::METHOD_DEFINITION
         | sx::INTERNAL_MODULE => own_name(node, source),
-        _ => None,
+        _ => named_expression_binding(node, source, ancestry),
+    }
+}
+
+/// `_js_scope_name`: the name a definition inside `node` is found under. A
+/// function value lends the name it is bound to, else its own.
+fn js_scope_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
+    match node.kind() {
+        sx::ARROW_FUNCTION => arrow_binding_name(node, source, ancestry),
+        sx::FUNCTION_EXPRESSION | sx::GENERATOR_FUNCTION => {
+            named_expression_binding(node, source, ancestry).or_else(|| own_name(node, source))
+        }
+        _ => js_get_name(node, source, ancestry),
     }
 }
 
@@ -606,10 +636,8 @@ fn scoped_name_parts<'t>(
     let mut current = start;
     while let Some(here) = current {
         if kind_in(here, &NAMED_SCOPES) {
-            if let Some(name) = js_get_name(here, source, ancestry).filter(|name| !name.is_empty())
-            {
-                parts.push(name);
-            }
+            let name = js_scope_name(here, source, ancestry);
+            parts.extend(name.filter(|name| !name.is_empty()));
         }
         current = ancestry.parent(here);
     }
@@ -635,15 +663,21 @@ pub struct Identity {
 
 /// `_resolve_function_identity` for a named function; None for one with no
 /// name, which pass 2 holds back for its end-of-file flush.
-fn function_identity<'t>(
-    node: Node<'t>,
-    source: &[u8],
-    module_qn: &str,
-    ancestry: &Ancestry<'t>,
-) -> Option<Identity> {
+fn function_identity<'t>(file: &File<'_, 't>, node: Node<'t>) -> Option<Identity> {
+    let (source, ancestry) = (file.reader.source, &file.reader.ancestry);
+    if let Some(member) = file.prototypes.literal_member(node, source, ancestry) {
+        let owner = member
+            .constructor
+            .and_then(|constructor| constructor_qn(file, constructor))
+            .unwrap_or_else(|| qualified(file.module_qn, &[], &member.owner));
+        return Some(Identity {
+            qualified_name: format!("{owner}{DOT}{}", member.key),
+            name: member.key,
+        });
+    }
     if let Some(name) = js_get_name(node, source, ancestry).filter(|name| !name.is_empty()) {
         let parts = scoped_name_parts(ancestry.parent(node), source, ancestry);
-        let qualified_name = qualified(module_qn, &parts, &name);
+        let qualified_name = qualified(file.module_qn, &parts, &name);
         let simple = if name.starts_with(COMPUTED_OPEN) && name.ends_with(COMPUTED_CLOSE) {
             name
         } else {
@@ -660,13 +694,22 @@ fn function_identity<'t>(
     }
     let name = function_name(node, source, ancestry).filter(|name| !name.is_empty())?;
     let qualified_name = nested_parts(node, source, ancestry).map_or_else(
-        || qualified(module_qn, &[], &name),
-        |parts| qualified(module_qn, &parts, &name),
+        || qualified(file.module_qn, &[], &name),
+        |parts| qualified(file.module_qn, &parts, &name),
     );
     Some(Identity {
         qualified_name,
         name,
     })
+}
+
+/// `_js_constructor_qn`: the name a constructor declared in a function is
+/// registered under, else the one it will be.
+fn constructor_qn<'t>(file: &File<'_, 't>, constructor: Node<'t>) -> Option<String> {
+    match file.locations.get(&span(constructor)) {
+        Some(location) => Some(location.qualified_name.clone()),
+        None => function_identity(file, constructor).map(|identity| identity.qualified_name),
+    }
 }
 
 /// `_extract_function_name`: the `name` field's text, else the binding's.
@@ -680,7 +723,9 @@ fn ancestor_function_name<'t>(
     source: &[u8],
     ancestry: &Ancestry<'t>,
 ) -> Option<String> {
-    own_name(node, source).or_else(|| function_name(node, source, ancestry))
+    named_expression_binding(node, source, ancestry)
+        .or_else(|| own_name(node, source))
+        .or_else(|| function_name(node, source, ancestry))
 }
 
 /// `_is_nested_within_class_member`: a member or function between `node`
@@ -784,23 +829,69 @@ fn class_path<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Vec
     parts
 }
 
-/// `_resolve_method_name` for JS/TS: the `name` field's text, else the
-/// field or declarator an arrow or function expression is the value of.
-fn member_name(node: Node<'_>, source: &[u8]) -> Option<String> {
-    if let Some(name) = node.child_by_field_name(sx::FIELD_NAME) {
-        return Some(text(name, source));
+/// `_resolve_method_name` for JS/TS: the field or declarator an arrow or
+/// function expression is the value of, else the `name` field's text.
+fn member_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
+    named_expression_binding(node, source, ancestry)
+        .or_else(|| arrow_binding_name(node, source, ancestry))
+        .or_else(|| {
+            node.child_by_field_name(sx::FIELD_NAME)
+                .map(|name| text(name, source))
+        })
+}
+
+/// `callable_property`: a property declared with a function type, an
+/// optional method's included.
+pub(super) fn callable_property(member: Node<'_>) -> bool {
+    if member.kind() != sx::PROPERTY_SIGNATURE {
+        return false;
     }
-    if node.kind() != sx::ARROW_FUNCTION && node.kind() != sx::FUNCTION_EXPRESSION {
-        return None;
+    let mut annotation = member.child_by_field_name(sx::FIELD_TYPE);
+    while let Some(wrapper) =
+        annotation.filter(|node| kind_in(*node, &[sx::TYPE_ANNOTATION, sx::PARENTHESIZED_TYPE]))
+    {
+        annotation = named_children(wrapper)
+            .into_iter()
+            .find(|child| child.kind() != sx::COMMENT);
     }
-    let parent = node.parent()?;
-    if !holds(parent, sx::FIELD_VALUE, node) {
-        return None;
+    annotation.is_some_and(|node| node.kind() == sx::FUNCTION_TYPE)
+}
+
+/// `named_type_methods`: the methods an interface's body, or the object
+/// types an alias's value is or intersects, declare for the type itself.
+fn named_type_methods(body: Node<'_>) -> Vec<Node<'_>> {
+    let mut methods = Vec::new();
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            sx::INTERSECTION_TYPE | sx::PARENTHESIZED_TYPE => {
+                stack.extend(named_children(node).into_iter().rev());
+            }
+            sx::OBJECT_TYPE | sx::INTERFACE_BODY => {
+                methods.extend(named_children(node).into_iter().filter(|child| {
+                    child.kind() == sx::METHOD_SIGNATURE || callable_property(*child)
+                }));
+            }
+            _ => {}
+        }
     }
-    let name = parent
-        .child_by_field_name(sx::FIELD_NAME)
-        .filter(|name| name.kind() == sx::IDENTIFIER || name.kind() == sx::PROPERTY_IDENTIFIER)?;
-    Some(text(name, source))
+    methods
+}
+
+/// The nodes a class may take its methods from, before those that are not
+/// directly its own are left out: a named type's own signatures, else every
+/// function captured in its body.
+fn declared_methods<'t>(class: Node<'t>, functions: &[Node<'t>]) -> Vec<Node<'t>> {
+    let (field, named_type) = match class.kind() {
+        sx::TYPE_ALIAS_DECLARATION => (sx::FIELD_VALUE, true),
+        sx::INTERFACE_DECLARATION => (sx::FIELD_BODY, true),
+        _ => (sx::FIELD_BODY, false),
+    };
+    match class.child_by_field_name(field) {
+        Some(body) if named_type => named_type_methods(body),
+        Some(body) => body_captures(body, functions).copied().collect(),
+        None => Vec::new(),
+    }
 }
 
 /// `repeats_member_signature`: an overloaded interface or abstract member's
@@ -817,12 +908,18 @@ fn repeats_member_signature(member: Node<'_>, source: &[u8], seen: &mut HashSet<
 
 // --------------------------------------------------- an object's members
 
-/// `is_object_literal_method`: a method written in an object literal.
-pub(super) fn is_object_literal_method(node: Node<'_>) -> bool {
-    node.kind() == sx::METHOD_DEFINITION
-        && node
-            .parent()
-            .is_some_and(|parent| parent.kind() == sx::OBJECT)
+/// `is_object_literal_method`: a method written in an object literal, or a
+/// named function stored under one of its keys.
+pub(super) fn is_object_literal_method<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> bool {
+    match ancestry.parent(node).map(|parent| parent.kind()) {
+        Some(sx::PAIR) => named_expression_binding(node, source, ancestry).is_some(),
+        Some(sx::OBJECT) => node.kind() == sx::METHOD_DEFINITION,
+        _ => false,
+    }
 }
 
 /// `_member_key`: the key a member of an object literal names, a quoted
@@ -1040,28 +1137,68 @@ fn stored_under_name(holder: Node<'_>, value: Node<'_>, source: &[u8]) -> Option
     held_binding_name(holder, value, source)
 }
 
-/// `name_is_body_scoped`: a named function expression stored under another
-/// name, or none, whose name only its own body can call.
-fn name_is_body_scoped(node: Node<'_>, source: &[u8]) -> bool {
-    if node.kind() != sx::FUNCTION_EXPRESSION && node.kind() != sx::GENERATOR_FUNCTION {
-        return false;
-    }
-    let Some(name) = node.child_by_field_name(sx::FIELD_NAME) else {
-        return false;
-    };
+/// The value `node` is once wrapped, and what holds that.
+fn wrapped_value<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> (Node<'t>, Option<Node<'t>>) {
     let mut value = node;
-    let mut holder = node.parent();
+    let mut holder = ancestry.parent(node);
     while let Some(wrapper) = holder.filter(|holder| kind_in(*holder, &BINDING_WRAPPERS)) {
         value = wrapper;
-        holder = wrapper.parent();
+        holder = ancestry.parent(wrapper);
     }
+    (value, holder)
+}
+
+/// `named_expression_binding`: the public name of a named function stored
+/// under a local or a member.
+pub(super) fn named_expression_binding<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Option<String> {
+    if !is_named_expression(node) {
+        return None;
+    }
+    let (value, holder) = wrapped_value(node, ancestry);
+    let holder = holder.filter(|holder| !holds_module_export(*holder, value, source))?;
+    if holder.kind() == sx::FIELD_DEFINITION && holds(holder, sx::FIELD_VALUE, value) {
+        if let Some(property) = holder.child_by_field_name(sx::FIELD_PROPERTY) {
+            return Some(text(property, source));
+        }
+    }
+    if let Some(target) = assignment_target(holder, value) {
+        // Constructor-parented prototype members have a dedicated pass.
+        if !kind_in(target, &[sx::IDENTIFIER, sx::MEMBER_EXPRESSION])
+            || text(target, source).contains(PROTOTYPE)
+        {
+            return None;
+        }
+    }
+    stored_under_name(holder, value, source)
+}
+
+/// Whether `node` is a function expression with a name of its own.
+fn is_named_expression(node: Node<'_>) -> bool {
+    kind_in(node, &[sx::FUNCTION_EXPRESSION, sx::GENERATOR_FUNCTION])
+        && node.child_by_field_name(sx::FIELD_NAME).is_some()
+}
+
+/// `name_is_body_scoped`: a named function expression stored under another
+/// name, or none, whose name only its own body can call.
+fn name_is_body_scoped<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> bool {
+    if !is_named_expression(node) {
+        return false;
+    }
+    let (value, holder) = wrapped_value(node, ancestry);
     let Some(holder) = holder else {
         return true;
     };
-    if holds_module_export(holder, value, source) {
+    if holds_module_export(holder, value, source)
+        || named_expression_binding(node, source, ancestry).is_some_and(|name| !name.is_empty())
+    {
         return false;
     }
-    Some(text(name, source)) != stored_under_name(holder, value, source)
+    decoded(node.child_by_field_name(sx::FIELD_NAME), source)
+        != stored_under_name(holder, value, source)
 }
 
 /// `_mark_object_member`: an object member's mark, and the binding its
@@ -1081,17 +1218,17 @@ pub(super) fn object_member_marks<'t>(
 
 /// `_mark_js_ts_name_scope`: an object member's marks and a body-scoped
 /// name's.
-pub(super) fn name_scope<'t>(
+fn name_scope<'t>(
+    file: &mut File<'_, 't>,
     node: Node<'t>,
     qualified_name: &str,
-    source: &[u8],
-    writes: &mut FileWrites<'t>,
     properties: &mut Properties,
 ) {
-    if is_object_literal_method(node) {
-        object_member_marks(node, qualified_name, source, writes, properties);
+    let (source, ancestry) = (file.reader.source, &file.reader.ancestry);
+    if is_object_literal_method(node, source, ancestry) {
+        object_member_marks(node, qualified_name, source, &mut file.writes, properties);
     }
-    if name_is_body_scoped(node, source) {
+    if name_is_body_scoped(node, source, ancestry) {
         properties.push((IS_BODY_SCOPED_NAME, Value::Bool(true)));
     }
 }
@@ -1187,7 +1324,7 @@ impl Containment {
 /// pass 2 guesses for it; None for one its module holds. Namespaces and
 /// classes are passed over: only a function contains.
 pub(super) fn enclosing_parent<'t>(
-    file: &File<'t, '_>,
+    file: &File<'_, 't>,
     node: Node<'t>,
     qualified_name: &str,
 ) -> Option<(&'static str, String)> {
@@ -1207,7 +1344,7 @@ pub(super) fn enclosing_parent<'t>(
 /// name the function would take, rebuilt from its node, when that is not
 /// the child's own.
 fn enclosing_function<'t>(
-    file: &File<'t, '_>,
+    file: &File<'_, 't>,
     function: Node<'t>,
     qualified_name: &str,
 ) -> Option<(&'static str, String)> {
@@ -1225,7 +1362,7 @@ fn enclosing_function<'t>(
         Kind::Function
     };
     let source = file.reader.source;
-    let identity = function_identity(function, source, file.module_qn, ancestry)
+    let identity = function_identity(file, function)
         .unwrap_or_else(|| anonymous_identity(function, source, file.module_qn, ancestry));
     (identity.qualified_name != qualified_name).then(|| (label.label(), identity.qualified_name))
 }
@@ -1261,6 +1398,7 @@ pub struct File<'r, 't> {
     pub locations: HashMap<Span, Location>,
     pub rows: Vec<NodeRow>,
     pub writes: FileWrites<'t>,
+    pub prototypes: Prototypes<'t>,
     pub deferred: Vec<(Node<'t>, Identity)>,
     pub classes: Vec<parents::ClassParents>,
     /// How many registrations the file had made when each class's parents
@@ -1276,7 +1414,15 @@ pub struct File<'r, 't> {
     pub pending: Pending,
 }
 
-impl File<'_, '_> {
+impl<'t> File<'_, 't> {
+    /// Whether a literal written to a constructor's prototype holds `node`
+    /// (`prototypes.literal_member`).
+    pub fn is_prototype_member(&self, node: Node<'t>) -> bool {
+        self.prototypes
+            .literal_member(node, self.reader.source, &self.reader.ancestry)
+            .is_some()
+    }
+
     /// `function_locations[span] = location`.
     pub fn locate(&mut self, node: Node<'_>, kind: Kind, qualified_name: &str) {
         self.locations.insert(
@@ -1370,6 +1516,7 @@ pub fn extract<'r>(
         locations: HashMap::new(),
         rows: vec![NodeRow::new(MODULE, module_qn, module)],
         writes: FileWrites::new(root),
+        prototypes: Prototypes::default(),
         deferred: Vec::new(),
         classes: Vec::new(),
         class_marks: Vec::new(),
@@ -1453,9 +1600,7 @@ fn functions<'t>(file: &mut File<'_, 't>, captures: &Captures<'t>, folded: &Hash
         {
             continue;
         }
-        let Some(identity) =
-            function_identity(*node, source, file.module_qn, &file.reader.ancestry)
-        else {
+        let Some(identity) = function_identity(file, *node) else {
             let identity = anonymous_identity(*node, source, file.module_qn, &file.reader.ancestry);
             file.deferred.push((*node, identity));
             continue;
@@ -1475,15 +1620,19 @@ pub(super) fn register_function<'t>(file: &mut File<'_, 't>, node: Node<'t>, ide
         Kind::Function,
     );
     let mut properties = props::function(node, &identity.name, &file.reader);
-    name_scope(
-        node,
-        &name,
-        file.reader.source,
-        &mut file.writes,
-        &mut properties,
-    );
+    let member = file.is_prototype_member(node);
+    if member {
+        props::unexport(&mut properties);
+    }
+    name_scope(file, node, &name, &mut properties);
     file.locate(node, Kind::Function, &name);
-    let containment = Containment::of(enclosing_parent(file, node, &name));
+    let containment = match name.rsplit_once(DOT) {
+        Some((constructor, _)) if member => Containment::Deferred {
+            qualified_name: constructor.to_owned(),
+            fallback: None,
+        },
+        _ => Containment::of(enclosing_parent(file, node, &name)),
+    };
     file.push(
         NodeRow::new(Kind::Function.label(), &name, properties),
         containment,
@@ -1518,19 +1667,16 @@ fn members<'t>(
     functions: &[Node<'t>],
     folded: &HashSet<usize>,
 ) {
-    let Some(body) = class.child_by_field_name(sx::FIELD_BODY) else {
-        return;
-    };
     let source = file.reader.source;
     let mut seen = HashSet::new();
-    for member in body_captures(body, functions) {
+    for member in declared_methods(class, functions) {
         if folded.contains(&member.start_byte())
-            || !belongs_directly(*member, class)
-            || repeats_member_signature(*member, source, &mut seen)
+            || !belongs_directly(member, class)
+            || repeats_member_signature(member, source, &mut seen)
         {
             continue;
         }
-        let Some(member_name) = member_name(*member, source) else {
+        let Some(member_name) = member_name(member, source, &file.reader.ancestry) else {
             continue;
         };
         let start = member.start_position();
@@ -1538,7 +1684,7 @@ fn members<'t>(
         let name = file
             .names
             .register(&natural, start.row + 1, start.column, Kind::Method);
-        let properties: Properties = props::method(*member, &member_name, &file.reader);
+        let properties: Properties = props::method(member, &member_name, &file.reader);
         let container = Containment::Member {
             label: file.names.container_kind(class_qn, kind).label(),
             qualified_name: class_qn.to_owned(),
@@ -1547,8 +1693,8 @@ fn members<'t>(
             NodeRow::new(Kind::Method.label(), &name, properties),
             container,
         );
-        let declared = facts::callable(*member, source, file.groups);
+        let declared = facts::callable(member, source, file.groups);
         file.declare(Kind::Method, &name, declared);
-        file.locate(*member, Kind::Method, &name);
+        file.locate(member, Kind::Method, &name);
     }
 }

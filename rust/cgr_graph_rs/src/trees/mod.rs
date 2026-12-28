@@ -142,7 +142,17 @@ pub fn kind(node: Node) -> &'static [u8] {
 
 /// One node as `describe` reports it: its symbol, type, named flag, byte
 /// range, start and end points (row, column), child count and field name.
-pub type Described = (u16, String, bool, usize, usize, (usize, usize), (usize, usize), usize, Option<String>);
+pub type Described = (
+    u16,
+    String,
+    bool,
+    usize,
+    usize,
+    (usize, usize),
+    (usize, usize),
+    usize,
+    Option<String>,
+);
 
 /// Every node under `root`, `root` first, in a cursor's pre-order, as this
 /// runtime reads it: what `codebase_rag/parsers/native_trees.py`'s
@@ -204,7 +214,13 @@ pub struct Preorder<'t> {
 
 impl<'t> Preorder<'t> {
     pub fn new(root: Node<'t>) -> Preorder<'t> {
-        Preorder { cursor: root.walk(), depth: 0, started: false, descend: true, done: false }
+        Preorder {
+            cursor: root.walk(),
+            depth: 0,
+            started: false,
+            descend: true,
+            done: false,
+        }
     }
 
     /// Leave the children of the node `next` returned last unvisited.
@@ -281,7 +297,12 @@ const CLOSE: &[u8] = b"\x02";
 
 /// `anchor_hash(definition, decorators)`: the versioned SHA-256 of the
 /// definition's named-node tree with leaf text, decorators first.
-pub fn anchor_hash(definition: Node, decorators: &[String], source: Source, rules: &Rules) -> String {
+pub fn anchor_hash(
+    definition: Node,
+    decorators: &[String],
+    source: Source,
+    rules: &Rules,
+) -> String {
     let mut digest = Sha256::new();
     for decorator in decorators {
         Digest::update(&mut digest, decorator.as_bytes());
@@ -401,7 +422,10 @@ fn token<'r>(node: Node, rules: &'r Rules) -> Option<&'r [u8]> {
         return Some(&rules.id_token);
     }
     if rules.lit_extras.contains(node_type)
-        || rules.lit_substrings.iter().any(|marker| contains(node_type, marker))
+        || rules
+            .lit_substrings
+            .iter()
+            .any(|marker| contains(node_type, marker))
     {
         return Some(&rules.lit_token);
     }
@@ -414,7 +438,10 @@ fn is_leaf_token(token: &[u8], rules: &Rules) -> bool {
 
 fn is_block_parent(token: &[u8], rules: &Rules) -> bool {
     rules.block_extras.contains(token)
-        || rules.block_substrings.iter().any(|marker| contains(token, marker))
+        || rules
+            .block_substrings
+            .iter()
+            .any(|marker| contains(token, marker))
 }
 
 /// `AST_FP_DIGEST_SIZE`, which `python::rules_from` checks the constant
@@ -440,7 +467,12 @@ impl Frame {
         let mut hasher = NodeHasher::new();
         Digest::update(&mut hasher, token);
         Digest::update(&mut hasher, &rules.hash_open);
-        Frame { hasher, count: 1, branch_root, block_parent: is_block_parent(token, rules) }
+        Frame {
+            hasher,
+            count: 1,
+            branch_root,
+            block_parent: is_block_parent(token, rules),
+        }
     }
 
     fn close(mut self, rules: &Rules) -> Closed {
@@ -482,7 +514,11 @@ fn fingerprint_subtree(body: Node, rules: &Rules) -> Option<Fingerprint> {
             let (digest, node_count, _) = closed;
             let mut branch_fingerprints: Vec<String> = branches.iter().map(|d| hex(d)).collect();
             branch_fingerprints.sort();
-            return Some(Fingerprint { fingerprint: hex(&digest), node_count, branch_fingerprints });
+            return Some(Fingerprint {
+                fingerprint: hex(&digest),
+                node_count,
+                branch_fingerprints,
+            });
         }
         fold(closed, &mut stack, &mut branches, rules);
         at_child = cursor.goto_next_sibling();

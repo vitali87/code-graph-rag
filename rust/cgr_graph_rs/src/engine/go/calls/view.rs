@@ -19,7 +19,9 @@ use crate::engine::go::link::strip_dup_marker;
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
 
-use super::resolve::{free_functions, protocol_impls, FreeFunctions};
+use super::resolve::{
+    file_package, free_functions, one_declaration, protocol_impls, FreeFunctions,
+};
 use super::CallInputs;
 
 pub(crate) const DOT: char = '.';
@@ -91,6 +93,9 @@ pub struct View<'a> {
     /// that asks and read by every file after (`free_functions`,
     /// `protocol_impls`).
     free_functions: OnceLock<FreeFunctions>,
+    /// The types of each name by package, and the one type a name is there.
+    types_named: PerKey<HashMap<String, Vec<String>>>,
+    one_types: PerKey<Option<String>>,
     protocol_impls: OnceLock<HashMap<String, String>>,
 }
 
@@ -118,6 +123,8 @@ pub struct Named<'a> {
     /// Whether a function or a method holds it.
     pub nested: bool,
     pub method: bool,
+    /// The package a method's file is in; a function needs none here.
+    pub package: Option<Box<str>>,
 }
 
 /// Each name or package whose list of names a run read, once per read: the
@@ -219,6 +226,8 @@ impl<'a> View<'a> {
                 .collect(),
             decided: Mutex::new(HashMap::new()),
             free_functions: OnceLock::new(),
+            types_named: PerKey::default(),
+            one_types: PerKey::default(),
             protocol_impls: OnceLock::new(),
         }
     }
@@ -226,6 +235,45 @@ impl<'a> View<'a> {
     /// Go's free functions by package and name, with their first results.
     pub fn free_functions(&self) -> &FreeFunctions {
         self.free_functions.get_or_init(|| free_functions(self))
+    }
+
+    /// The one type `name` a package's files that `admits` lets through
+    /// declare (`_go_one_type`). Kept by `key`, which holds all it depends
+    /// on, with every type of a name by its package: a call into N files that
+    /// each return an N times declared type asked N times about each.
+    pub fn one_type(
+        &self,
+        key: &str,
+        package_qn: &str,
+        name: &str,
+        labels: &[Label],
+        admits: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let cell = once_per_key(&self.one_types, key);
+        cell.get_or_init(|| {
+            let types = once_per_key(&self.types_named, name);
+            let packages = types.get_or_init(|| {
+                #[cfg(test)]
+                LISTS_READ.lock().unwrap().push(format!("type {name}"));
+                let mut packages: HashMap<String, Vec<String>> = HashMap::new();
+                for qn in self.ending_with(name) {
+                    if self.label(&qn).is_some_and(|label| labels.contains(&label)) {
+                        let package = file_package(self, container_of_or_empty(&qn));
+                        packages.entry(package).or_default().push(qn);
+                    }
+                }
+                packages
+            });
+            let declared: Vec<String> = packages
+                .get(package_qn)
+                .into_iter()
+                .flatten()
+                .filter(|qn| admits(container_of_or_empty(qn)))
+                .cloned()
+                .collect();
+            one_declaration(&declared, &self.declaration_variants)
+        })
+        .clone()
     }
 
     /// The protocol each class implements by name.
@@ -285,14 +333,19 @@ impl<'a> View<'a> {
             #[cfg(test)]
             LISTS_READ.lock().unwrap().push(name.to_owned());
             self.named(name)
-                .map(|qualified_name| Named {
-                    qualified_name,
-                    go: self.module_is_go(qualified_name),
-                    nested: matches!(
-                        self.label(container_of_or_empty(qualified_name)),
-                        Some(Label::Function | Label::Method)
-                    ),
-                    method: self.label(qualified_name) == Some(Label::Method),
+                .map(|qualified_name| {
+                    let method = self.label(qualified_name) == Some(Label::Method);
+                    let module = method.then(|| self.module_of(qualified_name)).flatten();
+                    Named {
+                        qualified_name,
+                        go: self.module_is_go(qualified_name),
+                        nested: matches!(
+                            self.label(container_of_or_empty(qualified_name)),
+                            Some(Label::Function | Label::Method)
+                        ),
+                        method,
+                        package: module.map(|module| file_package(self, module).into()),
+                    }
                 })
                 .collect()
         });
@@ -425,6 +478,15 @@ impl<'a> View<'a> {
         self.index.go.field_types.get(class_qn)
     }
 
+    /// The type an alias is written for.
+    pub fn aliased(&self, qn: &str) -> Option<&String> {
+        self.index.go.aliases.get(qn)
+    }
+
+    pub fn struct_embeds(&self, qn: &str) -> Option<&Vec<String>> {
+        self.index.go.struct_embeds.get(qn)
+    }
+
     /// The modules in a module's folder, the module's own included
     /// (`_package_modules`).
     pub fn folder_modules(&self, module_qn: &str) -> &[String] {
@@ -447,6 +509,18 @@ impl<'a> View<'a> {
             }
             probe = container_of(probe);
         }
+    }
+
+    /// The module a definition stands in.
+    pub fn module_of<'n>(&self, qn: &'n str) -> Option<&'n str> {
+        let mut probe = qn;
+        while let Some(at) = probe.rfind(DOT) {
+            probe = &probe[..at];
+            if self.index.modules.contains_key(probe) {
+                return Some(probe);
+            }
+        }
+        None
     }
 
     /// `_definition_language(qn, module_qn) == GO`.

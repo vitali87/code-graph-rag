@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator, Mapping
 from functools import cache, lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from tree_sitter import QueryCursor
 
@@ -18,6 +18,7 @@ from ...constants import (
     TS_PY_IDENTIFIER,
 )
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType
+from ..param_slots import is_comment_node
 from ..utils import (
     _latest_first,
     _star_binds,
@@ -35,6 +36,23 @@ if TYPE_CHECKING:
 # What a name a star import binds may be, for a caller that names no kinds.
 _PYTHON_CLASS_KINDS = frozenset({NodeType.CLASS})
 _LITERAL_RECEIVER_START = re.compile("(?:[rRbBuUfF]{1,2})?[\"']|[\\[{(0-9]")
+
+
+class AssignmentScope(NamedTuple):
+    """The class or module whose `self.x = ...` writes were read, by its place.
+
+    A key with its node would keep the whole syntax tree alive for as long as
+    the answer. A module of one class can span the same bytes as that class, so
+    the kind of node is part of the key."""
+
+    module_qn: str
+    node_type: str
+    start_byte: int
+    end_byte: int
+
+
+def assignment_scope(node: Node, module_qn: str) -> AssignmentScope:
+    return AssignmentScope(module_qn, node.type, node.start_byte, node.end_byte)
 
 
 def python_literal_type(
@@ -91,6 +109,29 @@ def module_binds_name(
     )
 
 
+def literal_element_type(node: Node) -> str | None:
+    """A literal of like constructors. One unknown element makes the
+    whole sequence unsuitable for an exact receiver binding."""
+    if node.type not in cs.PY_ITERABLE_LITERALS:
+        return None
+    element = None
+    for child in node.named_children:
+        if child.type == cs.TS_COMMENT:
+            continue
+        constructor = child.child_by_field_name(cs.FIELD_FUNCTION)
+        if (
+            child.type != cs.TS_PY_CALL
+            or constructor is None
+            or constructor.type != cs.TS_PY_IDENTIFIER
+            or not (name := safe_decode_text(constructor))
+            or not name[0].isupper()
+            or (element is not None and name != element)
+        ):
+            return None
+        element = name
+    return element
+
+
 def unshadowed_literal_type(
     node: Node,
     module_qn: str,
@@ -111,6 +152,22 @@ def unshadowed_literal_type(
     ):
         return None
     return builtin
+
+
+def annotated_name_qn(spelling: str, import_map: Mapping[str, str]) -> str:
+    """The qualified name a dotted name in an annotation stands for, by the
+    module's imports; as spelled when it imports none of it.
+
+    `import collections.abc` maps `collections` to `collections.abc`, so the
+    segments the import's target ends in are not repeated:
+    `collections.abc.Iterator`, not `collections.abc.abc.Iterator`.
+    """
+    head, *rest = spelling.split(SEPARATOR_DOT)
+    if (resolved := import_map.get(head)) is None:
+        return spelling
+    while rest and resolved.endswith(f"{SEPARATOR_DOT}{rest[0]}"):
+        rest = rest[1:]
+    return SEPARATOR_DOT.join([resolved, *rest])
 
 
 @lru_cache(maxsize=4096)
@@ -200,13 +257,10 @@ def resolve_dotted_class(
         return None
     import_mapping = import_processor.import_mapping
     own_class = f"{module_qn}{SEPARATOR_DOT}{head}"
-    pkg_roots = import_processor.python_dotted_package_roots.get(module_qn)
     bases = (
         [own_class]
         if own_class_rebinds
-        else dotted_head_bases(
-            head, module_qn, import_mapping.get(module_qn, {}), pkg_roots
-        )
+        else dotted_head_bases(head, module_qn, import_mapping.get(module_qn, {}))
     )
     for base in bases:
         qn = follow_reexports(
@@ -221,27 +275,12 @@ def resolve_dotted_class(
 
 
 def dotted_head_bases(
-    head: str,
-    module_qn: str,
-    import_map: dict[str, str],
-    pkg_roots: Mapping[str, str] | None = None,
+    head: str, module_qn: str, import_map: dict[str, str]
 ) -> Iterator[str]:
-    """What the first name of a dotted path can refer to, most specific first.
-
-    `import pkg._client` binds `pkg` to the package root even though the
-    import map records `pkg -> <project>.pkg._client`, so when `pkg_roots`
-    knows the package root for an unaliased dotted import it is used directly
-    rather than the child submodule (CodeRabbit, PR #4032).
-    """
+    """What the first name of a dotted path can refer to: the module's import
+    of it (`import pkg._client` binds `pkg`), then a name of its own."""
     if target := import_map.get(head):
-        if pkg_roots and (root := pkg_roots.get(head)):
-            yield root
-        else:
-            yield target
-            parts = target.split(SEPARATOR_DOT)
-            for end in range(len(parts) - 1, 0, -1):
-                if parts[end - 1] == head:
-                    yield SEPARATOR_DOT.join(parts[:end])
+        yield target
     yield f"{module_qn}{SEPARATOR_DOT}{head}"
 
 
@@ -535,6 +574,12 @@ def external_class_members(qualified_name: str) -> frozenset[str] | None:
     return frozenset(dir(base)) if isinstance(base, type) else None
 
 
+def external_class_may_bind(qualified_name: str, name: str) -> bool:
+    """Whether a class the graph holds nothing for may have a member `name`."""
+    members = external_class_members(qualified_name)
+    return members is None or name in members
+
+
 def _stdlib_class(qualified_name: str) -> type | None:
     import importlib
     import sys
@@ -715,6 +760,103 @@ def annotated_arguments(node: Node) -> list[Node]:
     if not arguments or safe_decode_text(head) not in cs.PY_ANNOTATED_NAMES:
         return []
     return arguments
+
+
+def comprehension_clauses(caller: Node) -> dict[int, tuple[Node, ...]]:
+    """Index what binds names around each call, outermost first, in one
+    downward walk: the visible for clauses, and the lambdas it is written in.
+
+    Node.parent searches from the root. Walking up from every receiver
+    repeatedly traverses long call chains even outside comprehensions.
+    """
+    sites: dict[int, tuple[Node, ...]] = {}
+    stack: list[tuple[Node, tuple[Node, ...]]] = [(caller, ())]
+    while stack:
+        node, visible = stack.pop()
+        if node.type == cs.TS_PY_FUNCTION_DEFINITION:
+            visible = ()
+        if visible and node.type == TS_PY_CALL:
+            sites[node.id] = visible
+        if node.type in cs.PY_COMPREHENSION_TYPES:
+            stack.extend(_comprehension_parts(node, visible))
+        elif node.type == cs.TS_PY_LAMBDA:
+            stack.extend(_lambda_parts(node, visible))
+        else:
+            stack.extend((child, visible) for child in node.named_children)
+    return sites
+
+
+def _comprehension_parts(
+    comprehension: Node, visible: tuple[Node, ...]
+) -> Iterator[tuple[Node, tuple[Node, ...]]]:
+    """Each part of a comprehension with the bindings it sees.
+
+    The body comes first in the source but runs after every clause. An
+    iterable or filter sees only the targets introduced before it.
+    """
+    body = comprehension.child_by_field_name(cs.FIELD_BODY)
+    for child in comprehension.named_children:
+        if child == body:
+            continue
+        yield child, visible
+        if child.type == cs.TS_PY_FOR_IN_CLAUSE:
+            visible += (child,)
+    if body is not None:
+        yield body, visible
+
+
+def _lambda_parts(
+    function: Node, visible: tuple[Node, ...]
+) -> Iterator[tuple[Node, tuple[Node, ...]]]:
+    """A lambda's defaults, which run around it, and its body, which sees its
+    parameters over everything it captures."""
+    body = function.child_by_field_name(cs.FIELD_BODY)
+    for child in function.named_children:
+        yield child, (*visible, function) if child == body else visible
+
+
+def first_parameter(function: Node) -> Node | None:
+    """A def's first parameter, past a `# pylint: ...` after the bracket."""
+    parameters = function.child_by_field_name(cs.FIELD_PARAMETERS)
+    return next(
+        (
+            parameter
+            for parameter in (parameters.named_children if parameters else ())
+            if not is_comment_node(parameter)
+        ),
+        None,
+    )
+
+
+def lambda_parameter(function: Node, name: str) -> Node | None:
+    """The parameter by which a lambda binds `name`."""
+    parameters = function.child_by_field_name(cs.FIELD_PARAMETERS)
+    for parameter in parameters.named_children if parameters is not None else ():
+        # `x=default` binds its `name`; `x`, `*xs` and `**kw` what they are.
+        target = parameter.child_by_field_name(cs.FIELD_NAME) or parameter
+        if any(safe_decode_text(node) == name for node in pattern_names(target)):
+            return parameter
+    return None
+
+
+def pattern_names(target: Node) -> Iterator[Node]:
+    """The identifiers a binding target binds: itself, or every one inside a
+    pattern; nothing for an attribute or subscript target."""
+    if target.type == TS_PY_IDENTIFIER:
+        yield target
+    elif target.type in cs.PY_BINDING_PATTERN_TYPES:
+        for child in target.named_children:
+            yield from pattern_names(child)
+
+
+def binds_around_call(binder: Node, name: str) -> bool:
+    """Whether a `for` clause or lambda of `comprehension_clauses` binds `name`."""
+    if binder.type == cs.TS_PY_LAMBDA:
+        return lambda_parameter(binder, name) is not None
+    target = binder.child_by_field_name(cs.TS_FIELD_LEFT)
+    return target is not None and any(
+        safe_decode_text(node) == name for node in pattern_names(target)
+    )
 
 
 def unrun_annotation_spans(

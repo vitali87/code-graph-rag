@@ -115,7 +115,7 @@ from collections.abc import (
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import ClassVar, NamedTuple
+from typing import ClassVar, NamedTuple, overload
 
 from loguru import logger
 
@@ -131,6 +131,8 @@ from .engine_frame import (
     ModuleClaim,
     RawGoCaller,
     RawGoConstraint,
+    RawGoDefinitionLink,
+    RawGoDefinitionRow,
     RawGoImport,
     RawGoMemberType,
     RawGoSlotDefinition,
@@ -367,6 +369,7 @@ def go_read(
     rows_paths: Collection[str] | None = None,
     parameters: bool = False,
     fields: bool = False,
+    constants: bool = False,
 ) -> GoReadHandle:
     """The run's Go files of `paths` (from the root, in walk order) read and
     extracted on the engine's pool before pass 2, for `go_index` to fold at
@@ -384,6 +387,7 @@ def go_read(
         rules=tree_rules() if definition_props else None,
         rows_paths=None if rows_paths is None else sorted(rows_paths),
         members=(parameters, fields),
+        constant_limit=cs.CONSTANT_VALUE_MAX_CHARS if constants else None,
     )
 
 
@@ -500,6 +504,7 @@ class GoRecords(NamedTuple):
     locations: FunctionLocations
     return_types: MutableMapping[str, str]
     field_types: MutableMapping[str, dict[str, str]]
+    struct_embeds: MutableMapping[str, tuple[str, ...]]
     registry: FunctionRegistryTrie
 
 
@@ -513,7 +518,7 @@ def hand_back_records(
     handle records none of them."""
     if not hasattr(held, cs.EG_RUST_GO_RECORDS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    locations, returns, fields, params = held.go_records()
+    locations, returns, fields, params, struct_embeds = held.go_records()
     for module_qn in go_modules:
         into.locations.drop_module(module_qn)
     for key, (label, qn, container) in locations:
@@ -521,6 +526,8 @@ def hand_back_records(
     into.return_types.update(returns)
     for qn, found in fields:
         into.field_types[qn] = dict(found)
+    for qn, types in struct_embeds:
+        into.struct_embeds[qn] = tuple(types)
     for qn, found in params:
         into.registry.mark_callable_params(qn, dict(found))
 
@@ -553,6 +560,43 @@ def _identifier(raw: RawNodeId) -> NodeIdentifier:
     return (cs.NodeLabel(label), key, value)
 
 
+@dataclass(frozen=True, slots=True)
+class _AsRead[Held, Row](Sequence[Row]):
+    """The engine's rows, each made a `Row` when it is read and not before:
+    the engine holds a whole repository's in a fraction of what they take as
+    Python objects."""
+
+    raw: Sequence[Held]
+    made: Callable[[Held], Row]
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    @overload
+    def __getitem__(self, index: int) -> Row: ...
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[Row]: ...
+    def __getitem__(self, index: int | slice) -> Row | Sequence[Row]:
+        if isinstance(index, slice):
+            return [self[at] for at in range(*index.indices(len(self)))]
+        return self.made(self.raw[index])
+
+
+def _definition_row(raw: RawGoDefinitionRow) -> GoDefinitionRow:
+    label, qualified_name, properties = raw
+    return GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
+
+
+def _definition_link(raw: RawGoDefinitionLink) -> GoDefinitionLink:
+    start, rel_type, end, properties = raw
+    return GoDefinitionLink(
+        _identifier(start),
+        cs.RelationshipType(rel_type),
+        _identifier(end),
+        None if properties is None else dict(properties),
+    )
+
+
 def go_definition_rows(
     held: GoIndexHandle,
     paths: Sequence[str],
@@ -578,19 +622,8 @@ def go_definition_rows(
     return [
         GoDefinitionRows(
             path,
-            [
-                GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
-                for label, qualified_name, properties in nodes
-            ],
-            [
-                GoDefinitionLink(
-                    _identifier(start),
-                    cs.RelationshipType(rel_type),
-                    _identifier(end),
-                    None if properties is None else dict(properties),
-                )
-                for start, rel_type, end, properties in links
-            ],
+            _AsRead(nodes, _definition_row),
+            _AsRead(links, _definition_link),
             digest,
         )
         for (path, nodes, links), digest in zip(found, digests, strict=True)

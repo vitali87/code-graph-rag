@@ -63,6 +63,7 @@ class FunctionRegistryTrie:
         "_twin_languages",
         "_properties",
         "_property_names",
+        "_python_accessors",
         "_setters",
         "_setter_names",
         "_statics",
@@ -85,6 +86,8 @@ class FunctionRegistryTrie:
         "_internal_linkage",
         "_same_definition",
         "_languages",
+        "_sources",
+        "_by_source",
         "_language",
         "_family",
     )
@@ -117,6 +120,7 @@ class FunctionRegistryTrie:
         self._twin_languages: dict[QualifiedName, set[cs.SupportedLanguage | None]] = {}
         self._properties: set[QualifiedName] = set()
         self._property_names: set[str] = set()
+        self._python_accessors: dict[QualifiedName, str] = {}
         self._setters: set[QualifiedName] = set()
         self._setter_names: set[str] = set()
         self._statics: set[QualifiedName] = set()
@@ -167,6 +171,11 @@ class FunctionRegistryTrie:
         # languages: a Python method under a Go module's name takes `@line`
         # beside Go's function, but it is no duplicate of it (issue #3954).
         self._languages: dict[QualifiedName, cs.SupportedLanguage] = {}
+        # Direct registrations do not have tree-sitter spans. Keep their
+        # source beside the registry entry so a watch sweep consults only the
+        # names it might remove, including names held by several files.
+        self._sources: dict[QualifiedName, set[str]] = {}
+        self._by_source: dict[str, set[QualifiedName]] = {}
         # The language whose definitions are being registered and whose
         # calls resolved, with its family, while `in_language` holds.
         self._language: cs.SupportedLanguage | None = None
@@ -222,6 +231,32 @@ class FunctionRegistryTrie:
             self._languages.get(qualified_name),
         )
         return any(language is None or language in family for language in languages)
+
+    def register_source(self, qualified_name: QualifiedName, path: str) -> None:
+        self._sources.setdefault(qualified_name, set()).add(path)
+        self._by_source.setdefault(path, set()).add(qualified_name)
+
+    def sources(self, qualified_name: QualifiedName) -> frozenset[str]:
+        return frozenset(self._sources.get(qualified_name, ()))
+
+    def sourced_names(self) -> KeysView[QualifiedName]:
+        """Names that still have at least one direct registration."""
+        return self._sources.keys()
+
+    def withdraw_source(self, path: str) -> set[QualifiedName]:
+        """Withdraw only this file's claims, including out-of-line definitions."""
+        names = self._by_source.pop(path, set())
+        for name in names:
+            paths = self._sources[name]
+            paths.discard(path)
+            if not paths:
+                del self._sources[name]
+        return names
+
+    def clear_sources(self) -> None:
+        """Start a new definition pass. A watch event keeps the last pass."""
+        self._sources.clear()
+        self._by_source.clear()
 
     def mark_language(
         self, qualified_name: QualifiedName, language: cs.SupportedLanguage
@@ -287,6 +322,40 @@ class FunctionRegistryTrie:
 
     def property_names(self) -> set[str]:
         return self._property_names
+
+    def mark_python_accessor(
+        self, qualified_name: QualifiedName, decorators: Iterable[str]
+    ) -> None:
+        # A property's variants have the same name. The decorator, not
+        # the order the graph restores the definitions in, names the role.
+        for decorator in decorators:
+            owner, _, role = decorator.removeprefix(cs.DECORATOR_AT).rpartition(
+                cs.SEPARATOR_DOT
+            )
+            if role in cs.PY_PROPERTY_ACCESSOR_ATTRS and owner.rsplit(
+                cs.SEPARATOR_DOT, 1
+            )[-1] == self._natural_leaf(qualified_name):
+                self.mark_property(qualified_name)
+                self._python_accessors[qualified_name] = role
+                return
+
+    def python_property_target(
+        self, qualified_name: QualifiedName, role: str
+    ) -> QualifiedName | None:
+        # In source order, as definitions can arrive in another one during
+        # rehydration. @x.getter replaces the getter but leaves its setter
+        # intact, while a new @property, or a plain def, starts again.
+        roles: dict[str, QualifiedName] = {}
+        for variant in sorted(
+            self.variants(qualified_name),
+            key=lambda name: qn_markers.marker_position(name) or (0, 0),
+        ):
+            accessor = self._python_accessors.get(variant)
+            if accessor is None:
+                roles.clear()
+            if accessor is not None or self.is_property(variant):
+                roles[accessor or cs.PY_PROPERTY_GETTER] = variant
+        return roles.get(role)
 
     def mark_setter(self, qualified_name: QualifiedName) -> None:
         self._setters.add(qualified_name)
@@ -839,6 +908,20 @@ class FunctionRegistryTrie:
         if not any(self._natural_leaf(m) == natural_simple for m in marks):
             names.discard(natural_simple)
 
+    def _forget_duplicate(self, qualified_name: QualifiedName) -> None:
+        for natural, bucket in list(self._duplicates.items()):
+            if qualified_name in bucket:
+                bucket.remove(qualified_name)
+                if len(bucket) <= 1:
+                    self._duplicates.pop(natural, None)
+
+    def _forget_sources(self, qualified_name: QualifiedName) -> None:
+        for path in self._sources.pop(qualified_name, ()):
+            names = self._by_source[path]
+            names.discard(qualified_name)
+            if not names:
+                del self._by_source[path]
+
     def __delitem__(self, qualified_name: QualifiedName) -> None:
         if qualified_name not in self._entries:
             return
@@ -856,17 +939,14 @@ class FunctionRegistryTrie:
         self._variant_origins.pop(qualified_name, None)
         self._overloads.pop(qualified_name, None)
         self._declared_overloads.discard(qualified_name)
-        for natural, bucket in list(self._duplicates.items()):
-            if qualified_name in bucket:
-                bucket.remove(qualified_name)
-                if len(bucket) <= 1:
-                    self._duplicates.pop(natural, None)
+        self._forget_duplicate(qualified_name)
         simple_name = qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
 
         natural_simple = self._natural_leaf(qualified_name)
         self._drop_indexed_mark(
             qualified_name, natural_simple, self._properties, self._property_names
         )
+        self._python_accessors.pop(qualified_name, None)
         self._statics.discard(qualified_name)
         self._drop_indexed_mark(
             qualified_name, natural_simple, self._setters, self._setter_names
@@ -880,6 +960,7 @@ class FunctionRegistryTrie:
         self._internal_linkage.pop(qualified_name, None)
         self._callable_params.pop(qualified_name, None)
         self._languages.pop(qualified_name, None)
+        self._forget_sources(qualified_name)
         self._forget_same_definition(qualified_name)
 
         self._invalidate_ending_with_cache(simple_name)

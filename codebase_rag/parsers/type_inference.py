@@ -17,17 +17,20 @@ from ..types_defs import (
     SimpleNameLookup,
     SpanBinding,
 )
+from ..utils.qn_markers import strip_dup_marker
 from .cpp import CppTypeInferenceEngine
 from .csharp.type_inference import CSharpTypeInferenceEngine
 from .csharp_frontend import CallSiteKey
 from .dart.type_inference import DartTypeInferenceEngine
+from .dart.utils import dart_member_signature, dart_return_type_name
 from .frontends.protocol import ResolvedCallSite
 from .go import GoTypeInferenceEngine
 from .go import type_inference as go_ti
 from .go import utils as go_utils
+from .go.interfaces import GoMethodSpec
 from .import_processor import ImportProcessor
 from .java import JavaTypeInferenceEngine
-from .js_ts import JsTypeInferenceEngine
+from .js_ts import JsTypeInferenceEngine, prototypes
 from .js_ts import utils as js_ts_utils
 from .lua import LuaTypeInferenceEngine
 from .py import PythonTypeInferenceEngine, resolve_class_name
@@ -35,6 +38,7 @@ from .py.ast_analyzer import names_bound_more_than_once, own_scope_names
 from .rs import RustTypeInferenceEngine
 from .rs import utils as rs_utils
 from .rs.type_inference import is_constructor_guess
+from .semantic_call_join import module_qn_for_rel_file
 from .utils import (
     follow_reexports,
     function_span_key,
@@ -281,6 +285,8 @@ class TypeInferenceEngine:
         "rust_variant_payload_types",
         "method_return_types",
         "go_function_return_types",
+        "go_methods",
+        "go_struct_embeds",
         "go_package_names",
         "go_declaration_variants",
         "go_call_sites",
@@ -317,6 +323,10 @@ class TypeInferenceEngine:
         "_go_type_inference",
         "_go_free_fn_index",
         "_go_free_fn_index_size",
+        "_go_types_named",
+        "_go_one_types",
+        "_go_types_size",
+        "_go_file_aliases",
         "_rust_type_inference",
         "_cpp_type_inference",
         "_dart_type_inference",
@@ -330,7 +340,7 @@ class TypeInferenceEngine:
     )
 
     def __init__(
-        self,
+        self,  # NOSONAR
         import_processor: ImportProcessor,
         function_registry: FunctionRegistryTrieProtocol,
         repo_path: Path,
@@ -347,6 +357,7 @@ class TypeInferenceEngine:
         method_return_types: dict[str, str] | None = None,
         go_function_return_types: dict[str, str] | None = None,
         go_package_names: dict[str, str] | None = None,
+        go_struct_embeds: dict[str, tuple[str, ...]] | None = None,
         go_declaration_variants: dict[str, tuple[str, ...]] | None = None,
         go_call_sites: dict[CallSiteKey, ResolvedCallSite] | None = None,
         go_external_sites: set[CallSiteKey] | None = None,
@@ -379,6 +390,7 @@ class TypeInferenceEngine:
         dart_extends_type_args: dict[str, list[str]] | None = None,
         dart_constructor_qns: set[str] | None = None,
         dart_extension_on_types: dict[str, str] | None = None,
+        go_methods: dict[str, GoMethodSpec] | None = None,
     ):
         self.import_processor = import_processor
         self.function_registry = function_registry
@@ -413,11 +425,13 @@ class TypeInferenceEngine:
         # Shared reference (as with class_field_types): Go free-fn qn ->
         # FIRST return type, read only by the single-segment binding path.
         self.go_function_return_types = _shared(go_function_return_types, dict)
+        self.go_methods = _shared(go_methods, dict)
         # Shared reference (as with class_field_types): each Go file module's
         # `package` clause, recorded as the file is parsed. A directory can
         # hold two packages, `p` and the external test package `p_test`, so
         # the free-function index keys by both (#2616 review).
         self.go_package_names = _shared(go_package_names, dict)
+        self.go_struct_embeds = _shared(go_struct_embeds, dict)
         # Go interface -> the declarations of its name each build makes
         # (shared, filled by the interface link before any call is typed).
         self.go_declaration_variants = _shared(go_declaration_variants, dict)
@@ -432,13 +446,16 @@ class TypeInferenceEngine:
         # external proofs (issue #1183), populated after construction.
         self.python_call_sites = _shared(python_call_sites, dict)
         self.python_external_sites = _shared(python_external_sites, set)
-        # (directory package, name) -> {(file's `package` clause, None when
-        # unrecorded; whether the file is the external test package): the
-        # return types its functions of that name declare}.
-        self._go_free_fn_index: dict[
-            tuple[str, str], dict[tuple[str | None, bool], set[str]]
-        ] = {}
+        # Keep the declaring file with each result. Two build variants
+        # spelling the same alias may import different packages.
+        self._go_free_fn_index: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self._go_free_fn_index_size = -1
+        # {name: {package: types}}, the one type a (package, name, clause)
+        # is, and the size of the registry both were read at.
+        self._go_types_named: dict[str, dict[str, list[str]]] = {}
+        self._go_one_types: dict[tuple[str, str, str | None], str | None] = {}
+        self._go_types_size = -1
+        self._go_file_aliases: dict[str, dict[str, str]] = {}
         # The own-scope types of each enclosing function, for the module
         # whose callers are being walked: every nested caller of a function
         # reads the same map, which would otherwise be rebuilt per caller.
@@ -556,6 +573,21 @@ class TypeInferenceEngine:
             self._cpp_type_inference = CppTypeInferenceEngine()
         return self._cpp_type_inference
 
+    def forget_java_supertypes(self) -> None:
+        if self._java_type_inference is not None:
+            self._java_type_inference.forget_supertypes()
+
+    def reset_java_memos(self) -> None:
+        # Through the private attribute, so that a project with no Java
+        # builds no engine only to clear it.
+        if self._java_type_inference is not None:
+            self._java_type_inference.reset_resolution_memos()
+
+    def resolve_java_annotation_type(
+        self, name: str, module_qn: str, scope_qn: str
+    ) -> str | None:
+        return self.java_type_inference.annotation_type_qn(name, module_qn, scope_qn)
+
     @property
     def java_type_inference(self) -> JavaTypeInferenceEngine:
         if self._java_type_inference is None:
@@ -630,6 +662,8 @@ class TypeInferenceEngine:
             if engine is not None:
                 engine._rel_to_module.clear()
         # A re-walked module's trees are new; a node id could come round again.
+        if self._python_type_inference is not None:
+            self._python_type_inference.fixtures.clear()
         self._scope_types_memo.clear()
         self._own_scope_names_memo.clear()
         self._js_assigned_names_memo.clear()
@@ -677,6 +711,18 @@ class TypeInferenceEngine:
             )
         return self._python_type_inference
 
+    @staticmethod
+    def _type_rust_self(
+        local: dict[str, str], class_context: str, fields: Mapping[str, str]
+    ) -> None:
+        # Rust member calls carry the explicit `self` receiver: type `self`
+        # to the impl target (so `self.accept()` dispatches) and each
+        # `self.<field>` to its field type (`self.shutdown.is_shutdown()`
+        # hops through it). setdefault: a same-named local wins.
+        local.setdefault(cs.KEYWORD_SELF, class_context)
+        for field, ftype in fields.items():
+            local.setdefault(f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", ftype)
+
     def build_local_variable_type_map(
         self,
         caller_node: ASTNode,
@@ -701,20 +747,17 @@ class TypeInferenceEngine:
         # or local shadows a field, so the local map wins on conflict.
         fields = self._collect_field_types(class_context) if class_context else {}
         if fields:
+            if language == cs.SupportedLanguage.CPP:
+                fields = {
+                    name: t.rstrip(cs.CPP_FIELD_INDIRECTION)
+                    for name, t in fields.items()
+                }
             local = {**fields, **local}
         if language == cs.SupportedLanguage.GO:
             self._enrich_go_call_locals(caller_node, module_qn, local)
         elif language == cs.SupportedLanguage.RUST:
             if class_context:
-                # Rust member calls carry the explicit `self` receiver: type `self`
-                # to the impl target (so `self.accept()` dispatches) and each
-                # `self.<field>` to its field type (`self.shutdown.is_shutdown()`
-                # hops through it). setdefault: a same-named local wins.
-                local.setdefault(cs.KEYWORD_SELF, class_context)
-                for field, ftype in fields.items():
-                    local.setdefault(
-                        f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", ftype
-                    )
+                self._type_rust_self(local, class_context, fields)
             # Substitute BEFORE enrichment: params, lets, and fields spell
             # generic names from the caller's own scope chain, but an
             # enriched call-return type (`let x = Maker::make()` with
@@ -1298,8 +1341,7 @@ class TypeInferenceEngine:
         # with a recorded return type, that type wins (a named constructor or
         # same-class factory keeps Base, a `static String describe()` local becomes
         # a String whose member calls then drop as external). A registered member
-        # WITHOUT a recorded return (void) untypes the local; an unregistered member
-        # keeps the heuristic.
+        # without a return type untypes the local.
         bindings = self.dart_type_inference.collect_static_call_bindings(caller_node)
         for name, (base, member) in bindings.items():
             if var_types.get(name) != base:
@@ -1309,9 +1351,27 @@ class TypeInferenceEngine:
                 continue
             recorded = self.method_return_types.get(method_qn)
             if recorded is None:
-                var_types.pop(name, None)
-            else:
+                recorded = self._dart_unrecorded_return(method_qn, base, member)
+            if recorded is not None:
                 var_types[name] = recorded
+            else:
+                var_types.pop(name, None)
+
+    def _dart_unrecorded_return(
+        self, method_qn: str, base: str, member: str
+    ) -> str | None:
+        """What a method the graph gives no return type for returns.
+
+        A graph written before Dart return types were stored has none for any
+        method, so a restored one is read from its declaration. The heuristic
+        stands only where that cannot be read.
+        """
+        path = self.rehydrated_definition_paths.get(method_qn)
+        if path is None:
+            return None
+        entry = self.ast_cache.load(self.repo_path / path)
+        signature = dart_member_signature(entry[0], base, member) if entry else None
+        return dart_return_type_name(signature) if signature else base
 
     def _dart_unique_class_member(self, base: str, member: str) -> str | None:
         suffix = f"{cs.SEPARATOR_DOT}{base}{cs.SEPARATOR_DOT}{member}"
@@ -1355,6 +1415,90 @@ class TypeInferenceEngine:
             ):
                 var_types[name] = return_type
 
+    def go_embedded_type(self, owner: str, written: str) -> str | None:
+        """The type a struct embeds, whatever alias it is written by."""
+        module_qn = owner.rpartition(cs.SEPARATOR_DOT)[0]
+        type_qn = self._go_type_named(module_qn, written)
+        seen: set[str] = set()
+        while (
+            type_qn
+            and type_qn not in seen
+            and self.function_registry.get(type_qn) == NodeType.TYPE
+        ):
+            seen.add(type_qn)
+            module_qn, _, name = type_qn.rpartition(cs.SEPARATOR_DOT)
+            aliased = self._go_aliases_in(module_qn).get(strip_dup_marker(name))
+            if aliased is None:
+                break
+            type_qn = self._go_type_named(module_qn, aliased)
+        return type_qn
+
+    def _go_aliases_in(self, module_qn: str) -> dict[str, str]:
+        """{alias: type written for it} of a Go file's package block."""
+        if (aliases := self._go_file_aliases.get(module_qn)) is None:
+            path = self.module_qn_to_file_path.get(module_qn)
+            entry = self.ast_cache.load(path) if path else None
+            aliases = (
+                go_utils.type_aliases(entry[0])
+                if entry and entry[1] == cs.SupportedLanguage.GO
+                else {}
+            )
+            self._go_file_aliases[module_qn] = aliases
+        return aliases
+
+    def go_promoted_method(self, owner: str, name: str) -> str | None:
+        # Go selects the unique shallowest path to a field or method.
+        # Count paths even when a diamond reaches the same declaration.
+        # Collapse each layer to distinct owners so a repeated diamond
+        # cannot make the walk exponential. A pointer cycle ends at seen.
+        fields = self.class_field_types
+        if name in fields.get(owner, {}):
+            return None
+        layer = {owner: 1}
+        seen = {owner}
+        while layer:
+            layer = self._go_embedded_layer(layer, seen)
+            if any(name in fields.get(target, {}) for target in layer):
+                return None
+            found = [
+                (method, paths)
+                for target, paths in layer.items()
+                if (method := self._go_declared_method(target, name))
+            ]
+            if found:
+                method, paths = found[0]
+                return method if len(found) == 1 and paths == 1 else None
+            seen.update(layer)
+        return None
+
+    def _go_embedded_layer(
+        self, layer: dict[str, int], seen: set[str]
+    ) -> dict[str, int]:
+        """The types a layer's structs embed, each with its paths up to two."""
+        following: dict[str, int] = {}
+        for current, paths in layer.items():
+            for written in self.go_struct_embeds.get(current, ()):
+                target = self.go_embedded_type(current, written)
+                if target and target not in seen:
+                    following[target] = min(2, following.get(target, 0) + paths)
+        return following
+
+    def _go_declared_method(self, type_qn: str, name: str) -> str | None:
+        """A type's method, or the one an interface takes from another: its
+        method set holds those of the interfaces it embeds."""
+        pending = [type_qn]
+        seen = {type_qn}
+        for current in pending:
+            method = f"{current}{cs.SEPARATOR_DOT}{name}"
+            if self.function_registry.get(method) == NodeType.METHOD:
+                return method
+            if self.function_registry.get(current) != NodeType.INTERFACE:
+                continue
+            parents = self.class_inheritance.get(current, ())
+            pending.extend(parent for parent in parents if parent not in seen)
+            seen.update(parents)
+        return None
+
     def _infer_go_call_return_type(
         self, segments: list[str], module_qn: str, var_types: dict[str, str]
     ) -> str | None:
@@ -1363,31 +1507,109 @@ class TypeInferenceEngine:
         # A plain function (`['f']`) types from the free-fn return map: same-module
         # first, then a same-package sibling file (Go package scope spans the
         # directory, viper's remote.go shape).
-        if len(segments) == 1:
-            return self._go_free_fn_return_type(segments[0], module_qn)
-        if len(segments) < 2:
+        if not segments:
             return None
-        base_type = var_types.get(segments[0])
-        if not base_type:
-            if len(segments) == 2:
-                return self._go_package_call_return_type(
-                    segments[0], segments[1], module_qn
-                )
-            return None
-        class_qn = self._resolve_class_name(base_type, module_qn) or base_type
-        for field in segments[1:-1]:
-            field_type = self.class_field_types.get(class_qn, {}).get(field)
-            if not field_type:
+        base, *hops = segments
+        if not hops:
+            return self._go_free_fn_return_type(base, module_qn)
+        *fields, method = hops
+        if not (base_type := var_types.get(base)):
+            return (
+                None
+                if fields
+                else self._go_package_call_return_type(base, method, module_qn)
+            )
+        # A package type outranks an arbitrary namesake, even a method
+        # with the same name in a subpackage (Gin's StructValidator.Engine).
+        class_qn: str | None = self._go_class(base_type, module_qn)
+        for field in fields:
+            if not (class_qn := self._go_field_class(class_qn, field, module_qn)):
                 return None
-            class_qn = self._resolve_class_name(field_type, module_qn) or field_type
-        method_qn = f"{class_qn}{cs.SEPARATOR_DOT}{segments[-1]}"
-        return_type = self.method_return_types.get(method_qn)
-        # Another package's type (`model.Item`) is spelled for the METHOD's
-        # file; a local typed with that spelling resolves to nothing here and
-        # would lose the edge its calls get by name, so it stays untyped.
-        if return_type and cs.SEPARATOR_DOT in return_type:
+        method_qn = f"{class_qn}{cs.SEPARATOR_DOT}{method}"
+        if (
+            class_qn in self.go_struct_embeds
+            and method_qn not in self.function_registry
+        ):
+            if not (promoted := self.go_promoted_method(class_qn, method)):
+                return None
+            method_qn = promoted
+        return self._go_method_result(method_qn)
+
+    def _go_class(self, type_name: str, module_qn: str) -> str:
+        own = (
+            None
+            if cs.SEPARATOR_DOT in type_name
+            else self._go_type_in_scope(module_qn, type_name)
+        )
+        return own or self._resolve_class_name(type_name, module_qn) or type_name
+
+    def _go_field_class(self, class_qn: str, field: str, module_qn: str) -> str | None:
+        field_type = self.class_field_types.get(class_qn, {}).get(field)
+        if not field_type:
             return None
-        return return_type
+        if field_type in self.go_struct_embeds.get(class_qn, ()):
+            return self.go_embedded_type(class_qn, field_type)
+        return self._resolve_class_name(field_type, module_qn) or field_type
+
+    def _go_method_result(self, method_qn: str) -> str | None:
+        """What a Go method returns, read where it is declared.
+
+        Methods are filed under the receiver, which can live in a file with
+        entirely different import aliases, and a build variant's result under
+        the first one's name: each is read with its own file's imports, and
+        no result stands where the builds disagree.
+        """
+        if not (written := self.method_return_types.get(method_qn)):
+            return None
+        owner_module = method_qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
+        builds = [
+            spec
+            for qn in self.function_registry.variants(method_qn)
+            if (spec := self.go_methods.get(qn))
+        ]
+        if len(builds) < 2:
+            declaring = self._go_spec_module(builds[0]) if builds else None
+            return self._go_result_type(written, declaring or owner_module)
+        results = {
+            self._go_result_type(name, self._go_spec_module(spec) or owner_module)
+            if (name := go_utils.single_result_name(spec.signature.results))
+            else None
+            for spec in builds
+        }
+        return results.pop() if len(results) == 1 else None
+
+    def _go_spec_module(self, spec: GoMethodSpec) -> str | None:
+        return module_qn_for_rel_file(
+            spec.file,
+            self.module_qn_to_file_path,
+            self.repo_path,
+            self.go_type_inference._rel_to_module,
+        )
+
+    def _go_result_type(self, written: str, declaring: str) -> str | None:
+        """A method's result: a bare name is its own package's type, which
+        the caller's file can hold another of."""
+        if cs.SEPARATOR_DOT in written:
+            return self._go_declared_result(written, declaring)
+        return self._go_type_in_scope(declaring, written) or written
+
+    def _go_external_package(self, package_qn: str) -> bool:
+        # Only imports resolved through a local go.mod have a project qn.
+        return package_qn != self.project_name and (
+            cs.SEPARATOR_SLASH in package_qn
+            or not package_qn.startswith(f"{self.project_name}{cs.SEPARATOR_DOT}")
+        )
+
+    def _go_declared_result(self, written: str, declaring: str) -> str | None:
+        qualifier, _, name = written.rpartition(cs.SEPARATOR_DOT)
+        if not qualifier:
+            return written
+        package_qn = self._go_imported_package(qualifier, declaring)
+        if not package_qn:
+            return None
+        if self._go_external_package(package_qn):
+            return cs.GO_EXTERNAL_RESULT
+        return self._go_type_in_package(package_qn, name)
 
     def drop_go_return_types(self, qns: Collection[str]) -> None:
         """Forget the Go return types recorded under `qns` and drop the index.
@@ -1472,7 +1694,9 @@ class TypeInferenceEngine:
         # INSTANTIATES on a call that now reaches a static factory (#2012).
         self.dart_constructor_qns.difference_update(qns)
 
-    def js_callable_return_type(self, callable_qn: str, static: bool) -> str | None:
+    def js_callable_return_type(
+        self, callable_qn: str, static: bool, *, awaited: bool = False
+    ) -> str | None:
         """The class a JS/TS method or function returns, read in its own file.
 
         Unlike the languages that record a hop's return in
@@ -1494,7 +1718,7 @@ class TypeInferenceEngine:
         if (kind == NodeType.FUNCTION) != (len(path) == 1):
             return None
         return self.js_type_inference.callable_return_type(
-            root, path, module_qn, language, static
+            root, path, module_qn, language, static, awaited=awaited
         )
 
     def js_static_member(
@@ -1536,6 +1760,16 @@ class TypeInferenceEngine:
             return None
         return self.js_type_inference.member_sides(body, member_name, runtime=runtime)
 
+    def js_prototype_members(self, constructor_qn: str) -> frozenset[str]:
+        """The members the module of a constructor function gives its
+        prototype; empty when it gives none or cannot be read."""
+        located = self._js_qn_path(constructor_qn)
+        if located is None:
+            return frozenset()
+        return prototypes.prototype_members(located[0]).get(
+            strip_dup_marker(located[3][-1]), frozenset()
+        )
+
     def _js_qn_path(
         self, qualified_name: str
     ) -> tuple[ASTNode, cs.SupportedLanguage, str, list[str]] | None:
@@ -1562,7 +1796,7 @@ class TypeInferenceEngine:
         if hit := self.go_function_return_types.get(
             f"{module_qn}{cs.SEPARATOR_DOT}{name}"
         ):
-            return hit
+            return self._go_declared_result(hit, module_qn)
         if cs.SEPARATOR_DOT not in module_qn:
             return None
         clause = self.go_package_names.get(module_qn)
@@ -1591,30 +1825,23 @@ class TypeInferenceEngine:
         # `router_windows.go`) each declare it, and neither variant's type is
         # the call's in every build. The directory alone is not the package:
         # `p_test`'s `NewRouter` beside `p`'s is another package's function,
-        # no variant of it, so the index keeps each file's `package` clause
-        # and whether it is that external test package, and `admits` picks
-        # the asking package's files by them (#2616 review).
+        # no variant of it. Resolve each spelling in its declaring file
+        # before comparing results across variants.
         if len(self.go_function_return_types) != self._go_free_fn_index_size:
             self._go_free_fn_index = {}
             for qn, return_type in self.go_function_return_types.items():
                 module_qn, _, fn_name = qn.rpartition(cs.SEPARATOR_DOT)
                 if package := self._go_file_package(module_qn):
-                    by_clause = self._go_free_fn_index.setdefault(
-                        (package, fn_name), {}
+                    self._go_free_fn_index.setdefault((package, fn_name), []).append(
+                        (module_qn, return_type)
                     )
-                    scope = (
-                        self.go_package_names.get(module_qn),
-                        self._go_external_test(module_qn),
-                    )
-                    by_clause.setdefault(scope, set()).add(return_type)
             self._go_free_fn_index_size = len(self.go_function_return_types)
         returns = {
-            return_type
-            for (clause, external), types in self._go_free_fn_index.get(
-                (package_qn, name), {}
-            ).items()
-            if admits(clause, external)
-            for return_type in types
+            self._go_declared_result(written, declaring)
+            for declaring, written in self._go_free_fn_index.get((package_qn, name), ())
+            if admits(
+                self.go_package_names.get(declaring), self._go_external_test(declaring)
+            )
         }
         return next(iter(returns)) if len(returns) == 1 else None
 
@@ -1626,15 +1853,21 @@ class TypeInferenceEngine:
         # is qualified here to that package's one type of that name. Left
         # bare, it resolved against the caller's package (an external
         # `_test` package has no Mux) and `r.Get` fell to the name trie
-        # (#2571). A return type naming yet another package stays untyped.
+        # (#2571). A qualified result is already resolved in its own file.
         package_qn = self._go_imported_package(qualifier, module_qn)
         if not package_qn:
             return None
+        if self._go_external_package(package_qn):
+            return cs.GO_EXTERNAL_RESULT
         return_type = self._go_package_fn_return_type(
             package_qn, name, lambda _clause, external: not external
         )
-        if not return_type or cs.SEPARATOR_DOT in return_type:
-            return None
+        if (
+            not return_type
+            or return_type == cs.GO_EXTERNAL_RESULT
+            or cs.SEPARATOR_DOT in return_type
+        ):
+            return return_type
         return self._go_type_in_package(package_qn, return_type)
 
     def _go_imported_package(self, qualifier: str, module_qn: str) -> str | None:
@@ -1643,27 +1876,71 @@ class TypeInferenceEngine:
             qualifier
         )
 
+    def _go_type_named(self, module_qn: str, written: str) -> str | None:
+        """The type Go file `module_qn` names by `written`."""
+        if cs.SEPARATOR_DOT in written:
+            return self._go_written_type(written, module_qn)
+        return self._go_type_in_scope(module_qn, written)
+
+    def _go_type_in_scope(self, module_qn: str, name: str) -> str | None:
+        """The one type a bare `name` is in Go file `module_qn`: its own
+        package's, which for an external test file is `p_test`."""
+        return self._go_one_type(
+            self._go_file_package(module_qn), name, self.go_package_names.get(module_qn)
+        )
+
     def _go_type_in_package(self, package_qn: str, name: str) -> str | None:
         # The one type `name` of the package an import binds `package_qn`
         # names: a type whose file sits in its directory and is no external
         # test file, the same test its functions pass.
-        declared = go_utils.package_level_definitions(
-            self.function_registry,
-            name,
-            go_utils.TYPE_DECLARATION_TYPES,
-            lambda qn: self._go_imported_file(
-                qn.rpartition(cs.SEPARATOR_DOT)[0], package_qn
-            ),
-        )
-        return go_utils.one_declaration(declared, self.go_declaration_variants)
+        return self._go_one_type(package_qn, name, None)
 
-    def _go_imported_file(self, module_qn: str, package_qn: str) -> bool:
-        # Whether Go file `module_qn` is a file of the package an import
-        # binding `package_qn` names: in its directory, and not in the
-        # external test package `p_test` that `go test` builds beside it.
-        return self._go_file_package(module_qn) == package_qn and not (
-            self._go_external_test(module_qn)
+    def _go_one_type(
+        self, package_qn: str, name: str, clause: str | None
+    ) -> str | None:
+        """The one type `name` a directory's files under `clause` declare, or
+        with none, its files an import reaches.
+
+        Kept, with every type of a name by its package: a call into N files
+        that each return an N times declared type asked N times about each.
+        """
+        size = len(self.function_registry)
+        if size != self._go_types_size:
+            self._forget_go_types()
+            self._go_types_size = size
+        key = (package_qn, name, clause)
+        if key in self._go_one_types:
+            return self._go_one_types[key]
+        if (packages := self._go_types_named.get(name)) is None:
+            packages = self._go_types_named[name] = {}
+            for qn in self.function_registry.find_ending_with(name):
+                if self.function_registry.get(qn) in go_utils.TYPE_DECLARATION_TYPES:
+                    package = self._go_file_package(qn.rpartition(cs.SEPARATOR_DOT)[0])
+                    packages.setdefault(package, []).append(qn)
+        declared = [
+            qn
+            for qn in packages.get(package_qn, ())
+            if self._go_file_admitted(qn.rpartition(cs.SEPARATOR_DOT)[0], clause)
+        ]
+        found = go_utils.one_declaration(declared, self.go_declaration_variants)
+        self._go_one_types[key] = found
+        return found
+
+    def _go_file_admitted(self, module_qn: str, clause: str | None) -> bool:
+        if clause is None:
+            return not self._go_external_test(module_qn)
+        return go_utils.shares_package_clause(
+            clause, self.go_package_names.get(module_qn)
         )
+
+    def _forget_go_types(self) -> None:
+        self._go_types_named.clear()
+        self._go_one_types.clear()
+
+    def reset_resolution_caches(self) -> None:
+        """Forget what was read off the registry and the parsed files."""
+        self._forget_go_types()
+        self._go_file_aliases.clear()
 
     def _go_external_test(self, module_qn: str) -> bool:
         # Whether Go file `module_qn` is in its directory's external test
@@ -1870,7 +2147,7 @@ class TypeInferenceEngine:
             )
         if called is False:
             return None
-        next_type = self.method_return_types.get(f"{class_qn}{cs.SEPARATOR_DOT}{hop}")
+        next_type = self.rust_callable_return_type(f"{class_qn}{cs.SEPARATOR_DOT}{hop}")
         if next_type:
             # A method returning its own type (`fn new() -> Get`) keeps the
             # caller's spelling of it: through `pub use inner::Get as
@@ -1988,7 +2265,7 @@ class TypeInferenceEngine:
         import_mapping = self.import_processor.import_mapping
         for owner in (*scope.scopes, module_qn):
             if (item := self._rust_scope_item(owner, name, call_point)) is not None:
-                return self._rust_fn_return_type(item)
+                return self.rust_callable_return_type(item)
             if target := import_mapping.get(owner, {}).get(name):
                 return self._rust_imported_fn_return_type(target, module_qn)
         return None
@@ -2021,17 +2298,23 @@ class TypeInferenceEngine:
                 target, node_types=(NodeType.FUNCTION,)
             )
         # A crate::/super::/self:: use target is already a project qn.
-        return self._rust_fn_return_type(target)
+        return self.rust_callable_return_type(target)
 
-    def _rust_fn_return_type(self, fn_qn: str) -> str | None:
+    def rust_callable_return_type(self, fn_qn: str) -> str | None:
         # A helper's recorded return type is the name as the helper's module
         # spells it, so it is read there: the caller may have a same-named
         # type of its own in scope. Left bare when that module neither
         # defines it nor imports it from the project, as before.
         return_type = self.method_return_types.get(fn_qn)
-        if return_type is None:
-            return None
+        if return_type is None or return_type in cs.RS_PRIMITIVE_TYPES:
+            # `use core::str` names the module, leaving the primitive intact.
+            return return_type
         owner = fn_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        if self.function_registry.get(fn_qn) == NodeType.METHOD:
+            owner, _, receiver = owner.rpartition(cs.SEPARATOR_DOT)
+            if return_type == receiver:
+                # The caller may know the receiver only under a local alias.
+                return return_type
         # A type the helper's module imports from an outside crate (`use
         # tempfile::TempDir;`) is no project type: left bare, the caller would
         # read it in its own module and could take a same-named one there
@@ -2100,7 +2383,7 @@ class TypeInferenceEngine:
                 f"{module}{cs.SEPARATOR_DOT}{item}", imports, self.function_registry
             )
             if fn_qn in self.function_registry:
-                return self._rust_fn_return_type(fn_qn)
+                return self.rust_callable_return_type(fn_qn)
             if module in imports:
                 return None
         return None
@@ -2242,8 +2525,12 @@ class TypeInferenceEngine:
                     caller_node, class_context
                 )
             case cs.SupportedLanguage.DART:
+                bindings = self.import_processor.dart_analyzer
                 return self.dart_type_inference.build_local_variable_type_map(
-                    caller_node
+                    caller_node,
+                    (lambda node: bindings.expression_type(module_qn, node))
+                    if bindings.facts
+                    else None,
                 )
             case cs.SupportedLanguage.LUA:
                 return self.lua_type_inference.build_local_variable_type_map(

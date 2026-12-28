@@ -83,6 +83,9 @@ nav:
   - User Guide:
     - CLI Reference: guide/cli-reference.md
     - Dead Code Detection: guide/dead-code.md
+    - Messaging: guide/messaging.md
+    - Deployment: guide/deployment.md
+    - Database Schema: guide/schema.md
     - Duplicate Code Detection: guide/duplicates.md
     - C/C++ Semantic Mode: guide/cpp-semantic-mode.md
     - Dynamic Call Tracing: guide/dynamic-tracing.md

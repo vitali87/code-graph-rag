@@ -34,13 +34,13 @@ class LanguageFrontend(Protocol):
     def run(self, repo_path: Path, files: Sequence[Path]) -> SemanticFacts: ...
 ```
 
-C#, Go, Java and Python are implemented this way.
+C#, Dart, Go, Java, JavaScript, PHP, Python, Rust, Scala and TypeScript are implemented this way.
 
-### `EmittingFrontend` — writes graph elements directly
+### `EmittingFrontend` returns graph facts
 
-For facts that are not *about* Tree-sitter nodes but are nodes and edges in
-their own right: expanded macros, `#include` edges, generated members. These
-run in a declared phase and write through the ingestor.
+Use this protocol for new nodes and relationships such as expanded macros,
+`#include` edges and generated members. Return the facts in publication
+order. The graph builder publishes them once, in the declared phase.
 
 ```python
 class EmittingFrontend(Protocol):
@@ -76,8 +76,8 @@ backbone.
     - It needs `compdb_dir` — the discovered `compile_commands.json`
       directory — which the generic context cannot supply because it is found
       by probing for that file.
-    - In HYBRID mode it returns pending macro and expansion calls that must be
-      narrowed to concrete types and stashed for span attribution after Pass 2.
+    - In HYBRID mode it returns typed lists of pending macro and expansion
+      calls. The builder joins them to function spans after Pass 2.
 
     This is not a gap to close on the way to adding a language. If you are
     writing a new emitting frontend, use the generic path; C++ is the exception
@@ -99,10 +99,18 @@ Tree-sitter heuristics.
 |---|---|
 | `resolved_call_sites` | The declaration a call binds to |
 | `external_sites` | Sites proven to leave the repository |
+| `ambiguous_sites` | Conflicting exports where a compiler recovery choice would misidentify the callee |
+| `module_resolutions` | JS/TS imports mapped to source files or marked external |
+| `expression_types` | Local type declarations for inferred receivers |
+| `base_targets` | Base declarations, including merged TypeScript interfaces |
+| `php_names` | Declared type names and function candidates in PHP lookup order |
 | `base_kinds` | Base types, distinguishing `INHERITS` from `IMPLEMENTS` |
 | `implements_pairs` | `IMPLEMENTS` for structurally-typed languages with no base list |
 | `arg_flows`, `bind_flows`, `out_writes` | Data-flow facts backing `FLOWS_TO` |
-| `partial_groups`, `query_calls` | C#-specific today |
+| `partial_groups`, `query_calls` | C# partial types and implicit LINQ operator calls |
+| `members` | Roslyn dispatch pairs and generated methods on source types |
+| `override_pairs` | Implementation and trait method declaration locations |
+| `invisible_constructs` | Macro-generated declarations, owners and expansion sites |
 
 ### Three states, not two
 
@@ -182,6 +190,217 @@ Put it there, then deliberately break the conversion and
 confirm the test fails. If it stays green, the fixture is not positioned to
 catch anything.
 
+## TypeScript and JavaScript
+
+With `TS_FRONTEND=auto`, a TypeScript source file, `tsconfig.json` or
+`jsconfig.json` enables the checker when Node is available. Plain JavaScript
+projects can opt in with `TS_FRONTEND=typescript`. To keep the syntax-only
+path and prevent setup or compiler subprocesses, use `TS_FRONTEND=treesitter`.
+
+The first run needs Node and npm. CGR runs `npm ci --ignore-scripts` with
+its bundled lockfile to cache TypeScript 6.0.3 under
+`$CGR_HOME/typescript/6.0.3`. Later runs only need Node and this cache.
+Keep the cache outside the checkout. CGR never installs the project's
+dependencies. See [toolchain trust](security.md).
+
+```sh
+TS_FRONTEND=typescript cgr start --repo-path /path/to/app --update-graph
+```
+
+CGR reads project references and nested configs, then checks the indexed
+sources with `allowJs`. The nearest project's resolution options also
+apply to examples excluded from the build. Workspace package names and
+exports work without a package installation. Installed declarations can
+supply additional types. Missing tools or an unsuccessful run leave the
+syntax-based graph available.
+
+The checker selects declarations for calls, constructors, tagged templates
+and JSX components. CGR joins these by file, line and UTF-8 byte column.
+A React component becomes a reference. A call into a dependency or a
+missing import cannot bind to a same-named local function. Ambiguous
+receivers keep the existing resolver. Changing the active compiler,
+project settings or package manifests invalidates the index.
+
+## Dart
+
+With `DART_FRONTEND=auto` (the default), CGR uses the Dart analyzer when it
+finds a `pubspec.yaml` and Dart SDK 3.11 or later on `PATH`. To check the SDK
+and index a project, run
+
+```bash
+dart --version
+DART_FRONTEND=auto cgr start --repo-path /path/to/app --update-graph
+```
+
+Use `DART_FRONTEND=analyzer` for standalone files or `treesitter` to disable
+the analyzer. On first use, CGR runs [`dart pub get`](https://dart.dev/tools/pub/cmd/pub-get)
+with `--enforce-lockfile` for the bundled tool (`analyzer` 14.5.0) and
+[compiles a kernel snapshot](https://dart.dev/tools/dart-compile) under
+`$CGR_HOME/dart-analyzer`. This can require network access. The cache key
+includes the SDK version, tool source and dependency files.
+
+The [analyzer](https://pub.dev/documentation/analyzer/latest/dart_analysis_analysis_context_collection/AnalysisContextCollection-class.html)
+reads existing `.dart_tool/package_config.json` files. Where one is missing,
+CGR supplies local package paths in memory. It never runs `pub get` in your
+project. Changes to the SDK, pubspec, lockfile, package configuration or
+analysis options invalidate the index.
+
+Resolved elements connect calls across `part` files, including extension
+methods, mixins and named factories. Present `.g.dart` and `.freezed.dart`
+declarations can link back to a source annotation. CGR never runs generators.
+SDK calls, calls outside the index and calls through missing import prefixes
+cannot become local matches. If the tool fails, a unit is malformed or a
+call has no binding, the syntax resolver still works.
+
+## Scala
+
+The syntax index works without a compiler. It separates companion objects
+from their classes and keeps extension methods, nested definitions and
+`given` instances in their source scopes. A `given` is a `Class` node with
+`kind=given`. An anonymous instance gets an `anonymous_<row>_<column>`
+name using its zero-based source position.
+
+For exact overload, implicit conversion and extension targets, opt in with
+`SCALA_SEMANTICDB_ROOT`. Point it at your build's `META-INF/semanticdb`
+directory, either absolutely or relative to the checkout. Set the compiler's
+source root to the directory being indexed. In a trusted Scala CLI project
+you can produce the files with
+
+```bash
+scala-cli compile . --semanticdb --semanticdb-source-root "$PWD" \
+  --semanticdb-target-root "$PWD/out" -d "$PWD/out"
+SCALA_SEMANTICDB_ROOT=out/META-INF/semanticdb cgr start --repo-path . --update-graph
+```
+
+For other builds see the [SemanticDB guide](https://scalameta.org/docs/semanticdb/guide.html).
+Scala 3 has `-Xsemanticdb`. Scala 2 uses the `semanticdb-scalac` plugin.
+Enable `-P:semanticdb:synthetics:on` with that plugin for implicit calls.
+CGR never invokes the build.
+
+The reader checks [SemanticDB4](https://scalameta.org/docs/semanticdb/specification.html)
+source text or checksums before joining compiler positions to graph nodes.
+An emitted synthetic call is exact. When the compiler omits a `for` tree,
+a simple `yield` with named receivers can get heuristic `map` and `flatMap`
+edges if their types each declare a single matching method. Guards, patterns
+and ambiguous overloads do not qualify.
+
+Recompile after source changes. Missing, stale, corrupt or conflicting
+documents leave syntax resolution in place. Changing or removing the build
+output invalidates the index even if source files are unchanged. Unset
+`SCALA_SEMANTICDB_ROOT` to return to the syntax index.
+
+## Lua
+
+The default `LUA_FRONTEND=heuristic` uses the Lua syntax tree. To resolve
+annotated calls, put [LuaLS](https://luals.github.io/wiki/usage/) on `PATH`
+as `lua-language-server` and opt in for the index run.
+
+```bash
+LUA_FRONTEND=luals cgr start --repo-path . --update-graph
+```
+
+```lua
+---@class Red
+local M = {}
+function M:show() return 1 end
+
+---@param widget Red
+local function draw(widget)
+  return widget:show()
+end
+```
+
+Here LuaLS identifies `M:show` even when a second table declares `show`.
+CGR looks up definitions and receiver types at the call, so `---@type`
+and `---@return` annotations can guide the same lookup. A standard-library
+definition in LuaLS's generated metadata rules out a local namesake.
+
+CGR opens a temporary workspace containing the selected UTF-8 Lua sources.
+It leaves project configuration, plugins and symlinks out. LuaLS receives
+no build or install commands. The server has 90 seconds per run. Missing
+tools, timeouts and unsupported replies leave the syntax graph in place.
+The server starts only for a workspace with annotations. Individual calls
+without a usable answer keep their usual inference.
+
+A Lua class can be visible across files without a `require`. With LuaLS
+enabled, a Lua edit therefore rechecks other Lua callers in the project.
+Set `LUA_FRONTEND=heuristic` to disable the adapter.
+
+## Rust
+
+Tree-sitter is the default. To resolve generic calls, trait methods and
+macro expansions in a **trusted Cargo project**, put Cargo and rust-analyzer
+on `PATH`. For a rustup toolchain, run
+
+```bash
+rustup component add rust-analyzer rust-src
+rust-analyzer --version
+RUST_FRONTEND=scip cgr start --repo-path /path/to/crate --update-graph
+```
+
+`RUST_FRONTEND=auto` enables the same analysis when the tools are available.
+Both modes run the version probes, since a rustup shim alone can exist
+without a working analyzer. `RUST_FRONTEND=treesitter` disables the runner.
+
+The runner uses `cargo metadata` to group selected crates by workspace and
+runs `rust-analyzer scip` once per workspace. Cargo and rust-analyzer can
+fetch dependencies, run build scripts and expand procedural macros. The
+`$CGR_HOME/rust-scip` cache must be outside the checkout. Tool versions,
+selected Rust source bytes, manifests, lockfiles and Cargo configuration
+determine whether to reuse an index. A failed workspace keeps syntax-based
+resolution while other workspaces can still supply compiler facts.
+
+The [SCIP reader](https://github.com/sourcegraph/scip/blob/main/scip.proto)
+converts positions to byte columns and separates document-local symbols.
+Rust syntax selects call sites and locates the declarations behind `impl`
+blocks. This also works when the [emitter](https://github.com/rust-lang/rust/blob/1.97.1/src/tools/rust-analyzer/crates/rust-analyzer/src/cli/scip.rs)
+omits relationship records. An unambiguous macro expansion gets a node at
+the invocation or derive attribute with `generated` and `generator`
+properties. An item the analyzer never reports, or one without a unique
+source site, can still be absent.
+
+## PHP
+
+The default `PHP_FRONTEND=treesitter` needs no PHP installation. A function
+keeps its file-based graph ID and records its declared namespace. Calls use
+the imports in their own namespace block. An unqualified call such as
+`format()` in `App` tries `App\format` first, then the global function.
+An explicit `use function` selects only its target. A unique declaration
+also gives the importing module an `IMPORTS` edge to the file that owns it.
+
+To enable PHP's name resolver, install PHP 8.1 or newer and Composer, then
+install the helper's dependencies outside the indexed repository.
+
+```sh
+tools="${CGR_HOME:-$HOME/.cgr}/php"
+mkdir -p "$tools"
+composer --working-dir="$tools" require --no-plugins --no-scripts 'nikic/php-parser:^5'
+PHP_FRONTEND=php-parser cgr start --repo-path /path/to/app --update-graph
+```
+
+The bundled visitor uses `NameResolver` to qualify function calls, static
+receivers, `new`, `instanceof`, parent classes, interfaces and traits. The
+indexer joins each name to the declaration in the graph at the written
+name's UTF-8 byte column. A missing tool or syntax error leaves the
+tree-sitter result in place for the affected files.
+
+Without any tool, the indexer reads a receiver's class from the declared types
+of parameters, properties and return values, from `new` and `clone`, and from a
+local variable whose values all have one class. A chain such as
+`$this->store()->save()` is followed call by call. For receivers known only
+from PHPDoc or flow analysis, add PHPStan.
+
+```sh
+composer --working-dir="$tools" require --no-plugins --no-scripts 'phpstan/phpstan:^2'
+PHP_FRONTEND=phpstan cgr start --repo-path /path/to/app --update-graph
+```
+
+PHPStan can use installed dependency declarations from the app's `vendor`
+directory. Install those separately for a trusted app. The indexer never
+runs Composer. The collector accepts a single known receiver type and leaves
+conflicting answers undecided. If analysis fails, the name resolver still
+runs. See [toolchain trust](security.md) before enabling either mode.
+
 ## Availability and enablement
 
 `available()` must answer "can this actually run", not "is something installed".
@@ -236,10 +455,9 @@ fails the build if you forget, so this is enforced rather than advisory.
    same line** (byte columns are line-relative), and prove they fail when
    the offset conversion is broken.
 
-## The C++ modes, and what happened to pure LIBCLANG
+## C++ modes and graph publication
 
-`CPP_FRONTEND` selects between three modes, and the choice is about what
-libclang is allowed to own rather than about how hard it tries:
+`CPP_FRONTEND` chooses which pass defines each symbol.
 
 | Mode | Who owns definitions | Phase |
 |---|---|---|
@@ -247,31 +465,49 @@ libclang is allowed to own rather than about how hard it tries:
 | `hybrid` (default) | Tree-sitter | `AFTER_DEFINITIONS` |
 | `libclang` | libclang, for the files it covers | `BEFORE_DEFINITIONS` |
 
-**Pure `libclang` migrated onto the protocol; it was not left behind as a
-legacy path.** It is a registered `EmittingFrontend` like any other, and the
-mode is read at phase-access time rather than bound at import, so switching
-modes moves the frontend between passes instead of requiring a different code
-path.
+Both compiler modes use the registered `CppLibclangFrontend`. The adapter
+looks up each repository-relative file in `ctx.module_names`. The builder
+uses the same naming rules for the definition pass, imports and compiler
+facts. For example, when `shape.cpp` and `shape.h` share a directory, the
+source takes `proj.shape` and the header takes `proj.shape.h`. Use the
+supplied names even when the compilation database lists files in a
+different order.
 
-The phase difference is the whole of the distinction, and getting it wrong
-fails silently. HYBRID layers macro `Function` nodes and `#include` IMPORTS
-onto spans Tree-sitter has already produced, so running it early would find no
-spans and attribute nothing. LIBCLANG emits its own definition nodes and
-reports the files it covered so the definition pass can skip them, so running
-it late would let the definition pass process files it was meant to cede.
-Neither raises. `test_cpp_emitting_frontend.py` asserts the mapping per mode
-for that reason.
+Return a `FrontendEmitResult` with an ordered `facts` list. Import
+`NodeFact` and `EdgeFact` from `codebase_rag.parsers.emissions`. Supply the
+definition language and a repository-relative `path` for symbols that
+should enter the function registry. The builder records their source files
+as it publishes them. In hybrid mode, leave `covered_files` empty so the
+regular parser still handles every file. Only a full replacement reports
+files it has defined completely.
 
-!!! warning "One genuine piece of migration is still outstanding"
+A compiler run before the definition pass has already refreshed its covered
+files when incremental cleanup starts. A watch event runs without that pass
+and withdraws just the changed file's registrations. A shared name survives
+while another file still defines it. See `test_frontend_emissions.py` for
+the two modes and the cleanup cases.
 
-    `cpp_frontend/qn.py` — the frontend-owned qualified-name generator — still
-    exists, and `graph_updater.py` still keeps `_frontend_owned_qns`
-    bookkeeping. That generator has to reproduce the graph builder's file-walk
-    order byte for byte, which is the coupling that
-    [#1025](https://github.com/vitali87/code-graph-rag/issues/1025) is about.
+### Compiler-selected C++ calls
 
-    Retiring it is tracked as the remaining scope on
-    [#1178](https://github.com/vitali87/code-graph-rag/issues/1178). It does not
-    affect anyone adding a *new* frontend — no other language needs a qn
-    generator, because the join key carries position and the builder assigns
-    qualified names — but it is why that issue is not closed.
+In hybrid mode the full byte range identifies a call. For example, the
+calls in `out << a << b` begin at the same byte but end at different
+columns. The compiler supplies the position of the declaration. After
+restoring unchanged files and matching out-of-line methods, the builder
+looks up the definition that contains that position. A project definition
+in another translation unit takes precedence over a prototype in a header.
+
+An exact call has one target. Two implicit instantiations of `Box<T>::put`
+share the same method node and carry `specialization` values such as
+`Box<int>` and `Box<double>` on their respective edges. A handwritten
+`Box<char>` specialization has its own definition. A conversion or copy
+that runs at an argument can add a separate `CALLS` edge marked
+`implicit`. A confirmed external call suppresses a same-named local match.
+Missing tools, uncertain positions and conflicting answers from different
+translation units leave the regular resolver in control.
+
+The checkout's `cpp-units` cache stores compiler facts before joining
+them to definitions. This lets a cached caller find a moved definition.
+Changing a source, an included header, the compile flags or the parser
+fingerprint invalidates the affected entries. The collector checks a
+60-second budget per translation unit after native parsing returns and
+during traversal. An overrun discards that unit's partial results.

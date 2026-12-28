@@ -7,9 +7,9 @@ description: "Find functions and methods that are unreachable from any entry poi
 `cgr dead-code` reports functions and methods that are **unreachable** from any
 entry point in the knowledge graph. It walks the `CALLS` and `REFERENCES` edges
 outward from a set of roots (exported and public symbols, tests, decorated
-handlers such as routes/tasks/CLI commands, dunder/lifecycle methods, and
-JavaScript/TypeScript well-known symbol properties) and lists everything the
-walk never reaches.
+handlers such as routes/tasks/CLI commands, dunder/lifecycle methods, Lua
+metamethods such as `__add` and `__call`, and JavaScript/TypeScript well-known
+symbol properties) and lists everything the walk never reaches.
 
 The decorated handlers include the usual registration idioms, whose handler
 the framework or the interpreter calls with no call site in the code: Celery
@@ -88,6 +88,25 @@ several, name one (see [Choosing the Project](cli-reference.md#choosing-the-proj
 ```bash
 cgr dead-code --project my-project
 ```
+
+## Filtering guesses
+
+By default, even a guessed call can keep a symbol reachable. If a name
+matches several definitions, a wrong choice can hide an unused method.
+Run the scan again with a confidence threshold to find symbols that rely
+on those guesses.
+
+```bash
+cgr dead-code --no-public-roots --min-resolution unique_name
+```
+
+`unique_name` keeps a heuristic edge only when it records a single eligible
+name match. This drops ranked choices and guesses without a count,
+including heuristic edges from older indexes. The remaining levels, in
+increasing order, are `overload`, `exact` and `trace_confirmed`. A `dynamic`
+edge has the same rank as a confirmed call. The MCP `dead_code` tool takes
+the same values in `min_resolution`. Review each finding before deleting
+code, especially when an excluded call could execute at runtime.
 
 ## Declaring Entry Points
 
@@ -216,6 +235,7 @@ Two rules keep a pattern from silently excluding nothing:
 | `--include-tests` / `--no-include-tests` | Treat test code as reachable roots so the production code it exercises is not reported. On by default. |
 | `--classes` / `--no-classes` | Also report unreachable classes. Off by default. |
 | `--public-roots` / `--no-public-roots` | Treat every public or exported symbol as a root, as suits a library. On by default; turn it off for an application (see [Libraries and Applications](#libraries-and-applications)). |
+| `--min-resolution` | Ignore weaker call, reference and construction edges at each step of the reachability walk. |
 | `--format` | Output format: `table` (default) or `json`. |
 | `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with code 1 when any candidate is found (useful in CI). |

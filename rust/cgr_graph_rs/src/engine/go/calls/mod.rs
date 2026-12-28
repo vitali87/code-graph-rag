@@ -47,6 +47,13 @@ pub const NAMES: &[(&str, &str)] = &[
     ("KEY_KWARG_NAMES", walk::KEY_KWARG_NAMES),
     ("KEY_SPREAD_ARGS", walk::KEY_SPREAD_ARGS),
     ("KEY_RESOLUTION", walk::KEY_RESOLUTION),
+    ("KEY_CANDIDATES", walk::KEY_CANDIDATES),
+    ("KEY_HEURISTIC_KIND", walk::KEY_HEURISTIC_KIND),
+    ("UNIQUE_NAME", walk::UNIQUE_NAME),
+    ("RANKED", walk::RANKED),
+    ("BUILD_VARIANT", walk::BUILD_VARIANT),
+    ("DISPATCH", walk::DISPATCH),
+    ("REDIRECTED", walk::REDIRECTED),
     ("KEY_VIA_PARAM", walk::KEY_VIA_PARAM),
     ("EXACT", resolve::EXACT),
     ("HEURISTIC", resolve::HEURISTIC),
@@ -209,9 +216,10 @@ pub fn file_rows(
     io: bool,
 ) -> FileRows {
     let mut resolver = resolve::Resolver::new(view);
-    let walked = walk::Walk::new(&mut resolver, source, module_qn)
+    let mut walked = walk::Walk::new(&mut resolver, source, module_qn)
         .with_io(io)
         .file(root);
+    walked.rows.shrink_to_fit();
     FileRows {
         path: path.to_owned(),
         module_qn: module_qn.to_owned(),

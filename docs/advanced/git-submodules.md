@@ -33,24 +33,16 @@ The consequence to be aware of: dead-code and duplicate reports cover
 submodule code too, and a `1.0` precision figure measured over such a
 repository was measured over vendored code as well as your own.
 
-## A submodule's own `.gitignore` is **not** consulted
+## Ignore rules inside a submodule
 
-Only the **repository root's** `.gitignore` and `.cgrignore` are read. A
-`.gitignore` inside the submodule has no effect:
+CGR reads a checked-out submodule's `.gitignore` in that directory's scope.
+For example, `artifacts/` in `sub/.gitignore` excludes
+`sub/artifacts/gen.py` while keeping `sub/childmod.py`. A sibling project's
+`artifacts/` directory is unaffected by that rule.
 
-```text
-sub/.gitignore contains "artifacts/"
-walk sees: parentmod.py, sub/artifacts/gen.py, sub/childmod.py
-```
-
-`sub/artifacts/gen.py` is indexed despite the submodule excluding it. Build
-output and generated code inside a submodule therefore reach the graph
-unless the parent excludes them.
-
-Note this is separate from the built-in exclusions. Names like `build`,
-`dist` and `node_modules` are skipped everywhere, including inside
-submodules, because they are default exclusions rather than anything read
-from a `.gitignore`. It is the submodule-specific rules that are lost.
+The parent project's `.cgrignore` and the [default exclusions](ignore-patterns.md#default-exclusions)
+still apply. Only the project root supplies `.cgrignore` and Git's private
+`info/exclude`.
 
 ## Excluding a submodule
 
@@ -69,8 +61,7 @@ parent root:
 sub/artifacts/
 ```
 
-Both work because the walk treats the submodule as an ordinary subdirectory,
-which is the same reason its own ignore file is skipped.
+Both rules apply because the walk treats the submodule as an ordinary subdirectory.
 
 ![A parent .cgrignore excluding libs/markupsafe/, a cgr start --update-graph sync, and cgr graph resolve no longer finding the submodule's escape function while the parent's own code remains](../assets/demos/git-submodules-exclude.gif)
 
@@ -78,8 +69,7 @@ which is the same reason its own ignore file is skipped.
 
 If you want the submodule analysed separately, index it as its own
 repository, pointing at the submodule directory. It is a working tree with
-its own history, so the usual commands apply, and its root `.gitignore` is
-then honoured because it is the root.
+its own history. Its own `.cgrignore` and Git’s private excludes then apply.
 
 ![cgr start --update-graph run inside the libs/markupsafe submodule, and cgr graph resolve escape returning it under its own markupsafe project](../assets/demos/git-submodules-own-project.gif)
 
@@ -91,7 +81,7 @@ For querying both together, see [Multi-Project](../guide/multi-project.md).
 |---|---|
 | Are submodule files indexed? | Yes, as part of the parent project |
 | Are they marked as external? | No |
-| Is the submodule's `.gitignore` read? | No, only the repository root's |
+| Is the submodule's `.gitignore` read? | Yes, within that submodule |
 | Do default exclusions apply inside it? | Yes |
 | Do parent-root `.cgrignore` rules apply inside it? | Yes |
 | Is `.gitmodules` parsed? | No |

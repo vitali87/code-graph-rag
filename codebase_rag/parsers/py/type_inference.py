@@ -16,9 +16,15 @@ from ...types_defs import (
 from ..import_processor import ImportProcessor
 from .ast_analyzer import PythonAstAnalyzerMixin, pattern_rebinds, scope_facts
 from .definition_index import PythonDefinitionIndexes
+from .dependency_injection import PytestFixtures
 from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .type_bounds import inline_bounds, typevar_bound
-from .utils import factory_result
+from .utils import (
+    AssignmentScope,
+    external_class_may_bind,
+    factory_result,
+    first_parameter,
+)
 from .variable_analyzer import PythonVariableAnalyzerMixin
 from .with_analyzer import PythonWithBindingMixin
 
@@ -77,10 +83,10 @@ class PythonTypeInferenceEngine(
         "_type_inference_in_progress",
         "_available_classes_cache",
         "_enum_members",
-        "_return_stmt_cache",
         "_self_assignment_cache",
         "_class_member_type_cache",
         "_definition_indexes",
+        "fixtures",
     )
 
     def __init__(
@@ -113,19 +119,18 @@ class PythonTypeInferenceEngine(
         # the value, would keep the enum's whole tree alive for the run.
         self._enum_members: dict[str, frozenset[str]] = {}
         self._available_classes_cache: dict[str, list[str]] = {}
-        # Keyed by the Node itself, never id(node): Node hashes by its tree-sitter
-        # identity, while a freed wrapper's id() is reused by unrelated nodes,
-        # producing stale hits that vary with memory layout (nondeterministic graphs,
-        # caught by the determinism test). Keys hold the node, so entries never collide.
-        self._return_stmt_cache: dict[Node, list] = {}
-        self._self_assignment_cache: dict[tuple[Node, str], dict[str, str] | None] = {}
+        # Keyed by place: a Node in the key keeps its tree alive, as above, and
+        # a freed wrapper's id() is reused by unrelated nodes, whose stale hits
+        # varied with memory layout. An edit can leave every place as it was, so
+        # each run and reingest starts with none.
+        self._self_assignment_cache: dict[AssignmentScope, dict[str, str] | None] = {}
         self._class_member_type_cache: dict[str, dict[str, str]] = {}
         self._definition_indexes = PythonDefinitionIndexes()
+        self.fixtures = PytestFixtures(self)
 
     @staticmethod
     def _first_parameter_name(def_node: Node) -> str | None:
-        params = def_node.child_by_field_name(cs.FIELD_PARAMETERS)
-        first = params.named_children[0] if params and params.named_children else None
+        first = first_parameter(def_node)
         if first is not None and first.type != cs.TS_PY_IDENTIFIER:
             first = next(
                 (c for c in first.named_children if c.type == cs.TS_PY_IDENTIFIER), None
@@ -377,6 +382,52 @@ class PythonTypeInferenceEngine(
             return []
         return [receiver]
 
+    def _inherited_return_type(self, requested: str) -> str | None:
+        """Read the first declaration in C3 order, binding Self at the call."""
+        receiver, _, method = requested.rpartition(cs.SEPARATOR_DOT)
+        registry = self.function_registry
+        if registry.get(receiver) != cs.NodeLabel.CLASS:
+            return None
+        for owner in self._get_mro(receiver):
+            if registry.binds_non_method(owner, method) or (
+                registry.get(owner) is None and external_class_may_bind(owner, method)
+            ):
+                return None
+            declared = f"{owner}{cs.SEPARATOR_DOT}{method}"
+            if declared not in registry:
+                continue
+            if owner == receiver or registry[declared] != cs.NodeLabel.METHOD:
+                return None
+            node = self._find_method_ast_node(declared)
+            if not node or node.type != cs.TS_PY_FUNCTION_DEFINITION:
+                return None
+            return self._return_type_through(
+                node, owner, requested
+            ) or self._get_method_return_type_from_ast(declared)
+        return None
+
+    def _return_type_through(
+        self, method: Node, owner: str, requested: str
+    ) -> str | None:
+        """What `owner`'s inherited `method` returns when that is the class it was
+        looked up on, or a container of it."""
+        if self._is_static_method(method) or any(
+            child.type == cs.TS_PY_ASYNC for child in method.children
+        ):
+            return None
+        receiver = requested.rpartition(cs.SEPARATOR_DOT)[0]
+        if method.child_by_field_name(cs.FIELD_RETURN_TYPE) is not None:
+            module = owner.rpartition(cs.SEPARATOR_DOT)[0]
+            written = self._annotated_return_type(method, requested, module)
+            container = cs.PY_LIST_TYPE_FORMAT.format(element=receiver)
+            return written if written in (receiver, container) else None
+        names = self._receiver_parameter_names(method)
+        if names and self._returns_receiver(
+            method, names[0], self.receiver_is_the_class(method)
+        ):
+            return receiver
+        return None
+
     def name_typed_parameters(
         self, caller_node: Node, module_qn: str
     ) -> dict[str, str]:
@@ -404,7 +455,21 @@ class PythonTypeInferenceEngine(
                 and not self._rebinds(caller_node, name)
             ):
                 guessed[name] = class_name
+        if guessed:
+            for name in self.fixtures.injections(caller_node, module_qn):
+                guessed.pop(name, None)
         return guessed
+
+    def _seed_fixture_types(
+        self, caller_node: Node, local_var_types: dict[str, str], module_qn: str
+    ) -> None:
+        """Type the parameters pytest passes a fixture's value to. One the
+        body binds again is left out: the walk keeps a type it finds, so
+        `store = opaque()` would leave the fixture's on the new value."""
+        injected = self.fixtures.parameter_types(caller_node, module_qn)
+        for name, inferred in injected.items():
+            if name not in local_var_types and not self._rebinds(caller_node, name):
+                local_var_types[name] = inferred
 
     def build_local_variable_type_map(
         self, caller_node: Node, module_qn: str, class_context: str | None = None
@@ -413,6 +478,7 @@ class PythonTypeInferenceEngine(
 
         try:
             self._infer_parameter_types(caller_node, local_var_types, module_qn)
+            self._seed_fixture_types(caller_node, local_var_types, module_qn)
             # A method's `self` (a classmethod's `cls`) IS the enclosing
             # class. Seeded HERE, before the assignment walk, because that
             # walk types `w = self.parse()` through the receiver's entry:

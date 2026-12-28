@@ -1,7 +1,7 @@
 > tools/call find_duplicate_code {}
 isError: false
 --- text
-Found 7 duplicate group(s) in project 'equatable' (largest first; each function is in one group; 'exact' groups are certain copies, 'similar' groups link near-copies and carry a score range):
+Found 8 duplicate group(s) in project 'equatable' (largest first; each function is in one group; 'exact' groups are certain copies, 'similar' groups link near-copies and carry a score range):
 1. exact (100% similar):
    - equatable.test.custom_list.CustomList.add  test/custom_list.dart:172-175
    - equatable.test.custom_list.CustomList.addAll  test/custom_list.dart:178-181
@@ -19,15 +19,18 @@ Found 7 duplicate group(s) in project 'equatable' (largest first; each function 
    - equatable.test.custom_list.CustomList.first@160  test/custom_list.dart:160-163
    - equatable.test.custom_list.CustomList.last@166  test/custom_list.dart:166-169
 4. exact (100% similar):
+   - equatable.lib.src.equatable.Equatable.operator_equal  lib/src/equatable.dart:45-50
+   - equatable.lib.src.equatable_mixin.EquatableMixin.operator_equal  lib/src/equatable_mixin.dart:21-26
+5. exact (100% similar):
    - equatable.test.equatable_mixin_test.Credentials.fromJson  test/equatable_mixin_test.dart:72-77
    - equatable.test.equatable_test.Credentials.fromJson  test/equatable_test.dart:76-81
-5. exact (100% similar):
+6. exact (100% similar):
    - equatable.lib.src.equatable.Equatable.toString  lib/src/equatable.dart:56-61
    - equatable.lib.src.equatable_mixin.EquatableMixin.toString  lib/src/equatable_mixin.dart:32-37
-6. exact (100% similar):
+7. exact (100% similar):
    - equatable.test.custom_list.CustomList.fillRange  test/custom_list.dart:262-265
    - equatable.test.custom_list.CustomList.replaceRange  test/custom_list.dart:268-271
-7. exact (100% similar):
+8. exact (100% similar):
    - equatable.test.custom_list.CustomList.remove  test/custom_list.dart:220-223
    - equatable.test.custom_list.CustomList.removeAt  test/custom_list.dart:226-229
 31 symbol(s) had no structural fingerprint and were not analyzed.

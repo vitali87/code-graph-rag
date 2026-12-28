@@ -21,7 +21,12 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ..utils import safe_decode_text
-from .ast_analyzer import _parameter_names, _walrus_nodes_under, _walrus_parts
+from .ast_analyzer import (
+    _parameter_names,
+    _walrus_nodes_under,
+    _walrus_parts,
+    scope_facts,
+)
 
 # Scopes whose assignments bind their own locals, not the method's receiver.
 _NESTED_SCOPES = frozenset(
@@ -121,6 +126,25 @@ def instance_attribute_names(class_node: Node) -> frozenset[str]:
     return frozenset(names)
 
 
+def _rewrites_own(method: Node, name: str) -> bool:
+    """Whether `method`, or a def in it that says `nonlocal`, binds its local
+    `name` again."""
+    if name in scope_facts(method).bound:
+        return True
+    if b"nonlocal" not in (method.text or b""):
+        return False
+    stack = list(method.named_children)
+    while stack:
+        node = stack.pop()
+        if (
+            node.type == cs.TS_PY_FUNCTION_DEFINITION
+            and name in scope_facts(node).nonlocals
+        ):
+            return True
+        stack.extend(node.named_children)
+    return False
+
+
 def bound_receiver(caller: Node) -> str | None:
     """The name `caller` reaches its class's instance (or, in a
     classmethod, the class) by: the first parameter of the method around
@@ -132,11 +156,26 @@ def bound_receiver(caller: Node) -> str | None:
     while node is not None and node.type != cs.TS_PY_CLASS_DEFINITION:
         if node.type == cs.TS_PY_FUNCTION_DEFINITION and _is_method(node):
             first = _receiver_parameter(node)
-            return None if first is None or first in hidden else first
-        if node.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA):
-            hidden.update(_parameter_names(node))
+            if first is None or first in hidden:
+                return None
+            # A closure may run after a write to a nonstandard receiver name.
+            rewritten = node.id != caller.id and _rewrites_own(node, first)
+            return None if rewritten else first
+        hidden.update(_names_bound_inside(node, caller))
         node = node.parent
     return None
+
+
+def _names_bound_inside(node: Node, caller: Node) -> set[str]:
+    """The names a def or lambda around `caller`, or `caller` itself, binds
+    for the code in it."""
+    if node.type not in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA):
+        return set()
+    names = set(_parameter_names(node))
+    if node.id != caller.id and node.type == cs.TS_PY_FUNCTION_DEFINITION:
+        # `owner = make` in a def between names its own local.
+        names.update(scope_facts(node).bound)
+    return names
 
 
 def receiver_hidden_spans(caller: Node, receiver: str) -> tuple[tuple[int, int], ...]:

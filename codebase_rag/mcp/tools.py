@@ -15,9 +15,10 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Unpack
+from typing import TYPE_CHECKING, Literal, Unpack
 
 import anyio
 from anyio.lowlevel import checkpoint_if_cancelled
@@ -31,6 +32,23 @@ from codebase_rag import logs as lg
 from codebase_rag import structural_delta as sd
 from codebase_rag import tool_errors as te
 from codebase_rag.config import load_ignore_patterns, settings
+from codebase_rag.database_schema.queries import (
+    MigrationImpact,
+    Schema,
+    SchemaError,
+    Use,
+)
+from codebase_rag.deployment.inventory import Inventory
+from codebase_rag.deployment.reports import (
+    DeploymentError,
+    KeyRow,
+    Missing,
+    Read,
+    Reports,
+    ServiceRow,
+    service_id,
+)
+from codebase_rag.deployment.topology import Topology, topology
 from codebase_rag.editing.crud_types import (
     AddSymbolReport,
     DeleteSymbolReport,
@@ -112,7 +130,11 @@ if TYPE_CHECKING:
         RootCauseReport,
         TracebackReport,
     )
+    from codebase_rag.messaging.queries import SiteRow, TopicRow
     from codebase_rag.trace.records import FramePoint
+
+
+type _TopicResponse = list[TopicRow] | list[SiteRow] | dict[str, JsonValue]
 
 
 def _found_nothing(result: object) -> bool:
@@ -259,6 +281,9 @@ _READS_THE_GRAPH = frozenset(
         cs.MCPToolName.OVERRIDES,
         cs.MCPToolName.IMPORTERS,
         cs.MCPToolName.TESTS_REACHING,
+        *cs.MCP_DEPLOYMENT_TOOLS,
+        *cs.MCP_TOPIC_TOOLS,
+        *cs.MCP_SCHEMA_TOOLS,
         cs.MCPToolName.ENDPOINTS,
         cs.MCPToolName.ENDPOINT_CALLERS,
         cs.MCPToolName.REMOTE_DEPENDENCIES,
@@ -282,11 +307,18 @@ _READS_THE_GRAPH = frozenset(
     }
 )
 
-# The relationships each cross-service tool needs for a non-empty answer:
+# The relationships each tool needs for a non-empty answer:
 # every one its queries MATCH, not the ones they only count or optionally
-# join. All sit in the opt-in `io` group, so on a project synced without one
+# join. All sit in opt-in groups, so on a project synced without one
 # an empty answer means "never recorded", not "none" (issue #2521).
 _CAPTURE_READ_BY: dict[cs.MCPToolName, frozenset[cs.RelationshipType]] = {
+    **dict.fromkeys(
+        cs.MCP_TOPIC_TOOLS,
+        frozenset(
+            {cs.RelationshipType.PUBLISHES_TO, cs.RelationshipType.CONSUMES_FROM}
+        ),
+    ),
+    **dict.fromkeys(cs.MCP_SCHEMA_TOOLS, cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.SCHEMA]),
     cs.MCPToolName.ENDPOINTS: frozenset({cs.RelationshipType.EXPOSES}),
     # A caller reaches the handler's EXPOSES through its own READS_FROM or
     # WRITES_TO, by way of RESOLVES_TO for a URL: with any of them left out
@@ -590,6 +622,45 @@ def _str_array(description: str) -> MCPInputSchemaProperty:
     return _prop(description, cs.MCPSchemaType.ARRAY, items=dict(_STR_ITEMS))
 
 
+# asyncio.to_thread carries the request's confidence floor into the graph read.
+_RESOLUTION_FLOOR: ContextVar[str | None] = ContextVar(
+    "mcp_resolution_floor", default=None
+)
+_SERVICE_SCOPE: ContextVar[str | None] = ContextVar("mcp_service", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class _DeploymentRead[T]:
+    """Keep service selection and its report together until the lock is held."""
+
+    service: str | None
+    read: Callable[[str], T]
+
+    def __call__(self, name: str) -> T:
+        return self.read(name)
+
+
+def _service_handler[T](
+    handler: Callable[..., Awaitable[T]],
+) -> Callable[..., Awaitable[T]]:
+    """Carry the MCP-only alternative to project into the locked graph read.
+
+    Each request has its own context, including while it waits for the
+    ingestor. Resolving before that wait could use a superseded BUILDS edge.
+    """
+
+    async def read(
+        *positional: JsonValue, service: str | None = None, **args: JsonValue
+    ) -> T:
+        token = _SERVICE_SCOPE.set(service)
+        try:
+            return await handler(*positional, **args)
+        finally:
+            _SERVICE_SCOPE.reset(token)
+
+    return read
+
+
 class MCPToolsRegistry:
     # Class-level defaults so registries built via `__new__` in test fixtures stay safe.
     _incomplete_project: str | None = None
@@ -661,6 +732,10 @@ class MCPToolsRegistry:
                 if project_desc is not None
                 else self._project_default_description()
             )
+        if name in cs.MCP_SERVICE_SCOPED_TOOLS:
+            props[cs.MCPParamName.SERVICE] = _prop(td.MCP_PARAM_SERVICE)
+            if name not in cs.MCP_DEPLOYMENT_TOOLS:
+                handler = _service_handler(handler)
         return ToolMetadata(
             name=name,
             description=td.MCP_TOOLS[name],
@@ -678,11 +753,17 @@ class MCPToolsRegistry:
         T = cs.MCPToolName
         S = cs.MCPSchemaType
         proj_default = self._project_default_description()
+        resolution_floor = MCPInputSchemaProperty(
+            type=S.STRING,
+            description=td.MCP_PARAM_MIN_RESOLUTION,
+            enum=[floor.value for floor in cs.ResolutionFloor],
+        )
         depth_limit_props = {
             P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
             P.DEPTH: _prop(td.MCP_PARAM_DEPTH, S.INTEGER),
             P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER),
         }
+        call_props = {**depth_limit_props, P.MIN_RESOLUTION: resolution_floor}
         tools: dict[str, ToolMetadata] = {
             T.LIST_PROJECTS: self._tool(T.LIST_PROJECTS, self.list_projects),
             T.DELETE_PROJECT: self._tool(
@@ -731,7 +812,7 @@ class MCPToolsRegistry:
                 T.CALLERS,
                 self.callers,
                 {
-                    **depth_limit_props,
+                    **call_props,
                     P.QUALIFIED_NAME: _prop(td.MCP_PARAM_UNIQUE_NAME),
                 },
                 [P.QUALIFIED_NAME],
@@ -740,7 +821,7 @@ class MCPToolsRegistry:
             T.CALLEES: self._tool(
                 T.CALLEES,
                 self.callees,
-                depth_limit_props,
+                call_props,
                 [P.QUALIFIED_NAME],
                 with_project=True,
             ),
@@ -797,6 +878,7 @@ class MCPToolsRegistry:
                     ),
                     P.INCLUDE_TESTS: _prop(td.MCP_PARAM_INCLUDE_TESTS, S.BOOLEAN),
                     P.INCLUDE_CLASSES: _prop(td.MCP_PARAM_INCLUDE_CLASSES, S.BOOLEAN),
+                    P.MIN_RESOLUTION: resolution_floor,
                     P.PUBLIC_ROOTS: _prop(td.MCP_PARAM_PUBLIC_ROOTS, S.BOOLEAN),
                     P.EXCLUDE: _str_array(td.MCP_PARAM_EXCLUDE_GLOBS),
                     P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER, minimum=1),
@@ -894,10 +976,84 @@ class MCPToolsRegistry:
                 self.tests_reaching,
                 {
                     P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.MIN_RESOLUTION: resolution_floor,
                     P.MAX_DEPTH: _prop(td.MCP_PARAM_MAX_DEPTH, S.INTEGER),
                     P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER),
                 },
                 [P.QUALIFIED_NAME],
+                with_project=True,
+            ),
+            T.SERVICES: self._tool(T.SERVICES, self.services, with_project=True),
+            T.CONFIG_READERS: self._tool(
+                T.CONFIG_READERS,
+                self.config_readers,
+                {P.KEY: _prop(td.MCP_PARAM_KEY)},
+                [P.KEY],
+                with_project=True,
+            ),
+            T.CONFIG_DEFINITIONS: self._tool(
+                T.CONFIG_DEFINITIONS,
+                self.config_definitions,
+                {P.KEY: _prop(td.MCP_PARAM_KEY)},
+                [P.KEY],
+                with_project=True,
+            ),
+            T.UNRESOLVED_CONFIG: self._tool(
+                T.UNRESOLVED_CONFIG,
+                self.unresolved_config,
+                {P.ENVIRONMENT: _prop(td.MCP_PARAM_ENVIRONMENT)},
+                with_project=True,
+            ),
+            T.TOPICS: self._tool(T.TOPICS, self.topics, with_project=True),
+            T.TOPIC_CONSUMERS: self._tool(
+                T.TOPIC_CONSUMERS,
+                self.topic_consumers,
+                {P.BROKER_TOPIC: _prop(td.MCP_PARAM_TOPIC)},
+                [P.BROKER_TOPIC],
+                with_project=True,
+            ),
+            T.TOPIC_PUBLISHERS: self._tool(
+                T.TOPIC_PUBLISHERS,
+                self.topic_publishers,
+                {P.BROKER_TOPIC: _prop(td.MCP_PARAM_TOPIC)},
+                [P.BROKER_TOPIC],
+                with_project=True,
+            ),
+            T.TOPOLOGY: self._tool(T.TOPOLOGY, self.topology, with_project=True),
+            T.TABLES: self._tool(T.TABLES, self.tables, with_project=True),
+            T.COLUMNS: self._tool(
+                T.COLUMNS,
+                self.columns,
+                {P.TABLE: _prop(td.MCP_PARAM_TABLE)},
+                [P.TABLE],
+                with_project=True,
+            ),
+            T.COLUMN_READERS: self._tool(
+                T.COLUMN_READERS,
+                self.column_readers,
+                {P.COLUMN: _prop(td.MCP_PARAM_COLUMN)},
+                [P.COLUMN],
+                with_project=True,
+            ),
+            T.COLUMN_WRITERS: self._tool(
+                T.COLUMN_WRITERS,
+                self.column_writers,
+                {P.COLUMN: _prop(td.MCP_PARAM_COLUMN)},
+                [P.COLUMN],
+                with_project=True,
+            ),
+            T.TABLE_FOR_MODEL: self._tool(
+                T.TABLE_FOR_MODEL,
+                self.table_for_model,
+                {P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME)},
+                [P.QUALIFIED_NAME],
+                with_project=True,
+            ),
+            T.MIGRATION_IMPACT: self._tool(
+                T.MIGRATION_IMPACT,
+                self.migration_impact,
+                {P.PATH: _prop(td.MCP_PARAM_MIGRATION_PATH)},
+                [P.PATH],
                 with_project=True,
             ),
             T.ENDPOINTS: self._tool(T.ENDPOINTS, self.endpoints, with_project=True),
@@ -917,7 +1073,10 @@ class MCPToolsRegistry:
                 {
                     P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
                     P.NEW_NAME: _prop(td.MCP_PARAM_NEW_NAME),
-                    P.ALLOW_HEURISTIC: _prop(td.MCP_PARAM_ALLOW_HEURISTIC, S.BOOLEAN),
+                    P.ALLOW_HEURISTIC: MCPInputSchemaProperty(
+                        enum=[False, True, cs.HeuristicKind.UNIQUE_NAME.value],
+                        description=td.MCP_PARAM_RENAME_ALLOW_HEURISTIC,
+                    ),
                     P.ALLOW_EXTERNAL_OVERRIDE: _prop(
                         td.MCP_PARAM_ALLOW_EXTERNAL_OVERRIDE, S.BOOLEAN
                     ),
@@ -1393,9 +1552,19 @@ class MCPToolsRegistry:
                 sink_qualified_name,
             )
         return {
+            **(
+                {"terminating_column": result.path[-1]}
+                if result.path and result.path[-1].startswith(cs.TABLE_QN_PREFIX)
+                else {}
+            ),
             "verdict": result.verdict,
             "path": list(result.path),
             "gaps": list(result.gaps),
+            **(
+                {"async_hops": [list(hop) for hop in result.async_hops]}
+                if result.async_hops
+                else {}
+            ),
             # Where the path crosses a service boundary (issue #1603).
             "remote_hops": [list(hop) for hop in result.remote_hops],
         }
@@ -2956,12 +3125,28 @@ class MCPToolsRegistry:
 
     # --- deterministic graph queries (issue #1523) -------------------------------
 
+    @staticmethod
+    def _named_service(
+        tool: cs.MCPToolName, project: str | None, run: object
+    ) -> str | None:
+        """The service whose project a read asks for, if it names one."""
+        service = (
+            run.service if isinstance(run, _DeploymentRead) else _SERVICE_SCOPE.get()
+        )
+        if service is None or tool not in cs.MCP_SERVICE_SCOPED_TOOLS:
+            return None
+        if project is not None:
+            raise DeploymentError("Choose one scope, service or project.")
+        return service
+
     async def _graph_query[T](
         self,
         tool: cs.MCPToolName,
         project: str | None,
         run: Callable[[str], T],
         target: str | None = None,
+        *,
+        min_resolution: str | None = None,
     ) -> T | dict[str, JsonValue]:
         # Every path that reads the graph, the project check included, runs
         # under the ingestor lock so an index/update rebuild cannot tear the
@@ -2972,6 +3157,23 @@ class MCPToolsRegistry:
         # not returned as "nothing calls it" (issue #2461).
         try:
             async with self._ingestor_lock:
+                if (
+                    min_resolution is not None
+                    and min_resolution not in cs.ResolutionFloor
+                ):
+                    return {
+                        cs.DICT_KEY_ERROR: cs.MCP_RESOLUTION_INVALID.format(
+                            choices=cs.SEPARATOR_COMMA_SPACE.join(cs.ResolutionFloor)
+                        )
+                    }
+                try:
+                    service = self._named_service(tool, project, run)
+                    if service is not None:
+                        project = await _run_in_thread(
+                            self._service_project, service, tool
+                        )
+                except DeploymentError as exc:
+                    return {cs.DICT_KEY_ERROR: str(exc)}
                 # The workspace allow-list is checked FIRST and narrows only:
                 # a name outside it is refused with the workspace's names,
                 # and a name inside it is still held to the graph's own
@@ -3023,7 +3225,11 @@ class MCPToolsRegistry:
                     )
                 ):
                     return {cs.DICT_KEY_ERROR: refusal}
-                result = await _run_in_thread(run, project_name)
+                token = _RESOLUTION_FLOOR.set(min_resolution)
+                try:
+                    result = await _run_in_thread(run, project_name)
+                finally:
+                    _RESOLUTION_FLOOR.reset(token)
                 if target is not None and _found_nothing(result):
                     return await _run_in_thread(
                         lambda: self._checked_target_result(
@@ -3627,6 +3833,260 @@ class MCPToolsRegistry:
             ),
         )
 
+    def _service_project(self, service: str, tool: cs.MCPToolName) -> str:
+        inventory = Inventory(self.ingestor.fetch_all)
+        allowed = frozenset(self.workspace.project_names()) if self.workspace else None
+        qn = service_id(inventory, service, allowed)
+        owner = inventory.units[qn].project
+        if refusal := self._incomplete_refusal(owner, tool):
+            raise DeploymentError(refusal)
+        if qn not in inventory.builds and tool not in cs.MCP_DEPLOYMENT_TOOLS:
+            raise DeploymentError("No indexed project matches this service.")
+        return inventory.builds.get(qn, owner)
+
+    def _topic_read(
+        self, project: str, tool: cs.MCPToolName, topic: str | None = None
+    ) -> _TopicResponse:
+        from codebase_rag.messaging.queries import TopicError, Topics
+
+        allowed = frozenset(self.workspace.project_names()) if self.workspace else None
+        index = Topics(self.ingestor.fetch_all, allowed)
+        if project not in index.projects:
+            gap = self._uncaptured_refusal(tool, project, [])
+            if isinstance(gap, dict):
+                return {cs.DICT_KEY_ERROR: gap[cs.DICT_KEY_ERROR]}
+        for linked in sorted(index.related(project) - {project}):
+            if refusal := self._incomplete_refusal(linked, tool):
+                return {cs.DICT_KEY_ERROR: refusal}
+        if topic is None:
+            return index.rows(project)
+        role = (
+            cs.RelationshipType.CONSUMES_FROM
+            if tool == cs.MCPToolName.TOPIC_CONSUMERS
+            else cs.RelationshipType.PUBLISHES_TO
+        )
+        try:
+            return index.sites(project, topic, role)
+        except TopicError as exc:
+            return {cs.DICT_KEY_ERROR: str(exc)}
+
+    async def topics(self, project: str | None = None) -> _TopicResponse:
+        return await self._graph_query(
+            cs.MCPToolName.TOPICS,
+            project,
+            lambda name: self._topic_read(name, cs.MCPToolName.TOPICS),
+        )
+
+    async def topic_consumers(
+        self, topic: str, project: str | None = None
+    ) -> _TopicResponse:
+        return await self._graph_query(
+            cs.MCPToolName.TOPIC_CONSUMERS,
+            project,
+            lambda name: self._topic_read(name, cs.MCPToolName.TOPIC_CONSUMERS, topic),
+        )
+
+    async def topic_publishers(
+        self, topic: str, project: str | None = None
+    ) -> _TopicResponse:
+        return await self._graph_query(
+            cs.MCPToolName.TOPIC_PUBLISHERS,
+            project,
+            lambda name: self._topic_read(name, cs.MCPToolName.TOPIC_PUBLISHERS, topic),
+        )
+
+    def _deployment_read[T](
+        self,
+        tool: cs.MCPToolName,
+        service: str | None,
+        query: Callable[[Reports], T],
+    ) -> _DeploymentRead[T | dict[str, JsonValue]]:
+        def read(name: str) -> T | dict[str, JsonValue]:
+            try:
+                index = Inventory(self.ingestor.fetch_all)
+                allowed = (
+                    frozenset(self.workspace.project_names())
+                    if self.workspace
+                    else None
+                )
+                qn = (
+                    service_id(index, service, allowed) if service is not None else None
+                )
+                view = Reports(index, name, service=qn, allowed=allowed)
+                projects = view.require_capture(
+                    reads=tool
+                    not in (cs.MCPToolName.SERVICES, cs.MCPToolName.CONFIG_DEFINITIONS),
+                    topology=tool == cs.MCPToolName.TOPOLOGY,
+                )
+                for linked in sorted(projects - {name}):
+                    if refusal := self._incomplete_refusal(linked, tool):
+                        return {cs.DICT_KEY_ERROR: refusal}
+                return query(view)
+            except DeploymentError as exc:
+                return {cs.DICT_KEY_ERROR: str(exc)}
+
+        return _DeploymentRead(service, read)
+
+    async def services(
+        self, project: str | None = None, service: str | None = None
+    ) -> list[ServiceRow] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.SERVICES,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.SERVICES,
+                service,
+                Reports.services,
+            ),
+        )
+
+    async def config_readers(
+        self, key: str, project: str | None = None, service: str | None = None
+    ) -> list[Read] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.CONFIG_READERS,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.CONFIG_READERS,
+                service,
+                lambda view: view.readers(key),
+            ),
+        )
+
+    async def config_definitions(
+        self, key: str, project: str | None = None, service: str | None = None
+    ) -> list[KeyRow] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.CONFIG_DEFINITIONS,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.CONFIG_DEFINITIONS,
+                service,
+                lambda view: view.definitions(key),
+            ),
+        )
+
+    async def unresolved_config(
+        self,
+        project: str | None = None,
+        environment: str | None = None,
+        service: str | None = None,
+    ) -> list[Missing] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.UNRESOLVED_CONFIG,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.UNRESOLVED_CONFIG,
+                service,
+                lambda view: view.unresolved(environment),
+            ),
+        )
+
+    async def topology(
+        self, project: str | None = None, service: str | None = None
+    ) -> Topology | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.TOPOLOGY,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.TOPOLOGY,
+                service,
+                topology,
+            ),
+        )
+
+    def _schema_read[T](
+        self,
+        tool: cs.MCPToolName,
+        name: str,
+        query: Callable[[Schema], list[T]],
+    ) -> list[T] | dict[str, str]:
+        try:
+            rows = query(Schema(self.ingestor.fetch_all, name))
+        except SchemaError as exc:
+            return self._uncaptured_refusal(tool, name, []) or {
+                cs.DICT_KEY_ERROR: str(exc)
+            }
+        return self._uncaptured_refusal(tool, name, rows)
+
+    async def tables(
+        self, project: str | None = None
+    ) -> list[ResultRow] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.TABLES,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.TABLES,
+                name,
+                lambda schema: schema.tables,
+            ),
+        )
+
+    async def columns(
+        self, table: str, project: str | None = None
+    ) -> list[ResultRow] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.COLUMNS,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.COLUMNS,
+                name,
+                lambda schema: schema.columns(table),
+            ),
+        )
+
+    async def column_readers(
+        self, column: str, project: str | None = None
+    ) -> list[Use] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.COLUMN_READERS,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.COLUMN_READERS,
+                name,
+                lambda schema: [u for u in schema.impact(column) if not u["write"]],
+            ),
+        )
+
+    async def column_writers(
+        self, column: str, project: str | None = None
+    ) -> list[Use] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.COLUMN_WRITERS,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.COLUMN_WRITERS,
+                name,
+                lambda schema: [u for u in schema.impact(column) if u["write"]],
+            ),
+        )
+
+    async def table_for_model(
+        self, qualified_name: str, project: str | None = None
+    ) -> list[ResultRow] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.TABLE_FOR_MODEL,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.TABLE_FOR_MODEL,
+                name,
+                lambda schema: schema.for_model(qualified_name),
+            ),
+        )
+
+    async def migration_impact(
+        self, path: str, project: str | None = None
+    ) -> list[MigrationImpact] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.MIGRATION_IMPACT,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.MIGRATION_IMPACT,
+                name,
+                lambda schema: schema.migration(path),
+            ),
+        )
+
     async def endpoints(self, project: str | None = None) -> object:
         return await self._graph_query(
             cs.MCPToolName.ENDPOINTS,
@@ -3668,7 +4128,13 @@ class MCPToolsRegistry:
             lambda name: self._uncaptured_refusal(
                 cs.MCPToolName.REMOTE_DEPENDENCIES,
                 name,
-                graph_query.remote_dependencies(self.ingestor.fetch_all, name),
+                graph_query.remote_dependencies(
+                    self.ingestor.fetch_all,
+                    name,
+                    allowed=frozenset(self.workspace.project_names())
+                    if self.workspace
+                    else None,
+                ),
             ),
         )
 
@@ -3678,6 +4144,7 @@ class MCPToolsRegistry:
         depth: int | None = None,
         project: str | None = None,
         limit: int | None = None,
+        min_resolution: str | None = None,
     ) -> object:
         return await self._graph_query(
             cs.MCPToolName.CALLERS,
@@ -3693,10 +4160,12 @@ class MCPToolsRegistry:
                         self._depth(depth),
                         self._source_root_for(name),
                         owner_check=owner_check,
+                        min_resolution=_RESOLUTION_FLOOR.get(),
                     ),
                     limit,
                 ),
             ),
+            min_resolution=min_resolution,
         )
 
     async def callees(
@@ -3705,6 +4174,7 @@ class MCPToolsRegistry:
         depth: int | None = None,
         project: str | None = None,
         limit: int | None = None,
+        min_resolution: str | None = None,
     ) -> object:
         return await self._graph_query(
             cs.MCPToolName.CALLEES,
@@ -3716,10 +4186,12 @@ class MCPToolsRegistry:
                     qualified_name,
                     self._depth(depth),
                     self._source_root_for(name),
+                    min_resolution=_RESOLUTION_FLOOR.get(),
                 ),
                 limit,
             ),
             target=qualified_name,
+            min_resolution=min_resolution,
         )
 
     async def implementors(
@@ -3788,6 +4260,7 @@ class MCPToolsRegistry:
         project: str | None = None,
         max_depth: int | None = None,
         limit: int | None = None,
+        min_resolution: str | None = None,
     ) -> object:
         return await self._graph_query(
             cs.MCPToolName.TESTS_REACHING,
@@ -3798,10 +4271,12 @@ class MCPToolsRegistry:
                     name,
                     qualified_name,
                     None if max_depth is None else max(1, int(max_depth)),
+                    min_resolution=_RESOLUTION_FLOOR.get(),
                 ),
                 limit,
             ),
             target=qualified_name,
+            min_resolution=min_resolution,
         )
 
     # --- graph-driven edit operations (issue #1532) ------------------------------
@@ -3911,6 +4386,7 @@ class MCPToolsRegistry:
             include_classes=include_classes,
             root_decorators=frozenset(d.lower() for d in cs.DEFAULT_ROOT_DECORATORS),
             entry_points=(),
+            min_resolution=_RESOLUTION_FLOOR.get(),
             public_roots=public_roots,
             include_generated=include_generated,
         )
@@ -3942,6 +4418,7 @@ class MCPToolsRegistry:
                 cs.KEY_QUALIFIED_NAME: str(row.get(cs.KEY_QUALIFIED_NAME, "")),
                 cs.KEY_PATH: str(row.get(cs.KEY_PATH) or ""),
                 cs.KEY_START_LINE: row.get(cs.KEY_START_LINE, 0),
+                **({"reason": row["reason"]} if "reason" in row else {}),
                 cs.KEY_END_LINE: row.get(cs.KEY_END_LINE, 0),
             }
             for row in rows
@@ -3962,6 +4439,7 @@ class MCPToolsRegistry:
         public_roots: bool = True,
         exclude: list[str] | None = None,
         limit: int = cs.MCP_GRAPH_ROW_LIMIT,
+        min_resolution: str | None = None,
         project: str | None = None,
         include_generated: bool = False,
     ) -> object:
@@ -3977,6 +4455,7 @@ class MCPToolsRegistry:
                 limit,
                 include_generated,
             ),
+            min_resolution=min_resolution,
         )
 
     def _resolve_check_target(
@@ -4923,7 +5402,7 @@ class MCPToolsRegistry:
         self,
         qualified_name: str,
         new_name: str,
-        allow_heuristic: bool = False,
+        allow_heuristic: bool | Literal["unique_name"] = False,
         dry_run: bool = False,
         project: str | None = None,
         allow_external_override: bool = False,
@@ -5096,7 +5575,7 @@ class MCPToolsRegistry:
         project_name: str,
         qualified_name: str,
         new_name: str,
-        allow_heuristic: bool,
+        allow_heuristic: bool | Literal["unique_name"],
         dry_run: bool,
         allow_external_override: bool = False,
     ) -> object:
@@ -5156,9 +5635,10 @@ class MCPToolsRegistry:
                 project_name,
                 qualified_name,
                 new_name,
-                allow_heuristic=allow_heuristic,
+                allow_heuristic=allow_heuristic is True,
                 dry_run=dry_run,
                 reingest=reingest,
+                allow_unique_heuristic=allow_heuristic == cs.HeuristicKind.UNIQUE_NAME,
                 heuristic_opt_in=cs.MCPParamName.ALLOW_HEURISTIC,
                 allow_external_override=allow_external_override,
             )

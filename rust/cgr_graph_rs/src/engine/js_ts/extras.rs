@@ -29,10 +29,11 @@ use tree_sitter::Node;
 
 use super::ancestry::Ancestry;
 use super::extract::{
-    arrow_binding_name, enclosing_parent, kind_in, object_member_marks, qualified,
-    register_function, span, Containment, File, Kind, Location,
+    arrow_binding_name, enclosing_parent, kind_in, named_expression_binding, object_member_marks,
+    qualified, register_function, span, Containment, File, Kind, Location, PROTOTYPE,
 };
 use super::props;
+use super::prototypes::prototype_link;
 use super::queries::{Captures, Pass};
 use super::syntax as sx;
 use crate::engine::go::extract::{children, named_children, text};
@@ -40,15 +41,13 @@ use crate::engine::go::props::{NodeRow, Value, IS_EXPORTED};
 
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
 const DOT: &str = ".";
-/// What a prototype member's assignment target spells
-/// (`cs.SEPARATOR_PROTOTYPE`).
-const PROTOTYPE: &str = ".prototype.";
 /// The name of a function exported with none (`cs.PREFIX_ANONYMOUS`).
 const ANONYMOUS: &str = "anonymous_";
 /// CommonJS's export objects (`cs.JS_EXPORTS_KEYWORD`,
 /// `cs.JS_MODULE_KEYWORD`).
 const EXPORTS: &str = "exports";
 const MODULE: &str = "module";
+const WHOLE_MODULE: &str = "module.exports";
 /// The export name a default export's specifier spells
 /// (`cs.TS_EXPORT_DEFAULT`).
 const DEFAULT: &str = "default";
@@ -111,8 +110,7 @@ const MEMBER_EXPR: &str = "member_expr";
 const ARROW_FUNCTION: &str = "arrow_function";
 const FUNCTION_EXPR: &str = "function_expr";
 const CONSTRUCTOR_NAME: &str = "constructor_name";
-const CHILD_CLASS: &str = "child_class";
-const PARENT_CLASS: &str = "parent_class";
+const PROTOTYPE_LINK: &str = "prototype_link";
 const EXPORTS_OBJ: &str = "exports_obj";
 const MODULE_OBJ: &str = "module_obj";
 const EXPORTS_PROP: &str = "exports_prop";
@@ -130,13 +128,13 @@ pub fn site(node: Node<'_>) -> Site {
 }
 
 /// A prototype link (`_process_prototype_inheritance_captures`): the
-/// constructor, the one its prototype is made from, and where that is
-/// written.
+/// constructor's qualified name, the base as written, and the local its
+/// `inherits` is read from, which the imports must bind to Node's `util`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrototypeLink {
     pub child: String,
-    pub parent: String,
-    pub site: Site,
+    pub written: String,
+    pub util: Option<String>,
 }
 
 /// The tables the module extras fill for the file.
@@ -344,6 +342,11 @@ fn ancestor_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> 
     if !kind_in(node, &FUNCTION_TYPES) && !kind_in(node, &CLASS_TYPES) {
         return None;
     }
+    if let Some(bound) =
+        named_expression_binding(node, source, ancestry).filter(|bound| !bound.is_empty())
+    {
+        return Some(bound);
+    }
     match node.child_by_field_name(sx::FIELD_NAME) {
         Some(name) if !name.byte_range().is_empty() => Some(text(name, source)),
         _ => nameless_binding_name(node, source, ancestry),
@@ -463,6 +466,7 @@ fn object_method<'t>(file: &mut File<'_, 't>, name: Node<'t>, function: Node<'t>
     let method_name = text_of(name, file);
     let ancestry = &file.reader.ancestry;
     if method_name.is_empty()
+        || file.is_prototype_member(function)
         || (is_class_method(function, ancestry)
             && !is_inside_method_with_object_literals(function, ancestry))
     {
@@ -643,7 +647,7 @@ fn assignment_functions<'t>(file: &mut File<'_, 't>) {
         let arrows = captures.get(ARROW_FUNCTION);
         for (name, arrow) in captures.get(METHOD_NAME).iter().zip(arrows) {
             let function_name = text_of(*name, file);
-            if function_name.is_empty() {
+            if function_name.is_empty() || file.is_prototype_member(*arrow) {
                 continue;
             }
             let natural = ancestor_qn(name.parent(), &OBJECT_SKIPS, file, &function_name);
@@ -660,10 +664,12 @@ fn assignment_functions<'t>(file: &mut File<'_, 't>) {
 
 /// `_process_member_expr_functions` for one pair: `a.b = () => ...` named
 /// by its last part, under the functions and classes around the statement;
-/// a prototype member is the prototype pass's.
+/// a prototype member is the prototype pass's, and `module.exports` itself
+/// the direct exports'.
 fn member_function<'t>(file: &mut File<'_, 't>, member: Node<'t>, function: Node<'t>) {
     let member_text = text_of(member, file);
-    if member_text.is_empty() || !member_text.contains(DOT) || member_text.contains(PROTOTYPE) {
+    if !member_text.contains(DOT) || member_text.contains(PROTOTYPE) || member_text == WHOLE_MODULE
+    {
         return;
     }
     let name = member_text
@@ -694,9 +700,10 @@ fn assigned_function<'t>(
 
 // ------------------------------------------------------------- prototypes
 
-/// `_ingest_prototype_inheritance`: `Child.prototype =
-/// Object.create(Parent.prototype)` links, then `Ctor.prototype.m =
-/// function ...` methods, named under the constructor.
+/// `_ingest_prototype_inheritance`: the links between two constructors
+/// (`prototypes::prototype_link`), whose bases the fold names once the
+/// module's imports are known, then `Ctor.prototype.m = function ...`
+/// methods, named under the constructor.
 fn prototypes<'t>(file: &mut File<'_, 't>, extras: &mut Extras) {
     let captures = Captures::of(
         Pass::PrototypeInheritance,
@@ -704,20 +711,19 @@ fn prototypes<'t>(file: &mut File<'_, 't>, extras: &mut Extras) {
         file.root,
         file.reader.source,
     );
-    for (child, parent) in captures
-        .get(CHILD_CLASS)
+    let links = captures
+        .get(PROTOTYPE_LINK)
         .iter()
-        .zip(captures.get(PARENT_CLASS))
-    {
-        let (child_name, parent_name) = (text_of(*child, file), text_of(*parent, file));
-        if child_name.is_empty() || parent_name.is_empty() {
-            continue;
+        .filter_map(|expression| prototype_link(*expression, file.reader.source));
+    for link in links {
+        let (child, written) = (text_of(link.child, file), text_of(link.base, file));
+        if !child.is_empty() && !written.is_empty() {
+            extras.prototype_links.push(PrototypeLink {
+                child: format!("{}{DOT}{child}", file.module_qn),
+                written,
+                util: link.util,
+            });
         }
-        extras.prototype_links.push(PrototypeLink {
-            child: format!("{}{DOT}{child_name}", file.module_qn),
-            parent: format!("{}{DOT}{parent_name}", file.module_qn),
-            site: site(*parent),
-        });
     }
     let captures = Captures::of(
         Pass::PrototypeMethod,

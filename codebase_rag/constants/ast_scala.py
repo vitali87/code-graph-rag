@@ -30,11 +30,13 @@ TS_SCALA_GENERIC_TYPE = "generic_type"
 TS_SCALA_STABLE_TYPE_IDENTIFIER = "stable_type_identifier"
 TS_SCALA_STRING = "string"
 TS_SCALA_BLOCK = "block"
+TS_SCALA_TEMPLATE_BODY = "template_body"
+TS_SCALA_INDENTED_BLOCK = "indented_block"
 TS_SCALA_VAL_DEFINITION = "val_definition"
 TS_SCALA_VAR_DEFINITION = "var_definition"
 TS_SCALA_ACCESS_MODIFIER = "access_modifier"
 # Where a definition is a member or a top-level one, not a local.
-SCALA_API_SCOPES = frozenset({"template_body", "compilation_unit"})
+SCALA_API_SCOPES = frozenset({TS_SCALA_TEMPLATE_BODY, TS_SCALA_COMPILATION_UNIT})
 TS_SCALA_LAMBDA_EXPRESSION = "lambda_expression"
 TS_SCALA_IDENTIFIER = "identifier"
 TS_SCALA_INSTANCE_EXPRESSION = "instance_expression"
@@ -43,6 +45,8 @@ TS_SCALA_TYPE_IDENTIFIER = "type_identifier"
 # Scala parameter shapes for lean slot extraction (issue #1365). A repeated
 # parameter (`xs: String*`) is spelled as the parameter's TYPE node.
 TS_SCALA_PARAMETER = "parameter"
+TS_SCALA_CLASS_PARAMETER = "class_parameter"
+TS_SCALA_CLASS_PARAMETERS = "class_parameters"
 TS_SCALA_REPEATED_PARAMETER_TYPE = "repeated_parameter_type"
 # Every spelling of scala.Unit. A user-defined type merely ENDING in Unit
 # (`example.Unit`) is a real type whose return value must still compose.
@@ -54,6 +58,7 @@ SCALA_UNIT_TYPES = frozenset({"Unit", "scala.Unit", "_root_.scala.Unit"})
 # body, `package a { ... }`, scopes only that body. `package object p`
 # declares members of package `p` itself.
 TS_SCALA_PACKAGE_CLAUSE = "package_clause"
+TS_SCALA_PACKAGE_OBJECT = "package_object"
 TS_SCALA_ENUM_DEFINITION = "enum_definition"
 TS_SCALA_TYPE_DEFINITION = "type_definition"
 TS_SCALA_GIVEN_DEFINITION = "given_definition"
@@ -79,6 +84,7 @@ SCALA_QN_SCOPE_TYPES = frozenset(
         TS_SCALA_OBJECT_DEFINITION,
         TS_SCALA_TRAIT_DEFINITION,
         TS_SCALA_FUNCTION_DEFINITION,
+        TS_SCALA_GIVEN_DEFINITION,
         TS_SCALA_FUNCTION_DECLARATION,
     }
 )
@@ -88,12 +94,17 @@ SCALA_BINDING_DEFINITIONS = frozenset(
 
 SCALA_THIS = "this"
 TS_SCALA_CASE_CLAUSE = "case_clause"
+TS_SCALA_ENUMERATOR = "enumerator"
+TS_SCALA_FOR_EXPRESSION = "for_expression"
 # An auxiliary constructor is a `def this(...)`, registered as a method named
 # `this` on its class; `new C(...)` may run any of them.
 SCALA_AUXILIARY_CONSTRUCTOR = SCALA_THIS
 SCALA_COMPANION_SUFFIX = "$"
+SCALA_GIVEN_KIND = "given"
 SCALA_OBJECT_KIND = "object"
 SCALA_APPLY = "apply"
 SCALA_COMPANION_TYPES = frozenset(
     {TS_SCALA_CLASS_DEFINITION, TS_SCALA_TRAIT_DEFINITION}
 )
+
+SCALA_FINAL = "final"

@@ -18,7 +18,10 @@ from ...utils.path_utils import is_regular_file, is_utf8_name, walk_tree
 class _KeyMatch(NamedTuple):
     # How an `exports` key matches a subpath: exactly, or as a pattern with
     # this literal prefix length and `star` the text its `*` stands for.
+    # `length` is the whole key's, which settles two patterns of one prefix
+    # (`./configs/*` and `./configs/*.json`), as in Node.
     exact: bool
+    prefix: int
     length: int
     value: JsonValue
     star: str | None
@@ -186,6 +189,52 @@ def resolve_js_workspace_import(
     return None
 
 
+def js_workspace_configs(workspace: JsWorkspace, entry: str) -> list[Path]:
+    """The files a tsconfig's `extends` entry can name in a first-party
+    package, in the order TypeScript asks for them; none when it names no
+    such package.
+
+    TypeScript resolves the entry as a `require` of a JSON file: through the
+    package's `exports` alone where it declares one, else the path as written
+    in the package, and for the package itself or a folder of it the file its
+    manifest's `tsconfig` names, then its `tsconfig.json`."""
+    for name, package_dir in workspace.packages:
+        subpath = _package_subpath(name, entry)
+        if subpath is None:
+            continue
+        targets = _config_targets(workspace.manifests.get(package_dir, {}), subpath)
+        paths = [Path(os.path.normpath(package_dir / target)) for target in targets]
+        return [
+            path
+            for path in paths
+            if path != package_dir and path.is_relative_to(package_dir)
+        ]
+    return []
+
+
+def _config_targets(manifest: dict[str, JsonValue], subpath: str) -> list[str]:
+    if cs.JS_PACKAGE_EXPORTS_KEY in manifest:
+        exported = _exports_matches(
+            manifest[cs.JS_PACKAGE_EXPORTS_KEY],
+            subpath,
+            require=True,
+            conditions=cs.TSCONFIG_EXTENDS_CONDITIONS,
+        )
+        return [
+            target
+            for target in exported.paths
+            if target.startswith(cs.PATH_CURRENT_DIR)
+            and target.endswith(cs.TSCONFIG_EXTENSION)
+        ]
+    default = f"{subpath}{cs.SEPARATOR_SLASH}{cs.TSCONFIG_FILENAMES[0]}"
+    written: JsonValue = subpath
+    if subpath == cs.PATH_CURRENT_DIR:
+        written = manifest.get(cs.JS_PACKAGE_TSCONFIG_KEY)
+    if not isinstance(written, str):
+        return [default]
+    return [written, f"{written}{cs.TSCONFIG_EXTENSION}", default]
+
+
 def names_js_workspace_package(
     packages: list[tuple[str, Path]], import_path: str
 ) -> bool:
@@ -309,26 +358,20 @@ def _exports_matches(
     ]
     if not matched:
         return _ManifestTargets([], False)
-    matched.sort(key=lambda m: (-m.exact, -m.length))
     # The best match wins EXCLUSIVELY, as it does in Node: when it names a
     # file this repo does not hold, the subpath is unresolved rather than
-    # handed to a lower-precedence key that maps somewhere else entirely.
-    best = (matched[0].exact, matched[0].length)
-    matched = [entry for entry in matched if (entry.exact, entry.length) == best]
+    # handed to a lower-precedence key that maps somewhere else entirely. No
+    # two keys rank alike: of one length, with one prefix, and both matching
+    # the subpath, they are the same key.
+    best = max(matched, key=lambda match: (match.exact, match.prefix, match.length))
     # A null target is how a manifest forbids a subpath, so the match stands
     # (nothing else may resolve it) while contributing no path. A pattern's
     # `*` is put in each target it leads to, which picks the same targets as
     # putting it in the whole value first: only keys choose.
-    return _ManifestTargets(
-        [
-            target
-            if match.star is None
-            else target.replace(cs.JS_EXPORTS_WILDCARD, match.star)
-            for match in matched
-            for target in _leaf_targets(match.value, require, conditions)
-        ],
-        True,
-    )
+    targets = _leaf_targets(best.value, require, conditions)
+    if (star := best.star) is not None:
+        targets = [target.replace(cs.JS_EXPORTS_WILDCARD, star) for target in targets]
+    return _ManifestTargets(targets, True)
 
 
 def _is_root_only(exports: JsonValue) -> bool:
@@ -339,9 +382,9 @@ def _is_root_only(exports: JsonValue) -> bool:
 
 def _key_match(key: str, value: JsonValue, subpath: str) -> _KeyMatch | None:
     # An exact key outranks every pattern, as it does in Node; among patterns
-    # the longest literal prefix wins.
+    # the longest literal prefix wins, then the longest key.
     if key == subpath:
-        return _KeyMatch(True, len(key), value, None)
+        return _KeyMatch(True, len(key), len(key), value, None)
     if cs.JS_EXPORTS_WILDCARD not in key:
         return None
     prefix, _, suffix = key.partition(cs.JS_EXPORTS_WILDCARD)
@@ -352,7 +395,7 @@ def _key_match(key: str, value: JsonValue, subpath: str) -> _KeyMatch | None:
     ):
         return None
     star = subpath[len(prefix) : len(subpath) - len(suffix) or None]
-    return _KeyMatch(False, len(prefix), value, star)
+    return _KeyMatch(False, len(prefix), len(key), value, star)
 
 
 def _leaf_targets(

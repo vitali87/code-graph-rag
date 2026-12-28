@@ -100,7 +100,7 @@ isError: false
     "end_col_char": 73,
     "arg_count": 2,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "php-diff.src.Differ.Differ.diffToArray"
   }

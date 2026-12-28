@@ -69,7 +69,7 @@ _JAVA_PUBLIC_MODIFIERS = frozenset(
 )
 _CSHARP_PUBLIC_MODIFIERS = frozenset(
     {
-        "public",
+        cs.TS_CSHARP_MODIFIER_PUBLIC,
         "internal",
         "protected",
     }
@@ -758,7 +758,7 @@ def _java_exported(node: Node) -> bool:
     parent = node.parent
     return (
         parent is not None
-        and parent.type == "interface_body"
+        and parent.type == cs.TS_INTERFACE_BODY
         and parent.parent is not None
         and parent.parent.type == cs.TS_INTERFACE_DECLARATION
     )
@@ -800,10 +800,13 @@ def _is_csharp_top_level_type(node: Node) -> bool:
     parent = node.parent
     if parent is None:
         return False
-    # A type directly under the file root (file-scoped namespace or no
-    # namespace) or under a block namespace's declaration_list is top level;
-    # a type whose declaration_list belongs to another TYPE is nested.
-    if parent.type == cs.TS_CSHARP_COMPILATION_UNIT:
+    # A type directly under the file root or a file-scoped namespace, or in a
+    # block namespace's declaration_list, is top level; a type whose
+    # declaration_list belongs to another TYPE is nested.
+    if parent.type in (
+        cs.TS_CSHARP_COMPILATION_UNIT,
+        cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION,
+    ):
         return True
     if parent.type == cs.TS_CSHARP_DECLARATION_LIST:
         grandparent = parent.parent

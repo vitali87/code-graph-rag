@@ -13,8 +13,9 @@ from codebase_rag.parsers.python_source_roots import (
 )
 
 
-def _run_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
-    # Build the graph for `files` (repo-relative paths) and return CALLS edges.
+def _run_edges(
+    tmp_path: Path, files: dict[str, str]
+) -> dict[str, set[tuple[str, str]]]:
     parsers, queries = load_parsers()
     if "python" not in parsers:
         pytest.skip("python parser not available")
@@ -30,11 +31,15 @@ def _run_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
         queries=queries,
         project_name="repo",
     ).run()
-    out: set[tuple[str, str]] = set()
+    out: dict[str, set[tuple[str, str]]] = {"CALLS": set(), "REFERENCES": set()}
     for c in mock.ensure_relationship_batch.call_args_list:
-        if c.args[1] == "CALLS":
-            out.add((c.args[0][2], c.args[2][2]))
+        if c.args[1] in out:
+            out[c.args[1]].add((c.args[0][2], c.args[2][2]))
     return out
+
+
+def _run_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
+    return _run_edges(tmp_path, files)["CALLS"]
 
 
 def _has(calls: set[tuple[str, str]], caller_suffix: str, callee_suffix: str) -> bool:
@@ -70,16 +75,6 @@ def test_flat_src_namespace_and_monorepo_source_root_imports(tmp_path: Path) -> 
                 "packages/a/src/pkg/registry.py": CALLER.format(pkg="pkg"),
             },
             "src.pkg.registry.use",
-            "src.pkg.impls._handler",
-        ),
-        (
-            "src_dispatch_dict",
-            {
-                "packages/a/src/pkg/__init__.py": "",
-                "packages/a/src/pkg/impls.py": IMPL,
-                "packages/a/src/pkg/registry.py": DISPATCH.format(pkg="pkg"),
-            },
-            "src.pkg.registry",
             "src.pkg.impls._handler",
         ),
         (
@@ -123,6 +118,18 @@ def test_flat_src_namespace_and_monorepo_source_root_imports(tmp_path: Path) -> 
     for name, files, caller, callee in cases:
         calls = _run_calls(tmp_path / name, files)
         assert _has(calls, caller, callee), (name, calls)
+
+
+def test_dispatch_table_references_a_handler_from_a_source_root(tmp_path: Path) -> None:
+    files = {
+        "packages/a/src/pkg/__init__.py": "",
+        "packages/a/src/pkg/impls.py": IMPL,
+        "packages/a/src/pkg/registry.py": DISPATCH.format(pkg="pkg"),
+    }
+    pair = ("src.pkg.registry", "src.pkg.impls._handler")
+    edges = _run_edges(tmp_path, files)
+    assert _has(edges["REFERENCES"], *pair)
+    assert not _has(edges["CALLS"], *pair)
 
 
 def test_single_module_under_src_resolves_to_module(tmp_path: Path) -> None:
@@ -214,3 +221,83 @@ def test_package_dir_escaping_repo_does_not_crash(tmp_path: Path) -> None:
         },
     )
     assert _has(calls, "pkg.registry.use", "pkg.impls._handler")
+
+
+def _exact_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
+    parsers, queries = load_parsers()
+    if "python" not in parsers:
+        pytest.skip("python parser not available")
+    for rel, content in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    mock = MagicMock()
+    GraphUpdater(
+        ingestor=mock,
+        repo_path=tmp_path,
+        parsers=parsers,
+        queries=queries,
+        project_name="acme",
+    ).run()
+    return {
+        (call.args[0][2], call.args[2][2])
+        for call in mock.ensure_relationship_batch.call_args_list
+        if call.args[1] == "CALLS"
+        and (call.kwargs.get("properties") or {}).get("resolution") == "exact"
+    }
+
+
+@pytest.mark.parametrize("root", ["src", "python"])
+def test_a_package_named_like_its_repository_is_found_in_its_source_folder(
+    tmp_path: Path, root: str
+) -> None:
+    # rtoml: `python/rtoml/__init__.py`, and the tests call `rtoml.load`.
+    calls = _exact_calls(
+        tmp_path,
+        {
+            f"{root}/acme/__init__.py": "def load(text):\n    return text\n",
+            f"{root}/acme/coding.py": "def encode(text):\n    return text\n",
+            "tests/test_acme.py": (
+                "import acme\n"
+                "import acme as short\n"
+                "from acme import load\n"
+                "from acme.coding import encode\n\n\n"
+                "def through_module():\n    acme.load('x')\n\n\n"
+                "def through_alias():\n    short.load('x')\n\n\n"
+                "def through_names():\n    load('x')\n    encode('x')\n"
+            ),
+            "tests/test_coding.py": (
+                "import acme.coding\n\n\n"
+                "def through_submodule():\n    acme.coding.encode('x')\n"
+            ),
+        },
+    )
+    tests, package = "acme.tests.test_acme.", f"acme.{root}.acme."
+    assert calls == {
+        (f"{tests}through_module", f"{package}load"),
+        ("acme.tests.test_coding.through_submodule", f"{package}coding.encode"),
+        (f"{tests}through_alias", f"{package}load"),
+        (f"{tests}through_names", f"{package}load"),
+        (f"{tests}through_names", f"{package}coding.encode"),
+    }
+
+
+def test_a_folder_only_the_clone_has_keeps_its_own_path(tmp_path: Path) -> None:
+    calls = _exact_calls(
+        tmp_path,
+        {
+            "src/acme/__init__.py": "",
+            "src/acme/tools.py": "def shared():\n    return 1\n",
+            "tools/__init__.py": "def shared():\n    return 2\n",
+            "tests/helpers.py": "def make():\n    return 1\n",
+            "tests/test_acme.py": (
+                "from acme.tests.helpers import make\n"
+                "from acme.tools import shared\n\n\n"
+                "def test_it():\n    make()\n    shared()\n"
+            ),
+        },
+    )
+    assert calls == {
+        ("acme.tests.test_acme.test_it", "acme.tests.helpers.make"),
+        ("acme.tests.test_acme.test_it", "acme.src.acme.tools.shared"),
+    }

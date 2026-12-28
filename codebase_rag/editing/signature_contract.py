@@ -19,6 +19,7 @@ from .contract import (
     PostconditionHooks,
     PostconditionMessages,
     Reingest,
+    RewrittenSite,
     Verdict,
     change_signature_expectation,
     enforce_postcondition,
@@ -108,7 +109,7 @@ def enforce_contract(
     def verify_signature(
         expectation: Expectation,
         delta: StructuralDelta,
-        rewritten: Iterable[tuple[str, str | None]] = (),
+        rewritten: Iterable[tuple[str, str | None] | RewrittenSite] = (),
         parse_failures: Iterable[str] = (),
         *,
         verified_added: Iterable[str] = (),

@@ -44,12 +44,17 @@ from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_engine_go import _go_snippets
+from codebase_rag.tests.test_go_call_result_receivers import VARIANT_RESULTS
 from codebase_rag.tests.test_go_engine_index import _embedded_graph, _write
 from codebase_rag.tests.test_go_engine_interfaces import (
     Indexed,
     _assert_same,
     _both,
 )
+from codebase_rag.tests.test_go_promoted_struct_methods import EMBEDDED_KINDS
+from codebase_rag.tests.test_go_promoted_struct_methods import FILES as STRUCT_PROMOTION
+from codebase_rag.tests.test_go_type_argument_calls import EXTERNAL_CALLBACKS
+from codebase_rag.tests.test_go_type_argument_calls import FILES as TYPE_ARGUMENT_CALLS
 from codebase_rag.types_defs import GoCallParts, GoCallRow
 
 L = cs.SupportedLanguage
@@ -80,6 +85,25 @@ def _nested_redeclarations(depth: int) -> str:
 
 
 CALL_CORNERS: dict[str, dict[str, str]] = {
+    "name_choices": {
+        "w/w.go": """package w
+type First struct{}
+func (First) Solo(){}
+func (First) Draw(){}
+type Second struct{}
+func (Second) Draw(){}
+func use(x interface{}) {
+    x.Solo()
+    x.Draw()
+    x.Solo()
+}
+"""
+    },
+    "type_arguments": TYPE_ARGUMENT_CALLS,
+    "external_callbacks": EXTERNAL_CALLBACKS,
+    "struct_promotion": STRUCT_PROMOTION,
+    "embedded_kinds": EMBEDDED_KINDS,
+    "variant_results": VARIANT_RESULTS,
     "bare_never_method": {
         "w/w.go": (
             "package w\n\nfunc Close() {}\n\ntype T struct{}\n\n"
@@ -482,7 +506,8 @@ class TestTheEnginesCallsArePythons:
 @pytest.mark.usefixtures("go_previewed")
 class TestWithTheTypeChecker:
     @pytest.mark.parametrize(
-        "corner", ["imports", "embedded", "dispatch", "chains_and_literals"]
+        "corner",
+        ["imports", "embedded", "dispatch", "chains_and_literals", "type_arguments"],
     )
     def test_its_sites_resolve_as_pythons_do(
         self,
@@ -876,6 +901,13 @@ class TestTheNames:
             "KEY_KWARG_NAMES": cs.KEY_KWARG_NAMES,
             "KEY_SPREAD_ARGS": cs.KEY_SPREAD_ARGS,
             "KEY_RESOLUTION": cs.KEY_RESOLUTION,
+            "KEY_CANDIDATES": cs.KEY_CANDIDATES,
+            "KEY_HEURISTIC_KIND": cs.KEY_HEURISTIC_KIND,
+            "UNIQUE_NAME": cs.HeuristicKind.UNIQUE_NAME,
+            "RANKED": cs.HeuristicKind.RANKED,
+            "BUILD_VARIANT": cs.HeuristicKind.BUILD_VARIANT,
+            "DISPATCH": cs.HeuristicKind.DISPATCH,
+            "REDIRECTED": cs.HeuristicKind.REDIRECTED,
             "KEY_VIA_PARAM": cs.KEY_VIA_PARAM,
             "EXACT": cs.EdgeResolution.EXACT,
             "HEURISTIC": cs.EdgeResolution.HEURISTIC,

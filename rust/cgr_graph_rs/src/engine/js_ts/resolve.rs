@@ -11,18 +11,21 @@
 //!   it names the file alone, and a folder holding only an `index` marks the
 //!   module missing (`_js_missing_file_modules`). One inside the project
 //!   naming nothing on disk is unresolved (`_note_unresolved_js_specifier`).
-//! - **A bare specifier** is tried as a tsconfig `paths` alias, the longest
-//!   prefix first, the first whose target is on disk winning
-//!   (`_ts_alias_module_qn`); then under the `baseUrl` of the config that
-//!   governs the importer's folder (`_js_base_url_module_qn`); then as a
+//! - **A bare specifier** is read by the config that governs the importer's
+//!   folder, the nearest one above it and no other
+//!   (`_js_governing_config`): as one of its `paths` aliases, the longest
+//!   prefix first, then under its `baseUrl` (`_js_rule_paths`), the first
+//!   of these on disk winning; then as a
 //!   workspace package, its `exports` read with the importer's
 //!   `customConditions` (`workspace`); else it is external, its name its
 //!   specifier, a package unless its scheme is one of no known registry.
 //! - **On disk** (`_js_module_rel_on_disk`): a file with a module extension,
-//!   in `JS_TS_MODULE_EXTENSIONS`' order, else a folder holding an `index`
-//!   one; a path holding a lone surrogate names none.
+//!   in `JS_TS_MODULE_EXTENSIONS`' order, else a component's
+//!   (`Card.vue`, which keeps its extension), else a folder holding an
+//!   `index` one; a path holding a lone surrogate names none.
 //!
-//! The tsconfig rules (`tsconfig`) and the packages (`workspace`) are read
+//! The tsconfig rules (`tsconfig`), with the aliases Vite configs add to
+//! them (`vite`), and the packages (`workspace`) are read
 //! once when the resolver is made; every file they read is recorded with
 //! the md5 of its bytes (`files`), and the project index hand-off's
 //! `js_package` and `js_tsconfig` lines are written from them
@@ -35,6 +38,7 @@ pub mod paths;
 mod tests;
 pub mod tsconfig;
 pub mod value;
+pub mod vite;
 pub mod workspace;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -42,7 +46,7 @@ use std::path::Path;
 
 use files::Files;
 use paths::{holds_surrogate, length, normpath, CURRENT, PARENT, SLASH};
-use tsconfig::{Alias, Rules};
+use tsconfig::Rules;
 use workspace::{Package, Selecting};
 
 use super::fold::Read;
@@ -56,8 +60,13 @@ pub const MODULE_EXTENSIONS: [&str; 11] = [
 ];
 /// `cs.JS_TS_ALL_EXTENSIONS`: what a relative specifier is written with
 /// and resolution drops, in the order it is tried.
-pub const ALL_EXTENSIONS: [&str; 8] =
-    [".js", ".jsx", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx"];
+/// (a component's, last, never dropped: `strip_js_extension`).
+pub const ALL_EXTENSIONS: [&str; 11] = [
+    ".js", ".jsx", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte", ".astro",
+];
+/// `cs.COMPONENT_EXTENSIONS`: a component's module keeps its extension, so
+/// `Card.vue` and `Card.ts` are two modules.
+pub const COMPONENT_EXTENSIONS: [&str; 3] = [".vue", ".svelte", ".astro"];
 /// `cs.JS_EXTERNAL_IMPORT_SCHEMES`: the schemes naming code outside the
 /// project.
 pub const EXTERNAL_SCHEMES: [&str; 9] = [
@@ -77,6 +86,18 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         ("JS_TS_MODULE_EXTENSIONS", MODULE_EXTENSIONS.to_vec()),
         ("JS_TS_ALL_EXTENSIONS", ALL_EXTENSIONS.to_vec()),
+        ("COMPONENT_EXTENSIONS", COMPONENT_EXTENSIONS.to_vec()),
+        (
+            "VITE_CONFIG_FILENAMES",
+            vite::VITE_CONFIG_FILENAMES.to_vec(),
+        ),
+        ("VITE_DEFINE_CONFIG", vec![vite::VITE_DEFINE_CONFIG]),
+        ("VITE_RESOLVE", vec![vite::VITE_RESOLVE]),
+        ("VITE_ALIAS", vec![vite::VITE_ALIAS]),
+        ("JS_FILE_URL_TO_PATH", vec![vite::JS_FILE_URL_TO_PATH]),
+        ("JS_URL_CONSTRUCTOR", vec![vite::JS_URL_CONSTRUCTOR]),
+        ("JS_IMPORT_META_URL", vec![vite::JS_IMPORT_META_URL]),
+        ("JS_PATH_RESOLVE", vite::JS_PATH_RESOLVE.to_vec()),
         ("JS_EXTERNAL_IMPORT_SCHEMES", EXTERNAL_SCHEMES.to_vec()),
         ("JS_INDEX_STEM", vec![INDEX_STEM]),
         ("TSCONFIG_FILENAMES", tsconfig::TSCONFIG_FILENAMES.to_vec()),
@@ -119,6 +140,14 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
             workspace::JS_BUILD_OUTPUT_DIRS.to_vec(),
         ),
         ("JS_SOURCE_DIR", vec![workspace::JS_SOURCE_DIR]),
+        (
+            "JS_PACKAGE_TSCONFIG_KEY",
+            vec![workspace::JS_PACKAGE_TSCONFIG_KEY],
+        ),
+        (
+            "TSCONFIG_EXTENDS_CONDITIONS",
+            workspace::TSCONFIG_EXTENDS_CONDITIONS.to_vec(),
+        ),
     ]
 }
 
@@ -135,26 +164,10 @@ pub struct Resolver {
     files: Files,
     project_name: String,
     tsconfigs: Vec<Rules>,
-    aliases: Vec<Alias>,
-    /// Each governing config's folder and `baseUrl`, the deepest first.
-    base_urls: Vec<(String, Option<String>)>,
-    /// Each governing config's folder and `customConditions`, the deepest
-    /// first.
-    conditions: Vec<(String, BTreeSet<String>)>,
+    /// The place among them of the config governing each folder that holds
+    /// one, by `Rules::directory` (`TsconfigIndex.governing`).
+    governing: HashMap<String, usize>,
     packages: Vec<Package>,
-}
-
-/// The governing configs' `(folder, value)`, the deepest folder first, the
-/// configs' own order kept between folders of one length
-/// (`_ts_base_urls`, `_ts_custom_conditions`).
-fn governing<T: Clone>(rules: &[Rules], value: impl Fn(&Rules) -> T) -> Vec<(String, T)> {
-    let mut found: Vec<(String, T)> = rules
-        .iter()
-        .filter(|rule| rule.governs)
-        .map(|rule| (rule.directory.clone(), value(rule)))
-        .collect();
-    found.sort_by_key(|(directory, _)| std::cmp::Reverse(length(directory)));
-    found
 }
 
 impl Resolver {
@@ -162,21 +175,19 @@ impl Resolver {
     /// tsconfigs and packages read now.
     pub fn load(root: &Path, project_name: &str) -> Resolver {
         let files = Files::new(root);
-        let tsconfigs = tsconfig::load(&files);
         let packages = workspace::discover(&files);
-        let aliases = tsconfigs
+        let tsconfigs = tsconfig::load(&files, &packages);
+        let governing = tsconfigs
             .iter()
-            .flat_map(|rules| rules.aliases.iter().cloned())
+            .enumerate()
+            .filter(|(_, rules)| rules.governs)
+            .map(|(place, rules)| (rules.directory.clone(), place))
             .collect();
-        let base_urls = governing(&tsconfigs, |rule| rule.base_url.clone());
-        let conditions = governing(&tsconfigs, |rule| rule.custom_conditions.clone());
         Resolver {
             files,
             project_name: project_name.to_owned(),
             tsconfigs,
-            aliases,
-            base_urls,
-            conditions,
+            governing,
             packages,
         }
     }
@@ -224,13 +235,9 @@ impl Resolver {
         let unresolved = in_project && on_disk.is_none();
         // Only a file of its own, never a folder's `index`, has the name of
         // a specifier written with its extension.
-        let index_only = on_disk.as_ref().is_some_and(|found| *found != rel);
+        let elsewhere = on_disk.filter(|found| *found != rel);
         if strip_js_extension(specifier) == specifier {
-            let module_qn = if index_only {
-                format!("{module_qn}{DOT}{INDEX_STEM}")
-            } else {
-                module_qn
-            };
+            let module_qn = elsewhere.map_or(module_qn, |found| self.project_module(&found));
             return Resolved {
                 target: Target {
                     module_qn,
@@ -246,7 +253,7 @@ impl Resolver {
                 is_package: false,
                 unresolved,
             },
-            missing: index_only,
+            missing: elsewhere.is_some(),
         }
     }
 
@@ -270,120 +277,83 @@ impl Resolver {
 
     /// `_resolve_js_bare_import_target`.
     fn bare(&self, folder: &[&str], specifier: &str, require: bool) -> Target {
-        let importer_dir: String = folder.iter().map(|part| format!("{part}{SLASH}")).collect();
-        let project = |module_rel: &str| {
-            format!(
-                "{}{DOT}{}",
-                self.project_name,
-                module_rel.replace(SLASH, &DOT.to_string())
-            )
-        };
-        let first_party = self
-            .alias_module_rel(specifier)
-            .or_else(|| self.base_url_module_rel(&importer_dir, specifier))
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        let rules = self.nearest(folder);
+        let paths = rules.map_or_else(Vec::new, |rules| rule_paths(rules, specifier));
+        let first_party = paths
+            .iter()
+            .find_map(|path| self.module_rel_on_disk(path))
             .or_else(|| {
                 let selecting = Selecting {
                     require,
-                    conditions: self.governing_conditions(&importer_dir),
+                    conditions: rules.map_or(&NONE, |rules| &rules.custom_conditions),
                 };
                 workspace::resolve(&self.packages, &self.files, specifier, &selecting)
             });
         match first_party {
             Some(module_rel) => Target {
-                module_qn: project(&module_rel),
+                module_qn: self.project_module(&module_rel),
                 is_package: false,
                 unresolved: false,
             },
             None => Target {
                 module_qn: specifier.replace(SLASH, &DOT.to_string()),
                 is_package: !has_aliased_scheme(specifier),
-                unresolved: self.rule_names_path(&importer_dir, specifier),
+                // A rule maps it to a path of the repository, a file there or
+                // not (`JsImportTarget.awaits_file`).
+                unresolved: !paths.is_empty()
+                    || workspace::names_package(&self.packages, specifier),
             },
         }
     }
 
-    /// `_js_rule_names_path`: whether a `paths` alias, the importer's
-    /// `baseUrl`, or a workspace package maps a bare specifier to a path in
-    /// the repository, a file there or not (`JsImportTarget.awaits_file`).
-    fn rule_names_path(&self, importer_dir: &str, specifier: &str) -> bool {
-        !self.alias_paths(specifier).is_empty()
-            || self.base_url_path(importer_dir, specifier).is_some()
-            || workspace::names_package(&self.packages, specifier)
+    /// The name of the module at `module_rel`, its path from the root.
+    fn project_module(&self, module_rel: &str) -> String {
+        format!(
+            "{}{DOT}{}",
+            self.project_name,
+            module_rel.replace(SLASH, &DOT.to_string())
+        )
     }
 
-    /// `_ts_alias_paths`: every normalized in-repo target a `paths` alias
-    /// maps `specifier` to, longest matching prefix first.
-    fn alias_paths(&self, specifier: &str) -> Vec<String> {
-        let mut candidates: Vec<(usize, String)> = self
-            .aliases
-            .iter()
-            .filter_map(|alias| {
-                if alias.wildcard {
-                    let rest = specifier.strip_prefix(alias.prefix.as_str())?;
-                    Some((length(&alias.prefix), format!("{}{rest}", alias.target)))
-                } else {
-                    (specifier == alias.prefix)
-                        .then(|| (length(&alias.prefix), alias.target.clone()))
-                }
-            })
-            .collect();
-        candidates.sort_by_key(|(prefix, _)| std::cmp::Reverse(*prefix));
-        candidates
-            .iter()
-            .filter_map(|(_, raw)| alias_target(raw))
-            .collect()
-    }
-
-    /// `_ts_alias_module_qn`, as a module path from the root: the target of
-    /// the alias with the longest prefix, in the configs' order between
-    /// prefixes of one length, that is on disk.
-    fn alias_module_rel(&self, specifier: &str) -> Option<String> {
-        self.alias_paths(specifier)
-            .iter()
-            .find_map(|normalized| self.module_rel_on_disk(normalized))
-    }
-
-    /// `_js_base_url_path`.
-    fn base_url_path(&self, importer_dir: &str, specifier: &str) -> Option<String> {
-        let base = self
-            .base_urls
-            .iter()
-            .find(|(directory, _)| importer_dir.starts_with(directory.as_str()))
-            .and_then(|(_, base)| base.as_deref())?;
-        let joined = normpath(&format!("{base}{specifier}"));
-        if joined == PARENT || joined.starts_with(&format!("{PARENT}{SLASH}")) {
-            return None;
-        }
-        Some(joined)
-    }
-
-    /// `_js_base_url_module_qn`, as a module path from the root.
-    fn base_url_module_rel(&self, importer_dir: &str, specifier: &str) -> Option<String> {
-        let joined = self.base_url_path(importer_dir, specifier)?;
-        self.module_rel_on_disk(&joined)
-    }
-
-    /// `_js_governing_custom_conditions`.
-    fn governing_conditions(&self, importer_dir: &str) -> &BTreeSet<String> {
-        static NONE: BTreeSet<String> = BTreeSet::new();
-        self.conditions
-            .iter()
-            .find(|(directory, _)| importer_dir.starts_with(directory.as_str()))
-            .map_or(&NONE, |(_, conditions)| conditions)
+    /// `TsconfigIndex.nearest`: the config governing the files of `folder`,
+    /// given as its path's parts from the root.
+    fn nearest(&self, folder: &[&str]) -> Option<&Rules> {
+        (0..=folder.len()).rev().find_map(|kept| {
+            let directory: String = folder[..kept]
+                .iter()
+                .map(|part| format!("{part}{SLASH}"))
+                .collect();
+            self.governing
+                .get(&directory)
+                .map(|&place| &self.tsconfigs[place])
+        })
     }
 
     /// `_js_module_rel_on_disk`: the module path from the root `normalized`
-    /// names on disk, itself or its folder's `index`.
+    /// names on disk, itself, the component of its name or its folder's
+    /// `index`.
     fn module_rel_on_disk(&self, normalized: &str) -> Option<String> {
         if holds_surrogate(normalized) {
             return None;
         }
         let root = self.files.root();
-        if MODULE_EXTENSIONS.iter().any(|ext| {
-            self.files
-                .is_regular_file(&root.join(format!("{normalized}{ext}")))
-        }) {
+        let is_file = |name: &str| self.files.is_regular_file(&root.join(name));
+        if is_component(normalized) {
+            return is_file(normalized).then(|| normalized.to_owned());
+        }
+        if MODULE_EXTENSIONS
+            .iter()
+            .any(|ext| is_file(&format!("{normalized}{ext}")))
+        {
             return Some(normalized.to_owned());
+        }
+        let component = COMPONENT_EXTENSIONS
+            .iter()
+            .map(|ext| format!("{normalized}{ext}"))
+            .find(|name| is_file(name));
+        if component.is_some() {
+            return component;
         }
         let folder = root.join(normalized);
         let index = self.files.is_dir(&folder)
@@ -395,9 +365,49 @@ impl Resolver {
     }
 }
 
+/// `_js_rule_paths`: every path from the root `rules` map `specifier` to, its
+/// aliases' normalised targets first, the longest matching prefix before the
+/// rest and the config's order between prefixes of one length, then the one
+/// its `baseUrl` gives.
+fn rule_paths(rules: &Rules, specifier: &str) -> Vec<String> {
+    let mut candidates: Vec<(usize, String)> = rules
+        .aliases
+        .iter()
+        .filter_map(|alias| {
+            if alias.wildcard {
+                let rest = specifier.strip_prefix(alias.prefix.as_str())?;
+                Some((length(&alias.prefix), format!("{}{rest}", alias.target)))
+            } else {
+                (specifier == alias.prefix).then(|| (length(&alias.prefix), alias.target.clone()))
+            }
+        })
+        .collect();
+    candidates.sort_by_key(|(prefix, _)| std::cmp::Reverse(*prefix));
+    candidates
+        .iter()
+        .filter_map(|(_, raw)| alias_target(raw))
+        .chain(base_url_path(rules, specifier))
+        .collect()
+}
+
+/// `_js_base_url_path`.
+fn base_url_path(rules: &Rules, specifier: &str) -> Option<String> {
+    let joined = normpath(&format!("{}{specifier}", rules.base_url.as_deref()?));
+    let outside = joined == PARENT || joined.starts_with(&format!("{PARENT}{SLASH}"));
+    (!outside).then_some(joined)
+}
+
+/// Whether a specifier or a path names a component's file.
+fn is_component(name: &str) -> bool {
+    COMPONENT_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
+}
+
 /// `_strip_js_extension`: a specifier without the JS/TS extension it ends
-/// with, when more than the extension is written.
+/// with, when more than the extension is written; a component's stays.
 pub fn strip_js_extension(specifier: &str) -> &str {
+    if is_component(specifier) {
+        return specifier;
+    }
     ALL_EXTENSIONS
         .iter()
         .find_map(|ext| specifier.strip_suffix(ext).filter(|stem| !stem.is_empty()))

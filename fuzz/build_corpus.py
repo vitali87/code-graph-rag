@@ -102,6 +102,13 @@ SOURCES: dict[str, str] = {
         'def main : IO Unit := do\n  IO.println (Greeter.greet { name := "x" })\n\n'
         "end Greeting\n"
     ),
+    "systemverilog": (
+        "package greeting;\n"
+        "  function automatic int greet(input int n);\n"
+        "    return n + 1;\n  endfunction\nendpackage\n\n"
+        "module top;\n  import greeting::*;\n  initial $display(greet(1));\n"
+        "endmodule\n"
+    ),
 }
 
 # Degenerate inputs worth keeping as seeds in their own right: each has
@@ -129,7 +136,8 @@ BYTE_EDGE_CASES: dict[str, bytes] = {
 
 
 # Sources that send `parse_with_preproc_recovery` down a retry, named
-# `<language>_<path>`: each parses with an error that blanking lines repairs.
+# `<language>_<path>`: each parses with an error that blanking lines repairs,
+# or, for C#'s `#else`, without what the skipped branch declares.
 # The C# retry drops directive lines, so the retried tree's offsets index
 # different bytes than the input's.
 _UNBALANCED_BRANCH = (
@@ -139,8 +147,14 @@ _UNBALANCED_BRANCH = (
 RECOVERY_EDGE_CASES: dict[str, tuple[str, bytes]] = {
     "c_sharp_directive_split": (
         "c_sharp",
-        b"public interface ILogger {\n    void M()\n#if NET\n"
-        b"        => Impl()\n#endif\n    ;\n    void N() { }\n}\n",
+        # A template's `#elseif` is no C# directive.
+        b"#if (NET)\npublic class C\n#elseif (OLD)\nclass C\n#endif\n"
+        b"{\n    void N() { }\n}\n",
+    ),
+    "c_sharp_skipped_branch": (
+        "c_sharp",
+        b"class C {\n#if NET\n    void M() { }\n#else\n    void K() { }\n"
+        b"#endif\n    void N() { }\n}\n",
     ),
     "cpp_macro_marker": (
         "cpp",
@@ -569,6 +583,11 @@ DEPENDENCY_MANIFESTS = {
     "composer": ("composer.json", 2),
     "pubspec": ("pubspec.yaml", 2),
     "csproj": ("app.csproj", 1),
+    "maven": ("pom.xml", 1),
+    "gradle": ("build.gradle", 1),
+    "gradlekts": ("build.gradle.kts", 1),
+    "sbt": ("build.sbt", 1),
+    "catalog": ("libs.versions.toml", 1),
 }
 DEPENDENCY_SHAPES = ("versioned", "bare", "rich", "wrong", "decoy")
 DEPENDENCY_SECTION_SHAPES = ("well_formed", "string", "number", "container")
@@ -669,6 +688,19 @@ DEPENDENCY_SEEDS: dict[str, bytes] = {
         b'<!DOCTYPE p [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]>'
         b'<Project><ItemGroup><PackageReference Include="&b;" /></ItemGroup></Project>',
     ),
+    "raw_maven_entity": _dependency_raw(
+        "maven", b'<!DOCTYPE project [<!ENTITY a "text">]><project>&a;</project>'
+    ),
+    "raw_gradle_map": _dependency_raw(
+        "gradle", b"dependencies { api group: 'org', name: 'one', version: '1' }"
+    ),
+    "raw_gradlekts_alias": _dependency_raw(
+        "gradlekts", b"dependencies { implementation(libs.core) }"
+    ),
+    "raw_sbt_sequence": _dependency_raw(
+        "sbt", b'libraryDependencies ++= Seq("g" %% "lib" % v % Test)'
+    ),
+    "raw_catalog_invalid": _dependency_raw("catalog", b"[libraries]\na = {"),
     "raw_csproj_namespaced": _dependency_raw(
         "csproj",
         b'<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">'

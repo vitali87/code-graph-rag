@@ -353,10 +353,13 @@ def test_emit_type_edges_memoization_and_revalidation(
         path: str | None = None,
         resolved_targets: frozenset[str] = frozenset(),
         requeued: bool = False,
+        scope_qn: str | None = None,
     ) -> list[str]:
         nonlocal calls
         calls += 1
-        return orig_resolve(annotation, module_qn, path, resolved_targets, requeued)
+        return orig_resolve(
+            annotation, module_qn, path, resolved_targets, requeued, scope_qn
+        )
 
     monkeypatch.setattr(res1, "resolve_annotation", counted_resolve)
     assert type_facts.emit_type_edges(pending1, res1, MagicMock()) == 200

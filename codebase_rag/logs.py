@@ -58,7 +58,7 @@ GO_FRONTEND_PARSE_FAILED = (
     "Go frontend produced no parseable JSON; using tree-sitter.\n"
     "stdout: {stdout}\nstderr: {stderr}"
 )
-GO_FRONTEND_RUN_FAILED = "Go frontend tool did not finish ({error}); using tree-sitter"
+GO_FRONTEND_RUN_FAILED = "go/types failed for {anchor} ({error}). Using tree-sitter."
 GO_FRONTEND_RUN_NOT_UTF8 = (
     "Go frontend tool printed output that is not UTF-8; using tree-sitter"
 )
@@ -227,6 +227,9 @@ EXPORT_ERROR = "Export error: {error}"
 DUPLICATES_SCANNING = "Scanning project '{project_name}' for duplicated code"
 FILE_OUTSIDE_ROOT = "Security risk: Attempted to {action} file outside of project root."
 
+POINTER_TARGETS_SKIPPED = (
+    "{count} function pointers have too many targets and call sites to link"
+)
 CALL_PROCESSING_FAILED = "Failed to process calls in {path}: {error}"
 # One caller's failure is contained to that caller (issue #3173): a pathological
 # function no longer costs the rest of its file every call edge. Both keep a
@@ -620,6 +623,12 @@ TSCONFIG_EXTENDS_UNPROVEN = (
     "to which reads the rules again"
 )
 
+SCALA_SEMANTICDB_FAILED = (
+    "Cannot read Scala SemanticDB input {path}. Skipping it ({error})."
+)
+RUST_SCIP_FAILED = "Rust SCIP failed for {path}, using tree-sitter: {error}"
+PHP_FRONTEND_FAILED = "PHP {mode} returned no usable facts: {error}"
+
 SYNC_LOCK_UNGUARDED = (
     "Cannot create the sync lock {path} ({error}); this sync of {repo} runs "
     "without it, so concurrent syncs of this checkout are not excluded. Point "
@@ -649,3 +658,7 @@ PASS_2_FILES = (
 PASS_3_CALLS = "--- Pass 3: Processing Function Calls from AST Cache ---"
 CLASS_PASS_4 = "--- Pass 4: Processing Method Override Relationships ---"
 PASS_5_EMBEDDINGS = "--- Pass 5: Generating semantic embeddings ---"
+
+DEPLOYED_CLIENT_URLS = (
+    "Resolved {} client request URLs to endpoints ({} exact hosts, {} heuristic)"
+)

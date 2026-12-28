@@ -222,6 +222,14 @@ def definition_cmd(qualified_name: str, project: str | None, repo_path: Path) ->
     )
 
 
+def _resolution_option[F: Callable[..., None]](fn: F) -> F:
+    return click.option(
+        "--min-resolution",
+        type=click.Choice([floor.value for floor in cs.ResolutionFloor]),
+        help=ch.HELP_GRAPH_MIN_RESOLUTION,
+    )(fn)
+
+
 def _depth_option[F: Callable[..., None]](fn: F) -> F:
     return click.option(
         "--depth",
@@ -240,16 +248,26 @@ def _depth_option[F: Callable[..., None]](fn: F) -> F:
 )
 @click.argument("qualified_name")
 @_depth_option
+@_resolution_option
 @_graph_options
 def callers_cmd(
-    qualified_name: str, depth: int, project: str | None, repo_path: Path
+    qualified_name: str,
+    depth: int,
+    project: str | None,
+    repo_path: Path,
+    min_resolution: str | None = None,
 ) -> None:
     _run_target_query_and_emit(
         project,
         repo_path,
         qualified_name,
         lambda f, n, qn: graph_query.callers(
-            f, n, qn, depth, graph_query.source_root_for(f, n, repo_path)
+            f,
+            n,
+            qn,
+            depth,
+            graph_query.source_root_for(f, n, repo_path),
+            min_resolution=min_resolution,
         ),
     )
 
@@ -262,16 +280,26 @@ def callers_cmd(
 )
 @click.argument("qualified_name")
 @_depth_option
+@_resolution_option
 @_graph_options
 def callees_cmd(
-    qualified_name: str, depth: int, project: str | None, repo_path: Path
+    qualified_name: str,
+    depth: int,
+    project: str | None,
+    repo_path: Path,
+    min_resolution: str | None = None,
 ) -> None:
     _run_target_query_and_emit(
         project,
         repo_path,
         qualified_name,
         lambda f, n, qn: graph_query.callees(
-            f, n, qn, depth, graph_query.source_root_for(f, n, repo_path)
+            f,
+            n,
+            qn,
+            depth,
+            graph_query.source_root_for(f, n, repo_path),
+            min_resolution=min_resolution,
         ),
     )
 
@@ -344,13 +372,19 @@ def importers_cmd(
     short_help=ch.CMD_GRAPH_TESTS_REACHING,
 )
 @click.argument("qualified_name")
+@_resolution_option
 @_graph_options
 def tests_reaching_cmd(
-    qualified_name: str, project: str | None, repo_path: Path
+    qualified_name: str,
+    project: str | None,
+    repo_path: Path,
+    min_resolution: str | None = None,
 ) -> None:
     _run_target_query_and_emit(
         project,
         repo_path,
         qualified_name,
-        graph_query.tests_reaching,
+        lambda f, n, qn: graph_query.tests_reaching(
+            f, n, qn, min_resolution=min_resolution
+        ),
     )

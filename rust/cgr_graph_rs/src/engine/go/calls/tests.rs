@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::view::{natural, SiteFacts};
+use super::walk::{CALLS, REFERENCES};
 use super::{CallInputs, Calls, Property, Row};
 use crate::engine::go::imports::ModulePath;
 use crate::engine::go::link::{link, Facts, Others};
@@ -251,10 +252,9 @@ fn an_embedded_struct_promotes_its_methods_by_name_alone() {
              type Outer struct {\n\tInner\n}\n\nfunc Use(o Outer) {\n\to.Ping()\n}\n",
         )],
     );
-    // Go's structs record no parents: only the name finds the promoted
-    // method, and a name is a guess.
+    // The embedded field identifies the promoted method exactly.
     assert!(
-        has(&found, "proj.e.Use -CALLS-> proj.e.Inner.Ping [heuristic]"),
+        has(&found, "proj.e.Use -CALLS-> proj.e.Inner.Ping [exact]"),
         "{:?}",
         edges(&found)
     );
@@ -350,6 +350,29 @@ fn the_type_checker_names_the_callee_and_the_external_site() {
     assert!(!has(&found, "proj.t.run -CALLS-> proj.t.a [exact]"));
     let file = &found.files[0];
     assert!(file.unresolved.contains("b"));
+}
+
+#[test]
+fn a_package_variable_the_type_checker_names_reaches_its_function() {
+    let files = [(
+        "t.go",
+        "package t\n\nfunc help() {}\nvar show = help\n\n\
+         func run() {\n\tshow()\n}\nfunc local(show func()) {\n\tshow()\n}\n",
+    )];
+    // The compiler says only that both calls go through a variable.
+    let mut facts = SiteFacts::default();
+    for line in [7, 10] {
+        facts
+            .externals
+            .insert(("t.go".to_owned(), line, 1, "show".to_owned()));
+    }
+    let found = calls_on(2, "held_function", &files, &facts);
+    assert!(
+        has(&found, "proj.t.run -CALLS-> proj.t.help [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!has(&found, "proj.t.local -CALLS-> proj.t.help [exact]"));
 }
 
 #[test]
@@ -542,16 +565,14 @@ fn a_local_passed_by_name_is_the_local_not_the_package_function() {
             "package p\n\nfunc authors(authors []string) int {\n\treturn len(authors)\n}\n",
         )],
     );
-    // The parameter, which only the name trie can guess at (#2571).
-    assert!(
-        has(&found, "proj.p.authors -CALLS-> proj.p.authors [heuristic]"),
-        "{:?}",
-        edges(&found)
-    );
-    assert!(!has(
-        &found,
-        "proj.p.authors -CALLS-> proj.p.authors [exact]"
-    ));
+    // The parameter masks even a name-only guess at the function (#3141).
+    for rel_type in [CALLS, REFERENCES] {
+        assert!(
+            resolutions(&found, "proj.p.authors", rel_type, "proj.p.authors").is_empty(),
+            "{:?}",
+            edges(&found)
+        );
+    }
 }
 
 #[test]
@@ -567,7 +588,8 @@ fn a_function_of_a_sibling_file_passed_by_name_is_exact() {
         ],
     );
     assert!(
-        has(&found, "proj.b.Use -CALLS-> proj.a.handler [exact]"),
+        has(&found, "proj.b.Use -REFERENCES-> proj.a.handler [exact]")
+            && resolutions(&found, "proj.b.Use", CALLS, "proj.a.handler").is_empty(),
         "{:?}",
         edges(&found)
     );
@@ -592,16 +614,17 @@ fn a_table_entry_shadowed_by_a_parameter_is_a_guess() {
         ],
     );
     // A function value stored in a composite literal is resolved in its
-    // caller, so the parameter it names makes the sibling file's function
-    // only the name trie's guess; with no such local it stays exact.
+    // caller. Only the unshadowed name can reach the sibling file.
+    assert!(resolutions(&found, "proj.b.TableParam", CALLS, "proj.a.handler").is_empty());
     assert_eq!(
-        resolutions(&found, "proj.b.TableParam", "CALLS", "proj.a.handler"),
-        BTreeSet::from(["heuristic".to_owned()]),
+        resolutions(&found, "proj.b.TableParam", REFERENCES, "proj.a.handler"),
+        BTreeSet::new(),
         "{:?}",
         edges(&found)
     );
+    assert!(resolutions(&found, "proj.b.TablePkg", CALLS, "proj.a.handler").is_empty());
     assert_eq!(
-        resolutions(&found, "proj.b.TablePkg", "CALLS", "proj.a.handler"),
+        resolutions(&found, "proj.b.TablePkg", REFERENCES, "proj.a.handler"),
         exact(),
         "{:?}",
         edges(&found)
@@ -621,9 +644,9 @@ fn a_bare_name_passed_in_a_method_names_no_method() {
     );
     // `format` is the parameter: a bare name never reaches the method (#3783).
     assert!(
-        !edges(&found)
-            .iter()
-            .any(|edge| edge.starts_with("proj.p.T.Printf -CALLS-> proj.p.T.format")),
+        !edges(&found).iter().any(|edge| edge
+            .starts_with("proj.p.T.Printf -CALLS-> proj.p.T.format")
+            || edge.starts_with("proj.p.T.Printf -REFERENCES-> proj.p.T.format")),
         "{:?}",
         edges(&found)
     );
@@ -668,14 +691,13 @@ fn a_name_passed_before_or_after_the_block_of_its_local_is_the_function() {
     // `sort.Slice(xs, helper)` and `kept := helper` before an inner block's
     // `helper := 1`, or after it closes: no local is in scope there.
     for caller in ["proj.shadow.Before", "proj.shadow.After"] {
-        for rel_type in ["CALLS", "REFERENCES"] {
-            assert_eq!(
-                resolutions(&found, caller, rel_type, "proj.shadow.helper"),
-                exact(),
-                "{caller} {rel_type}: {:?}",
-                edges(&found)
-            );
-        }
+        assert!(resolutions(&found, caller, CALLS, "proj.shadow.helper").is_empty());
+        assert_eq!(
+            resolutions(&found, caller, REFERENCES, "proj.shadow.helper"),
+            exact(),
+            "{caller}: {:?}",
+            edges(&found)
+        );
     }
 }
 
@@ -693,13 +715,47 @@ fn a_name_passed_to_a_first_party_callee_after_the_block_is_exact() {
 }
 
 #[test]
+fn a_row_is_kept_without_spare_room() {
+    // Every row of the repository is held until the run has written it.
+    let found = calls(
+        "spare_room",
+        &[(
+            "m.go",
+            "package m\n\
+             func Help() {}\n\
+             func Take(f func()) { f() }\n\
+             func Run() {\n\
+             \tHelp()\n\
+             \tTake(Help)\n\
+             \tHelp()\n\
+             \tHelp()\n\
+             }\n",
+        )],
+    );
+    assert!(!found.flow_rows.is_empty());
+    for row in rows(&found) {
+        assert_eq!(row.properties.capacity(), row.properties.len(), "{row:?}");
+    }
+    for file in &found.files {
+        // A list grown a row at a time has room for eight.
+        assert_eq!(file.rows.len(), 5);
+        assert_eq!(file.rows.capacity(), file.rows.len());
+    }
+}
+
+#[test]
 fn a_name_passed_inside_the_block_of_its_local_is_a_guess() {
     let found = calls("passed_inside_block", &[("shadow.go", SHADOW)]);
-    // Inside the block the name is the local closure: the package function
-    // is only the name trie's guess.
+    // Inside the block the name is the local closure.
+    assert!(resolutions(&found, "proj.shadow.Inside", CALLS, "proj.shadow.helper").is_empty());
     assert_eq!(
-        resolutions(&found, "proj.shadow.Inside", "CALLS", "proj.shadow.helper"),
-        BTreeSet::from(["heuristic".to_owned()]),
+        resolutions(
+            &found,
+            "proj.shadow.Inside",
+            REFERENCES,
+            "proj.shadow.helper"
+        ),
+        BTreeSet::new(),
         "{:?}",
         edges(&found)
     );
@@ -1269,6 +1325,136 @@ fn a_files_type_declarations_are_walked_once() {
 }
 
 #[test]
+fn a_generic_result_keeps_the_selected_receiver_argument() {
+    let found = calls(
+        "generic_result",
+        &[(
+            "w.go",
+            r#"package w
+type Widget struct{}
+func (Widget) Render() {}
+type Other struct{}
+func (Other) Render() {}
+type Pair[K, V any] struct { v V }
+func (p *Pair[K, V]) Get() V { return p.v }
+func Direct(b *Pair[Other, Widget]) { b.Get().Render() }
+func Local(b *Pair[Widget, Other]) { w := b.Get(); w.Render() }
+"#,
+        )],
+    );
+    assert!(
+        has(
+            &found,
+            "proj.w.Direct -CALLS-> proj.w.Widget.Render [exact]"
+        ),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(
+        has(&found, "proj.w.Local -CALLS-> proj.w.Other.Render [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
+fn indexed_children_call_the_element_interface_not_the_parent() {
+    let found = calls(
+        "indexed_children",
+        &[(
+            "w.go",
+            r#"package w
+type Node interface { Render() }
+type Group struct { children []Node }
+func (g Group) Render() { g.children[0].Render() }
+type Leaf struct{}
+func (Leaf) Render() {}
+func Draw(nodes []Node) { nodes[0].Render() }
+"#,
+        )],
+    );
+    assert!(
+        has(
+            &found,
+            "proj.w.Group.Render -CALLS-> proj.w.Node.Render [exact]"
+        ),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(
+        has(&found, "proj.w.Draw -CALLS-> proj.w.Node.Render [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!edges(&found)
+        .iter()
+        .any(|edge| edge.contains("proj.w.Group.Render -CALLS-> proj.w.Group.Render")));
+}
+
+#[test]
+fn type_arguments_and_elements_follow_the_visible_declaration() {
+    let found = calls(
+        "visible_types",
+        &[(
+            "w.go",
+            r#"package w
+type Widget struct{}
+func (Widget) Render() {}
+type Other struct{}
+func (Other) Render() {}
+type T struct{}
+func (T) Render() {}
+type Box[T any] struct{ item T }
+func (b Box[T]) Get() T { return b.item }
+type Case[T any] struct{ item T }
+func (b Case[T]) Get() T { return b.item }
+func Outer(b Box[Widget]) { b.Get().Render() }
+func Inner(b Box[Widget]) {
+	{
+		b := Case[Other]{}
+		b.Get().Render()
+	}
+}
+func Var(b Box[Widget]) {
+	{
+		var b *Case[Other]
+		w := b.Get()
+		w.Render()
+	}
+}
+func Unknown[T any](b Box[T]) { b.Get().Render() }
+func (b Box[T]) Own(c Box[T]) { c.Get().Render() }
+func Element(xs []Widget) {
+	if true {
+		xs := []Other{{}}
+		xs[0].Render()
+	}
+}
+func Untyped(xs []Widget) {
+	for _, xs := range load() {
+		xs[0].Render()
+	}
+}
+func Generic[T any](xs []T) { xs[0].Render() }
+"#,
+        )],
+    );
+    let found: Vec<_> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.contains(".Render ") && edge.contains("[exact]"))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "proj.w.Outer -CALLS-> proj.w.Widget.Render [exact]",
+            "proj.w.Inner -CALLS-> proj.w.Other.Render [exact]",
+            "proj.w.Var -CALLS-> proj.w.Other.Render [exact]",
+            "proj.w.Element -CALLS-> proj.w.Other.Render [exact]",
+        ]
+    );
+}
+
+#[test]
 fn a_short_heavy_call_batch_uses_the_pool_in_walk_order() {
     let engine = Engine::new(4).unwrap();
     let counts = [40, 30, 36, 26];
@@ -1451,7 +1637,7 @@ fn a_bare_call_takes_no_method_from_a_name_listed_for_a_selector() {
         &[
             (
                 "app/run.go",
-                "package app\nfunc Run() {\n\tn := 1\n\tx := Unknown[n]\n\tx.OnlyAMethod()\n\tOnlyAMethod()\n}\n",
+                "package app\nimport \"example.com/m/lib\"\nfunc Run() {\n\tn := 1\n\tx := Unknown[n]\n\tx.OnlyAMethod()\n\tOnlyAMethod()\n}\n",
             ),
             (
                 "lib/t.go",
@@ -1615,8 +1801,8 @@ fn each_reference_stands_at_its_own_value_not_at_the_node_around_it() {
         [
             "-REFERENCES-> proj.m.Help @5:6",
             "-REFERENCES-> proj.m.Help @10:8",
-            "-CALLS-> proj.m.Help @7:14",
-            "-CALLS-> proj.m.Help @6:10",
+            "-REFERENCES-> proj.m.Help @7:14",
+            "-REFERENCES-> proj.m.Help @6:10",
             "-INSTANTIATES-> proj.m.S @6:5",
             "-CALLS-> proj.m.Help @8:1",
         ]
@@ -1643,7 +1829,7 @@ fn a_nested_declaration_s_references_are_not_its_holder_s() {
         sites(&found, "proj.m.Run"),
         ["-REFERENCES-> proj.m.Help @5:24"]
     );
-    assert_eq!(sites(&found, "proj.m"), ["-CALLS-> proj.m.Help @3:21"]);
+    assert_eq!(sites(&found, "proj.m"), ["-REFERENCES-> proj.m.Help @3:21"]);
 }
 
 #[test]
@@ -1660,7 +1846,10 @@ fn a_file_chooses_a_name_s_nearest_definition_once() {
     let found = calls(
         "chosen_once",
         &[
-            ("chosen/run.go", &format!("package chosen\n{bodies}")),
+            (
+                "chosen/run.go",
+                &format!("package chosen\nimport \"example.com/m/lib\"\n{bodies}"),
+            ),
             (
                 "lib/t.go",
                 "package lib\ntype T struct{}\nfunc (t T) ChosenOnce() {}\n",
@@ -1695,7 +1884,7 @@ fn a_repeated_choice_is_still_the_guess_it_was() {
         &[
             (
                 "app/run.go",
-                "package app\nfunc Own() {}\nfunc Run(n int) {\n\tx := Unknown[n]\n\tx.Repeated()\n\tOwn()\n\tx.Repeated()\n\tx.Nowhere()\n\tOwn()\n}\n",
+                "package app\nimport \"example.com/m/lib\"\nfunc Own() {}\nfunc Run(n int) {\n\tx := Unknown[n]\n\tx.Repeated()\n\tOwn()\n\tx.Repeated()\n\tx.Nowhere()\n\tOwn()\n}\n",
             ),
             (
                 "lib/t.go",
@@ -1747,7 +1936,7 @@ fn a_definition_a_function_holds_gives_way_to_one_no_function_does() {
             ),
             (
                 "app/use.go",
-                "package app\nfunc Use(n int) {\n\tx := Unknown[n]\n\tx.Inner()\n\tx.Only()\n}\n",
+                "package app\nimport \"example.com/m/lib/far\"\nfunc Use(n int) {\n\tx := Unknown[n]\n\tx.Inner()\n\tx.Only()\n}\n",
             ),
             (
                 "lib/far/t.go",
@@ -1769,30 +1958,27 @@ fn a_definition_a_function_holds_gives_way_to_one_no_function_does() {
 #[test]
 fn definitions_as_far_from_a_call_go_by_name() {
     // The two of `AsFar` stand four parts from the caller, one of them by its
-    // own depth. The two of `Beside` stand together, and the first by name is
-    // another language's, listed after Go's own.
+    // own depth. The two of `Beside` do too, and the first by name is another
+    // language's, listed after Go's own.
     let found = calls_holding(
         2,
         "as_far",
         &[
             ("m/p/q/r.go", "package q\nfunc AsFar() {}\n"),
-            (
-                "a/f.go",
-                "package a\nfunc AsFar() {}\ntype B struct{}\nfunc (b B) Beside() {}\n",
-            ),
+            ("a/f.go", "package a\nfunc AsFar() {}\nfunc Beside() {}\n"),
             (
                 "m/b/c/run.go",
-                "package c\nfunc Run(n int) {\n\tAsFar()\n\tx := Unknown[n]\n\tx.Beside()\n}\n",
+                "package c\nfunc Run() {\n\tAsFar()\n\tBeside()\n}\n",
             ),
         ],
         &SiteFacts::default(),
-        &[("proj.a.f.A.Beside", "Method")],
+        &[("proj.A.f.Beside", "Function")],
     );
     assert_eq!(
         edges(&found),
         [
             "proj.m.b.c.run.Run -CALLS-> proj.a.f.AsFar [heuristic]",
-            "proj.m.b.c.run.Run -CALLS-> proj.a.f.A.Beside [heuristic]",
+            "proj.m.b.c.run.Run -CALLS-> proj.A.f.Beside [heuristic]",
         ]
     );
 }

@@ -10,12 +10,16 @@ from ...types_defs import FunctionLocation, FunctionSpanKey, SpanBinding
 from ..csharp_frontend import CallSiteKey
 from ..frontends.protocol import ResolvedCallSite
 from ..semantic_call_join import call_site_key, resolve_call_site
-from ..utils import conflicting_declaration_spans, safe_decode_text
+from ..utils import (
+    conflicting_declaration_spans,
+    go_instantiated_callee,
+    safe_decode_text,
+)
 from . import utils as go_utils
 from .utils import type_identifier_text, written_type_text
 
-# Sentinel returned when the go/types frontend resolved a call OUTSIDE the module
-# (stdlib, deps): the resolver suppresses the name-trie fallback there rather than
+# Sentinel returned when the go/types frontend found no direct first-party callee
+# (stdlib, dependencies, function values): the resolver suppresses the name-trie fallback there rather than
 # fabricating a first-party edge (mirrors CSHARP_EXTERNAL_TARGET).
 GO_EXTERNAL_TARGET: tuple[str, str] = ("", "")
 
@@ -55,6 +59,18 @@ def _element_name(type_node: Node | None) -> str | None:
 
 def _range_slots(type_node: Node) -> _RangeSlots | None:
     match type_node.type:
+        case cs.TS_GO_POINTER_TYPE:
+            # Go permits ranging over a pointer to an array, but not
+            # pointers to slices or maps.
+            array = next(
+                (
+                    child
+                    for child in type_node.named_children
+                    if child.type == cs.TS_GO_ARRAY_TYPE
+                ),
+                None,
+            )
+            return _range_slots(array) if array is not None else None
         case cs.TS_GO_SLICE_TYPE | cs.TS_GO_ARRAY_TYPE:
             return None, _element_name(
                 type_node.child_by_field_name(cs.FIELD_GO_ELEMENT)
@@ -133,6 +149,17 @@ def redeclared_span_bindings(
     for name, found in bindings.items():
         declarations = _declarations(found)
         if len(declarations) < 2:
+            # The flat map reads the caller's signature only. A closure
+            # parameter belongs just to that function literal's body.
+            for (start, end), declaration in declarations:
+                if (
+                    declaration.type == cs.TS_GO_PARAMETER_DECLARATION
+                    and (param_list := declaration.parent) is not None
+                    and (owner := param_list.parent) is not None
+                    and owner.type == cs.TS_GO_FUNC_LITERAL
+                    and (written := _declared_type(declaration, name, value_type))
+                ):
+                    spans.append((start, end, name, span_type(written)))
             continue
         spans.extend(
             conflicting_declaration_spans(
@@ -339,6 +366,51 @@ def _bound_types(left: Node, slots: _RangeSlots) -> list[tuple[str, str]]:
     ]
 
 
+def _child_of_type(node: Node, node_type: str) -> Node | None:
+    return next((child for child in node.children if child.type == node_type), None)
+
+
+def _struct_field_declarations(type_spec: Node) -> Iterator[Node]:
+    """The field declarations of a struct's `type_spec`, none for any other."""
+    struct = _child_of_type(type_spec, cs.TS_GO_STRUCT_TYPE)
+    fields = struct and _child_of_type(struct, cs.TS_GO_FIELD_DECLARATION_LIST)
+    for decl in fields.children if fields else ():
+        if decl.type == cs.TS_GO_FIELD_DECLARATION:
+            yield decl
+
+
+def _named_fields(decl: Node, type_node: Node) -> Iterator[tuple[str, str]]:
+    # A callback has no receiver type. Keep the field even for func(),
+    # and never type it as its first argument.
+    type_name = (
+        safe_decode_text(type_node)
+        if type_node.type == cs.TS_GO_FUNCTION_TYPE
+        else type_identifier_text(type_node)
+    )
+    if not type_name:
+        return
+    for child in decl.children:
+        if child.type == cs.TS_GO_FIELD_IDENTIFIER and (
+            name := safe_decode_text(child)
+        ):
+            yield name, type_name
+
+
+def _untyped_values(spec: Node) -> Iterator[tuple[str, Node]]:
+    """Each name of a `var` spec that states no type, with its own value."""
+    if spec.type != cs.TS_GO_VAR_SPEC or spec.child_by_field_name(cs.FIELD_TYPE):
+        return
+    names = spec.children_by_field_name(cs.FIELD_NAME)
+    values = spec.child_by_field_name(cs.FIELD_VALUE)
+    written = values.named_children if values else []
+    values_only = [value for value in written if value.type != cs.TS_COMMENT]
+    if len(names) != len(values_only):
+        return
+    for ident, value in zip(names, values_only, strict=True):
+        if name := safe_decode_text(ident):
+            yield name, value
+
+
 class GoTypeInferenceEngine:
     # Maps local variable / parameter / receiver names to their bare Go type name
     # within a function or method body, so the resolver can bind a receiver-dispatch
@@ -388,7 +460,7 @@ class GoTypeInferenceEngine:
     ) -> tuple[str, str] | None:
         # The go/types semantic path: an exact first-party callee (embedded-struct
         # promotion, scope shadowing) the walker cannot type, or the external
-        # sentinel for a call the compiler proved leaves the module. Any miss
+        # sentinel for external targets and calls through variables. A miss
         # returns None so the caller falls back to the tree-sitter heuristics.
         return resolve_call_site(
             call_node,
@@ -418,14 +490,18 @@ class GoTypeInferenceEngine:
         # The callee NAME token, matching the gotypes tool's `calleeName`: a bare
         # identifier for `Foo()`, the `field` child for `x.M()` / `pkg.F()`, and
         # the inner name for generic (`Gen[T]()`) and parenthesised callees.
-        func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        func = go_instantiated_callee(call_node) or call_node.child_by_field_name(
+            cs.TS_FIELD_FUNCTION
+        )
         return self._name_from_callee(func)
 
     def _name_from_callee(self, node: Node | None) -> Node | None:
         if node is None:
             return None
-        if node.type == cs.TS_GO_IDENTIFIER:
+        if node.type in (cs.TS_GO_IDENTIFIER, cs.TS_GO_TYPE_IDENTIFIER):
             return node
+        if node.type == cs.TS_GO_QUALIFIED_TYPE:
+            return node.child_by_field_name(cs.FIELD_NAME)
         if node.type == cs.TS_GO_SELECTOR_EXPRESSION:
             return node.child_by_field_name(cs.FIELD_FIELD)
         if node.type == cs.TS_GO_INDEX_EXPRESSION:
@@ -451,35 +527,28 @@ class GoTypeInferenceEngine:
     ) -> list[SpanBinding]:
         return local_span_bindings(caller_node, value_type, span_type)
 
-    def build_field_type_map(self, class_node: Node) -> dict[str, str]:
+    def build_field_type_map(
+        self, class_node: Node, embedded: list[str] | None = None
+    ) -> dict[str, str]:
         # Map a Go struct's field names to their bare type names (a `type_spec`:
         # `type Engine struct { trees methodTrees }` -> {"trees": "methodTrees"}), so
         # the resolver can type a field-hop receiver (`engine.trees.get()`) and a
         # local bound from such a call (`root := engine.trees.get(m)`) gets the
         # return type. Non-struct type_specs (aliases, interfaces) yield {}.
         fields: dict[str, str] = {}
-        struct = next(
-            (c for c in class_node.children if c.type == cs.TS_GO_STRUCT_TYPE), None
-        )
-        if struct is None:
-            return fields
-        field_list = next(
-            (c for c in struct.children if c.type == cs.TS_GO_FIELD_DECLARATION_LIST),
-            None,
-        )
-        if field_list is None:
-            return fields
-        for decl in field_list.children:
-            if decl.type != cs.TS_GO_FIELD_DECLARATION:
-                continue
+        for decl in _struct_field_declarations(class_node):
             type_node = decl.child_by_field_name(cs.FIELD_TYPE)
-            if type_node is None or not (type_name := type_identifier_text(type_node)):
+            if type_node is None:
                 continue
-            for child in decl.children:
-                if child.type == cs.TS_GO_FIELD_IDENTIFIER and (
-                    name := safe_decode_text(child)
-                ):
-                    fields[name] = type_name
+            if decl.child_by_field_name(cs.FIELD_NAME) is not None:
+                fields.update(_named_fields(decl, type_node))
+            elif written := written_type_text(type_node):
+                # Embedding T (or *p.T) declares a field named T and makes
+                # that field's methods candidates for promotion. A named
+                # field T T has the same type but promotes nothing.
+                fields[written.rpartition(cs.SEPARATOR_DOT)[2]] = written
+                if embedded is not None:
+                    embedded.append(written)
         return fields
 
     def _collect_receiver(self, caller_node: Node, var_types: dict[str, str]) -> None:
@@ -547,6 +616,22 @@ class GoTypeInferenceEngine:
         for name, value in zip(names, values, strict=False):
             if name and (type_name := self.infer_value_type(value)):
                 var_types[name] = type_name
+
+    def package_call_bindings(self, root: Node) -> list[tuple[str, list[str]]]:
+        """File-level factories such as a facade's `var engine = web.New()`."""
+        bindings: list[tuple[str, list[str]]] = []
+        for declaration in root.named_children:
+            if declaration.type != cs.TS_GO_VAR_DECLARATION:
+                continue
+            specs = _child_of_type(declaration, cs.TS_GO_VAR_SPEC_LIST) or declaration
+            for spec in specs.named_children:
+                bindings.extend(
+                    (name, segments)
+                    for name, call in _untyped_values(spec)
+                    if call.type == cs.TS_GO_CALL_EXPRESSION
+                    and (segments := self.callee_segments(call))
+                )
+        return bindings
 
     def collect_call_var_bindings(
         self, caller_node: Node

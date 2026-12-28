@@ -14,7 +14,7 @@ status: 0
     "line": 48,
     "path": "tests/ParserTest.php",
     "qualified_name": "php-diff.tests.ParserTest.ParserTest.testParse",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Parser.Parser.parse"
   },
   {
@@ -29,7 +29,7 @@ status: 0
     "line": 181,
     "path": "tests/ParserTest.php",
     "qualified_name": "php-diff.tests.ParserTest.ParserTest.testParseDiffForMulitpleFiles",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Parser.Parser.parse"
   },
   {
@@ -44,7 +44,7 @@ status: 0
     "line": 66,
     "path": "tests/ParserTest.php",
     "qualified_name": "php-diff.tests.ParserTest.ParserTest.testParseWithMultipleChunks",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Parser.Parser.parse"
   },
   {
@@ -59,7 +59,7 @@ status: 0
     "line": 207,
     "path": "tests/ParserTest.php",
     "qualified_name": "php-diff.tests.ParserTest.ParserTest.testParseWithRange",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Parser.Parser.parse"
   },
   {
@@ -74,7 +74,7 @@ status: 0
     "line": 134,
     "path": "tests/ParserTest.php",
     "qualified_name": "php-diff.tests.ParserTest.ParserTest.testParseWithRemovedLines",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Parser.Parser.parse"
   },
   {
@@ -89,7 +89,7 @@ status: 0
     "line": 97,
     "path": "tests/ParserTest.php",
     "qualified_name": "php-diff.tests.ParserTest.ParserTest.testParseWithSpacesInFileNames",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Parser.Parser.parse"
   },
   {
@@ -104,7 +104,7 @@ status: 0
     "line": 117,
     "path": "tests/ParserTest.php",
     "qualified_name": "php-diff.tests.ParserTest.ParserTest.testParseWithSpacesInFileNamesAndTimesamp",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Parser.Parser.parse"
   },
   {
@@ -119,7 +119,7 @@ status: 0
     "line": 235,
     "path": "tests/ParserTest.php",
     "qualified_name": "php-diff.tests.ParserTest.ParserTest.testParser",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Parser.Parser.parse"
   }
 ]
