@@ -388,7 +388,8 @@ def test_a_single_file_run_keeps_calls_into_the_other_files(repo: Path) -> None:
     store = _StatefulIngestor()
     _updater(store, repo).run(force=True)
     before = _snapshot(store)
-    with (repo / _MAIN).open("a", encoding="utf-8") as source:
+    # The document holds the source as it is on disk, "\n" on Windows too.
+    with (repo / _MAIN).open("a", encoding="utf-8", newline="\n") as source:
         source.write("\n")
     main = _doc(_MAIN)
     main.CopyFrom(

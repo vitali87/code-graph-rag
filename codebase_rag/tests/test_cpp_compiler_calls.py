@@ -151,7 +151,8 @@ def test_unchanged_header_declaration_joins_a_definition_in_another_unit(
     root.mkdir()
     (root / "api.h").write_text("void pick(double); void pick(int);\n")
     (root / "box.cpp").write_text(
-        '#include "api.h"\nvoid use() { /* π */ pick(1); pick(1.0); }\n'
+        '#include "api.h"\nvoid use() { /* π */ pick(1); pick(1.0); }\n',
+        encoding="utf-8",
     )
     (root / "impl.cpp").write_text(
         '#include "api.h"\nvoid pick(int) {} void pick(double) {}\n'
