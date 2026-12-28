@@ -9303,7 +9303,12 @@ class CallProcessor:
             return cs.NodeLabel.METHOD.value, qn
         return None
 
-    def _element_owner(self, ctx: _CallScanContext, name: str) -> str:
+    def _element_owner(self, ctx: _CallScanContext, name: str, call_node: Node) -> str:
+        if ctx.is_java:
+            # A class can name its own member types, and three of a package's
+            # test classes can each have a `TestObject`.
+            engine = self._resolver.type_inference.java_type_inference
+            return engine._resolve_java_type_name(name, ctx.module_qn, call_node)
         namespace = (
             ctx.class_context.rpartition(".")[0] if ctx.class_context else ctx.module_qn
         )
@@ -9352,7 +9357,7 @@ class CallProcessor:
                 ctx,
                 call_node,
                 call_var_types,
-                self._element_owner(ctx, element),
+                self._element_owner(ctx, element, call_node),
                 selection.member,
             )
         if (
@@ -10070,9 +10075,14 @@ class CallProcessor:
         # same-named local or library call jump to a different closure.
         callee = call_node.child_by_field_name(cs.FIELD_NAME)
         if callee is not None and callee.type == cs.TS_LUA_IDENTIFIER:
-            if lua_utils.is_local_value(callee):
+            if lua_utils.is_callback_value(callee):
                 return True
             parent = target.rpartition(cs.SEPARATOR_DOT)[0]
+            if self._lua_local_owner(ctx, callee) == parent:
+                # `function _M.get()` inside `new` calls a local of `new`,
+                # though its own name does not say where it is written.
+                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                return False
             if (
                 self._resolver.function_registry.get(parent) == cs.NodeLabel.FUNCTION
                 and ctx.caller_qn != parent
@@ -10081,6 +10091,11 @@ class CallProcessor:
                 return True
         parts = lua_utils.split_member_call(call_name)
         return parts is not None and parts[2] in cs.LUA_STDLIB_MEMBERS.get(parts[0], ())
+
+    def _lua_local_owner(self, ctx: _CallScanContext, callee: Node) -> str | None:
+        owner = lua_utils.local_owner(callee)
+        recorded = self._recorded_caller(owner, ctx.module_qn) if owner else None
+        return recorded.qualified_name if recorded else None
 
     def _js_hidden_class_receiver(
         self, ctx: _CallScanContext, call: Node, call_name: str, target: str | None

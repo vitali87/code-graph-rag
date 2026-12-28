@@ -368,3 +368,40 @@ public class Pool : Base {
 }
 """,
     ) == {("Own", "Worker"), ("Inherited", "Worker")}
+
+
+def test_an_array_of_a_member_type_calls_the_class_around_it(tmp_path: Path) -> None:
+    # Three test classes of commons-lang's builder package each have a
+    # `TestObject`; an array of one holds that class's own.
+    root = tmp_path / "project"
+    names = ("Compare", "Equals", "Hash")
+    for name in names:
+        _write(
+            root,
+            f"{name}Test.java",
+            f"""
+package demo;
+class {name}Test {{
+    static class TestObject {{ void setA(int a) {{}} }}
+    void run() {{
+        final TestObject[] made = new TestObject[2];
+        made[1].setA(6);
+    }}
+    void all(TestObject... given) {{ given[0].setA(1); }}
+}}
+""",
+        )
+    graph = _index(root, MagicMock())
+    calls = {
+        (src.partition("(")[0].split(".", 1)[1], dst.split(".", 1)[1])
+        for src, rel, dst, p in graph.edges
+        if rel == "CALLS" and "setA" in dst and p["resolution"] == "exact"
+    }
+    assert calls == {
+        (
+            f"{name}Test.{name}Test.{caller}",
+            f"{name}Test.{name}Test.TestObject.setA(int)",
+        )
+        for name in names
+        for caller in ("run", "all")
+    }
