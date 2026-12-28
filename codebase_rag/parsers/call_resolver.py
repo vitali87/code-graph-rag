@@ -450,6 +450,14 @@ def _in_other_rust_target(qn: str, depth: int, module_qn: str | None) -> bool:
     return not module_qn or not module_qn.startswith(f"{prefix}{cs.SEPARATOR_DOT}")
 
 
+# Python lookup orders kept between calls: how many, and how long each.
+_MAX_KEPT_MROS = 4096
+_MAX_KEPT_MRO_LENGTH = 256
+# The classes read to tell what `super(M, obj)` reaches for an `obj` nothing
+# types. A base with more under it is left unresolved.
+_MAX_SUPER_SUBCLASSES = 256
+
+
 class CallResolver:
     __slots__ = (
         "_py_rel_to_module",
@@ -513,6 +521,8 @@ class CallResolver:
         "go_package_names",
         "_php_class_namespaces",
         "_php_composition_memo",
+        "_py_class_orders",
+        "_py_super_members",
         "_cpp_included",
         "_cpp_header_names",
         "_cpp_macros",
@@ -727,6 +737,8 @@ class CallResolver:
         # methods their `insteadof` clauses exclude, read from its file once
         # per pass.
         self._php_composition_memo: dict[str, PhpTraitComposition] = {}
+        self._py_class_orders: dict[str, list[str]] = {}
+        self._py_super_members: dict[tuple[str, str, str], tuple[str, str] | None] = {}
         # Dart class qn -> whether its file declares it as a `mixin`, whose
         # recorded bases are its `on` types, read from its file once per pass.
         self._dart_mixin_memo: dict[str, bool] = {}
@@ -1318,6 +1330,9 @@ class CallResolver:
         self._php_class_namespaces.clear()
         # Or changed which traits it uses and which methods it takes.
         self._php_composition_memo.clear()
+        # Or a class its bases, or a member it defines.
+        self._py_class_orders.clear()
+        self._py_super_members.clear()
         # Or a re-parsed Dart one declare a mixin as a class, or back.
         self._dart_mixin_memo.clear()
         self._dart_local_binding_spans.clear()
@@ -11565,15 +11580,16 @@ class CallResolver:
         )
 
     def _lua_table_candidate(self, qn: str) -> bool:
-        # A table member is M:run or M.run below the file. A local
-        # function in that chunk is no candidate for stream.run().
+        # A table member is M:run or M.run below the file, or m.run when the
+        # chunk returns `{ run = ... }` itself. A local function that chunk
+        # keeps is no candidate for stream.run().
         if cs.LUA_METHOD_SEPARATOR in qn:
             return True
         owner = self._parent_qn(qn)
         module = module_qn_for_entity(qn, self.type_inference.module_qn_to_file_path)
         return bool(
             module
-            and owner != module
+            and (owner != module or not self.function_registry.is_module_private(qn))
             and self.function_registry.get(owner) != cs.NodeLabel.FUNCTION
         )
 
@@ -14145,18 +14161,13 @@ class CallResolver:
             if not receiver.strip():
                 return None
             start = self._python_super_start(name.strip(), call.module_qn)
-            receiver_type = (call.local_var_types or {}).get(receiver.strip())
-            if receiver_type:
-                imports = self.import_processor.import_mapping.get(call.module_qn, {})
-                owner = (
-                    self._resolve_class_qn_from_type(
-                        receiver_type, imports, call.module_qn
-                    )
-                    or owner
-                )
+            owner = self._python_super_owner(receiver.strip(), call)
         if not start:
             return None
-        order = self._c3_mro(owner or start)
+        if not owner:
+            # Any instance of the class: only what all of them reach.
+            return self._agreed_super_member(start, start, member)
+        order = self._c3_mro(owner)
         if start not in order:
             order = self._c3_mro(start)
         suffix = order[order.index(start) :]
@@ -14167,19 +14178,48 @@ class CallResolver:
         ):
             return None
         # A cooperative mixin may have no implementation after it until
-        # a subclass supplies the next base. Never pick between siblings.
-        candidates = set()
-        for subclass in self._concrete_subclasses(order[0]):
-            linear = self._c3_mro(subclass)
-            if start not in linear:
-                continue
-            if target := self._resolve_inherited_along_mro(
-                linear[linear.index(start) :], member
+        # a subclass supplies the next base.
+        return self._agreed_super_member(start, order[0], member)
+
+    def _python_super_owner(self, receiver: str, call: _CallSite) -> str | None:
+        """The class of `super(M, receiver)`'s second argument; None when
+        nothing says what it is."""
+        if receiver_type := (call.local_var_types or {}).get(receiver):
+            imports = self.import_processor.import_mapping.get(call.module_qn, {})
+            return self._resolve_class_qn_from_type(
+                receiver_type, imports, call.module_qn
+            )
+        return call.class_context if receiver in cs.PY_RECEIVER_PARAM_NAMES else None
+
+    def _agreed_super_member(
+        self, start: str, root: str, member: str
+    ) -> tuple[str, str] | None:
+        """The `member` after `start` in the lookup order of `root` and every
+        class under it. Never pick between two, nor read more classes than a
+        hierarchy a person wrote has."""
+        key = (start, root, member)
+        if key not in self._py_super_members:
+            self._py_super_members[key] = self._read_agreed_super_member(*key)
+        return self._py_super_members[key]
+
+    def _read_agreed_super_member(
+        self, start: str, root: str, member: str
+    ) -> tuple[str, str] | None:
+        classes = {root, *self._concrete_subclasses(root)}
+        if len(classes) > _MAX_SUPER_SUBCLASSES:
+            return None
+        found: set[tuple[str, str]] = set()
+        for cls in classes:
+            order = self._c3_mro(cls)
+            if start in order and (
+                target := self._resolve_inherited_along_mro(
+                    order[order.index(start) :], member
+                )
             ):
-                candidates.add(target)
-                if len(candidates) > 1:
+                found.add(target)
+                if len(found) > 1:
                     return None
-        return next(iter(candidates), None)
+        return next(iter(found), None)
 
     def _python_super_start(self, name: str, module_qn: str) -> str | None:
         if cs.SEPARATOR_DOT in name:
@@ -14470,26 +14510,28 @@ class CallResolver:
         return None if holders.isdisjoint(order) else order
 
     def _c3_mro(self, class_qn: str) -> list[str]:
-        # A single-base prefix is already in order. Walk it once without
-        # allocating a copy of every suffix of a generated class chain.
-        prefix: dict[str, None] = {}
-        current = class_qn
-        while len(bases := self.class_inheritance.get(current, [])) == 1:
-            if current in prefix:
-                return list(prefix)
-            prefix[current] = None
-            current = self._follow_reexports(bases[0])
-        if not bases:
-            return [*prefix, current]
+        if (known := self._py_class_orders.get(class_qn)) is not None:
+            return known
+        order = self._read_c3_mro(class_qn)
+        # Every call through a class asks again. Two bounds, as a generated
+        # chain gives each of its classes an order as long as itself.
+        if (
+            len(order) <= _MAX_KEPT_MRO_LENGTH
+            and len(self._py_class_orders) < _MAX_KEPT_MROS
+        ):
+            self._py_class_orders[class_qn] = order
+        return order
+
+    def _read_c3_mro(self, class_qn: str) -> list[str]:
         order = c3_linearize(
-            current,
+            class_qn,
             lambda cls: [
                 self._follow_reexports(base)
                 for base in self.class_inheritance.get(cls, [])
             ],
         )
         if order is not None:
-            return [*prefix, *order]
+            return order
         # An invalid or incomplete hierarchy has no C3 linearisation.
         return [
             self._follow_reexports(qn)
