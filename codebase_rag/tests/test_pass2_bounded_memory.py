@@ -15,13 +15,14 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from tree_sitter import Parser, Tree
+from tree_sitter import Node, Parser, Tree
 
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
-from codebase_rag.ast_cache import BoundedASTCache
+from codebase_rag.ast_cache import BoundedASTCache, tree_bytes
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.types_defs import LanguageQueries
 
 _Parsers = tuple[
@@ -127,8 +128,66 @@ def test_pre_parse_retains_at_most_the_cache_memory_bound(
     ]
     retained = updater._pre_parse_changed_files(entries)
     assert len(retained) == 2, sorted(retained)
-    held = sum(node.end_byte for node, _ in retained.values())
+    held = sum(tree_bytes(node) for node, _ in retained.values())
     assert held <= updater.ast_cache.max_memory_bytes, held
+
+
+def test_pre_parse_measures_trees_not_their_source(
+    tmp_path: Path,
+    python_parsers: _Parsers,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 60 KB of data a file, but over 1 MB of tree: all six fitted by source.
+    monkeypatch.setattr(gu.settings, "CACHE_MAX_MEMORY_MB", 5)
+    root = _write_repo(tmp_path / "repo")
+    updater = _updater(root, *python_parsers)
+    data = f"DATA = [{'1, ' * 20_000}]\n"
+    entries = [
+        (root / f"mod{i}.py", f"mod{i}.py", True, (_source(i) + data).encode())
+        for i in range(_FILES)
+    ]
+
+    retained = updater._pre_parse_changed_files(entries)
+
+    assert 0 < len(retained) < _FILES
+    held = sum(tree_bytes(node) for node, _ in retained.values())
+    assert held <= updater.ast_cache.max_memory_bytes, held
+
+
+def test_a_file_s_nodes_are_let_go_once_its_calls_are_processed(
+    tmp_path: Path, python_parsers: _Parsers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updater = _updater(_write_repo(tmp_path / "repo"), *python_parsers)
+    released: list[Path] = []
+    processed: list[tuple[Path, list[Path]]] = []
+    release = BoundedASTCache.release_nodes
+    process = CallProcessor.process_calls_in_file
+
+    def releasing(cache: BoundedASTCache, path: Path) -> None:
+        released.append(path)
+        release(cache, path)
+
+    def processing(
+        processor: CallProcessor,
+        path: Path,
+        root: Node,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        func_class_captures_cache: dict[Path, dict] | None = None,
+    ) -> None:
+        processed.append((path, list(released)))
+        process(processor, path, root, language, queries, func_class_captures_cache)
+
+    monkeypatch.setattr(BoundedASTCache, "release_nodes", releasing)
+    monkeypatch.setattr(CallProcessor, "process_calls_in_file", processing)
+    updater.run(force=True)
+
+    paths = [path for path, _ in processed]
+    assert len(paths) == _FILES
+    assert released == paths
+    # Each file's go before the next file's are made, and never sooner.
+    assert [before for _, before in processed] == [paths[:at] for at in range(_FILES)]
+    assert updater.factory._func_class_captures_cache == {}
 
 
 def test_files_beyond_the_bound_are_still_parsed_before_any_delete(
@@ -167,7 +226,7 @@ def test_eviction_notifies_the_owner() -> None:
     evicted: list[Path] = []
     cache = BoundedASTCache(max_entries=1, max_memory_mb=1, on_evict=evicted.append)
     first, second = Path("a.py"), Path("b.py")
-    node = MagicMock(end_byte=1)
+    node = MagicMock(end_byte=1, descendant_count=1)
     cache[first] = (node, cs.SupportedLanguage.PYTHON)
     cache[second] = (node, cs.SupportedLanguage.PYTHON)
     assert evicted == [first]

@@ -2398,10 +2398,7 @@ fn split_receiver_chain(expr: &str) -> Option<Vec<String>> {
 
 /// `_best_trie_candidate`: the nearest by import distance, then by name, and
 /// how many there were to choose from.
-fn nearest<'n>(
-    names: impl Iterator<Item = &'n str>,
-    module_qn: &str,
-) -> Option<(&'n str, usize)> {
+fn nearest<'n>(names: impl Iterator<Item = &'n str>, module_qn: &str) -> Option<(&'n str, usize)> {
     let caller_parts: Vec<&str> = module_qn.split(DOT).collect();
     let caller_parent = &module_qn[..module_qn.rfind(DOT).map_or(0, |at| at + 1)];
     let mut eligible = 0;

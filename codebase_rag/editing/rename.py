@@ -745,17 +745,25 @@ def _accessor_tokens(decorators: list[Node], name: str) -> list[tuple[int, int]]
 
 def _names_fixture(decorators: list[Node]) -> bool:
     """Whether a fixture's decorator names it (`fixture(name="store")`), so
-    that no consumer requests it by the function's own name."""
-    for expression in decorators:
-        arguments = expression.child_by_field_name(cs.FIELD_ARGUMENTS)
-        if arguments is not None and any(
-            argument.type == cs.TS_PY_KEYWORD_ARGUMENT
-            and _text_or_none(argument.child_by_field_name(cs.FIELD_NAME))
-            == cs.FIELD_NAME
-            for argument in arguments.named_children
-        ):
-            return True
-    return False
+    that no consumer requests it by the function's own name.
+
+    Another decorator can take a `name` as well. A lone one is the fixture's
+    whatever it was imported as; among several only pytest's own names count,
+    so an alias there refuses the rename instead of missing the consumers.
+    """
+    return any(
+        _text_or_none(argument.child_by_field_name(cs.FIELD_NAME)) == cs.FIELD_NAME
+        for expression in decorators
+        if (arguments := expression.child_by_field_name(cs.FIELD_ARGUMENTS)) is not None
+        and (len(decorators) == 1 or _is_fixture_call(expression))
+        for argument in arguments.named_children
+        if argument.type == cs.TS_PY_KEYWORD_ARGUMENT
+    )
+
+
+def _is_fixture_call(expression: Node) -> bool:
+    callee = expression.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    return _text_or_none(callee) in cs.PYTEST_FIXTURE_DECORATORS
 
 
 def _signature_start(member: str) -> int:

@@ -798,6 +798,7 @@ def test_dart_method_without_a_known_return_stays_so_after_a_caller_edit(
     }
     store = _StatefulIngestor()
     _index_then_edit(store, root, files, "lib/main.dart", "\n// edit\n", "dart")
+    _updater(store, root, "dart").run()
     called = _calls_from(store, "proj.lib.main.go")
     assert "proj.lib.maker.Maker.make" in called
     assert "proj.lib.maker.Maker.run" not in called

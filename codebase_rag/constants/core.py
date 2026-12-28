@@ -107,6 +107,9 @@ TRIE_QN_KEY = ".qn"
 TRIE_INTERNAL_PREFIX = "__"
 
 BYTES_PER_MB = 1024 * 1024
+# What a syntax tree holds for each node `Node.descendant_count` counts. Measured
+# over whole repositories: 80 (Go) to 184 (Dart), and 105 across 15 grammars.
+SYNTAX_TREE_BYTES_PER_NODE = 100
 
 EMPTY_PARENS = "()"
 

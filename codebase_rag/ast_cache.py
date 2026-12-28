@@ -12,13 +12,14 @@ from . import constants as cs
 from .config import settings
 
 
-def _estimate_entry_bytes(value: tuple[Node, cs.SupportedLanguage]) -> int:
-    # The memory cap is measured in bytes of SOURCE the cached trees span, not
-    # the trees' true footprint: tree-sitter allocates nodes in C, invisible to
-    # sys.getsizeof (which reports ~56 bytes for any (Node, lang) tuple, so a
-    # cap summed from it never triggered). Tree size scales with source size,
-    # which makes this a stable proxy; the real heap cost is a multiple of it.
-    return value[0].end_byte
+def tree_bytes(root: Node) -> int:
+    """About what the tree of `root` holds: the source it keeps and its nodes.
+
+    tree-sitter allocates nodes in C, invisible to `sys.getsizeof`. Source
+    alone is no measure of them: a tree is 12 to 50 times its source, most of
+    all for tables of data, so a cap on source never took effect. The count is
+    one tree-sitter keeps, read without a walk."""
+    return root.end_byte + root.descendant_count * cs.SYNTAX_TREE_BYTES_PER_NODE
 
 
 class BoundedASTCache:
@@ -81,7 +82,7 @@ class BoundedASTCache:
 
     def __setitem__(self, key: Path, value: tuple[Node, cs.SupportedLanguage]) -> None:
         self._remove(key)
-        size = _estimate_entry_bytes(value)
+        size = tree_bytes(value[0])
         self.cache[key] = value
         self.entry_sizes[key] = size
         self.total_bytes += size
@@ -105,6 +106,19 @@ class BoundedASTCache:
         self.cache.clear()
         self.entry_sizes.clear()
         self.total_bytes = 0
+
+    def release_nodes(self, key: Path) -> None:
+        """Let go of the nodes read below `key`'s root, but not of its tree.
+
+        A `Node` keeps every child it hands out, so once a walk has started at
+        the cached root, that root holds a Python object for each node of the
+        file, as much again as the tree. Another `Node` for the same root holds
+        none, and a later reader makes the ones it needs."""
+        if (entry := self.cache.get(key)) is None:
+            return
+        root, language = entry
+        if root.child_count and (fresh := root.child(0).parent) is not None:
+            self.cache[key] = (fresh, language)
 
     def _remove(self, key: Path) -> None:
         if key in self.cache:

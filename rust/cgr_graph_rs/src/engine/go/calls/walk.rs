@@ -2655,23 +2655,25 @@ fn written_type_text_marker() -> &'static str {
     ""
 }
 
-/// Keep callable-parameter and direct sites on the same property schema.
+/// Keep callable-parameter and direct sites on the same property schema, with
+/// no room to spare: a run holds every row until it has walked the last file,
+/// and a push onto a copied list doubles it.
 pub(super) fn add_resolution(
     properties: &mut Vec<(&'static str, Property)>,
     resolution: Resolution,
 ) {
-    properties.push((KEY_RESOLUTION, Property::Text(resolution.name().to_owned())));
-    let kind = match resolution {
-        Resolution::ByName(count) => {
-            properties.push((KEY_CANDIDATES, Property::Number(count)));
-            if count == 1 {
-                UNIQUE_NAME
-            } else {
-                RANKED
-            }
-        }
-        Resolution::Heuristic(kind) => kind,
-        Resolution::Exact | Resolution::Overload => return,
+    let (kind, candidates) = match resolution {
+        Resolution::ByName(1) => (Some(UNIQUE_NAME), Some(1)),
+        Resolution::ByName(count) => (Some(RANKED), Some(count)),
+        Resolution::Heuristic(kind) => (Some(kind), None),
+        Resolution::Exact | Resolution::Overload => (None, None),
     };
-    properties.push((KEY_HEURISTIC_KIND, Property::Text(kind.to_owned())));
+    properties.reserve_exact(1 + usize::from(kind.is_some()) + usize::from(candidates.is_some()));
+    properties.push((KEY_RESOLUTION, Property::Text(resolution.name().to_owned())));
+    if let Some(count) = candidates {
+        properties.push((KEY_CANDIDATES, Property::Number(count)));
+    }
+    if let Some(kind) = kind {
+        properties.push((KEY_HEURISTIC_KIND, Property::Text(kind.to_owned())));
+    }
 }
