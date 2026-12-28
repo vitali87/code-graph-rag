@@ -168,9 +168,16 @@ function point(source, offset) {
   return [line + 1, bytes ? bytes[character] : character];
 }
 
+// Long enough for real chains of names, and the end of a circular one.
+const MAX_HOPS = 16;
+function bare(expr) {
+  while (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isAsExpression(expr) ||
+         ts.isTypeAssertionExpression(expr) || ts.isSatisfiesExpression(expr)) expr = expr.expression;
+  return expr;
+}
+
 function token(expr) {
-  while (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) ||
-         ts.isAsExpression(expr) || ts.isTypeAssertionExpression(expr)) expr = expr.expression;
+  expr = bare(expr);
   if (ts.isPropertyAccessExpression(expr)) return expr.name;
   if (ts.isElementAccessExpression(expr)) return expr.argumentExpression;
   return expr;
@@ -274,6 +281,74 @@ function inspect(program, source, ambiguous) {
     }
     return false;
   }
+  // What a declaration is set to, where nothing can set it to something else.
+  function valueOf(decl) {
+    if (ts.isVariableDeclaration(decl)) return decl.parent.flags & ts.NodeFlags.Const ? decl.initializer : null;
+    if (ts.isPropertyAssignment(decl)) return decl.initializer;
+    if (ts.isPropertyDeclaration(decl)) {
+      return ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Readonly ? decl.initializer : null;
+    }
+    if (ts.isExportAssignment(decl)) return decl.expression;
+    if (ts.isGetAccessorDeclaration(decl)) return onlyResult(decl);
+    const assignment = ts.isBinaryExpression(decl) ? decl : decl.parent;
+    return assignment && ts.isBinaryExpression(assignment) && (assignment === decl || assignment.left === decl) &&
+      assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken ? assignment.right : null;
+  }
+  function memberOf(decl) {
+    const pattern = decl.parent;
+    if (decl.initializer || !ts.isObjectBindingPattern(pattern) || !ts.isVariableDeclaration(pattern.parent) ||
+        !(pattern.parent.parent.flags & ts.NodeFlags.Const)) return null;
+    const key = decl.propertyName || decl.name;
+    return ts.isIdentifier(key) ? checker.getPropertyOfType(checker.getTypeAtLocation(pattern), key.text) : null;
+  }
+  // A call's signature comes from the callee's type, and a type can be that of
+  // another function: `const f: typeof a = b` has the signature of `a` and
+  // runs `b`. So follow what the name holds, and trust the signature only when
+  // that is the function it was declared by.
+  function holds(sym, fn, hops = 0) {
+    return hops < MAX_HOPS && (actual(sym)?.declarations || []).some(decl => {
+      if (decl === fn) return true;
+      if (ts.isShorthandPropertyAssignment(decl)) {
+        return holds(checker.getShorthandAssignmentValueSymbol(decl), fn, hops + 1);
+      }
+      if (ts.isBindingElement(decl)) return holds(memberOf(decl), fn, hops + 1);
+      const value = valueOf(decl);
+      return Boolean(value) && yields(value, fn, hops + 1);
+    });
+  }
+  // The function a constant stands for, whatever type it is declared to have.
+  function constant(sym, hops = 0) {
+    const decl = actual(sym)?.valueDeclaration;
+    if (!decl || hops === MAX_HOPS || ts.isFunctionLike(decl)) return decl;
+    const value = valueOf(decl) && bare(valueOf(decl));
+    return value && named(value) ? constant(symbol(token(value)), hops + 1) : decl;
+  }
+  function yields(value, fn, hops) {
+    value = bare(value);
+    if (value === fn) return true;
+    if (!ts.isCallExpression(value)) return named(value) && holds(symbol(token(value)), fn, hops);
+    // `useCallback(() => ...)` hands back the one function it is given.
+    const given = value.arguments.filter(arg => checker.getTypeAtLocation(arg).getCallSignatures().length);
+    if (given.length === 1 && yields(given[0], fn, hops + 1)) return true;
+    const maker = named(value.expression) && symbol(token(value.expression))?.valueDeclaration;
+    const made = maker && onlyResult(maker);
+    return Boolean(made) && yields(made, fn, hops + 1);
+  }
+  function named(expr) {
+    return ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr);
+  }
+  function onlyResult(maker) {
+    if (ts.isVariableDeclaration(maker) && maker.initializer) maker = bare(maker.initializer);
+    if (!ts.isFunctionLike(maker) || !maker.body) return null;
+    if (!ts.isBlock(maker.body)) return maker.body;
+    const results = [];
+    (function collect(node) {
+      if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+      if (ts.isReturnStatement(node)) results.push(node.expression);
+      ts.forEachChild(node, collect);
+    })(maker.body);
+    return results.length === 1 ? results[0] : null;
+  }
   function recordCall(node, expr) {
     const id = token(expr);
     if (!id || !(ts.isIdentifier(id) || ts.isPrivateIdentifier(id) || ts.isStringLiteralLike(id) ||
@@ -295,9 +370,12 @@ function inspect(program, source, ambiguous) {
       target = sym?.valueDeclaration;
     }
     if (!target && !ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) {
-      target = checker.getResolvedSignature(node)?.getDeclaration();
+      const signature = checker.getResolvedSignature(node)?.getDeclaration();
+      target = !signature?.body || !declarations.length || holds(sym, signature) ? signature : constant(sym);
     }
     target ??= sym?.valueDeclaration;
+    // Reading a getter gives what it returns, not the getter.
+    if (target && ts.isAccessor(target)) return;
     if (!target) {
       if (declarations.length && declarations.every(d => !local(d))) calls.push([...site, null]);
       return;

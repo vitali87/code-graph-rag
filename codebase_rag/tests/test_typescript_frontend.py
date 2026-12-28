@@ -457,6 +457,84 @@ export function branch(flag: boolean) {
     )
 
 
+_NAMED_CALLS = """export function a() {}
+export function b() {}
+export function make() { return function made() {}; }
+export function either(f: boolean) { if (f) return a; return b; }
+declare function keep<T>(callback: T, deps: unknown[]): T;
+const table = { run: a, b };
+class Box { readonly held = a; loose = a; get got() { return a; } }
+export function annotated() { const f: typeof a = b; f(); }
+export function asserted() { const f = b as typeof a; f(); }
+export function parameter(f: typeof a) { f(); }
+export function defaulted(f = a) { f(); }
+export function reassigned() { let f = a; f = b; f(); }
+export function picked(i: number) { const fs = [a, b]; for (const f of fs) f(); }
+export function chosen(x: boolean) { const f = either(x); f(); }
+export function loose(box: Box) { box.loose(); }
+export function own() { const f: typeof a = () => { b(); }; f(); }
+export function constant() { const f = a, g = f; g(); }
+export function member() { table.run(); }
+export function shorthand() { table.b(); }
+export function unpacked() { const { run } = table; run(); }
+export function renamed() { const { run: go } = table; go(); }
+export function kept() { const f = keep(a, []); f(); }
+export function returned() { const f = make(); f(); }
+export function field(box: Box) { box.held(); }
+export function getter(box: Box) { box.got(); }
+"""
+
+
+def test_a_signature_names_the_target_only_where_the_callee_holds_it(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(root, {"app.ts": _NAMED_CALLS})
+    facts = _TOOL.run(root, files)
+    lines = _NAMED_CALLS.splitlines()
+    callers = {
+        n: line.removeprefix("export function ").split("(")[0]
+        for n, line in enumerate(lines, 1)
+        if n > lines.index(next(x for x in lines if x.startswith("class Box")))
+    }
+    found: dict[str, set[str]] = {}
+    for (_path, line, _column, _name), target in facts.resolved_call_sites.items():
+        found.setdefault(callers[line], set()).add(target.name)
+    assert found == {
+        "annotated": {"b"},
+        "asserted": {"b"},
+        "chosen": {"either"},
+        "own": {"", "b"},
+        "constant": {"a"},
+        "member": {"a"},
+        "shorthand": {"b"},
+        "unpacked": {"a"},
+        "renamed": {"a"},
+        "kept": {"a", "keep"},
+        "returned": {"made", "make"},
+        "field": {"a"},
+        "getter": {"a"},
+    }
+
+
+def test_a_call_through_another_functions_type_runs_the_value(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    _repo(
+        root,
+        {
+            "app.ts": """function a() {}
+function b() {}
+export function run() { const f: typeof a = b; f(); }"""
+        },
+    )
+    calls = _pairs(_graph(root), "CALLS")
+    assert {target for caller, target in calls if caller == "proj.app.run"} == {
+        "proj.app.b"
+    }
+
+
 def test_a_function_named_require_loads_no_module(
     tmp_path: Path, compiler: None
 ) -> None:
