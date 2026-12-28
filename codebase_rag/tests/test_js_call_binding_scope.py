@@ -654,6 +654,74 @@ helper();
     }
 
 
+def test_a_syntax_error_above_does_not_cost_a_helper_declared_below(
+    temp_repo: Path,
+) -> None:
+    # The grammar cannot read the Flow types above, so the test is not in the
+    # callback that declares `helper`. The name is still the file's own, also
+    # when an object hands it on; `other` is only a namesake elsewhere.
+    broken = """describe('x', () => {
+  it('one', async () => {
+    helper();
+    render({ helper, other });
+  });
+  function tracked(node: Node): [mixed, mixed] {
+    return [1, 2];
+  }
+  suite(() => {
+    function helper() {}
+  });
+});
+"""
+    files = {"flow.js": broken, "far.js": "export function other() {}\n"}
+    calls, references = _index_sites(temp_repo, files, "js")
+    assert {site[1:] for site in calls if site[2].endswith(".helper")} == {
+        (3, "flow.helper", "heuristic")
+    }
+    assert {
+        site[1:] for site in references if site[2] in ("flow.helper", "far.other")
+    } == {(4, "flow.helper", "heuristic")}
+
+
+@pytest.mark.parametrize("suffix", ["js", "tsx"])
+def test_a_class_answers_to_its_name_in_the_block_that_declares_it(
+    temp_repo: Path, suffix: str
+) -> None:
+    # Each test declares its own `View`: one element names one of them, a
+    # class as much as a function, and the import where no test hides it.
+    main = """import { View } from './view';
+it('function', () => {
+  function View() { return null; }
+  render(<View />);
+});
+it('class', () => {
+  class View extends React.Component {}
+  render(<View />);
+  new View();
+});
+it('another', () => {
+  class View extends React.Component {}
+  { render(<View />); }
+});
+it('imported', () => {
+  render(<View />);
+});
+it('passed', () => {
+  each((View) => render(<View />));
+});
+"""
+    view = "export function View() { return null; }\n"
+    _, references = _index_sites(
+        temp_repo, {f"main.{suffix}": main, "view.js": view}, "js"
+    )
+    assert {site[1:] for site in references if "View" in site[2]} == {
+        (4, "main.View", "exact"),
+        (8, "main.View@7", "exact"),
+        (13, "main.View@12", "exact"),
+        (16, "view.View", "exact"),
+    }
+
+
 @pytest.mark.parametrize("suffix", ["js", "ts"])
 def test_a_destructured_default_reads_its_import(temp_repo: Path, suffix: str) -> None:
     # `{ label = t('x') }` binds `label` and reads `t`.

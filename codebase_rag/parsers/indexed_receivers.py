@@ -113,6 +113,12 @@ def _element(spelling: str, language: cs.SupportedLanguage) -> str | None:
     return match[1] if match else None
 
 
+def _java_element(resolved: str) -> str | None:
+    element = resolved.removesuffix(cs.JAVA_ARRAY_SUFFIX)
+    nested = element.endswith(cs.JAVA_ARRAY_SUFFIX)
+    return None if nested or element == resolved else element
+
+
 def _dart_fields(node: Node) -> Iterator[tuple[str, str]]:
     children = node.named_children
     for idx, child in enumerate(children):
@@ -280,6 +286,10 @@ class Elements:
             if marked != resolved and marked.endswith("]"):
                 return marked[:-1]
         written = None if rebound else scope.parameters.get(name)
+        if language == cs.SupportedLanguage.JAVA and not written:
+            # Already the class's full name, which starts with the project's:
+            # `commons-lang` and the like are no identifiers.
+            return _java_element(resolved)
         if written is None:
             return _element(resolved, language)
         if language in cs.JS_TS_LANGUAGES and not written.endswith("[]"):

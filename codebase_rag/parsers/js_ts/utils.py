@@ -726,13 +726,13 @@ class JsBareBinding(NamedTuple):
     """The source range where a declaration binds a bare name. A parameter
     shadows a function there without naming a known target; a local `require`
     names what the module's import table holds for it. In a file the grammar
-    could not read whole, the range may end too early."""
+    could not read whole, the range may start too late or end too early."""
 
     start: int
     end: int
     target: str | None
     imported: bool = False
-    may_end_early: bool = False
+    may_be_cut_off: bool = False
 
 
 JsBareBindings = dict[str, list[JsBareBinding]]
