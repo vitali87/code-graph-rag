@@ -7,7 +7,7 @@ isError: false
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1448,
+  "used_tokens": 1223,
   "pieces": [
     {
       "qualified_name": "lume.lume.lume.count",
@@ -41,39 +41,6 @@ isError: false
       "why_included": "direct callee: its signature",
       "source": "local iteratee = function(x)",
       "tokens": 73
-    },
-    {
-      "qualified_name": "lume.lume.iteratee@55",
-      "file": "lume.lua",
-      "span": [
-        55,
-        55
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "return function(z)",
-      "tokens": 72
-    },
-    {
-      "qualified_name": "lume.lume.iteratee@62",
-      "file": "lume.lua",
-      "span": [
-        62,
-        62
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "return function(z) return z[x] end",
-      "tokens": 78
-    },
-    {
-      "qualified_name": "lume.lume.lume.fn",
-      "file": "lume.lua",
-      "span": [
-        453,
-        453
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "function lume.fn(fn, ...)",
-      "tokens": 75
     },
     {
       "qualified_name": "lume.lume.lume.isarray",

@@ -20,17 +20,17 @@ Scoped to: lume
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   491 │
+│ CALLS               │   356 │
 │ DEFINES             │   202 │
 │ CONTAINS_SECTION    │    66 │
-│ REFERENCES          │    59 │
+│ REFERENCES          │    55 │
 │ IMPORTS             │    14 │
 │ CONTAINS_FILE       │     5 │
 │ CONTAINS_MODULE     │     4 │
 │ CONTAINS_FOLDER     │     2 │
 │ LINKS_TO            │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   844 │
+│ Total Relationships │   705 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

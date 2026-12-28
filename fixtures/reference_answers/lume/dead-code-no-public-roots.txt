@@ -12,38 +12,6 @@ status: 0
   },
   {
     "label": "Function",
-    "name": "anonymous_508_9",
-    "qualified_name": "lume.lume.lume.combine.anonymous_508_9",
-    "path": "lume.lua",
-    "start_line": 509,
-    "end_line": 511
-  },
-  {
-    "label": "Function",
-    "name": "anonymous_455_9",
-    "qualified_name": "lume.lume.lume.fn.anonymous_455_9",
-    "path": "lume.lua",
-    "start_line": 456,
-    "end_line": 459
-  },
-  {
-    "label": "Function",
-    "name": "anonymous_478_9",
-    "qualified_name": "lume.lume.lume.memoize.anonymous_478_9",
-    "path": "lume.lua",
-    "start_line": 479,
-    "end_line": 488
-  },
-  {
-    "label": "Function",
-    "name": "anonymous_465_9",
-    "qualified_name": "lume.lume.lume.once.anonymous_465_9",
-    "path": "lume.lua",
-    "start_line": 466,
-    "end_line": 470
-  },
-  {
-    "label": "Function",
     "name": "noop",
     "qualified_name": "lume.lume.noop",
     "path": "lume.lua",
