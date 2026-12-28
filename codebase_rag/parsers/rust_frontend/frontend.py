@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
@@ -22,6 +21,7 @@ from ...utils.path_utils import (
     is_regular_file,
     is_symlink_entry,
     is_utf8_name,
+    program_on_path,
     walk_eligible_files,
     walk_tree,
 )
@@ -63,14 +63,19 @@ _FLAGS = ("scip", ".", "--num-threads", "2", "--output")
 _ERRORS = (OSError, ValueError, subprocess.SubprocessError, DecodeError)
 
 
+def _installed(command: str) -> str:
+    # These run inside the checkout, whose folders must not supply them.
+    if binary := program_on_path(command):
+        return binary
+    raise FileNotFoundError(command)
+
+
 def _versions(root: Path | None = None) -> tuple[str, ...]:
     versions = []
     for command in (_ANALYZER, _CARGO):
-        if not (binary := shutil.which(command)):
-            return ()
         try:
             result = subprocess.run(
-                [binary, "--version"],
+                [_installed(command), "--version"],
                 cwd=root,
                 capture_output=True,
                 check=True,
@@ -191,7 +196,7 @@ class _Metadata(BaseModel):
 def _metadata(manifest: Path) -> _Metadata:
     result = subprocess.run(
         [
-            _CARGO,
+            _installed(_CARGO),
             "metadata",
             "--format-version",
             "1",
@@ -313,7 +318,7 @@ def _workspace_facts(
         with tempfile.TemporaryDirectory(dir=cache) as temp:
             output = Path(temp) / artifact.name
             subprocess.run(
-                [_ANALYZER, *_FLAGS, str(output)],
+                [_installed(_ANALYZER), *_FLAGS, str(output)],
                 cwd=workspace,
                 timeout=_TIMEOUT,
                 capture_output=True,

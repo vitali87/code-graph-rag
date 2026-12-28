@@ -26,7 +26,7 @@ Scoped to: anyhow
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   745 │
+│ CALLS               │   737 │
 │ DEFINES             │   390 │
 │ IMPORTS             │   204 │
 │ REFERENCES          │   170 │
@@ -37,14 +37,14 @@ Scoped to: anyhow
 │ IMPLEMENTS          │    47 │
 │ CONTAINS_MODULE     │    37 │
 │ OVERRIDES           │    14 │
-│ INSTANTIATES        │    14 │
+│ INSTANTIATES        │     9 │
 │ INHERITS            │     9 │
 │ DEPENDS_ON_EXTERNAL │     7 │
 │ CONTAINS_FOLDER     │     7 │
 │ CONTAINS_SECTION    │     6 │
 │ CONTAINS_PACKAGE    │     2 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 1,939 │
+│ Total Relationships │ 1,926 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

@@ -74,7 +74,7 @@ def test_default_disabled_and_broken_rustup_shim(
     assert isinstance(_TOOL, LanguageFrontend)
     assert _TOOL.applies(root)
     monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.TREESITTER)
-    monkeypatch.setattr(rust.shutil, "which", lambda name: name)
+    monkeypatch.setattr(rust, "program_on_path", lambda name: name)
     run = MagicMock(side_effect=subprocess.CalledProcessError(1, "rust-analyzer"))
     monkeypatch.setattr(rust.subprocess, "run", run)
     assert _TOOL.run(root, []).is_empty()
@@ -120,6 +120,7 @@ def test_cache_key_and_corrupt_index_recovery(
         assert args[-2] == "--output"
         Path(args[-1]).write_bytes(_output())
 
+    monkeypatch.setattr(rust, "program_on_path", lambda name: name)
     run = MagicMock(side_effect=scip)
     monkeypatch.setattr(rust.subprocess, "run", run)
 
@@ -200,6 +201,7 @@ def test_workspaces_isolate_timeouts_and_parse_errors(
                 metadata(path.parent).stdout
             ),
         )
+        patch.setattr(rust, "program_on_path", lambda name: name)
         patch.setattr(rust.subprocess, "run", good)
         facts = _TOOL.run(
             root,
@@ -224,6 +226,7 @@ def test_cargo_metadata_coalesces_members(
             ],
         }
     ).encode()
+    monkeypatch.setattr(rust, "program_on_path", lambda name: name)
     run = MagicMock(return_value=subprocess.CompletedProcess(["cargo"], 0, data))
     monkeypatch.setattr(rust.subprocess, "run", run)
     assert rust._workspaces(
@@ -404,7 +407,7 @@ def _pinned_toolchain(monkeypatch: pytest.MonkeyPatch, *pinned: Path) -> None:
             raise subprocess.CalledProcessError(1, args)
         return MagicMock(stdout=f"{args[0]} 1.97.1\n".encode())
 
-    monkeypatch.setattr(rust.shutil, "which", lambda name: name)
+    monkeypatch.setattr(rust, "program_on_path", lambda name: name)
     monkeypatch.setattr(rust.subprocess, "run", MagicMock(side_effect=probe))
 
 
@@ -438,6 +441,31 @@ def test_no_working_toolchain_anywhere_in_the_repository(
     assert rust.run_rust_frontend(root, []).is_empty()
     read.assert_not_called()
     assert rust.rust_fingerprint(root) == ["RUST_FRONTEND=treesitter"]
+
+
+def test_the_checkout_never_supplies_its_own_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PR #4276 review: every probe and run starts inside the checkout, where a
+    # relative PATH entry would name the checkout's own folder.
+    root = _repo(tmp_path / "proj")
+    for name in ("rust-analyzer", "cargo", "rust-analyzer.bat", "cargo.bat"):
+        (root / name).write_text("")
+        (root / name).chmod(0o755)
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("PATH", os.pathsep.join(("", ".")))
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "storage")
+    run = MagicMock()
+    monkeypatch.setattr(rust.subprocess, "run", run)
+    assert not _TOOL.available()
+    assert rust.rust_fingerprint(root) == ["RUST_FRONTEND=treesitter"]
+    with pytest.raises(FileNotFoundError):
+        rust._metadata(root / "Cargo.toml")
+    monkeypatch.setattr(rust, "_versions", lambda root=None: ("analyzer", "cargo"))
+    with pytest.raises(FileNotFoundError):
+        rust._workspace_facts(root, root, {_LIB: _GENERATOR.encode()})
+    run.assert_not_called()
 
 
 @pytest.fixture
