@@ -8739,12 +8739,27 @@ class CallProcessor:
                 # out the unresolved this.method() fallback.
                 self._ingest_unresolved_call(ctx, call_node, "")
             return
+        if ctx.language == cs.SupportedLanguage.LUA and (
+            lua := self._resolver.type_inference.lua_type_inference.annotated_call(
+                ctx.module_qn, call_node
+            )
+        ):
+            if lua.target:
+                if lua.placed:
+                    self._resolver.last_bound_member = lua.target[1]
+                self._ingest_resolved_call(
+                    ctx, call_node, call_name or lua.target[1], lua.target
+                )
+            else:
+                self._ingest_unresolved_call(ctx, call_node, "")
+            return
         if ctx.language == cs.SupportedLanguage.DART and (
             dart := self._resolver.import_processor.dart_analyzer.call(
                 ctx.module_qn, call_node
             )
         ):
             if dart.target:
+                self._resolver.last_bound_member = dart.target[1]
                 self._ingest_resolved_call(
                     ctx, call_node, call_name or dart.target[1], dart.target
                 )

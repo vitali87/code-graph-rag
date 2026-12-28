@@ -54,9 +54,7 @@ class TsBindings(LocationBindings):
             if specifier.startswith(cs.PATH_CURRENT_DIR):
                 return None
             return specifier.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT), True
-        return self._modules.get(path) or base_module_qn(
-            Path(path), self.project
-        ), False
+        return self._module(path) or base_module_qn(Path(path), self.project), False
 
     def call(self, module: str, node: Node) -> TsCall | None:
         if not self.facts or not (file := self._key(module)):

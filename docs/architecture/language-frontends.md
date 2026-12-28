@@ -289,6 +289,43 @@ documents leave syntax resolution in place. Changing or removing the build
 output invalidates the index even if source files are unchanged. Unset
 `SCALA_SEMANTICDB_ROOT` to return to the syntax index.
 
+## Lua
+
+The default `LUA_FRONTEND=heuristic` uses the Lua syntax tree. To resolve
+annotated calls, put [LuaLS](https://luals.github.io/wiki/usage/) on `PATH`
+as `lua-language-server` and opt in for the index run.
+
+```bash
+LUA_FRONTEND=luals cgr start --repo-path . --update-graph
+```
+
+```lua
+---@class Red
+local M = {}
+function M:show() return 1 end
+
+---@param widget Red
+local function draw(widget)
+  return widget:show()
+end
+```
+
+Here LuaLS identifies `M:show` even when a second table declares `show`.
+CGR looks up definitions and receiver types at the call, so `---@type`
+and `---@return` annotations can guide the same lookup. A standard-library
+definition in LuaLS's generated metadata rules out a local namesake.
+
+CGR opens a temporary workspace containing the selected UTF-8 Lua sources.
+It leaves project configuration, plugins and symlinks out. LuaLS receives
+no build or install commands. The server has 90 seconds per run. Missing
+tools, timeouts and unsupported replies leave the syntax graph in place.
+The server starts only for a workspace with annotations. Individual calls
+without a usable answer keep their usual inference.
+
+A Lua class can be visible across files without a `require`. With LuaLS
+enabled, a Lua edit therefore rechecks other Lua callers in the project.
+Set `LUA_FRONTEND=heuristic` to disable the adapter.
+
 ## Rust
 
 Tree-sitter is the default. To resolve generic calls, trait methods and

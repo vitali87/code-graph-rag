@@ -109,6 +109,7 @@ from .js_ts.vite import vite_aliases
 from .lean import utils as lean_utils
 from .lean.names import LeanNames
 from .lua import utils as lua_utils
+from .lua_frontend.bindings import LuaBindings
 from .module_names import build_module_qn_map
 from .php.namespaces import declared_namespace
 from .php.symbols import PhpFunctions
@@ -4006,6 +4007,7 @@ class ImportProcessor:
         "js_member_imports",
         "dart_analyzer",
         "scala_semanticdb",
+        "lua_lsp",
         "rust_scip",
         "ts_bindings",
         "_tsconfig_rules",
@@ -4330,6 +4332,7 @@ class ImportProcessor:
         self.js_member_imports: dict[str, set[str]] = {}
         self.dart_analyzer = DartBindings(repo_path, self.module_qn_to_file_path)
         self.scala_semanticdb = ScalaBindings(repo_path, self.module_qn_to_file_path)
+        self.lua_lsp = LuaBindings(repo_path, self.module_qn_to_file_path)
         self.rust_scip = RustBindings()
         # The rules a JS/TS import resolves by, read from the tsconfig and
         # jsconfig files and from every package.json on first use, and again
@@ -4544,6 +4547,7 @@ class ImportProcessor:
         # PR #2040).
         self.dart_prefix_shadows.pop(module_qn, None)
         self.dart_import_aliases.pop(module_qn, None)
+        self.lua_lsp.drop_module(module_qn)
         self.scala_semanticdb.drop_module(module_qn)
         self.dart_analyzer.drop_module(module_qn)
         self.dart_bare_imports.pop(module_qn, None)

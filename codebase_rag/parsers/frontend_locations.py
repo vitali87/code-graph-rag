@@ -61,11 +61,14 @@ class LocationBindings:
                 if path.suffix in self.suffixes
             }
 
+    def _module(self, file: str) -> str | None:
+        module = self._modules.get(file)
+        if module is None and self._recorded:
+            return self._recorded(file)
+        return module
+
     def _target(self, site: ResolvedCallSite) -> _Target | None:
-        module = self._modules.get(site.target_file)
-        if not module and self._recorded:
-            module = self._recorded(site.target_file)
-        if not module:
+        if not (module := self._module(site.target_file)):
             return None
         point = (site.target_line, site.target_col)
         if cls := self._types.get(module, {}).get(point):

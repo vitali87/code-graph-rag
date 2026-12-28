@@ -36,6 +36,7 @@ REFERENCE_ENV = {
     "CSHARP_FRONTEND": "treesitter",
     "GO_FRONTEND": "treesitter",
     "JAVA_FRONTEND": "heuristic",
+    "LUA_FRONTEND": "heuristic",
     "PHP_FRONTEND": "treesitter",
     "TS_FRONTEND": "treesitter",
     "PYTHON_FRONTEND": "heuristic",

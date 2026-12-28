@@ -175,6 +175,11 @@ class PythonFrontend(StrEnum):
     JEDI = "jedi"
 
 
+class LuaFrontend(StrEnum):
+    HEURISTIC = "heuristic"
+    LUALS = "luals"
+
+
 class DartFrontend(StrEnum):
     AUTO = "auto"
     TREESITTER = "treesitter"
