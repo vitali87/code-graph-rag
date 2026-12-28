@@ -868,18 +868,22 @@ def _locally_bound_names(
     Python skips it; a body-level import the import map reflects is a
     re-import, not a shadow."""
     names: set[str] = set()
+    # What an inner def declares `global` is the module's name for it and for
+    # the defs inside it, whatever the defs further out bind.
+    module_names: set[str] = set()
     scope: Node | None = caller
     while scope is not None:
         if scope.id == caller.id or scope.type == cs.TS_PY_FUNCTION_DEFINITION:
             facts = scope_facts(scope)
-            names.update(facts.params)
-            names.update(facts.plain - facts.declared)
-            names.update(
+            bound = {*facts.params, *(facts.plain - facts.declared)}
+            bound.update(
                 name
                 for name, paths in facts.conditional
                 if name not in facts.declared
                 and not _reimported(import_map.get(name), paths)
             )
+            names |= bound - module_names
+            module_names |= facts.declared - facts.nonlocals - names
         scope = scope.parent
     return frozenset(names)
 

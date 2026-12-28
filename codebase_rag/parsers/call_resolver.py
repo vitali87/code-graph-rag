@@ -458,6 +458,17 @@ _MAX_KEPT_MRO_LENGTH = 256
 _MAX_SUPER_SUBCLASSES = 256
 
 
+class PythonFunctionScope(NamedTuple):
+    """What decides a bare name read in a Python function (#3337)."""
+
+    # Defaults run in the defining scope. Only the body skips an enclosing
+    # class.
+    body_start: int
+    # The names the function binds itself, and those it declares `global`.
+    own: frozenset[str]
+    module_names: frozenset[str]
+
+
 class CallResolver:
     __slots__ = (
         "_py_rel_to_module",
@@ -608,10 +619,7 @@ class CallResolver:
         # module's or an import's `api` (#2763 review).
         self.js_bare_bindings: tuple[str, js_ts_utils.JsBareBindings] = ("", {})
         self.js_local_scopes: dict[str, js_ts_utils.JsLocalIntros] = {}
-        # Python function -> the first byte of its body and the names it
-        # binds itself. Defaults run in the defining scope. Only the body
-        # skips an enclosing class (#3337).
-        self.python_function_scopes: dict[str, tuple[int, frozenset[str]]] = {}
+        self.python_function_scopes: dict[str, PythonFunctionScope] = {}
         # caller qn -> every name local to it or an enclosing function (#2666);
         # filled alongside python_shadowed_imports.
         self.python_local_names: dict[str, frozenset[str]] = {}
@@ -2092,6 +2100,7 @@ class CallResolver:
             language in {cs.SupportedLanguage.PYTHON, cs.SupportedLanguage.PHP}
             and receiver is cs.CallReceiver.NONE
         )
+        python = lexical and language == cs.SupportedLanguage.PYTHON
         while True:
             if (
                 scope == caller_qn
@@ -2099,18 +2108,20 @@ class CallResolver:
                 or self.function_registry[scope] in _SCOPING_PARENT_TYPES
             ) and (hit := self._probe_scope(scope, call_name, language)):
                 return hit
-            if (
-                language == cs.SupportedLanguage.PYTHON
-                and receiver is cs.CallReceiver.NONE
-                and (bindings := self.python_function_scopes.get(scope))
-                and call_name in bindings[1]
-            ):
+            if python and self._python_scope_settles(scope, call_name):
                 return None
             if cs.SEPARATOR_DOT not in scope:
                 return None
             scope = scope.rsplit(cs.SEPARATOR_DOT, 1)[0]
             if scope == module_qn or scope not in self.function_registry:
                 return None
+
+    def _python_scope_settles(self, scope: str, name: str) -> bool:
+        """Whether a function on the way out decides `name`: it binds the name
+        itself, or declares it `global`, which skips every function around it
+        for its own reads and those of the functions inside it."""
+        facts = self.python_function_scopes.get(scope)
+        return facts is not None and (name in facts.own or name in facts.module_names)
 
     def _probe_scope(
         self, scope: str, call_name: str, language: cs.SupportedLanguage | None
@@ -3557,7 +3568,7 @@ class CallResolver:
             and caller_qn
             and cs.SEPARATOR_DOT not in call_name
             and (scope := self.python_function_scopes.get(caller_qn))
-            and (call_point is None or call_point >= scope[0])
+            and (call_point is None or call_point >= scope.body_start)
         ):
             receiver = cs.CallReceiver.NONE
         call = _CallSite(

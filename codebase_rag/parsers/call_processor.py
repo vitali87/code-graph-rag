@@ -45,7 +45,7 @@ from ..utils import qn_markers
 from ..utils.fqn_resolver import scoped_name_parts
 from ..utils.path_utils import cached_relative_path
 from . import generic_receivers, indexed_receivers
-from .call_resolver import PY_EXTERNAL_TARGET, CallResolver
+from .call_resolver import PY_EXTERNAL_TARGET, CallResolver, PythonFunctionScope
 from .class_ingest.identity import build_nested_qualified_name_for_class
 from .cpp import local_types as cpp_local_types
 from .cpp import utils as cpp_utils
@@ -7786,8 +7786,11 @@ class CallProcessor:
             body := caller_node.child_by_field_name(cs.FIELD_BODY)
         ):
             facts = scope_facts(caller_node)
-            own = frozenset(facts.params) | (facts.bound - facts.declared)
-            self._resolver.python_function_scopes[caller_qn] = (body.start_byte, own)
+            self._resolver.python_function_scopes[caller_qn] = PythonFunctionScope(
+                body.start_byte,
+                own=frozenset(facts.params) | (facts.bound - facts.declared),
+                module_names=facts.declared - facts.nonlocals,
+            )
         else:
             self._resolver.python_function_scopes.pop(caller_qn, None)
         if local:

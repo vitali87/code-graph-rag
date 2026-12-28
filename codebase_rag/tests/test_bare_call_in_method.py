@@ -179,3 +179,42 @@ def test_only_member_syntax_calls_the_method(
     graph = _index(tmp_path, MagicMock())
     assert _callees(graph, "view.View.render") == {"view.render": "exact"}
     assert _callees(graph, "view.View.explicit") == {"view.View.render": "exact"}
+
+
+def test_a_global_declaration_skips_the_enclosing_functions(tmp_path: Path) -> None:
+    # Review of PR 4073.
+    pytest.importorskip("tree_sitter_python")
+    _write(
+        tmp_path,
+        "scopes.py",
+        """def target(): pass
+
+def outer():
+    def target(): pass
+    class Box:
+        def declared(self):
+            global target
+            target()
+        def inner(self):
+            global target
+            def nested(): target()
+            return nested
+        def plain(self): target()
+    return Box
+
+def rebinding():
+    def target(): pass
+    def change():
+        nonlocal target
+        target()
+    return change
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    box = "scopes.outer.Box"
+    assert _callees(graph, f"{box}.declared") == {"scopes.target": "exact"}
+    assert _callees(graph, f"{box}.inner.nested") == {"scopes.target": "exact"}
+    assert _callees(graph, f"{box}.plain") == {"scopes.outer.target": "exact"}
+    assert _callees(graph, "scopes.rebinding.change") == {
+        "scopes.rebinding.target": "exact"
+    }
