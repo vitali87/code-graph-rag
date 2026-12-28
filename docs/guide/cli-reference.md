@@ -45,7 +45,7 @@ Every top-level command, from the CLI's own help registry:
 | `cgr trace` | Ingest runtime call traces as dynamic CALLS edges |
 | `cgr edits` | Show or undo recorded edit transactions (multi-file edits applied through cgr). |
 | `cgr graph` | Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM. |
-| `cgr check` | Report the structural delta of the working tree against a git ref: dangling callers and importers, arity findings, new duplicates, new import cycles, tests reaching the edited symbols. |
+| `cgr check` | Report the structural delta of the working tree against a git ref: dangling callers and importers, endpoint changes, arity findings, new duplicates, new import cycles, tests reaching the edited symbols. |
 | `cgr rename` | Rename a definition everywhere the graph references it (definition, call and reference sites, imports, overrides, __all__); refuses on guessed sites, on occurrences the graph has no site for, and on a graph a stopped sync left partial. |
 | `cgr change-signature` | Change a definition's parameter list (Python, JS/TS, Go, Rust, Java, C#, C, C++) and rewrite every call site the graph knows; sites the mapping cannot complete are listed, not touched; refuses on a graph a stopped sync left partial. |
 | `cgr move` | Move a module-level definition to another module: importers rewritten, needed imports carried, refused when it would create an import cycle. |
@@ -103,6 +103,7 @@ cgr start --repo-path /path/to/repo --update-graph [OPTIONS]
 | Option | Description |
 |------|-----------|
 | `--repo-path` | Repository to sync or clean. Defaults to the current directory. |
+| `--fail-on-call-errors` | Exit 1 after sync if call analysis failed in any file. The next sync retries those files even without edits. |
 | `--update-graph` | Parse the repository and sync its graph (with --workspace, sync every repository in the workspace instead). |
 | `--clean` | DESTRUCTIVE: Delete every project from the shared graph and clear the selected repository's sync cache. With --update-graph, rebuild after deletion. Asks for confirmation when other projects would be destroyed; use --yes to skip the prompt. |
 | `--yes`, `-y` | Answer yes to destructive confirmations, such as the one --clean asks before deleting other projects from the shared graph. |
@@ -116,6 +117,13 @@ cgr start --repo-path /path/to/repo --update-graph [OPTIONS]
 | `--no-embeddings` | Do not generate semantic embeddings during sync. Graph nodes and relationships are still updated. Equivalent env: CGR_SKIP_EMBEDDINGS=1. |
 | `--workspace` | Sync every project defined in workspace NAME. |
 <!-- /SECTION:cli_options_start -->
+
+For a CI job that depends on complete call edges, run
+`cgr start --update-graph --fail-on-call-errors`. A call analysis failure
+makes this command exit 1 after saving the rest of the graph. The default
+command warns and continues. `cgr status` shows the affected files from the
+last project sync. The next sync retries them even if their contents have
+not changed.
 
 `--clean` asks for confirmation before it deletes other projects. When it runs
 non-interactively and other projects would be destroyed, or when the existing
@@ -230,7 +238,7 @@ cgr dead-code [OPTIONS]
 | `--fail-on-found` | Exit with status 1 when any candidate is found. Useful in CI. |
 | `--min-resolution` | Ignore call edges below this confidence when deciding liveness: heuristic &lt; overload &lt; exact &lt; trace_confirmed (dynamic counts as confirmed). |
 | `--endpoint-roots` / `--no-endpoint-roots` | Treat a decorator-routed handler (FastAPI, Flask) as reachable by its route decorator alone (default). With --no-endpoint-roots, such a handler is live only if some indexed call site resolves to its endpoint (RESOLVES_TO into it, or a direct READS_FROM/WRITES_TO for RPC and dispatch resources), so an endpoint nobody calls is reported. A handler registered by a call (Go HandleFunc, Express app.get) stays live through that call. Endpoints are recorded only by the io capture group: index the project with --capture io first, or the command refuses. [default: endpoint-roots] |
-| `--public-roots` / `--no-public-roots` | Treat every public or exported symbol as a root (default), as suits a library whose API is called from outside the repository. With --no-public-roots, for an application or service, a symbol is a root only as an entry point, test, decorated handler or runtime hook, so unused public code is reported. Symbols in structural-tier languages stay roots, having no call graph. [default: public-roots] |
+| `--public-roots` / `--no-public-roots` | Treat every public or exported symbol as a root (default), as suits a library whose API is called from outside the repository. With --no-public-roots, for an application or service, a symbol is a root only as an entry point, test, decorated handler or runtime hook, so unused public code is reported. Symbols in structural-tier languages stay roots because call coverage is incomplete. [default: public-roots] |
 <!-- /SECTION:cli_options_dead_code -->
 
 ![cgr dead-code --project-name listing unreachable C functions in pallets/markupsafe](../assets/demos/cli-dead-code.gif)

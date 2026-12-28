@@ -2,7 +2,7 @@
   {"name": "stats", "cli": ["stats", "--project", "bcrypt-elixir"]},
   {"name": "graph-resolve", "cli": ["graph", "resolve", "hash_nif", "--project", "bcrypt-elixir"]},
   {"name": "graph-callers", "cli": ["graph", "callers", "bcrypt-elixir.c_src.bcrypt_nif.encode_base64", "--project", "bcrypt-elixir"]},
-  {"name": "graph-definition", "cli": ["graph", "definition", "bcrypt-elixir.lib.bcrypt.base_ex.hash_nif", "--project", "bcrypt-elixir", "--repo-path", "<root>"]},
+  {"name": "graph-definition", "cli": ["graph", "definition", "bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash_nif/2", "--project", "bcrypt-elixir", "--repo-path", "<root>"]},
   {"name": "graph-definition-other-language", "cli": ["graph", "definition", "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hash_nif", "--project", "bcrypt-elixir", "--repo-path", "<root>"]},
   {"name": "graph-callers-unknown-target", "cli": ["graph", "callers", "bcrypt-elixir.no_such_function", "--project", "bcrypt-elixir"]},
   {"name": "dead-code", "cli": ["dead-code", "--project", "bcrypt-elixir"]},

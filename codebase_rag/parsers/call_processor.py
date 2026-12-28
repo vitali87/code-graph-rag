@@ -93,6 +93,7 @@ from .rs import utils as rs_utils
 from .scala import utils as scala_utils
 from .sql_ddl import ddl_routine_references
 from .string_call import load_string_call_specs, string_call_target
+from .type_guards import dart_patterns
 from .type_inference import TypeInferenceEngine
 from .utils import (
     call_site_start,
@@ -241,6 +242,24 @@ class _PhpClassCallee(NamedTuple):
     callee: tuple[str, str] | None
 
 
+def _python_run_calls(
+    caller: Node, calls: list[Node], queries: LanguageQueries
+) -> list[Node]:
+    # A call in the caller's own annotations runs when its `def` does,
+    # and one in a local's annotation never runs: neither is a call
+    # the caller makes (issue #2873).
+    spans = py_utils.unrun_annotation_spans(caller, queries[cs.QUERY_LANGUAGE])
+    if not spans:
+        return calls
+    return [
+        node
+        for node in calls
+        if not any(
+            start <= node.start_byte and node.end_byte <= end for start, end in spans
+        )
+    ]
+
+
 @dataclass(slots=True)
 class _CallScanContext:
     # Per-invocation state _ingest_function_calls hands every call node it
@@ -274,6 +293,7 @@ class _CallScanContext:
     alias_map: dict[str, str] | None = None
     # local -> (factory qn, whether the factory resolved exactly)
     factory_aliases: dict[str, tuple[str, bool]] | None = None
+    cpp_local_lambdas: dict[str, list[tuple[int, int, Node | None]]] | None = None
     cpp_local_aliases: dict[str, list[tuple[str, int, int]]] | None = None
     php_scope_classes: php_class_names.ScopeCache | None = None
     cpp_indirection: dict[str, int] | None = None
@@ -2757,7 +2777,6 @@ _JsWalkFrame = (
     | _JsAfterBranch
     | _JsClearNames
 )
-_JS_SHORT_CIRCUIT_OPS = frozenset({"&&", "||", "??"})
 _JS_BRANCH_STMT_TYPES = frozenset({"if_statement", "switch_statement", "try_statement"})
 
 
@@ -3291,6 +3310,7 @@ class CallProcessor:
             selection=selection,
             function_locations=self.function_locations,
             project_name=project_name,
+            urls=self._io_processor.urls,
         )
 
     def _emit_rel(
@@ -3375,13 +3395,11 @@ class CallProcessor:
             )
         calls = self._filter_calls_in_node(all_call_nodes, call_starts, func_node)
         if language == cs.SupportedLanguage.CPP:
-            # A member function of a type written in this body is its own
-            # caller; its calls are not also this function's (issue #2555).
-            # A lambda is no caller of its own, so its calls still count here.
+            # A nested local method or lambda has its own caller node.
             return [
                 call
                 for call in calls
-                if not cpp_local_types.in_local_type_member(call, func_node)
+                if not cpp_local_types.in_nested_callable(call, func_node)
             ]
         return calls
 
@@ -4875,6 +4893,10 @@ class CallProcessor:
     def _c_family_caller_func_name(
         self, func_node: Node, language: cs.SupportedLanguage, module_qn: str
     ) -> str | None:
+        if func_node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            if loc := self._recorded_caller(func_node, module_qn):
+                return loc.qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+            return None
         # A macro-invocation artifact the ingest pass declined to register
         # (no class bears its name) must not become a call target either;
         # mirror ingest's decision via the recorded locations so the two
@@ -5140,6 +5162,8 @@ class CallProcessor:
         self, method_node: Node, language: cs.SupportedLanguage, module_qn: str
     ) -> str | None:
         if language in _C_FAMILY_LANGUAGES:
+            if method_node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+                return self._c_family_caller_func_name(method_node, language, module_qn)
             method_name = cpp_utils.extract_function_name(method_node)
         elif language == cs.SupportedLanguage.DART:
             # A factory_constructor_signature has no `name` field at all, so
@@ -6752,6 +6776,33 @@ class CallProcessor:
             return True
         return False
 
+    def _cpp_lambda_class(self, lambda_node: Node, module_qn: str) -> str | None:
+        # The lexical class supplies static methods even for [].
+        # Instance fields still need a path to the enclosing object.
+        owner = lambda_node.parent
+        while owner is not None and owner.type != cs.CppNodeType.FUNCTION_DEFINITION:
+            owner = owner.parent
+        loc = self._recorded_caller(owner, module_qn) if owner is not None else None
+        return loc.container_qn if loc is not None else None
+
+    def _record_local_names(
+        self,
+        caller_node: Node,
+        caller_qn: str,
+        caller_type: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> None:
+        if language == cs.SupportedLanguage.PYTHON:
+            self._record_python_shadowed_imports(caller_node, caller_qn, module_qn)
+        elif language == cs.SupportedLanguage.GO:
+            self._record_go_local_names(caller_node, caller_qn, caller_type)
+        elif language == cs.SupportedLanguage.CPP:
+            self._record_cpp_local_names(caller_node, caller_qn, caller_type)
+        elif language in _JS_TS_LANGUAGES:
+            self._record_js_parameter_names(caller_node, caller_qn)
+            self._record_js_local_names(caller_node, caller_qn)
+
     @_site_scoped
     def _ingest_function_calls(
         self,
@@ -6765,18 +6816,23 @@ class CallProcessor:
         call_nodes: list[Node] | None = None,
         call_name_cache: dict[int, str | None] | None = None,
     ) -> None:
+        if (
+            language == cs.SupportedLanguage.CPP
+            and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+        ):
+            class_context = self._cpp_lambda_class(caller_node, module_qn)
+            # Capture initializers run where the lambda is created.
+            body = caller_node.child_by_field_name(cs.FIELD_BODY)
+            if call_nodes is not None and body is not None:
+                call_nodes = [
+                    call for call in call_nodes if call.start_byte >= body.start_byte
+                ]
         local_var_types, span_bindings, cpp_spans = self._caller_local_types(
             caller_node, caller_qn, module_qn, language, class_context
         )
-        if language == cs.SupportedLanguage.PYTHON:
-            self._record_python_shadowed_imports(caller_node, caller_qn, module_qn)
-        elif language == cs.SupportedLanguage.GO:
-            self._record_go_local_names(caller_node, caller_qn, caller_type)
-        elif language == cs.SupportedLanguage.CPP:
-            self._record_cpp_local_names(caller_node, caller_qn, caller_type)
-        elif language in _JS_TS_LANGUAGES:
-            self._record_js_parameter_names(caller_node, caller_qn)
-            self._record_js_local_names(caller_node, caller_qn)
+        self._record_local_names(
+            caller_node, caller_qn, caller_type, module_qn, language
+        )
 
         caller_spec = (caller_type, cs.KEY_QUALIFIED_NAME, caller_qn)
 
@@ -6842,22 +6898,8 @@ class CallProcessor:
             captures = sorted_captures(cursor, caller_node)
             call_nodes = captures.get(cs.CAPTURE_CALL, [])
 
-        if language == cs.SupportedLanguage.PYTHON and (
-            spans := py_utils.unrun_annotation_spans(
-                caller_node, queries[language][cs.QUERY_LANGUAGE]
-            )
-        ):
-            # A call in the caller's own annotations runs when its `def` does,
-            # and one in a local's annotation never runs: neither is a call
-            # the caller makes (issue #2873).
-            call_nodes = [
-                node
-                for node in call_nodes
-                if not any(
-                    start <= node.start_byte and node.end_byte <= end
-                    for start, end in spans
-                )
-            ]
+        if language == cs.SupportedLanguage.PYTHON:
+            call_nodes = _python_run_calls(caller_node, call_nodes, queries[language])
         if not call_nodes:
             return
 
@@ -6970,12 +7012,25 @@ class CallProcessor:
         declaration windows."""
         if language not in _TYPED_LANGUAGES:
             return None, [], []
+        if (
+            language == cs.SupportedLanguage.CPP
+            and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+            and cpp_utils.lambda_this_owner(caller_node) is None
+        ):
+            class_context = None
         try:
             local_var_types = (
                 self._resolver.type_inference.build_local_variable_type_map(
                     caller_node, module_qn, language, class_context
                 )
             )
+            if (
+                language == cs.SupportedLanguage.CPP
+                and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+            ):
+                captured = CppTypeInferenceEngine().captured_object_types(caller_node)
+                for name, declared in captured.items():
+                    local_var_types.setdefault(name, declared)
             cpp_spans: list[tuple[int, int, str, str]] = []
             if language == cs.SupportedLanguage.CPP and local_var_types:
                 cpp_spans = self._bind_cpp_local_types(
@@ -6993,6 +7048,20 @@ class CallProcessor:
                 language,
                 local_var_types,
             )
+            if language == cs.SupportedLanguage.DART:
+                span_bindings.extend(
+                    (
+                        start,
+                        end,
+                        name,
+                        self._resolver.resolve_dart_written_type(written, module_qn)
+                        if written != cs.UNTYPED_SPAN_BINDING
+                        else written,
+                    )
+                    for start, end, name, written in dart_patterns(
+                        dart_utils.dart_body_node(caller_node) or caller_node
+                    )
+                )
         except Exception as e:
             # A walk that still fails on some shape costs this caller its local
             # types, not the file its calls: they resolve untyped (#3173).
@@ -7140,7 +7209,15 @@ class CallProcessor:
         # The class's fields are left out: that walk also meets the
         # parameters of the class's other member declarations.
         scopes: dict[str, list[tuple[int, int]]] = {}
-        if caller_type == cs.NodeLabel.METHOD:
+        if caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION and (
+            body := caller_node.child_by_field_name(cs.FIELD_BODY)
+        ):
+            for name in cpp_utils.cpp_enclosing_function_value_names(body):
+                scopes.setdefault(name, []).append((body.start_byte, body.end_byte))
+        if (
+            caller_type == cs.NodeLabel.METHOD
+            or caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+        ):
             engine = CppTypeInferenceEngine()
             for start, end, name, _ in engine.declaration_scopes(
                 caller_node, fields=False
@@ -8612,7 +8689,7 @@ class CallProcessor:
         if ctx.is_java and call_node.type == cs.TS_METHOD_INVOCATION:
             return True, self._resolve_java_callee(ctx, call_node, call_var_types)
         if ctx.language == cs.SupportedLanguage.LUA:
-            return self._resolver.resolve_lua_call_result(
+            return self._resolver.resolve_lua_call(
                 call_node, ctx.module_qn, call_name, call_var_types
             )
         if ctx.is_csharp and call_node.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
@@ -8642,6 +8719,10 @@ class CallProcessor:
         call_name: str,
         call_var_types: dict[str, str] | None,
     ) -> tuple[str, str] | None:
+        if ctx.is_cpp and (
+            callback := self._cpp_local_lambda(ctx, call_node, call_name)
+        ):
+            return callback
         if (
             ctx.language == cs.SupportedLanguage.SCALA
             and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
@@ -8742,6 +8823,15 @@ class CallProcessor:
         callee_info: tuple[str, str] | None,
     ) -> tuple[str, str] | None:
         # What the name lookup found, checked against what the call site says.
+        if ctx.is_js_ts and call_name.count(cs.SEPARATOR_DOT) >= 2:
+            member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+            if member is not None and _ts_cast_receiver_call_name(member):
+                # A namespace-qualified cast names the instance type. A
+                # plain `ns.Child.run()` still names the class.
+                name, _, method = call_name.rpartition(cs.SEPARATOR_DOT)
+                if owner := self._js_qualified_class(name, ctx.module_qn):
+                    self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                    return self._resolver._js_instance_member(owner, method)
         if ctx.is_csharp and call_node.type in _OBJECT_CREATION_NODE_TYPES:
             return self._csharp_construction_by_arity(call_node, call_name, callee_info)
         if (
@@ -10152,6 +10242,24 @@ class CallProcessor:
             callee_info = self._bare_name_callee(ctx, call_node, call_name, callee_info)
         return callee_info
 
+    def _cpp_local_lambda(
+        self, ctx: _CallScanContext, call: Node, name: str
+    ) -> tuple[str, str] | None:
+        if not _has_no_receiver(call, ctx.language):
+            return None
+        if ctx.cpp_local_lambdas is None:
+            ctx.cpp_local_lambdas = CppTypeInferenceEngine().local_lambda_bindings(
+                ctx.caller_node
+            )
+        latest = -1
+        target: Node | None = None
+        for start, end, node in ctx.cpp_local_lambdas.get(name, ()):
+            if latest < start <= call.start_byte < end:
+                latest, target = start, node
+        if target is not None and (loc := self._recorded_caller(target, ctx.module_qn)):
+            return loc.label, loc.qualified_name
+        return None
+
     def _cpp_local_alias_callee(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
     ) -> tuple[str, str] | None:
@@ -10395,7 +10503,7 @@ class CallProcessor:
             # same-name ambiguity, is dropped, so M reports dead (issue
             # #971). Anchor on the enclosing class instead and emit the
             # self-dispatch edge(s).
-            self._emit_js_this_dispatch(ctx, ctx.class_context, call_name)
+            self._emit_js_this_dispatch(ctx, ctx.class_context, call_name, call_node)
         if ctx.is_arg_ref_lang:
             # The callee is not first-party (a framework/stdlib call such as
             # grpclib Handler(self.__rpc_x), JS setTimeout(target), or a
@@ -10418,14 +10526,17 @@ class CallProcessor:
             )
 
     def _emit_js_this_dispatch(
-        self, ctx: _CallScanContext, class_context: str, call_name: str
+        self, ctx: _CallScanContext, class_context: str, call_name: str, call_node: Node
     ) -> None:
+        static = self._js_ts_is_static_context(call_node)
         _, _, self_method = call_name.partition(cs.SEPARATOR_DOT)
         if self_method and cs.SEPARATOR_DOT not in self_method:
             for target_type, target_qn in self._resolver.self_dispatch_targets(
                 class_context, self_method
             ):
                 for variant in self._resolver.function_registry.variants(target_qn):
+                    if self._resolver.js_is_static_member(variant) != static:
+                        continue
                     ctx.ensure_rel(
                         ctx.caller_spec,
                         cs.RelationshipType.CALLS,
@@ -10594,7 +10705,6 @@ class CallProcessor:
         ctx: _CallScanContext,
         call_node: Node,
         call_name: str,
-        callee_qn: str,
     ) -> None:
         if class_qn := self._python_self_dispatch_class(ctx, call_node, call_name):
             # self.M()/cls.M() statically targets the enclosing class's own or
@@ -10613,16 +10723,12 @@ class CallProcessor:
             ctx.is_js_ts
             and ctx.class_context
             and call_name.startswith(cs.JS_THIS_CALL_PREFIX)
-            and self._resolver.function_registry.is_abstract(
-                self._defined_qn(callee_qn)
-            )
             and self._js_this_is_class_instance(call_node)
         ):
-            # `this.m()` bound to an `abstract m()` declaration (issue #2524)
-            # runs a subclass override, never the declaration. Before the
-            # declaration had a node the call went unresolved and dispatched
-            # to those overrides; keep those edges beside the static one.
-            self._emit_js_this_dispatch(ctx, ctx.class_context, call_name)
+            # `this.m()` names the class's own or inherited `m`, and runs a
+            # subclass's override where there is one: the only thing it can
+            # run when `m` is an `abstract m()` declaration (issue #2524).
+            self._emit_js_this_dispatch(ctx, ctx.class_context, call_name, call_node)
 
     def _redirect_class_call(
         self, ctx: _CallScanContext, call_node: Node, callee_qn: str
@@ -10659,7 +10765,7 @@ class CallProcessor:
             self._emit_protocol_conformer_edges(ctx, dispatch_targets)
             return
 
-        self._emit_self_or_abstract_dispatch(ctx, call_node, call_name, callee_qn)
+        self._emit_self_or_abstract_dispatch(ctx, call_node, call_name)
 
         if ctx.is_flow_lang:
             # f(...) invoked through a parameter: the edge runs from the
@@ -11123,6 +11229,20 @@ class CallProcessor:
                 ctx, callee[1], ctor_rel=cs.RelationshipType.REFERENCES
             )
 
+    def _js_qualified_class(self, name: str, module_qn: str) -> str | None:
+        root, _, path = name.partition(cs.SEPARATOR_DOT)
+        imports = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        if root not in imports:
+            return None
+        owner = self._resolver._follow_reexports(
+            f"{imports[root]}{cs.SEPARATOR_DOT}{path}"
+        )
+        return (
+            owner
+            if self._resolver.function_registry.get(owner) == NodeType.CLASS
+            else None
+        )
+
     def _js_method_variants(
         self,
         ctx: _CallScanContext,
@@ -11178,15 +11298,7 @@ class CallProcessor:
         if self._js_identifier_receiver_shadowed(root_node, module_qn):
             return False
         name = safe_decode_text(receiver) or ""
-        root, _, path = name.partition(cs.SEPARATOR_DOT)
-        imports = self._resolver.import_processor.import_mapping.get(module_qn, {})
-        return (
-            root in imports
-            and self._resolver.function_registry.get(
-                f"{imports[root]}{cs.SEPARATOR_DOT}{path}"
-            )
-            == NodeType.CLASS
-        )
+        return self._js_qualified_class(name, module_qn) is not None
 
     def _js_receiver_static_side(
         self,
@@ -12075,7 +12187,7 @@ class CallProcessor:
             ):
                 is_and = (
                     safe_decode_text(operand.child_by_field_name(cs.FIELD_OPERATOR))
-                    == "&&"
+                    == cs.JS_OPERATOR_LOGICAL_AND
                 )
                 left = operand.child_by_field_name(cs.FIELD_LEFT)
                 right = operand.child_by_field_name(cs.TS_FIELD_RIGHT)
@@ -17358,7 +17470,7 @@ class CallProcessor:
     ) -> bool:
         if (
             safe_decode_text(node.child_by_field_name("operator"))
-            not in _JS_SHORT_CIRCUIT_OPS
+            not in cs.JS_SHORT_CIRCUIT_OPERATORS
         ):
             return False
         left = node.child_by_field_name(cs.FIELD_LEFT)

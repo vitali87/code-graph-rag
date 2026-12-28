@@ -186,6 +186,10 @@ def _c_get_name(node: Node) -> str | None:
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         if name_node and name_node.text:
             return decode_node_text(name_node.text)
+
+        from .parsers.cpp import utils as cpp_utils
+
+        return cpp_utils.anonymous_typedef_name(node)
     elif node.type == cs.TS_CPP_FUNCTION_DEFINITION:
         declarator = node.child_by_field_name(cs.FIELD_DECLARATOR)
         declarator = _c_unwrap_declarator(declarator)
@@ -213,13 +217,14 @@ def _cpp_get_name(node: Node) -> str | None:
             return name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         return name
     if node.type in cs.CPP_NAME_NODE_TYPES:
+        from .parsers.cpp import utils as cpp_utils
+
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         if name_node and name_node.text:
             # A specialization's `Box<T, int>` is rendered from its tokens,
             # so it stays one line and free of `.` (issue #2434).
-            from .parsers.cpp import utils as cpp_utils
-
             return cpp_utils.type_name_text(name_node)
+        return cpp_utils.anonymous_typedef_name(node)
     elif node.type == cs.TS_CPP_FUNCTION_DEFINITION:
         declarator = node.child_by_field_name(cs.FIELD_DECLARATOR)
         if declarator and declarator.type == cs.TS_CPP_FUNCTION_DECLARATOR:

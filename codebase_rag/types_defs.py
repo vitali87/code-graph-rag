@@ -894,6 +894,18 @@ class CSharpCallShape(NamedTuple):
     types: tuple[str, ...] = ()
 
 
+class LuaMemberAlias(NamedTuple):
+    """A table field naming a local function or a required module's member.
+
+    `declared` means the field holds the function declared under `name`,
+    whatever is assigned to `name` later."""
+
+    module_qn: str
+    name: str
+    imported: bool
+    declared: bool = False
+
+
 class JavaStaticImport(NamedTuple):
     """One Java `import static` declaration: the class whose static members
     it brings into scope, and the member it names (`import static C.m;`), or
@@ -1572,6 +1584,7 @@ class ProjectSync(NamedTuple):
     # The checkout the project was indexed from (#2479); None for a project
     # that records none, or one known only from its incomplete-run marker.
     root_path: str | None = None
+    call_pass_failures: tuple[str, ...] = ()
 
 
 class AstFingerprintResult(NamedTuple):
@@ -2441,7 +2454,8 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     NodeSchema(
         NodeLabel.PROJECT,
         "{name: string, root_path: string?, captured_relationships: list[string]?, "
-        "last_synced_at: string?}",
+        "last_synced_at: string?, python_frontend: string?, "
+        "call_pass_failures: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.PACKAGE,
@@ -2544,6 +2558,14 @@ RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
         (RelationshipType.IMPORTS,),
         "{line: int?, col: int?, end_line: int?, end_col: int?, "
         "alias: string?, imported_name: string?}",
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.READS_FROM,),
+        "{method: string?}",
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.WRITES_TO,),
+        "{method: string?, sends_body: boolean?}",
     ),
     RelationshipPropertySchema(
         (RelationshipType.FLOWS_TO,),

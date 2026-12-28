@@ -1,0 +1,8 @@
+[Perl]
+file = "Number.pm"
+source = """
+package Number;
+sub square { $_[0] * $_[0] }
+1;
+"""
+expected = [["Class", "Number", 1], ["Function", "square", 2]]

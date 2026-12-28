@@ -427,7 +427,7 @@ def test_waiting_lock_reingest_watcher_scan_and_rules_change(
 
     # 2. Watcher _initial_scan and rules-change (owed=False/True) wait for running sync; free lock runs immediately.
     for action in (
-        lambda ing: _initial_scan(_updater(repo, ing)),
+        lambda ing: _initial_scan(lambda: _updater(repo, ing), repo, "click"),
         lambda ing: _rules_handler(repo, _updater(repo, ing), owed=False).dispatch(
             FileModifiedEvent(str(repo / ".git" / "index"))
         ),
@@ -462,6 +462,24 @@ def test_waiting_lock_reingest_watcher_scan_and_rules_change(
         with repo_sync_lock(repo, "watcher", wait=True):
             assert holder.process.wait(timeout=10) == 0
         timer.join()
+
+
+def test_the_watchers_first_scan_reads_the_settings_under_the_lock(
+    repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Built before the wait, the updater would write back settings that the
+    # sync it waited for has just replaced.
+    built: list[tuple[str, GraphUpdater]] = []
+
+    def build() -> GraphUpdater:
+        others = _contend_elsewhere(repo)
+        built.append((others, _updater(repo, mock_ingestor)))
+        return built[-1][1]
+
+    scanned = _initial_scan(build, repo, "click")
+
+    assert built == [("refused", scanned)]
+    mock_ingestor.ensure_node_batch.assert_called()
 
 
 @contextmanager

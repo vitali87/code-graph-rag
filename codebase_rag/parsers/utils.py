@@ -10,6 +10,7 @@ from tree_sitter import Language, Node, Query, QueryCursor
 
 from .. import constants as cs
 from .. import logs
+from ..constants.controller_routes import NEST_DECORATORS
 from ..language_spec import decode_node_text
 from ..query_predicates import compile_query, query_captures
 from ..types_defs import (
@@ -2150,10 +2151,12 @@ def _register_method_qn(
     # TypeScript keeps a type and a same-named value as two nodes (#2520).
     kind = NodeType.METHOD if language in cs.JS_TS_LANGUAGES else None
     # A Go method's natural qn is its receiver type's, which each build file
-    # declaring the method again shares (#3360 review).
+    # declaring the method again shares (#3360 review). A Rust one's is the
+    # type its impl block names, wherever the block is written (#3170).
     origin = (
         str(file_path)
-        if language == cs.SupportedLanguage.GO and file_path is not None
+        if language in (cs.SupportedLanguage.GO, cs.SupportedLanguage.RUST)
+        and file_path is not None
         else None
     )
     registered = function_registry.register_unique_qn(
@@ -2267,6 +2270,19 @@ def _mark_registered_method(
             function_registry.mark_static(method_qn)
     if _is_abstract_member(decorators, method_node, language):
         function_registry.mark_abstract(method_qn)
+
+
+def _route_decorators(
+    decorators: PropertyValue, language: cs.SupportedLanguage
+) -> PropertyValue:
+    if language not in cs.JS_TS_LANGUAGES or not isinstance(decorators, list):
+        return decorators
+    # NestJS decorators need the class prefix, applied by controller_routes.
+    return [
+        d
+        for d in decorators
+        if not (isinstance(d, str) and d.startswith(NEST_DECORATORS))
+    ]
 
 
 def ingest_method(
@@ -2420,7 +2436,7 @@ def ingest_method(
         ingestor,
         pending_endpoints,
         method_qn,
-        method_props.get(cs.KEY_DECORATORS),
+        _route_decorators(method_props.get(cs.KEY_DECORATORS), language),
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD

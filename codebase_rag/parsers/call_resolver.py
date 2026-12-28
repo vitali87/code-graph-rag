@@ -375,6 +375,25 @@ def _binds_identifier(target: Node, name: str) -> bool:
     return False
 
 
+def _unseen(qn: str | None, seen: set[str]) -> str | None:
+    return None if qn in seen else qn
+
+
+def _in_other_rust_target(qn: str, depth: int, module_qn: str | None) -> bool:
+    """Whether an item is one of a test's, an example's or a benchmark's own.
+
+    They are separate targets even when they share the library's Cargo.toml,
+    `depth` name parts below the project. Tests can declare a sibling helper
+    via `mod util;`.
+    """
+    parts = qn.split(cs.SEPARATOR_DOT)
+    start = depth + 1
+    if start >= len(parts) or parts[start] not in cs.RS_AUTO_TARGET_DIRS:
+        return False
+    prefix = cs.SEPARATOR_DOT.join(parts[: start + 1])
+    return not module_qn or not module_qn.startswith(f"{prefix}{cs.SEPARATOR_DOT}")
+
+
 class CallResolver:
     __slots__ = (
         "_py_rel_to_module",
@@ -814,7 +833,9 @@ class CallResolver:
             return self._resolve_rust_class_qn(var_type, module_qn)
         if cs.SEPARATOR_DOT in var_type:
             return self._follow_reexports(var_type)
-        if var_type in import_map:
+        if var_type in import_map and not self._is_included_header(
+            import_map[var_type], module_qn
+        ):
             # A Rust import target is a raw `::`-path (`crate::parse::Parse`) that
             # is not a registry qn; resolve it to the real type node so both
             # local-type dispatch and the external-receiver guard see it as
@@ -829,6 +850,15 @@ class CallResolver:
         if (scoped := self._rust_glob_imported_type(var_type, module_qn)) is not None:
             return scoped
         return self._resolve_class_name(var_type, module_qn) or ""
+
+    def _is_included_header(self, target: str, module_qn: str) -> bool:
+        # `#include "Utils.h"` maps `Utils` to the header, a file. A receiver
+        # declared `Utils utils;` names the class, which that header or
+        # another one defines.
+        return (
+            target not in self.function_registry
+            and self._module_language(module_qn) == cs.SupportedLanguage.CPP
+        )
 
     def _rust_glob_imported_type(self, name: str, module_qn: str) -> str | None:
         # A Rust type the module brings in by a glob (`use crate::cmd::*;`)
@@ -3133,6 +3163,36 @@ class CallResolver:
             return None
         return self._rust_bound_type_method(bound, item, first, call)
 
+    def _resolve_js_this_member(
+        self, call: _CallSite
+    ) -> tuple[bool, tuple[str, str] | None]:
+        # In a class member, `this` follows either the prototype or the
+        # constructor chain. The two lookups cannot share a cached answer.
+        if (
+            call.language not in cs.JS_TS_LANGUAGES
+            or not call.class_context
+            or not call.call_name.startswith(cs.JS_THIS_CALL_PREFIX)
+            or call.call_name.count(cs.SEPARATOR_DOT) != 1
+        ):
+            return False, None
+        static = self._js_this_names_class(call.module_qn, call.call_point)
+        method = call.call_name.removeprefix(cs.JS_THIS_CALL_PREFIX)
+        if static is None or not self._method_by_mro(call.class_context, method):
+            return False, None
+        if not static and (own := self._js_instance_member(call.class_context, method)):
+            return True, own
+        if static or self._js_keeps_static(call.class_context, method):
+            return True, self._js_static_member_target(call.class_context, method)
+        return True, None
+
+    def _js_keeps_static(self, class_qn: str, method: str) -> bool:
+        # `this.m = this.constructor.m` in the constructor of the class or of
+        # an ancestor gives every instance the static `m` of its own class.
+        return any(
+            self.type_inference.js_keeps_static(owner, method)
+            for owner in self._mro(class_qn)
+        )
+
     def _resolve_caller_scope(
         self, call: _CallSite
     ) -> tuple[bool, tuple[str, str] | None]:
@@ -3145,6 +3205,10 @@ class CallResolver:
             )
             if handled:
                 return True, result
+
+        handled, result = self._resolve_js_this_member(call)
+        if handled:
+            return True, result
 
         # Enclosing-scope (nested def) lookup is caller-specific, so it must run
         # before the module-keyed cache/trie, which would otherwise return a sibling
@@ -3438,7 +3502,7 @@ class CallResolver:
         # reaches `Base::ping` through `Outer : Base` (CodeRabbit, PR #2948).
         # The first class scope declaring the name ends the walk. `this` is
         # the innermost class's object, so `this->ping()` stops there.
-        owner = self._enclosing_class(call.caller_qn)
+        owner = self._enclosing_class(call.caller_qn) or call.class_context
         while owner is not None:
             if definers := self._cpp_member_definers(owner, call.call_name):
                 method = self._cpp_unique_member_method(
@@ -4454,7 +4518,10 @@ class CallResolver:
                 object_path, call.module_qn, call.class_context
             )
             if owners is None:
-                return False, None
+                result = self._rust_same_named_type_method(object_path[-1], item, call)
+                if result is not None:
+                    self._remember_cacheable(cache_key, result)
+                return result is not None, result
             names = frozenset(qn.rpartition(cs.SEPARATOR_DOT)[2] for qn in owners)
             result = self._rust_owned_method(item, call, owners, names)
             # `Self` means the caller's impl target, so the answer is the
@@ -4470,6 +4537,23 @@ class CallResolver:
         result = self._rust_owned_method(item, call, frozenset(), types)
         self._remember_cacheable(cache_key, result)
         return True, result
+
+    def _rust_same_named_type_method(
+        self, type_name: str, item: str, call: _CallSite
+    ) -> tuple[str, str] | None:
+        # Several types have the name and no path says which one is meant.
+        # `Mutex::new()` still names a method of a `Mutex`: the trie would
+        # take the `new` of any type that sits closer.
+        methods = [
+            method
+            for qn in self._rust_reachable_types(type_name, call.module_qn)
+            if (method := f"{qn}{cs.SEPARATOR_DOT}{item}") in self.function_registry
+        ]
+        if not methods:
+            return None
+        best = self._best_trie_candidate(methods, call.module_qn)
+        self.last_resolution = cs.EdgeResolution.HEURISTIC
+        return self.function_registry[best], best
 
     def _rust_qualifier_types(
         self, object_path: list[str], module_qn: str, class_context: str | None
@@ -8007,16 +8091,16 @@ class CallResolver:
         indexed first-party graph) is distinguishable from "no scope
         claims it".
         """
-        if (
-            cs.SEPARATOR_DOT in call_name
-            or cs.SEPARATOR_DOUBLE_COLON in call_name
-            or not caller_qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}")
-        ):
+        if cs.SEPARATOR_DOT in call_name or cs.SEPARATOR_DOUBLE_COLON in call_name:
             return None
+        # Body imports are keyed by the registered function, even when a
+        # path-qualified impl attaches it to a type in a different module.
         target = self.import_processor.rust_fn_scope_imports.get(caller_qn, {}).get(
             call_name
         )
         if target is None:
+            if not caller_qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}"):
+                return None
             local, target = self._rust_walk_enclosing_scopes(
                 call_name, module_qn, caller_qn, call_point
             )
@@ -8701,6 +8785,19 @@ class CallResolver:
             return None, True
         return resolved, False
 
+    def _rust_crate_alias_hop(self, owner: str, item: str) -> str | None:
+        # A re-export may name the crate itself, as in
+        # `pub extern crate grep_regex as regex`. Follow that hop before
+        # looking up `regex::RegexMatcher` at the crate root.
+        imports = self.import_processor.import_mapping
+        parent, _, alias = owner.rpartition(cs.SEPARATOR_DOT)
+        module = imports.get(parent, {}).get(alias)
+        if not module or module not in imports:
+            # `loom::sync::Mutex` where `loom` has its `sync` by `pub use
+            # self::std::*;`: the parent's globs lead to the module.
+            module = self._rust_module_glob_head(alias, parent)
+        return f"{module}{cs.SEPARATOR_DOT}{item}" if module else None
+
     def _follow_rust_scope_walk(
         self,
         target: str,
@@ -8722,26 +8819,29 @@ class CallResolver:
             owner, _, item = target.rpartition(cs.SEPARATOR_DOT)
             owner_map = self.import_processor.import_mapping.get(owner)
             if not owner_map:
-                return self._finish_rust_miss(dead, chain, False, False)
-            hidden = self._rust_names_hidden_from_glob(owner, via_glob_from)
-            if (hop := owner_map.get(item)) is not None:
+                resolved = self._rust_crate_alias_hop(owner, item)
+                ctx_dep = resolved is not None
+                resolved = _unseen(resolved, branch_seen)
+            elif (hop := owner_map.get(item)) is not None:
+                hidden = self._rust_names_hidden_from_glob(owner, via_glob_from)
                 resolved, ctx_dep = self._rust_named_hop_target(
                     owner, item, hop, hidden, branch_seen
                 )
-                if resolved is None:
-                    return self._finish_rust_miss(dead, chain, False, ctx_dep)
-                branch_seen.add(resolved)
-                target = resolved
                 # A named `use` is a path the source spells out, which rustc
                 # already checked is visible where it is written.
                 via_glob_from = None
-                continue
-            result, unknown, ctx_dep = self._expand_rust_glob_hops(
-                (owner, item), branch_seen, hidden, glob_viewers, dead
-            )
-            if result is not None:
-                return result, False, False
-            return self._finish_rust_miss(dead, chain, unknown, ctx_dep)
+            else:
+                hidden = self._rust_names_hidden_from_glob(owner, via_glob_from)
+                result, unknown, ctx_dep = self._expand_rust_glob_hops(
+                    (owner, item), branch_seen, hidden, glob_viewers, dead
+                )
+                if result is not None:
+                    return result, False, False
+                return self._finish_rust_miss(dead, chain, unknown, ctx_dep)
+            if resolved is None:
+                return self._finish_rust_miss(dead, chain, False, ctx_dep)
+            branch_seen.add(resolved)
+            target = resolved
 
     def _rust_names_hidden_from_glob(
         self, owner: str, via_glob_from: str | None
@@ -9039,18 +9139,17 @@ class CallResolver:
             call_point,
         )
 
-    def _try_resolve_via_trie(
+    def _callable_matches(
         self,
+        possible_matches: list[str],
         call_name: str,
         module_qn: str,
-        language: cs.SupportedLanguage | None = None,
-        call_point: int | None = None,
-        constructing: bool = False,
-        local_var_types: dict[str, str] | None = None,
-        receiverless: bool = False,
-    ) -> tuple[str, str] | None:
+        language: cs.SupportedLanguage | None,
+        constructing: bool,
+        local_var_types: dict[str, str] | None,
+    ) -> list[str]:
+        """The candidates that the way the call is written can reach."""
         search_name = _trie_search_name(call_name)
-        possible_matches = self._trie_candidates(call_name, module_qn, call_point)
         if search_name == call_name:
             # A bare name never reaches an object literal's function value;
             # a member call (`opts.retry.delay()`) still does (issue #2435).
@@ -9092,6 +9191,51 @@ class CallResolver:
                 for qn in possible_matches
                 if self.function_registry[qn] == cs.NodeLabel.METHOD.value
             ]
+        return possible_matches
+
+    def _rust_prefer_imported(
+        self,
+        possible_matches: list[str],
+        module_qn: str,
+        call_name: str,
+        local_var_types: dict[str, str] | None,
+    ) -> list[str]:
+        # A newly visible path impl may share a method name with the
+        # caller's imported type (alacritty, #3170). For an untyped
+        # window_context, prefer the imported WindowContext over a
+        # method in an unrelated module. Still a heuristic.
+        receiver, _, _ = call_name.rpartition(cs.SEPARATOR_DOT)
+        if not receiver.isidentifier() or receiver in (local_var_types or {}):
+            return possible_matches
+        spelling = "".join(
+            part.capitalize() for part in receiver.split(cs.CHAR_UNDERSCORE)
+        )
+        owner = self.import_processor.import_mapping.get(module_qn, {}).get(spelling)
+        if not owner:
+            return possible_matches
+        return [
+            qn for qn in possible_matches if qn.rpartition(cs.SEPARATOR_DOT)[0] == owner
+        ] or possible_matches
+
+    def _try_resolve_via_trie(
+        self,
+        call_name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage | None = None,
+        call_point: int | None = None,
+        constructing: bool = False,
+        local_var_types: dict[str, str] | None = None,
+        receiverless: bool = False,
+    ) -> tuple[str, str] | None:
+        search_name = _trie_search_name(call_name)
+        possible_matches = self._callable_matches(
+            self._trie_candidates(call_name, module_qn, call_point),
+            call_name,
+            module_qn,
+            language,
+            constructing,
+            local_var_types,
+        )
         possible_matches = self._drop_unreachable_bare_names(
             possible_matches, call_name, search_name, module_qn, language, receiverless
         )
@@ -9103,6 +9247,11 @@ class CallResolver:
         if language == cs.SupportedLanguage.CSHARP and len(possible_matches) > 1:
             possible_matches = self._csharp_prefer_imported(
                 possible_matches, module_qn, call_name
+            )
+
+        if language == cs.SupportedLanguage.RUST and len(possible_matches) > 1:
+            possible_matches = self._rust_prefer_imported(
+                possible_matches, module_qn, call_name, local_var_types
             )
 
         best_candidate_qn = self._best_trie_candidate(possible_matches, module_qn)
@@ -9641,13 +9790,13 @@ class CallResolver:
         # `acc:deposit()` is `Account:deposit`, `s.area(s)` and `s:twice()`
         # may name a member defined with the other separator.
         method_qns = (
-            lua_utils.member_spellings(class_qn, method_name, separator)
+            self._lua_member_names(class_qn, method_name, separator)
             if language == cs.SupportedLanguage.LUA
             else (f"{class_qn}{separator}{method_name}",)
         )
         for method_qn in method_qns:
             if method_qn in self.function_registry:
-                if language in cs.JS_TS_LANGUAGES and self._js_static_only(
+                if language in cs.JS_TS_LANGUAGES and self._js_needs_instance_lookup(
                     class_qn, method_name
                 ):
                     # The receiver is an instance of the class, and its
@@ -9670,16 +9819,27 @@ class CallResolver:
                 obj=object_name,
                 var_type=var_type,
             )
-            if language in cs.JS_TS_LANGUAGES and self._js_static_only(
+            if language in cs.JS_TS_LANGUAGES and self._js_needs_instance_lookup(
                 inherited[1].rpartition(cs.SEPARATOR_DOT)[0], method_name
             ):
                 return self._js_instance_member(class_qn, method_name)
             return inherited
         return None
 
-    def _js_static_only(self, class_qn: str, method: str) -> bool:
-        """Whether a JS/TS class declares `method` as a static member only."""
-        return self.type_inference.js_member_sides(class_qn, method) == (False, True)
+    def _js_needs_instance_lookup(self, class_qn: str, method: str) -> bool:
+        # Even beside a real instance field, the only registered method
+        # may be static. Only the runtime lookup can tell what the field hides.
+        member_qn = f"{class_qn}{cs.SEPARATOR_DOT}{method}"
+        return self.function_registry.is_static(member_qn) or (
+            self.type_inference.js_member_sides(class_qn, method, runtime=True)
+            == (False, True)
+        )
+
+    def _js_instance_variant(self, member_qn: str) -> tuple[str, str] | None:
+        for variant in self.function_registry.variants(member_qn):
+            if not self.function_registry.is_static(variant):
+                return self.function_registry[variant], variant
+        return None
 
     def _js_instance_member(self, class_qn: str, method: str) -> tuple[str, str] | None:
         """`(label, qn)` of the `method` an instance of the class runs: the
@@ -9694,11 +9854,7 @@ class CallResolver:
             member_qn = f"{owner}{cs.SEPARATOR_DOT}{method}"
             registered = member_qn in self.function_registry
             if self._js_declares_for_instances(owner, method, registered):
-                return (
-                    (self.function_registry[member_qn], member_qn)
-                    if registered
-                    else None
-                )
+                return self._js_instance_variant(member_qn) if registered else None
             for base in self.class_inheritance.get(owner, []):
                 if base not in seen:
                     seen.add(base)
@@ -9712,7 +9868,7 @@ class CallResolver:
         # declaration there, through a registration from outside it (a
         # prototype write, a merged interface). With no class body to read,
         # the registered member is the declaration.
-        sides = self.type_inference.js_member_sides(class_qn, method)
+        sides = self.type_inference.js_member_sides(class_qn, method, runtime=True)
         if sides is None:
             return registered
         instance, static = sides
@@ -9780,7 +9936,7 @@ class CallResolver:
             # exact edge (issue #2542).
             target = self._follow_reexports(target)
         class_qn = self._resolve_imported_class_qn(
-            target, object_name, method_name, separator
+            target, object_name, method_name, separator, module_qn
         )
 
         registry_separator = (
@@ -9842,9 +9998,77 @@ class CallResolver:
             return None
         return self.function_registry[followed], followed
 
-    def resolve_lua_call_result(
+    def _lua_export_key(self, module_qn: str, member: str) -> str:
+        table = self.import_processor.lua_returned_tables.get(module_qn)
+        return f"{table}{cs.SEPARATOR_DOT}{member}" if table else member
+
+    def _lua_reexport(
         self, node: Node, module_qn: str, call_name: str, types: dict[str, str] | None
     ) -> tuple[bool, tuple[str, str] | None]:
+        imports = self.import_processor
+        aliases = imports.lua_member_aliases
+        if not aliases or not (parts := lua_utils.split_member_call(call_name)):
+            return False, None
+        table, _, member = parts
+        imported = imports.import_mapping.get(module_qn, {}).get(table)
+        origin = imported or module_qn
+        name = (
+            self._lua_export_key(origin, member)
+            if imported
+            else f"{table}{cs.SEPARATOR_DOT}{member}"
+        )
+        if name not in aliases.get(origin, {}):
+            return False, None
+        if lua_utils.rebinds_locally(node, table):
+            # A local require still names the module. A parameter or
+            # different local hides the import; leave typed locals to the
+            # ordinary receiver lookup.
+            if types and table in types or lua_utils.is_bare_local(node, table):
+                return False, None
+            init = lua_utils.local_initializer(node, table)
+            if init is None or not (
+                origin := imports.lua_require_module(init, module_qn)
+            ):
+                return True, None
+            name = self._lua_export_key(origin, member)
+        return True, self._follow_lua_reexport(origin, name, call_name)
+
+    def _follow_lua_reexport(
+        self, module_qn: str, name: str, call_name: str
+    ) -> tuple[str, str] | None:
+        aliases = self.import_processor.lua_member_aliases
+        # Once an alias is known, a cycle or an external target is a
+        # definite miss. A project-wide guess would bypass the assignment.
+        seen: set[tuple[str, str]] = set()
+        while target := aliases.get(module_qn, {}).get(name):
+            if (module_qn, name) in seen:
+                return None
+            seen.add((module_qn, name))
+            module_qn = target.module_qn
+            name = (
+                self._lua_export_key(module_qn, target.name)
+                if target.imported
+                else target.name
+            )
+            # A plain name is a local of the chunk, not a field: `return
+            # {run = run}` exports the function, it does not copy itself.
+            if target.declared or (
+                not target.imported and cs.SEPARATOR_DOT not in target.name
+            ):
+                break
+        owner, _, leaf = name.rpartition(cs.SEPARATOR_DOT)
+        owner_qn = f"{module_qn}{cs.SEPARATOR_DOT}{owner}" if owner else module_qn
+        if target is not None and target.declared:
+            names = lua_utils.member_spellings(owner_qn, leaf, cs.SEPARATOR_DOT)
+            return self._first_lua_member(names, call_name)
+        return self._lua_table_member(owner_qn, leaf, cs.SEPARATOR_DOT, call_name)
+
+    def resolve_lua_call(
+        self, node: Node, module_qn: str, call_name: str, types: dict[str, str] | None
+    ) -> tuple[bool, tuple[str, str] | None]:
+        handled, result = self._lua_reexport(node, module_qn, call_name, types)
+        if handled:
+            return True, result
         index = node.child_by_field_name(cs.FIELD_NAME)
         if index is None or index.type != cs.TS_LUA_METHOD_INDEX_EXPRESSION:
             return False, None
@@ -9905,10 +10129,64 @@ class CallResolver:
             f"{module_qn}{cs.SEPARATOR_DOT}{table_path}", member, separator, call_name
         )
 
+    def _lua_parent_table(self, module: str, table: str) -> str | None:
+        imports = self.import_processor
+        parent = imports.lua_table_parents.get(module, {}).get(table)
+        if not parent:
+            return None
+        # A required module can sort later and return a differently
+        # named table. Resolve the alias after all chunks were indexed.
+        if required := imports.import_mapping.get(module, {}).get(parent):
+            module = required
+            parent = imports.lua_returned_tables.get(required, parent)
+        return f"{module}{cs.SEPARATOR_DOT}{parent}"
+
+    def _lua_member_names(
+        self, owner: str, member: str, separator: str
+    ) -> Iterator[str]:
+        # Lua checks the receiver before consulting its metatable. Both
+        # spellings on this table take precedence over either on its parent.
+        imports = self.import_processor
+        seen: set[tuple[str, str]] = set()
+        while (owner, member) not in seen:
+            seen.add((owner, member))
+            module, _, table = owner.rpartition(cs.SEPARATOR_DOT)
+            # A copied field on an intermediate table shadows its parents.
+            key = f"{table}{cs.SEPARATOR_DOT}{member}"
+            if alias := imports.lua_member_aliases.get(module, {}).get(key):
+                module = alias.module_qn
+                name = (
+                    self._lua_export_key(module, alias.name)
+                    if alias.imported
+                    else alias.name
+                )
+                table, _, member = name.rpartition(cs.SEPARATOR_DOT)
+                if not table:
+                    yield f"{module}{cs.SEPARATOR_DOT}{member}"
+                    return
+                owner = f"{module}{cs.SEPARATOR_DOT}{table}"
+                separator = cs.LUA_FIELD_SEPARATOR
+                if alias.declared:
+                    yield from lua_utils.member_spellings(owner, member, separator)
+                    return
+                continue
+            yield from lua_utils.member_spellings(owner, member, separator)
+            parent = self._lua_parent_table(module, table)
+            if parent is None:
+                return
+            owner = parent
+
     def _lua_table_member(
         self, owner_qn: str, member: str, separator: str, call_name: str
     ) -> tuple[str, str] | None:
-        for qn in lua_utils.member_spellings(owner_qn, member, separator):
+        return self._first_lua_member(
+            self._lua_member_names(owner_qn, member, separator), call_name
+        )
+
+    def _first_lua_member(
+        self, names: Iterable[str], call_name: str
+    ) -> tuple[str, str] | None:
+        for qn in names:
             if qn in self.function_registry:
                 logger.debug(
                     "Lua table-member resolution: {call_name} -> {qn}",
@@ -9968,9 +10246,10 @@ class CallResolver:
         object_name: str,
         method_name: str,
         separator: str,
+        module_qn: str,
     ) -> str:
         if cs.SEPARATOR_DOUBLE_COLON in class_qn:
-            class_qn = self._resolve_rust_class_qn(class_qn)
+            class_qn = self._resolve_rust_class_qn(class_qn, module_qn)
 
         potential_class_qn = f"{class_qn}.{object_name}"
         test_method_qn = f"{potential_class_qn}{separator}{method_name}"
@@ -9992,23 +10271,11 @@ class CallResolver:
                 spelled := self._rust_module_path_type(class_qn, module_qn)
             ) is not None:
                 return spelled
-        rust_parts = class_qn.split(cs.SEPARATOR_DOUBLE_COLON)
-        class_name = rust_parts[-1]
-
-        # A Rust receiver type may be a struct (Class), an enum (`Frame`), or a
-        # type alias, all of which carry impl methods; match any of them, else an
-        # enum-typed receiver fails to resolve and its type reads as external,
-        # wrongly suppressing the trie fallback.
-        matching_qns = self.function_registry.find_ending_with(class_name)
-        return next(
-            (
-                qn
-                for qn in matching_qns
-                if self.function_registry.get(qn) in _RS_TYPE_NODE_TYPES
-                and (module_qn is None or self._rust_crate_reaches(module_qn, qn))
-            ),
-            class_qn,
-        )
+        # A missing path cannot select whichever same-named type was
+        # registered first. Keep an unresolved path when there is no
+        # unique candidate, just as for an external receiver.
+        name = class_qn.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
+        return self._rust_reachable_type(name, module_qn) or class_qn
 
     def _rust_module_path_type(self, path: str, module_qn: str) -> str | None:
         """The registered type a module path written in `module_qn` names.
@@ -10672,25 +10939,18 @@ class CallResolver:
             return [cs.SEPARATOR_DOT.join(parts[:2]), *parts[2:]]
         return parts
 
-    def _infer_chained_object_type(
+    def _chain_base_type(
         self,
         object_expr: str,
         module_qn: str,
         local_var_types: dict[str, str] | None,
-        class_context: str | None = None,
-        caller_qn: str | None = None,
-        language: cs.SupportedLanguage | None = None,
-        call_point: int | None = None,
-        receiver: cs.CallReceiver = cs.CallReceiver.OTHER,
-    ) -> str | None:
-        # Type of a chained receiver expression like `c.Root()` using the shared
-        # method_return_types map: the base is a typed local (`c` -> Command), and
-        # each `.method()` hop advances the type by that method's return type
-        # (Root() -> Command). Language-agnostic; returns the bare type name of the
-        # final hop, or None if any hop is untyped/unknown (then the chain stays
-        # unresolved). No early-out on an empty method_return_types map: a
-        # constructor-temporary base (`Reader<T>(...).m()`) types itself from the
-        # class registry alone.
+        class_context: str | None,
+        caller_qn: str | None,
+        language: cs.SupportedLanguage | None,
+        call_point: int | None,
+        receiver: cs.CallReceiver,
+    ) -> tuple[str | None, list[str]] | None:
+        """The type a receiver chain starts from, and the parts of the chain."""
         parts = _split_receiver_chain(object_expr)
         if parts is None:
             return None
@@ -10716,7 +10976,8 @@ class CallResolver:
                 call_point,
                 receiver,
             )
-        elif (
+            return current_type, parts
+        if (
             folded := self._fold_import_prefix_hop(
                 parts, module_qn, local_var_types, call_point, language
             )
@@ -10725,8 +10986,8 @@ class CallResolver:
             # IMPORT, not a local, so the local lookup below would end the
             # chain before the construction hop is seen (issue #2033). Fold
             # the prefix into the next hop and type that hop instead.
-            current_type, parts = folded
-        elif (
+            return folded
+        if (
             folded := self._fold_js_call_hop(
                 parts,
                 module_qn,
@@ -10737,11 +10998,80 @@ class CallResolver:
                 call_point,
             )
         ) is not None:
-            current_type, parts = folded
-        elif local_var_types:
-            current_type = local_var_types.get(base)
-        else:
+            return folded
+        return (local_var_types.get(base), parts) if local_var_types else None
+
+    def _rust_guard_chain_type(
+        self,
+        base_type: str | None,
+        parts: list[str],
+        module_qn: str,
+        caller_qn: str | None,
+    ) -> str | None:
+        # Use the same field, guard and result hops as a let binding
+        # for a direct chain like self.m.lock().unwrap().count() (#3089).
+        hops = [part.partition(cs.CHAR_PAREN_OPEN)[0].strip() for part in parts]
+        if not base_type or not any(
+            hop in cs.RS_GUARD_ACCESSORS or hop in cs.RS_RESULT_UNWRAP_METHODS
+            for hop in hops
+        ):
             return None
+        return self.type_inference._walk_rust_hops(
+            base_type,
+            hops,
+            module_qn,
+            calls=[cs.CHAR_PAREN_OPEN in part for part in parts],
+            scoped=lambda name: self._rust_scoped_type(name, module_qn, caller_qn),
+        )
+
+    def _rust_type_beside(self, returned: str, owner: str) -> str:
+        # A builder that returns its own type keeps its defining
+        # crate even beside another crate's identical API.
+        scope, _, leaf = owner.rpartition(cs.SEPARATOR_DOT)
+        if returned == leaf:
+            return owner
+        if scope and cs.SEPARATOR_DOUBLE_COLON in returned:
+            return self._rust_module_path_type(returned, scope) or returned
+        return self.type_inference.rust_type_beside(returned, owner)
+
+    def _infer_chained_object_type(
+        self,
+        object_expr: str,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        class_context: str | None = None,
+        caller_qn: str | None = None,
+        language: cs.SupportedLanguage | None = None,
+        call_point: int | None = None,
+        receiver: cs.CallReceiver = cs.CallReceiver.OTHER,
+    ) -> str | None:
+        # Type of a chained receiver expression like `c.Root()` using the shared
+        # method_return_types map: the base is a typed local (`c` -> Command), and
+        # each `.method()` hop advances the type by that method's return type
+        # (Root() -> Command). Language-agnostic; returns the bare type name of the
+        # final hop, or None if any hop is untyped/unknown (then the chain stays
+        # unresolved). No early-out on an empty method_return_types map: a
+        # constructor-temporary base (`Reader<T>(...).m()`) types itself from the
+        # class registry alone.
+        typed = self._chain_base_type(
+            object_expr,
+            module_qn,
+            local_var_types,
+            class_context,
+            caller_qn,
+            language,
+            call_point,
+            receiver,
+        )
+        if typed is None:
+            return None
+        current_type, parts = typed
+        if language == cs.SupportedLanguage.RUST and (
+            result := self._rust_guard_chain_type(
+                current_type, parts[1:], module_qn, caller_qn
+            )
+        ):
+            return result
         for part in parts[1:]:
             if not current_type or cs.CHAR_PAREN_OPEN not in part:
                 return None
@@ -10753,9 +11083,13 @@ class CallResolver:
                     module_qn,
                 )
                 continue
-            current_type = self._member_hop_type(
+            returned = self._member_hop_type(
                 current_type, method, module_qn, language, caller_qn
             )
+            if language == cs.SupportedLanguage.RUST and returned:
+                owner = self._chain_class_qn(current_type, module_qn, caller_qn)
+                returned = self._rust_type_beside(returned, owner)
+            current_type = returned
         return current_type
 
     def _member_hop_type(
@@ -10821,15 +11155,32 @@ class CallResolver:
                 )
         return None
 
-    def _js_chained_instance_target(self, method_qn: str) -> tuple[str, str]:
+    def _js_chained_instance_target(
+        self, class_qn: str, method_qn: str
+    ) -> tuple[str, str] | None:
         # A call result typed as an instance must select the instance twin
         # before the receiver's type is lost at the end of the chain.
         registry = self.function_registry
         if registry.is_static(method_qn):
-            for variant in registry.variants(method_qn):
-                if not registry.is_static(variant):
-                    return registry[variant], variant
+            method = method_qn.rpartition(cs.SEPARATOR_DOT)[2]
+            return self._js_instance_member(class_qn, method)
         return registry[method_qn], method_qn
+
+    def js_is_static_member(self, member_qn: str) -> bool:
+        """Whether a registered JS/TS class member is a static one.
+
+        A field that holds an arrow registers without its `static` keyword,
+        so the class body answers for it.
+        """
+        if self.function_registry.is_static(member_qn):
+            return True
+        owner, _, method = qn_markers.strip_dup_marker(member_qn).rpartition(
+            cs.SEPARATOR_DOT
+        )
+        if not self.type_inference.js_static_member(owner, method)[0]:
+            return False
+        target = self._js_static_member_target(owner, method)
+        return target is not None and target[1] == member_qn
 
     def _js_static_member_target(
         self, class_qn: str, method: str
@@ -10960,7 +11311,11 @@ class CallResolver:
             return None
         receiver = class_context if is_this else named
         static = this_static or named is not None
-        returned = self._hop_return_type(callee_qn, language, static, receiver)
+        # The selected variant can carry a line marker. The declaration
+        # lookup reads the source name and selects its side separately.
+        returned = self._hop_return_type(
+            qn_markers.strip_dup_marker(callee_qn), language, static, receiver
+        )
         return (returned, parts[1:]) if returned else None
 
     def _first_hop_callee(
@@ -11485,6 +11840,14 @@ class CallResolver:
             # cannot see uniquely (a package's, or two libraries') is no
             # same-named class found anywhere else in the project.
             return self._dart_visible_type(field_type, owner_module) or ""
+        if language == cs.SupportedLanguage.RUST and field_type.partition(
+            cs.SEPARATOR_DOUBLE_COLON
+        )[0] in (cs.KEYWORD_SELF, cs.KEYWORD_SUPER):
+            # A relative path starts in the inline module that owns the
+            # struct, which can be several levels below its source file.
+            scope = owner_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            if scope:
+                return self._rust_module_path_type(field_type, scope) or field_type
         # A Rust struct inside an inline `mod` reads that mod's `use` before
         # the file's, so the owner stands where a caller would.
         return self._chain_class_qn(
@@ -11860,7 +12223,7 @@ class CallResolver:
                 obj_type=object_type,
             )
             if language in cs.JS_TS_LANGUAGES:
-                return self._js_chained_instance_target(method_qn)
+                return self._js_chained_instance_target(full_object_type, method_qn)
             return self.function_registry[method_qn], method_qn
 
         if inherited_method := self._resolve_inherited_method(
@@ -11874,7 +12237,9 @@ class CallResolver:
                 obj_type=object_type,
             )
             if language in cs.JS_TS_LANGUAGES:
-                return self._js_chained_instance_target(inherited_method[1])
+                return self._js_chained_instance_target(
+                    full_object_type, inherited_method[1]
+                )
             return inherited_method
 
         if language == cs.SupportedLanguage.DART and (
@@ -12445,30 +12810,41 @@ class CallResolver:
         # stem shadowing its class name) cannot mask the real class.
         if (package_type := self._go_package_type(class_name, module_qn)) is not None:
             return package_type
-        resolved = resolve_class_name(
+        if self._module_language(module_qn) == cs.SupportedLanguage.RUST:
+            return self._rust_written_type(
+                class_name, module_qn
+            ) or self._rust_reachable_type(class_name, module_qn)
+        return resolve_class_name(
             self._dealias_type(class_name),
             module_qn,
             self.import_processor,
             self.function_registry,
             require_registered=True,
         )
-        if resolved is None or self._rust_crate_reaches(module_qn, resolved):
-            return resolved
-        # Only the last step, the search by simple name, can land in a crate
-        # the caller cannot depend on; search again among those it can.
-        return self._rust_reachable_type(class_name, module_qn)
 
-    def _rust_reachable_type(self, name: str, module_qn: str) -> str | None:
-        matches = [
-            qn
-            for qn in self.function_registry.find_ending_with(name)
-            if self.function_registry.get(qn) in _RS_TYPE_NODE_TYPES
-            and self._rust_crate_reaches(module_qn, qn)
-        ]
-        own = [qn for qn in matches if qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}")]
-        if own:
-            return min(own, key=len)
-        return matches[0] if matches else None
+    def _rust_reachable_types(self, name: str, module_qn: str | None) -> list[str]:
+        """The types of that name at the nearest reachable scope."""
+        imports = self.import_processor
+        package = imports._rust_package_of(module_qn) if module_qn else None
+        local: list[str] = []
+        reachable: list[str] = []
+        for qn in self.function_registry.find_ending_with(name):
+            if self.function_registry.get(qn) not in _RS_TYPE_NODE_TYPES:
+                continue
+            if module_qn and not self._rust_crate_reaches(module_qn, qn):
+                continue
+            owner = imports._rust_package_of(qn)
+            if owner is not None and _in_other_rust_target(qn, len(owner), module_qn):
+                continue
+            reachable.append(qn)
+            if owner is not None and owner == package:
+                local.append(qn)
+        return local or reachable
+
+    def _rust_reachable_type(self, name: str, module_qn: str | None) -> str | None:
+        """Only one type at the nearest reachable scope can win by name."""
+        matches = self._rust_reachable_types(name, module_qn)
+        return matches[0] if len(matches) == 1 else None
 
     def _rust_crate_reaches(self, module_qn: str, target_qn: str) -> bool:
         # Rust to Rust only: every other language's candidates, and a module

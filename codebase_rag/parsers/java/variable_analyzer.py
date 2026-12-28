@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -12,12 +12,14 @@ from ... import logs as ls
 from ...decorators import depth_exhausted, depth_guard, recursion_guard
 from ...types_defs import ASTNode, SpanBinding
 from ...utils.path_utils import cached_relative_path
+from ..type_guards import java_pattern
 from ..utils import conflicting_declaration_spans, local_write_spans, safe_decode_text
 from .utils import (
     extract_class_info,
     extract_field_info,
     extract_method_call_info,
     find_package_start_index,
+    formal_parameter_type,
     get_root_node_from_module_qn,
     spread_element_type_node,
 )
@@ -172,6 +174,9 @@ def _java_array_creation_type(expr_node: ASTNode) -> str | None:
 
 
 # Methods and constructors, of the method itself or of a class nested in it.
+_JAVA_PATTERN_TYPES = frozenset(
+    {cs.TS_JAVA_INSTANCEOF, "type_pattern", "record_pattern_component"}
+)
 _JAVA_CALLABLE_TYPES = frozenset(
     {cs.TS_METHOD_DECLARATION, cs.TS_CONSTRUCTOR_DECLARATION}
 )
@@ -247,6 +252,11 @@ def _first_type_identifier_text(parent: ASTNode) -> str | None:
         ):
             return text
     return None
+
+
+def _pattern_bindings(node: ASTNode) -> Iterator[SpanBinding]:
+    if node.type in _JAVA_PATTERN_TYPES:
+        yield from java_pattern(node)
 
 
 class JavaVariableAnalyzerMixin:
@@ -334,6 +344,7 @@ class JavaVariableAnalyzerMixin:
         # Each node with the end of the body a write in it can affect: the
         # method's, or that of the class body or lambda nested in it, whose
         # code runs when it is called, if ever.
+        patterns: list[SpanBinding] = []
         pending = [(scope_node, scope_node.end_byte)]
         while pending:
             current, limit = pending.pop()
@@ -342,6 +353,12 @@ class JavaVariableAnalyzerMixin:
                 # to one is not a write to the enclosing method's local.
                 self._scoped_parameters(current, found)
             self._scoped_local(current, scope_node, found)
+            for start, end, name, written in _pattern_bindings(current):
+                # Treat the pattern as a local for the write pass too.
+                # Its scope ends at the edge of the matching arm.
+                found.setdefault(name, []).append((start, end, current))
+                bound = self._resolve_java_type_name(written, module_qn, current)
+                patterns.append((start, end, name, bound))
             if current.type == cs.TS_ASSIGNMENT_EXPRESSION and (
                 name := _assigned_local(current)
             ):
@@ -361,9 +378,9 @@ class JavaVariableAnalyzerMixin:
             if len(declarations) > 1 or name in enclosing_bindings or name in assigned
         ]
         if not conflicting:
-            return []
+            return patterns
         collected = _ScopedCollection(found, assigned, enclosing_bindings)
-        return self._resolve_scoped_bindings(
+        return patterns + self._resolve_scoped_bindings(
             collected, conflicting, module_qn, local_var_types
         )
 
@@ -591,6 +608,10 @@ class JavaVariableAnalyzerMixin:
         # it in the flat map, against the active types in scope at its site
         # (with `name` excluded so no other write of `name` answers for it).
         match node.type:
+            case cs.TS_JAVA_INSTANCEOF | "type_pattern" | "record_pattern_component":
+                for _, _, variable, written in java_pattern(node):
+                    if variable == name:
+                        return self._resolve_java_type_name(written, module_qn, node)
             case cs.TS_FORMAL_PARAMETER:
                 self._process_formal_parameter(node, scratch, module_qn)
             case cs.TS_SPREAD_PARAMETER:
@@ -628,19 +649,10 @@ class JavaVariableAnalyzerMixin:
     def _process_formal_parameter(
         self, param_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
-        param_name_node = param_node.child_by_field_name(cs.FIELD_NAME)
-        param_type_node = param_node.child_by_field_name(cs.FIELD_TYPE)
-
-        if not param_name_node or not param_type_node:
-            return
-
-        param_name = safe_decode_text(param_name_node)
-        param_type = safe_decode_text(param_type_node)
-
+        param_name = safe_decode_text(param_node.child_by_field_name(cs.FIELD_NAME))
+        param_type, scope = formal_parameter_type(param_node)
         if param_name and param_type:
-            resolved_type = self._resolve_java_type_name(
-                param_type, module_qn, param_node
-            )
+            resolved_type = self._resolve_java_type_name(param_type, module_qn, scope)
             local_var_types[param_name] = resolved_type
             logger.debug(
                 "Parameter: {name} -> {type}", name=param_name, type=resolved_type

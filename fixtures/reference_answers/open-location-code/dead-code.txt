@@ -23,5 +23,5 @@ status: 0
 │ Function │ open-location-code.c.benchmark.bm-cpp.shorten    │ c/benchmark/bm-cpp.cc │ 65-74 │
 └──────────┴──────────────────────────────────────────────────┴───────────────────────┴───────┘
 16 candidate(s) for review.
-43 symbol(s) in structural-tier languages were not analyzed (no call graph for these languages).
+43 symbol(s) in structural-tier languages were not analyzed (call coverage is incomplete).
 --- stderr

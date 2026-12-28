@@ -35,6 +35,9 @@ class PruneOutcome(StrEnum):
 CLI_ERR_OUTPUT_REQUIRES_UPDATE = (
     "Error: --output/-o option requires --update-graph to be specified."
 )
+CLI_ERR_FAIL_ON_CALL_ERRORS_REQUIRES_UPDATE = (
+    "Error: --fail-on-call-errors requires --update-graph to be specified."
+)
 CLI_ERR_START_REQUIRES_ACTION = (
     "Error: interactive chat has been removed. Pass --update-graph to index or "
     "sync a repository, --clean to clear the graph, or run 'cgr mcp-server' to "

@@ -3,8 +3,8 @@ isError: false
 --- text
 [
   {
-    "label": "Function",
-    "qualified_name": "bcrypt-ruby.lib.bcrypt.engine_rb.hash_secret",
+    "label": "Method",
+    "qualified_name": "bcrypt-ruby.lib.bcrypt.engine_rb.BCrypt.Engine.self.hash_secret",
     "path": "lib/bcrypt/engine.rb",
     "start_line": 55,
     "end_line": 78

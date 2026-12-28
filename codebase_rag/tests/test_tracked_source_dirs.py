@@ -26,7 +26,7 @@ from codebase_rag.config import (
     load_ignore_patterns,
     settings,
 )
-from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.graph_updater import CaptureChangedError, GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.build_lock import CachedArtifact
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_frontend
@@ -37,6 +37,7 @@ from codebase_rag.parsers.go_frontend import frontend as go_frontend
 from codebase_rag.parsers.java_frontend import frontend as java_frontend
 from codebase_rag.tests.conftest import git_env
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
+from codebase_rag.tests.test_concurrent_sync_lock import _competing_sync
 from codebase_rag.utils.path_utils import (
     frontend_ignored_dirs,
     is_eligible_rel_file,
@@ -466,6 +467,95 @@ def test_rules_change_restores_partial_graph_after_failed_reingest(
     assert "defex.pkg.out.out.Print" in _functions(store)
     assert "defex.pkg.out.gen.Gen" in _functions(store)
     assert not handler._needs_full_rebuild
+
+
+def test_a_capture_another_sync_replaced_gets_a_new_updater(
+    defex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, handler = _start_watcher(defex, monkeypatch)
+    outdated = handler.updater
+    monkeypatch.setattr(
+        outdated,
+        "_require_current_capture",
+        lambda: (_ for _ in ()).throw(CaptureChangedError("capture changed")),
+    )
+    out_go = defex / "pkg" / "out" / "out.go"
+    out_go.write_text(out_go.read_text() + 'func Edited() string { return "e" }\n')
+    rules = handler._ignore_rules
+    assert rules is not None
+    build = rules.build_updater
+    meanwhile: list[str] = []
+
+    def build_seeing_the_lock() -> GraphUpdater:
+        # No other sync can save other settings between this and the run.
+        meanwhile.append(_competing_sync(defex))
+        return build()
+
+    monkeypatch.setattr(rules, "build_updater", build_seeing_the_lock)
+    handler.dispatch(FileModifiedEvent(str(out_go)))
+
+    assert meanwhile == ["refused"]
+    assert handler.updater is not outdated
+    assert "defex.pkg.out.out.Edited" in _functions(store)
+    assert not handler._needs_full_rebuild
+
+
+def test_an_updater_that_cannot_be_built_is_built_by_the_next_change(
+    defex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, handler = _start_watcher(defex, monkeypatch)
+    outdated = handler.updater
+    rules = handler._ignore_rules
+    assert rules is not None
+    out_go = defex / "pkg" / "out" / "out.go"
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            outdated,
+            "_require_current_capture",
+            lambda: (_ for _ in ()).throw(CaptureChangedError("capture changed")),
+        )
+        patched.setattr(
+            rules,
+            "build_updater",
+            lambda: (_ for _ in ()).throw(RuntimeError("settings unavailable")),
+        )
+        out_go.write_text(out_go.read_text() + 'func Edited() string { return "e" }\n')
+        handler.dispatch(FileModifiedEvent(str(out_go)))
+        assert handler._needs_full_rebuild
+        # A rebuild by the outdated updater would settle nothing.
+        handler.dispatch(FileModifiedEvent(str(out_go)))
+        assert handler._needs_full_rebuild
+        assert "defex.pkg.out.out.Edited" not in _functions(store)
+
+    handler.dispatch(FileModifiedEvent(str(out_go)))
+    assert handler.updater is not outdated
+    assert not handler._needs_full_rebuild
+    assert "defex.pkg.out.out.Edited" in _functions(store)
+
+
+def test_each_owed_rebuild_takes_the_settings_of_its_own_time(
+    defex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, handler = _start_watcher(defex, monkeypatch)
+    out_go = defex / "pkg" / "out" / "out.go"
+    used: list[GraphUpdater] = []
+
+    def dies(updater: GraphUpdater, force: bool = False) -> None:
+        used.append(updater)
+        raise RuntimeError("rebuild died")
+
+    handler._needs_full_rebuild = True
+    with monkeypatch.context() as patched:
+        patched.setattr(GraphUpdater, "run", dies)
+        for _ in range(2):
+            handler.dispatch(FileModifiedEvent(str(out_go)))
+    assert handler._needs_full_rebuild
+    out_go.write_text(out_go.read_text() + 'func Edited() string { return "e" }\n')
+    handler.dispatch(FileModifiedEvent(str(out_go)))
+    # A run writes back what its updater holds, so none is used twice.
+    assert len({id(updater) for updater in (*used, handler.updater)}) == 3
+    assert not handler._needs_full_rebuild
+    assert "defex.pkg.out.out.Edited" in _functions(store)
 
 
 def test_rules_change_rebuild_flag_transitions(tmp_path: Path) -> None:

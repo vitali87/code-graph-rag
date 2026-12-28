@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from tree_sitter import Node
+
 from ... import constants as cs
 from .constants import (
     MODE_READ_CHAR,
@@ -91,6 +93,7 @@ class HandleBinding:
 
     kind: ResourceKind
     identity: str
+    base_url: Node | None = None
 
 
 @dataclass(frozen=True)
@@ -124,6 +127,24 @@ PYTHON_URL_GRAMMAR = UrlGrammar(
     string_type=cs.TS_PY_STRING,
     content_type=cs.TS_PY_STRING_CONTENT,
     concat_type=cs.TS_PY_BINARY_OPERATOR,
+)
+GO_URL_GRAMMAR = UrlGrammar(
+    syntax=UrlSyntax.GO,
+    string_type=cs.TS_GO_INTERPRETED_STRING,
+    content_type=cs.TS_GO_INTERPRETED_STRING_CONTENT,
+    concat_type=cs.TS_BINARY_EXPRESSION,
+)
+JAVA_URL_GRAMMAR = UrlGrammar(
+    syntax=UrlSyntax.JAVA,
+    string_type=cs.TS_STRING_LITERAL,
+    content_type=cs.TS_STRING_FRAGMENT,
+    concat_type=cs.TS_BINARY_EXPRESSION,
+)
+CSHARP_URL_GRAMMAR = UrlGrammar(
+    syntax=UrlSyntax.CSHARP,
+    string_type=cs.TS_STRING_LITERAL,
+    content_type="string_literal_content",
+    concat_type=cs.TS_BINARY_EXPRESSION,
 )
 JS_TS_URL_GRAMMAR = UrlGrammar(
     syntax=UrlSyntax.JS_TS,
