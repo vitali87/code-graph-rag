@@ -460,11 +460,12 @@ def test_the_checkout_never_supplies_its_own_tools(
     monkeypatch.setattr(rust.subprocess, "run", run)
     assert not _TOOL.available()
     assert rust.rust_fingerprint(root) == ["RUST_FRONTEND=treesitter"]
+    manifest, sources = root / "Cargo.toml", {_LIB: _GENERATOR.encode()}
     with pytest.raises(FileNotFoundError):
-        rust._metadata(root / "Cargo.toml")
+        rust._metadata(manifest)
     monkeypatch.setattr(rust, "_versions", lambda root=None: ("analyzer", "cargo"))
     with pytest.raises(FileNotFoundError):
-        rust._workspace_facts(root, root, {_LIB: _GENERATOR.encode()})
+        rust._workspace_facts(root, root, sources)
     run.assert_not_called()
 
 
