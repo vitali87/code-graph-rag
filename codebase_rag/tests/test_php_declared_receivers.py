@@ -56,6 +56,41 @@ class App extends Base {
     }
 
 
+def test_a_closure_leaves_its_calls_to_what_it_is_written_in(tmp_path: Path) -> None:
+    """It has no caller pass of its own, and in a class or at the top of a
+    file its calls were nobody's."""
+    calls = _calls(
+        tmp_path,
+        {
+            "app.php": """<?php
+class Dispatcher { public function add($x) {} }
+function rank($x) { return $x; }
+class App {
+    private Dispatcher $dispatcher;
+    public function save($x) { return $x; }
+    public function named(array $xs) {
+        $each = function ($x) { $this->dispatcher->add($this->save($x)); };
+    }
+    public function arrow(array $xs) { return array_map(fn ($x) => rank($x), $xs); }
+    public function nested(array $xs) {
+        return array_map(fn ($x) => array_map(fn ($y) => $this->save($y), $x), $xs);
+    }
+}
+function plain(array $xs) { return array_map(fn ($x) => rank($x), $xs); }
+usort($xs, function ($a, $b) { return rank($a); });
+"""
+        },
+    )
+    assert calls == {
+        ("app.App.named", "app.Dispatcher.add", "exact"),
+        ("app.App.named", "app.App.save", "exact"),
+        ("app.App.arrow", "app.rank", "exact"),
+        ("app.App.nested", "app.App.save", "exact"),
+        ("app.plain", "app.rank", "exact"),
+        ("app", "app.rank", "exact"),
+    }
+
+
 def test_namespaced_static_promoted_and_interface_receivers(tmp_path: Path) -> None:
     calls = _calls(
         tmp_path,
