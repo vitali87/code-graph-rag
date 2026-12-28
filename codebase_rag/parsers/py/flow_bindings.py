@@ -190,6 +190,8 @@ class FlowBindings:
         self._escaped = _escaped_names(body)
         self._reaching: dict[int, frozenset[Binding]] = {}
         self._names: dict[int, frozenset[Binding]] = {}
+        # The reads that some path reaches with the name still unbound.
+        self._entry_reads: set[int] = set()
         self._loops: list[_Loop] = []
         self._unsettled: set[int] = set()
         # What each statement does to the state; any other statement only
@@ -271,6 +273,17 @@ class FlowBindings:
         if name.start_byte in self._unsettled:
             return None
         return self._names.get(name.start_byte)
+
+    def reads(self, name: Node) -> frozenset[Binding] | None:
+        """Every binding an identifier read may see, the value the name had
+        on entry included; None where this analysis did not follow it."""
+        site = name.start_byte
+        if site in self._unsettled:
+            return None
+        found = self._names.get(site, frozenset())
+        if site in self._entry_reads:
+            found |= {ENTRY}
+        return found or None
 
     # Statements -----------------------------------------------------------
 
@@ -638,6 +651,8 @@ class FlowBindings:
     def _read(self, node: Node, state: State, work: list[_Step]) -> State:
         if (name := _text(node)) in state:
             _add(self._names, node.start_byte, state[name])
+        else:
+            self._entry_reads.add(node.start_byte)
         return state
 
     def _walrus(self, node: Node, state: State, work: list[_Step]) -> State:

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from enum import Enum, auto
+from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
@@ -831,6 +832,16 @@ class PythonVariableAnalyzerMixin(_VarBase):
             "Class named by parameter '{param}': {match}", param=param_name, match=match
         )
         return match
+
+    def container_types(
+        self, module_qn: str
+    ) -> tuple[Callable[[str], str | None], Callable[[str], bool]]:
+        """How an annotation of the module reads: what a standard container
+        iterates, and whether its head names a standard container."""
+        return (
+            partial(self._container_element_type, module_qn=module_qn),
+            partial(self._is_standard_container, module_qn=module_qn),
+        )
 
     def _container_element_type(
         self, type_str: str | None, module_qn: str

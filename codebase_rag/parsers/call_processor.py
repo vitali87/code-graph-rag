@@ -103,6 +103,7 @@ from .py.receiver_rebinding import (
     receiver_rebinding,
 )
 from .py.receiver_types import ReceiverTypes
+from .py.receiver_types import needs_flow as needs_receiver_flow
 from .py.type_inference import PythonTypeInferenceEngine
 from .py.utils import resolve_dotted_class as resolve_python_dotted_class
 from .py.variable_analyzer import python_union_members
@@ -478,6 +479,10 @@ _JS_TS_LOOP_AND_CATCH_NODES = frozenset(
 # Python callers whose own bindings shadow module and class names for the
 # whole body (issue #2666); a class body or module is excluded on purpose.
 _PY_LOCAL_SCOPE_CALLERS = frozenset({cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA})
+# The receivers a test, a cast or a container can give a type to.
+_PY_TYPED_RECEIVERS = frozenset(
+    {cs.TS_PY_IDENTIFIER, cs.TS_PY_SUBSCRIPT, cs.TS_PY_CALL}
+)
 # A callee written as a name or attribute may be a typed instance; one written
 # as a call (`Dispatcher()(1)`) is typed by what that call returns.
 _PY_INSTANCE_CALLEE_TYPES = frozenset(
@@ -9054,9 +9059,7 @@ class CallProcessor:
             and call_var_types is not None
             and cs.SEPARATOR_DOT in call_name
         ):
-            if ctx.py_comprehensions is None:
-                ctx.py_comprehensions = py_utils.comprehension_clauses(ctx.caller_node)
-            if clauses := ctx.py_comprehensions.get(call_node.id):
+            if clauses := self._python_binders(ctx, call_node):
                 engine = self._resolver.type_inference.python_type_inference
                 call_var_types = engine.comprehension_receiver(
                     clauses, call_name, call_var_types, ctx.module_qn
@@ -9112,69 +9115,79 @@ class CallProcessor:
             return {**(call_var_types or {}), base: generic.owner}
         return call_var_types
 
+    @staticmethod
+    def _python_binders(ctx: _CallScanContext, call_node: Node) -> tuple[Node, ...]:
+        """The comprehension clauses and lambdas around a call, outermost
+        first."""
+        if ctx.py_comprehensions is None:
+            ctx.py_comprehensions = py_utils.comprehension_clauses(ctx.caller_node)
+        return ctx.py_comprehensions.get(call_node.id, ())
+
+    def _python_receiver_types(self, ctx: _CallScanContext) -> ReceiverTypes:
+        if ctx.py_receiver_types is not None:
+            return ctx.py_receiver_types
+        engine = self._resolver.type_inference.python_type_inference
+        imports = self._resolver.import_processor.import_mapping.get(ctx.module_qn, {})
+        element_type, is_standard = engine.container_types(ctx.module_qn)
+        ctx.py_receiver_types = ReceiverTypes(
+            imports=imports,
+            shadowed=ctx.caller_params
+            | self._resolver.python_local_names.get(ctx.caller_qn, frozenset()),
+            params=ctx.caller_params,
+            module_names=self._resolver.python_module_names(ctx.module_qn),
+            needs_flow=needs_receiver_flow(ctx.caller_node, imports),
+            flow=partial(self._python_flow, ctx.caller_node),
+            binding_type=partial(self._binding_type, ctx),
+            element_type=element_type,
+            is_standard=is_standard,
+        )
+        return ctx.py_receiver_types
+
+    def _python_written_class(self, ctx: _CallScanContext, written: str) -> str | None:
+        """The indexed class a type written in the caller's module names."""
+        imports = self._resolver.import_processor
+        registry = self._resolver.function_registry
+        if registry.get(written) == NodeType.CLASS:
+            # A field's element type can already be fully qualified.
+            return written
+        if cs.SEPARATOR_DOT in written:
+            return resolve_python_dotted_class(
+                written, ctx.module_qn, imports, registry
+            )
+        # A foreign or unbound type cannot justify an exact call to a class
+        # in another file that happens to share its short name.
+        module_imports = imports.import_mapping.get(ctx.module_qn, {})
+        resolved = self._resolver._follow_reexports(
+            module_imports.get(written, f"{ctx.module_qn}.{written}")
+        )
+        return resolved if registry.get(resolved) == NodeType.CLASS else None
+
     def _ingest_python_typed_receiver(
         self, ctx: _CallScanContext, node: Node, name: str, types: dict[str, str] | None
     ) -> bool:
+        """Bind a call by the type a test, a cast or a container gives its
+        receiver where it stands; whether one did."""
         function = node.child_by_field_name(cs.FIELD_FUNCTION)
         if function is None or function.type != cs.TS_PY_ATTRIBUTE:
             return False
         receiver = function.child_by_field_name(cs.FIELD_OBJECT)
-        if receiver is None or receiver.type not in (
-            cs.TS_PY_IDENTIFIER,
-            cs.TS_PY_SUBSCRIPT,
-            cs.TS_PY_CALL,
-        ):
+        if receiver is None or receiver.type not in _PY_TYPED_RECEIVERS:
             return False
-        imports = self._resolver.import_processor
-        registry = self._resolver.function_registry
-        if ctx.py_receiver_types is None:
-            shadowed = ctx.caller_params | self._resolver.python_local_names.get(
-                ctx.caller_qn, frozenset()
-            )
-            shadowed |= frozenset(
-                builtin
-                for builtin in cs.PY_RECEIVER_BUILTINS
-                if f"{ctx.module_qn}.{builtin}" in registry
-            )
-            ctx.py_receiver_types = ReceiverTypes.for_caller(
-                ctx.caller_node, imports.import_mapping.get(ctx.module_qn, {}), shadowed
-            )
-        if (
-            receiver.type == cs.TS_PY_IDENTIFIER
-            and ctx.py_receiver_types.needs_flow
-            and ctx.py_flow is None
-        ):
-            ctx.py_flow = self._python_flow(ctx.caller_node)
-        inferred = ctx.py_receiver_types.at(node, receiver, types or {}, ctx.py_flow)
-        if not inferred and receiver.type == cs.TS_PY_CALL:
-            inferred = (
-                self._resolver.type_inference.python_type_inference.imported_call_type(
-                    receiver, ctx.module_qn, types or {}
-                )
-            )
-        if not inferred or self._has_compiler_target(ctx, node):
+        written = self._python_receiver_types(ctx).at(
+            node, receiver, types or {}, self._python_binders(ctx, node)
+        )
+        if not written or self._has_compiler_target(ctx, node):
             return False
-        if registry.get(inferred) == NodeType.CLASS:
-            # A field's element type can already be fully qualified.
-            owner = inferred
-        elif cs.SEPARATOR_DOT in inferred:
-            owner = resolve_python_dotted_class(
-                inferred, ctx.module_qn, imports, registry
-            )
-        else:
-            # A foreign or unbound type cannot justify an exact call to a
-            # class in another file that happens to share its short name.
-            qualified = ctx.py_receiver_types.imports.get(
-                inferred, f"{ctx.module_qn}.{inferred}"
-            )
-            resolved = self._resolver._follow_reexports(qualified)
-            owner = resolved if registry.get(resolved) == NodeType.CLASS else None
-        method = name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        if owner and (target := self._resolver._method_by_mro(owner, method)):
+        owner = self._python_written_class(ctx, written)
+        spelled, _, method = name.rpartition(cs.SEPARATOR_DOT)
+        if owner and (target := self._resolver.python_instance_method(owner, method)):
             self._resolver.last_resolution = cs.EdgeResolution.EXACT
             self._ingest_resolved_call(ctx, node, name, target)
-        else:
-            self._ingest_unresolved_call(ctx, node, name)
+            return True
+        if owner:
+            # The class may keep a callback under the name (`self.handler`).
+            self._record_field_call(ctx, node, name, ({spelled: owner},))
+        self._ingest_unresolved_call(ctx, node, name)
         return True
 
     def _ingest_named_call(
@@ -9410,13 +9423,22 @@ class CallProcessor:
         selection = indexed_receivers.access(call_node, ctx.language)
         if not selection or self._has_compiler_target(ctx, call_node):
             return callee_info
-        element = self._elements.element(
-            selection,
-            call_node,
-            ctx.caller_node,
-            ctx.class_context,
-            ctx.language,
-            call_var_types or {},
+        element = (
+            # `items = caches` before `items[0].get()`: where the bindings of
+            # `items` disagree, its declared type is no answer.
+            None
+            if ctx.is_python
+            and self._python_receiver_types(ctx).replaced(
+                selection.container, self._python_binders(ctx, call_node)
+            )
+            else self._elements.element(
+                selection,
+                call_node,
+                ctx.caller_node,
+                ctx.class_context,
+                ctx.language,
+                call_var_types or {},
+            )
         )
         if element:
             return self._exact_member(
@@ -9611,13 +9633,13 @@ class CallProcessor:
         ctx: _CallScanContext,
         binding: Binding,
         name: str,
-        flat: dict[str, str],
+        flat: Mapping[str, str],
     ) -> str | None:
         if binding.kind == BindingKind.ENTRY:
             return self._caller_param_type(ctx, name)
         if binding.kind == BindingKind.ASSIGN and binding.value is not None:
             engine = self._resolver.type_inference.python_type_inference
-            return engine.expression_type(binding.value, ctx.module_qn, flat)
+            return engine.expression_type(binding.value, ctx.module_qn, dict(flat))
         return None
 
     @staticmethod

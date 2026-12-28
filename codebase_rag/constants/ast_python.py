@@ -456,6 +456,7 @@ PY_GENERATOR_ARG_LIMITS = {"Generator": 3, "AsyncGenerator": 2}
 PY_ELLIPSIS = "..."
 PY_OPTIONAL_PATTERN = r"^(?:typing\.)?Optional\[(?P<inner>.+)\]$"
 PY_ANNOTATION_ARGS_OPEN = "["
+PY_ANNOTATION_ARGS_CLOSE = "]"
 # A forward reference is the annotation as a string literal (`"Repo"`).
 PY_ANNOTATION_QUOTES = "\"'"
 # `type[A]` and `typing.Type[A]` annotate the class `A` itself.

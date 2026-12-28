@@ -1615,6 +1615,18 @@ class CallResolver:
                 return False
         return False
 
+    def python_instance_method(
+        self, class_qn: str, name: str
+    ) -> tuple[str, str] | None:
+        """The method `name` surely runs on an instance of `class_qn`: no base
+        the graph does not hold may define it first, and no attribute the
+        instance gets hides it."""
+        if self._unknown_base_may_bind_first(
+            class_qn, name
+        ) or self._instance_attribute_shadows(class_qn, name):
+            return None
+        return self._method_by_mro(class_qn, name)
+
     def _method_by_mro(self, class_qn: str, method_name: str) -> tuple[str, str] | None:
         """The `method_name` a lookup on `class_qn` runs: its own, else the
         first base in its C3 method resolution order that binds it. For
@@ -5250,7 +5262,8 @@ class CallResolver:
             self.import_processor.note_unresolved(call.module_qn, cs.PY_DUNDER_CALL)
         return found
 
-    def _python_names_of(self, module_qn: str) -> dict[str, ModuleName]:
+    def python_module_names(self, module_qn: str) -> dict[str, ModuleName]:
+        """What each name a Python module binds holds once it has run."""
         names = self._py_module_names.get(module_qn)
         if names is None:
             root = self._cached_module_root(module_qn)
@@ -5264,7 +5277,7 @@ class CallResolver:
     ) -> tuple[str, str] | None:
         """What a call of a module's name runs. For an instance of a class,
         the class's own `__call__`, whether or not the class declares one."""
-        held = self._python_names_of(module_qn).get(name)
+        held = self.python_module_names(module_qn).get(name)
         if held is None or (module_qn, name) in seen:
             return None
         seen |= {(module_qn, name)}
@@ -5286,7 +5299,7 @@ class CallResolver:
     ) -> tuple[str, str] | None:
         """The function or class `written` (`f`, `mod.f`) names in a module."""
         head, _, rest = written.partition(cs.SEPARATOR_DOT)
-        held = self._python_names_of(module_qn).get(head)
+        held = self.python_module_names(module_qn).get(head)
         if held is None or held.holds is Holds.UNKNOWN:
             return None
         if held.holds is Holds.IMPORT:
@@ -5303,7 +5316,7 @@ class CallResolver:
         owner_qn, _, name = target.rpartition(cs.SEPARATOR_DOT)
         kind = self.function_registry.get(target)
         # `def f` followed by `f = g` leaves `g` in what an importer reads.
-        kept = self._python_names_of(owner_qn).get(name)
+        kept = self.python_module_names(owner_qn).get(name)
         if kind is None or (kept is not None and kept.holds is not Holds.DEFINITION):
             return self._python_held_callable(name, owner_qn, seen)
         return (kind, target) if kind in _PY_HELD_TYPES else None
