@@ -13,7 +13,7 @@ from codebase_rag import constants as cs
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_dialects import get_dialect
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.messaging.queries import Entry, Topics
+from codebase_rag.messaging.queries import Entry, Topics, dynamic
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
 
@@ -108,7 +108,12 @@ def _measure(index: Topics, sample: Sample, projects: set[str]) -> Measurement:
         for p, c in product(writers[name], readers[name])
     }
     seen = {r["topic"] for project in projects for r in index.rows(project)}
-    deliveries = {f"{p.topic} {_site(p)} -> {_site(c)}" for p, c in index.hops()}
+    deliveries = {
+        f"{topic} {_site(p)} -> {_site(c)}"
+        for topic, senders in index.publishers.items()
+        if not dynamic(topic)
+        for p, c in product(senders, index.reads(topic))
+    }
     dead = {r["topic"] for project in projects for r in index.rows(project, dead=True)}
     unmatched = expected - matched
     false_positives = len(dead - unmatched)
