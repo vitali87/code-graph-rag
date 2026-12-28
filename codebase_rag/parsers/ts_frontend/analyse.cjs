@@ -226,6 +226,42 @@ function conflictingExports(checker, cache, module) {
   return result;
 }
 
+function local(node) {
+  return selected.has(absolute(node.getSourceFile().fileName));
+}
+
+function named(expr) {
+  return ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr);
+}
+
+// The value of a function's only `return`, null where it has several or none.
+function onlyResult(maker) {
+  if (ts.isVariableDeclaration(maker) && maker.initializer) maker = bare(maker.initializer);
+  if (!ts.isFunctionLike(maker) || !maker.body) return null;
+  if (!ts.isBlock(maker.body)) return maker.body;
+  const results = [];
+  (function collect(node) {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+    if (ts.isReturnStatement(node)) results.push(node.expression);
+    ts.forEachChild(node, collect);
+  })(maker.body);
+  return results.length === 1 ? results[0] : null;
+}
+
+// What a declaration is set to, where nothing can set it to something else.
+function valueOf(decl) {
+  if (ts.isVariableDeclaration(decl)) return decl.parent.flags & ts.NodeFlags.Const ? decl.initializer : null;
+  if (ts.isPropertyAssignment(decl)) return decl.initializer;
+  if (ts.isPropertyDeclaration(decl)) {
+    return ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Readonly ? decl.initializer : null;
+  }
+  if (ts.isExportAssignment(decl)) return decl.expression;
+  if (ts.isGetAccessorDeclaration(decl)) return onlyResult(decl);
+  const assignment = ts.isBinaryExpression(decl) ? decl : decl.parent;
+  return assignment && ts.isBinaryExpression(assignment) && (assignment === decl || assignment.left === decl) &&
+    assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken ? assignment.right : null;
+}
+
 function inspect(program, source, ambiguous) {
   const checker = program.getTypeChecker();
   const calls = [], imports = [], bases = [], types = [], conflicts = [];
@@ -236,9 +272,6 @@ function inspect(program, source, ambiguous) {
   }
   function symbol(node) {
     return actual(checker.getSymbolAtLocation(node));
-  }
-  function local(node) {
-    return selected.has(absolute(node.getSourceFile().fileName));
   }
   // An absent build product is not evidence against a source-level workspace
   // mapping, nor a failed lookup against an alias. Defer these and incomplete
@@ -286,19 +319,6 @@ function inspect(program, source, ambiguous) {
     }
     return false;
   }
-  // What a declaration is set to, where nothing can set it to something else.
-  function valueOf(decl) {
-    if (ts.isVariableDeclaration(decl)) return decl.parent.flags & ts.NodeFlags.Const ? decl.initializer : null;
-    if (ts.isPropertyAssignment(decl)) return decl.initializer;
-    if (ts.isPropertyDeclaration(decl)) {
-      return ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Readonly ? decl.initializer : null;
-    }
-    if (ts.isExportAssignment(decl)) return decl.expression;
-    if (ts.isGetAccessorDeclaration(decl)) return onlyResult(decl);
-    const assignment = ts.isBinaryExpression(decl) ? decl : decl.parent;
-    return assignment && ts.isBinaryExpression(assignment) && (assignment === decl || assignment.left === decl) &&
-      assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken ? assignment.right : null;
-  }
   function memberOf(decl) {
     const pattern = decl.parent;
     if (decl.initializer || !ts.isObjectBindingPattern(pattern) || !ts.isVariableDeclaration(pattern.parent) ||
@@ -338,21 +358,6 @@ function inspect(program, source, ambiguous) {
     const maker = named(value.expression) && symbol(token(value.expression))?.valueDeclaration;
     const made = maker && onlyResult(maker);
     return Boolean(made) && yields(made, fn, hops + 1);
-  }
-  function named(expr) {
-    return ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr);
-  }
-  function onlyResult(maker) {
-    if (ts.isVariableDeclaration(maker) && maker.initializer) maker = bare(maker.initializer);
-    if (!ts.isFunctionLike(maker) || !maker.body) return null;
-    if (!ts.isBlock(maker.body)) return maker.body;
-    const results = [];
-    (function collect(node) {
-      if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
-      if (ts.isReturnStatement(node)) results.push(node.expression);
-      ts.forEachChild(node, collect);
-    })(maker.body);
-    return results.length === 1 ? results[0] : null;
   }
   // The declaration a call runs, null or undefined where the checker has none.
   function calledBy(node, sym) {

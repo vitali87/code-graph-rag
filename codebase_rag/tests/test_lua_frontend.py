@@ -253,8 +253,9 @@ def test_stdio_interleaved_requests_and_uncertain_locations(tmp_path: Path) -> N
     ],
 )
 def test_rejects_bad_server_response(tmp_path: Path, data: bytes) -> None:
+    connection = Client(io.BytesIO(), io.BytesIO(data))
     with pytest.raises(ValueError):
-        Client(io.BytesIO(), io.BytesIO(data)).initialize(tmp_path)
+        connection.initialize(tmp_path)
 
 
 def test_eof_terminates_process_and_cleans_workspace(repo: Path) -> None:
