@@ -942,11 +942,10 @@ class _Stores:
         ]
         found = self._targets(sites)
         for _ in range(cs.CPP_MAX_ALIAS_HOPS):
-            handed_on = [
-                self._pass_on(found.get(site, ()), site[0], count, passed)
-                for site, count, passed in passing
-            ]
-            if not any(handed_on):
+            handed_on = False
+            for site, count, passed in passing:
+                handed_on |= self._pass_on(found.get(site, ()), site[0], count, passed)
+            if not handed_on:
                 break
             found = self._targets(sites)
         return found
