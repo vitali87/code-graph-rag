@@ -8,13 +8,16 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+from typing import NamedTuple
 
+from ..constants import SupportedLanguage
 from .facts import (
     WILDCARD,
     Access,
     Change,
     Column,
     Facts,
+    FieldColumn,
     Model,
     Op,
     Site,
@@ -22,6 +25,8 @@ from .facts import (
     Via,
 )
 from .py_common import app_label
+
+_SCRIPT = frozenset({SupportedLanguage.JS, SupportedLanguage.TS, SupportedLanguage.TSX})
 
 
 @dataclass(slots=True)
@@ -34,6 +39,22 @@ class Table:
     history: list[Change] = field(default_factory=list)
     models: list[Model] = field(default_factory=list)
     accesses: set[Access] = field(default_factory=set)
+    fields: dict[str, FieldColumn] = field(default_factory=dict)
+
+
+class Replay(NamedTuple):
+    """The tables the migrations leave, and what became of the others."""
+
+    tables: dict[str, Table]
+    removed: set[str]
+    renamed: dict[str, str]
+
+    def current(self, name: str) -> str:
+        """The table `name` is now, or nothing if it was dropped. Code that
+        still says the old name reads the table that was renamed."""
+        while name not in self.tables and name in self.renamed:
+            name = self.renamed[name]
+        return "" if name in self.removed else name
 
 
 def natural_key(path: str) -> str:
@@ -79,6 +100,32 @@ def ordered_changes(files: Sequence[Facts]) -> Iterator[Change]:
                 heapq.heappush(ready, _rank(by_path[child]))
 
 
+def _by_column(table: Table, change: Change) -> Iterator[Change]:
+    """`change` with the columns of the Django fields it names."""
+    fields = table.fields
+    if change.field:
+        held = fields.pop(change.field, None) or FieldColumn(change.field, change.name)
+        if change.op == Op.DROP_COLUMN:
+            yield change._replace(name=held.column)
+            return
+        moved = fields[change.new_name] = held.renamed(change.new_name)
+        if moved.column != held.column:
+            yield change._replace(name=held.column, new_name=moved.column)
+        return
+    for item in change.fields:
+        held = fields.get(item.field, item)
+        if held.column != item.column:
+            yield change._replace(
+                op=Op.RENAME_COLUMN,
+                columns=(),
+                name=held.column,
+                new_name=item.column,
+                fields=(),
+            )
+        fields[item.field] = item
+    yield change
+
+
 def _apply(table: Table, change: Change) -> None:
     table.history.append(change)
     if change.kind == SourceKind.MIGRATION:
@@ -100,9 +147,9 @@ def _apply(table: Table, change: Change) -> None:
         columns[change.name] = updated
 
 
-def _replay(files: Sequence[Facts]) -> tuple[dict[str, Table], set[str]]:
-    tables: dict[str, Table] = {}
-    removed: set[str] = set()
+def _replay(files: Sequence[Facts]) -> Replay:
+    state = Replay({}, set(), {})
+    tables, removed, renamed = state
     aliases: dict[str, str] = {}
     for step, change in enumerate(ordered_changes(files), 1):
         change = change._replace(step=step)
@@ -115,6 +162,7 @@ def _replay(files: Sequence[Facts]) -> tuple[dict[str, Table], set[str]]:
             if change.kind == SourceKind.ORM and (name in tables or name in removed):
                 continue
             removed.discard(name)
+            renamed.pop(name, None)
             if change.name:
                 aliases[change.name] = name
             tables[name] = Table(
@@ -131,8 +179,16 @@ def _replay(files: Sequence[Facts]) -> tuple[dict[str, Table], set[str]]:
             aliases = {k: table.name if v == name else v for k, v in aliases.items()}
             removed.add(name)
             removed.discard(table.name)
-        _apply(table, change)
-    return tables, removed
+            renamed.pop(table.name, None)
+            renamed[name] = table.name
+        for item in _by_column(table, change):
+            _apply(table, item)
+    return state
+
+
+def _family(language: str) -> str:
+    """JavaScript and TypeScript files share their models, TSX ones included."""
+    return SupportedLanguage.TS if language in _SCRIPT else language
 
 
 def _orm_accesses(
@@ -140,7 +196,7 @@ def _orm_accesses(
 ) -> Iterator[Access]:
     for facts in files:
         for use in facts.members:
-            found = models.get((facts.language, use.model), []) or models.get(
+            found = models.get((_family(facts.language), use.model), []) or models.get(
                 ("prisma", use.model), []
             )
             local = [m for m in found if m.site.path == facts.path]
@@ -155,56 +211,64 @@ def _orm_accesses(
                     )
 
 
+def _physical_names(model: Model, table: Table) -> Model:
+    # A physical naming strategy (Spring Boot) may spell firstName
+    # first_name. Use it only with corroborating DDL and no explicit
+    # mapping or exact field in the current schema.
+    if table.kind not in (SourceKind.DDL, SourceKind.MIGRATION):
+        return model
+    return model._replace(
+        fields=tuple(
+            attr._replace(column=attr.column._replace(name=attr.implicit_name))
+            if attr.implicit_name in table.columns
+            and attr.column.name not in table.columns
+            else attr
+            for attr in model.fields
+        )
+    )
+
+
+def _add_model(state: Replay, model: Model) -> Model | None:
+    name = state.current(model.table)
+    if not name:
+        return None
+    table = state.tables.setdefault(
+        name, Table(name, model.site, model.end_line or model.site.line, model.kind)
+    )
+    model = _physical_names(model._replace(table=name), table)
+    table.models.append(model)
+    if table.kind in (SourceKind.ORM, SourceKind.INFERRED):
+        for attr in model.fields:
+            table.columns.setdefault(attr.column.name, attr.column)
+    return model
+
+
+def _add_access(state: Replay, access: Access) -> None:
+    name = state.current(access.table)
+    if not name:
+        return
+    access = access._replace(table=name)
+    table = state.tables.setdefault(
+        name, Table(name, access.site, access.site.line, SourceKind.INFERRED)
+    )
+    # Keep unknown and dropped names as table accesses. In particular
+    # an old SELECT must never resurrect a migration's dropped column. A
+    # wildcard also stays one: it may have read the columns dropped since.
+    table.accesses.add(access)
+    if access.column == WILDCARD:
+        table.accesses.update(access._replace(column=key) for key in table.columns)
+
+
 def build_catalog(files: Sequence[Facts]) -> dict[str, Table]:
-    tables, removed = _replay(files)
+    state = _replay(files)
     models: dict[tuple[str, str], list[Model]] = defaultdict(list)
     for facts in files:
-        for model in facts.models:
-            if model.table in removed:
-                continue
-            table = tables.setdefault(
-                model.table,
-                Table(
-                    model.table,
-                    model.site,
-                    model.end_line or model.site.line,
-                    model.kind,
-                ),
-            )
-            # A physical naming strategy (Spring Boot) may spell firstName
-            # first_name. Use it only with corroborating DDL and no explicit
-            # mapping or exact field in the current schema.
-            if table.kind in (SourceKind.DDL, SourceKind.MIGRATION):
-                model = model._replace(
-                    fields=tuple(
-                        attr._replace(
-                            column=attr.column._replace(name=attr.implicit_name)
-                        )
-                        if attr.implicit_name in table.columns
-                        and attr.column.name not in table.columns
-                        else attr
-                        for attr in model.fields
-                    )
-                )
-            models[facts.language, model.name].append(model)
-            table.models.append(model)
-            if table.kind in (SourceKind.ORM, SourceKind.INFERRED):
-                for attr in model.fields:
-                    table.columns.setdefault(attr.column.name, attr.column)
+        for declared in facts.models:
+            if model := _add_model(state, declared):
+                models[_family(facts.language), model.name].append(model)
     accesses = set(_orm_accesses(files, models))
     for facts in files:
         accesses.update(facts.accesses)
     for access in sorted(accesses):
-        if access.table in removed:
-            continue
-        table = tables.setdefault(
-            access.table,
-            Table(access.table, access.site, access.site.line, SourceKind.INFERRED),
-        )
-        if access.column == WILDCARD:
-            table.accesses.update(access._replace(column=key) for key in table.columns)
-        else:
-            # Keep unknown and dropped names as table accesses. In particular
-            # an old SELECT must never resurrect a migration's dropped column.
-            table.accesses.add(access)
-    return tables
+        _add_access(state, access)
+    return state.tables

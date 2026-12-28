@@ -26,20 +26,39 @@ from .facts import (
 )
 from .trees import child, site, text, walk
 
-# Keep quoted values and comments opaque. In particular, a cast (::type)
-# must not be mistaken for a :name bind parameter.
-_LEXEME = re.compile(
-    r"""(?P<opaque>--[^\n]*|/\*.*?\*/|'(?:''|\\.|[^'\\])*')"""
-    r"""|(?P<identifier>"(?:""|[^"])*"|`(?:``|[^`])*`|\[(?:\]\]|[^\]])+\])"""
-    r"""|(?P<bind>\?|%(?:\(\w+\))?s|\$\d+|(?<!:):[A-Za-z_]\w*|@[A-Za-z_]\w*)""",
-    re.S,
-)
+
+def _lexemes(string: str) -> re.Pattern[str]:
+    # Keep quoted values and comments opaque. In particular, a cast (::type)
+    # must not be mistaken for a :name bind parameter. A comment, a string or
+    # a bracket that is never closed runs to the end of the text: leaving it
+    # out would have every later opening scan that far again.
+    return re.compile(
+        rf"""(?P<opaque>--[^\n]*|/\*(?:.*?\*/|.*)|'{string}*+')|(?P<open>'{string}*+)"""
+        r"""|(?P<identifier>"(?:""|[^"])*"|`(?:``|[^`])*`|\[(?:\]\]|[^\]])++\])"""
+        r"""|(?P<rest>\[(?:\]\]|[^\]])++\Z)"""
+        r"""|(?P<bind>\?|%(?:\(\w+\))?s|\$\d+|(?<!:):[A-Za-z_]\w*|@[A-Za-z_]\w*)""",
+        re.S,
+    )
+
+
+_ESCAPED = _lexemes(r"(?:''|\\.|[^'\\])")
+_PLAIN = _lexemes(r"(?:''|[^'])")
+
+
+def _lexeme(sql: str) -> re.Pattern[str]:
+    """How `sql` spells its strings. Standard SQL ends `'C:\\'` at its second
+    quote. Reading that backslash as an escape leaves a string open."""
+    if "\\'" in sql and any(m.lastgroup == "open" for m in _ESCAPED.finditer(sql)):
+        return _PLAIN
+    return _ESCAPED
+
+
 # Only a single literal target and value justify following the parameter
 # into that column. A WHERE bind, multiple parameters or a computed value
 # can still yield a write, but they do not prove which value it carries.
 _SINGLE_BIND = re.compile(
     r"\s*(?:INSERT\s+INTO\s+[\w.]+\s*\(\s*\w+\s*\)\s*VALUES\s*\(\s*#\s*\)"
-    r"|UPDATE\s+[\w.]+\s+SET\s+\w+\s*=\s*#)\s*;?\s*",
+    r"|UPDATE\s+[\w.]+\s+SET\s+\w+\s*=\s*#)\s*(?:;\s*)?",
     re.I,
 )
 
@@ -47,7 +66,7 @@ _SINGLE_BIND = re.compile(
 def _single_bind(sql: str) -> bool:
     if "#" in sql:
         return False
-    normalized = _LEXEME.sub(lambda m: "#" if m.lastgroup == "bind" else m[0], sql)
+    normalized = _lexeme(sql).sub(lambda m: "#" if m.lastgroup == "bind" else m[0], sql)
     return _SINGLE_BIND.fullmatch(normalized) is not None
 
 
@@ -68,6 +87,10 @@ def _normalize(match: re.Match[str], brackets: bool) -> str:
     raw = match[0]
     if match.lastgroup == "bind":
         return "NULL"
+    if raw[0] == raw[-1] == "'" and "\\" in raw:
+        # The grammar reads backslashes in one way only. Nothing here reads
+        # the string, but the lines below it keep their numbers.
+        return "'" + "\n" * raw.count("\n") + "'"
     if match.lastgroup == "identifier" and (
         raw[0] == "`" or raw[0] == "[" and brackets
     ):
@@ -112,8 +135,11 @@ def _alter(path: str, table: str, part: Node) -> Change | None:
         definition = child(part, _COLUMN)
         if definition and (column := _column(path, definition, set())):
             return Change(table, Op.ADD_COLUMN, location, (column,), name=column.name)
-    if part.type == "rename_object" and (new_name := _reference(part)):
-        return Change(table, Op.RENAME, location, new_name=new_name)
+    if part.type == "rename_object":
+        # A new name without a schema stays in the table's own.
+        raw = text(child(part, _REFERENCE))
+        if new_name := table_name(raw, table.rpartition(".")[0]):
+            return Change(table, Op.RENAME, location, new_name=new_name)
     if part.type == "rename_column":
         old = normalize_sql_reference(text(part.child_by_field_name("old_name")))
         new = normalize_sql_reference(text(part.child_by_field_name("new_name")))
@@ -263,7 +289,7 @@ class SQLReader:
             and "]" in sql
             and "[]" not in sql
         )
-        source = _LEXEME.sub(lambda match: _normalize(match, brackets), sql).encode()
+        source = _lexeme(sql).sub(lambda m: _normalize(m, brackets), sql).encode()
         key = Path(hashlib.sha256(source).hexdigest())
         if cached := self._cache.load(key):
             return cached[0]

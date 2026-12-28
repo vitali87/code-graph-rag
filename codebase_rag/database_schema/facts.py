@@ -53,6 +53,21 @@ class Column(NamedTuple):
     primary: bool | None = None
 
 
+class FieldColumn(NamedTuple):
+    """A Django field and its column. `fixed` if the field declares the
+    column's name (`db_column`), so that a rename of the field leaves it."""
+
+    field: str
+    column: str
+    fixed: bool = False
+
+    def renamed(self, field: str) -> FieldColumn:
+        if self.fixed:
+            return self._replace(field=field)
+        suffix = self.column.removeprefix(self.field)
+        return FieldColumn(field, field + suffix)
+
+
 class Change(NamedTuple):
     table: str
     op: Op
@@ -63,6 +78,10 @@ class Change(NamedTuple):
     end_line: int = 0
     kind: SourceKind = SourceKind.MIGRATION
     step: int = 0
+    # What a Django migration names: the fields it declares, or the one it
+    # removes or renames. The replay knows which columns those are.
+    fields: tuple[FieldColumn, ...] = ()
+    field: str = ""
 
 
 class Attribute(NamedTuple):

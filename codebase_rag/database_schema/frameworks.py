@@ -58,8 +58,10 @@ _KNEX = frozenset(
 _PRISMA_OPS = frozenset(
     {
         "findFirst",
+        "findFirstOrThrow",
         "findMany",
         "findUnique",
+        "findUniqueOrThrow",
         "create",
         "update",
         "upsert",
@@ -204,11 +206,11 @@ def _drizzle(facts: Facts, node: Node, call: Call) -> None:
 
 
 def _prisma_call(facts: Facts, node: Node, call: Call) -> None:
-    if not call.args or not re.fullmatch(r"(?:prisma|tx)\.\w+", call.receiver):
+    if not re.fullmatch(r"(?:prisma|tx)\.\w+", call.receiver):
         return
     value = call.receiver.split(".")[-1]
     model = value[:1].upper() + value[1:]
-    params = _pairs(call.args[0])
+    params = _pairs(call.args[0]) if call.args else {}
     for key, group in params.items():
         if key not in ("select", "data", "where", "update", "create", "orderBy"):
             continue
@@ -259,7 +261,12 @@ def _knex(facts: Facts, node: Node, call: Call) -> None:
     if call.name == "renameTable":
         if other := string_value(body):
             facts.changes.append(
-                Change(table, Op.RENAME, where, new_name=table_name(other))
+                Change(
+                    table,
+                    Op.RENAME,
+                    where,
+                    new_name=table_name(other, table.rpartition(".")[0]),
+                )
             )
         return
     params = body.child_by_field_name("parameters") or body.child_by_field_name(

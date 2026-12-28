@@ -11,11 +11,17 @@ import click
 from .. import cli_help as ch
 from .. import constants as cs
 from ..graph_cli import _emit, _graph_options, _project_and_fetch, _unknown_project
-from ..graph_query import capture_gap
+from ..graph_query import QueryFn, capture_gap, indexed_projects
+from ..services import QueryProtocol
 from ..sync_guard import partial_graph_refusal
 from .queries import Schema, SchemaError, Use, grouped
+from .sharing import sharing_peers
 
 _UNCAPTURED = "Project {name!r} has no schema capture. Re-index with --capture +schema."
+_UNINDEXED_PEER = (
+    "Project {name!r} shares a database with this one but is not indexed. "
+    "Index it with --capture +schema."
+)
 _EMPTY = "No matches."
 
 
@@ -23,6 +29,22 @@ def _options[F: Callable[..., None]](fn: F) -> F:
     return _graph_options(
         click.option("--json", "as_json", is_flag=True, help=ch.HELP_SCHEMA_JSON)(fn)
     )
+
+
+def _check_peers(
+    ingestor: QueryProtocol, fetch: QueryFn, project: str, linked: set[str]
+) -> None:
+    """Refuse a report on a database one of whose users was not read. A
+    project declared to share it has no table to be linked by until its
+    schema is captured."""
+    indexed = indexed_projects(fetch)
+    for peer in sorted(linked | sharing_peers(project)):
+        if peer not in indexed:
+            raise SchemaError(_UNINDEXED_PEER.format(name=peer))
+        if capture_gap(fetch, peer, cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.SCHEMA]):
+            raise SchemaError(_UNCAPTURED.format(name=peer))
+        if error := partial_graph_refusal(ingestor, peer):
+            raise SchemaError(error)
 
 
 def _query[T](
@@ -33,14 +55,8 @@ def _query[T](
         refusal = _unknown_project(fetch, name, project, repo_path)
         if not refusal:
             try:
-                if capture_gap(
-                    fetch, name, cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.SCHEMA]
-                ):
-                    raise SchemaError(_UNCAPTURED.format(name=name))
                 schema = Schema(fetch, name, shared=True)
-                for linked in sorted(schema.projects):
-                    if error := partial_graph_refusal(ingestor, linked):
-                        raise SchemaError(error)
+                _check_peers(ingestor, fetch, name, schema.projects)
                 return report(schema)
             except SchemaError as exc:
                 message = str(exc)

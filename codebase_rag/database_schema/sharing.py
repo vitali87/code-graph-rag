@@ -16,3 +16,13 @@ def sharing_groups() -> list[tuple[str, ...]]:
             if len(group) > 1:
                 groups.add(tuple(sorted(group)))
     return sorted(groups)
+
+
+def sharing_peers(project: str) -> set[str]:
+    """The projects declared to use a database `project` uses, directly or
+    through a database one of them shares with others."""
+    groups = [set(group) for group in sharing_groups()]
+    found = {project}
+    while added := set().union(*(g for g in groups if g & found)) - found:
+        found |= added
+    return found - {project}

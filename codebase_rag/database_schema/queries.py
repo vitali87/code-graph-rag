@@ -11,7 +11,7 @@ from .. import constants as cs
 from ..graph_query import QueryFn
 from ..types_defs import ResultRow, ResultValue
 from ..upstream import handlers
-from .facts import Op, data_type
+from .facts import WILDCARD, Op, data_type
 
 _TABLES = """
 MATCH (t:Table {project:$project})
@@ -165,6 +165,7 @@ class Schema:
             _groups(fetch, names, self.projects) if shared else {t: {t} for t in names}
         )
         self._accesses: dict[tuple[str, str], list[Use]] | None = None
+        self._live: set[tuple[str, str]] = set()
         self._handlers: dict[tuple[str, str], list[str]] = {}
 
     def table(self, name: str) -> str:
@@ -195,6 +196,12 @@ class Schema:
             if self._groups[str(model["table_qn"])] & accessed
         }
 
+    def _index(self) -> dict[tuple[str, str], list[Use]]:
+        """Every use of the linked tables, by table and column."""
+        if self._accesses is None:
+            self._accesses = self._collect()
+        return self._accesses
+
     def _collect(self) -> dict[tuple[str, str], list[Use]]:
         uses: dict[tuple[str, str], list[Use]] = defaultdict(list)
         if not self._groups:
@@ -217,18 +224,36 @@ class Schema:
                     handlers=[],
                 )
             )
+        self._live = {
+            (str(row["table_qn"]), str(row[cs.KEY_NAME]))
+            for project in sorted(self.projects)
+            for row in self.fetch(_COLUMNS, {cs.KEY_PROJECT: project})
+        }
         return uses
 
     def _uses(self, table: str, column: str) -> list[Use]:
-        if self._accesses is None:
-            self._accesses = self._collect()
-        return sorted(
-            (
-                use
-                for link in self._groups[table]
-                for use in self._accesses.get((link, column), [])
-            ),
-            key=_sort_key,
+        """The uses of a column that `table` has or had.
+
+        A `SELECT *` is linked to every column of its own project's table.
+        One that is gone from there, or that only another project's
+        migrations know, it may still unpack.
+        """
+        uses = self._named_uses(table, column)
+        for link in self._groups[table]:
+            if (link, column) not in self._live:
+                uses.extend(self._index().get((link, WILDCARD), []))
+        return sorted(uses, key=_sort_key)
+
+    def _named_uses(self, table: str, column: str) -> list[Use]:
+        index = self._index()
+        return [
+            use for link in self._groups[table] for use in index.get((link, column), [])
+        ]
+
+    def _known(self, table: str, column: str) -> bool:
+        return (table, column) in self._live or any(
+            (str(row["table_qn"]), str(row["column_name"])) == (table, column)
+            for row in self.fetch(_MIGRATIONS, self.params)
         )
 
     def columns(self, table: str | None = None) -> list[ResultRow]:
@@ -248,10 +273,12 @@ class Schema:
     def impact(self, target: str) -> list[Use]:
         table, _, column = target.rpartition(".")
         qn = self.table(table)
-        uses = self._uses(qn, column)
-        if not uses and not any(row[cs.KEY_NAME] == column for row in self.columns(qn)):
+        uses = self._named_uses(qn, column)
+        if self._known(qn, column):
+            uses = self._uses(qn, column)
+        elif not uses:
             raise SchemaError(f"Unknown column {target!r} in {self.project!r}.")
-        return self._with_handlers(uses)
+        return self._with_handlers(sorted(uses, key=_sort_key))
 
     def _with_handlers(self, uses: list[Use]) -> list[Use]:
         for use in uses:

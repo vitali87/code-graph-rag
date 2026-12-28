@@ -5,8 +5,18 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterator
 
-from .facts import Change, Column, Facts, Op, Site, data_type, table_name
+from .facts import (
+    Change,
+    Column,
+    Facts,
+    FieldColumn,
+    Op,
+    Site,
+    data_type,
+    table_name,
+)
 from .py_common import (
+    Expression,
     app_label,
     argument,
     bindings,
@@ -106,6 +116,51 @@ def _alembic(body: list[ast.stmt], facts: Facts, sql: SQLReader) -> None:
                         _alembic_call(facts, sql, call, table)
 
 
+def _django_field(
+    path: str, call: Expression, name: str
+) -> tuple[Column, FieldColumn] | None:
+    if not isinstance(call, ast.Call) or not (attr := field(path, call, name)):
+        return None
+    fixed = bool(literal(keyword(call, "db_column")))
+    return attr.column, FieldColumn(name, attr.column.name, fixed)
+
+
+def _django_fields(
+    path: str, declared: Expression
+) -> Iterator[tuple[Column, FieldColumn]]:
+    if not isinstance(declared, (ast.List, ast.Tuple)):
+        return
+    for pair in declared.elts:
+        if isinstance(pair, ast.Tuple) and len(pair.elts) == 2:
+            name, value = pair.elts
+            if found := _django_field(path, value, literal(name)):
+                yield found
+
+
+def _django_change(
+    facts: Facts, call: ast.Call, op: str, table: str, loc: Site
+) -> Change | None:
+    """The change an operation on one field makes."""
+    name = literal(argument(call, 1, "name"))
+    if op in ("AddField", "AlterField"):
+        if found := _django_field(facts.path, argument(call, 2, "field"), name):
+            column, mapped = found
+            operation = Op.ADD_COLUMN if op == "AddField" else Op.ALTER_TYPE
+            return Change(
+                table, operation, loc, (column,), column.name, fields=(mapped,)
+            )
+    elif op == "RemoveField" and name:
+        return Change(table, Op.DROP_COLUMN, loc, name=name, field=name)
+    elif op == "RenameField":
+        old = literal(argument(call, 1, "old_name"))
+        new = literal(argument(call, 2, "new_name"))
+        if old and new:
+            return Change(
+                table, Op.RENAME_COLUMN, loc, name=old, new_name=new, field=old
+            )
+    return None
+
+
 def _django(facts: Facts, call: ast.Call) -> None:
     op = last(call)
     loc = Site(facts.path, call.lineno, call.col_offset)
@@ -122,46 +177,25 @@ def _django(facts: Facts, call: ast.Call) -> None:
             for k, v in zip(options.keys, options.values, strict=True):
                 if literal(k) == "db_table" and literal(v):
                     table = table_name(literal(v))
-        cols: list[Column] = []
-        fields = argument(call, 1, "fields")
-        if isinstance(fields, (ast.List, ast.Tuple)):
-            for pair in fields.elts:
-                if isinstance(pair, ast.Tuple) and len(pair.elts) == 2:
-                    name, value = pair.elts
-                    if isinstance(value, ast.Call) and (
-                        attr := field(facts.path, value, literal(name))
-                    ):
-                        cols.append(attr.column)
+        found = tuple(_django_fields(facts.path, argument(call, 1, "fields")))
         add(
             Change(
                 table,
                 Op.CREATE,
                 loc,
-                tuple(cols),
+                tuple(column for column, _ in found),
                 name=table_name(django_table(app, model)),
                 end_line=call.end_lineno or loc.line,
+                fields=tuple(mapped for _, mapped in found),
             )
         )
     elif op == "DeleteModel":
         add(Change(table, Op.DROP, loc))
-    elif op in ("AddField", "AlterField"):
-        attr_name = literal(argument(call, 1, "name"))
-        value = argument(call, 2, "field")
-        if isinstance(value, ast.Call) and (
-            attr := field(facts.path, value, attr_name)
-        ):
-            operation = Op.ADD_COLUMN if op == "AddField" else Op.ALTER_TYPE
-            add(Change(table, operation, loc, (attr.column,), attr.column.name))
-    elif op == "RemoveField":
-        add(Change(table, Op.DROP_COLUMN, loc, name=literal(argument(call, 1, "name"))))
-    elif op == "RenameField":
-        old = literal(argument(call, 1, "old_name"))
-        new = literal(argument(call, 2, "new_name"))
-        if old and new:
-            add(Change(table, Op.RENAME_COLUMN, loc, name=old, new_name=new))
     elif op == "AlterModelTable":
         if target := literal(argument(call, 1, "table")):
             add(Change(table, Op.RENAME, loc, new_name=table_name(target)))
+    elif change := _django_change(facts, call, op, table, loc):
+        add(change)
 
 
 def migrations(tree: ast.Module, facts: Facts, sql: SQLReader) -> None:
