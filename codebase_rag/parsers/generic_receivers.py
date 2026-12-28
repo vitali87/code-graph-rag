@@ -72,13 +72,14 @@ class _Shape:
 
 
 def _applied(written: str) -> tuple[str, tuple[str, ...]] | None:
-    match = rs.APPLIED.fullmatch(rs.type_text(written))
-    if not match:
+    token = rs.type_text(written)
+    match = next(rs.applied(token), None)
+    if not match or match.text != token:
         return None
-    args = tuple(arg.strip() for arg in (match[2] or match[3]).split(cs.CHAR_COMMA))
+    args = tuple(arg.strip() for arg in match.arguments.split(cs.CHAR_COMMA))
     if not all(args):
         return None
-    return match[1], args
+    return match.name, args
 
 
 def _base_types(node: Node) -> Iterator[tuple[str, tuple[str, ...]]]:
@@ -86,8 +87,8 @@ def _base_types(node: Node) -> Iterator[tuple[str, tuple[str, ...]]]:
         if part.type in _BASES or part == node.child_by_field_name(
             cs.FIELD_SUPERCLASSES
         ):
-            for match in rs.APPLIED.finditer(rs.text(part)):
-                if base := _applied(match[0]):
+            for match in rs.applied(rs.text(part)):
+                if base := _applied(match.text):
                     yield base
 
 
@@ -140,8 +141,8 @@ def _record_class(node: Node, shape: _Shape) -> None:
 def _record_part(part: Node, prefix: str, shapes: Mapping[str, _Shape]) -> None:
     receiver = part.child_by_field_name(cs.FIELD_RECEIVER)
     if receiver:
-        written = rs.APPLIED.search(rs.text(receiver))
-        applied = _applied(written[0]) if written else None
+        written = next(rs.applied(rs.text(receiver)), None)
+        applied = _applied(written.text) if written else None
     else:
         applied = _applied(rs.text(part.child_by_field_name(cs.FIELD_TYPE)))
     shape = shapes.get(f"{prefix}{applied[0]}") if applied else None

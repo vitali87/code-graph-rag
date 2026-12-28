@@ -439,5 +439,5 @@ def test_a_nested_class_has_its_own_returns(
 def test_a_long_base_name_is_read_once() -> None:
     header = "A" * 200_000
     started = time.process_time()
-    assert list(receiver_scopes.APPLIED.finditer(f"({header}, {header}<")) == []
+    assert list(receiver_scopes.applied(f"({header}, {header}<")) == []
     assert time.process_time() - started < 5
