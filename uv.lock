@@ -432,7 +432,7 @@ semantic = [
     { name = "grpcio" },
     { name = "huggingface-hub", extra = ["hf-xet"] },
     { name = "qdrant-client" },
-    { name = "sqlite-vec", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32' or sys_platform == 'darwin'" },
+    { name = "sqlite-vec", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32') or sys_platform == 'darwin'" },
     { name = "torch" },
     { name = "transformers" },
 ]
@@ -536,7 +536,7 @@ requires-dist = [
     { name = "qdrant-client", marker = "extra == 'semantic'", specifier = ">=1.9.0" },
     { name = "regex", specifier = ">=2024.11.6" },
     { name = "rich", specifier = ">=14.2.0" },
-    { name = "sqlite-vec", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra == 'semantic' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'semantic' or sys_platform == 'darwin' and extra == 'semantic'", specifier = ">=0.1.9" },
+    { name = "sqlite-vec", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'semantic') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'semantic') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'semantic') or (sys_platform == 'darwin' and extra == 'semantic')", specifier = ">=0.1.9" },
     { name = "sqlite-vec", marker = "extra == 'sqlite-vec'", specifier = ">=0.1.9" },
     { name = "sqlite-vec", marker = "extra == 'test'", specifier = ">=0.1.9" },
     { name = "testcontainers", marker = "extra == 'test'", specifier = ">=4.9.0" },
@@ -3102,18 +3102,18 @@ source = { git = "https://github.com/vitali87/tree-sitter-c?rev=fa327ad98f847f81
 
 [[package]]
 name = "tree-sitter-c-sharp"
-version = "0.24.0"
+version = "0.25.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ca/85/59d2412870748a0da5f43849560700aad1ca86d06d207cb4b79358e24ce0/tree_sitter_c_sharp-0.24.0.tar.gz", hash = "sha256:cf51785f8558c5d669bf326012a0bfb1bb75d4d273ab5352b5cd9c633de5e436", size = 1516898, upload-time = "2026-11-18T15:37:53.154Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ea/5f/a5f1ca061c844b946728572524ab30eb56c8f1eedcbecb9f57824c9516f4/tree_sitter_c_sharp-0.25.1.tar.gz", hash = "sha256:6c33fe0ca7bb085b15fc58929cbc3c3c340309943e6171d5661e97c35210d979", size = 1088600, upload-time = "2026-12-24T12:49:25.508Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e2/e0/3721fd411b4ae1385c92feeaba9db2657fc4b275822e8b0435813a23acbd/tree_sitter_c_sharp-0.24.0-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:16930aa75a8ac0eacc41c6bcd4c161401c1c36c11473b2d88c25f3abe5ed14dc", size = 422562, upload-time = "2026-11-18T15:27:54.87Z" },
-    { url = "https://files.pythonhosted.org/packages/b1/26/a095974945588c190e2499a2d136189bd12952443a819ee237eb38d2e4aa/tree_sitter_c_sharp-0.24.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:a3acd20d848f7fb2f142b0bfd594746105b273644faf294d10c9b77febdc5812", size = 479142, upload-time = "2026-11-18T15:27:56.204Z" },
-    { url = "https://files.pythonhosted.org/packages/6f/36/765443d4efba5671281f8bf92b3afe9920e1e05b8178ca2a9d3663b715ed/tree_sitter_c_sharp-0.24.0-cp310-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:5444b514a8f5fd13b3a9c475212609f426d07366acffa701c975a81600d4d945", size = 450822, upload-time = "2026-11-18T15:27:57.358Z" },
-    { url = "https://files.pythonhosted.org/packages/21/cd/994391594baf99d61d85c679f68a494e6d0294bd7c9af45df4b2d50d3e1a/tree_sitter_c_sharp-0.24.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4a913c8d9a04049ebb481cea89b435370b8e442660791da8fb0bae6644211956", size = 451322, upload-time = "2026-11-18T15:27:58.513Z" },
-    { url = "https://files.pythonhosted.org/packages/39/85/98fc455f93d2c6961f5c18e0a5b3e1878e4a244c5c778969b60e73ad20e1/tree_sitter_c_sharp-0.24.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:222abe796cc107243495df54f951c387b41dc0f6ca0a03d736bdc3181264cf12", size = 449827, upload-time = "2026-11-18T15:27:59.829Z" },
-    { url = "https://files.pythonhosted.org/packages/3a/d3/e53f2452bdc2cae83674ede4e57d2ad34efa2277c56c0b3ade3a9a86bd8e/tree_sitter_c_sharp-0.24.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:c5d76a9e2db76307990ccf0ab0d733b39853af23e6820684203d419dc664c75e", size = 450174, upload-time = "2026-11-18T15:28:00.948Z" },
-    { url = "https://files.pythonhosted.org/packages/4d/26/38193aacab7f5b205f0da6f6ecfcd6ba01a368a9896167e6b4aa8442ecda/tree_sitter_c_sharp-0.24.0-cp310-abi3-win_amd64.whl", hash = "sha256:f23bfec0bb3dd7b5bc1387255a0d4c955878fb24df78135597d89e63d8295ffa", size = 425658, upload-time = "2026-11-18T15:28:02.122Z" },
-    { url = "https://files.pythonhosted.org/packages/27/14/7fcc1a4f992a3d744ab313b78b7e210e3479ba80bf08a6cf820886d547b4/tree_sitter_c_sharp-0.24.0-cp310-abi3-win_arm64.whl", hash = "sha256:05829baca840b058071c4af073932f87c212c56902ff93a6591f0c9cb45e25ca", size = 421608, upload-time = "2026-11-18T15:28:03.176Z" },
+    { url = "https://files.pythonhosted.org/packages/79/5e/4993bda6eb64329db13e9ad2d9739a62693ef0c73e5bc9d93f3473f686f6/tree_sitter_c_sharp-0.25.1-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:7b485b664f39b6be6c45867531cbe5711a0cb0daa73d5349fd2dce2c3d928be7", size = 365754, upload-time = "2026-12-24T12:49:16.35Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/2f/bbaf6785da2df229705e23806e6c91d6479c945c7fdf83bc5093fcce4d9e/tree_sitter_c_sharp-0.25.1-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:e3044955800a6bb2f10e5c05c374e7ee0053a84c049c9e2c61635587cde7c8eb", size = 410339, upload-time = "2026-12-24T12:49:17.59Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/c2/bdf960b7182e237e00b0339380df3fddf62606d79df0720daef5b5a62d15/tree_sitter_c_sharp-0.25.1-cp310-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:cadfcbc286e8f045e1a7dbea5c6797cd734f85c53d11345b0fff01f92a710649", size = 414331, upload-time = "2026-12-24T12:49:18.556Z" },
+    { url = "https://files.pythonhosted.org/packages/44/df/570be6e3b89f5cf658c7af9ccffc720ec8784fce912ac0cf4e020ce70a72/tree_sitter_c_sharp-0.25.1-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:7a5dbb8ee33a491cb99431529fcc43d03246cf6decf441c85b01a79d703cbbe5", size = 415646, upload-time = "2026-12-24T12:49:19.734Z" },
+    { url = "https://files.pythonhosted.org/packages/af/3f/dc46a4b975f394de41698434f2fd0816264f5356ca93953627d5a9eca48f/tree_sitter_c_sharp-0.25.1-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:d7bd4724d25517749ac2687e29d644d9ae86c2f6bbf69cb3cc03d8f29b239073", size = 412596, upload-time = "2026-12-24T12:49:20.765Z" },
+    { url = "https://files.pythonhosted.org/packages/23/c8/90588b785b85409562a597e265d6307bfc5b72fb939e290f17b7b546493b/tree_sitter_c_sharp-0.25.1-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:09c20ee32520053bf3c94273324fd0d0fe48b2bee0d569b33cb44d3f56a99b30", size = 413264, upload-time = "2026-12-24T12:49:21.776Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/e2/d8193800033de632b9ed90b19dd06c48dbb56cec99ee3bb08f66ee951026/tree_sitter_c_sharp-0.25.1-cp310-abi3-win_amd64.whl", hash = "sha256:5724b6db5345825d0289fbc1612537c53cf380c74e551bcd2213934f5ee3ac5c", size = 366311, upload-time = "2026-12-24T12:49:22.771Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/b4/d1c53e8026a25e0b41d78ee7d238109a9219551a769ba8e494642408489f/tree_sitter_c_sharp-0.25.1-cp310-abi3-win_arm64.whl", hash = "sha256:d5d170bc092bf5c396a0ffaab3142091f3e23771e5cb668f7561391a2bfb7006", size = 366430, upload-time = "2026-12-24T12:49:24.495Z" },
 ]
 
 [[package]]
