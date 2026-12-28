@@ -384,7 +384,11 @@ indexer joins each name to the declaration in the graph at the written
 name's UTF-8 byte column. A missing tool or syntax error leaves the
 tree-sitter result in place for the affected files.
 
-For receivers inferred from assignments, PHPDoc or flow analysis, add PHPStan.
+Without any tool, the indexer reads a receiver's class from the declared types
+of parameters, properties and return values, from `new` and `clone`, and from a
+local variable whose values all have one class. A chain such as
+`$this->store()->save()` is followed call by call. For receivers known only
+from PHPDoc or flow analysis, add PHPStan.
 
 ```sh
 composer --working-dir="$tools" require --no-plugins --no-scripts 'phpstan/phpstan:^2'
