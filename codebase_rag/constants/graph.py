@@ -399,6 +399,9 @@ class NodeLabel(StrEnum):
     EXTERNAL_MODULE = "ExternalModule"
     TABLE = "Table"
     COLUMN = "Column"
+    SERVICE = "Service"
+    ENVIRONMENT = "Environment"
+    CONFIG_KEY = "ConfigKey"
     RESOURCE = "Resource"
     # A heading and the prose beneath it in a document (issue #1426). Sections
     # nest by heading level, so a Section CONTAINS_SECTION its subsections.
@@ -457,6 +460,9 @@ _NODE_LABEL_UNIQUE_KEYS: dict[NodeLabel, UniqueKeyType] = {
     NodeLabel.EXTERNAL_MODULE: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.TABLE: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.COLUMN: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.SERVICE: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.ENVIRONMENT: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.CONFIG_KEY: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.RESOURCE: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.SECTION: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.PATTERN: UniqueKeyType.QUALIFIED_NAME,
@@ -517,6 +523,14 @@ class RelationshipType(StrEnum):
     READS_COLUMN = "READS_COLUMN"
     WRITES_COLUMN = "WRITES_COLUMN"
     SAME_TABLE = "SAME_TABLE"
+    HAS_SERVICE = "HAS_SERVICE"
+    HAS_ENVIRONMENT = "HAS_ENVIRONMENT"
+    HAS_CONFIG = "HAS_CONFIG"
+    DEPLOYS = "DEPLOYS"
+    BUILDS = "BUILDS"
+    INJECTS = "INJECTS"
+    DEFINES_ENV = "DEFINES_ENV"
+    MAY_REACH = "MAY_REACH"
     READS_FROM = "READS_FROM"
     WRITES_TO = "WRITES_TO"
     FLOWS_TO = "FLOWS_TO"
@@ -569,6 +583,7 @@ class CaptureGroup(StrEnum):
     TYPES = "types"
     IMPORTS = "imports"
     SCHEMA = "schema"
+    DEPLOYMENT = "deployment"
     IO = "io"
     FINDINGS = "findings"
     # Not parsed from source like the groups above: glosses are WRITTEN by an
@@ -635,6 +650,18 @@ CAPTURE_GROUP_RELS: dict[CaptureGroup, frozenset[RelationshipType]] = {
             RelationshipType.READS_COLUMN,
             RelationshipType.WRITES_COLUMN,
             RelationshipType.SAME_TABLE,
+        }
+    ),
+    CaptureGroup.DEPLOYMENT: frozenset(
+        {
+            RelationshipType.HAS_SERVICE,
+            RelationshipType.HAS_ENVIRONMENT,
+            RelationshipType.HAS_CONFIG,
+            RelationshipType.DEPLOYS,
+            RelationshipType.BUILDS,
+            RelationshipType.INJECTS,
+            RelationshipType.DEFINES_ENV,
+            RelationshipType.MAY_REACH,
         }
     ),
     CaptureGroup.IO: frozenset(
@@ -735,6 +762,9 @@ SNIPPET_NODE_LABELS: frozenset[NodeLabel] = (
 
 CAPTURE_GROUP_NODE_LABELS: dict[CaptureGroup, frozenset[NodeLabel]] = {
     CaptureGroup.SCHEMA: frozenset({NodeLabel.TABLE, NodeLabel.COLUMN}),
+    CaptureGroup.DEPLOYMENT: frozenset(
+        {NodeLabel.SERVICE, NodeLabel.ENVIRONMENT, NodeLabel.CONFIG_KEY}
+    ),
     CaptureGroup.IO: frozenset({NodeLabel.RESOURCE}),
     CaptureGroup.FINDINGS: frozenset(
         {NodeLabel.PATTERN, NodeLabel.CODE_SMELL, NodeLabel.SECURITY_ISSUE}
@@ -808,6 +838,10 @@ CAPTURE_GROUP_SUMMARIES: dict[CaptureGroup, str] = {
     CaptureGroup.SCHEMA: (
         "Database tables and columns, migrations, ORM mappings and the "
         "code that reads and writes them."
+    ),
+    CaptureGroup.DEPLOYMENT: (
+        "Deployment services, environments and configuration keys, with "
+        "network paths and links to code that reads them."
     ),
     CaptureGroup.IO: (
         "External resources code reads, writes or exposes (files, environment "
@@ -2260,6 +2294,7 @@ KEY_MOVED_FROM = "moved_from"
 # off `target_qn`; a note written before this property existed falls back to
 # the longest registered project name that prefixes its `target_qn`.
 KEY_PROJECT = "project"
+KEY_AS_NAME = "as_name"
 KEY_PROJECT_NAMES = "project_names"
 KEY_CANDIDATE_QNS = "candidate_qns"
 KEY_HASHES = "hashes"
@@ -2337,6 +2372,8 @@ FAILED_REL_ROWS_SHOWN = 10
 # dedups on its endpoints and its `scope`: one edge per function that
 # produced the flow, so each goes away with its own owner (issue #2746).
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
+    RelationshipType.INJECTS.value: (KEY_AS_NAME,),
+    RelationshipType.DEFINES_ENV.value: (KEY_PROJECT,),
     # A handler that sends its body on with PUT and with POST has an edge of
     # its own for each method.
     RelationshipType.FLOWS_TO.value: ("via", "kind", "scope", KEY_HTTP_METHOD),

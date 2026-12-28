@@ -43,7 +43,8 @@ _FLOW_COMPONENT_DEPTH = 8
 _SPREAD_ONE_FLOW = "MATCH (m)-[:FLOWS_TO*0..1]-(n:Resource) WITH DISTINCT n AS m "
 
 CYPHER_DELETE_UNANCHORED_RESOURCES = (
-    "MATCH (m:Resource)--(x) WHERE NOT x:Resource "
+    # A definition can outlive its last reader. Only code anchors the ENV.
+    "MATCH (m:Resource)--(x) WHERE NOT x:Resource AND NOT x:ConfigKey "
     "WITH DISTINCT m "
     f"{_SPREAD_ONE_FLOW * _FLOW_COMPONENT_DEPTH}"
     "WITH collect(m) AS live "

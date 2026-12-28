@@ -51,6 +51,7 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 ## Latest News 🔥
 
 <!-- SECTION:latest_news -->
+- **Deployment** — Trace configuration keys to code, check for missing definitions and compare service calls with Compose and Kubernetes network paths.
 - **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
 - **Feature Enhancements**: Added support for PHP framework routes, indexed structs and enums in Solidity, and introduced new features for graph and embeddings.
 <!-- /SECTION:latest_news -->
@@ -175,6 +176,7 @@ Code-Graph-RAG runs as an [MCP](https://modelcontextprotocol.io) server so Claud
 - [CLI Reference](docs/guide/cli-reference.md)
 - [Dead Code Detection](docs/guide/dead-code.md)
 - [Dynamic Call Tracing](docs/guide/dynamic-tracing.md)
+- [Deployment and configuration](docs/guide/deployment.md)
 - [Graph Export](docs/guide/graph-export.md)
 - [Real-Time Updates](docs/guide/realtime-updates.md)
 - [C/C++ Semantic Mode](docs/guide/cpp-semantic-mode.md)

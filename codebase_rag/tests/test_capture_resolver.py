@@ -145,6 +145,9 @@ def test_an_optional_label_is_off_by_default_and_on_with_its_group() -> None:
         NL.PATTERN: cs.CaptureGroup.FINDINGS,
         NL.TABLE: cs.CaptureGroup.SCHEMA,
         NL.COLUMN: cs.CaptureGroup.SCHEMA,
+        NL.SERVICE: cs.CaptureGroup.DEPLOYMENT,
+        NL.ENVIRONMENT: cs.CaptureGroup.DEPLOYMENT,
+        NL.CONFIG_KEY: cs.CaptureGroup.DEPLOYMENT,
         NL.RESOURCE: cs.CaptureGroup.IO,
         NL.SECURITY_ISSUE: cs.CaptureGroup.FINDINGS,
     }

@@ -10,6 +10,7 @@ from typing import TypedDict
 from .. import constants as cs
 from ..graph_query import QueryFn
 from ..types_defs import ResultRow, ResultValue
+from ..upstream import handlers
 from .facts import Op, data_type
 
 _TABLES = """
@@ -58,16 +59,6 @@ ORDER BY step, path, line
 _MIGRATION_FILES = """
 MATCH (f:File)-[m:ALTERS_TABLE|DEFINES_TABLE]->(:Table {project:$project})
 RETURN f.path AS path, m.step AS step ORDER BY step, path
-"""
-_HANDLERS = """
-MATCH (h)-[:EXPOSES]->(e:Resource {kind:'ENDPOINT'})
-WHERE h.qualified_name IN $qns AND e.project = $project
-RETURN h.qualified_name AS handler,e.name AS endpoint
-"""
-_CALLERS = """
-MATCH (caller)-[:CALLS]->(f)
-WHERE f.qualified_name IN $qns AND caller.qualified_name STARTS WITH $project_prefix
-RETURN DISTINCT caller.qualified_name AS caller
 """
 _UNSAFE = frozenset({Op.DROP_COLUMN, Op.RENAME_COLUMN, Op.ALTER_TYPE})
 _WRITES = frozenset(
@@ -135,24 +126,6 @@ def _groups(
                     groups[a].add(b)
         frontier = pending
     return groups
-
-
-def _handlers(fetch: QueryFn, project: str, start: str) -> list[str]:
-    seen: set[str] = set()
-    found: set[str] = set()
-    pending = {start}
-    while pending:
-        current = sorted(pending)
-        seen.update(current)
-        for row in fetch(_HANDLERS, {cs.KEY_PROJECT: project, cs.KEY_QNS: current}):
-            found.add(f"{row['handler']} ({row['endpoint']})")
-        pending = {
-            str(row["caller"])
-            for row in fetch(
-                _CALLERS, {cs.KEY_QNS: current, cs.KEY_PROJECT_PREFIX: project + "."}
-            )
-        } - seen
-    return sorted(found)
 
 
 def _sort_key(use: Use) -> tuple[str, str, str, str, int, int, bool, str]:
@@ -284,7 +257,7 @@ class Schema:
         for use in uses:
             key = use["project"], use["caller"]
             if key not in self._handlers:
-                self._handlers[key] = _handlers(self.fetch, *key)
+                self._handlers[key] = handlers(self.fetch, *key)
             use["handlers"] = self._handlers[key]
         return uses
 

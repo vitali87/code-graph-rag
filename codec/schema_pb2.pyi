@@ -17,7 +17,7 @@ class GraphCodeIndex(_message.Message):
     def __init__(self, nodes: _Optional[_Iterable[_Union[Node, _Mapping]]] = ..., relationships: _Optional[_Iterable[_Union[Relationship, _Mapping]]] = ...) -> None: ...
 
 class Node(_message.Message):
-    __slots__ = ("project", "package", "folder", "module", "class_node", "function", "method", "file", "external_package", "module_implementation", "module_interface", "interface_node", "enum_node", "type_node", "union_node", "external_module", "resource", "section", "pattern", "code_smell", "security_issue", "gloss", "parameter", "field", "enum_variant", "constant", "table", "column")
+    __slots__ = ("project", "package", "folder", "module", "class_node", "function", "method", "file", "external_package", "module_implementation", "module_interface", "interface_node", "enum_node", "type_node", "union_node", "external_module", "resource", "section", "pattern", "code_smell", "security_issue", "gloss", "parameter", "field", "enum_variant", "constant", "table", "column", "service", "environment", "config_key")
     PROJECT_FIELD_NUMBER: _ClassVar[int]
     PACKAGE_FIELD_NUMBER: _ClassVar[int]
     FOLDER_FIELD_NUMBER: _ClassVar[int]
@@ -46,6 +46,9 @@ class Node(_message.Message):
     CONSTANT_FIELD_NUMBER: _ClassVar[int]
     TABLE_FIELD_NUMBER: _ClassVar[int]
     COLUMN_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_FIELD_NUMBER: _ClassVar[int]
+    ENVIRONMENT_FIELD_NUMBER: _ClassVar[int]
+    CONFIG_KEY_FIELD_NUMBER: _ClassVar[int]
     project: Project
     package: Package
     folder: Folder
@@ -74,7 +77,10 @@ class Node(_message.Message):
     constant: Constant
     table: Table
     column: Column
-    def __init__(self, project: _Optional[_Union[Project, _Mapping]] = ..., package: _Optional[_Union[Package, _Mapping]] = ..., folder: _Optional[_Union[Folder, _Mapping]] = ..., module: _Optional[_Union[Module, _Mapping]] = ..., class_node: _Optional[_Union[Class, _Mapping]] = ..., function: _Optional[_Union[Function, _Mapping]] = ..., method: _Optional[_Union[Method, _Mapping]] = ..., file: _Optional[_Union[File, _Mapping]] = ..., external_package: _Optional[_Union[ExternalPackage, _Mapping]] = ..., module_implementation: _Optional[_Union[ModuleImplementation, _Mapping]] = ..., module_interface: _Optional[_Union[ModuleInterface, _Mapping]] = ..., interface_node: _Optional[_Union[Interface, _Mapping]] = ..., enum_node: _Optional[_Union[Enum, _Mapping]] = ..., type_node: _Optional[_Union[Type, _Mapping]] = ..., union_node: _Optional[_Union[Union, _Mapping]] = ..., external_module: _Optional[_Union[ExternalModule, _Mapping]] = ..., resource: _Optional[_Union[Resource, _Mapping]] = ..., section: _Optional[_Union[Section, _Mapping]] = ..., pattern: _Optional[_Union[Pattern, _Mapping]] = ..., code_smell: _Optional[_Union[CodeSmell, _Mapping]] = ..., security_issue: _Optional[_Union[SecurityIssue, _Mapping]] = ..., gloss: _Optional[_Union[Gloss, _Mapping]] = ..., parameter: _Optional[_Union[Parameter, _Mapping]] = ..., field: _Optional[_Union[Field, _Mapping]] = ..., enum_variant: _Optional[_Union[EnumVariant, _Mapping]] = ..., constant: _Optional[_Union[Constant, _Mapping]] = ..., table: _Optional[_Union[Table, _Mapping]] = ..., column: _Optional[_Union[Column, _Mapping]] = ...) -> None: ...
+    service: Service
+    environment: Environment
+    config_key: ConfigKey
+    def __init__(self, project: _Optional[_Union[Project, _Mapping]] = ..., package: _Optional[_Union[Package, _Mapping]] = ..., folder: _Optional[_Union[Folder, _Mapping]] = ..., module: _Optional[_Union[Module, _Mapping]] = ..., class_node: _Optional[_Union[Class, _Mapping]] = ..., function: _Optional[_Union[Function, _Mapping]] = ..., method: _Optional[_Union[Method, _Mapping]] = ..., file: _Optional[_Union[File, _Mapping]] = ..., external_package: _Optional[_Union[ExternalPackage, _Mapping]] = ..., module_implementation: _Optional[_Union[ModuleImplementation, _Mapping]] = ..., module_interface: _Optional[_Union[ModuleInterface, _Mapping]] = ..., interface_node: _Optional[_Union[Interface, _Mapping]] = ..., enum_node: _Optional[_Union[Enum, _Mapping]] = ..., type_node: _Optional[_Union[Type, _Mapping]] = ..., union_node: _Optional[_Union[Union, _Mapping]] = ..., external_module: _Optional[_Union[ExternalModule, _Mapping]] = ..., resource: _Optional[_Union[Resource, _Mapping]] = ..., section: _Optional[_Union[Section, _Mapping]] = ..., pattern: _Optional[_Union[Pattern, _Mapping]] = ..., code_smell: _Optional[_Union[CodeSmell, _Mapping]] = ..., security_issue: _Optional[_Union[SecurityIssue, _Mapping]] = ..., gloss: _Optional[_Union[Gloss, _Mapping]] = ..., parameter: _Optional[_Union[Parameter, _Mapping]] = ..., field: _Optional[_Union[Field, _Mapping]] = ..., enum_variant: _Optional[_Union[EnumVariant, _Mapping]] = ..., constant: _Optional[_Union[Constant, _Mapping]] = ..., table: _Optional[_Union[Table, _Mapping]] = ..., column: _Optional[_Union[Column, _Mapping]] = ..., service: _Optional[_Union[Service, _Mapping]] = ..., environment: _Optional[_Union[Environment, _Mapping]] = ..., config_key: _Optional[_Union[ConfigKey, _Mapping]] = ...) -> None: ...
 
 class Relationship(_message.Message):
     __slots__ = ("type", "source_id", "target_id", "properties", "source_label", "target_label")
@@ -127,6 +133,14 @@ class Relationship(_message.Message):
         READS_COLUMN: _ClassVar[Relationship.RelationshipType]
         WRITES_COLUMN: _ClassVar[Relationship.RelationshipType]
         SAME_TABLE: _ClassVar[Relationship.RelationshipType]
+        HAS_SERVICE: _ClassVar[Relationship.RelationshipType]
+        HAS_ENVIRONMENT: _ClassVar[Relationship.RelationshipType]
+        HAS_CONFIG: _ClassVar[Relationship.RelationshipType]
+        DEPLOYS: _ClassVar[Relationship.RelationshipType]
+        BUILDS: _ClassVar[Relationship.RelationshipType]
+        INJECTS: _ClassVar[Relationship.RelationshipType]
+        DEFINES_ENV: _ClassVar[Relationship.RelationshipType]
+        MAY_REACH: _ClassVar[Relationship.RelationshipType]
     RELATIONSHIP_TYPE_UNSPECIFIED: Relationship.RelationshipType
     CONTAINS_PACKAGE: Relationship.RelationshipType
     CONTAINS_FOLDER: Relationship.RelationshipType
@@ -174,6 +188,14 @@ class Relationship(_message.Message):
     READS_COLUMN: Relationship.RelationshipType
     WRITES_COLUMN: Relationship.RelationshipType
     SAME_TABLE: Relationship.RelationshipType
+    HAS_SERVICE: Relationship.RelationshipType
+    HAS_ENVIRONMENT: Relationship.RelationshipType
+    HAS_CONFIG: Relationship.RelationshipType
+    DEPLOYS: Relationship.RelationshipType
+    BUILDS: Relationship.RelationshipType
+    INJECTS: Relationship.RelationshipType
+    DEFINES_ENV: Relationship.RelationshipType
+    MAY_REACH: Relationship.RelationshipType
     TYPE_FIELD_NUMBER: _ClassVar[int]
     SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
     TARGET_ID_FIELD_NUMBER: _ClassVar[int]
@@ -511,6 +533,70 @@ class Column(_message.Message):
     nullable: bool
     is_primary_key: bool
     def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., project: _Optional[str] = ..., path: _Optional[str] = ..., start_line: _Optional[int] = ..., data_type: _Optional[str] = ..., nullable: bool = ..., is_primary_key: bool = ...) -> None: ...
+
+class Service(_message.Message):
+    __slots__ = ("qualified_name", "name", "project", "environment", "hostnames", "ports", "image", "build_context", "source", "path", "start_line")
+    QUALIFIED_NAME_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    PROJECT_FIELD_NUMBER: _ClassVar[int]
+    ENVIRONMENT_FIELD_NUMBER: _ClassVar[int]
+    HOSTNAMES_FIELD_NUMBER: _ClassVar[int]
+    PORTS_FIELD_NUMBER: _ClassVar[int]
+    IMAGE_FIELD_NUMBER: _ClassVar[int]
+    BUILD_CONTEXT_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    START_LINE_FIELD_NUMBER: _ClassVar[int]
+    qualified_name: str
+    name: str
+    project: str
+    environment: str
+    hostnames: _containers.RepeatedScalarFieldContainer[str]
+    ports: _containers.RepeatedScalarFieldContainer[str]
+    image: str
+    build_context: str
+    source: str
+    path: str
+    start_line: int
+    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., project: _Optional[str] = ..., environment: _Optional[str] = ..., hostnames: _Optional[_Iterable[str]] = ..., ports: _Optional[_Iterable[str]] = ..., image: _Optional[str] = ..., build_context: _Optional[str] = ..., source: _Optional[str] = ..., path: _Optional[str] = ..., start_line: _Optional[int] = ...) -> None: ...
+
+class Environment(_message.Message):
+    __slots__ = ("qualified_name", "name", "project", "source", "path", "start_line")
+    QUALIFIED_NAME_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    PROJECT_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    START_LINE_FIELD_NUMBER: _ClassVar[int]
+    qualified_name: str
+    name: str
+    project: str
+    source: str
+    path: str
+    start_line: int
+    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., project: _Optional[str] = ..., source: _Optional[str] = ..., path: _Optional[str] = ..., start_line: _Optional[int] = ...) -> None: ...
+
+class ConfigKey(_message.Message):
+    __slots__ = ("qualified_name", "key", "kind", "project", "environment", "origin", "path", "start_line", "has_value")
+    QUALIFIED_NAME_FIELD_NUMBER: _ClassVar[int]
+    KEY_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    PROJECT_FIELD_NUMBER: _ClassVar[int]
+    ENVIRONMENT_FIELD_NUMBER: _ClassVar[int]
+    ORIGIN_FIELD_NUMBER: _ClassVar[int]
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    START_LINE_FIELD_NUMBER: _ClassVar[int]
+    HAS_VALUE_FIELD_NUMBER: _ClassVar[int]
+    qualified_name: str
+    key: str
+    kind: str
+    project: str
+    environment: str
+    origin: str
+    path: str
+    start_line: int
+    has_value: bool
+    def __init__(self, qualified_name: _Optional[str] = ..., key: _Optional[str] = ..., kind: _Optional[str] = ..., project: _Optional[str] = ..., environment: _Optional[str] = ..., origin: _Optional[str] = ..., path: _Optional[str] = ..., start_line: _Optional[int] = ..., has_value: bool = ...) -> None: ...
 
 class Resource(_message.Message):
     __slots__ = ("qualified_name", "name", "kind", "project")

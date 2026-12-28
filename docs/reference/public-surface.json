@@ -497,6 +497,305 @@
       ]
     },
     {
+      "command": "cgr config impact",
+      "hidden": false,
+      "params": [
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project",
+            "-p"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "as_json",
+          "kind": "option",
+          "flags": [
+            "--json"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "key",
+          "kind": "argument",
+          "flags": [
+            "key"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        }
+      ]
+    },
+    {
+      "command": "cgr config unresolved",
+      "hidden": false,
+      "params": [
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project",
+            "-p"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "as_json",
+          "kind": "option",
+          "flags": [
+            "--json"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "environment",
+          "kind": "option",
+          "flags": [
+            "--environment",
+            "-e"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "strict",
+          "kind": "option",
+          "flags": [
+            "--strict"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        }
+      ]
+    },
+    {
+      "command": "cgr config unused",
+      "hidden": false,
+      "params": [
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project",
+            "-p"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "as_json",
+          "kind": "option",
+          "flags": [
+            "--json"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "secret",
+          "kind": "option",
+          "flags": [
+            "--secret",
+            "--secrets"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "dockerfile",
+          "kind": "option",
+          "flags": [
+            "--dockerfile"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        }
+      ]
+    },
+    {
       "command": "cgr context",
       "hidden": false,
       "params": [
@@ -4433,6 +4732,93 @@
       "params": []
     },
     {
+      "command": "cgr topology",
+      "hidden": false,
+      "params": [
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project",
+            "-p"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "as_json",
+          "kind": "option",
+          "flags": [
+            "--json"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
+          "name": "as_dot",
+          "kind": "option",
+          "flags": [
+            "--dot"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        }
+      ]
+    },
+    {
       "command": "cgr trace agent",
       "hidden": false,
       "params": [
@@ -5621,6 +6007,9 @@
           },
           "qualified_name": {
             "type": "string"
+          },
+          "service": {
+            "type": "string"
           }
         },
         "required": [
@@ -5651,6 +6040,9 @@
             "type": "string"
           },
           "qualified_name": {
+            "type": "string"
+          },
+          "service": {
             "type": "string"
           }
         },
@@ -5756,6 +6148,9 @@
           },
           "project": {
             "type": "string"
+          },
+          "service": {
+            "type": "string"
           }
         },
         "required": [
@@ -5781,6 +6176,9 @@
           },
           "project": {
             "type": "string"
+          },
+          "service": {
+            "type": "string"
           }
         },
         "required": [
@@ -5804,12 +6202,71 @@
           "project": {
             "type": "string"
           },
+          "service": {
+            "type": "string"
+          },
           "table": {
             "type": "string"
           }
         },
         "required": [
           "table"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "config_definitions",
+      "input_schema": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "config_readers",
+      "input_schema": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
         ],
         "type": "object"
       },
@@ -5830,6 +6287,9 @@
             "type": "integer"
           },
           "project": {
+            "type": "string"
+          },
+          "service": {
             "type": "string"
           },
           "target": {
@@ -5878,6 +6338,9 @@
           },
           "public_roots": {
             "type": "boolean"
+          },
+          "service": {
+            "type": "string"
           }
         },
         "required": [],
@@ -5900,6 +6363,9 @@
             "type": "string"
           },
           "qualified_name": {
+            "type": "string"
+          },
+          "service": {
             "type": "string"
           }
         },
@@ -6081,6 +6547,9 @@
           "project": {
             "type": "string"
           },
+          "service": {
+            "type": "string"
+          },
           "target": {
             "type": "string"
           }
@@ -6104,6 +6573,9 @@
       "input_schema": {
         "properties": {
           "project": {
+            "type": "string"
+          },
+          "service": {
             "type": "string"
           }
         },
@@ -6276,6 +6748,9 @@
             },
             "type": "array"
           },
+          "service": {
+            "type": "string"
+          },
           "sink": {
             "type": "string"
           },
@@ -6379,6 +6854,9 @@
           "project": {
             "type": "string"
           },
+          "service": {
+            "type": "string"
+          },
           "target": {
             "type": "string"
           }
@@ -6432,6 +6910,9 @@
           },
           "qualified_name": {
             "type": "string"
+          },
+          "service": {
+            "type": "string"
           }
         },
         "required": [
@@ -6459,6 +6940,9 @@
             "type": "string"
           },
           "project": {
+            "type": "string"
+          },
+          "service": {
             "type": "string"
           },
           "through_reexports": {
@@ -6675,6 +7159,9 @@
           },
           "project": {
             "type": "string"
+          },
+          "service": {
+            "type": "string"
           }
         },
         "required": [
@@ -6775,6 +7262,9 @@
             "type": "string"
           },
           "qualified_name": {
+            "type": "string"
+          },
+          "service": {
             "type": "string"
           }
         },
@@ -6893,6 +7383,9 @@
         "properties": {
           "project": {
             "type": "string"
+          },
+          "service": {
+            "type": "string"
           }
         },
         "required": [],
@@ -6994,6 +7487,9 @@
       "input_schema": {
         "properties": {
           "project": {
+            "type": "string"
+          },
+          "service": {
             "type": "string"
           },
           "target": {
@@ -7114,6 +7610,29 @@
       "needs_extra": "semantic"
     },
     {
+      "name": "services",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
       "name": "structural_replace",
       "input_schema": {
         "properties": {
@@ -7210,6 +7729,9 @@
           },
           "qualified_name": {
             "type": "string"
+          },
+          "service": {
+            "type": "string"
           }
         },
         "required": [
@@ -7231,6 +7753,9 @@
       "input_schema": {
         "properties": {
           "project": {
+            "type": "string"
+          },
+          "service": {
             "type": "string"
           }
         },
@@ -7261,11 +7786,63 @@
           },
           "qualified_name": {
             "type": "string"
+          },
+          "service": {
+            "type": "string"
           }
         },
         "required": [
           "qualified_name"
         ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "topology",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "unresolved_config",
+      "input_schema": {
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [],
         "type": "object"
       },
       "annotations": {
@@ -8254,6 +8831,18 @@
       "properties": "{qualified_name: string, name: string, project: string, path: string, start_line: int, data_type: string?, nullable: boolean?, is_primary_key: boolean?}"
     },
     {
+      "label": "Service",
+      "properties": "{qualified_name: string, name: string, project: string, environment: string, hostnames: list[string], ports: list[string], image: string?, build_context: string?, source: string, path: string, start_line: int}"
+    },
+    {
+      "label": "Environment",
+      "properties": "{qualified_name: string, name: string, project: string, source: string, path: string, start_line: int}"
+    },
+    {
+      "label": "ConfigKey",
+      "properties": "{qualified_name: string, key: string, kind: string, project: string, environment: string, origin: string?, path: string, start_line: int, has_value: boolean}"
+    },
+    {
       "label": "Section",
       "properties": "{qualified_name: string, name: string, heading_level: int, start_line: int, end_line: int, path: string, absolute_path: string}"
     },
@@ -8636,6 +9225,78 @@
       ],
       "targets": [
         "Resource"
+      ]
+    },
+    {
+      "type": "HAS_SERVICE",
+      "sources": [
+        "Project"
+      ],
+      "targets": [
+        "Service"
+      ]
+    },
+    {
+      "type": "HAS_ENVIRONMENT",
+      "sources": [
+        "Project"
+      ],
+      "targets": [
+        "Environment"
+      ]
+    },
+    {
+      "type": "HAS_CONFIG",
+      "sources": [
+        "Environment"
+      ],
+      "targets": [
+        "ConfigKey"
+      ]
+    },
+    {
+      "type": "DEPLOYS",
+      "sources": [
+        "Environment"
+      ],
+      "targets": [
+        "Service"
+      ]
+    },
+    {
+      "type": "BUILDS",
+      "sources": [
+        "Service"
+      ],
+      "targets": [
+        "Project"
+      ]
+    },
+    {
+      "type": "INJECTS",
+      "sources": [
+        "Service"
+      ],
+      "targets": [
+        "ConfigKey"
+      ]
+    },
+    {
+      "type": "DEFINES_ENV",
+      "sources": [
+        "ConfigKey"
+      ],
+      "targets": [
+        "Resource"
+      ]
+    },
+    {
+      "type": "MAY_REACH",
+      "sources": [
+        "Service"
+      ],
+      "targets": [
+        "Service"
       ]
     },
     {
@@ -9148,6 +9809,24 @@
           "name": "column",
           "number": 28,
           "type": "Column",
+          "repeated": false
+        },
+        {
+          "name": "service",
+          "number": 29,
+          "type": "Service",
+          "repeated": false
+        },
+        {
+          "name": "environment",
+          "number": 30,
+          "type": "Environment",
+          "repeated": false
+        },
+        {
+          "name": "config_key",
+          "number": 31,
+          "type": "ConfigKey",
           "repeated": false
         }
       ]
@@ -10027,6 +10706,177 @@
         {
           "name": "is_primary_key",
           "number": 8,
+          "type": "BOOL",
+          "repeated": false
+        }
+      ]
+    },
+    {
+      "name": "Service",
+      "fields": [
+        {
+          "name": "qualified_name",
+          "number": 1,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "name",
+          "number": 2,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "project",
+          "number": 3,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "environment",
+          "number": 4,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "hostnames",
+          "number": 5,
+          "type": "STRING",
+          "repeated": true
+        },
+        {
+          "name": "ports",
+          "number": 6,
+          "type": "STRING",
+          "repeated": true
+        },
+        {
+          "name": "image",
+          "number": 7,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "build_context",
+          "number": 8,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "source",
+          "number": 9,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "path",
+          "number": 10,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "start_line",
+          "number": 11,
+          "type": "INT32",
+          "repeated": false
+        }
+      ]
+    },
+    {
+      "name": "Environment",
+      "fields": [
+        {
+          "name": "qualified_name",
+          "number": 1,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "name",
+          "number": 2,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "project",
+          "number": 3,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "source",
+          "number": 4,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "path",
+          "number": 5,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "start_line",
+          "number": 6,
+          "type": "INT32",
+          "repeated": false
+        }
+      ]
+    },
+    {
+      "name": "ConfigKey",
+      "fields": [
+        {
+          "name": "qualified_name",
+          "number": 1,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "key",
+          "number": 2,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "kind",
+          "number": 3,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "project",
+          "number": 4,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "environment",
+          "number": 5,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "origin",
+          "number": 6,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "path",
+          "number": 7,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "start_line",
+          "number": 8,
+          "type": "INT32",
+          "repeated": false
+        },
+        {
+          "name": "has_value",
+          "number": 9,
           "type": "BOOL",
           "repeated": false
         }
@@ -10938,7 +11788,15 @@
         "WRITES_TABLE": 43,
         "READS_COLUMN": 44,
         "WRITES_COLUMN": 45,
-        "SAME_TABLE": 46
+        "SAME_TABLE": 46,
+        "HAS_SERVICE": 47,
+        "HAS_ENVIRONMENT": 48,
+        "HAS_CONFIG": 49,
+        "DEPLOYS": 50,
+        "BUILDS": 51,
+        "INJECTS": 52,
+        "DEFINES_ENV": 53,
+        "MAY_REACH": 54
       }
     }
   ],

@@ -1,0 +1,111 @@
+"""Deployment facts. No configuration value crosses the parser boundary."""
+
+from __future__ import annotations
+
+import posixpath
+import re
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import NamedTuple
+
+DYNAMIC = "<dynamic>"
+DEFAULT_NAMESPACE = "default"
+_KEY = re.compile(r"[-a-zA-Z0-9_.]{1,253}")
+_IMAGE = re.compile(r"[-a-zA-Z0-9_.:/]+(?:@sha256:[0-9a-fA-F]{64})?")
+
+
+class Source(StrEnum):
+    COMPOSE = "compose"
+    K8S = "k8s"
+    HELM = "helm"
+    DOTENV = "dotenv"
+    DOCKERFILE = "dockerfile"
+    CI = "ci"
+
+
+class Kind(StrEnum):
+    ENV = "env"
+    CONFIG_MAP = "configmap"
+    SECRET = "secret"
+    HELM_VALUE = "helm_value"
+    DOCKERFILE = "dockerfile"
+    CI = "ci"
+
+
+def name(text: str) -> str:
+    return text if _KEY.fullmatch(text) else DYNAMIC
+
+
+def image_name(text: str) -> str:
+    return text if _IMAGE.fullmatch(text) else ""
+
+
+def relative(path: str, value: str) -> str:
+    if (
+        not value
+        or value.startswith(("/", "~"))
+        or any(s in value for s in ("$", "{", ":", "\\"))
+    ):
+        return ""
+    return posixpath.normpath(posixpath.join(posixpath.dirname(path), value))
+
+
+class Environment(NamedTuple):
+    name: str
+    source: Source
+    path: str
+    line: int
+
+
+class Config(NamedTuple):
+    environment: str
+    key: str
+    kind: Kind
+    path: str
+    line: int
+    has_value: bool
+    origin: str = ""
+
+
+type Identity = tuple[str, str]
+
+
+@dataclass(slots=True)
+class Service:
+    environment: str
+    name: str
+    source: Source
+    path: str
+    line: int
+    image: str = ""
+    build_context: str = ""
+    hostnames: set[str] = field(default_factory=set)
+    ports: set[str] = field(default_factory=set)
+    injections: dict[str, Config] = field(default_factory=dict)
+
+    @property
+    def identity(self) -> Identity:
+        return self.environment, self.name
+
+
+class Route(NamedTuple):
+    caller: Identity
+    target: Identity
+    via: str
+
+
+@dataclass(slots=True)
+class Plan:
+    environments: dict[str, Environment] = field(default_factory=dict)
+    services: dict[Identity, Service] = field(default_factory=dict)
+    keys: set[Config] = field(default_factory=set)
+    routes: set[Route] = field(default_factory=set)
+
+    def environment(self, source: Source, scope: str, path: str, line: int = 1) -> str:
+        key = f"{source}:{scope}"
+        self.environments.setdefault(key, Environment(key, source, path, line))
+        return key
+
+    def service(self, service: Service) -> None:
+        self.services[service.identity] = service
+        self.keys.update(service.injections.values())
