@@ -34,14 +34,8 @@ E	CALLS	Function	"ky.source.core.Ky.Ky.create.function_"	Method	"ky.source.core.
 E	CALLS	Function	"ky.source.core.Ky.Ky.create.function_"	Method	"ky.source.core.Ky.Ky._fetch"	{"arg_count":0,"col":27,"end_col":35,"end_line":38,"kwarg_names":[],"line":38,"resolution":"exact"}
 E	CALLS	Function	"ky.source.core.Ky.Ky.create.function_"	Method	"ky.source.core.Ky.Ky._stream"	{"arg_count":2,"col":14,"end_col":71,"end_line":77,"kwarg_names":[],"line":77,"resolution":"exact"}
 E	CALLS	Function	"ky.source.core.Ky.Ky.create.function_"	Method	"ky.source.errors.HTTPError.HTTPError.constructor"	{"arg_count":3,"col":16,"end_col":85,"end_line":56,"kwarg_names":[],"line":56,"resolution":"exact"}
-E	CALLS	Function	"ky.source.index.createInstance"	Function	"ky.source.index.createInstance"	{"arg_count":1,"col":49,"end_col":94,"end_line":19,"kwarg_names":[],"line":19,"resolution":"exact"}
-E	CALLS	Function	"ky.source.index.createInstance"	Function	"ky.source.index.createInstance"	{"arg_count":1,"col":9,"end_col":64,"end_line":25,"kwarg_names":[],"line":25,"resolution":"exact"}
-E	CALLS	Function	"ky.source.index.createInstance"	Function	"ky.source.utils.merge.validateAndMerge"	{"arg_count":1,"col":64,"end_col":93,"end_line":19,"kwarg_names":[],"line":19,"resolution":"exact"}
-E	CALLS	Function	"ky.source.index.createInstance"	Function	"ky.source.utils.merge.validateAndMerge"	{"arg_count":2,"col":24,"end_col":63,"end_line":25,"kwarg_names":[],"line":25,"resolution":"exact"}
-E	CALLS	Function	"ky.source.index.createInstance"	Function	"ky.source.utils.merge.validateAndMerge"	{"arg_count":2,"col":96,"end_col":131,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
 E	CALLS	Function	"ky.source.index.createInstance"	Function	"ky.source.utils.merge.validateAndMerge"	{"arg_count":3,"col":69,"end_col":114,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
 E	CALLS	Function	"ky.source.index.createInstance"	Method	"ky.source.core.Ky.Ky.create"	{"arg_count":2,"col":55,"end_col":115,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
-E	CALLS	Function	"ky.source.index.createInstance"	Method	"ky.source.core.Ky.Ky.create"	{"arg_count":2,"col":82,"end_col":132,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
 E	CALLS	Function	"ky.source.index.createInstance.create"	Function	"ky.source.index.createInstance"	{"arg_count":1,"col":49,"end_col":94,"end_line":19,"kwarg_names":[],"line":19,"resolution":"exact"}
 E	CALLS	Function	"ky.source.index.createInstance.create"	Function	"ky.source.utils.merge.validateAndMerge"	{"arg_count":1,"col":64,"end_col":93,"end_line":19,"kwarg_names":[],"line":19,"resolution":"exact"}
 E	CALLS	Function	"ky.source.index.createInstance.extend"	Function	"ky.source.index.createInstance"	{"arg_count":1,"col":9,"end_col":64,"end_line":25,"kwarg_names":[],"line":25,"resolution":"exact"}

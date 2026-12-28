@@ -7,7 +7,7 @@ status: 0
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1229,
+  "used_tokens": 982,
   "pieces": [
     {
       "qualified_name": "ky.source.index.createInstance",
@@ -41,39 +41,6 @@ status: 0
       "why_included": "direct caller: the call line",
       "source": "const ky = createInstance();",
       "tokens": 71
-    },
-    {
-      "qualified_name": "ky.source.index.createInstance",
-      "file": "source/index.ts",
-      "span": [
-        19,
-        19
-      ],
-      "why_included": "direct caller: the call line",
-      "source": "ky.create = (newDefaults?: Partial<Options>) => createInstance(validateAndMerge(newDefaults));",
-      "tokens": 87
-    },
-    {
-      "qualified_name": "ky.source.index.createInstance",
-      "file": "source/index.ts",
-      "span": [
-        25,
-        25
-      ],
-      "why_included": "direct caller: the call line",
-      "source": "return createInstance(validateAndMerge(defaults, newDefaults));",
-      "tokens": 79
-    },
-    {
-      "qualified_name": "ky.source.index.createInstance",
-      "file": "source/index.ts",
-      "span": [
-        10,
-        10
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "const createInstance = (defaults?: Partial<Options>): KyInstance => {",
-      "tokens": 81
     },
     {
       "qualified_name": "ky.source.index.createInstance.create",

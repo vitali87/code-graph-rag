@@ -7,7 +7,7 @@ status: 0
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1264,
+  "used_tokens": 1156,
   "pieces": [
     {
       "qualified_name": "zustand.src.react.createImpl",
@@ -30,17 +30,6 @@ status: 0
       "why_included": "direct caller: the call line",
       "source": "createState ? createImpl(createState) : createImpl) as Create",
       "tokens": 82
-    },
-    {
-      "qualified_name": "zustand.src.react.useStore",
-      "file": "src/react.ts",
-      "span": [
-        26,
-        26
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "export function useStore<TState, StateSlice>(\n  api: ReadonlyStoreApi<TState>,\n  selector: (state: TState) => StateSlice = identity as any,",
-      "tokens": 108
     },
     {
       "qualified_name": "zustand.src.vanilla.StateCreator",
