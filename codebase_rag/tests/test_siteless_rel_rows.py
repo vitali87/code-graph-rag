@@ -37,7 +37,7 @@ _HEURISTIC: PropertyDict = {
 }
 _EXACT: PropertyDict = {cs.KEY_RESOLUTION: cs.EdgeResolution.EXACT.value}
 
-# `obj.inner()` binds to `make.inner` by name only, and calling the closure
+# The bare `inner()` binds to `make.inner` by name only. Calling the closure
 # `make()` returns writes a site-less `exact` row for the same pair. The
 # issue's fixture returned the closure instead, which writes no CALLS row
 # since #2966; an alias call still writes one.
@@ -51,6 +51,7 @@ _FACTORY_ALIAS_CALL = (
     "def use(obj):\n"
     "    f = make()\n"
     "    f()\n"
+    "    inner()\n"
     "    obj.inner()\n"
 )
 
@@ -255,7 +256,8 @@ def test_the_graph_and_the_index_keep_the_same_calls(tmp_path: Path) -> None:
     index = _index_calls(root, out)
 
     pair = ("tiny.app.use", "tiny.app.make.inner")
-    # The guessed `obj.inner()` keeps its own resolution in both sinks.
+    # The guessed `inner()` keeps its own resolution in both sinks.
+    # `obj.inner()` on line 11 cannot reach the unrelated closure (#3313).
     assert (*pair, 10, "heuristic") in graph
     assert {e for e in graph if e[:2] == pair} == {
         (*pair, 10, "heuristic"),

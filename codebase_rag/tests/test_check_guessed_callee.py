@@ -45,9 +45,14 @@ def _fetch(store: _StatefulIngestor) -> QueryFn:
 
 
 @pytest.fixture
-def indexed(temp_repo: Path) -> Indexed:
+def indexed(temp_repo: Path, request: pytest.FixtureRequest) -> Indexed:
     root = temp_repo / PROJECT
-    for rel, text in FILES.items():
+    files = dict(FILES)
+    if getattr(request, "param", None) == "method":
+        files["tests/helpers.py"] = (
+            "class Stack:\n    def pop(self):\n        return None\n"
+        )
+    for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text)
     store = _StatefulIngestor()
@@ -88,8 +93,16 @@ def test_a_comment_only_edit_finds_nothing_against_a_guessed_callee(
     assert finding["callee"] == f"{PROJECT}.lib.one"
 
 
-def test_a_guessed_site_of_a_changed_signature_is_unknown(indexed: Indexed) -> None:
+def test_a_member_call_does_not_target_a_free_function(indexed: Indexed) -> None:
     delta = _edit(indexed, "tests/helpers.py", "def pop():", "def pop(key):")
+    (change,) = delta["signature_changes"]
+    assert not change["sites"]
+    assert not has_findings(delta)
+
+
+@pytest.mark.parametrize("indexed", ["method"], indirect=True)
+def test_a_guessed_site_of_a_changed_signature_is_unknown(indexed: Indexed) -> None:
+    delta = _edit(indexed, "tests/helpers.py", "def pop(self):", "def pop(self, key):")
 
     (change,) = delta["signature_changes"]
     (site,) = change["sites"]

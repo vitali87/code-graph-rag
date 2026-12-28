@@ -6559,6 +6559,41 @@ class CallResolver:
         )
         return True
 
+    def _python_imported_functions(
+        self,
+        call_name: str,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+    ) -> set[str]:
+        # The import pass can leave a script's sibling import bare or keep
+        # only the last arm of an ImportError fallback. Require a real module
+        # binding before admitting any free function to the heuristic lookup.
+        head, _, member = call_name.partition(cs.SEPARATOR_DOT)
+        if not member.isidentifier() or head in (local_var_types or {}):
+            return set()
+        imports = self.import_processor.import_mapping.get(module_qn, {})
+        if not (target := imports.get(head)):
+            return set()
+        rebinds = self.import_processor.python_import_rebinds.get(module_qn, {})
+        root = module_qn.partition(cs.SEPARATOR_DOT)[0]
+        package = self._parent_qn(module_qn)
+        modules = self.type_inference.module_qn_to_file_path
+        functions: set[str] = set()
+        for bound in {target, *rebinds.get(head, ())}:
+            owners = (
+                (bound,)
+                if bound in modules
+                else (f"{package}.{bound}", f"{root}.{bound}")
+            )
+            for owner in owners:
+                if owner not in modules:
+                    continue
+                qn = self._follow_python_reexports(f"{owner}.{member}")
+                if qn and self.function_registry.get(qn) == cs.NodeLabel.FUNCTION:
+                    functions.add(qn)
+                break
+        return functions
+
     def _import_target_is_external(
         self, target: str, call_name: str, module_qn: str
     ) -> bool:
@@ -10476,6 +10511,36 @@ class CallResolver:
                 for qn in possible_matches
                 if self.function_registry[qn] == cs.NodeLabel.METHOD.value
             ]
+        if search_name == call_name:
+            return possible_matches
+        return self._member_syntax_matches(
+            possible_matches, call_name, module_qn, language, local_var_types
+        )
+
+    def _member_syntax_matches(
+        self,
+        possible_matches: list[str],
+        call_name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+        local_var_types: dict[str, str] | None,
+    ) -> list[str]:
+        """The candidates a Python attribute or a Lua field can name."""
+        # Pre-passes can omit the language and share the call scan's cache.
+        member_language = language or self._module_language(module_qn)
+        if member_language == cs.SupportedLanguage.PYTHON:
+            imported = self._python_imported_functions(
+                call_name, module_qn, local_var_types
+            )
+            return [qn for qn in possible_matches if qn in imported] or [
+                qn
+                for qn in possible_matches
+                if self.function_registry[qn] != cs.NodeLabel.FUNCTION
+            ]
+        if member_language == cs.SupportedLanguage.LUA and lua_utils.split_member_call(
+            call_name
+        ):
+            return [qn for qn in possible_matches if self._lua_table_candidate(qn)]
         return possible_matches
 
     def _rust_prefer_imported(
@@ -10908,6 +10973,13 @@ class CallResolver:
         ):
             return result
 
+        # Imports and concrete Lua tables were probed above. Neither a
+        # Python attribute nor a Lua field looks up a local function by name.
+        if (language or self._module_language(module_qn)) in (
+            cs.SupportedLanguage.PYTHON,
+            cs.SupportedLanguage.LUA,
+        ):
+            return None
         # A JS/TS dotted call binds to a same-module free function ONLY through
         # a module-ish receiver (`exports.render()`, `this.render()` in the
         # CommonJS/prototype pattern). An ordinary identifier receiver
@@ -11435,6 +11507,19 @@ class CallResolver:
                 return result
         return self._try_resolve_package_member(
             imported_qn, member, cs.SupportedLanguage.LUA
+        )
+
+    def _lua_table_candidate(self, qn: str) -> bool:
+        # A table member is M:run or M.run below the file. A local
+        # function in that chunk is no candidate for stream.run().
+        if cs.LUA_METHOD_SEPARATOR in qn:
+            return True
+        owner = self._parent_qn(qn)
+        module = module_qn_for_entity(qn, self.type_inference.module_qn_to_file_path)
+        return bool(
+            module
+            and owner != module
+            and self.function_registry.get(owner) != cs.NodeLabel.FUNCTION
         )
 
     def _try_resolve_lua_same_module_member(
