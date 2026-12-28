@@ -117,27 +117,34 @@ def is_module_return_value(func_node: Node) -> bool:
     module's API (issue #2578). A function nested in such an entry's body
     is not part of the value; it exists only once the entry runs.
     """
-    return is_chunk_return_list(_value_list(func_node))
-
-
-def _value_list(func_node: Node) -> Node | None:
     value = func_node
     while value.parent is not None and value.parent.type in _VALUE_PART_TYPES:
         value = value.parent
-    return value.parent
+    return is_chunk_return_list(value.parent)
 
 
-def returning_function(func_node: Node) -> Node | None:
-    """The factory handing this closure back, including inside a returned table."""
-    values = _value_list(func_node)
-    if values is None or values.type != cs.TS_LUA_EXPRESSION_LIST:
-        return None
-    parent = values.parent
-    if parent is None or parent.type != cs.TS_RETURN_STATEMENT:
-        return None
-    while parent is not None and parent.type not in cs.SPEC_LUA_FUNCTION_TYPES:
-        parent = parent.parent
-    return parent
+def called_closure(call: Node) -> Node | None:
+    """The function `(function() ... end)()` runs where it is written."""
+    callee = unparenthesized(call.child_by_field_name(cs.FIELD_NAME))
+    if callee is not None and callee.type == cs.TS_LUA_FUNCTION_DEFINITION:
+        return callee
+    return None
+
+
+def value_operands(node: Node) -> list[Node] | None:
+    """The values a table or an `and`/`or` hands on, or None for any other
+    value: `{ run = f, g }` holds `f` and `g`, and `cb or f` is either."""
+    if node.type == cs.TS_LUA_TABLE_CONSTRUCTOR:
+        return [
+            value
+            for field in node.named_children
+            if (value := field.child_by_field_name(cs.FIELD_VALUE)) is not None
+        ]
+    if node.type == cs.TS_BINARY_EXPRESSION and any(
+        child.type in cs.LUA_SHORT_CIRCUIT_OPERATORS for child in node.children
+    ):
+        return list(node.named_children)
+    return None
 
 
 def is_chunk_return_list(node: Node | None) -> bool:

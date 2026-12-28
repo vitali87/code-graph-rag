@@ -483,3 +483,42 @@ def test_lua_member_lookups_skip_free_functions(tmp_path: Path) -> None:
     assert calls.get(("views.real", "views.close")) == "exact"
     assert calls.get(("views.M.dispatch", "views.M.flushTable")) == "exact"
     assert calls.get(("views.M.untyped", "views.M.flushTable")) == "heuristic"
+
+
+def test_a_returned_lua_table_offers_its_own_functions(tmp_path: Path) -> None:
+    parsers, queries = load_parsers()
+    if cs.SupportedLanguage.LUA not in parsers:
+        pytest.skip("lua parser not available")
+    root = tmp_path / "luaret"
+    root.mkdir()
+    (root / "plugin.lua").write_text(
+        """local function named() end
+local function hidden() end
+function global() hidden() end
+return { setup = function() end, named = named }
+""",
+        encoding="utf-8",
+    )
+    caller = """local M = {}
+function M.start(value)
+  value.setup()
+  value.named()
+  value.hidden()
+  value.global()
+end
+return M
+"""
+    (root / "main.lua").write_text(caller, encoding="utf-8")
+    store = _StatefulIngestor()
+
+    def sync(force: bool) -> set[str]:
+        GraphUpdater(
+            ingestor=store, repo_path=root, parsers=parsers, queries=queries
+        ).run(force=force)
+        return _stored_calls(store, "luaret.main.M.start")
+
+    expected = {"luaret.plugin.setup", "luaret.plugin.named"}
+    assert sync(force=True) == expected
+    # The caller alone is read again; the table's file comes from the graph.
+    (root / "main.lua").write_text(caller + "-- touched\n", encoding="utf-8")
+    assert sync(force=False) == expected

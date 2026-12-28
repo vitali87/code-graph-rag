@@ -444,7 +444,10 @@ class _ImportMapWalk:
         return None, branch_cut
 
 
-_MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.LEAN}
+_MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {
+    cs.SupportedLanguage.LEAN,
+    cs.SupportedLanguage.LUA,
+}
 
 
 def mark_js_ts_module_private(
@@ -457,7 +460,8 @@ def mark_js_ts_module_private(
     # in follow_reexports must tell a private declaration from an exported
     # one; the flag the node already carries is recorded where it can ask.
     # A Lean `private` declaration is likewise its own file's alone, which
-    # a name written in another file must not resolve to (issue #3838).
+    # a name written in another file must not resolve to (issue #3838). And a
+    # Lua chunk hands `require` only the value it returns.
     if language in _MODULE_PRIVATE_LANGUAGES and not is_exported:
         function_registry.mark_module_private(qualified_name)
 

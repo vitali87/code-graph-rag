@@ -5281,23 +5281,6 @@ class CallProcessor:
             and self._recorded_caller(func_node, module_qn) is None
         )
 
-    def _record_lua_factory_reference(self, func_node: Node, module_qn: str) -> None:
-        # A returned callback owns its body. Keep the reference from the
-        # enclosing function that makes it reachable.
-        factory = lua_utils.returning_function(func_node)
-        if (
-            factory is None
-            or (owner := self._recorded_caller(factory, module_qn)) is None
-        ):
-            return
-        self._emit_inline_arg_function_ref(
-            func_node,
-            (owner.label, cs.KEY_QUALIFIED_NAME, owner.qualified_name),
-            self._emit_rel,
-            owner.qualified_name,
-            module_qn=module_qn,
-        )
-
     def _bound_method_caller(
         self,
         func_node: Node,
@@ -5330,8 +5313,6 @@ class CallProcessor:
         caller_label: str
         container_qn: str | None = None
         if loc := self._recorded_caller(func_node, module_qn):
-            if language == cs.SupportedLanguage.LUA:
-                self._record_lua_factory_reference(func_node, module_qn)
             caller_qn, caller_label, container_qn = (
                 loc.qualified_name,
                 loc.label,
@@ -7913,13 +7894,23 @@ class CallProcessor:
         # A function handed back bare (`return defaultUsageFunc`) is a first-class
         # value invoked by whoever receives it, never by a visible call; Go leans
         # on this for factories/getters (cobra's getUsageFunc), Python on returned
-        # bound methods (django GEOSCoordSeq `return self._get_point_2d`).
+        # bound methods (django GEOSCoordSeq `return self._get_point_2d`). A Lua
+        # closure owns its body's calls, so its factory needs the edge too; what
+        # a chunk returns is its API, which nothing in the file uses.
         # Reference it so the returned function is reachable. These languages share
         # the `return_statement` node type, and the emit path resolves bare names
         # and self-attributes alike.
-        if language in _JS_TS_LANGUAGES or language in (
-            cs.SupportedLanguage.GO,
-            cs.SupportedLanguage.PYTHON,
+        if (
+            language in _JS_TS_LANGUAGES
+            or language
+            in (
+                cs.SupportedLanguage.GO,
+                cs.SupportedLanguage.PYTHON,
+            )
+            or (
+                language == cs.SupportedLanguage.LUA
+                and caller_type != cs.NodeLabel.MODULE
+            )
         ):
             self._ingest_returned_function_references(
                 caller_node,
@@ -8259,6 +8250,18 @@ class CallProcessor:
             node.child_by_field_name(cs.FIELD_RIGHT),
         )
 
+    def _ingest_lua_closure_call(self, ctx: _CallScanContext, call_node: Node) -> bool:
+        """Bind `(function() ... end)()` to the closure it runs."""
+        if (
+            ctx.language != cs.SupportedLanguage.LUA
+            or (closure := lua_utils.called_closure(call_node)) is None
+            or (owner := self._recorded_caller(closure, ctx.module_qn)) is None
+        ):
+            return False
+        self._emit_callee_target(ctx, owner.label, owner.qualified_name)
+        self._reference_arguments(ctx, call_node)
+        return True
+
     def _ingest_nameless_call(self, ctx: _CallScanContext, call_node: Node) -> bool:
         """Bind a call the name lookup must not see; True when it was bound."""
         if ctx.is_java and call_node.type == cs.TS_JAVA_METHOD_REFERENCE:
@@ -8371,6 +8374,7 @@ class CallProcessor:
             self._ingest_pointer_call(ctx, call_node)
             or self._ingest_operator(ctx, call_node)
             or self._ingest_nameless_call(ctx, call_node)
+            or self._ingest_lua_closure_call(ctx, call_node)
         ):
             return
         call_name = self._scan_call_name(ctx, call_node)
@@ -14129,7 +14133,11 @@ class CallProcessor:
                 and _python_collection_owns_value(node)
             ):
                 continue
-            children = _first_class_value_children(node, is_dart, is_js_ts)
+            children = (
+                lua_utils.value_operands(node)
+                if language == cs.SupportedLanguage.LUA
+                else None
+            ) or _first_class_value_children(node, is_dart, is_js_ts)
             if children is None:
                 out.append(node)
             else:
@@ -15704,6 +15712,15 @@ class CallProcessor:
         if language == cs.SupportedLanguage.PYTHON:
             if self._resolver.function_registry.is_property(target):
                 return True
+        elif language == cs.SupportedLanguage.LUA:
+            # `register(run)` hands over what the call is about. A table or a
+            # `return` holds mostly plain values, so a guess is no evidence.
+            holder = argument.parent if argument is not None else None
+            return (
+                holder is not None
+                and holder.type != cs.TS_ARGUMENTS
+                and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+            )
         elif language not in _JS_TS_LANGUAGES:
             return False
         if self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC:
