@@ -7,7 +7,7 @@ import errno
 import os
 import sys
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Protocol
 
@@ -76,6 +76,20 @@ _FILE_ATTRIBUTE_NORMAL = 0x00000080
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
 _FILE_TYPE_DISK = 0x0001
 _FILE_DISPOSITION_INFO = 4
+_FILE_RENAME_INFORMATION = 10
+_FILE_RENAME_INFORMATION_EX = 65
+_FILE_RENAME_REPLACE_IF_EXISTS = 0x00000001
+_FILE_RENAME_POSIX_SEMANTICS = 0x00000002
+# Only the first request replaces a file another program has open, where that
+# program shares it for deletion. A file system without it (FAT, some network
+# shares) or an older Windows refuses it.
+_RENAME_REQUESTS = (
+    (
+        _FILE_RENAME_INFORMATION_EX,
+        _FILE_RENAME_REPLACE_IF_EXISTS | _FILE_RENAME_POSIX_SEMANTICS,
+    ),
+    (_FILE_RENAME_INFORMATION, _FILE_RENAME_REPLACE_IF_EXISTS),
+)
 
 _STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
 _STATUS_OBJECT_NAME_COLLISION = 0xC0000035
@@ -144,6 +158,30 @@ class _ByHandleFileInformation(ctypes.Structure):
     ]
 
 
+def _rename_information(parent_handle: int, name: str, flags: int) -> ctypes.Structure:
+    """`FILE_RENAME_INFORMATION`: take `name` in the folder `parent_handle`.
+
+    The older request has a boolean, `ReplaceIfExists`, in place of `Flags`.
+    """
+    units = memoryview(name.encode("utf-16-le")).cast("H").tolist()
+
+    class _FileRenameInformation(ctypes.Structure):
+        _fields_ = [
+            ("Flags", ctypes.c_uint32),
+            ("RootDirectory", ctypes.c_void_p),
+            ("FileNameLength", ctypes.c_uint32),
+            ("FileName", ctypes.c_uint16 * (len(units) + 1)),
+        ]
+
+    info = _FileRenameInformation(
+        Flags=flags,
+        RootDirectory=parent_handle,
+        FileNameLength=2 * len(units),
+    )
+    info.FileName[: len(units)] = units
+    return info
+
+
 class _WinHandleOps(Protocol):
     def open_anchor(self, anchor_path: str) -> int: ...
 
@@ -168,6 +206,10 @@ class _WinHandleOps(Protocol):
     def open_osfhandle(self, handle: int, crt_flags: int) -> int: ...
 
     def mark_delete(self, handle: int, path_for_error: str) -> None: ...
+
+    def rename_over(
+        self, handle: int, parent_handle: int, name: str, path_for_error: str
+    ) -> None: ...
 
 
 def _extended_anchor(anchor: str) -> str:
@@ -270,6 +312,14 @@ class _NativeWinOps:
             ctypes.c_uint32,
         ]
         ntdll.NtCreateFile.restype = ctypes.c_uint32
+        ntdll.NtSetInformationFile.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(_IoStatusBlock),
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        ntdll.NtSetInformationFile.restype = ctypes.c_uint32
         ntdll.RtlNtStatusToDosError.argtypes = [ctypes.c_uint32]
         ntdll.RtlNtStatusToDosError.restype = ctypes.c_uint32
 
@@ -377,6 +427,27 @@ class _NativeWinOps:
             raise _raise_last_win_error(
                 "SetFileInformationByHandle failed", path_for_error
             )
+
+    def rename_over(
+        self, handle: int, parent_handle: int, name: str, path_for_error: str
+    ) -> None:
+        status = 0
+        for information_class, flags in _RENAME_REQUESTS:
+            info = _rename_information(parent_handle, name, flags)
+            io_status = _IoStatusBlock()
+            status = int(
+                self._ntdll.NtSetInformationFile(
+                    ctypes.c_void_p(handle),
+                    ctypes.byref(io_status),
+                    ctypes.byref(info),
+                    ctypes.sizeof(info),
+                    information_class,
+                )
+            )
+            if status < _STATUS_HIGH_BIT:
+                return
+        dos_err = int(self._ntdll.RtlNtStatusToDosError(status))
+        raise _ntstatus_to_exception(status, path_for_error, dos_err)
 
 
 _CACHED_OPS: _WinHandleOps | None = None
@@ -615,4 +686,95 @@ def unlink_confined_windows(
     finally:
         if leaf_handle is not None:
             active_ops.close_handle(leaf_handle)
+        active_ops.close_handle(parent)
+
+
+def _delete_name(
+    ops: _WinHandleOps, parent: int, name: str, path_for_error: str
+) -> None:
+    """Delete the file or link `name` itself, if there is one."""
+    try:
+        handle = ops.nt_open_relative(
+            parent,
+            name,
+            _DELETE_ACCESS,
+            _FILE_OPEN,
+            _LEAF_OPEN_OPTIONS,
+            path_for_error,
+        )
+    except FileNotFoundError:
+        return
+    try:
+        ops.mark_delete(handle, path_for_error)
+    finally:
+        ops.close_handle(handle)
+
+
+def _write_and_close(
+    ops: _WinHandleOps, handle: int, content: bytes, path_for_error: str
+) -> None:
+    try:
+        _require_regular_disk_file(ops, handle, path_for_error)
+        descriptor = ops.open_osfhandle(handle, _access_and_crt_flags(os.O_WRONLY)[1])
+    except BaseException:
+        ops.close_handle(handle)
+        raise
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(content)
+
+
+def replace_confined_windows(
+    root: Path,
+    expected_root_id: RootIdentity,
+    parts: tuple[str, ...],
+    path_for_error: str,
+    content: bytes,
+    temp: str,
+    *,
+    ops: _WinHandleOps | None = None,
+) -> None:
+    """Rename a new file holding `content` over `parts` under `root`, without
+    following reparse points. Missing parent folders are created. The new file
+    is `temp` until then, which must be a name no file has."""
+    active_ops = ops if ops is not None else _get_win_ops()
+    parent, identity = _walk_root_handle(root, active_ops)
+    try:
+        if identity != expected_root_id:
+            raise PermissionError(errno.EACCES, _ERR_ROOT_CHANGED, str(root))
+        for component in parts[:-1]:
+            child = _step_child_dir(active_ops, parent, component, True, path_for_error)
+            active_ops.close_handle(parent)
+            parent = child
+        leaf = parts[-1]
+        _validate_component(leaf, path_for_error)
+        # Outside the `try`: a file that already has the name is not cgr's to
+        # delete.
+        created = active_ops.nt_open_relative(
+            parent,
+            temp,
+            _WRITE_ACCESS,
+            _FILE_CREATE,
+            _LEAF_OPEN_OPTIONS,
+            path_for_error,
+        )
+        try:
+            _write_and_close(active_ops, created, content, path_for_error)
+            handle = active_ops.nt_open_relative(
+                parent,
+                temp,
+                _DELETE_ACCESS,
+                _FILE_OPEN,
+                _LEAF_OPEN_OPTIONS,
+                path_for_error,
+            )
+            try:
+                _require_regular_disk_file(active_ops, handle, path_for_error)
+                active_ops.rename_over(handle, parent, leaf, path_for_error)
+            finally:
+                active_ops.close_handle(handle)
+        except BaseException:
+            with suppress(OSError):
+                _delete_name(active_ops, parent, temp, path_for_error)
+            raise
+    finally:
         active_ops.close_handle(parent)

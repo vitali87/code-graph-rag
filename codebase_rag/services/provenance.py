@@ -28,6 +28,7 @@ import codec.schema_pb2 as pb
 
 from .. import constants as cs
 from ..language_spec import get_language_spec
+from ..project_git import project_git
 from ..utils.path_utils import separator_free_project_name
 
 type JsonDict = dict[str, object]
@@ -76,8 +77,11 @@ def _codec_schema_sha256() -> str | None:
 
 def _git_line(repo_path: Path, *args: str) -> str | None:
     try:
+        command, env = project_git(repo_path, *args)
         proc = subprocess.run(
-            ["git", "-C", str(repo_path), *args],
+            command,
+            cwd=repo_path,
+            env=env,
             capture_output=True,
             text=True,
             encoding=cs.ENCODING_UTF8,

@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from ... import constants as cs
 from ... import logs as ls
-from ...config import settings
+from ...config import operator_cgr_home, settings
 from ...utils.path_utils import (
     is_regular_file,
     is_symlink_entry,
@@ -266,6 +266,10 @@ def _cache_key(
     return digest.hexdigest()
 
 
+def _cache() -> Path:
+    return (operator_cgr_home() / _CACHE).resolve()
+
+
 def _workspace_facts(
     repo: Path, workspace: Path, sources: Mapping[str, bytes]
 ) -> SemanticFacts:
@@ -276,7 +280,7 @@ def _workspace_facts(
         raise FileNotFoundError(_ANALYZER)
     prefix = workspace.relative_to(repo).as_posix()
     directory = hashlib.sha256(str(workspace).encode()).hexdigest()
-    cache = (settings.CGR_HOME.expanduser() / _CACHE / directory).resolve()
+    cache = _cache() / directory
     if cache.is_relative_to(repo):
         raise ValueError(cache)
     cache.mkdir(parents=True, exist_ok=True)

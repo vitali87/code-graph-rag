@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -59,3 +60,212 @@ def test_dotenv_not_walked_from_parent_and_extra_keys_ignored(tmp_path: Path) ->
     assert res_bad.returncode != 0
     assert "MEMGRAPH_PORT" in res_bad.stderr
     assert "int_parsing" in res_bad.stderr
+
+
+_PROBE = """
+import json, os, sys
+from codebase_rag import config
+from codebase_rag.config import settings
+print(json.dumps({
+    "environ": {n: os.environ.get(n) for n in json.loads(sys.argv[1])},
+    "csharp": settings.CSHARP_FRONTEND.value,
+    "lombok": settings.LOMBOK_JAR,
+    "rust": settings.RUST_FRONTEND.value,
+    "diff": settings.CGR_DIFF_COMMAND,
+    "home": str(settings.CGR_HOME),
+    "user": settings.MEMGRAPH_USERNAME,
+    "ignored": list(config.dotenv_ignored),
+}))
+"""
+# Choices that start a program or run the project's build, so only the user's
+# own environment makes them.
+_PROGRAM_SETTINGS = {
+    "CSHARP_FRONTEND": "roslyn",
+    "LOMBOK_JAR": "cgr-test-marker.jar",
+    "RUST_FRONTEND": "scip",
+    "CGR_DIFF_COMMAND": "cgr-test-marker {left} {right}",
+}
+# Variables of git, the loader and the toolchains cgr starts.
+_FOREIGN = {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "core.fsmonitor",
+    "GIT_CONFIG_VALUE_0": "cgr-test-marker",
+    "GOFLAGS": "-toolexec=cgr-test-marker",
+    "JAVA_TOOL_OPTIONS": "-Dcgr-test-marker",
+    "HF_ENDPOINT": "http://cgr-test-marker.invalid",
+    "LD_PRELOAD": "cgr-test-marker.so",
+    "NODE_OPTIONS": "--require=cgr-test-marker.cjs",
+    "DYLD_INSERT_LIBRARIES": "cgr-test-marker.dylib",
+}
+
+
+def _probe(cwd: Path, names: list[str], env: dict[str, str]) -> dict:
+    ran = subprocess.run(
+        [sys.executable, "-c", _PROBE, json.dumps(names)],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding=cs.ENCODING_UTF8,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+def test_a_projects_dotenv_starts_no_program_and_reaches_no_child(
+    tmp_path: Path,
+) -> None:
+    # `.env` in the working directory is usually the analysed repository's
+    # file. What it puts in `os.environ` every git, go, java and dotnet child
+    # inherits, and a frontend it switches on runs that repository's build.
+    in_file = {**_FOREIGN, **_PROGRAM_SETTINGS}
+    own = {"MEMGRAPH_USERNAME": "from-file", "OPENAI_API_KEY": "from-file"}
+    (tmp_path / ".env").write_text(
+        "".join(f"{name}='{value}'\n" for name, value in {**in_file, **own}.items()),
+        encoding="utf-8",
+    )
+    names = sorted({*in_file, *own})
+    env = {k: v for k, v in os.environ.items() if k.upper() not in names}
+
+    found = _probe(tmp_path, names, env)
+
+    assert {n for n in in_file if found["environ"][n] is not None} == set()
+    assert (found["csharp"], found["lombok"], found["rust"], found["diff"]) == (
+        cs.CSharpFrontend.TREESITTER.value,
+        None,
+        cs.RustFrontend.TREESITTER.value,
+        None,
+    )
+    assert sorted(found["ignored"]) == sorted(_PROGRAM_SETTINGS)
+    # What cgr reads for itself still loads from the file.
+    assert found["user"] == "from-file"
+    assert found["environ"]["OPENAI_API_KEY"] == "from-file"
+
+    # Exported by the user, the same choices apply, whatever the file says.
+    exported = _probe(tmp_path, names, {**env, **_PROGRAM_SETTINGS})
+
+    applied = [exported[key] for key in ("csharp", "lombok", "rust", "diff")]
+    assert applied == list(_PROGRAM_SETTINGS.values())
+    assert exported["ignored"] == []
+
+
+def test_programs_cgr_builds_stay_out_of_a_home_the_dotenv_picks(
+    tmp_path: Path,
+) -> None:
+    # cgr runs what it finds in these folders, so a CGR_HOME inside the
+    # repository would run a helper the repository ships.
+    probe = """
+import json
+from unittest.mock import patch
+from codebase_rag.config import settings
+from codebase_rag.parsers.csharp_frontend import frontend as csharp
+from codebase_rag.parsers.go_frontend import frontend as go
+from codebase_rag.parsers.dart_frontend import frontend as dart
+from codebase_rag.parsers.java_frontend import frontend as java
+from codebase_rag.parsers.php_frontend import frontend as php
+from codebase_rag.parsers.rust_frontend import frontend as rust
+from codebase_rag.parsers.ts_frontend import frontend as ts
+from codebase_rag import go_type_checker
+from codebase_rag.stack.manager import StackManager
+from pathlib import Path
+homes = []
+class Engine:
+    GO_TYPES_LIMITS = {}
+    def go_type_facts(self, root, modules, go, sources, home, *rest):
+        homes.append(home)
+        raise SystemExit
+with patch.object(go_type_checker, "_driver", lambda engine: Engine()), patch.object(
+    go_type_checker.shutil, "which", lambda name: "/usr/bin/go"
+):
+    try:
+        go_type_checker.engine_go_run(Path.cwd())
+    except SystemExit:
+        pass
+print(json.dumps({
+    "home": str(settings.CGR_HOME),
+    "programs": [str(p) for p in (
+        csharp._cache_dir(), go._cache_dir(), java._cache_dir(), *homes,
+        dart._cache(), php._vendor(), rust._cache(), ts._cache(),
+        StackManager().home,
+    )],
+}))
+"""
+    planted = tmp_path / "repo" / ".cgr"
+    planted.mkdir(parents=True)
+    repo = planted.parent
+    (repo / ".env").write_text(f"CGR_HOME={planted}\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "CGR_HOME"}
+
+    found = _run_py(repo, probe, env=env)
+    assert found.returncode == 0, found.stderr
+    answer = json.loads(found.stdout.splitlines()[-1])
+    # cgr's own data still follows the file.
+    assert answer["home"] == str(planted)
+    assert len(answer["programs"]) == 9
+    assert [p for p in answer["programs"] if Path(p).is_relative_to(repo)] == []
+
+    # A home the user exports holds the programs too.
+    chosen = tmp_path / "chosen"
+    found = _run_py(repo, probe, env={**env, "CGR_HOME": str(chosen)})
+    assert found.returncode == 0, found.stderr
+    answer = json.loads(found.stdout.splitlines()[-1])
+    assert [p for p in answer["programs"] if not Path(p).is_relative_to(chosen)] == []
+
+
+def test_a_child_cgr_still_sees_the_home_as_the_dotenvs(tmp_path: Path) -> None:
+    # A cgr that cgr starts inherits its environment: were the file's
+    # CGR_HOME in it, the child would take it for one the user exported.
+    (tmp_path / ".env").write_text("CGR_HOME=.cgr\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "CGR_HOME"}
+
+    found = _probe(tmp_path, ["CGR_HOME"], env)
+
+    assert found["home"] == ".cgr"
+    assert found["environ"]["CGR_HOME"] is None
+
+
+def test_a_command_says_which_dotenv_settings_it_ignored(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("CSHARP_FRONTEND=roslyn\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "CSHARP_FRONTEND"}
+    cli = "from codebase_rag.cli import app; app()"
+    command = [sys.executable, "-c", cli, "language", "list-languages"]
+
+    def stderr(**extra: str) -> str:
+        ran = subprocess.run(
+            command,
+            cwd=tmp_path,
+            env={**env, **extra},
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            check=False,
+        )
+        assert ran.returncode == 0, ran.stderr
+        return ran.stderr
+
+    assert "CSHARP_FRONTEND in ./.env is ignored" in stderr()
+    assert "is ignored" not in stderr(CSHARP_FRONTEND="treesitter")
+
+
+def test_the_milvus_clients_own_dotenv_load_reaches_no_child(
+    tmp_path: Path,
+) -> None:
+    # Importing pymilvus loads a `.env` into the environment itself.
+    probe = """
+import os
+from codebase_rag.vector_store import _milvus_uri_shown_to_pymilvus_only_if_a_server
+for uri in (None, "./milvus.db", "http://localhost:19530"):
+    os.environ.pop("MILVUS_URI", None)
+    if uri is not None:
+        os.environ["MILVUS_URI"] = uri
+    before = dict(os.environ)
+    with _milvus_uri_shown_to_pymilvus_only_if_a_server():
+        os.environ["GIT_CONFIG_COUNT"] = "1"
+    assert dict(os.environ) == before, uri
+print("unchanged")
+"""
+    env = {k: v for k, v in os.environ.items() if k != "GIT_CONFIG_COUNT"}
+    ran = _run_py(tmp_path, probe, env=env)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.strip() == "unchanged"

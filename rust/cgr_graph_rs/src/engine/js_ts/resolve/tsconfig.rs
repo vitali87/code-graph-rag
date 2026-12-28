@@ -22,6 +22,7 @@
 //!   the folder of the file that declares the table; a pattern with `*` only
 //!   at its end and a target holding one is a wildcard, one with no `*` exact.
 //! - **The first file found in a folder governs it**, by the folder's path.
+//! - **Vite configs**, found by the same walk, add their aliases (`vite`).
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -32,6 +33,7 @@ use super::files::Files;
 use super::jsonc;
 use super::paths::{from_root, holds_surrogate, lexical, CURRENT, SLASH};
 use super::value::{get, is_full_object, is_object, members, text};
+use super::vite::{self, VITE_CONFIG_FILENAMES};
 use super::workspace::{self, Package};
 use crate::engine::lstat::WalkRoot;
 use crate::engine::state::json::Node;
@@ -91,14 +93,21 @@ pub fn load(files: &Files, packages: &[Package]) -> Vec<Rules> {
         paths_cache: RefCell::default(),
     };
     let mut governed = HashSet::new();
-    find(files)
+    let (tsconfigs, vites): (Vec<PathBuf>, Vec<PathBuf>) =
+        find(files).into_iter().partition(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| TSCONFIG_FILENAMES.contains(&name))
+        });
+    let configs = tsconfigs
         .into_iter()
         .filter_map(|cfg| {
             let directory = directory_prefix(&cfg, root)?;
             let governs = governed.insert(directory.clone());
             loader.rules(&cfg, directory, governs)
         })
-        .collect()
+        .collect();
+    vite::with_aliases(configs, &vites, files)
 }
 
 /// `_is_tsconfig_folder`, a name that is not UTF-8 passed over before.
@@ -106,20 +115,21 @@ fn enters(name: &str) -> bool {
     !TS_ALIAS_SKIP_DIRS.contains(&name) && !name.starts_with(CURRENT)
 }
 
-/// `_find_tsconfig_files`.
+/// `_resolution_config_candidates`: every tsconfig, jsconfig and Vite config
+/// that is a file inside the root.
 fn find(files: &Files) -> Vec<PathBuf> {
     let walk_root = WalkRoot::new(files.root());
+    let names = [&TSCONFIG_FILENAMES[..], &VITE_CONFIG_FILENAMES[..]].concat();
     let mut found = Vec::new();
     let mut unlisted: Vec<PathBuf> = Vec::new();
     let mut stack = vec![files.root().to_path_buf()];
     while let Some(folder) = stack.pop() {
-        let Some(mut listing) = workspace::listed(&folder, &walk_root, &TSCONFIG_FILENAMES, enters)
-        else {
+        let Some(mut listing) = workspace::listed(&folder, &walk_root, &names, enters) else {
             unlisted.push(folder);
             continue;
         };
         found.extend(
-            TSCONFIG_FILENAMES
+            names
                 .iter()
                 .filter(|name| listing.files.iter().any(|file| file == *name))
                 .map(|name| folder.join(name)),
@@ -130,7 +140,7 @@ fn find(files: &Files) -> Vec<PathBuf> {
     }
     unlisted.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
     for folder in unlisted {
-        found.extend(TSCONFIG_FILENAMES.iter().map(|name| folder.join(name)));
+        found.extend(names.iter().map(|name| folder.join(name)));
     }
     found.retain(|candidate| files.is_file_inside(candidate));
     found
@@ -138,7 +148,7 @@ fn find(files: &Files) -> Vec<PathBuf> {
 
 /// `_tsconfig_dir_prefix`: the folder of `cfg` as a path prefix from the
 /// root, empty at the root; None for one outside it.
-fn directory_prefix(cfg: &Path, root: &Path) -> Option<String> {
+pub(super) fn directory_prefix(cfg: &Path, root: &Path) -> Option<String> {
     let folder = from_root(cfg.parent()?, root)?;
     Some(if folder.is_empty() {
         folder

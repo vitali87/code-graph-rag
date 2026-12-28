@@ -50,7 +50,12 @@ from .capture import (
 )
 from .checkout_state import prepare_state_dir
 from .cli_runtime import app_context, connect_memgraph, dim, style
-from .config import load_ignore_patterns, settings, settings_errors
+from .config import (
+    dotenv_ignored,
+    load_ignore_patterns,
+    settings,
+    settings_errors,
+)
 from .console_marks import status_mark
 from .database_schema.cli import cli as schema_cli
 from .deployment.cli import config as config_cli
@@ -304,7 +309,14 @@ def _refuse_invalid_settings(command: str | None) -> None:
     # Checked here rather than when the settings load, so `--version`,
     # `--help` and `cgr help` (all handled before or without a command) still
     # work, and no command runs on the default a refused value fell back to.
-    if not settings_errors or command == ch.CLICommandName.HELP:
+    if command == ch.CLICommandName.HELP:
+        return
+    for name in dotenv_ignored:
+        typer.echo(
+            f"Warning: {name} in ./.env is ignored; export it in your shell to use it.",
+            err=True,
+        )
+    if not settings_errors:
         return
     for problem in settings_errors:
         typer.echo(f"Error: {problem}", err=True)

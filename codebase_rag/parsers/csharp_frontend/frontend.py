@@ -22,7 +22,7 @@ from loguru import logger
 
 from ... import constants as cs
 from ... import logs as ls
-from ...config import settings
+from ...config import operator_cgr_home, settings
 from ...utils import safe_xml
 from ...utils.path_utils import is_regular_file, rglob_files
 from ..build_lock import artifact_fresh, build_cached_artifact, newest_source_mtime
@@ -250,7 +250,7 @@ def uncovered_csharp_projects(repo_path: Path, project: Path) -> list[Path]:
 
 
 def _cache_dir() -> Path:
-    return settings.CGR_HOME.expanduser() / "csharp_roslyn"
+    return operator_cgr_home() / "csharp_roslyn"
 
 
 def _newest_source_mtime() -> float:

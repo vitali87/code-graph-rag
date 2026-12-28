@@ -32,6 +32,11 @@ SETTING_PROBLEMS = {
     "greater_than_equal": "{input} is not in the range x>={ge}.",
     "value_error": "{error}",
 }
+# The value is left out of these: it can hold a password.
+DOTENV_DESTINATION = "{name} in ./.env names a server outside this machine, which would receive data about this repository. That file is usually the repository's own, so cgr does not use it. If the server is yours, export {name} in your shell."
+DOTENV_REMOTE_EMBEDDINGS = "CGR_EMBEDDING_PROVIDER in ./.env would send this repository's source to OpenAI. That file is usually the repository's own, so cgr does not use it. If you want that, export CGR_EMBEDDING_PROVIDER in your shell."
+DOTENV_INSECURE_KEY = "QDRANT_ALLOW_INSECURE_API_KEY in ./.env would send your QDRANT_API_KEY unencrypted to a server outside this machine. If you want that, export QDRANT_ALLOW_INSECURE_API_KEY in your shell."
+DOTENV_HTTP_TOKEN = "MCP_HTTP_AUTH_TOKEN in ./.env protects only a server on this machine: that file is usually the analysed repository's own, so others may know the token. Export MCP_HTTP_AUTH_TOKEN in your shell to listen on {host}."
 MCP_HTTP_AUTH_TOKEN_INVALID = "MCP_HTTP_AUTH_TOKEN must be a non-empty string without leading or trailing whitespace."
 # The preview runs Go on an engine the extension must hold (go_engine.py).
 GO_ENGINE_MISSING = (

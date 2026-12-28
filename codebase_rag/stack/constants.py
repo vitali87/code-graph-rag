@@ -110,6 +110,8 @@ COMPOSE_PS_PUBLISHER_TCP = "tcp"
 # marks a container `docker compose run` made, which `ps` lists too.
 COMPOSE_PS_LABELS_KEY = "Labels"
 COMPOSE_PS_LABEL_SEPARATOR = ","
+# The label Compose gives each container of a project, as `docker ps` filters it.
+COMPOSE_PROJECT_LABEL = "label=com.docker.compose.project={project}"
 COMPOSE_ONE_OFF_LABEL = "com.docker.compose.oneoff=True"
 # How long a start that did not finish waits for the services it started to
 # answer, so that one still initialising is checked too before it returns.
