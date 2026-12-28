@@ -128,8 +128,11 @@ def bank(tmp_path: Path) -> tuple[Path, _StatefulIngestor, GraphUpdater]:
 
 
 @pytest.mark.parametrize("start", [GETTER, SETTER], ids=["from-getter", "from-setter"])
+@pytest.mark.parametrize("allow_heuristic", [False, True])
 def test_renaming_an_accessor_renames_the_whole_property(
-    bank: tuple[Path, _StatefulIngestor, GraphUpdater], start: str
+    bank: tuple[Path, _StatefulIngestor, GraphUpdater],
+    start: str,
+    allow_heuristic: bool,
 ) -> None:
     root, store, updater = bank
 
@@ -139,7 +142,7 @@ def test_renaming_an_accessor_renames_the_whole_property(
         PROJECT,
         start,
         "funds",
-        allow_heuristic=True,
+        allow_heuristic=allow_heuristic,
         reingest=updater.reingest,
     )
 

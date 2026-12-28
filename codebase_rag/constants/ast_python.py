@@ -54,7 +54,12 @@ TS_PY_DECORATED_DEFINITION = "decorated_definition"
 TS_PY_DECORATOR = "decorator"
 # `@x.setter`, `@x.getter` and `@x.deleter` add an accessor to the property
 # `x`; the decorated `def` takes the same name and so does the property.
-PY_PROPERTY_ACCESSOR_ATTRS = frozenset({"getter", "setter", "deleter"})
+PY_PROPERTY_GETTER = "getter"
+PY_PROPERTY_SETTER = "setter"
+PY_PROPERTY_DELETER = "deleter"
+PY_PROPERTY_ACCESSOR_ATTRS = frozenset(
+    {PY_PROPERTY_GETTER, PY_PROPERTY_SETTER, PY_PROPERTY_DELETER}
+)
 # `@property`, also spelled through the module it lives in (bot review on
 # PR #2725).
 PY_PROPERTY_DECORATORS = frozenset({"property", "builtins.property"})
