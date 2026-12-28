@@ -517,6 +517,19 @@ def _js_pair_binding(pair: Node) -> tuple[str, str] | None:
     return None
 
 
+def js_declared_value(declarator: Node, name: str) -> tuple[bytes, str] | None:
+    """(the value, the key of it) a declarator binds `name` to. Two that agree
+    bind the same import, whatever else each of them takes from it."""
+    target = declarator.child_by_field_name(cs.FIELD_NAME)
+    value = declarator.child_by_field_name(cs.FIELD_VALUE)
+    if target is None or value is None or value.text is None:
+        return None
+    if target.type != cs.TS_OBJECT_PATTERN:
+        return value.text, ""
+    key = dict(_js_destructured_names(target)).get(name)
+    return (value.text, key) if key else None
+
+
 def _js_at_module_level(declaration: Node) -> bool:
     # A declaration at the program's top level, an exported one included.
     holder = declaration.parent
@@ -4033,6 +4046,7 @@ class ImportProcessor:
         "_java_module_prefixes",
         "java_generated_roots",
         "_project_named_package",
+        "_repo_is_package",
         "_map_py_source_root",
         "_map_go_import_path",
         "go_module_paths",
@@ -4368,6 +4382,7 @@ class ImportProcessor:
         )
 
         repo_is_package = (repo_path / cs.INIT_PY).is_file()
+        self._repo_is_package = repo_is_package
 
         # True for `proj/proj` layouts where absolute `proj.x` needs the project prefix twice.
         # `os.path.isdir` tolerates ENAMETOOLONG when project_name > 255 bytes (#3687).
@@ -7037,12 +7052,32 @@ class ImportProcessor:
         ):
             if self._project_named_package:
                 return f"{self.project_name}{cs.SEPARATOR_DOT}{module_name}"
-            return module_name
+            return self._project_named_source(module_name) or module_name
         if self._is_local_module(top_level):
             return f"{self.project_name}{cs.SEPARATOR_DOT}{module_name}"
         if mapped := self._map_py_source_root(module_name):
             return f"{self.project_name}{cs.SEPARATOR_DOT}{mapped}"
         return module_name
+
+    def _project_named_source(self, module_name: str) -> str | None:
+        """The module when a source folder holds the repository's own package.
+
+        `import rtoml` in a clone called `rtoml` means `python/rtoml`, not the
+        clone's folder. A name that only the clone's folder has keeps that one.
+        """
+        if (
+            self._repo_is_package
+            or (mapped := self._map_py_source_root(module_name)) is None
+        ):
+            return None
+        inside = module_name.split(cs.SEPARATOR_DOT)[1:]
+        if (
+            inside
+            and self._is_local_module(inside[0])
+            and not self._is_local_module(mapped.replace(cs.SEPARATOR_DOT, os.sep))
+        ):
+            return None
+        return f"{self.project_name}{cs.SEPARATOR_DOT}{mapped}"
 
     def _is_local_module(self, module_name: str) -> bool:
         return self._is_local_module_cached(module_name)

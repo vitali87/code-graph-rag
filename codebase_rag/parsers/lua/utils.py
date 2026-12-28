@@ -1038,6 +1038,18 @@ def local_initializer(node: Node, name: str) -> Node | None:
     return None
 
 
+def local_owner(identifier: Node) -> Node | None:
+    """The function whose body declares the local that `identifier` reads."""
+    found = _nearest_binding(identifier, safe_decode_text(identifier) or "")
+    node = found[0].parent if found is not None else None
+    while node is not None and node.type not in (
+        cs.TS_LUA_FUNCTION_DECLARATION,
+        cs.TS_LUA_FUNCTION_DEFINITION,
+    ):
+        node = node.parent
+    return node
+
+
 def is_bare_local(node: Node, name: str) -> bool:
     """Whether `name` read at `node` is a `local name` declared with no value:
     another function can fill it later, as a test's `before_each` does."""

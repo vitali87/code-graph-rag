@@ -177,3 +177,41 @@ register({ start = function() helper() end })
         ("setup", "helper"),
         (tmp_path.name + ".m", "start"),
     }
+
+
+def test_a_member_function_calls_the_locals_of_the_function_around_it(
+    tmp_path: Path,
+) -> None:
+    # Kong's `new(self)` fills `local is_trusted_ip` in a `do` block, and the
+    # `function _REQUEST.get_scheme()` after it calls that local.
+    (tmp_path / "request.lua").write_text(
+        """local _M = {}
+local function new(self)
+  local trusted do
+    local function helper() return 1 end
+    trusted = function() return helper() end
+  end
+  local held = function() return 2 end
+  local later
+  function _M.scheme()
+    return trusted() + held() + later()
+  end
+  later = function() return 3 end
+end
+local function unrelated()
+  held()
+  return trusted()
+end
+return _M
+""",
+        encoding="utf-8",
+    )
+
+    calls = _calls(tmp_path, MagicMock())
+    assert _edges_from(calls, "request._M.scheme", 10) == {
+        ("request.new.trusted", "exact"),
+        ("request.new.held", "exact"),
+        ("request.new.later", "exact"),
+    }
+    assert not _edges_from(calls, "request.unrelated", 15)
+    assert not _edges_from(calls, "request.unrelated", 16)

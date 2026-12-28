@@ -18,6 +18,7 @@ from ...constants import (
     TS_PY_IDENTIFIER,
 )
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType
+from ..param_slots import is_comment_node
 from ..utils import (
     _latest_first,
     _star_binds,
@@ -795,6 +796,19 @@ def _lambda_parts(
     body = function.child_by_field_name(cs.FIELD_BODY)
     for child in function.named_children:
         yield child, (*visible, function) if child == body else visible
+
+
+def first_parameter(function: Node) -> Node | None:
+    """A def's first parameter, past a `# pylint: ...` after the bracket."""
+    parameters = function.child_by_field_name(cs.FIELD_PARAMETERS)
+    return next(
+        (
+            parameter
+            for parameter in (parameters.named_children if parameters else ())
+            if not is_comment_node(parameter)
+        ),
+        None,
+    )
 
 
 def lambda_parameter(function: Node, name: str) -> Node | None:

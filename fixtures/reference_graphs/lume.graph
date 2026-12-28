@@ -649,15 +649,19 @@ E	IMPORTS	Module	"lume.test.util.tester"	ExternalModule	"string"	{"alias":"strin
 E	IMPORTS	Module	"lume.test.util.tester"	ExternalModule	"table"	{"alias":"table","col":8,"end_col":43,"end_line":162,"imported_name":"table","line":162}
 E	LINKS_TO	Section	"lume.README_md.Lume.License"	File	"<root>/LICENSE"	{"col":34,"end_col":52,"end_line":503,"line":503,"text":"LICENSE"}
 E	REFERENCES	Function	"lume.lume.anonymous_752_2"	Function	"lume.lume.anonymous_752_2.anonymous_753_11"	{"col":11,"end_col":7,"end_line":757,"line":754,"resolution":"exact"}
+E	REFERENCES	Function	"lume.lume.iteratee"	Function	"lume.lume.identity"	{"col":26,"end_col":34,"end_line":52,"line":52,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.iteratee"	Function	"lume.lume.iteratee.anonymous_54_11"	{"col":11,"end_col":7,"end_line":60,"line":55,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.iteratee"	Function	"lume.lume.iteratee.anonymous_61_9"	{"col":9,"end_col":36,"end_line":62,"line":62,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.lume.combine"	Function	"lume.lume.lume.combine.anonymous_508_9"	{"col":9,"end_col":5,"end_line":511,"line":509,"resolution":"exact"}
+E	REFERENCES	Function	"lume.lume.lume.combine"	Function	"lume.lume.noop"	{"col":24,"end_col":28,"end_line":494,"line":494,"resolution":"exact"}
+E	REFERENCES	Function	"lume.lume.lume.combine"	Function	"lume.lume.noop"	{"col":26,"end_col":30,"end_line":497,"line":497,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.lume.fn"	Function	"lume.lume.lume.fn.anonymous_455_9"	{"col":9,"end_col":5,"end_line":459,"line":456,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.lume.format"	Function	"lume.lume.lume.format.f"	{"col":29,"end_col":30,"end_line":640,"line":640,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.lume.hotswap"	Function	"lume.lume.lume.hotswap.anonymous_691_9"	{"col":9,"end_col":5,"end_line":702,"line":692,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.lume.hotswap"	Function	"lume.lume.onerror"	{"col":7,"end_col":14,"end_line":702,"line":702,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.lume.memoize"	Function	"lume.lume.lume.memoize.anonymous_478_9"	{"col":9,"end_col":5,"end_line":488,"line":479,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.lume.once"	Function	"lume.lume.lume.once.anonymous_465_9"	{"col":9,"end_col":5,"end_line":470,"line":466,"resolution":"exact"}
+E	REFERENCES	Function	"lume.lume.lume.ripairs"	Function	"lume.lume.ripairs_iter"	{"col":9,"end_col":21,"end_line":716,"line":716,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.lume.sort"	Function	"lume.lume.lume.sort.anonymous_214_22"	{"col":22,"end_col":65,"end_line":215,"line":215,"resolution":"exact"}
 E	REFERENCES	Function	"lume.lume.lume.uuid"	Function	"lume.lume.lume.uuid.fn"	{"col":64,"end_col":66,"end_line":669,"line":669,"resolution":"exact"}
 E	REFERENCES	Function	"lume.test.test.anonymous_179_21"	Function	"lume.test.test.anonymous_179_21.fn"	{"col":23,"end_col":25,"end_line":185,"line":185,"resolution":"exact"}
@@ -701,6 +705,8 @@ E	REFERENCES	Function	"lume.test.test.anonymous_472_21"	Function	"lume.test.test
 E	REFERENCES	Function	"lume.test.test.anonymous_527_25"	Function	"lume.test.test.anonymous_527_25.fn"	{"col":29,"end_col":31,"end_line":534,"line":534,"resolution":"exact"}
 E	REFERENCES	Function	"lume.test.test.anonymous_619_22"	Function	"lume.test.test.anonymous_619_22.anonymous_620_35"	{"col":35,"end_col":63,"end_line":621,"line":621,"resolution":"exact"}
 E	REFERENCES	Function	"lume.test.test.anonymous_619_22"	Function	"lume.test.test.anonymous_619_22.anonymous_623_29"	{"col":29,"end_col":57,"end_line":624,"line":624,"resolution":"exact"}
+E	REFERENCES	Module	"lume.lume"	Function	"lume.lume.__call"	{"col":11,"end_col":5,"end_line":768,"line":766,"resolution":"exact"}
+E	REFERENCES	Module	"lume.lume"	Function	"lume.lume.__index"	{"col":12,"end_col":73,"end_line":568,"line":568,"resolution":"exact"}
 E	REFERENCES	Module	"lume.lume"	Function	"lume.lume.anonymous_752_2"	{"col":2,"end_col":5,"end_line":758,"line":753,"resolution":"exact"}
 E	REFERENCES	Module	"lume.lume"	Function	"lume.lume.iscallable"	{"col":46,"end_col":56,"end_line":752,"line":752,"resolution":"exact"}
 N	ExternalModule	"debug"	{"name":"debug","path":"debug"}

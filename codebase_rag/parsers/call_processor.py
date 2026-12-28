@@ -83,7 +83,7 @@ from .flow_access import FlowProcessor, PriorResourceFlow
 from .go import type_inference as go_ti
 from .go import utils as go_utils
 from .go.link_state import GoLinkState
-from .import_processor import ImportProcessor
+from .import_processor import ImportProcessor, js_declared_value
 from .io_access import IOAccessProcessor
 from .java import type_inference as java_ti
 from .java import utils as java_utils
@@ -1442,6 +1442,11 @@ _LANG_INLINE_FUNC_VALUE_TYPES: dict[cs.SupportedLanguage, frozenset[str]] = {
 }
 # Declarations that bind a VALUE name for the receiver index: classes, TS
 # enums (compiled to vars) and namespaces/modules (compiled to objects).
+# What stands between a declaration and the block that sees it: `export`, and
+# a `case`, which shares its scope with the whole switch body.
+_JS_TRANSPARENT_HOLDERS = frozenset(
+    {cs.TS_EXPORT_STATEMENT, cs.TS_JS_SWITCH_CASE, cs.TS_JS_SWITCH_DEFAULT}
+)
 _JS_VALUE_TYPE_DECLARATIONS = frozenset(
     {
         cs.TS_CLASS_DECLARATION,
@@ -2141,6 +2146,10 @@ def _last_name(node: Node | None) -> str:
     return ""
 
 
+# What a file can define twice under one name.
+_TWIN_LABELS = frozenset({cs.NodeLabel.FUNCTION, cs.NodeLabel.CLASS})
+
+
 def _preserves_verdict[**P, R](
     fn: Callable[Concatenate[CallProcessor, P], R],
 ) -> Callable[Concatenate[CallProcessor, P], R]:
@@ -2311,13 +2320,32 @@ class _JsBareFile(NamedTuple):
     declarators: Mapping[str, list[tuple[Node, Node]]]
 
 
+def _js_block_holder(declaration: Node) -> Node | None:
+    """The block that sees a `let`, `const` or `class` declaration."""
+    parent = declaration.parent
+    if parent is not None and parent.type in _JS_TRANSPARENT_HOLDERS:
+        return parent.parent
+    return parent
+
+
 def _js_binding_varies(
-    entries: list[tuple[Node | None, Node | None]], root: Node, imported: bool
+    entries: list[tuple[Node | None, Node | None]],
+    classes: Sequence[tuple[Node, Node]],
+    root: Node,
+    imported: bool,
 ) -> bool:
     # A name some inner scope binds reads differently from site to site, once
-    # an import or a function stands behind it somewhere.
-    return any(scope not in (None, root, fn) for fn, scope in entries) and (
-        imported or any(fn is not None and fn != scope for fn, scope in entries)
+    # an import, a function or a class stands behind it somewhere. A name with
+    # one declaration has nothing to be told from.
+    if classes and len(entries) == 1:
+        return False
+    inner = any(scope not in (None, root, fn) for fn, scope in entries) or any(
+        holder != root for holder, _ in classes
+    )
+    return inner and (
+        imported
+        or bool(classes)
+        or any(fn is not None and fn != scope for fn, scope in entries)
     )
 
 
@@ -2344,6 +2372,7 @@ class _JsFileBindingCollector:
 
     __slots__ = (
         "_bindings",
+        "classes",
         "declarators",
         "_namespace_blocks",
         "_namespace_group_of",
@@ -2357,6 +2386,8 @@ class _JsFileBindingCollector:
         self._bindings: dict[str, list[tuple[Node | None, Node | None]]] = {}
         # name -> each variable declarator binding it, after its container.
         self.declarators: dict[str, list[tuple[Node, Node]]] = {}
+        # name -> each class declared under it, after the block that sees it.
+        self.classes: dict[str, list[tuple[Node, Node]]] = {}
         self._namespace_blocks: dict[tuple[int, str], list[Node]] = {}
         self._namespace_group_of: dict[int, tuple[int, str]] = {}
         self._ns_exported: list[tuple[str, Node | None, Node]] = []
@@ -2556,7 +2587,11 @@ class _JsFileBindingCollector:
         _fn_container, ns_anchor, ns_path = frame
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         if name_node is not None:
-            self._add(safe_decode_text(name_node), None, None)
+            bound = safe_decode_text(name_node)
+            self._add(bound, None, None)
+            holder = _js_block_holder(node)
+            if bound and holder and node.type == cs.TS_CLASS_DECLARATION:
+                self.classes.setdefault(bound, []).append((holder, node))
         if node.type not in (cs.TS_INTERNAL_MODULE, cs.TS_MODULE):
             return frame
         if name_node is not None and (ns_name := safe_decode_text(name_node)):
@@ -2602,16 +2637,9 @@ class _JsFileBindingCollector:
         # `var` hoists to the enclosing callable body; `let`/`const` scope to
         # the declaration's parent, peeling an export_statement wrapper and
         # widening a switch-case slot to the shared switch body.
-        if declaration.type != cs.TS_LEXICAL_DECLARATION:
+        if declaration.type != cs.TS_LEXICAL_DECLARATION or declaration.parent is None:
             return fn_container
-        parent = declaration.parent
-        if parent is None:
-            return fn_container
-        if parent.type == cs.TS_EXPORT_STATEMENT:
-            return parent.parent
-        if parent.type in (cs.TS_JS_SWITCH_CASE, cs.TS_JS_SWITCH_DEFAULT):
-            return parent.parent
-        return parent
+        return _js_block_holder(declaration)
 
     def _replicate_merged_members(self) -> None:
         for member_name, fn_node, block in self._ns_exported:
@@ -3948,6 +3976,7 @@ class CallProcessor:
         # Every CALLS/REFERENCES/INSTANTIATES edge this processor emits goes
         # through here so the current site (line/col/arg shape of the
         # producing expression) rides along as edge properties (#1522).
+        to_spec = self._variant_spec(to_spec)
         # Invoking a class constructs it. A direct `Config()` is written as
         # INSTANTIATES, and a class reached through a callable parameter
         # (`ensure(Config)` running `obj_type()`) is the same fact; as CALLS it
@@ -3968,6 +3997,16 @@ class CallProcessor:
             )
         else:
             self.ingestor.ensure_relationship_batch(from_spec, rel_type, to_spec)
+
+    def _variant_spec(self, spec: tuple[str, str, str]) -> tuple[str, str, str]:
+        """The target under its own label: one test file can have a class
+        `Component` and a function `Component`, and the lookup names the
+        label of the first. The graph drops a link to a label it has not."""
+        label, key, qn = spec
+        if cs.DUP_QN_MARKER not in qn or label not in _TWIN_LABELS:
+            return spec
+        kind = self._resolver.function_registry.get(qn)
+        return (kind.value, key, qn) if kind in _TWIN_LABELS else spec
 
     def _get_node_name(self, node: Node, field: str = cs.FIELD_NAME) -> str | None:
         name_node = node.child_by_field_name(field)
@@ -5301,8 +5340,9 @@ class CallProcessor:
         )
         bindings: js_ts_utils.JsBareBindings = {}
         for name, entries in collected.items():
+            classes = collector.classes.get(name, ())
             if name not in file.aliases and not _js_binding_varies(
-                entries, root, name in file.imported
+                entries, classes, root, name in file.imported
             ):
                 continue
             found = [
@@ -5310,9 +5350,44 @@ class CallProcessor:
                 for fn, scope in entries
                 if (binding := self._js_bare_binding(file, name, fn, scope)) is not None
             ]
+            found.extend(
+                js_ts_utils.JsBareBinding(
+                    holder.start_byte,
+                    holder.end_byte,
+                    qn,
+                    may_be_cut_off=root.has_error,
+                )
+                for holder, node in classes
+                if (qn := self._js_class_qn(node, module_qn, name, language))
+            )
             if found:
                 bindings[name] = found
         return bindings
+
+    def _js_class_qn(
+        self,
+        node: Node,
+        module_qn: str,
+        name: str,
+        language: cs.SupportedLanguage,
+    ) -> str | None:
+        """The class recorded for this declaration. The definitions of one
+        name are told apart by their line; the first keeps the plain name."""
+        registry = self._resolver.function_registry
+        natural = _scoped_class_qn_for_calls(node, module_qn, name, language) or (
+            f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        )
+        line, col = node.start_point[0] + 1, node.start_point[1]
+        variant = f"{natural}{cs.DUP_QN_MARKER}{line}"
+        qn = next(
+            (
+                known
+                for known in (f"{variant}{cs.DUP_QN_COLUMN_MARKER}{col}", variant)
+                if known in registry
+            ),
+            natural,
+        )
+        return qn if registry.get(qn) == NodeType.CLASS else None
 
     def _js_bare_binding(
         self, file: _JsBareFile, name: str, fn: Node | None, scope: Node | None
@@ -5325,7 +5400,7 @@ class CallProcessor:
             js = self._resolver.type_inference.js_type_inference
             span = js.function_binding_span(fn, scope, file.root, file.language)
             return js_ts_utils.JsBareBinding(
-                *span, record.qualified_name, may_end_early=file.root.has_error
+                *span, record.qualified_name, may_be_cut_off=file.root.has_error
             )
         target = None
         if scope == file.root:
@@ -5342,7 +5417,7 @@ class CallProcessor:
     def _js_declares_import(self, file: _JsBareFile, name: str, scope: Node) -> bool:
         # `const { helper } = require('./helpers')` in a function binds what
         # the import table holds for `helper`: the last declaration's import,
-        # so another one counts only when it is written the same way.
+        # so another one counts only when it takes the same from the same.
         if name not in file.imported:
             return False
         imports = self._resolver.import_processor
@@ -5350,7 +5425,7 @@ class CallProcessor:
         declared = file.declarators.get(name, ())
         bound = next(
             (
-                declarator.text
+                js_declared_value(declarator, name)
                 for _, declarator in declared
                 if (statement := declarator.parent) is not None
                 and (statement.start_point[0] + 1, statement.start_point[1]) == site
@@ -5358,7 +5433,7 @@ class CallProcessor:
             None,
         )
         return bound is not None and any(
-            holder == scope and declarator.text == bound
+            holder == scope and js_declared_value(declarator, name) == bound
             for holder, declarator in declared
         )
 
@@ -9620,7 +9695,12 @@ class CallProcessor:
             return cs.NodeLabel.METHOD.value, qn
         return None
 
-    def _element_owner(self, ctx: _CallScanContext, name: str) -> str:
+    def _element_owner(self, ctx: _CallScanContext, name: str, call_node: Node) -> str:
+        if ctx.is_java:
+            # A class can name its own member types, and three of a package's
+            # test classes can each have a `TestObject`.
+            engine = self._resolver.type_inference.java_type_inference
+            return engine._resolve_java_type_name(name, ctx.module_qn, call_node)
         namespace = (
             ctx.class_context.rpartition(".")[0] if ctx.class_context else ctx.module_qn
         )
@@ -9678,7 +9758,7 @@ class CallProcessor:
                 ctx,
                 call_node,
                 call_var_types,
-                self._element_owner(ctx, element),
+                self._element_owner(ctx, element, call_node),
                 selection.member,
             )
         if (
@@ -10422,9 +10502,14 @@ class CallProcessor:
         # same-named local or library call jump to a different closure.
         callee = call_node.child_by_field_name(cs.FIELD_NAME)
         if callee is not None and callee.type == cs.TS_LUA_IDENTIFIER:
-            if lua_utils.is_local_value(callee):
+            if lua_utils.is_callback_value(callee):
                 return True
             parent = target.rpartition(cs.SEPARATOR_DOT)[0]
+            if self._lua_local_owner(ctx, callee) == parent:
+                # `function _M.get()` inside `new` calls a local of `new`,
+                # though its own name does not say where it is written.
+                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                return False
             if (
                 self._resolver.function_registry.get(parent) == cs.NodeLabel.FUNCTION
                 and ctx.caller_qn != parent
@@ -10433,6 +10518,11 @@ class CallProcessor:
                 return True
         parts = lua_utils.split_member_call(call_name)
         return parts is not None and parts[2] in cs.LUA_STDLIB_MEMBERS.get(parts[0], ())
+
+    def _lua_local_owner(self, ctx: _CallScanContext, callee: Node) -> str | None:
+        owner = lua_utils.local_owner(callee)
+        recorded = self._recorded_caller(owner, ctx.module_qn) if owner else None
+        return recorded.qualified_name if recorded else None
 
     def _js_hidden_class_receiver(
         self, ctx: _CallScanContext, call: Node, call_name: str, target: str | None
@@ -14868,7 +14958,14 @@ class CallProcessor:
         if not resolved or resolved[0] not in _JSX_COMPONENT_TARGET_TYPES:
             return
         res_type, res_qn = resolved
-        for target_qn in self._resolver.function_registry.variants(res_qn):
+        # The component the scopes around the element name, else every
+        # definition of the name.
+        targets = (
+            [res_qn]
+            if self._resolver.last_bound_member == res_qn
+            else self._resolver.function_registry.variants(res_qn)
+        )
+        for target_qn in targets:
             scope.ensure_rel(
                 scope.caller_spec,
                 cs.RelationshipType.REFERENCES,
@@ -16174,6 +16271,8 @@ class CallProcessor:
         # the value's position. Reference every candidate actually registered
         # (variants cover same-name duplicates in one scope).
         self._site_node = value
+        if self._reference_recorded(caller_spec, value, module_qn, ensure_rel):
+            return
         names = [f"{cs.PREFIX_ANONYMOUS}{value.start_point[0]}_{value.start_point[1]}"]
         key_node = pair.child_by_field_name(cs.FIELD_KEY)
         if (
@@ -16238,6 +16337,8 @@ class CallProcessor:
         # this scan runs per enclosing caller; try both scopes, plus the
         # position form used when the name is taken.
         self._site_node = method_node
+        if self._reference_recorded(caller_spec, method_node, module_qn, ensure_rel):
+            return
         name_node = method_node.child_by_field_name(cs.FIELD_NAME)
         names = [
             f"{cs.PREFIX_ANONYMOUS}"
@@ -16399,6 +16500,29 @@ class CallProcessor:
             ensure_rel,
             rel_type,
         )
+
+    def _reference_recorded(
+        self,
+        source_spec: tuple[str, str, str],
+        function: Node,
+        module_qn: str,
+        ensure_rel,
+    ) -> bool:
+        """The reference to the very function an object literal holds here:
+        `Calendar.prototype = { draw: function () {} }` holds Calendar's."""
+        recorded = self._recorded_caller(function, module_qn)
+        if recorded is None:
+            return False
+        qn = recorded.qualified_name
+        kind = self._resolver.function_registry.get(qn)
+        if kind not in (NodeType.FUNCTION, NodeType.METHOD):
+            return False
+        ensure_rel(
+            source_spec,
+            cs.RelationshipType.REFERENCES,
+            (cs.NodeLabel(kind.value), cs.KEY_QUALIFIED_NAME, qn),
+        )
+        return True
 
     def _reference_registered(
         self,
@@ -16976,18 +17100,19 @@ class CallProcessor:
             for fn, owner in self._js_bindings_at(node, name, module_qn)
             if owner is not None
         ]
+        file, bare = self._resolver.js_bare_bindings
+        bindings = bare.get(name, ()) if file == module_qn else ()
         if not entries:
+            # The file's own function counts where a syntax error has cut its
+            # scope off from here; any other guess is a namesake.
             return (
                 imported
                 or self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
+                or any(b.may_be_cut_off and b.target for b in bindings)
             )
         start = max(entry[0] for entry in entries)
-        file, bare = self._resolver.js_bare_bindings
         # `const { run } = require('./api')` in a function binds an import.
-        required = file == module_qn and any(
-            binding.imported and binding.start == start
-            for binding in bare.get(name, ())
-        )
+        required = any(b.imported and b.start == start for b in bindings)
         return any(
             fn is not None or (imported and (required or owner.parent is None))
             for pos, fn, owner in entries
@@ -18551,7 +18676,7 @@ class CallProcessor:
             return None
         else:
             owner, through_class = self._python_property_receiver(
-                caller_node, obj, receiver, module_qn, local_var_types
+                caller_node, caller_qn, obj, receiver, module_qn, local_var_types
             )
         if owner is None:
             return None
@@ -18575,6 +18700,7 @@ class CallProcessor:
     def _python_property_receiver(
         self,
         caller_node: Node,
+        caller_qn: str,
         obj: Node,
         receiver: str,
         module_qn: str,
@@ -18586,7 +18712,7 @@ class CallProcessor:
         type_name = (local_var_types or {}).get(
             receiver
         ) or engine._get_inline_expression_type(receiver, module_qn, local_var_types)
-        owner = self._python_property_owner(type_name or receiver, module_qn)
+        owner = self._python_property_owner(type_name or receiver, module_qn, caller_qn)
         return owner, type_name is None or (
             obj.type == cs.TS_PY_IDENTIFIER
             and self._python_class_parameter(caller_node, receiver, module_qn)
@@ -18623,16 +18749,23 @@ class CallProcessor:
             and alias.rpartition(cs.SEPARATOR_DOT)[-1] in cs.PY_CLASS_OBJECT_TYPES
         )
 
-    def _python_property_owner(self, type_name: str, module_qn: str) -> str | None:
+    def _python_property_owner(
+        self, type_name: str, module_qn: str, caller_qn: str
+    ) -> str | None:
         resolver = self._resolver
         registry = resolver.function_registry
         type_name = resolver._strip_optional(type_name)
         if cs.SEPARATOR_DOT in type_name:
-            if registry.get(type_name) == cs.NodeLabel.CLASS:
-                return type_name
+            # An annotation can name the class through a module that imports it.
+            followed = resolver._follow_reexports(type_name)
+            if registry.get(followed) == cs.NodeLabel.CLASS:
+                return followed
             return py_utils.resolve_dotted_class(
                 type_name, module_qn, resolver.import_processor, registry
             )
+        local = resolver._resolve_enclosing_scope(type_name, caller_qn, module_qn)
+        if local and local[0] == cs.NodeLabel.CLASS:
+            return local[1]
         imports = resolver.import_processor.import_mapping.get(module_qn, {})
         owner = resolver._follow_reexports(
             imports.get(type_name) or f"{module_qn}{cs.SEPARATOR_DOT}{type_name}"

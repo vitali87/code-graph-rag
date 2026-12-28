@@ -4171,17 +4171,19 @@ class CallResolver:
         ]
         return (self.function_registry[own[0]], own[0]) if len(own) == 1 else None
 
-    def _js_binding_cut_short(
+    def _js_binding_cut_off(
         self, entries: list[js_ts_utils.JsBareBinding], point: int
     ) -> tuple[str, str] | None:
-        """The one function a name was bound to before this point, in a file
-        whose scopes a syntax error may have closed too early: a Flow type in
-        a `describe` callback leaves the tests below it outside the callback
-        that declares their helpers. A guess."""
+        """The one function a file binds a name to, when a syntax error may
+        have closed its scope too early or opened it too late: a Flow type in
+        a `describe` callback leaves tests above or below it outside the
+        callback that declares their helpers. A guess."""
         targets = {
             entry.target
             for entry in entries
-            if entry.target and entry.may_end_early and entry.end <= point
+            if entry.target
+            and entry.may_be_cut_off
+            and not entry.start <= point < entry.end
         }
         if len(targets) != 1:
             return None
@@ -4223,7 +4225,7 @@ class CallResolver:
                 call.caller_qn,
             ) or self._js_module_definition(
                 module, call.call_name, hidden
-            ) or self._js_binding_cut_short(entries, point)
+            ) or self._js_binding_cut_off(entries, point)
         if visible.target is None:
             return True, None
         self.last_bound_member = visible.target

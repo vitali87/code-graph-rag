@@ -61,7 +61,7 @@ status: 0
     "line": 19,
     "path": "tests/test_itsdangerous/test_encoding.py",
     "qualified_name": "itsdangerous.tests.test_itsdangerous.test_encoding.test_base64",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "itsdangerous.src.itsdangerous.encoding.base64_encode"
   }
 ]

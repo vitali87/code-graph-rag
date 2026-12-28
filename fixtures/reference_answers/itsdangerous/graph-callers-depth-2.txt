@@ -76,7 +76,7 @@ status: 0
     "line": 96,
     "path": "tests/test_itsdangerous/test_signer.py",
     "qualified_name": "itsdangerous.tests.test_itsdangerous.test_signer.TestSigner.test_secret_keys",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "itsdangerous.src.itsdangerous.signer.Signer.sign"
   },
   {
@@ -93,7 +93,7 @@ status: 0
     "line": 61,
     "path": "tests/test_itsdangerous/test_timed.py",
     "qualified_name": "itsdangerous.tests.test_itsdangerous.test_timed.TestTimestampSigner.test_malformed_timestamp",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "itsdangerous.src.itsdangerous.signer.Signer.sign"
   },
   {
@@ -110,7 +110,7 @@ status: 0
     "line": 51,
     "path": "tests/test_itsdangerous/test_timed.py",
     "qualified_name": "itsdangerous.tests.test_itsdangerous.test_timed.TestTimestampSigner.test_timestamp_missing",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "itsdangerous.src.itsdangerous.signer.Signer.sign"
   }
 ]
