@@ -8,6 +8,8 @@ from ... import constants as cs
 from ..utils import safe_decode_text
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from tree_sitter import Node
 
     from ...types_defs import TsAlias
@@ -39,41 +41,48 @@ def _args(call: Node) -> list[Node]:
 
 
 def _relative_alias(node: Node) -> str | None:
+    """The folder or file, relative to the config, an alias is set to."""
+    target = _alias_target(node)
+    if (
+        target is None
+        or target.type != cs.TS_STRING
+        or not (text := safe_decode_text(target))
+    ):
+        return None
+    value = text[1:-1]
+    absolute = value.startswith(cs.SEPARATOR_SLASH) or ":" in value or "\\" in value
+    return None if not value or absolute else value
+
+
+def _alias_target(node: Node) -> Node | None:
+    # `fileURLToPath(new URL('./src', import.meta.url))` or
+    # `path.resolve(__dirname, './src')`.
     if node.type != cs.TS_CALL_EXPRESSION:
         return None
     callee = safe_decode_text(node.child_by_field_name(cs.FIELD_FUNCTION))
     args = _args(node)
     if callee == cs.JS_FILE_URL_TO_PATH and len(args) == 1:
-        url = args[0]
-        if (
-            url.type != cs.TS_NEW_EXPRESSION
-            or safe_decode_text(url.child_by_field_name(cs.FIELD_CONSTRUCTOR))
-            != cs.JS_URL_CONSTRUCTOR
-        ):
-            return None
-        parts = _args(url)
-        if len(parts) != 2 or safe_decode_text(parts[1]) != cs.JS_IMPORT_META_URL:
-            return None
-        target = parts[0]
-    elif (
+        return _module_url_target(args[0])
+    if (
         callee in cs.JS_PATH_RESOLVE
         and len(args) == 2
         and safe_decode_text(args[0]) == "__dirname"
     ):
-        target = args[1]
-    else:
-        return None
-    if target.type != cs.TS_STRING or not (text := safe_decode_text(target)):
-        return None
-    value = text[1:-1]
+        return args[1]
+    return None
+
+
+def _module_url_target(url: Node) -> Node | None:
     if (
-        not value
-        or value.startswith(cs.SEPARATOR_SLASH)
-        or ":" in value
-        or "\\" in value
+        url.type != cs.TS_NEW_EXPRESSION
+        or safe_decode_text(url.child_by_field_name(cs.FIELD_CONSTRUCTOR))
+        != cs.JS_URL_CONSTRUCTOR
     ):
         return None
-    return value
+    parts = _args(url)
+    if len(parts) != 2 or safe_decode_text(parts[1]) != cs.JS_IMPORT_META_URL:
+        return None
+    return parts[0]
 
 
 def _alias_rules(name: str, target: str) -> tuple[TsAlias, TsAlias]:
@@ -84,6 +93,21 @@ def _alias_rules(name: str, target: str) -> tuple[TsAlias, TsAlias]:
         (name, target, False),
         (f"{name}{cs.SEPARATOR_SLASH}", f"{target}{cs.SEPARATOR_SLASH}", True),
     )
+
+
+def _exported_configs(root: Node) -> Iterator[Node | None]:
+    """The object of `export default {...}` or `export default defineConfig({...})`."""
+    for export in root.named_children:
+        if export.type != cs.TS_EXPORT_STATEMENT:
+            continue
+        value = export.child_by_field_name(cs.FIELD_VALUE)
+        if value is None or value.type != cs.TS_CALL_EXPRESSION:
+            yield value
+        elif (
+            safe_decode_text(value.child_by_field_name(cs.FIELD_FUNCTION))
+            == cs.VITE_DEFINE_CONFIG
+        ):
+            yield next(iter(_args(value)), None)
 
 
 def vite_aliases(source: bytes, suffix: str, base: str) -> tuple[TsAlias, ...]:
@@ -99,21 +123,9 @@ def vite_aliases(source: bytes, suffix: str, base: str) -> tuple[TsAlias, ...]:
     )
     if (parser := parsers.get(lang)) is None:
         return ()
-    root = parser.parse(source).root_node
     aliases: list[TsAlias] = []
-    for export in root.named_children:
-        if export.type != cs.TS_EXPORT_STATEMENT:
-            continue
-        obj = export.child_by_field_name(cs.FIELD_VALUE)
-        if obj is not None and obj.type == cs.TS_CALL_EXPRESSION:
-            if (
-                safe_decode_text(obj.child_by_field_name(cs.FIELD_FUNCTION))
-                != cs.VITE_DEFINE_CONFIG
-            ):
-                continue
-            args = _args(obj)
-            obj = args[0] if args else None
-        resolve = _pairs(obj).get(cs.VITE_RESOLVE)
+    for config in _exported_configs(parser.parse(source).root_node):
+        resolve = _pairs(config).get(cs.VITE_RESOLVE)
         for name, target in _pairs(_pairs(resolve).get(cs.VITE_ALIAS)).items():
             if relative := _relative_alias(target):
                 aliases.extend(_alias_rules(name, base + relative))

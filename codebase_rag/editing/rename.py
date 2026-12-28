@@ -1861,6 +1861,25 @@ class Renamer:
                 twins[other] = line
         return twins
 
+    def _default_export_site(
+        self, qn: str, path: str, old_name: str, patcher: Patcher
+    ) -> list[RenameSite]:
+        """The name in the `export default name` of a module's own function."""
+        language = get_language_for_extension(Path(path).suffix)
+        if language is None or language not in cs.JS_TS_LANGUAGES:
+            return []
+        module = base_module_qn(Path(path), self.project)
+        if qn != f"{module}{cs.SEPARATOR_DOT}{old_name}":
+            return []
+        source = grammar_bytes(patcher.source(path), language, Path(path))
+        value = _js_default_export(self._parsed(source, language), old_name)
+        if value is None:
+            return []
+        row, col = value.start_point
+        return [
+            RenameSite("reference", path, row + 1, col, module, cs.EdgeResolution.EXACT)
+        ]
+
     def _collect(self, qn: str) -> tuple[list[RenameSite], list[str], str, str | None]:
         definition = graph_query.definition(
             self.fetch_all, self.project, qn, self.repo_root
@@ -1876,23 +1895,7 @@ class Renamer:
         ]
         sites.extend(_overload_stub_sites(sites[0], patcher))
         language = get_language_for_extension(Path(path).suffix)
-        if language in cs.JS_TS_LANGUAGES:
-            module = base_module_qn(Path(path), self.project)
-            if qn == f"{module}{cs.SEPARATOR_DOT}{old_name}":
-                source = grammar_bytes(patcher.source(path), language, Path(path))
-                value = _js_default_export(self._parsed(source, language), old_name)
-                if value is not None:
-                    row, col = value.start_point
-                    sites.append(
-                        RenameSite(
-                            "reference",
-                            path,
-                            row + 1,
-                            col,
-                            module,
-                            cs.EdgeResolution.EXACT,
-                        )
-                    )
+        sites.extend(self._default_export_site(qn, path, old_name, patcher))
         decorators: list[Node] = []
         if language == cs.SupportedLanguage.PYTHON:
             decorators = _decorators(

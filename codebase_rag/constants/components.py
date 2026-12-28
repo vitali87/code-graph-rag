@@ -14,7 +14,7 @@ COMMENT_END = b"-->"
 SELF_CLOSE = b"/>"
 CLOSE = b">"
 EQUALS = b"="
-QUOTES = b"'\""
+QUOTE = re.compile(rb"""['"]""")
 BRACE = b"{"
 END_BRACE = b"}"
 NEWLINES = b"\r\n"

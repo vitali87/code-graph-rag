@@ -128,52 +128,59 @@ def _vue_expression(key: bytes) -> bool:
 
 
 def _tag(source: bytes, cursor: int, vue: bool, braces: bool) -> _Tag | None:
+    """Read a tag's attributes from after its name; None if it never ends."""
     attributes: dict[bytes, _Span] = {}
     expressions: list[_Span] = []
-    while cursor < len(source):
-        cursor = _skip_space(source, cursor)
+    after: int | None = cursor
+    while after is not None and after < len(source):
+        cursor = _skip_space(source, after)
         if source.startswith(cm.CLOSE, cursor):
             return _Tag(cursor + 1, attributes, expressions, False)
         if source.startswith(cm.SELF_CLOSE, cursor):
             return _Tag(cursor + 2, attributes, expressions, True)
-        if source.startswith(cm.BRACE, cursor):
-            if not braces or (end := _brace_end(source, cursor)) is None:
-                return None
-            if not vue:
-                expressions.append((cursor + 1, end - 1))
-            cursor = end
+        if not source.startswith(cm.BRACE, cursor):
+            after = _attribute(source, cursor, vue, attributes, expressions)
             continue
-        if not (match := cm.ATTRIBUTE.match(source, cursor)):
-            return None
-        key = match[0].lower()
-        cursor = _skip_space(source, match.end())
-        if not source.startswith(cm.EQUALS, cursor):
-            attributes[key] = (cursor, cursor)
-            continue
-        cursor = _skip_space(source, cursor + 1)
-        if cursor >= len(source):
-            return None
-        if source[cursor] in cm.QUOTES:
-            end = source.find(source[cursor : cursor + 1], cursor + 1)
-            if end < 0:
-                return None
-            attributes[key] = (cursor + 1, end)
-            if vue and _vue_expression(key):
-                start = cursor + 1
-                if key == cm.VUE_FOR and (
-                    loop := cm.VUE_LOOP_SOURCE.search(source, start, end)
-                ):
-                    start = loop.end()
-                expressions.append((start, end))
-            cursor = end + 1
-        elif source.startswith(cm.BRACE, cursor):
-            continue
-        elif value := cm.UNQUOTED_VALUE.match(source, cursor):
-            attributes[key] = value.span()
-            cursor = value.end()
-        else:
-            return None
+        after = _brace_end(source, cursor) if braces else None
+        if after is not None and not vue:
+            expressions.append((cursor + 1, after - 1))
     return None
+
+
+def _attribute(
+    source: bytes,
+    cursor: int,
+    vue: bool,
+    attributes: dict[bytes, _Span],
+    expressions: list[_Span],
+) -> int | None:
+    """Record the attribute at `cursor`; where to read on, a `{...}` value
+    being left to the tag. None where there is no attribute."""
+    if not (match := cm.ATTRIBUTE.match(source, cursor)):
+        return None
+    key = match[0].lower()
+    cursor = _skip_space(source, match.end())
+    if not source.startswith(cm.EQUALS, cursor):
+        attributes[key] = (cursor, cursor)
+        return cursor
+    cursor = _skip_space(source, cursor + 1)
+    if source.startswith(cm.BRACE, cursor):
+        return cursor
+    if quote := cm.QUOTE.match(source, cursor):
+        start, end = quote.end(), source.find(quote[0], quote.end())
+        if end < 0:
+            return None
+        attributes[key] = (start, end)
+        if vue and _vue_expression(key):
+            loop = cm.VUE_LOOP_SOURCE.search(source, start, end)
+            expressions.append(
+                (loop.end() if loop and key == cm.VUE_FOR else start, end)
+            )
+        return end + 1
+    if not (value := cm.UNQUOTED_VALUE.match(source, cursor)):
+        return None
+    attributes[key] = value.span()
+    return value.end()
 
 
 def _script(source: bytes, tag: _Tag) -> bool:

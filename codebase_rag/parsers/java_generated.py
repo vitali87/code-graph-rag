@@ -12,6 +12,7 @@ Java import-probe roots, and stamp their modules `generated: true`.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 from loguru import logger
@@ -92,16 +93,36 @@ def _source_root(path: Path, base: Path) -> tuple[Path | None, bool]:
     return path.parent.parents[len(package) - 1], True
 
 
-def _source_roots(base: Path, repo: Path, excluded: frozenset[str]) -> set[Path]:
-    def skipped(path: Path, suffix: str) -> bool:
-        return bool(
-            excluded
-            and matches_ignore_patterns(
-                path.relative_to(repo).as_posix() + suffix, excluded
-            )
-        )
+def _excluded(path: Path, suffix: str, repo: Path, excluded: frozenset[str]) -> bool:
+    return bool(excluded) and matches_ignore_patterns(
+        path.relative_to(repo).as_posix() + suffix, excluded
+    )
 
-    if skipped(base, "/"):
+
+def _folder_roots(
+    folder: Path, names: list[str], base: Path, repo: Path, excluded: frozenset[str]
+) -> set[Path]:
+    """The source roots of the Java files that lie in one folder."""
+    roots: set[Path] = set()
+    for name in sorted(names):
+        path = folder / name
+        if (
+            not name.endswith(cs.EXT_JAVA)
+            or not is_utf8_name(name)
+            or _excluded(path, "", repo, excluded)
+        ):
+            continue
+        root, declared = _source_root(path, base)
+        if root is not None:
+            roots.add(root)
+        if declared:
+            # The folder's other files lie below the same root.
+            break
+    return roots
+
+
+def _source_roots(base: Path, repo: Path, excluded: frozenset[str]) -> set[Path]:
+    if _excluded(base, "/", repo, excluded):
         logger.warning("Excluded generated Java source root {path}", path=base)
         return set()
     roots: set[Path] = set()
@@ -110,22 +131,22 @@ def _source_roots(base: Path, repo: Path, excluded: frozenset[str]) -> set[Path]
         dirs[:] = [
             d
             for d in dirs
-            if _can_probe(parent / d, repo) and not skipped(parent / d, "/")
+            if _can_probe(parent / d, repo)
+            and not _excluded(parent / d, "/", repo, excluded)
         ]
-        for name in sorted(files):
-            if not name.endswith(cs.EXT_JAVA) or not is_utf8_name(name):
-                continue
-            path = parent / name
-            if skipped(path, ""):
-                continue
-            root, declared = _source_root(path, base)
-            if root is not None:
-                roots.add(root)
-            if declared:
-                # Its folder's other files lie below the same root.
-                break
+        roots |= _folder_roots(parent, files, base, repo, excluded)
     # An empty tree still has its conventional root.
     return roots or {base}
+
+
+def _generated_bases(build_dir: Path, repo_path: Path) -> Iterator[Path]:
+    """The source folders on disk of each processor of one build."""
+    for layout, depth in ((MAVEN_GENERATED, 1), (GRADLE_GENERATED, 2)):
+        if all(
+            _can_probe(build_dir.joinpath(*layout[:i]), repo_path)
+            for i in range(1, len(layout) + 1)
+        ):
+            yield from _package_roots(build_dir.joinpath(*layout), depth)
 
 
 def discover_generated_source_roots(
@@ -133,25 +154,18 @@ def discover_generated_source_roots(
 ) -> list[tuple[str, ...]]:
     """Repo-relative package-tree roots of on-disk generated sources."""
     repo_path = repo_path.resolve()
-    roots: set[tuple[str, ...]] = set()
-    for build_dir in _build_dirs(repo_path):
-        for layout, depth in ((MAVEN_GENERATED, 1), (GRADLE_GENERATED, 2)):
-            if not all(
-                _can_probe(build_dir.joinpath(*layout[:i]), repo_path)
-                for i in range(1, len(layout) + 1)
-            ):
-                continue
-            for base in _package_roots(build_dir.joinpath(*layout), depth):
-                for root in _source_roots(
-                    base, repo_path, exclude_paths or frozenset()
-                ):
-                    rel = root.relative_to(repo_path)
-                    if (
-                        rel.as_posix().isprintable()
-                        and not cs.TRACKED_PATH_PATTERN_CHARS.search(rel.as_posix())
-                    ):
-                        roots.add(rel.parts)
-    return sorted(roots)
+    found = {
+        root.relative_to(repo_path)
+        for build_dir in _build_dirs(repo_path)
+        for base in _generated_bases(build_dir, repo_path)
+        for root in _source_roots(base, repo_path, exclude_paths or frozenset())
+    }
+    return sorted(
+        rel.parts
+        for rel in found
+        if rel.as_posix().isprintable()
+        and not cs.TRACKED_PATH_PATTERN_CHARS.search(rel.as_posix())
+    )
 
 
 def unignore_patterns_for(roots: list[tuple[str, ...]]) -> frozenset[str]:

@@ -368,3 +368,71 @@ def test_incremental_sync_requeues_types_and_removes_old_constants(
     assert not any(name.startswith("proj.client.") for name in names)
     assert names == {target for _, target in _edges(store, "DEFINES_CONSTANT")}
     assert _edges(store, "OF_TYPE") == {("proj.limits.Small", "proj.limits.Limit")}
+
+
+def test_a_constant_s_type_is_read_from_its_class_first(tmp_path: Path) -> None:
+    # PR #4225 review: the nested `Item` hides the file's.
+    store = _index(
+        tmp_path,
+        {
+            "Flags.java": """class Item {}
+class Flags {
+    static class Item {}
+    static final Item DEFAULT = new Item();
+}
+class Other { static final Item DEFAULT = new Item(); }
+"""
+        },
+        "+parameters",
+        "+constants",
+    )
+    assert {
+        (source.removeprefix("proj."), target.removeprefix("proj."))
+        for source, target in _edges(store, "OF_TYPE")
+    } == {
+        ("Flags.Flags.DEFAULT", "Flags.Flags.Item"),
+        ("Flags.Other.DEFAULT", "Flags.Item"),
+    }
+
+
+def test_constants_in_a_namespace_carry_its_name(tmp_path: Path) -> None:
+    # PR #4225 review: a namespace's body was never read.
+    store = _index(
+        tmp_path,
+        {
+            "limits.cpp": """namespace limits { constexpr int MAX = 10; }
+namespace a::b {
+const int MAX = 11;
+int size() { const int LOCAL = 1; return LOCAL; }
+}
+namespace { const int HIDDEN = 1; }
+const int MAX = 3;
+""",
+            "blocks.php": """<?php
+namespace App { const LIMIT = 10; function size() { return LIMIT; } }
+namespace Lib { const LIMIT = 11; }
+namespace { const LIMIT = 12; }
+""",
+            "file.php": "<?php\nnamespace App;\nconst LIMIT = 13;\n",
+        },
+        "+constants",
+    )
+    constants = _nodes(store, "Constant")
+    assert {qn: node["value"] for qn, node in constants.items()} == {
+        "proj.limits.limits.MAX": "10",
+        "proj.limits.a.b.MAX": "11",
+        "proj.limits.HIDDEN": "1",
+        "proj.limits.MAX": "3",
+        "proj.blocks.App.LIMIT": "10",
+        "proj.blocks.Lib.LIMIT": "11",
+        "proj.blocks.LIMIT": "12",
+        "proj.file.LIMIT": "13",
+    }
+    assert {node["name"] for node in constants.values()} == {"MAX", "HIDDEN", "LIMIT"}
+    assert {owner for owner, _ in _edges(store, "DEFINES_CONSTANT")} == {
+        "proj.limits",
+        "proj.blocks",
+        "proj.file",
+    }
+    # Beside the function of the same namespace.
+    assert "proj.limits.a.b.size" in _nodes(store, "Function")

@@ -1799,24 +1799,17 @@ class ClassIngestMixin:
             language,
             class_props,
         )
-        if language in (
-            cs.SupportedLanguage.JAVA,
-            cs.SupportedLanguage.PHP,
-            cs.SupportedLanguage.CSHARP,
-            cs.SupportedLanguage.SCALA,
-            cs.SupportedLanguage.CPP,
-            cs.SupportedLanguage.DART,
-        ):
-            emit_declared_constants(
-                self.ingestor,
-                self.pending_constant_types,
-                module_qn,
-                member_node,
-                language,
-                class_props,
-                owner_label=cs.NodeLabel(node_type.value),
-                owner_qn=class_qn,
-            )
+        # Emits nothing for a language whose classes declare no constants.
+        emit_declared_constants(
+            self.ingestor,
+            self.pending_constant_types,
+            module_qn,
+            member_node,
+            language,
+            class_props,
+            owner_label=cs.NodeLabel(node_type.value),
+            owner_qn=class_qn,
+        )
         # When the opt-in Roslyn frontend ran, hand this type's exact base
         # classifications (keyed by its rel-path + start line) to the split so
         # INHERITS/IMPLEMENTS is semantic, not the I-prefix guess. Empty/absent
