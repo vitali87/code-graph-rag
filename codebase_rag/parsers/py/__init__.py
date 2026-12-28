@@ -3,6 +3,7 @@ from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .type_inference import PythonTypeInferenceEngine
 from .utils import (
     class_object_target,
+    external_class_may_bind,
     external_class_members,
     external_stdlib_base_method_names,
     module_assigns_name,
@@ -19,6 +20,7 @@ __all__ = [
     "PythonTypeInferenceEngine",
     "PythonVariableAnalyzerMixin",
     "class_object_target",
+    "external_class_may_bind",
     "external_class_members",
     "external_stdlib_base_method_names",
     "module_assigns_name",

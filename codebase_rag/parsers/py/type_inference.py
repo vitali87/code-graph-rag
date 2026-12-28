@@ -19,7 +19,7 @@ from .definition_index import PythonDefinitionIndexes
 from .dependency_injection import PytestFixtures
 from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .type_bounds import inline_bounds, typevar_bound
-from .utils import factory_result
+from .utils import external_class_may_bind, factory_result
 from .variable_analyzer import PythonVariableAnalyzerMixin
 from .with_analyzer import PythonWithBindingMixin
 
@@ -387,7 +387,9 @@ class PythonTypeInferenceEngine(
         if registry.get(receiver) != cs.NodeLabel.CLASS:
             return None
         for owner in self._get_mro(receiver):
-            if registry.binds_non_method(owner, method):
+            if registry.binds_non_method(owner, method) or (
+                registry.get(owner) is None and external_class_may_bind(owner, method)
+            ):
                 return None
             declared = f"{owner}{cs.SEPARATOR_DOT}{method}"
             if declared not in registry:
@@ -397,20 +399,31 @@ class PythonTypeInferenceEngine(
             node = self._find_method_ast_node(declared)
             if not node or node.type != cs.TS_PY_FUNCTION_DEFINITION:
                 return None
-            if not self._is_static_method(node) and not any(
-                child.type == cs.TS_PY_ASYNC for child in node.children
-            ):
-                module = owner.rpartition(cs.SEPARATOR_DOT)[0]
-                if node.child_by_field_name(cs.FIELD_RETURN_TYPE) is not None:
-                    if self._annotated_return_type(node, requested, module) == receiver:
-                        return receiver
-                elif (
-                    names := self._receiver_parameter_names(node)
-                ) and self._returns_receiver(
-                    node, names[0], self.receiver_is_the_class(node)
-                ):
-                    return receiver
-            return self._get_method_return_type_from_ast(declared)
+            return self._return_type_through(
+                node, owner, requested
+            ) or self._get_method_return_type_from_ast(declared)
+        return None
+
+    def _return_type_through(
+        self, method: Node, owner: str, requested: str
+    ) -> str | None:
+        """What `owner`'s inherited `method` returns when that is the class it was
+        looked up on, or a container of it."""
+        if self._is_static_method(method) or any(
+            child.type == cs.TS_PY_ASYNC for child in method.children
+        ):
+            return None
+        receiver = requested.rpartition(cs.SEPARATOR_DOT)[0]
+        if method.child_by_field_name(cs.FIELD_RETURN_TYPE) is not None:
+            module = owner.rpartition(cs.SEPARATOR_DOT)[0]
+            written = self._annotated_return_type(method, requested, module)
+            container = cs.PY_LIST_TYPE_FORMAT.format(element=receiver)
+            return written if written in (receiver, container) else None
+        names = self._receiver_parameter_names(method)
+        if names and self._returns_receiver(
+            method, names[0], self.receiver_is_the_class(method)
+        ):
+            return receiver
         return None
 
     def name_typed_parameters(

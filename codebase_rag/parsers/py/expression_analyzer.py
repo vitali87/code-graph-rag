@@ -744,16 +744,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             obj, _, method = method_call.rpartition(cs.SEPARATOR_DOT)
             if obj.isidentifier():
                 receiver = (local_var_types or {}).get(obj, obj)
-                owner = (
-                    receiver
-                    if cs.SEPARATOR_DOT in receiver
-                    else (
-                        self.import_processor.import_mapping.get(module_qn, {}).get(
-                            receiver
-                        )
-                        or f"{module_qn}{cs.SEPARATOR_DOT}{receiver}"
-                    )
-                )
+                owner = self._class_called(receiver, module_qn)
                 if self.function_registry.get(owner) == NodeType.CLASS:
                     leaf = method.partition(cs.CHAR_PAREN_OPEN)[0]
                     return self._get_method_return_type_from_ast(
@@ -772,6 +763,16 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                 error=e,
             )
             return None
+
+    def _class_called(self, name: str, module_qn: str) -> str:
+        """The qualified name of the class `name` is in this module, whose own
+        `class Query(Query)` replaces the `Query` it imported."""
+        if cs.SEPARATOR_DOT in name:
+            return name
+        local = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        if self.function_registry.get(local) == NodeType.CLASS:
+            return local
+        return self.import_processor.import_mapping.get(module_qn, {}).get(name, local)
 
     def _resolve_method_qualified_name(
         self,

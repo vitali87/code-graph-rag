@@ -130,3 +130,68 @@ export function order() { const q = new Orders().limit(2); return q.run(); }
         ("user", "Users.run", "exact"),
         ("order", "Orders.run", "exact"),
     }
+
+
+def _runs(root: Path) -> set[tuple[str, str, str]]:
+    return {row for row in _calls(root) if row[1].endswith(".run")}
+
+
+def test_a_local_subclass_replaces_the_import_of_its_name(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    _write(root, "app/__init__.py", "")
+    _write(
+        root,
+        "app/base.py",
+        "class Base:\n    def run(self): pass\n"
+        "class Local:\n    def run(self): pass\n"
+        "class Query:\n    def make(self) -> Base: return Base()\n",
+    )
+    _write(
+        root,
+        "app/use.py",
+        "from app.base import Local, Query\n"
+        "class Query(Query):\n    def make(self) -> Local: return Local()\n"
+        "def use():\n    q = Query()\n    result = q.make()\n    result.run()\n",
+    )
+    assert _runs(root) == {("use", "Local.run", "exact")}
+
+
+def test_an_unknown_parent_may_declare_the_method_first(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    _write(
+        root,
+        "app.py",
+        "from abc import ABC\nfrom outside import External\n"
+        "class Product:\n    def run(self): pass\n"
+        "class Other:\n    def run(self): pass\n"
+        "class Local:\n    def make(self) -> Product: return Product()\n"
+        "class Child(External, Local): pass\n"
+        "class Known(ABC, Local): pass\n"
+        "def unknown():\n    child = Child()\n    q = child.make()\n    q.run()\n"
+        "def known():\n    child = Known()\n    q = child.make()\n    q.run()\n",
+    )
+    assert {row for row in _runs(root) if row[2] == "exact"} == {
+        ("known", "Product.run", "exact")
+    }
+
+
+def test_a_container_of_self_holds_the_receivers_class(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    _write(
+        root,
+        "app.py",
+        "from typing import Self\n"
+        "class Base:\n"
+        "    def children(self) -> list[Self]: return [self]\n"
+        "    def others(self) -> 'list[Base]': return []\n"
+        "    def run(self): pass\n"
+        "class Child(Base):\n    def run(self): pass\n"
+        "def own():\n    child = Child()\n"
+        "    for item in child.children(): item.run()\n"
+        "def other():\n    child = Child()\n"
+        "    for item in child.others(): item.run()\n",
+    )
+    assert _runs(root) == {
+        ("own", "Child.run", "exact"),
+        ("other", "Base.run", "exact"),
+    }

@@ -81,7 +81,7 @@ from .php.utils import (
 )
 from .py import (
     class_object_target,
-    external_class_members,
+    external_class_may_bind,
     module_assigns_name,
     module_binds_name,
     name_facts,
@@ -1599,8 +1599,7 @@ class CallResolver:
         registry = self.function_registry
         for owner in self._c3_mro(class_qn):
             if registry.get(owner) is None:
-                members = external_class_members(owner)
-                if members is None or method_name in members:
+                if external_class_may_bind(owner, method_name):
                     return True
                 continue
             if (

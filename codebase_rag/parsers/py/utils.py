@@ -574,6 +574,12 @@ def external_class_members(qualified_name: str) -> frozenset[str] | None:
     return frozenset(dir(base)) if isinstance(base, type) else None
 
 
+def external_class_may_bind(qualified_name: str, name: str) -> bool:
+    """Whether a class the graph holds nothing for may have a member `name`."""
+    members = external_class_members(qualified_name)
+    return members is None or name in members
+
+
 def _stdlib_class(qualified_name: str) -> type | None:
     import importlib
     import sys
