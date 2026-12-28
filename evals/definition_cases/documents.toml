@@ -1,0 +1,9 @@
+[Markdown]
+file = "number.md"
+source = """
+# Numbers
+
+## Squares
+Use a product.
+"""
+expected = [["Section", "Numbers", 1], ["Section", "Squares", 3]]

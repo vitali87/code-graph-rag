@@ -5,11 +5,11 @@ Nothing graded FLOWS_TO anywhere before this: the newest and subtlest edge
 type had zero ground truth. Stage 1 is a small corpus in
 `evals/flows_corpus/<language>/` where every source->sink flow (and every
 deliberate NON-flow) was labelled by hand in `expected.json`; each language
-directory is indexed as its own repo and the emitted FLOWS_TO triples
-`(source_resource, sink_resource, kind)` are scored precision/recall against
+directory is indexed as its own repo and the emitted FLOWS_TO edges
+`(source, sink, kind, via)` are scored precision/recall against
 the labels. The corpus is intentionally executable-small so the labels stay
-reviewable; compiler-generated ground truth at scale (Roslyn AnalyzeDataFlow,
-go/ssa def-use) is the staged follow-up in #1190.
+reviewable. For compiler-generated, per-method ground truth (Roslyn
+AnalyzeDataFlow and go/ssa def-use), use evals.resolved_edges.
 
 The corpus already pays for itself: it caught the Scala descriptor's
 subscript_type mis-wiring (every nested source call swallowed by the
@@ -50,6 +50,7 @@ class FlowTriple(NamedTuple):
     source: str
     sink: str
     kind: str
+    via: str | None = None
 
 
 class FlowScore(NamedTuple):
@@ -94,7 +95,8 @@ def cgr_flow_triples(language_dir: Path) -> set[FlowTriple]:
             call.args[3] if len(call.args) > 3 else {}
         )
         kind = str((properties or {}).get("kind", ""))
-        flows.add(FlowTriple(str(call.args[0][2]), str(call.args[2][2]), kind))
+        via = (properties or {}).get("via")
+        flows.add(FlowTriple(str(call.args[0][2]), str(call.args[2][2]), kind, via))
     return flows
 
 
