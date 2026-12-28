@@ -399,6 +399,7 @@ ENVIRONMENT_ONLY_SETTINGS = frozenset(
         "CGR_DIFF_COMMAND",
         "CSHARP_FRONTEND",
         "LOMBOK_JAR",
+        "RUST_FRONTEND",
     }
 )
 # What cgr reads from the environment besides its settings and the names that

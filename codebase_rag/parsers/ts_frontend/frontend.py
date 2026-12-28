@@ -16,7 +16,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from ... import constants as cs
-from ...config import settings
+from ...config import operator_cgr_home, settings
 from ...utils.path_utils import (
     is_regular_file,
     is_symlink_entry,
@@ -48,7 +48,7 @@ _TS_SOURCES = (*cs.TS_EXTENSIONS, cs.EXT_TSX)
 
 
 def _cache() -> Path:
-    return (settings.CGR_HOME.expanduser() / _CACHE_ROOT).resolve()
+    return (operator_cgr_home() / _CACHE_ROOT).resolve()
 
 
 def _compiler() -> Path:

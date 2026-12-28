@@ -17,7 +17,7 @@ from pydantic import TypeAdapter
 
 from ... import constants as cs
 from ... import logs as ls
-from ...config import settings
+from ...config import operator_cgr_home, settings
 from ...constants import PhpNameKind as Kind
 from ..build_lock import toolchain_runs
 from ..frontend_mode import resolve_frontend_mode
@@ -49,7 +49,7 @@ type _Declarations = dict[tuple[Kind, str], list[ResolvedCallSite]]
 
 
 def _vendor() -> Path:
-    return (settings.CGR_HOME.expanduser() / _PHP / cs.PHP_VENDOR).resolve()
+    return (operator_cgr_home() / _PHP / cs.PHP_VENDOR).resolve()
 
 
 def php_frontend_available() -> bool:

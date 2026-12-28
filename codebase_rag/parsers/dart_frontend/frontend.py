@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ... import constants as cs
-from ...config import settings
+from ...config import operator_cgr_home, settings
 from ...utils.path_utils import (
     is_regular_file,
     is_symlink_entry,
@@ -155,11 +155,15 @@ def _build(binary: str, cache: Path, artifact: Path) -> bool:
     return True
 
 
+def _cache() -> Path:
+    return (operator_cgr_home() / _CACHE).resolve()
+
+
 def _tool(binary: str, version: str, repo: Path) -> Path | None:
     digest = hashlib.sha256(version.encode())
     for name in _TOOL_SOURCES:
         digest.update((_TOOL_SRC / name).read_bytes())
-    cache = (settings.CGR_HOME.expanduser() / _CACHE / digest.hexdigest()).resolve()
+    cache = _cache() / digest.hexdigest()
     if cache.is_relative_to(repo):
         return None
     cache.mkdir(parents=True, exist_ok=True)

@@ -196,6 +196,8 @@ text in `codebase_rag/tool_errors.py`), and a regression test under
   operator has to select and which security.md documents as running
   `dotnet restore`, MSBuild and source generators with the user's privileges.
   The tree-sitter default is in scope.
+- The Rust compiler modes (`RUST_FRONTEND=auto|scip`), likewise selected by the
+  operator and documented as running Cargo build scripts and procedural macros.
 - Network use that security.md documents: model and embedding providers,
   DuckDuckGo or Serpdive search, tiktoken's encoding download, and toolchains
   fetching dependencies.

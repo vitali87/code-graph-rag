@@ -103,7 +103,7 @@ and important external-tool paths include:
 - **Rust** uses tree-sitter by default. Only enable `RUST_FRONTEND=scip`
   or `auto` for a trusted checkout. Cargo and rust-analyzer honor project
   toolchain settings and can fetch dependencies, execute build scripts and
-  load procedural macros. Keep `$CGR_HOME/rust-scip` outside the checkout.
+  load procedural macros. Export the setting: a `.env` file cannot enable it. Keep `$CGR_HOME/rust-scip` outside the checkout.
 - **PHP** uses tree-sitter by default. Both opt-in modes execute PHP and load
   packages from `$CGR_HOME/php/vendor`. Keep that installation outside the
   project and under your control. PHPStan reads installed dependency sources
@@ -132,9 +132,10 @@ repository, so what the file can do is limited:
 - It sets cgr's own settings only. No other variable in it reaches cgr's
   environment or the programs cgr starts, so it cannot steer `git`, `java`,
   `dotnet` or `go`.
-- It cannot name a program: `CSHARP_FRONTEND`, `LOMBOK_JAR` and
-  `CGR_DIFF_COMMAND` count only when exported. A `CGR_HOME` in it moves cgr's
-  data, but not the helper programs cgr builds and runs, nor the bundled stack.
+- It cannot name a program or have the repository's build run:
+  `CSHARP_FRONTEND`, `RUST_FRONTEND`, `LOMBOK_JAR` and `CGR_DIFF_COMMAND`
+  count only when exported. A `CGR_HOME` in it moves cgr's data, but not the
+  helper programs cgr builds and runs, nor the bundled stack.
 - It cannot send data to another machine. `MEMGRAPH_HOST`, `NEO4J_URI`,
   `ARCADEDB_URI`, `QDRANT_URL`, `MILVUS_URI` and `OPENAI_EMBEDDING_BASE_URL`
   in it work when they name `localhost`, `127.0.0.1` or `[::1]`, or a local
