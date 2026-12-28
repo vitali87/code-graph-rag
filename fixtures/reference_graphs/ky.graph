@@ -73,8 +73,6 @@ E	CALLS	Function	"ky.source.utils.timeout.timeout"	Method	"ky.source.errors.Time
 E	CALLS	Function	"ky.test.browser.addKyScriptToPage"	Function	"ky.test.browser.addKyScriptToPage.anonymous_37_28"	{"col":28,"end_col":65,"end_line":38,"line":38,"resolution":"exact"}
 E	CALLS	Function	"ky.test.browser.createEsmTestServer"	Function	"ky.test.browser.createEsmTestServer.anonymous_21_12"	{"col":12,"end_col":2,"end_line":25,"line":22,"resolution":"exact"}
 E	CALLS	Function	"ky.test.browser.createEsmTestServer"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":1,"col":22,"end_col":51,"end_line":20,"kwarg_names":[],"line":20,"resolution":"exact"}
-E	CALLS	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":1,"col":51,"end_col":68,"end_line":63,"kwarg_names":[],"line":63,"resolution":"heuristic"}
-E	CALLS	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":1,"col":51,"end_col":68,"end_line":63,"kwarg_names":[],"line":63,"resolution":"heuristic"}
 E	CALLS	Function	"ky.test.helpers.with-page.browserTest"	Function	"ky.test.browser.anonymous_185_70"	{"col":10,"end_col":22,"end_line":22,"line":22,"resolution":"exact","via_param":"run"}
 E	CALLS	Function	"ky.test.helpers.with-page.browserTest"	Function	"ky.test.browser.anonymous_251_60"	{"col":10,"end_col":22,"end_line":22,"line":22,"resolution":"exact","via_param":"run"}
 E	CALLS	Function	"ky.test.helpers.with-page.browserTest"	Function	"ky.test.browser.anonymous_458_51"	{"col":10,"end_col":22,"end_line":22,"line":22,"resolution":"exact","via_param":"run"}
@@ -94,8 +92,6 @@ E	CALLS	Method	"ky.source.core.Ky.Ky._retry"	Function	"ky.source.core.Ky.Ky.crea
 E	CALLS	Method	"ky.source.core.Ky.Ky._retry"	Function	"ky.source.utils.delay.delay"	{"arg_count":2,"col":9,"end_col":50,"end_line":265,"kwarg_names":[],"line":265,"resolution":"exact"}
 E	CALLS	Method	"ky.source.core.Ky.Ky._retry"	Method	"ky.source.core.Ky.Ky._calculateRetryDelay"	{"arg_count":1,"col":28,"end_col":55,"end_line":260,"kwarg_names":[],"line":260,"resolution":"exact"}
 E	CALLS	Method	"ky.source.core.Ky.Ky._retry"	Method	"ky.source.core.Ky.Ky._retry"	{"arg_count":1,"col":15,"end_col":32,"end_line":282,"kwarg_names":[],"line":282,"resolution":"exact"}
-E	CALLS	Method	"ky.source.core.Ky.Ky.constructor"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":54,"end_col":72,"end_line":182,"line":182,"resolution":"heuristic"}
-E	CALLS	Method	"ky.source.core.Ky.Ky.constructor"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":92,"end_col":110,"end_line":182,"line":182,"resolution":"heuristic"}
 E	CALLS	Method	"ky.source.core.Ky.Ky.constructor"	Function	"ky.source.core.Ky.Ky.constructor.anonymous_169_45"	{"col":45,"end_col":4,"end_line":172,"line":170,"resolution":"exact"}
 E	CALLS	Method	"ky.source.core.Ky.Ky.constructor"	Function	"ky.source.utils.merge.mergeHeaders"	{"arg_count":2,"col":12,"end_col":75,"end_line":128,"kwarg_names":[],"line":128,"resolution":"exact"}
 E	CALLS	Method	"ky.source.core.Ky.Ky.constructor"	Function	"ky.source.utils.merge.mergeHooks"	{"arg_count":2,"col":10,"end_col":4,"end_line":137,"kwarg_names":[],"line":129,"resolution":"exact"}

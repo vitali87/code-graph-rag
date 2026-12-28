@@ -24,8 +24,8 @@ Scoped to: zustand
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┓
 ┃ Relationship Type   ┃  Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━┩
-│ REFERENCES          │  5,420 │
-│ CALLS               │  1,881 │
+│ REFERENCES          │  5,415 │
+│ CALLS               │  1,879 │
 │ DEFINES             │  1,715 │
 │ CONTAINS_SECTION    │    400 │
 │ IMPORTS             │    279 │
@@ -39,7 +39,7 @@ Scoped to: zustand
 │ RETURNS             │     12 │
 │ INHERITS            │      3 │
 ├─────────────────────┼────────┤
-│ Total Relationships │ 10,356 │
+│ Total Relationships │ 10,349 │
 └─────────────────────┴────────┘
 --- stderr
 Fetching graph statistics...
