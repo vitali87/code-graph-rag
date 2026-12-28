@@ -139,6 +139,7 @@ from .stdlib_extractor import (
     load_persistent_cache,
     save_persistent_cache,
 )
+from .ts_frontend.bindings import TsBindings
 from .utils import (
     PythonStarRules,
     follow_reexports,
@@ -1616,6 +1617,40 @@ def load_tsconfig_index(
         ),
         {key: digest for key, digest in _read_digests(reader).items() if digest},
     )
+
+
+def tsconfig_inputs(repo_path: Path, configs: Iterable[Path]) -> list[Path]:
+    """Every config TypeScript reads for `configs`: they themselves, the
+    projects they reference, and what the `extends` chains of both name, a
+    file there or not."""
+    reader = _ConfigReader(repo_path)
+    pending = list(configs)
+    seen: set[Path] = set()
+    while pending:
+        cfg = pending.pop()
+        if cfg in seen:
+            continue
+        seen.add(cfg)
+        reader.resolve(cfg)
+        for referenced in _referenced_projects(reader.load(cfg) or {}, cfg):
+            found, _ = reader._probe(referenced)
+            if found and referenced.is_relative_to(repo_path):
+                pending.append(referenced)
+    return sorted(seen | {repo_path / key for key in reader.extended_keys})
+
+
+def _referenced_projects(data: dict, cfg: Path) -> Iterator[Path]:
+    references = data.get(cs.TS_REFERENCES_KEY)
+    for reference in references if isinstance(references, list) else ():
+        if not isinstance(reference, dict):
+            continue
+        name = reference.get(cs.TS_REFERENCE_PATH_KEY)
+        if isinstance(name, str) and _names_a_path(name):
+            path = Path(os.path.normpath(cfg.parent / name))
+            # A folder stands for the config in it.
+            yield (
+                path if path.suffix == cs.EXT_JSON else path / cs.TSCONFIG_FILENAMES[0]
+            )
 
 
 def _extended_configs(reader: _ConfigReader) -> _ExtendedConfigs:
@@ -3966,6 +4001,7 @@ class ImportProcessor:
         "js_ts_bare_imports",
         "js_ts_package_imports",
         "js_member_imports",
+        "ts_bindings",
         "_tsconfig_rules",
         "_tsconfig_extended",
         "_js_workspace_packages",
@@ -4291,6 +4327,9 @@ class ImportProcessor:
         # after `reset_js_resolution_rules`: the watcher and the MCP server
         # hold one processor across runs, which an edit to those files must
         # reach. A project with no JS/TS reads none of them.
+        self.ts_bindings = TsBindings(
+            repo_path, project_name, self.module_qn_to_file_path
+        )
         self._tsconfig_rules: TsconfigIndex | None = None
         self._tsconfig_extended: _ExtendedConfigs | None = None
         self._js_workspace_packages: list[tuple[str, Path]] | None = None
@@ -9182,6 +9221,10 @@ class ImportProcessor:
         mark_missing: bool = True,
         workspace_memo: JsWorkspaceMemo | None = None,
     ) -> JsImportTarget:
+        if target := self.ts_bindings.imported_module(
+            current_module, import_path, require
+        ):
+            return JsImportTarget(*target)
         if not import_path.startswith(cs.PATH_CURRENT_DIR):
             return self._resolve_js_bare_import_target(
                 import_path,

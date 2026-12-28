@@ -937,9 +937,12 @@ jobs:
       # Every test file that looks for a toolchain before running. `-rs`
       # prints why anything still skipped, so a toolchain the job lost shows.
       - name: Run the toolchain-dependent tests
+        env:
+          # The release the TypeScript frontend pins, from the oracle's lockfile.
+          CGR_TEST_TYPESCRIPT: ${{ github.workspace }}/evals/oracles/ts_oracle/node_modules/typescript/lib/typescript.js
         run: |
           mapfile -t files < <(grep -rlE \
-            'shutil\.which\("(go|dotnet|dotnet-trace|tsc|node|javac|java|lua|php|phpunit|cargo|dart)"|needs_tsc|needs_javac|oracle_available|go_available|java_available|cargo_available|lua_available|dotnet' \
+            'shutil\.which\("(go|dotnet|dotnet-trace|tsc|node|javac|java|lua|php|phpunit|cargo|dart)"|needs_tsc|needs_javac|oracle_available|go_available|java_available|cargo_available|lua_available|dotnet|CGR_TEST_TYPESCRIPT' \
             codebase_rag/tests --include='test_*.py' | sort)
           echo "${#files[@]} test files"
           uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short -rs "${files[@]}"

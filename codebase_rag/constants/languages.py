@@ -140,6 +140,17 @@ class CSharpFrontend(StrEnum):
     HYBRID = "hybrid"
 
 
+class TsFrontend(StrEnum):
+    AUTO = "auto"
+    TREESITTER = "treesitter"
+    TYPESCRIPT = "typescript"
+
+
+TS_COMPILER_SOURCES = (*JS_EXTENSIONS, *TS_EXTENSIONS, EXT_TSX)
+TS_NODE_BINARY = "node"
+TS_NPM_BINARY = "npm"
+
+
 class PhpFrontend(StrEnum):
     TREESITTER = "treesitter"
     PHP_PARSER = "php-parser"
@@ -319,6 +330,8 @@ TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
 TS_EXTENDS_KEY = "extends"
+TS_REFERENCES_KEY = "references"
+TS_REFERENCE_PATH_KEY = "path"
 # TypeScript 5 conditions a tsconfig adds to the `exports` keys it selects
 # (issue #2935).
 TS_CUSTOM_CONDITIONS_KEY = "customConditions"
