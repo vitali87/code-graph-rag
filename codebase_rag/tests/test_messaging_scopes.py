@@ -1,7 +1,7 @@
 """A topic, a client and a handler are read by the names a function sees."""
 
 from pathlib import Path
-from time import perf_counter
+from time import process_time
 
 import pytest
 
@@ -148,8 +148,8 @@ def test_a_name_longer_than_any_topic_is_not_kept() -> None:
     name = "a." * 500_000 + "b"
     file = File("app.py", imports={"a": "other"})
     catalog = Catalog([file, File("other.py")])
-    start = perf_counter()
+    start = process_time()
     catalog.lookup(file, name)
-    assert perf_counter() - start < 1
+    assert process_time() - start < 1
     assert Name(reference=name).bounded() == Name()
     assert parse_topic(f"kafka::{'x' * (MAX_NAME + 1)}") is None

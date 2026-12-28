@@ -556,6 +556,7 @@ def _repo_frontend_inputs(repo_path: Path | None) -> list[str]:
     if repo_path is None:
         return []
     from .parsers.cpp_frontend import find_compile_commands, resolve_cpp_frontend
+    from .parsers.cpp_frontend.headers import resource_dir
 
     if resolve_cpp_frontend() is cs.CppFrontend.TREESITTER:
         return []
@@ -567,7 +568,10 @@ def _repo_frontend_inputs(repo_path: Path | None) -> list[str]:
         digest = _digest_file(database)
     except OSError:
         return ["CPP_COMPDB=absent"]
-    return [f"CPP_COMPDB={database.as_posix()}:{digest}"]
+    return [
+        f"CPP_COMPDB={database.as_posix()}:{digest}",
+        f"CPP_COMPILER_HEADERS={resource_dir() or 'absent'}",
+    ]
 
 
 def _frontend_settings(python_frontend: cs.PythonFrontend | None = None) -> list[str]:

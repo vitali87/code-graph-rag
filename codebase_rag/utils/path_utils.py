@@ -3,6 +3,7 @@ import hashlib
 import os
 import posixpath
 import re
+import shutil
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -100,6 +101,19 @@ def unwritable_output_reason(path: Path) -> str | None:
         return cs.CLI_ERR_OUTPUT_UNUSABLE.format(
             reason=error.strerror or str(error), path=path
         )
+
+
+def program_on_path(name: str) -> str | None:
+    """The installed program called `name`, never one in the current directory.
+
+    `shutil.which` looks in the current directory first on Windows, and
+    everywhere for an empty or relative PATH entry. That directory is often the
+    checkout being indexed, which must not choose what runs. Nor may its drive:
+    `Path` counts `\\tools` on Windows, which names none, as relative.
+    """
+    folders = (folder for folder in os.get_exec_path() if Path(folder).is_absolute())
+    candidates = (shutil.which(os.path.join(folder, name)) for folder in folders)
+    return next(filter(None, candidates), None)
 
 
 def _stat_if_present(path: Path) -> os.stat_result | None:

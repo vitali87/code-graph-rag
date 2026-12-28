@@ -1,7 +1,7 @@
 """Linking after incremental updates and across independent checkouts."""
 
 from pathlib import Path
-from time import perf_counter
+from time import process_time
 from unittest.mock import MagicMock
 
 import pytest
@@ -248,10 +248,10 @@ def test_wildcards_match_whole_words(pattern: str, route: str, fits: bool) -> No
 
 
 def test_long_routing_keys_are_compared_in_one_pass() -> None:
-    start = perf_counter()
+    start = process_time()
     assert matches("#.b." * 250 + "#", "b." * 1000 + "b")
     assert not matches("#.b." * 250 + "c", "b." * 1000 + "b")
-    assert perf_counter() - start < 1
+    assert process_time() - start < 1
 
 
 def test_the_number_of_compared_routes_has_a_limit(

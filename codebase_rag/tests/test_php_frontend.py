@@ -161,3 +161,47 @@ def test_real_php_names_and_dispatch(
         )
         assert ("proj.app.consume", "proj.tools.Helper.read") in calls
         assert ("proj.app.consume", "proj.tools.Other.read") not in calls
+
+
+def test_calls_inside_an_anonymous_class_keep_their_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not (home := os.environ.get("CGR_TEST_PHP_HOME")):
+        pytest.skip("Set CGR_TEST_PHP_HOME to the home holding php/vendor")
+    monkeypatch.setattr(settings, "CGR_HOME", Path(home))
+    monkeypatch.setattr(settings, "PHP_FRONTEND", cs.PhpFrontend.PHPSTAN)
+    root = tmp_path / "proj"
+    root.mkdir()
+    source = r"""<?php
+namespace App;
+abstract class Base { protected function shared() { return 1; } }
+class Counter { public function count() { return 2; } }
+function build() {
+    $made = new class extends Base {
+        public function own() { return $this->shared(); }
+    };
+    $list = new class extends \ArrayObject {
+        public function size() { return $this->count(); }
+    };
+    $list->count();
+    return $made->own();
+}
+"""
+    path = root / "app.php"
+    path.write_text(source, encoding="utf-8")
+    facts = _TOOLS.run(root, [path])
+    lines = source.splitlines()
+    site = "app.php", 7, lines[6].index("shared()"), "shared"
+    assert facts.resolved_call_sites[site].name == "App.Base::shared"
+    # The project cannot name `own` by class, which proves nothing external.
+    own = "app.php", 13, lines[12].index("own()"), "own"
+    assert own not in facts.external_sites
+    assert own not in facts.resolved_call_sites
+    # `ArrayObject::count` is PHP's own, never the project's `Counter::count`.
+    assert ("app.php", 10, lines[9].index("count()"), "count") in facts.external_sites
+    assert ("app.php", 12, lines[11].index("count()"), "count") in facts.external_sites
+    sink = MagicMock()
+    run_updater(root, sink, skip_if_missing="php")
+    targets = {target for _, target in _pairs(sink, "CALLS")}
+    assert "proj.app.Base.shared" in targets
+    assert "proj.app.Counter.count" not in targets

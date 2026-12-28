@@ -221,11 +221,32 @@ class _File(BaseModel):
     imports: list[tuple[str, bool, str | None]]
     bases: list[tuple[int, int, str, str, list[_Target]]]
     types: list[tuple[int, int, _Target]]
+    members: list[tuple[int, int, str, list[_Target]]]
+    implementers: list[tuple[_Target, _Target]]
 
 
 class _Payload(BaseModel):
     rows: list[_File]
     failed: list[str]
+
+
+def _add_member_sites(facts: SemanticFacts, rows: Sequence[_File]) -> None:
+    from ..frontends.protocol import ResolvedCallSite
+
+    # A member's functions can be in any file, so they are gathered first.
+    assigned: dict[_Target, set[_Target]] = {}
+    for row in rows:
+        for member, function in row.implementers:
+            assigned.setdefault(member, set()).add(function)
+    for row in rows:
+        for line, col, name, members in row.members:
+            found: set[_Target] = set()
+            for member in members:
+                found.update(assigned.get(member, ()))
+            if found:
+                facts.member_sites[row.file, line, col, name] = tuple(
+                    ResolvedCallSite(*function) for function in sorted(found)
+                )
 
 
 def _facts(output: bytes) -> SemanticFacts:
@@ -236,6 +257,7 @@ def _facts(output: bytes) -> SemanticFacts:
         checked_files=frozenset(row.file for row in result.rows),
         degraded_roots=tuple(result.failed),
     )
+    _add_member_sites(facts, result.rows)
     for row in result.rows:
         for line, col, name, target in row.calls:
             site = (row.file, line, col, name)

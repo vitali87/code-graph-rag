@@ -33,17 +33,8 @@ def _adapt_go_semantic_facts(facts: GoSemanticFacts) -> SemanticFacts:
             for key, site in facts.call_sites.items()
         },
         external_sites=set(facts.external_sites),
-        implements_pairs=[
-            ImplementsPair(
-                pair.impl_file,
-                pair.impl_line,
-                pair.impl_col,
-                pair.iface_file,
-                pair.iface_line,
-                pair.iface_col,
-            )
-            for pair in facts.implements
-        ],
+        implements_pairs=[ImplementsPair(*pair) for pair in facts.implements],
+        refuted_pairs=tuple(ImplementsPair(*pair) for pair in facts.refuted),
         analysed_roots=facts.analysed_modules,
         degraded_roots=facts.degraded_modules,
         checked_files=facts.checked_files,

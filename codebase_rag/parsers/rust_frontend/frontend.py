@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
@@ -22,6 +21,7 @@ from ...utils.path_utils import (
     is_regular_file,
     is_symlink_entry,
     is_utf8_name,
+    program_on_path,
     walk_eligible_files,
     walk_tree,
 )
@@ -33,9 +33,8 @@ if TYPE_CHECKING:
 
 _ANALYZER = "rust-analyzer"
 _CARGO = "cargo"
-_INPUTS = frozenset(
-    {cs.PKG_CARGO_TOML, "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
-)
+_TOOLCHAINS = frozenset({"rust-toolchain", "rust-toolchain.toml"})
+_INPUTS = frozenset({cs.PKG_CARGO_TOML, "Cargo.lock"}) | _TOOLCHAINS
 _CONFIGS = frozenset({"config", "config.toml"})
 _CARGO_DIR = ".cargo"
 _CARGO_HOME = "CARGO_HOME"
@@ -64,14 +63,19 @@ _FLAGS = ("scip", ".", "--num-threads", "2", "--output")
 _ERRORS = (OSError, ValueError, subprocess.SubprocessError, DecodeError)
 
 
+def _installed(command: str) -> str:
+    # These run inside the checkout, whose folders must not supply them.
+    if binary := program_on_path(command):
+        return binary
+    raise FileNotFoundError(command)
+
+
 def _versions(root: Path | None = None) -> tuple[str, ...]:
     versions = []
     for command in (_ANALYZER, _CARGO):
-        if not (binary := shutil.which(command)):
-            return ()
         try:
             result = subprocess.run(
-                [binary, "--version"],
+                [_installed(command), "--version"],
                 cwd=root,
                 capture_output=True,
                 check=True,
@@ -84,6 +88,17 @@ def _versions(root: Path | None = None) -> tuple[str, ...]:
             return ()
         versions.append(banner)
     return tuple(versions)
+
+
+def _repository_versions(repo: Path) -> tuple[str, ...]:
+    # A rustup shim picks the toolchain of its working directory, and
+    # rust-toolchain.toml can be what adds rust-analyzer. So ask in the
+    # repository, not where cgr or its MCP server happened to start.
+    pinned = {path.parent for path in _inputs(repo) if path.name in _TOOLCHAINS}
+    for folder in (repo, *sorted(pinned - {repo})):
+        if versions := _versions(folder):
+            return versions
+    return ()
 
 
 def rust_frontend_available() -> bool:
@@ -162,7 +177,8 @@ def rust_fingerprint(repo: Path | None) -> list[str]:
         return disabled
     if repo is not None and not applies(repo):
         return disabled
-    if not (versions := _versions(repo)):
+    versions = _repository_versions(repo) if repo is not None else _versions()
+    if not versions:
         return disabled
     inputs = (*_config_hashes(repo), *_build_settings(repo)) if repo is not None else ()
     return [f"{cs.SETTING_RUST_FRONTEND}={cs.RustFrontend.SCIP}", *versions, *inputs]
@@ -180,7 +196,7 @@ class _Metadata(BaseModel):
 def _metadata(manifest: Path) -> _Metadata:
     result = subprocess.run(
         [
-            _CARGO,
+            _installed(_CARGO),
             "metadata",
             "--format-version",
             "1",
@@ -302,7 +318,7 @@ def _workspace_facts(
         with tempfile.TemporaryDirectory(dir=cache) as temp:
             output = Path(temp) / artifact.name
             subprocess.run(
-                [_ANALYZER, *_FLAGS, str(output)],
+                [_installed(_ANALYZER), *_FLAGS, str(output)],
                 cwd=workspace,
                 timeout=_TIMEOUT,
                 capture_output=True,
@@ -341,13 +357,13 @@ def run_rust_frontend(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:
     facts = SemanticFacts()
     if settings.RUST_FRONTEND == cs.RustFrontend.TREESITTER:
         return facts
-    if not rust_frontend_available():
+    repo = repo_path.resolve()
+    if not _repository_versions(repo):
         if settings.RUST_FRONTEND == cs.RustFrontend.SCIP:
             logger.warning(
                 "Rust SCIP needs a working rust-analyzer and Cargo, using tree-sitter"
             )
         return facts
-    repo = repo_path.resolve()
     relative = [
         file.relative_to(repo_path) if file.is_relative_to(repo_path) else file
         for file in files

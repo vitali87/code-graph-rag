@@ -173,6 +173,8 @@ def test_graph_joins_by_position_and_keeps_callbacks(
                 ],
                 "types": [],
                 "bases": [],
+                "members": [],
+                "implementers": [],
             }
         ],
         "failed": [],
@@ -622,3 +624,211 @@ def test_the_checkers_heap_is_bounded(
     assert _TOOL.run(root, files).is_empty()
     command = run.call_args.args[0]
     assert command[:2] == [cs.TS_NODE_BINARY, f"--max-old-space-size={limit}"]
+
+
+_STORE = """type Setter = { _(value: number): void }['_'];
+export interface Store { set: Setter; load: Setter; }
+export interface Other { set: Setter; }
+export function build(api: Store) {
+  api.set = (value) => { void value; };
+  return api;
+}
+export function wrap(api: Store) {
+  const set: Store['set'] = (value) => { void value; };
+  (api as Store).set = set;
+  return api;
+}
+"""
+
+
+def test_a_member_call_reaches_the_functions_the_checker_saw_assigned(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    _repo(
+        root,
+        {
+            "store.ts": _STORE,
+            "namesake.ts": """export function other() {
+  const set = (value: string) => value;
+  const load = (value: string) => value;
+  return [set, load];
+}
+""",
+            "use.ts": """import type { Store } from './store';
+export function run(store: Store) { store.set(1); }
+export function read(store: Store) { store.load(1); }
+""",
+        },
+    )
+    calls = {
+        (edge.args[0][2], edge.args[2][2]): edge.kwargs["properties"][cs.KEY_RESOLUTION]
+        for edge in get_relationships(_graph(root), "CALLS")
+    }
+    reached = {end: how for (start, end), how in calls.items() if start.endswith("run")}
+    assert reached == {
+        "proj.store.build.set": cs.EdgeResolution.OVERLOAD,
+        "proj.store.wrap.set": cs.EdgeResolution.OVERLOAD,
+    }
+    # Nothing is seen assigned to `load`, so its namesake stays a guess.
+    assert cs.EdgeResolution.OVERLOAD not in {
+        how for (start, _), how in calls.items() if start.endswith("read")
+    }
+
+
+def test_a_function_of_another_type_or_a_rebound_name_is_no_implementation(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(
+        root,
+        {
+            "a.ts": """interface Store { set: (value: number) => void; }
+interface Other { set: (value: number) => void; }
+export function build(api: Store, other: Other, flag: boolean) {
+  other.set = (value) => { void value; };
+  let chosen = (value: number) => { void value; };
+  if (flag) chosen = () => {};
+  api.set = chosen;
+  api.set(1);
+  (api as any).set = () => {};
+}
+"""
+        },
+    )
+    facts = _TOOL.run(root, files)
+    assert facts.member_sites == {}
+
+
+def test_an_untyped_value_passed_as_the_type_supplies_its_functions(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    source = """interface Store { set: (value: number) => void; }
+interface Other { set: (value: number) => void; }
+declare function useStore(store: Store): void;
+declare function useOther(other: Other): void;
+export function create() {
+  const set = (value: number) => { void value; };
+  const api = { set };
+  useStore(api);
+  return api as any;
+}
+class Memory { set(value: number) { void value; } }
+export const memory: Store = new Memory();
+export function elsewhere() {
+  const api = { set: (value: number) => { void value; } };
+  useOther(api);
+  const loose: any = { set: () => {} };
+  useStore(loose);
+}
+export function run(store: Store) { store.set(1); }
+"""
+    files = _repo(root, {"a.ts": source})
+    facts = _TOOL.run(root, files)
+    line = source.splitlines().index(
+        "export function run(store: Store) { store.set(1); }"
+    )
+    column = source.splitlines()[line].index("set(1)")
+    found = facts.member_sites["a.ts", line + 1, column, "set"]
+    # Neither the object typed as `Other` nor the one hidden by `any`.
+    assert [site.target_line for site in found] == [6, 11]
+
+
+def test_a_property_assigned_later_is_not_what_it_was_declared_with(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    source = """import { shared } from './shared';
+interface Store { set: (value: number) => void; get: () => number; }
+function obsolete(value: number) { void value; }
+function replacement(value: number) { void value; }
+function zero() { return 0; }
+const api = { set: obsolete, get: zero };
+api.set = replacement;
+shared.set = replacement;
+export const stores: Store[] = [api, shared];
+class Memory {
+  set(value: number) { void value; }
+  get() { return 1; }
+  constructor() { this['set'] = replacement; this.get = this.get.bind(this); }
+}
+export const memory: Store = new Memory();
+export function run(store: Store) { store.set(store.get()); }
+"""
+    shared = """function old(value: number) { void value; }
+export const shared = { set: old, get() { return 2; } };
+"""
+    files = _repo(root, {"a.ts": source, "shared.ts": shared})
+    found = {
+        site[-1]: {(target.target_file, target.target_line) for target in targets}
+        for site, targets in _TOOL.run(root, files).member_sites.items()
+    }
+    assert found == {"get": {("a.ts", 5), ("a.ts", 12), ("shared.ts", 2)}}
+
+
+def test_a_call_that_names_a_declared_member_reaches_its_functions_too(
+    tmp_path: Path, compiler: None
+) -> None:
+    # PR #4276 review: the interface's own member was an answer, so what the
+    # checker saw it hold was never asked for.
+    root = tmp_path / "proj"
+    _repo(
+        root,
+        {
+            "a.ts": """export interface I { run(value: number): void; go: (value: number) => void; }
+function first(value: number) { void value; }
+function second(value: number) { void value; }
+export const one: I = { run: first, go: second };
+class Two implements I { run(value: number) { void value; } go(value: number) { void value; } }
+export const two: I = new Two();
+export function runs(x: I) { x.run(1); }
+export function goes(x: I) { x.go(1); }
+export function own(x: Two) { x.run(1); }
+""",
+        },
+    )
+    calls = {
+        (edge.args[0][2], edge.args[2][2]): edge.kwargs["properties"][cs.KEY_RESOLUTION]
+        for edge in get_relationships(_graph(root), "CALLS")
+    }
+    exact, overload = cs.EdgeResolution.EXACT, cs.EdgeResolution.OVERLOAD
+    assert calls == {
+        ("proj.a.runs", "proj.a.I.run"): exact,
+        ("proj.a.runs", "proj.a.Two.run"): exact,
+        ("proj.a.runs", "proj.a.first"): overload,
+        ("proj.a.goes", "proj.a.I.go"): exact,
+        ("proj.a.goes", "proj.a.Two.go"): exact,
+        ("proj.a.goes", "proj.a.second"): overload,
+        ("proj.a.own", "proj.a.Two.run"): exact,
+    }
+
+
+def test_a_value_given_as_a_union_supplies_only_the_types_it_can_be(
+    tmp_path: Path, compiler: None
+) -> None:
+    # PR #4276 review: `second` was taken for what an `A` runs too.
+    root = tmp_path / "proj"
+    source = """interface A { kind: 'a'; run(): void; }
+interface B { kind: 'b'; run(value: number): void; only(): void; }
+function first() {}
+function second(value: number) { void value; }
+export const values: (A | B)[] = [
+  { kind: 'a', run: first },
+  { kind: 'b', run: second, only: first },
+];
+export function a(x: A) { x.run(); }
+export function b(x: B) { x.run(1); x.only(); }
+export function either(x: A | B) { x.run(1); }
+"""
+    files = _repo(root, {"a.ts": source})
+    found = {
+        (site[1], site[-1]): {target.target_line for target in targets}
+        for site, targets in _TOOL.run(root, files).member_sites.items()
+    }
+    assert found == {
+        (9, "run"): {3},
+        (10, "run"): {4},
+        (10, "only"): {3},
+        (11, "run"): {3, 4},
+    }

@@ -28,7 +28,8 @@ from ..emissions import EdgeFact, FrontendEmitResult, NodeFact
 from ..module_names import build_module_qn_map
 from . import constants as fc
 from .compdb_args import parse_arguments
-from .cursors import CppQnResolver
+from .cursors import CppQnResolver, written_offset
+from .headers import with_compiler_headers
 from .units import UnitCache, UnitFacts
 
 if TYPE_CHECKING:
@@ -602,8 +603,15 @@ class _Collector:
         if cursor.kind.name == fc.KIND_CALL_EXPR:
             if self._inside_instantiation(cursor):
                 self._queue_expansion_call(cursor)
+                # A call written in the macro's argument is one the parser
+                # sees as well, at its own place.
+                if written_offset(cursor.extent.start) != cursor.extent.start.offset:
+                    self._queue_invocation(cursor)
             else:
                 self._queue_invocation(cursor)
+            return
+        if cursor.kind.name == fc.KIND_NEW_EXPR:
+            self._queue_new(cursor)
             return
         match _classify(cursor):
             case fc.LABEL_TYPE:
@@ -624,7 +632,27 @@ class _Collector:
                 Declaration(rel, cursor.location.line, cursor.location.column - 1)
             )
 
-    def _queue_invocation(self, cursor: Cursor) -> None:
+    def _queue_new(self, cursor: Cursor) -> None:
+        # The constructor call starts at the type name, after `new`, while
+        # the parser's call is the whole expression. A placement argument can
+        # be a construction too, of the same type even: the initializer is
+        # the last child, and the constructed type has to match.
+        built = cursor.type.get_pointee().get_canonical().get_declaration().get_usr()
+        for child in reversed(list(cursor.get_children())):
+            if child.kind.name != fc.KIND_CALL_EXPR:
+                continue
+            target = child.referenced
+            if (
+                built
+                and target
+                and target.kind.name == fc.KIND_CONSTRUCTOR
+                and target.semantic_parent.get_usr() == built
+                and not self._inside_instantiation(cursor)
+            ):
+                self._queue_invocation(child, site=cursor)
+                return
+
+    def _queue_invocation(self, cursor: Cursor, site: Cursor | None = None) -> None:
         file = cursor.location.file
         if not file or not (caller := self._include_info(file.name)):
             return
@@ -637,8 +665,8 @@ class _Collector:
         loc = callee.location
         if not loc.file:
             return
-        extent = cursor.extent
-        start, end = extent.start.offset, extent.end.offset
+        extent = (site or cursor).extent
+        start, end = written_offset(extent.start), written_offset(extent.end)
         if end <= start:
             return
         decl = None
@@ -1106,6 +1134,20 @@ def _walk(cursor: Cursor, collector: _Collector, enclosing: _Scope = None) -> No
         _walk(child, collector, produced or enclosing)
 
 
+def _walk_checkout(unit: Cursor, collector: _Collector) -> None:
+    # Hybrid facts all start in a file of the checkout. The standard library
+    # is most of a unit's tree, and walking it can use up the whole budget.
+    outside: dict[str, bool] = {}
+    for child in unit.get_children():
+        if (file := child.location.file) is not None:
+            name = file.name
+            if name not in outside:
+                outside[name] = collector.resolver.rel_path(name) is None
+            if outside[name]:
+                continue
+        _walk(child, collector, collector.process(child, None))
+
+
 def collect_cpp_facts(
     repo_path: Path,
     project_name: str,
@@ -1218,7 +1260,9 @@ def _command_args(
     # Only the options that change how the source parses reach libclang,
     # which would otherwise also write the build's dependency and output
     # files named in the entry.
-    args = parse_arguments(list(command.arguments)[1:], command.filename)
+    args = with_compiler_headers(
+        parse_arguments(list(command.arguments)[1:], command.filename)
+    )
     # An entry's relative paths (source, -I, -include) are relative to its
     # `directory`, per the JSON Compilation Database spec; libclang would
     # resolve them against cgr's cwd, failing every TU of a `bear -- make`
@@ -1266,7 +1310,7 @@ def _collect_unit(
     )
     unit.deadline = deadline
     try:
-        _walk(tu.cursor, unit)
+        _walk_checkout(tu.cursor, unit)
         headers = unit.process_includes(tu)
         if monotonic() >= deadline:
             raise TimeoutError

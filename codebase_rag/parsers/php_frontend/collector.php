@@ -30,7 +30,15 @@ final class Receivers implements Collector
         if (count($owners) !== 1 || !$type->hasMethod($name)->yes()) {
             return null;
         }
-        return [$node->name->getStartFilePos(), $name, $owners[0]];
+        $class = $type->getObjectClassReflections()[0];
+        if ($class->isAnonymous()) {
+            // PHPStan makes up a name for such a class, and no declaration
+            // carries it. The class a method comes from can have a real one.
+            $class = $type->getMethod($name, $scope)->getDeclaringClass();
+        }
+        return $class->isAnonymous()
+            ? null
+            : [$node->name->getStartFilePos(), $name, $class->getName()];
     }
 }
 

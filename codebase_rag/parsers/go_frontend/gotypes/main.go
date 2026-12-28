@@ -45,6 +45,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -79,12 +80,22 @@ type externalFact struct {
 	// copy of that module.
 	Module string `json:"module,omitempty"`
 	Dir    string `json:"dir,omitempty"`
+	// The callee's declaration, for one in a module loaded from a local
+	// folder (`replace => ../liba`, a `go.work` module): its file from the
+	// analysed module's root, so it can open with `../`. The consumer uses
+	// it once it knows the module as the repository's.
+	TFile string `json:"tfile,omitempty"`
+	TLine int    `json:"tline,omitempty"`
+	TCol  int    `json:"tcol,omitempty"`
 }
 
 // moduleRef is the module that provides a loaded package.
 type moduleRef struct {
 	path string
 	dir  string
+	// local is a module loaded from a folder a `replace` or a `go.work`
+	// names, not from the module cache.
+	local bool
 }
 
 // implementsFact is a position-join, never a name-map: Go reuses simple type
@@ -100,12 +111,24 @@ type implementsFact struct {
 	ILine int    `json:"iline"`
 	ICol  int    `json:"icol"`
 	IName string `json:"iname"`
+	// The module of an implementer, or of an interface, that a sibling
+	// module declares, and its folder: both empty for one of this module.
+	// Its file is then spelled as externalFact's TFile is.
+	Module  string `json:"module,omitempty"`
+	Dir     string `json:"dir,omitempty"`
+	IModule string `json:"imodule,omitempty"`
+	IDir    string `json:"idir,omitempty"`
 }
 
 type payload struct {
 	Calls      []callFact       `json:"calls"`
 	Externals  []externalFact   `json:"externals"`
 	Implements []implementsFact `json:"implements"`
+	// Refuted lists the pairs across two modules whose method names all
+	// match and that types.Implements refuses. A pair within one module is
+	// answered by its absence from Implements (see Compared); across two,
+	// only a run that loads both can say so.
+	Refuted []implementsFact `json:"refuted"`
 	// Checked lists the files of every package that type-checked cleanly:
 	// the only files the facts above speak for. A file the build leaves out
 	// (another GOOS's, a build tag's, cgo's) or one in an ill-typed package
@@ -138,6 +161,8 @@ type typeEntry struct {
 	// testOnly marks a type first declared by a test variant: no plain
 	// package holds it, so the plain pass has no same-universe twin for it.
 	testOnly bool
+	// module is the sibling module declaring the type, zero for this one.
+	module moduleRef
 }
 
 // variantTypes is every named type the variants of one test binary declare,
@@ -159,6 +184,9 @@ type collector struct {
 	out        *payload
 	namedTypes []typeEntry
 	interfaces []typeEntry
+	// The types and interfaces of the sibling modules this one loads from
+	// local folders: each is paired with this module's own.
+	siblings variantTypes
 	// Files and type declarations already answered by an earlier variant of
 	// the same package; a later variant adds only what it alone holds.
 	seenFiles map[string]bool
@@ -179,6 +207,7 @@ func main() {
 		emit(payload{
 			Calls:     []callFact{},
 			Externals: []externalFact{},
+			Refuted:   []implementsFact{},
 			Checked:   []string{},
 			Compared:  []positionFact{},
 		})
@@ -231,7 +260,9 @@ func main() {
 			return
 		}
 		if dir := moduleDir(pkg.Module); dir != "" {
-			modules[pkg.PkgPath] = moduleRef{path: pkg.Module.Path, dir: dir}
+			modules[pkg.PkgPath] = moduleRef{
+				path: pkg.Module.Path, dir: dir, local: localModule(pkg.Module),
+			}
 		}
 	})
 	col := &collector{
@@ -243,6 +274,7 @@ func main() {
 			Calls:      []callFact{},
 			Externals:  []externalFact{},
 			Implements: []implementsFact{},
+			Refuted:    []implementsFact{},
 		},
 		seenFiles: map[string]bool{},
 		seenTypes: map[string]bool{},
@@ -253,6 +285,7 @@ func main() {
 	for _, pkg := range pkgs {
 		col.collectPackage(pkg)
 	}
+	packages.Visit(pkgs, nil, col.gatherSibling)
 	col.collectImplements()
 	col.out.Checked = sortedKeys(col.checked)
 	col.out.Compared = sortedPositions(col.compared)
@@ -267,6 +300,16 @@ func moduleDir(module *packages.Module) string {
 		return module.Replace.Dir
 	}
 	return module.Dir
+}
+
+// localModule is whether a module's source is a folder of its own rather
+// than the module cache's: a workspace's module, or a `replace` by a path,
+// which carries no version.
+func localModule(module *packages.Module) bool {
+	if module.Replace != nil {
+		return module.Replace.Version == ""
+	}
+	return module.Main
 }
 
 func sortedPositions(positions map[string]positionFact) []positionFact {
@@ -361,6 +404,30 @@ func (c *collector) gatherTypes(pkg *packages.Package) {
 	}
 }
 
+// gatherSibling records the types a dependency package of a sibling module
+// declares. A test variant re-declares them, so only the plain package's are
+// the ones this module's own plain packages import.
+func (c *collector) gatherSibling(pkg *packages.Package) {
+	module := c.modules[pkg.PkgPath]
+	if !module.local || c.mainPaths[pkg.PkgPath] || pkg.ID != pkg.PkgPath ||
+		pkg.Types == nil || len(pkg.Errors) > 0 {
+		return
+	}
+	scope := pkg.Types.Scope()
+	for _, name := range scope.Names() {
+		entry, ok := c.typeEntryAt(pkg, scope.Lookup(name), c.siblingPosition)
+		if !ok {
+			continue
+		}
+		entry.module = module
+		iface, isIface := entry.named.Underlying().(*types.Interface)
+		if isIface && iface.NumMethods() == 0 {
+			continue
+		}
+		c.siblings.add(entry, isIface)
+	}
+}
+
 func (c *collector) variant(universe string) *variantTypes {
 	v, ok := c.variants[universe]
 	if !ok {
@@ -394,6 +461,15 @@ func testUniverse(pkg *packages.Package) string {
 // namedTypeEntry returns obj as a typeEntry when it is a non-generic named
 // type declared in the repo.
 func (c *collector) namedTypeEntry(pkg *packages.Package, obj types.Object) (typeEntry, bool) {
+	return c.typeEntryAt(pkg, obj, c.position)
+}
+
+// positionOf spells a declaration's place, or reports it out of reach.
+type positionOf func(*token.FileSet, token.Pos) (string, int, int, bool)
+
+func (c *collector) typeEntryAt(
+	pkg *packages.Package, obj types.Object, position positionOf,
+) (typeEntry, bool) {
 	typeName, ok := obj.(*types.TypeName)
 	if !ok {
 		return typeEntry{}, false
@@ -410,7 +486,7 @@ func (c *collector) namedTypeEntry(pkg *packages.Package, obj types.Object) (typ
 	if named.TypeParams().Len() > 0 {
 		return typeEntry{}, false
 	}
-	rel, line, col, ok := c.position(pkg.Fset, typeName.Pos())
+	rel, line, col, ok := position(pkg.Fset, typeName.Pos())
 	if !ok {
 		return typeEntry{}, false
 	}
@@ -430,11 +506,8 @@ func (c *collector) namedTypeEntry(pkg *packages.Package, obj types.Object) (typ
 // two production types was already proven by the plain pass.
 func (c *collector) collectImplements() {
 	emitted := map[string]bool{}
-	for _, t := range c.namedTypes {
-		for _, i := range c.interfaces {
-			c.pairImplements(t, i, emitted)
-		}
-	}
+	c.pairAll(c.namedTypes, slices.Concat(c.interfaces, c.siblings.interfaces), false, emitted)
+	c.pairAll(c.siblings.namedTypes, c.interfaces, false, emitted)
 	universes := make([]string, 0, len(c.variants))
 	for universe := range c.variants {
 		universes = append(universes, universe)
@@ -442,20 +515,63 @@ func (c *collector) collectImplements() {
 	sort.Strings(universes)
 	for _, universe := range universes {
 		v := c.variants[universe]
-		for _, t := range v.namedTypes {
-			for _, i := range v.interfaces {
-				if t.testOnly || i.testOnly {
-					c.pairImplements(t, i, emitted)
-				}
+		c.pairAll(v.namedTypes, v.interfaces, true, emitted)
+	}
+}
+
+// pairAll pairs each type with each interface, or only the pairs that a
+// test-only declaration is part of.
+func (c *collector) pairAll(
+	namedTypes, interfaces []typeEntry, testOnly bool, emitted map[string]bool,
+) {
+	asking := byMethod(interfaces)
+	for _, t := range namedTypes {
+		for _, n := range asking.candidates(t.named) {
+			if i := interfaces[n]; !testOnly || t.testOnly || i.testOnly {
+				c.pairImplements(t, i, emitted)
 			}
 		}
 	}
 }
 
+// methodIndex groups interfaces, by their place in a list, under one method
+// each asks for. A type without that method satisfies none of the group, and
+// a repository of many modules has too many pairs to compare them all.
+type methodIndex map[string][]int
+
+func byMethod(interfaces []typeEntry) methodIndex {
+	asking := methodIndex{}
+	for n, entry := range interfaces {
+		if iface, ok := entry.named.Underlying().(*types.Interface); ok && iface.NumMethods() > 0 {
+			id := iface.Method(0).Id()
+			asking[id] = append(asking[id], n)
+		}
+	}
+	return asking
+}
+
+// candidates is the interfaces that ask for a method of t's, or of *t's, in
+// the order of the list.
+func (asking methodIndex) candidates(t *types.Named) []int {
+	var found []int
+	for method := range types.NewMethodSet(types.NewPointer(t)).Methods() {
+		found = append(found, asking[method.Obj().Id()]...)
+	}
+	sort.Ints(found)
+	return found
+}
+
 // pairImplements emits t IMPLEMENTS i once per declaration pair when the
 // compiler proves it.
 func (c *collector) pairImplements(t, i typeEntry, emitted map[string]bool) {
-	if t.named == i.named || !implementsIface(t.named, i.named) {
+	if t.named == i.named {
+		return
+	}
+	proven := implementsIface(t.named, i.named)
+	// A test-only type names its package's re-declared types, and a sibling's
+	// signatures name the plain package's: a mismatch refutes nothing there.
+	refutable := t.module != i.module && !t.testOnly && !i.testOnly
+	if !proven && (!refutable || !namesEveryMethod(t.named, i.named)) {
 		return
 	}
 	key := fmt.Sprintf("%s:%d:%d>%s:%d:%d", t.rel, t.line, t.col, i.rel, i.line, i.col)
@@ -463,10 +579,34 @@ func (c *collector) pairImplements(t, i typeEntry, emitted map[string]bool) {
 		return
 	}
 	emitted[key] = true
-	c.out.Implements = append(c.out.Implements, implementsFact{
+	pair := implementsFact{
 		File: t.rel, Line: t.line, Col: t.col, Name: t.name,
 		IFile: i.rel, ILine: i.line, ICol: i.col, IName: i.name,
-	})
+		Module: t.module.path, Dir: t.module.dir,
+		IModule: i.module.path, IDir: i.module.dir,
+	}
+	if proven {
+		c.out.Implements = append(c.out.Implements, pair)
+	} else {
+		c.out.Refuted = append(c.out.Refuted, pair)
+	}
+}
+
+// namesEveryMethod is whether t, or *t, has a method of each name iface
+// asks for, whatever its signature.
+func namesEveryMethod(t, ifaceNamed *types.Named) bool {
+	iface, ok := ifaceNamed.Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	for method := range iface.Methods() {
+		found, _, _ := types.LookupFieldOrMethod(
+			types.NewPointer(t), false, method.Pkg(), method.Name())
+		if _, isMethod := found.(*types.Func); !isMethod {
+			return false
+		}
+	}
+	return true
 }
 
 // implementsIface is true when t satisfies iface through either its value or
@@ -504,14 +644,9 @@ func (c *collector) collectCall(call *ast.CallExpr, pkg *packages.Package, fset 
 		return
 	}
 	if fn.Pkg() == nil || !c.mainPaths[fn.Pkg().Path()] {
-		var module moduleRef
-		if fn.Pkg() != nil {
-			module = c.modules[fn.Pkg().Path()]
-		}
-		c.out.Externals = append(c.out.Externals, externalFact{
-			File: rel, Line: line, Col: col, Name: name.Name,
-			Module: module.path, Dir: module.dir,
-		})
+		external := externalFact{File: rel, Line: line, Col: col, Name: name.Name}
+		c.nameModule(&external, fn, fset)
+		c.out.Externals = append(c.out.Externals, external)
 		return
 	}
 	trel, tline, tcol, ok := c.position(fset, fn.Pos())
@@ -522,6 +657,22 @@ func (c *collector) collectCall(call *ast.CallExpr, pkg *packages.Package, fset 
 		File: rel, Line: line, Col: col, Name: name.Name,
 		TFile: trel, TLine: tline, TCol: tcol,
 	})
+}
+
+// nameModule records the module fn is from, and where a sibling module of the
+// repository declares it.
+func (c *collector) nameModule(external *externalFact, fn *types.Func, fset *token.FileSet) {
+	if fn.Pkg() == nil {
+		return
+	}
+	module := c.modules[fn.Pkg().Path()]
+	external.Module, external.Dir = module.path, module.dir
+	if !module.local {
+		return
+	}
+	if file, line, col, ok := c.siblingPosition(fset, fn.Pos()); ok {
+		external.TFile, external.TLine, external.TCol = file, line, col
+	}
 }
 
 // calleeName is the call's name token: the bare identifier for f(), or the
@@ -547,6 +698,16 @@ func calleeName(fun ast.Expr) *ast.Ident {
 // 0-based BYTE column of pos, or ok=false when the position is invalid or the
 // file falls outside the repo or an ignored directory.
 func (c *collector) position(fset *token.FileSet, pos token.Pos) (string, int, int, bool) {
+	rel, line, col, ok := c.siblingPosition(fset, pos)
+	if !ok || strings.HasPrefix(rel, "../") {
+		return "", 0, 0, false
+	}
+	return rel, line, col, true
+}
+
+// siblingPosition is position for a declaration of a sibling module, whose
+// path may leave the analysed module's root.
+func (c *collector) siblingPosition(fset *token.FileSet, pos token.Pos) (string, int, int, bool) {
 	if !pos.IsValid() {
 		return "", 0, 0, false
 	}
@@ -556,9 +717,6 @@ func (c *collector) position(fset *token.FileSet, pos token.Pos) (string, int, i
 		return "", 0, 0, false
 	}
 	rel = filepath.ToSlash(rel)
-	if strings.HasPrefix(rel, "../") {
-		return "", 0, 0, false
-	}
 	for _, part := range strings.Split(rel, "/") {
 		if c.ignored[part] {
 			return "", 0, 0, false

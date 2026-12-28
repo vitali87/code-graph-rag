@@ -9,7 +9,7 @@ from ..frontends.protocol import (
     ResolvedCallSite,
     SemanticFacts,
 )
-from .index import Symbols
+from .index import Symbols, is_local
 from .schema import Declaration, GeneratedItem, Point
 
 _CALLABLE = {cs.NodeLabel.METHOD, cs.NodeLabel.FUNCTION}
@@ -61,7 +61,10 @@ def _add_call(
     target: Declaration | None,
 ) -> None:
     if target is None:
-        if index.outside(symbol):
+        # A closure or a function-typed parameter the file declares: the call
+        # names no function, so a same-named one must not take it.
+        held_locally = is_local(symbol) and symbol in index.definitions
+        if held_locally or index.outside(symbol):
             facts.external_sites.add(key)
     elif target.label in _CALLABLE:
         facts.resolved_call_sites[key] = ResolvedCallSite(target.name, *target.start)

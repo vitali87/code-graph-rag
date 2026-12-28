@@ -295,6 +295,7 @@ impl Decider {
 
     /// `holds_wherever(scope, claim)`.
     pub fn holds_wherever(&mut self, scope: Expr, claim: Expr) -> bool {
+        let scope = builds::supported_scope(scope, &claim);
         self.impossible([scope, builds::negate(claim)])
     }
 }

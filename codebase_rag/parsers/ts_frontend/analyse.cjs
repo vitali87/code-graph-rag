@@ -262,9 +262,58 @@ function valueOf(decl) {
     assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken ? assignment.right : null;
 }
 
-function inspect(program, source, ambiguous) {
+// A member a type only declares has no body to bind a call to. Its key is
+// where it is declared; a call through it can run each function the checker
+// sees assigned to it.
+function memberKeys(declarations) {
+  return (declarations || []).filter(d =>
+    (ts.isPropertySignature(d) || ts.isMethodSignature(d)) && local(d)).map(declarationPoint);
+}
+
+// The declarations of the property an expression names.
+function propertyDeclarations(checker, expr) {
+  const name = token(expr);
+  return (name !== bare(expr) && checker.getSymbolAtLocation(name)?.declarations) || [];
+}
+
+// Whether `this.run = this.run.bind(this)` keeps the function it had.
+function rebinds(checker, value, declarations) {
+  const maker = ts.isCallExpression(value) && bare(value.expression);
+  return Boolean(maker) && ts.isPropertyAccessExpression(maker) && maker.name.text === "bind" &&
+    propertyDeclarations(checker, maker.expression).some(d => declarations.includes(d));
+}
+
+// The declarations of the properties a program assigns. What such a property
+// was declared with may be gone by the time it is called.
+function assignedProperties(program) {
+  const checker = program.getTypeChecker(), found = new Set();
+  const { FirstAssignment, LastAssignment } = ts.SyntaxKind;
+  function collect(node) {
+    const operator = ts.isBinaryExpression(node) ? node.operatorToken.kind : 0;
+    if (operator >= FirstAssignment && operator <= LastAssignment) {
+      const declarations = propertyDeclarations(checker, node.left);
+      if (!rebinds(checker, bare(node.right), declarations)) for (const d of declarations) found.add(d);
+    }
+    ts.forEachChild(node, collect);
+  }
+  program.getSourceFiles().filter(local).forEach(collect);
+  return found;
+}
+
+function structured(type) {
+  return Boolean(type.flags & ts.TypeFlags.StructuredType);
+}
+
+// Whether an expression can be a value whose own members are known.
+function canSupply(node) {
+  return ts.isObjectLiteralExpression(node) || ts.isNewExpression(node) || ts.isCallExpression(node) ||
+    (ts.isIdentifier(node) && ts.isExpressionNode(node));
+}
+
+function inspect(program, source, ambiguous, assigned) {
   const checker = program.getTypeChecker();
   const calls = [], imports = [], bases = [], types = [], conflicts = [];
+  const members = [], implementers = [], flows = new Map();
   const file = relative(source.fileName);
   const externalImports = new Set();
   function actual(symbol) {
@@ -418,6 +467,73 @@ function inspect(program, source, ambiguous) {
       calls.push([...site, null]);
     }
   }
+  // The declaration a name stands for, or what a constant is set to. A name
+  // that can be assigned again may hold another function by then.
+  function standsFor(id) {
+    const shorthand = ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id;
+    const sym = shorthand ? actual(checker.getShorthandAssignmentValueSymbol(id.parent)) : symbol(id);
+    const decl = sym?.valueDeclaration;
+    if (!decl || !ts.isVariableDeclaration(decl)) return decl;
+    const value = valueOf(decl);
+    return value && bare(value);
+  }
+  function functionOf(expr) {
+    const value = bare(expr);
+    const found = ts.isIdentifier(value) ? standsFor(value) : value;
+    return found && ts.isFunctionLike(found) && found.body && local(found) ? found : null;
+  }
+  // What a property's declaration holds when it is called.
+  function held(decl) {
+    if (assigned().has(decl)) return null;
+    if (ts.isMethodDeclaration(decl)) return decl.body && local(decl) ? decl : null;
+    const value = ts.isShorthandPropertyAssignment(decl) ? decl.name
+      : (ts.isPropertyAssignment(decl) || ts.isPropertyDeclaration(decl)) && decl.initializer;
+    return value ? functionOf(value) : null;
+  }
+  function implement(member, target) {
+    if (target) for (const key of memberKeys(member?.declarations)) {
+      implementers.push([key, declarationPoint(target)]);
+    }
+  }
+  // Whether this pair of types has not been compared yet.
+  function newFlow(given, target) {
+    if (!flows.has(given)) flows.set(given, new Set());
+    const seen = flows.get(given);
+    return !seen.has(target) && Boolean(seen.add(target));
+  }
+  // The types a value is given as: of a union, those it can be.
+  function acceptedAs(given, target) {
+    const fits = target.isUnion() ? target.types.filter(type => checker.isTypeAssignableTo(given, type)) : [];
+    return fits.length ? fits : [target];
+  }
+  // A value given where a type is expected supplies that type's members.
+  function supply(node) {
+    const expected = checker.getContextualType(node);
+    if (!expected) return;
+    const target = checker.getNonNullableType(expected), given = checker.getTypeAtLocation(node);
+    if (target === given || !structured(target) || !structured(given)) return;
+    if (!newFlow(given, target)) return;
+    for (const member of acceptedAs(given, target).flatMap(type => checker.getPropertiesOfType(type))) {
+      if (!memberKeys(member.declarations).length) continue;
+      const own = checker.getPropertyOfType(given, member.name);
+      for (const decl of own?.declarations || []) implement(member, held(decl));
+    }
+  }
+  function recordImplementers(node) {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const left = bare(node.left);
+      if (ts.isPropertyAccessExpression(left)) implement(symbol(left.name), functionOf(node.right));
+    } else if (canSupply(node)) {
+      supply(node);
+    }
+  }
+  function recordMember(node) {
+    if (!ts.isPropertyAccessExpression(node.expression)) return;
+    const id = node.expression.name;
+    // Not by the call's signature: members of one aliased type share it.
+    const keys = memberKeys(symbol(id)?.declarations);
+    if (keys.length) members.push([...point(source, id.getStart(source)), id.getText(source), keys]);
+  }
   function recordType(expr) {
     const type = checker.getNonNullableType(checker.getTypeAtLocation(expr));
     if (type.isUnionOrIntersection()) return;
@@ -460,6 +576,8 @@ function inspect(program, source, ambiguous) {
     ts.forEachChild(node, modules);
   }
   function visit(node) {
+    recordImplementers(node);
+    if (ts.isCallExpression(node)) recordMember(node);
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) recordCall(node, node.expression);
     else if (ts.isTaggedTemplateExpression(node)) recordCall(node, node.tag);
     else if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) recordCall(node, node.tagName);
@@ -469,7 +587,7 @@ function inspect(program, source, ambiguous) {
   }
   modules(source);
   visit(source);
-  return { file, calls, imports, bases, types, conflicts };
+  return { file, calls, imports, bases, types, conflicts, members, implementers };
 }
 
 function analyse(files, options, key) {
@@ -486,11 +604,16 @@ function analyse(files, options, key) {
     });
     const program = ts.createProgram({ rootNames: files, options, host });
     const ambiguous = new Map();
+    let written = null;
+    const assigned = () => {
+      written = written || assignedProperties(program);
+      return written;
+    };
     for (const file of files) {
       const source = program.getSourceFile(file);
       if (!source) continue;
       try {
-        rows.push(inspect(program, source, ambiguous));
+        rows.push(inspect(program, source, ambiguous, assigned));
         seen.add(file);
       } catch (error) {
         failed.add(relative(file));

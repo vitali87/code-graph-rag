@@ -659,9 +659,10 @@ class TestTheRunTakesTheEnginesLink:
             analysed_roots: frozenset[str],
             checked_files: frozenset[str],
             compared: frozenset[str],
+            refuted: frozenset[tuple[str, str]],
         ) -> int:
             ran.append(processor)
-            return real(processor, analysed_roots, checked_files, compared)
+            return real(processor, analysed_roots, checked_files, compared, refuted)
 
         monkeypatch.setattr(GoInterfaceMixin, "link_go_interfaces", recorded)
         repo = _write(tmp_path / "repo", LINK_CORNERS["negatives"])

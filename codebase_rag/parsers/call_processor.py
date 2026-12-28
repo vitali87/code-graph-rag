@@ -1792,21 +1792,6 @@ def _body_function_nodes(
     return captures.get(cs.CAPTURE_FUNCTION, [])
 
 
-def _next_macro_token(token: Node) -> Node | None:
-    # The token after `token` in a macro's stream, comments skipped.
-    following = token.next_sibling
-    while following is not None and following.type in cs.RS_COMMENT_TYPES:
-        following = following.next_sibling
-    return following
-
-
-def _rust_token_declares_fn(ident: Node) -> bool:
-    previous = ident.prev_sibling
-    while previous and previous.type in cs.RS_COMMENT_TYPES:
-        previous = previous.prev_sibling
-    return previous is not None and previous.type == cs.TS_RS_KEYWORD_FN
-
-
 def _in_rust_macro_definition(ident: Node) -> bool:
     parent = ident.parent
     while parent:
@@ -1816,35 +1801,6 @@ def _in_rust_macro_definition(ident: Node) -> bool:
             return False
         parent = parent.parent
     return False
-
-
-def _macro_turbofish_reaches_args(ident: Node) -> bool:
-    """Whether a macro-token identifier is a call, through any turbofish.
-
-    `make::<u64>()` in a macro is the flat stream `make :: < u64 > ( )`, so
-    the query's identifier-then-`(` shape missed it and every turbofish call
-    inside `assert!`/`println!` lost its edge (issue #3212). An identifier
-    followed by `::<` is a call only when the generic arguments close straight
-    into an argument group; `a::<B>::c()` continues the path instead. A
-    comment between them (`make::<u64> /* type */ ()`) is a token too.
-    """
-    scope = _next_macro_token(ident)
-    if scope is None or scope.type != cs.TS_RS_TOKEN_SCOPE:
-        return True
-    depth = 0
-    token = _next_macro_token(scope)
-    while token is not None:
-        depth += cs.RS_MACRO_ANGLE_DEPTH.get(token.type, 0)
-        if depth <= 0:
-            break
-        token = _next_macro_token(token)
-    if token is None or depth != 0 or (args := _next_macro_token(token)) is None:
-        return False
-    return (
-        args.type == cs.TS_RS_TOKEN_TREE
-        and args.child_count > 0
-        and args.children[0].type == cs.CHAR_PAREN_OPEN
-    )
 
 
 def _find_call_arguments_node(call_node: Node) -> Node | None:
@@ -4536,7 +4492,7 @@ class CallProcessor:
         try:
             module_qn = self._module_qn(file_path, relative_path)
 
-            if language == cs.SupportedLanguage.CPP:
+            if language in _C_FAMILY_LANGUAGES:
                 sites = self.cpp_calls.pop(relative_path.as_posix(), {})
                 self._cpp_sites = cpp_calls.for_tree(
                     sites, root_node, module_qn, self.function_locations
@@ -4690,7 +4646,7 @@ class CallProcessor:
             logger.error(ls.CALL_PROCESSING_FAILED, path=file_path, error=e)
         finally:
             self._call_file = None
-            if language == cs.SupportedLanguage.CPP:
+            if language in _C_FAMILY_LANGUAGES:
                 self._cpp_sites = cpp_calls.FileCalls()
             # The receiver binding index is only ever consulted by sites in
             # the SAME file; evicting here (errors and early returns
@@ -6962,11 +6918,11 @@ class CallProcessor:
         # Attribute arguments share the token_tree shape (`skip(self)` in
         # `#[instrument(skip(self))]`) but name no function; binding them
         # by bare name invented module-level CALLS (issue #2541).
-        # Expansion bodies are token trees. A literal function declaration
-        # inside one must not call the generated function it introduces.
-        if _rust_token_declares_fn(ident) or rs_utils.in_attribute_arguments(ident):
+        if rs_utils.in_attribute_arguments(ident):
             return None
-        if not _macro_turbofish_reaches_args(ident):
+        # The query matches any name before a group, past the tokens between
+        # them, so `start: (0, 0)`, `matches!(x)` and `fn f()` reach here too.
+        if not rs_utils.is_macro_call(ident):
             return None
         name = self._macro_call_name(ident)
         if (
@@ -8683,8 +8639,8 @@ class CallProcessor:
         return True
 
     def _ingest_compiler_call(self, ctx: _CallScanContext, call_node: Node) -> bool:
-        """Link a C++ call to the definition the compiler selected for it."""
-        if not ctx.is_cpp:
+        """Link a C or C++ call to the definition the compiler selected for it."""
+        if ctx.language not in _C_FAMILY_LANGUAGES:
             return False
         site = cpp_calls.extent(call_node)
         constructed = self._cpp_sites.constructions.get(site)
@@ -8698,7 +8654,9 @@ class CallProcessor:
             return True
         owner, _, own_name = target[1].rpartition(cs.SEPARATOR_DOT)
         if constructed:
-            # `X(1)` names the class; its constructor is picked further down.
+            # `X(1)` and `new X(1)` name the class, and the written name can
+            # reach another one of the caller's own. The constructor is picked
+            # further down.
             target = (cs.NodeLabel.CLASS, owner)
         name = self._scan_call_name(ctx, call_node) or own_name
         self._ingest_resolved_call(ctx, call_node, name, target)
@@ -8846,6 +8804,7 @@ class CallProcessor:
             # out the unresolved this.method() fallback.
             self._ingest_unresolved_call(ctx, call_node, "")
             return True
+        self._ingest_ts_member_call(ctx, call_node, call_name or target[1], True)
         if answer.placed:
             # Not every method of the name: another trait can give the
             # type one too (PR #4237 review).
@@ -9809,10 +9768,43 @@ class CallProcessor:
         if not callee_info and ctx.is_python and cs.SEPARATOR_DOT in call_name:
             self._record_field_call(ctx, call_node, call_name, (call_var_types,))
 
+        declared = bool(callee_info) and (
+            self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
+        )
+        found = self._ingest_ts_member_call(ctx, call_node, call_name, declared)
+        if found and not declared:
+            return
         if not callee_info:
             self._ingest_unresolved_call(ctx, call_node, call_name)
             return
         self._ingest_resolved_call(ctx, call_node, call_name, callee_info)
+
+    @_preserves_verdict
+    def _ingest_ts_member_call(
+        self, ctx: _CallScanContext, call_node: Node, call_name: str, declared: bool
+    ) -> bool:
+        """Link a call through a member a type only declares to the functions
+        the TypeScript checker saw that member hold. Where the call has an edge
+        to the declaration, `declared`, a class's method is found from there."""
+        if not ctx.is_js_ts:
+            return False
+        bindings = self._resolver.import_processor.ts_bindings
+        functions = [
+            function
+            for function in bindings.member_functions(ctx.module_qn, call_node)
+            if not declared or function[0] == cs.NodeLabel.FUNCTION
+        ]
+        if not functions:
+            return False
+        # The name chose one namesake, or none. A file that assigns the member
+        # another function is no dependent of this one, so the name waits for it.
+        self._note_unresolved(ctx.module_qn, call_name)
+        for function in functions:
+            self._resolver.last_verdict = cs.EdgeResolution.OVERLOAD
+            # This one, not each function of its name in the file.
+            self._resolver.last_bound_member = function[1]
+            self._ingest_resolved_call(ctx, call_node, call_name, function)
+        return True
 
     def _python_flow_targets(
         self,
@@ -13776,7 +13768,7 @@ class CallProcessor:
         callee_qn: str,
     ) -> bool:
         # A compiler-selected overload must not fan back out through variants.
-        if ctx.is_cpp and (
+        if ctx.language in _C_FAMILY_LANGUAGES and (
             binding := self._cpp_sites.direct.get(cpp_calls.extent(call_node))
         ):
             if target := binding.target:
@@ -15861,14 +15853,8 @@ class CallProcessor:
         # target label is a hash-randomized StrEnum, so sort for determinism.
         registry = self._resolver.function_registry
         emitted_target_qns: set[tuple[str, str]] = set()
-        if selected and (target := selected.target):
-            self._resolution = cs.EdgeResolution.EXACT
-            self._emit_rel(
-                caller_spec,
-                cs.RelationshipType.CALLS,
-                (target[0], cs.KEY_QUALIFIED_NAME, target[1]),
-                selected.properties(),
-            )
+        if selected:
+            self._emit_selected_cpp_ctor(caller_spec, selected)
         for class_variant in registry.variants(class_qn):
             variant_type = registry.get(class_variant)
             if variant_type is not None and variant_type != NodeType.CLASS:
@@ -15887,6 +15873,23 @@ class CallProcessor:
                         cs.RelationshipType.CALLS,
                         (target_type, cs.KEY_QUALIFIED_NAME, variant),
                     )
+
+    def _emit_selected_cpp_ctor(
+        self, caller_spec: tuple[str, str, str], selected: cpp_calls.Binding
+    ) -> None:
+        if (target := selected.target) is None:
+            return
+        self._resolution = cs.EdgeResolution.EXACT
+        self._emit_rel(
+            caller_spec,
+            cs.RelationshipType.CALLS,
+            (target[0], cs.KEY_QUALIFIED_NAME, target[1]),
+            selected.properties(),
+        )
+        site = self._site_node
+        if site is not None and site.type == cs.TS_CPP_NEW_EXPRESSION:
+            # Nothing at a `new` says where, or if, the object dies.
+            self._resolution = cs.EdgeResolution.HEURISTIC
 
     @staticmethod
     def _cpp_member_init_head_name(initializer: Node) -> str | None:

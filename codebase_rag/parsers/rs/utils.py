@@ -1327,3 +1327,59 @@ def callback_bindings(caller: Node) -> NameBindings:
                 bindings.setdefault(name, []).append(NameBinding(node.end_byte, end))
         stack.extend((child, end) for child in node.named_children)
     return bindings
+
+
+def _next_macro_token(token: Node) -> Node | None:
+    # The token after `token` in a macro's stream, comments skipped.
+    following = token.next_sibling
+    while following is not None and following.type in cs.RS_COMMENT_TYPES:
+        following = following.next_sibling
+    return following
+
+
+def _macro_turbofish_reaches_args(scope: Node) -> bool:
+    """Whether the `::` after a macro-token identifier opens a turbofish call.
+
+    `make::<u64>()` in a macro is the flat stream `make :: < u64 > ( )`, so
+    the query's identifier-then-`(` shape missed it and every turbofish call
+    inside `assert!`/`println!` lost its edge (issue #3212). An identifier
+    followed by `::<` is a call only when the generic arguments close straight
+    into an argument group; `a::<B>::c()` continues the path instead. A
+    comment between them (`make::<u64> /* type */ ()`) is a token too.
+    """
+    depth = 0
+    token = _next_macro_token(scope)
+    while token is not None:
+        depth += cs.RS_MACRO_ANGLE_DEPTH.get(token.type, 0)
+        if depth <= 0:
+            break
+        token = _next_macro_token(token)
+    if token is None or depth != 0 or (args := _next_macro_token(token)) is None:
+        return False
+    return _is_macro_argument_group(args)
+
+
+def _is_macro_fn_declaration(ident: Node) -> bool:
+    """Whether a macro token names the function it follows `fn` to declare."""
+    previous = ident.prev_sibling
+    while previous is not None and previous.type in cs.RS_COMMENT_TYPES:
+        previous = previous.prev_sibling
+    return previous is not None and previous.type == cs.TS_RS_KEYWORD_FN
+
+
+def is_macro_call(ident: Node) -> bool:
+    """Whether an identifier in a macro's token stream is a callee."""
+    following = _next_macro_token(ident)
+    if following is None or _is_macro_fn_declaration(ident):
+        return False
+    if following.type == cs.TS_RS_TOKEN_SCOPE:
+        return _macro_turbofish_reaches_args(following)
+    return _is_macro_argument_group(following)
+
+
+def _is_macro_argument_group(token: Node) -> bool:
+    return (
+        token.type == cs.TS_RS_TOKEN_TREE
+        and token.child_count > 0
+        and token.children[0].type == cs.CHAR_PAREN_OPEN
+    )

@@ -404,6 +404,7 @@ fn a_proven_pair_is_joined_and_the_type_checker_owns_what_it_compared() {
         analysed_roots: [".".to_owned()].into(),
         checked_files: ["shapes.go".to_owned()].into(),
         compared: vec![at("Shape"), at("Square"), at("Circle"), at("NotAShape")],
+        refuted: Vec::new(),
     };
 
     let found = repo.link(&facts);
@@ -445,6 +446,7 @@ fn a_proven_pair_the_names_cannot_see_holds_wherever_both_ends_do() {
         analysed_roots: [".".to_owned()].into(),
         checked_files: ["p/p.go".to_owned()].into(),
         compared: vec![at("I"), at("S"), at("T")],
+        refuted: Vec::new(),
     };
 
     let found = repo.link(&facts);
@@ -473,6 +475,7 @@ fn a_module_the_type_checker_did_not_analyse_keeps_the_name_match() {
         analysed_roots: Default::default(),
         checked_files: ["shapes.go".to_owned()].into(),
         compared: vec![at("Shape"), at("Square"), at("Circle")],
+        refuted: Vec::new(),
     };
 
     let found = repo.link(&facts);
