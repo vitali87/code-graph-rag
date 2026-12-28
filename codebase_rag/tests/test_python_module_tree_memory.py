@@ -20,7 +20,8 @@ _MODULES = tuple(f"m{i}" for i in range(6))
 
 def _resolver(repo: Path, files: dict[str, str]) -> tuple[CallResolver, str]:
     for name, source in files.items():
-        (repo / f"{name}.py").write_text(source, encoding=cs.ENCODING_UTF8)
+        # As bytes: Windows would write `\r\n`, and move every offset.
+        (repo / f"{name}.py").write_bytes(source.encode(cs.ENCODING_UTF8))
     updater = create_and_run_updater(repo, MagicMock())
     resolver = updater.factory.call_processor._resolver
     resolver.reset_resolution_caches()
