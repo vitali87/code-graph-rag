@@ -23,14 +23,14 @@ Scoped to: lume
 │ CALLS               │   356 │
 │ DEFINES             │   202 │
 │ CONTAINS_SECTION    │    66 │
-│ REFERENCES          │    55 │
+│ REFERENCES          │    61 │
 │ IMPORTS             │    14 │
 │ CONTAINS_FILE       │     5 │
 │ CONTAINS_MODULE     │     4 │
 │ CONTAINS_FOLDER     │     2 │
 │ LINKS_TO            │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   705 │
+│ Total Relationships │   711 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

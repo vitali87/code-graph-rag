@@ -20,36 +20,6 @@ status: 0
     "through": "rtoml.python.rtoml.loads"
   },
   {
-    "arg_count": null,
-    "callee_path": "python/rtoml/__init__.py",
-    "col": 14,
-    "depth": 1,
-    "end_col": 25,
-    "end_line": 144,
-    "kwarg_names": null,
-    "label": "Function",
-    "line": 144,
-    "path": "tests/test_benchmarks.py",
-    "qualified_name": "rtoml.tests.test_benchmarks.test_load_big_dict",
-    "resolution": "heuristic",
-    "through": "rtoml.python.rtoml.loads"
-  },
-  {
-    "arg_count": null,
-    "callee_path": "python/rtoml/__init__.py",
-    "col": 14,
-    "depth": 1,
-    "end_col": 25,
-    "end_line": 132,
-    "kwarg_names": null,
-    "label": "Function",
-    "line": 132,
-    "path": "tests/test_benchmarks.py",
-    "qualified_name": "rtoml.tests.test_benchmarks.test_loads_data_toml",
-    "resolution": "heuristic",
-    "through": "rtoml.python.rtoml.loads"
-  },
-  {
     "arg_count": 1,
     "callee_path": "python/rtoml/__init__.py",
     "col": 17,
@@ -61,7 +31,7 @@ status: 0
     "line": 208,
     "path": "tests/test_dump.py",
     "qualified_name": "rtoml.tests.test_dump.test_dumps_mixed_table_scalar_array",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -76,7 +46,7 @@ status: 0
     "line": 258,
     "path": "tests/test_dump.py",
     "qualified_name": "rtoml.tests.test_dump.test_dumps_rtoml_tzinfo",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -91,7 +61,7 @@ status: 0
     "line": 110,
     "path": "tests/test_fuzz.py",
     "qualified_name": "rtoml.tests.test_fuzz.test_roundtrip",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -106,7 +76,7 @@ status: 0
     "line": 162,
     "path": "tests/test_fuzz.py",
     "qualified_name": "rtoml.tests.test_fuzz.test_unsupported_input_raises_cleanly",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -121,7 +91,7 @@ status: 0
     "line": 305,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_load_error_is_value_error",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -136,7 +106,7 @@ status: 0
     "line": 300,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_load_errors",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -151,7 +121,7 @@ status: 0
     "line": 274,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_load_more",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -166,7 +136,7 @@ status: 0
     "line": 278,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_load_nan",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -181,7 +151,7 @@ status: 0
     "line": 211,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_mixed_array",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -196,7 +166,7 @@ status: 0
     "line": 212,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_mixed_array",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -211,7 +181,7 @@ status: 0
     "line": 213,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_mixed_array",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -226,7 +196,7 @@ status: 0
     "line": 236,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_none_value",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -243,7 +213,7 @@ status: 0
     "line": 237,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_none_value",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -260,7 +230,7 @@ status: 0
     "line": 238,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_none_value",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -277,7 +247,7 @@ status: 0
     "line": 239,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_none_value",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -294,7 +264,7 @@ status: 0
     "line": 244,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_none_value",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -311,7 +281,7 @@ status: 0
     "line": 316,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_none_value_nested",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -328,7 +298,7 @@ status: 0
     "line": 318,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_none_value_nested",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -343,7 +313,7 @@ status: 0
     "line": 230,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_subtable",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -358,7 +328,7 @@ status: 0
     "line": 348,
     "path": "tests/test_load.py",
     "qualified_name": "rtoml.tests.test_load.test_toml_1_1",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -373,7 +343,7 @@ status: 0
     "line": 71,
     "path": "tests/test_misc.py",
     "qualified_name": "rtoml.tests.test_misc.test_data_toml_roundtrip",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -388,7 +358,7 @@ status: 0
     "line": 38,
     "path": "tests/test_misc.py",
     "qualified_name": "rtoml.tests.test_misc.test_datetime_precision",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   },
   {
@@ -403,7 +373,7 @@ status: 0
     "line": 41,
     "path": "tests/toml_test.py",
     "qualified_name": "rtoml.tests.toml_test",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "rtoml.python.rtoml.loads"
   }
 ]

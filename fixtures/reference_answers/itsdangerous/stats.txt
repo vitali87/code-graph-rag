@@ -23,24 +23,24 @@ Scoped to: itsdangerous
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   168 │
+│ CALLS               │   218 │
 │ IMPORTS             │   125 │
 │ DEFINES_METHOD      │    91 │
 │ CONTAINS_FILE       │    60 │
 │ DEPENDS_ON_EXTERNAL │    49 │
 │ DEFINES             │    45 │
 │ INHERITS            │    28 │
+│ REFERENCES          │    24 │
 │ INSTANTIATES        │    21 │
 │ OVERRIDES           │    20 │
 │ CONTAINS_MODULE     │    20 │
 │ ACCEPTS             │    16 │
 │ CONTAINS_FOLDER     │     8 │
 │ RETURNS             │     4 │
-│ REFERENCES          │     3 │
 │ CONTAINS_SECTION    │     3 │
 │ CONTAINS_PACKAGE    │     3 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   664 │
+│ Total Relationships │   735 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
