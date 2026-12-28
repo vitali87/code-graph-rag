@@ -16,6 +16,7 @@ from .utils import (
     annotation_text,
     call_head,
     dotted_head_bases,
+    first_parameter,
     resolve_class_name,
     resolve_dotted_class,
     split_top_level,
@@ -137,8 +138,7 @@ def _enclosing_class_qn(node: Node, module_qn: str) -> str | None:
 
 def _receiver_parameter(method: Node) -> tuple[str | None, str | None]:
     """(name, annotation text) of a method's first parameter, the receiver."""
-    params = method.child_by_field_name(cs.FIELD_PARAMETERS)
-    first = params.named_children[0] if params and params.named_children else None
+    first = first_parameter(method)
     if first is None:
         return None, None
     if first.type == cs.TS_PY_IDENTIFIER:

@@ -563,6 +563,17 @@ function again() {
   const { helper } = require('./helpers')
   helper()
 }
+function wider() {
+  const { helper, unused } = require('./helpers')
+  helper()
+}
+function renamed() {
+  const { unused: helper } = require('./helpers')
+  helper()
+}
+function last() {
+  const { unused, helper } = require('./helpers')
+}
 """,
         },
         "js",
@@ -571,7 +582,11 @@ function again() {
         (line, target, resolution)
         for _, line, target, resolution in sites
         if target.endswith(".helper")
-    } == {(7, "helpers.helper", "exact"), (12, "helpers.helper", "exact")}
+    } == {
+        (7, "helpers.helper", "exact"),
+        (12, "helpers.helper", "exact"),
+        (16, "helpers.helper", "exact"),
+    }
 
 
 def test_a_nested_helper_leaves_the_modules_class_visible(temp_repo: Path) -> None:

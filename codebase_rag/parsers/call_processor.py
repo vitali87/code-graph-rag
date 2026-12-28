@@ -72,7 +72,7 @@ from .flow_access import FlowProcessor, PriorResourceFlow
 from .go import type_inference as go_ti
 from .go import utils as go_utils
 from .go.link_state import GoLinkState
-from .import_processor import ImportProcessor
+from .import_processor import ImportProcessor, js_declared_value
 from .io_access import IOAccessProcessor
 from .java import type_inference as java_ti
 from .java import utils as java_utils
@@ -5297,7 +5297,7 @@ class CallProcessor:
     def _js_declares_import(self, file: _JsBareFile, name: str, scope: Node) -> bool:
         # `const { helper } = require('./helpers')` in a function binds what
         # the import table holds for `helper`: the last declaration's import,
-        # so another one counts only when it is written the same way.
+        # so another one counts only when it takes the same from the same.
         if name not in file.imported:
             return False
         imports = self._resolver.import_processor
@@ -5305,7 +5305,7 @@ class CallProcessor:
         declared = file.declarators.get(name, ())
         bound = next(
             (
-                declarator.text
+                js_declared_value(declarator, name)
                 for _, declarator in declared
                 if (statement := declarator.parent) is not None
                 and (statement.start_point[0] + 1, statement.start_point[1]) == site
@@ -5313,7 +5313,7 @@ class CallProcessor:
             None,
         )
         return bound is not None and any(
-            holder == scope and declarator.text == bound
+            holder == scope and js_declared_value(declarator, name) == bound
             for holder, declarator in declared
         )
 
@@ -18101,8 +18101,10 @@ class CallProcessor:
         registry = resolver.function_registry
         type_name = resolver._strip_optional(type_name)
         if cs.SEPARATOR_DOT in type_name:
-            if registry.get(type_name) == cs.NodeLabel.CLASS:
-                return type_name
+            # An annotation can name the class through a module that imports it.
+            followed = resolver._follow_reexports(type_name)
+            if registry.get(followed) == cs.NodeLabel.CLASS:
+                return followed
             return py_utils.resolve_dotted_class(
                 type_name, module_qn, resolver.import_processor, registry
             )
