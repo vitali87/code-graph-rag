@@ -6,11 +6,23 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from codebase_rag.tools import ast_grep_service
 from codebase_rag.tools.ast_grep_service import AstGrepService
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 def test_search_finds_pattern_with_1_based_line(tmp_path: Path) -> None:
@@ -80,3 +92,49 @@ def test_invalid_pattern_raises_value_error(tmp_path: Path) -> None:
         svc.search("")
     with pytest.raises(ValueError):
         svc.replace("", "log($A)", dry_run=True)
+
+
+def test_replace_follows_no_link_put_on_a_folder_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "a.py").write_bytes(b"print(1)\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.py").write_bytes(b"print(1)\n")
+    verify = ast_grep_service._verify_planned_unchanged
+    checks: list[int] = []
+
+    def verified_then_swapped(*args: Any) -> None:
+        verify(*args)
+        checks.append(1)
+        if len(checks) == 2:
+            (root / "pkg").rename(root / "moved")
+            _link_folder(root / "pkg", outside)
+
+    monkeypatch.setattr(
+        ast_grep_service, "_verify_planned_unchanged", verified_then_swapped
+    )
+    service = AstGrepService(str(root))
+
+    with pytest.raises(OSError):
+        service.replace("print($A)", "log($A)", dry_run=False)
+
+    assert len(checks) == 2
+    assert [path.name for path in outside.iterdir()] == ["a.py"]
+    assert (outside / "a.py").read_bytes() == b"print(1)\n"
+    assert (root / "moved" / "a.py").read_bytes() == b"print(1)\n"
+
+
+def test_replace_keeps_a_file_beside_the_replaced_one(tmp_path: Path) -> None:
+    # Not part of the plan, so no name cgr picks for its own use may take it.
+    (tmp_path / "a.py").write_bytes(b"print(1)\n")
+    (tmp_path / "a.py.tmp").write_bytes(b"mine\n")
+
+    AstGrepService(str(tmp_path)).replace("print($A)", "log($A)", dry_run=False)
+
+    assert {path.name: path.read_bytes() for path in tmp_path.glob("a.py*")} == {
+        "a.py": b"log(1)\n",
+        "a.py.tmp": b"mine\n",
+    }
