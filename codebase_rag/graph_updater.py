@@ -7534,7 +7534,8 @@ class GraphUpdater:
         decorators = _stored_strings(row.get(cs.KEY_DECORATORS))
         if (
             decorators
-            and _stored_language(row.get(cs.KEY_PATH)) == cs.SupportedLanguage.PYTHON
+            and _stored_language(row.get(cs.KEY_PATH), self.repo_path)
+            == cs.SupportedLanguage.PYTHON
         ):
             self.function_registry.mark_python_accessor(qn, decorators)
         # Restore the abstract mark of a member that never runs (a TS

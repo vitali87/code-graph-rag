@@ -309,19 +309,20 @@ class FunctionRegistryTrie:
     def python_property_target(
         self, qualified_name: QualifiedName, role: str
     ) -> QualifiedName | None:
-        # @x.getter replaces the getter but leaves its setter intact.
-        # Definitions can arrive out of source order during rehydration.
-        targets = [
-            variant
-            for variant in self.variants(qualified_name)
-            if self.is_property(variant)
-            and self._python_accessors.get(variant, cs.PY_PROPERTY_GETTER) == role
-        ]
-        if not targets:
-            return None
-        if len(targets) == 1:
-            return targets[0]
-        return max(targets, key=lambda name: qn_markers.marker_position(name) or (0, 0))
+        # In source order, as definitions can arrive in another one during
+        # rehydration. @x.getter replaces the getter but leaves its setter
+        # intact, while a new @property, or a plain def, starts again.
+        roles: dict[str, QualifiedName] = {}
+        for variant in sorted(
+            self.variants(qualified_name),
+            key=lambda name: qn_markers.marker_position(name) or (0, 0),
+        ):
+            accessor = self._python_accessors.get(variant)
+            if accessor is None:
+                roles.clear()
+            if accessor is not None or self.is_property(variant):
+                roles[accessor or cs.PY_PROPERTY_GETTER] = variant
+        return roles.get(role)
 
     def mark_setter(self, qualified_name: QualifiedName) -> None:
         self._setters.add(qualified_name)
