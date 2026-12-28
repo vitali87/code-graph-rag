@@ -132,10 +132,14 @@ def _warn_commit_mismatch(commit: str | None, repo_path: Path) -> None:
     import subprocess
 
     from .. import constants as cs
+    from ..project_git import project_git
 
     try:
+        command, env = project_git(repo_path, "rev-parse", "HEAD")
         result = subprocess.run(
-            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+            command,
+            cwd=repo_path,
+            env=env,
             capture_output=True,
             text=True,
             encoding=cs.ENCODING_UTF8,

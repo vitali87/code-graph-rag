@@ -428,6 +428,7 @@ TS_PRIVATE_PROPERTY_IDENTIFIER = "private_property_identifier"
 
 TS_IMPORT_DECLARATION = "import_declaration"
 TS_STATIC = "static"
+TS_DECLARE = "declare"
 TS_SCOPED_IDENTIFIER = "scoped_identifier"
 
 TS_USE_DECLARATION = "use_declaration"
@@ -448,6 +449,7 @@ TS_BREAK_STATEMENT = "break_statement"
 TS_TYPE_IDENTIFIER = "type_identifier"
 
 TS_RETURN_STATEMENT = "return_statement"
+TS_GUARD_IF = "if_statement"
 TS_NEW_EXPRESSION = "new_expression"
 
 TS_IMPL_ITEM = "impl_item"

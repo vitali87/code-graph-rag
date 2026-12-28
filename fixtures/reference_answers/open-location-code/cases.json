@@ -4,7 +4,7 @@
   {"name": "graph-callers", "cli": ["graph", "callers", "open-location-code.cpp.openlocationcode.openlocationcode.Encode", "--project", "open-location-code"]},
   {"name": "graph-definition", "cli": ["graph", "definition", "open-location-code.go.encode.Encode", "--project", "open-location-code", "--repo-path", "<root>"]},
   {"name": "graph-definition-other-language", "cli": ["graph", "definition", "open-location-code.plpgsql.pluscode_functions.public.pluscode_encode", "--project", "open-location-code", "--repo-path", "<root>"]},
-  {"name": "graph-definition-third-language", "cli": ["graph", "definition", "open-location-code.ruby.lib.plus_codes.open_location_code_rb.encode", "--project", "open-location-code", "--repo-path", "<root>"]},
+  {"name": "graph-definition-third-language", "cli": ["graph", "definition", "open-location-code.ruby.lib.plus_codes.open_location_code_rb.PlusCodes.OpenLocationCode.encode", "--project", "open-location-code", "--repo-path", "<root>"]},
   {"name": "graph-callers-unknown-target", "cli": ["graph", "callers", "open-location-code.no_such_function", "--project", "open-location-code"]},
   {"name": "dead-code", "cli": ["dead-code", "--project", "open-location-code"]},
   {"name": "mcp-resolve", "tool": "resolve", "arguments": {"target": "encode"}},

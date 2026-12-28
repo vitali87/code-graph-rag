@@ -84,7 +84,7 @@ dependencies = [
     # Windows x64, and has no sdist, so other platforms cannot install cgr.
     # The floor is the crate version this code was written against, raised
     # with each crate release.
-    "cgr-graph-rs>=0.1.69,<0.2",
+    "cgr-graph-rs>=0.1.70,<0.2",
 ]
 
 [project.scripts]
@@ -157,6 +157,8 @@ test = [
     "libclang>=18.1.1",
     "filelock>=3.12",
     "ast-grep-py>=0.51.3",
+    "tree-sitter-fortran==0.6.0",
+    "tree-sitter-perl==2.1.4",
     "pyyaml>=6.0",
     # The suite exercises the Memgraph backend with a mocked server, but
     # imports the real driver's exception types to do it.
@@ -244,6 +246,8 @@ sqlite-vec = [
 
 ast-grep = [
     "ast-grep-py>=0.51.3",
+    "tree-sitter-fortran==0.6.0",
+    "tree-sitter-perl==2.1.4",
     "pyyaml>=6.0",
 ]
 python-semantics = [

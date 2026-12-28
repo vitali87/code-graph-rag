@@ -390,6 +390,7 @@ PY_TUPLE_CONTAINERS = frozenset({"tuple", "Tuple"})
 PY_GENERATOR_ARG_LIMITS = {"Generator": 3, "AsyncGenerator": 2}
 PY_ELLIPSIS = "..."
 PY_OPTIONAL_PATTERN = r"^(?:typing\.)?Optional\[(?P<inner>.+)\]$"
+PY_ANNOTATION_ARGS_OPEN = "["
 # A forward reference is the annotation as a string literal (`"Repo"`).
 PY_ANNOTATION_QUOTES = "\"'"
 # `type[A]` and `typing.Type[A]` annotate the class `A` itself.
@@ -399,6 +400,20 @@ PY_CLASS_OBJECT_QNS = PY_CLASS_OBJECT_TYPES | {
     "typing.Type",
     "typing_extensions.Type",
 }
+PY_FACTORY_STAR_MODULES = {
+    "Type": PY_OVERLOAD_MODULES,
+    "Callable": PY_OVERLOAD_MODULES | {"collections.abc"},
+}
+PY_TYPEVAR_QNS = frozenset({"typing.TypeVar", "typing_extensions.TypeVar"})
+PY_TYPEVAR_BOUND = "bound"
+PY_CALLABLE_QNS = frozenset(
+    {
+        "Callable",
+        "typing.Callable",
+        "typing_extensions.Callable",
+        "collections.abc.Callable",
+    }
+)
 PY_LIST_TYPE_PREFIX = "list["
 PY_LIST_TYPE_FORMAT = "list[{element}]"
 

@@ -458,6 +458,24 @@
           "envvar": []
         },
         {
+          "name": "capture",
+          "kind": "option",
+          "flags": [
+            "--capture"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": true,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
           "name": "include_generated",
           "kind": "option",
           "flags": [
@@ -3689,6 +3707,24 @@
           "envvar": []
         },
         {
+          "name": "fail_on_call_errors",
+          "kind": "option",
+          "flags": [
+            "--fail-on-call-errors"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
           "name": "update_graph",
           "kind": "option",
           "flags": [
@@ -6903,7 +6939,7 @@
       "env": [
         "CGR_DIFF_COMMAND"
       ],
-      "env_only": false,
+      "env_only": true,
       "type": "str | None",
       "constraints": {},
       "default": null
@@ -6953,7 +6989,7 @@
       "env": [
         "CSHARP_FRONTEND"
       ],
-      "env_only": false,
+      "env_only": true,
       "type": "CSharpFrontend",
       "constraints": {},
       "default": "treesitter"
@@ -7077,7 +7113,7 @@
       "env": [
         "LOMBOK_JAR"
       ],
-      "env_only": false,
+      "env_only": true,
       "type": "str | None",
       "constraints": {},
       "default": null
@@ -7604,7 +7640,7 @@
   "graph_nodes": [
     {
       "label": "Project",
-      "properties": "{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?}"
+      "properties": "{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?, python_frontend: string?, call_pass_failures: list[string]?}"
     },
     {
       "label": "Package",

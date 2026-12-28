@@ -31,6 +31,8 @@ KEY_ROOT_PATHS = "root_paths"
 # the shape the index manifest records them: an empty endpoint answer from a
 # project that never captured `io` is "not recorded", not "none".
 KEY_CAPTURED_RELATIONSHIPS = "captured_relationships"
+KEY_PYTHON_FRONTEND = "python_frontend"
+KEY_CLEAR_PYTHON_FRONTEND = "clear_python_frontend"
 KEY_QUALIFIED_NAME = "qualified_name"
 KEY_IS_PROPERTY = "is_property"
 # The other member names a Python class body binds a method to
@@ -334,6 +336,7 @@ KEY_OWNER_PID = "owner_pid"
 KEY_OWNER_TOKEN = "owner_token"
 # When a sync of the project last completed, on its Project node (#2444).
 KEY_LAST_SYNCED_AT = "last_synced_at"
+KEY_CALL_PASS_FAILURES = "call_pass_failures"
 # ast-grep finding node properties (issue #413)
 KEY_MESSAGE = "message"
 KEY_SNIPPET = "snippet"
@@ -1187,7 +1190,7 @@ _CYPHER_MODULE_RESOURCE_FLOWS_TAIL = (
     + "WHERE rf.scope IN owners "
     + "RETURN rf.scope AS scope, a.qualified_name AS src, a.name AS src_name, "
     + "a.kind AS src_kind, b.qualified_name AS dst, b.name AS dst_name, "
-    + "b.kind AS dst_kind, rf.through AS through"
+    + "b.kind AS dst_kind, rf.through AS through, rf.via AS via"
 )
 # The resource flows CYPHER_DELETE_MODULE is about to take, read first: a
 # flow composed through a callee in a file the run does not re-parse cannot
@@ -2082,6 +2085,13 @@ KEY_CHILD_QN = "child_qn"
 KEY_BASE_QN = "base_qn"
 KEY_BASE_INDEX = "base_index"
 KEY_CLASS_QN = "class_qn"
+KEY_HTTP_METHOD = "method"
+KEY_SENDS_BODY = "sends_body"
+ENDPOINT_METHOD_ANY = "ANY"
+KEY_VIA = "via"
+FLOW_KIND_REQUEST = "request"
+HTTP_BODY_VIA_PREFIX = "body:"
+HTTP_WRITE_VERBS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 KEY_METHOD_QN = "method_qn"
 # Result columns of the location-rehydration and module-count queries. Named
 # so the readers and the eval double cannot drift apart on the spelling, which
@@ -2239,11 +2249,17 @@ FAILED_REL_ROWS_SHOWN = 10
 # Rel types where multiple semantically-distinct edges may exist between the
 # same node pair; these props join the MERGE key so parallel edges are not
 # collapsed at write time (issue #722). Props absent from a batch's rows are
-# dropped from the key at flush time, so resource-level FLOWS_TO (no `via`)
+# dropped from the key at flush time, so a resource-level FLOWS_TO without a `via`
 # dedups on its endpoints and its `scope`: one edge per function that
 # produced the flow, so each goes away with its own owner (issue #2746).
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
-    RelationshipType.FLOWS_TO.value: ("via", "kind", "scope"),
+    # A handler that sends its body on with PUT and with POST has an edge of
+    # its own for each method.
+    RelationshipType.FLOWS_TO.value: ("via", "kind", "scope", KEY_HTTP_METHOD),
+    # One caller can PUT and DELETE the same URL. An unknown method stays
+    # on its own edge alongside those identified requests.
+    RelationshipType.READS_FROM.value: (KEY_HTTP_METHOD,),
+    RelationshipType.WRITES_TO.value: (KEY_HTTP_METHOD,),
     # One edge per call/reference/instantiation site (issue #1522); a row
     # without a site lands on the pair's site-less edge (issue #2879).
     RelationshipType.CALLS.value: (KEY_LINE, KEY_COL),

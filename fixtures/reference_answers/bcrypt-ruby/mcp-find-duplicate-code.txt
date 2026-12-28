@@ -5,4 +5,4 @@ Found 1 duplicate group(s) in project 'bcrypt-ruby' (largest first; each functio
 1. exact (100% similar):
    - bcrypt-ruby.ext.jruby.bcrypt_jruby.BCrypt.BCrypt.streamtoword(byte,int)  ext/jruby/bcrypt_jruby/BCrypt.java:544-547
    - bcrypt-ruby.ext.jruby.bcrypt_jruby.BCrypt.BCrypt.streamtoword_bug(byte,int)  ext/jruby/bcrypt_jruby/BCrypt.java:556-559
-13 symbol(s) had no structural fingerprint and were not analyzed.
+14 symbol(s) had no structural fingerprint and were not analyzed.

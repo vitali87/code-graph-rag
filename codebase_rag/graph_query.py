@@ -38,6 +38,7 @@ from .dead_code import (
     _rust_test_fn_spans,
     _rust_test_modules_from_nodes,
 )
+from .project_git import project_git
 from .source_freshness import changed_since_sync
 from .types_defs import PropertyDict, PropertyParams, ResultRow
 from .utils import qn_markers
@@ -739,16 +740,18 @@ def _git_repo_identity(
     if not directory.is_dir():
         return None
     try:
-        completed = subprocess.run(
-            [
-                cs.SHELL_CMD_GIT,
-                "rev-parse",
-                "--git-common-dir",
-                "--show-prefix",
-                "HEAD",
-            ],
-            cwd=directory,
+        command, environment = project_git(
+            directory,
+            "rev-parse",
+            "--git-common-dir",
+            "--show-prefix",
+            "HEAD",
             env=env,
+        )
+        completed = subprocess.run(
+            command,
+            cwd=directory,
+            env=environment,
             capture_output=True,
             text=True,
             encoding=cs.ENCODING_UTF8,
@@ -772,10 +775,13 @@ def _git_repo_identity(
 def _git_clean_worktree(directory: Path, env: dict[str, str]) -> bool:
     """True when tracked files in `directory` match its checked-out `HEAD`."""
     try:
+        command, environment = project_git(
+            directory, "status", "--porcelain", "--untracked-files=no", env=env
+        )
         completed = subprocess.run(
-            [cs.SHELL_CMD_GIT, "status", "--porcelain", "--untracked-files=no"],
+            command,
             cwd=directory,
-            env=env,
+            env=environment,
             capture_output=True,
             text=True,
             encoding=cs.ENCODING_UTF8,

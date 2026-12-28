@@ -32,6 +32,7 @@ from .constants import (
     CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS,
     DEFINITION_NODE_LABELS,
     GLOSS_UNATTACHED_STATES,
+    HTTP_WRITE_VERBS,
     INLINE_MODULE_PATH_PREFIX,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
@@ -95,13 +96,15 @@ CYPHER_LIST_PROJECTS = (
 # read from disk only when that root IS the local repository, never on the
 # strength of a matching project name alone.
 CYPHER_PROJECT_ROOT_PATH = (
-    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path"
+    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path, "
+    "p.call_pass_failures AS call_pass_failures"
 )
 # What the project's last sync captured (issue #2521), with the root the
 # re-index hint names.
 CYPHER_PROJECT_CAPTURE = (
     "MATCH (p:Project {name: $project_name}) "
     "RETURN p.captured_relationships AS captured_relationships, "
+    "p.python_frontend AS python_frontend, "
     "p.root_path AS root_path"
 )
 # A sync's claim on a project name (issue #2411): one statement, so two syncs
@@ -409,13 +412,17 @@ WITH p, nested, collect(DISTINCT container) + collect(DISTINCT defined) AS owned
 # into another Memgraph is simply not here. The client-side log `cgr status`
 # read before could reconcile none of that.
 CYPHER_RECORD_PROJECT_SYNC = (
-    "MATCH (p:Project {name: $project_name}) SET p.last_synced_at = $last_synced_at"
+    "MATCH (p:Project {name: $project_name}) SET p.last_synced_at = $last_synced_at, "
+    "p.call_pass_failures = $call_pass_failures, "
+    "p.python_frontend = CASE WHEN $clear_python_frontend THEN null "
+    "ELSE coalesce($python_frontend, p.python_frontend) END"
 )
 # A project synced before the time was recorded reads back null. The root
 # rides along so `cgr status` can mark one that is gone (#2479).
 CYPHER_PROJECT_SYNC_TIMES = (
     "MATCH (p:Project) "
     "RETURN p.name AS name, p.last_synced_at AS last_synced_at, "
+    "p.call_pass_failures AS call_pass_failures, "
     "p.root_path AS root_path ORDER BY p.name"
 )
 
@@ -1964,9 +1971,19 @@ RETURN caller.qualified_name AS from_qn, {_CALLEE_ROW}"""
 # handler, the callers may live anywhere in the shared graph.
 # "Is called" is asked with OPTIONAL MATCH plus a count, not a pattern
 # predicate in WHERE (Memgraph 3).
-CYPHER_GRAPH_ENDPOINTS = """MATCH (h)-[:EXPOSES]->(e:Resource)
+# RESOLVES_TO belongs to a URL shared by all its callers. Test each
+# access edge against the candidate route. Older edges and calls without
+# a known method carry only the read/write direction (#2674).
+_HTTP_ROUTE_MATCH = f"""(head(split(e.name, ' ')) = 'ANY'
+  OR r.method = head(split(e.name, ' '))
+  OR (r.method IS NULL AND type(r) = CASE
+      WHEN head(split(e.name, ' ')) IN {sorted(HTTP_WRITE_VERBS)} THEN 'WRITES_TO'
+      ELSE 'READS_FROM' END))"""
+
+CYPHER_GRAPH_ENDPOINTS = f"""MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name STARTS WITH $project_prefix
-OPTIONAL MATCH (c)-[:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+OPTIONAL MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+WHERE {_HTTP_ROUTE_MATCH}
 WITH h, e, count(DISTINCT c) AS resolved
 OPTIONAL MATCH (d)-[:READS_FROM|WRITES_TO]->(e)
 WITH h, e, resolved, count(DISTINCT d) AS direct
@@ -1981,10 +1998,11 @@ WHERE h.qualified_name STARTS WITH $project_prefix
 RETURN DISTINCT e.name AS endpoint, h.qualified_name AS handler
 ORDER BY endpoint, handler"""
 # `$qn` names the handler or the endpoint identity as stored (`GET /users/:id`).
-CYPHER_GRAPH_ENDPOINT_CALLERS = """MATCH (h)-[:EXPOSES]->(e:Resource)
+CYPHER_GRAPH_ENDPOINT_CALLERS = f"""MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name STARTS WITH $project_prefix
   AND (h.qualified_name = $qn OR e.name = $qn)
 MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+WHERE {_HTTP_ROUTE_MATCH}
 RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
        n.name AS url, type(r) AS direction, e.name AS endpoint,
        h.qualified_name AS handler"""
@@ -1998,9 +2016,10 @@ RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path
 # Every NETWORK access a project makes, with the handler it resolves to when
 # one does; an unresolved row (null endpoint) is a dependency the graph
 # cannot place, which is itself the answer to "what does this depend on".
-CYPHER_GRAPH_REMOTE_DEPENDENCIES = """MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource {kind: 'NETWORK'})
+CYPHER_GRAPH_REMOTE_DEPENDENCIES = f"""MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource {{kind: 'NETWORK'}})
 WHERE c.qualified_name STARTS WITH $project_prefix
 OPTIONAL MATCH (n)-[:RESOLVES_TO]->(e:Resource)<-[:EXPOSES]-(h)
+WHERE {_HTTP_ROUTE_MATCH}
 RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
        n.name AS url, type(r) AS direction, e.name AS endpoint,
        h.qualified_name AS handler, e.project AS handler_project
@@ -2010,9 +2029,10 @@ ORDER BY qualified_name, url, handler"""
 # count is finished in its own WITH: `resolved + count(DISTINCT d)` in one
 # RETURN mixes a variable with an aggregate, which Neo4j 5 rejects as an
 # ambiguous aggregation (Memgraph accepts it).
-CYPHER_DEAD_CODE_ENDPOINT_LINKS = """MATCH (h)-[:EXPOSES]->(e:Resource)
+CYPHER_DEAD_CODE_ENDPOINT_LINKS = f"""MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name STARTS WITH $project_prefix
-OPTIONAL MATCH (c)-[:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+OPTIONAL MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+WHERE {_HTTP_ROUTE_MATCH}
 WITH h, e, count(DISTINCT c) AS resolved
 OPTIONAL MATCH (d)-[:READS_FROM|WRITES_TO]->(e)
 WITH h, e, resolved, count(DISTINCT d) AS direct
@@ -2173,18 +2193,23 @@ RETURN a.qualified_name AS from_qn, a.path AS from_path, type(r) AS rel_type,
        r.star_args AS star_args, r.star_kwargs AS star_kwargs"""
 # One hop of the backward test-reach walk: the callers of a frontier of
 # qualified names, with the properties the test classifier reads.
+# The local routes that survive a check, including handlers with no callers.
+CYPHER_DELTA_HTTP_ROUTES = """MATCH (h)-[:EXPOSES]->(e:Resource {kind: 'ENDPOINT'})
+WHERE h.qualified_name STARTS WITH $project_prefix
+RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint"""
 # The blast radius of a signature change crosses services (issue #1603): a
 # changed handler's endpoint is reached by call sites in OTHER projects,
 # through a NETWORK resource that RESOLVES_TO it, or directly for the RPC and
 # dispatch kinds. A caller inside the handler's own project is a local
 # site, whatever route it takes, and is excluded (bot review on PR #1978).
-CYPHER_DELTA_REMOTE_CALLERS_OF = """MATCH (h)-[:EXPOSES]->(e:Resource)
+CYPHER_DELTA_REMOTE_CALLERS_OF = f"""MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name IN $qns
-MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource {kind: 'NETWORK'})-[:RESOLVES_TO]->(e)
+MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource {{kind: 'NETWORK'}})-[:RESOLVES_TO]->(e)
 WHERE NOT c.qualified_name STARTS WITH $project_prefix
+  AND {_HTTP_ROUTE_MATCH}
 RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
        labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
-       n.name AS url"""
+       n.name AS url, coalesce(r.method, type(r)) AS direction"""
 CYPHER_DELTA_REMOTE_DIRECT_CALLERS_OF = """MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name IN $qns AND e.kind IN ['RPC', 'DISPATCH']
 MATCH (c)-[r:READS_FROM|WRITES_TO]->(e)

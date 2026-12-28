@@ -50,7 +50,12 @@ from .capture import (
 )
 from .checkout_state import prepare_state_dir
 from .cli_runtime import app_context, connect_memgraph, dim, style
-from .config import load_ignore_patterns, settings, settings_errors
+from .config import (
+    dotenv_ignored,
+    load_ignore_patterns,
+    settings,
+    settings_errors,
+)
 from .console_marks import status_mark
 from .editing.cli import cli as edits_cli
 from .editing.crud_types import (
@@ -300,7 +305,14 @@ def _refuse_invalid_settings(command: str | None) -> None:
     # Checked here rather than when the settings load, so `--version`,
     # `--help` and `cgr help` (all handled before or without a command) still
     # work, and no command runs on the default a refused value fell back to.
-    if not settings_errors or command == ch.CLICommandName.HELP:
+    if command == ch.CLICommandName.HELP:
+        return
+    for name in dotenv_ignored:
+        typer.echo(
+            f"Warning: {name} in ./.env is ignored; export it in your shell to use it.",
+            err=True,
+        )
+    if not settings_errors:
         return
     for problem in settings_errors:
         typer.echo(f"Error: {problem}", err=True)
@@ -384,6 +396,7 @@ def _start_update_graph(
     capture: list[str] | None,
     skip_embeddings: bool | None,
     assume_yes: bool,
+    fail_on_call_errors: bool = False,
 ) -> None:
     """`start --update-graph`: sync a repository or every repository in a workspace."""
     if workspace_config is not None:
@@ -395,6 +408,7 @@ def _start_update_graph(
             capture=capture,
             skip_embeddings=skip_embeddings,
             assume_yes=assume_yes,
+            fail_on_call_errors=fail_on_call_errors,
         )
         _info(style(cs.CLI_MSG_GRAPH_UPDATED, cs.Color.GREEN))
         return
@@ -414,6 +428,7 @@ def _start_update_graph(
             capture=capture,
             skip_embeddings=skip_embeddings,
             assume_yes=assume_yes,
+            fail_on_call_errors=fail_on_call_errors,
         )
     except KeyboardInterrupt as stop:
         # Ctrl+C is a request, not a crash (#2442): one line when it left the
@@ -515,6 +530,7 @@ def _sync_workspace(
     capture: list[str] | None = None,
     skip_embeddings: bool | None = None,
     assume_yes: bool = False,
+    fail_on_call_errors: bool = False,
 ) -> None:
     total = len(config.repos)
     if total == 0:
@@ -549,6 +565,7 @@ def _sync_workspace(
             capture=capture,
             skip_embeddings=skip_embeddings,
             assume_yes=assume_yes,
+            fail_on_call_errors=fail_on_call_errors,
         )
 
 
@@ -923,6 +940,22 @@ def _run_updater_deferring_interrupt(
     return None
 
 
+def _sync_path_rules(
+    repo: Path, exclude: list[str] | None, interactive_setup: bool
+) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """The paths a sync keeps against the ignore rules, and those it leaves out."""
+    if interactive_setup:
+        unignored = prompt_for_unignored_directories(repo, exclude)
+        # Read after the prompt: a keep saved there may have lifted an exclusion
+        # (a `.cgrignore` line it removed, or a `.gitignore` line its `!` line
+        # cancels), and this run keeps it too (review of PR 2510).
+        ignored = load_ignore_patterns(repo)
+    else:
+        ignored = load_ignore_patterns(repo)
+        unignored = ignored.unignore or None
+    return unignored, frozenset(exclude or ()) | ignored.exclude or None
+
+
 def _run_graph_sync(
     repo: Path,
     project_name: str,
@@ -935,6 +968,7 @@ def _run_graph_sync(
     capture: list[str] | None = None,
     skip_embeddings: bool | None = None,
     assume_yes: bool = False,
+    fail_on_call_errors: bool = False,
 ) -> None:
     # Resolved before any graph write: see `_import_vector_store`.
     from .graph_updater import GraphUpdater
@@ -947,18 +981,7 @@ def _run_graph_sync(
     if clean:
         _import_vector_store()
 
-    cgrignore = load_ignore_patterns(repo)
-    cli_excludes = frozenset(exclude) if exclude else frozenset()
-    unignore_paths: frozenset[str] | None
-    if interactive_setup:
-        unignore_paths = prompt_for_unignored_directories(repo, exclude)
-        # Read again: a keep saved at the prompt may have lifted an exclusion
-        # (a `.cgrignore` line it removed, or a `.gitignore` line its `!` line
-        # cancels), and this run keeps it too (review of PR 2510).
-        cgrignore = load_ignore_patterns(repo)
-    else:
-        unignore_paths = cgrignore.unignore or None
-    exclude_paths = cli_excludes | cgrignore.exclude or None
+    unignore_paths, exclude_paths = _sync_path_rules(repo, exclude, interactive_setup)
 
     elapsed = time.monotonic()
     with (
@@ -1003,7 +1026,12 @@ def _run_graph_sync(
             exclude_paths=exclude_paths,
             project_name=project_name,
             project_named=project_named,
-            capture=_capture_selection(capture),
+            capture=_capture_selection(capture)
+            if capture or settings.CGR_CAPTURE
+            else None,
+            python_frontend=settings.PYTHON_FRONTEND
+            if cs.SETTING_PYTHON_FRONTEND in settings.model_fields_set
+            else None,
             skip_embeddings=skip_embeddings,
         )
         interrupted = _run_updater_deferring_interrupt(updater, rebuild=bool(stranded))
@@ -1050,6 +1078,8 @@ def _run_graph_sync(
         _report_go_types_degraded(updater.go_types_degraded)
     if interrupted is not None:
         raise interrupted
+    if fail_on_call_errors and updater.call_pass_failures:
+        raise typer.Exit(1)
 
 
 def _report_call_pass_failures(repo: Path, failed: list[Path]) -> None:
@@ -1107,6 +1137,7 @@ def _delete_hash_cache(repo_path: Path) -> None:
     (state / cs.EXPOSES_CLEANUP_PENDING_FILENAME).unlink(missing_ok=True)
     (state / cs.PARSER_FINGERPRINT_FILENAME).unlink(missing_ok=True)
     (state / cs.EXCLUSION_STATE_FILENAME).unlink(missing_ok=True)
+    (state / cs.CALL_FAILURES_STATE).unlink(missing_ok=True)
 
 
 def _start_project_name(project_name: str | None, repo: Path) -> str:
@@ -1179,9 +1210,13 @@ def _cleanup_project_embeddings(
     epilog=ch.EXAMPLES_START,
     rich_help_panel=ch.PANEL_GRAPH,
 )
+# Each parameter is one of the command's options.
 def start(
-    repo_path: str | None = typer.Option(
+    repo_path: str | None = typer.Option(  # NOSONAR
         None, "--repo-path", help=ch.HELP_REPO_PATH_RETRIEVAL
+    ),
+    fail_on_call_errors: bool = typer.Option(
+        False, "--fail-on-call-errors", help=ch.HELP_FAIL_ON_CALL_ERRORS
     ),
     update_graph: bool = typer.Option(
         False,
@@ -1257,6 +1292,8 @@ def start(
     target_repo_path = str(resolved_repo)
     resolved_project_name = _start_project_name(project_name, resolved_repo)
 
+    if fail_on_call_errors and not update_graph:
+        _exit_with_error(cs.CLI_ERR_FAIL_ON_CALL_ERRORS_REQUIRES_UPDATE)
     workspace_config = _load_workspace_or_exit(workspace)
     _refuse_unsupported_workspace_options(
         workspace_config,
@@ -1290,6 +1327,7 @@ def start(
         capture=capture,
         skip_embeddings=no_embeddings or None,
         assume_yes=yes,
+        fail_on_call_errors=fail_on_call_errors,
     )
 
 
@@ -1917,6 +1955,9 @@ def check_command(
         False, "--fail-on-found", help=ch.HELP_CHECK_FAIL_ON_FOUND
     ),
     isolated: bool = typer.Option(False, "--isolated", help=ch.HELP_CHECK_ISOLATED),
+    capture: list[str] | None = typer.Option(
+        None, "--capture", help=capture_help(), callback=_known_capture
+    ),
     include_generated: bool | None = typer.Option(
         None,
         cs.CLI_OPT_INCLUDE_GENERATED,
@@ -1949,6 +1990,7 @@ def check_command(
                 unignore_paths=unignore_paths,
                 project_named=project is not None,
                 isolated=isolated,
+                capture=_capture_selection(capture) if capture else None,
                 include_generated=_counts_generated(include_generated, fail_on_found),
             )
         except CheckError as error:
@@ -2749,6 +2791,12 @@ def _project_syncs() -> list[ProjectSync] | None:
         for row in projects
         if row.get(cs.KEY_NAME)
     }
+    failures = {
+        str(row[cs.KEY_NAME]): tuple(name for name in failed if isinstance(name, str))
+        for row in projects
+        if row.get(cs.KEY_NAME)
+        and isinstance(failed := row.get(cs.KEY_CALL_PASS_FAILURES), list)
+    }
     roots = project_roots_from_rows(projects)
     interrupted = {str(row["project"]) for row in markers if row.get("project")}
     return [
@@ -2757,6 +2805,7 @@ def _project_syncs() -> list[ProjectSync] | None:
             last_synced_at=_stamp_text(synced_at.get(name)),
             interrupted=name in interrupted,
             root_path=roots.get(name),
+            call_pass_failures=failures.get(name, ()),
         )
         for name in sorted(synced_at.keys() | interrupted)
     ]
@@ -2798,6 +2847,16 @@ def _sync_row(sync: ProjectSync, root_missing: bool = False) -> str:
         details.append(cs.CLI_STATUS_SYNC_NOT_RECORDED)
     if sync.root_path:
         details.append(f"({escape(sync.root_path)})")
+    if sync.call_pass_failures:
+        count = len(sync.call_pass_failures)
+        names = sync.call_pass_failures[: cs.CLI_CALL_PASS_FAILURES_SHOWN]
+        unit = "file" if count == 1 else "files"
+        details.append(
+            style(
+                f"call analysis failed in {count} {unit} ({escape(', '.join(names))})",
+                cs.Color.YELLOW,
+            )
+        )
     if root_missing:
         details.append(style(cs.CLI_STATUS_ROOT_MISSING, cs.Color.RED))
     if sync.interrupted:
@@ -3354,7 +3413,7 @@ def _emit_dead_code(
     # saved report (CI artifact, shared review) never reads as "all clean"
     # when whole languages went unanalyzed.
     notice = (
-        f"{structural_tier_symbols} symbol(s) in structural-tier languages were not analyzed (no call graph for these languages)."
+        f"{structural_tier_symbols} symbol(s) in structural-tier languages were not analyzed (call coverage is incomplete)."
         if structural_tier_symbols
         else ""
     )

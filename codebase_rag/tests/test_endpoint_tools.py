@@ -179,6 +179,14 @@ def test_endpoint_queries_cypher_scoping_and_schema_docs() -> None:
         for line in table.splitlines()
         if line.startswith("| ")
     }
+    relationships = doc.split("<!-- SECTION:relationship_schemas -->", 1)[1].split(
+        "<!-- /SECTION:relationship_schemas -->", 1
+    )[0]
+    assert {
+        line.split("|")[2].strip().split()[0]
+        for line in relationships.splitlines()
+        if line.startswith("| ") and not line.startswith("| Source |")
+    } == {relationship.value for relationship in cs.RelationshipType}
     documented.discard("Kind")
     assert documented == {kind.value for kind in ResourceKind}
     for rel in (

@@ -39,6 +39,12 @@ REQUIREMENTS_COMMENT_PATTERN = r"(^|\s+)#.*$"
 # no package.
 REQUIREMENTS_SPEC_STARTS = ("<", ">", "=", "!", "~", ";", "@", "(", "-", "\\")
 DEP_FILE_PACKAGE_JSON = "package.json"
+PACKAGE_JSON_DEP_KEYS = (
+    DEP_KEY_DEPENDENCIES,
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+)
 DEP_FILE_GOMOD = "go.mod"
 GO_PACKAGE_MAIN = "main"
 GO_MOD_COMMENT_PREFIX = "//"

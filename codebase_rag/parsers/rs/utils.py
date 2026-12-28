@@ -232,18 +232,12 @@ def _impl_type_node_name(type_node: Node) -> tuple[bool, str | None]:
     # (decided, name) for one impl target/trait type node; not decided means
     # the node carries no name here and the caller keeps scanning.
     match type_node.type:
-        case cs.TS_RS_REFERENCE_TYPE | cs.TS_RS_POINTER_TYPE:
+        case cs.TS_RS_REFERENCE_TYPE | cs.TS_RS_POINTER_TYPE | cs.TS_GENERIC_TYPE:
             # `impl Serializer for &'a mut Ser` is on `Ser`: the reference only
             # changes how `self` is held. Skipping it dropped every method of
             # serde's Serializer/Deserializer impls (issue #3175).
             inner = type_node.child_by_field_name(cs.FIELD_TYPE)
             return _impl_type_node_name(inner) if inner is not None else (False, None)
-        case cs.TS_GENERIC_TYPE:
-            ident = next(
-                (c for c in type_node.children if c.type == cs.TS_TYPE_IDENTIFIER),
-                None,
-            )
-            return ident is not None, safe_decode_text(ident) if ident else None
         case cs.TS_TYPE_IDENTIFIER | cs.TS_RS_PRIMITIVE_TYPE:
             return True, safe_decode_text(type_node)
         case cs.TS_RS_SCOPED_TYPE_IDENTIFIER:
@@ -264,7 +258,7 @@ def extract_return_type_name(func_node: Node, impl_target: str | None) -> str | 
     # Bare name of a Rust fn's return type, for chained-call and `let x =
     # Type::assoc()` resolution: `Self` -> the impl target, `Result<T>`/`Option<T>`
     # -> their inner `T` (what a `?`/`.unwrap()` yields), a scoped type -> its last
-    # segment. Returns None when no return type.
+    # segment unless that would confuse a conversion with a return of Self.
     return_type = func_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
     if return_type is None:
         return None
@@ -307,8 +301,15 @@ def _rust_return_type_name(node: Node, impl_target: str | None) -> str | None:
         case cs.TS_GENERIC_TYPE:
             return _rust_generic_type_name(node, impl_target)
         case cs.TS_RS_SCOPED_TYPE_IDENTIFIER:
-            name_node = node.child_by_field_name(cs.FIELD_NAME)
-            return safe_decode_text(name_node) if name_node else None
+            name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+            written = safe_decode_text(node)
+            # A path of modules says which of several same-named types it is;
+            # `Self::Output` or `T::Item` is no path to a type of the graph.
+            if (impl_target and name == impl_target) or (
+                written and written[0].islower()
+            ):
+                return written
+            return name
         case cs.TS_RS_TUPLE_TYPE:
             inner = tuple_group_inner(node)
             return _rust_return_type_name(inner, impl_target) if inner else None
@@ -324,9 +325,14 @@ def _rust_return_type_name(node: Node, impl_target: str | None) -> str | None:
 
 def _rust_generic_type_name(node: Node, impl_target: str | None) -> str | None:
     outer = node.child_by_field_name(cs.FIELD_TYPE)
-    outer_name = _rust_return_type_name(outer, impl_target) if outer else None
-    if outer_name not in cs.RS_RETURN_STRIP_WRAPPERS:
-        return outer_name
+    written = _rust_return_type_name(outer, impl_target) if outer else None
+    # `std::io::Result<T>` wraps as `Result<T>` does.
+    outer_name = written.rpartition(cs.SEPARATOR_DOUBLE_COLON)[2] if written else None
+    if (
+        outer_name not in cs.RS_RETURN_STRIP_WRAPPERS
+        and outer_name not in cs.RS_GUARD_WRAPPERS
+    ):
+        return written
     # Result<T>/Option<T>/Arc<T>: the useful type is the inner argument.
     args = node.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS)
     if args is None:
@@ -334,7 +340,10 @@ def _rust_generic_type_name(node: Node, impl_target: str | None) -> str | None:
     inner = next(
         (c for c in args.children if c.type in cs.RS_RETURN_TYPE_NODE_TYPES), None
     )
-    return _rust_return_type_name(inner, impl_target) if inner else outer_name
+    result = _rust_return_type_name(inner, impl_target) if inner else outer_name
+    if result and outer_name in cs.RS_GUARD_WRAPPERS:
+        return f"{outer_name}<{result}>"
+    return result
 
 
 def extract_impl_target(impl_node: Node) -> str | None:
@@ -402,6 +411,12 @@ def extract_impl_trait_path(impl_node: Node) -> str | None:
 
 
 def extract_use_imports(use_node: Node) -> dict[str, str]:
+    if use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION:
+        name = safe_decode_text(use_node.child_by_field_name(cs.FIELD_NAME))
+        alias = safe_decode_text(use_node.child_by_field_name(cs.FIELD_ALIAS))
+        if name and name != cs.KEYWORD_SELF:
+            return {alias or name: name}
+        return {}
     if use_node.type != cs.TS_USE_DECLARATION:
         return {}
 

@@ -79,7 +79,7 @@ With the `io` capture group enabled, a route handler such as
 `EXPOSES` edge, and a client call like
 `requests.get("http://user-service:8000/users/42")` becomes a network
 resource connected to its caller by `READS_FROM`/`WRITES_TO`. After each
-indexing run, literal client URLs are matched against the endpoint path
+indexing run, known client URLs are matched against the endpoint path
 templates in the graph (`{id}` matches one path segment) and linked with
 `RESOLVES_TO`, so a request in one service traces to the handler in
 another:
@@ -90,15 +90,24 @@ cgr start --repo-path ~/services/order-service --update-graph --capture io
 ```
 
 ```cypher
-MATCH (caller)-[:READS_FROM|WRITES_TO]->(:Resource {kind: 'NETWORK'})
-      -[:RESOLVES_TO]->(:Resource {kind: 'ENDPOINT'})<-[:EXPOSES]-(handler)
-RETURN caller.qualified_name, handler.qualified_name
+MATCH (caller)-[r:READS_FROM|WRITES_TO]->(:Resource {kind: 'NETWORK'})
+      -[:RESOLVES_TO]->(route:Resource {kind: 'ENDPOINT'})<-[:EXPOSES]-(handler)
+WITH caller, r, handler, head(split(route.name, ' ')) AS verb
+WHERE verb = 'ANY' OR verb = r.method
+   OR (r.method IS NULL AND type(r) = CASE
+       WHEN verb IN ['DELETE', 'PATCH', 'POST', 'PUT'] THEN 'WRITES_TO'
+       ELSE 'READS_FROM' END)
+RETURN DISTINCT caller.qualified_name, handler.qualified_name
 ```
 
 ![Both services indexed with --capture io, then the query in mgconsole linking order-service's fetch_user to user-service's get_user handler](../assets/demos/multi-project-tracing.gif)
 
-Matching uses the URL path only: dynamic (non-literal) URLs and requests
-whose paths match no known template stay unlinked.
+Calls to the same URL share a resource. The access edge records the HTTP
+method when the indexer can read it. A GET and a DELETE on `/users/1` each
+reach their own handler and leave the PUT handler with zero callers.
+An `ANY` route accepts both. For an unknown method or an older graph,
+the query uses the direction of that individual access. Reindex clients
+with `--capture io` to capture their methods.
 
 ### Cross-service edges
 
@@ -108,17 +117,49 @@ What the route extractors recognise, and what the links can and cannot say:
 |----------|-------------------|
 | Python | FastAPI and Flask style decorators (`@app.get`, `@router.post`, `@app.route`), with `include_router` mount prefixes resolved. Django `path`, `re_path` and `include` entries in `urlpatterns` link to function views and HTTP methods on class-based views. REST framework routers contribute the actions defined on local viewsets |
 | JavaScript / TypeScript | Express and `express.Router` handlers (`app.get(...)`, `router.post(...)`), including handlers registered as options. The handler is the last argument after the path (earlier ones are middleware); an inline function or arrow is its own handler node |
+| Java / Kotlin | Spring `@RestController` or `@Controller` with class and method `@RequestMapping` or method shortcuts such as `@GetMapping` |
+| C# | ASP.NET Core `[Route]` and `[HttpGet]` etc. on controllers and actions. For example, `api/[controller]` on `ProductsController` and `{id:int}` on its GET action expose `GET /api/products/{id}`. |
+| TypeScript | NestJS `@Controller('users')` and `@Get(':id')` expose `GET /users/:id`. A pathless `@Post()` exposes `POST /users`. |
 | Go | `http.HandleFunc` / `Handle`, and the `echo`, `gin`, `chi` and `mux` router factories |
 
+Within a module, the indexer follows literal prefixes through gin and echo
+`Group`, chi `Route` and `Mount`, Express `use` and Fastify `register`. For
+example, mounting the same Express router at `/v1` and `/v2` gives its
+`GET /users` handler two templates, `GET /v1/users` and `GET /v2/users`.
+A computed mount prefix contributes no template.
+
+For file-based JavaScript and TypeScript routes, cgr looks for a framework
+config or package dependency in the app directory. With `--capture io`,
+Next.js `app/(shop)/products/[id]/route.ts` exporting `GET` exposes
+`GET /products/{id}`. A literal `basePath` in the Next config prefixes
+the route. Private folders and parallel slots are skipped. A default
+handler in `pages/api/hello.ts` exposes `ANY /api/hello`.
+
+SvelteKit `+server` and Astro endpoints use named HTTP exports. Nuxt
+`server/api` uses the filename verb or `ANY`. A Remix `loader` handles
+GET and an `action` handles POST, PUT, PATCH and DELETE. The module owns
+factory-generated handlers. A final `{...slug}` matches one or more
+segments and `{...slug?}` also accepts an empty tail. The indexer reads
+source files and never runs framework configuration.
+
 A client URL links to an endpoint when its path matches the endpoint's
-template. Python and JS/TS URLs may be built: an f-string or template
-literal substitution, or any non-literal operand of a `+`, stands for one
-path segment (`"/orders/" + id` reads `/orders/{id}`), and a module-level
-string constant bound once (`BASE = "http://localhost:5000"`, a JS/TS
-`const`) folds in as literal text, so `f"{BASE}/users/{uid}"` and
-`BASE + "/users"` link. A URL whose base is a parameter, a local or any
-other computed value stays unlinked and shows up as an unresolved
-dependency rather than as a wrong link. RPC and dispatch resources join
+template. With `--capture io`, Python and JS/TS clients can use a string
+constant defined once in the same file or imported by name from a
+first-party module. For example, if `settings.py` defines
+`API = "http://users:8000"`, then `from settings import API` followed by
+`requests.get(f"{API}/users/{uid}")` records
+`http://users:8000/users/{uid}`. A template substitution or unknown part
+of a concatenation can stand for a path segment. The `constants` capture
+group is optional.
+
+The index also reads Go string constants, Java `static final` fields in
+`new URL(...)` and C# `const` fields in HTTP client calls. It combines an
+HTTPX `base_url` or Axios `baseURL` with a relative path. In Go, a
+`NewRequest` URL counts when a recognised HTTP client sends the request
+with `Do`. An environment variable's default cannot establish a host.
+Shadowed or reassigned names can leave a placeholder or `<dynamic>`.
+
+RPC and dispatch resources join
 their callers directly (`READS_FROM`/`WRITES_TO` on the resource itself)
 and need no `RESOLVES_TO`.
 
@@ -157,10 +198,13 @@ that handler's project's own flow edges once the walk reaches the hop, and
 reports the pairs where the path crossed into another project as
 `remote_hops` (a service calling itself over HTTP is not a boundary). A
 `NO_FLOW` verdict needs full coverage of every project the walk entered,
-not only the asked one. The graph does not record where a handler sends
-the request it receives, so a question with a resource sink names every
-handler the walk entered and answers `UNKNOWN` rather than `NO_FLOW`, and
-a walk from a resource stops at the handler. The structural delta after a write lists, on a
+not only the asked one. For Python clients and FastAPI routes a matching
+[request body flow](../architecture/data-flow-edges.md#following-an-http-request-body)
+can continue to a sink inside the handler. When the walk cannot prove
+where a request goes, the handler appears among the gaps of an `UNKNOWN`
+verdict for a resource sink.
+
+The structural delta after a write lists, on a
 signature change, the `remote_callers`: call sites in other projects
 reaching the changed handler's endpoint, which no `CALLS` edge would ever
 name.

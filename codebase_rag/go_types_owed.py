@@ -31,10 +31,6 @@ its debt to the modules that now hold its Go files, or clears it; one whose
 
 from __future__ import annotations
 
-import contextlib
-import json
-import os
-import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +42,7 @@ from . import constants as cs
 from . import exceptions as ex
 from . import logs as ls
 from .types_defs import GoTypesOwedRecord, JsonValue
-from .utils.json_io import loads_json
+from .utils.json_io import loads_json, replace_json
 
 
 class GoTypesOwed(NamedTuple):
@@ -153,22 +149,8 @@ def _save(path: Path, owed: GoTypesOwed) -> bool:
             unchecked=sorted(owed.unchecked),
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        _replace(path, json.dumps(record, indent=cs.JSON_INDENT))
+        replace_json(path, record)
     except OSError as error:
         logger.warning(ls.GO_TYPES_OWED_SAVE_FAILED.format(path=path, error=error))
         return False
     return True
-
-
-def _replace(path: Path, text: str) -> None:
-    handle, name = tempfile.mkstemp(
-        dir=path.parent, prefix=f"{path.name}.", suffix=cs.TMP_EXTENSION
-    )
-    temp = Path(name)
-    try:
-        with os.fdopen(handle, "w", encoding=cs.ENCODING_UTF8) as out:
-            out.write(text)
-        os.replace(temp, path)
-    finally:
-        with contextlib.suppress(OSError):
-            temp.unlink(missing_ok=True)

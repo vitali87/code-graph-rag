@@ -215,8 +215,7 @@ end
 
 
 def test_elixir_defs_including_zero_arg_and_guarded(tmp_path: Path) -> None:
-    # zero-arg and guarded defs match no parenthesised pattern; they come
-    # from the do-block fallback whose capture the tier trims to the name.
+    # Zero-arg and guarded heads also occur in do-block definitions.
     names = _node_names(_run(tmp_path, {"greeter.ex": ELIXIR}), FUNCTION)
     assert {"greet", "secret", "mac", "zero_arg", "guarded", "area"} <= names, names
 

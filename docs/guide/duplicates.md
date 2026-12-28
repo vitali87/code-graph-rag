@@ -562,8 +562,8 @@ cgr duplicates --open 3
 ```
 
 opens group 3's first two members in your editor's diff view (`code --diff`
-and equivalents; `CGR_DIFF_COMMAND="meld {left} {right}"` substitutes any
-tool). Groups with more than two members open their first pair. In an
+and equivalents; `CGR_DIFF_COMMAND="meld {left} {right}"`, exported in your shell, substitutes
+any tool). Groups with more than two members open their first pair. In an
 `exact` group those are the two whose paths sort first; a `similar` group
 lists its most similar qualifying pair first, so the diff never shows two
 members that are linked only through a third.
