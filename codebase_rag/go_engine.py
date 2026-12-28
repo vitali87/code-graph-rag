@@ -367,6 +367,7 @@ def go_read(
     rows_paths: Collection[str] | None = None,
     parameters: bool = False,
     fields: bool = False,
+    constants: bool = False,
 ) -> GoReadHandle:
     """The run's Go files of `paths` (from the root, in walk order) read and
     extracted on the engine's pool before pass 2, for `go_index` to fold at
@@ -384,6 +385,7 @@ def go_read(
         rules=tree_rules() if definition_props else None,
         rows_paths=None if rows_paths is None else sorted(rows_paths),
         members=(parameters, fields),
+        constant_limit=cs.CONSTANT_VALUE_MAX_CHARS if constants else None,
     )
 
 

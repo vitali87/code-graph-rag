@@ -407,7 +407,7 @@ class Field(_message.Message):
     def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., path: _Optional[str] = ..., start_line: _Optional[int] = ..., start_col: _Optional[int] = ..., type_name: _Optional[str] = ..., modifiers: _Optional[_Iterable[str]] = ..., is_static: bool = ..., docstring: _Optional[str] = ...) -> None: ...
 
 class Constant(_message.Message):
-    __slots__ = ("qualified_name", "name", "path", "start_line", "start_col", "type_name", "value")
+    __slots__ = ("qualified_name", "name", "path", "start_line", "start_col", "type_name", "value", "docstring")
     QUALIFIED_NAME_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
@@ -415,6 +415,7 @@ class Constant(_message.Message):
     START_COL_FIELD_NUMBER: _ClassVar[int]
     TYPE_NAME_FIELD_NUMBER: _ClassVar[int]
     VALUE_FIELD_NUMBER: _ClassVar[int]
+    DOCSTRING_FIELD_NUMBER: _ClassVar[int]
     qualified_name: str
     name: str
     path: str
@@ -422,7 +423,8 @@ class Constant(_message.Message):
     start_col: int
     type_name: str
     value: str
-    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., path: _Optional[str] = ..., start_line: _Optional[int] = ..., start_col: _Optional[int] = ..., type_name: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    docstring: str
+    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., path: _Optional[str] = ..., start_line: _Optional[int] = ..., start_col: _Optional[int] = ..., type_name: _Optional[str] = ..., value: _Optional[str] = ..., docstring: _Optional[str] = ...) -> None: ...
 
 class EnumVariant(_message.Message):
     __slots__ = ("qualified_name", "name", "path", "start_line", "start_col", "index", "value", "docstring")

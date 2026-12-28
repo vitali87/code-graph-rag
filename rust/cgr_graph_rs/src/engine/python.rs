@@ -1187,7 +1187,7 @@ impl PyEngine {
     /// its structs' fields. What each file registers
     /// is known from the read meanwhile (`GoRead.go_definitions`). The
     /// interpreter lock is released meanwhile.
-    #[pyo3(signature = (root, paths, rules = None, rows_paths = None, members = (false, false)))]
+    #[pyo3(signature = (root, paths, rules = None, rows_paths = None, members = (false, false), constant_limit = None))]
     fn go_read(
         &self,
         py: Python<'_>,
@@ -1196,10 +1196,15 @@ impl PyEngine {
         rules: Option<&Bound<'_, PyDict>>,
         rows_paths: Option<Vec<String>>,
         members: (bool, bool),
+        constant_limit: Option<usize>,
     ) -> PyResult<PyGoRead> {
         let tree_rules = rules.map(rules_from).transpose()?;
         let (parameters, fields) = members;
-        let groups = Groups { parameters, fields };
+        let groups = Groups {
+            parameters,
+            fields,
+            constant_limit,
+        };
         let only: Option<BTreeSet<String>> = rows_paths.map(|paths| paths.into_iter().collect());
         let read = py.detach(|| {
             self.engine
@@ -1262,7 +1267,13 @@ impl PyEngine {
         // check accepted for this one.
         let root = std::path::absolute(&root).unwrap_or(root);
         let (parameters, fields) = members;
-        let groups = Groups { parameters, fields };
+        // Pass 2 already took the constants from this read. Keep the
+        // same extraction options when folding the held files.
+        let groups = Groups {
+            parameters,
+            fields,
+            constant_limit: read.and_then(|r| r.read.constant_limit()),
+        };
         let only: Option<BTreeSet<String>> = rows_paths.map(|paths| paths.into_iter().collect());
         let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
         let inputs = NamingInputs {
@@ -1802,8 +1813,35 @@ type DefinitionTuple = (
     bool,
 );
 
+type ConstantTuple = (
+    String,
+    usize,
+    usize,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 #[pymethods]
 impl PyGoRead {
+    /// The constants of one file, in source order, when captured.
+    fn go_constants(&self, path: &str) -> Vec<ConstantTuple> {
+        self.read
+            .constants(path)
+            .iter()
+            .map(|c| {
+                (
+                    c.name.clone(),
+                    c.line,
+                    c.column,
+                    c.type_name.clone(),
+                    c.value.clone(),
+                    c.docstring.clone(),
+                )
+            })
+            .collect()
+    }
+
     /// Each Go file of `paths` (from the root) with its definitions in the
     /// order pass 2 registers them, each `(name, scope parts, label, line,
     /// column, container, per file)` as `merge::Definition` holds it (its

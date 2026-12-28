@@ -182,7 +182,7 @@ message GraphCodeIndex {
       HAS_FIELD = 34;
       // Enum variants (issue #1807).
       HAS_VARIANT = 35;
-      // Module-level constants (issue #1806). OF_TYPE is shared with
+      // Declared constants (issue #1806). OF_TYPE is shared with
       // Parameter and Field.
       DEFINES_CONSTANT = 36;
     }
@@ -421,11 +421,9 @@ message GraphCodeIndex {
     string docstring = 10;
   }
 
-  // A named constant a Module declares (issue #1806). Python module scope
-  // only for now: a class-level member is already a Field (#1805), and the
-  // other languages' `const`/`static` forms follow in a later PR.
+  // A named constant a module or type declares (issue #1806).
   message Constant {
-    // Primary Key: <module qn>.<name>
+    // Primary Key: <owner qn>.<name>
     string qualified_name = 1;
 
     string name = 2;
@@ -440,6 +438,7 @@ message GraphCodeIndex {
     string type_name = 7;
     // The right-hand side as written, "" when absent or over the cap.
     string value = 8;
+    string docstring = 9;
   }
 
   // A variant an Enum declares (issue #1807).

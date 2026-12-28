@@ -27,6 +27,7 @@ const PROJECT: &str = "proj";
 const BOTH: Groups = Groups {
     parameters: true,
     fields: true,
+    constant_limit: None,
 };
 
 fn parse(source: &str) -> Tree {
@@ -603,4 +604,33 @@ fn the_facts_are_the_same_on_any_number_of_threads() {
             one.go.containment
         );
     }
+}
+
+#[test]
+fn module_constants_pair_values_and_share_group_documentation() {
+    let source = r#"package options
+// Limits.
+const (
+    Low Limit = iota
+    High
+    // Per operation.
+    Read, _, Write = 1, 2, 3
+)
+const Long = "much longer"
+func f() { const Local = 4 }
+"#;
+    let tree = parse(source);
+    let rows = declared_constants(tree.root_node(), source.as_bytes(), 4);
+    let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Low", "High", "Read", "Write", "Long"]);
+    assert_eq!(rows[0].value.as_deref(), Some("iota"));
+    assert_eq!(rows[1].value, None);
+    assert_eq!(rows[1].type_name.as_deref(), Some("Limit"));
+    assert_eq!(rows[1].docstring.as_deref(), Some("Limits."));
+    assert_eq!(
+        rows[2].docstring.as_deref(),
+        Some("Limits.\n\nPer operation.")
+    );
+    assert_eq!(rows[3].value.as_deref(), Some("3"));
+    assert_eq!(rows[4].value, None);
 }
