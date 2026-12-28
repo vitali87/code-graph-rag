@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::view::{natural, SiteFacts};
+use super::walk::{CALLS, REFERENCES};
 use super::{CallInputs, Calls, Property, Row};
 use crate::engine::go::imports::ModulePath;
 use crate::engine::go::link::{link, Facts, Others};
@@ -542,15 +543,13 @@ fn a_local_passed_by_name_is_the_local_not_the_package_function() {
         )],
     );
     // The parameter masks even a name-only guess at the function (#3141).
-    assert!(
-        !has(&found, "proj.p.authors -CALLS-> proj.p.authors [heuristic]"),
-        "{:?}",
-        edges(&found)
-    );
-    assert!(!has(
-        &found,
-        "proj.p.authors -CALLS-> proj.p.authors [exact]"
-    ));
+    for rel_type in [CALLS, REFERENCES] {
+        assert!(
+            resolutions(&found, "proj.p.authors", rel_type, "proj.p.authors").is_empty(),
+            "{:?}",
+            edges(&found)
+        );
+    }
 }
 
 #[test]
@@ -566,7 +565,8 @@ fn a_function_of_a_sibling_file_passed_by_name_is_exact() {
         ],
     );
     assert!(
-        has(&found, "proj.b.Use -CALLS-> proj.a.handler [exact]"),
+        has(&found, "proj.b.Use -REFERENCES-> proj.a.handler [exact]")
+            && resolutions(&found, "proj.b.Use", CALLS, "proj.a.handler").is_empty(),
         "{:?}",
         edges(&found)
     );
@@ -592,14 +592,16 @@ fn a_table_entry_shadowed_by_a_parameter_is_a_guess() {
     );
     // A function value stored in a composite literal is resolved in its
     // caller. Only the unshadowed name can reach the sibling file.
+    assert!(resolutions(&found, "proj.b.TableParam", CALLS, "proj.a.handler").is_empty());
     assert_eq!(
-        resolutions(&found, "proj.b.TableParam", "CALLS", "proj.a.handler"),
+        resolutions(&found, "proj.b.TableParam", REFERENCES, "proj.a.handler"),
         BTreeSet::new(),
         "{:?}",
         edges(&found)
     );
+    assert!(resolutions(&found, "proj.b.TablePkg", CALLS, "proj.a.handler").is_empty());
     assert_eq!(
-        resolutions(&found, "proj.b.TablePkg", "CALLS", "proj.a.handler"),
+        resolutions(&found, "proj.b.TablePkg", REFERENCES, "proj.a.handler"),
         exact(),
         "{:?}",
         edges(&found)
@@ -619,9 +621,9 @@ fn a_bare_name_passed_in_a_method_names_no_method() {
     );
     // `format` is the parameter: a bare name never reaches the method (#3783).
     assert!(
-        !edges(&found)
-            .iter()
-            .any(|edge| edge.starts_with("proj.p.T.Printf -CALLS-> proj.p.T.format")),
+        !edges(&found).iter().any(|edge| edge
+            .starts_with("proj.p.T.Printf -CALLS-> proj.p.T.format")
+            || edge.starts_with("proj.p.T.Printf -REFERENCES-> proj.p.T.format")),
         "{:?}",
         edges(&found)
     );
@@ -666,14 +668,13 @@ fn a_name_passed_before_or_after_the_block_of_its_local_is_the_function() {
     // `sort.Slice(xs, helper)` and `kept := helper` before an inner block's
     // `helper := 1`, or after it closes: no local is in scope there.
     for caller in ["proj.shadow.Before", "proj.shadow.After"] {
-        for rel_type in ["CALLS", "REFERENCES"] {
-            assert_eq!(
-                resolutions(&found, caller, rel_type, "proj.shadow.helper"),
-                exact(),
-                "{caller} {rel_type}: {:?}",
-                edges(&found)
-            );
-        }
+        assert!(resolutions(&found, caller, CALLS, "proj.shadow.helper").is_empty());
+        assert_eq!(
+            resolutions(&found, caller, REFERENCES, "proj.shadow.helper"),
+            exact(),
+            "{caller}: {:?}",
+            edges(&found)
+        );
     }
 }
 
@@ -694,8 +695,14 @@ fn a_name_passed_to_a_first_party_callee_after_the_block_is_exact() {
 fn a_name_passed_inside_the_block_of_its_local_is_a_guess() {
     let found = calls("passed_inside_block", &[("shadow.go", SHADOW)]);
     // Inside the block the name is the local closure.
+    assert!(resolutions(&found, "proj.shadow.Inside", CALLS, "proj.shadow.helper").is_empty());
     assert_eq!(
-        resolutions(&found, "proj.shadow.Inside", "CALLS", "proj.shadow.helper"),
+        resolutions(
+            &found,
+            "proj.shadow.Inside",
+            REFERENCES,
+            "proj.shadow.helper"
+        ),
         BTreeSet::new(),
         "{:?}",
         edges(&found)

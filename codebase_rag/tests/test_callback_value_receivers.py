@@ -204,7 +204,6 @@ export function use({parameter}) {{
     edges = _edges(tmp_path / "p", mock_ingestor, language, {f"app.{suffix}": source})
     assert {edge for edge in edges if edge[2].endswith(".run")} == {
         ("p.app.use", "REFERENCES", "p.app.Handler.run", "exact"),
-        ("p.app.use", "CALLS", "p.app.Handler.run", "exact"),
         ("p.app.invoke", "CALLS", "p.app.Handler.run", "exact"),
     }
     assert not {
@@ -231,5 +230,6 @@ export class Queue {
 """
         },
     )
-    assert ("p.app.Queue.entries", "CALLS", "p.app.Handler.run", "exact") in edges
+    assert ("p.app.Queue.entries", "REFERENCES", "p.app.Handler.run", "exact") in edges
+    assert ("p.app.Queue.entries", "CALLS", "p.app.Handler.run", "exact") not in edges
     assert not {e for e in edges if e[1] == "CALLS" and e[2].endswith(".label")}

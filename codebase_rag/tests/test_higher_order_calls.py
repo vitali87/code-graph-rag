@@ -1,10 +1,6 @@
-# L3 finding from the evals/ harness: a function passed as an argument and
-# invoked via a parameter name (extract_decorators_func(node) inside
-# ingest_method) or handed to an eager builtin (sorted(..., key=_span_key)).
-# The traced CALLS edge points from the invoker: the callee for a parameter
-# it calls, the enclosing function for a synchronous builtin. Sibling-class
-# methods of the same name keep callback targets ambiguous so trie uniqueness
-# cannot mask a real miss.
+# A passed function is referenced from the enclosing scope. When a parameter
+# runs it, the invoking callee also calls it. Sibling methods of the same
+# name prevent a lucky unique-name match.
 from __future__ import annotations
 
 from pathlib import Path
@@ -77,7 +73,9 @@ class _Capture:
         return None
 
 
-def _calls(tmp_path: Path) -> set[tuple[PropertyValue, PropertyValue]]:
+def _edges(
+    tmp_path: Path, kind: cs.RelationshipType = cs.RelationshipType.CALLS
+) -> set[tuple[PropertyValue, PropertyValue]]:
     (tmp_path / "m.py").write_text(MODULE_SRC)
     parsers, queries = load_parsers()
     cap = _Capture()
@@ -88,35 +86,34 @@ def _calls(tmp_path: Path) -> set[tuple[PropertyValue, PropertyValue]]:
         queries=queries,
         project_name=PROJECT,
     ).run(force=True)
-    return {
-        (frm, to) for (frm, rel, to) in cap.rels if rel == cs.RelationshipType.CALLS
-    }
+    return {(frm, to) for (frm, rel, to) in cap.rels if rel == kind}
 
 
 class TestHigherOrderCalls:
     def test_callable_parameter_resolves_to_argument_at_call_site(
         self, tmp_path: Path
     ) -> None:
-        calls = _calls(tmp_path)
+        calls = _edges(tmp_path)
         assert ("proj.m.apply_cb", "proj.m.helper") in calls, calls
 
     def test_callback_attributed_to_invoking_callee_not_caller(
         self, tmp_path: Path
     ) -> None:
-        calls = _calls(tmp_path)
+        calls = _edges(tmp_path)
         # driver passes helper but never invokes it; apply_cb does.
         assert ("proj.m.driver", "proj.m.helper") not in calls, calls
 
     def test_callable_parameter_prefers_module_function_over_sibling_method(
         self, tmp_path: Path
     ) -> None:
-        calls = _calls(tmp_path)
+        calls = _edges(tmp_path)
         assert ("proj.m.apply_cb", "proj.m.Other.helper") not in calls, calls
 
     def test_sorted_key_attributed_to_enclosing_function(self, tmp_path: Path) -> None:
-        calls = _calls(tmp_path)
-        assert ("proj.m.do_sort", "proj.m.keyfn") in calls, calls
+        key = ("proj.m.do_sort", "proj.m.keyfn")
+        assert key in _edges(tmp_path, cs.RelationshipType.REFERENCES)
+        assert key not in _edges(tmp_path)
 
     def test_normal_call_edge_to_callee_still_present(self, tmp_path: Path) -> None:
-        calls = _calls(tmp_path)
+        calls = _edges(tmp_path)
         assert ("proj.m.driver", "proj.m.apply_cb") in calls, calls

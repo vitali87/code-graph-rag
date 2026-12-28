@@ -24,7 +24,7 @@ Scoped to: afero
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │ 5,861 │
+│ CALLS               │ 5,857 │
 │ DEFINES_METHOD      │   560 │
 │ DEFINES             │   338 │
 │ IMPORTS             │   295 │
@@ -38,7 +38,7 @@ Scoped to: afero
 │ IMPLEMENTS          │    32 │
 │ ACCEPTS             │    28 │
 │ CONTAINS_FOLDER     │    13 │
-│ REFERENCES          │     6 │
+│ REFERENCES          │    10 │
 │ INHERITS            │     3 │
 ├─────────────────────┼───────┤
 │ Total Relationships │ 7,855 │

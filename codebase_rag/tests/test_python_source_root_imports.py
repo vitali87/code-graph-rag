@@ -13,8 +13,9 @@ from codebase_rag.parsers.python_source_roots import (
 )
 
 
-def _run_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
-    # Build the graph for `files` (repo-relative paths) and return CALLS edges.
+def _run_edges(
+    tmp_path: Path, files: dict[str, str]
+) -> dict[str, set[tuple[str, str]]]:
     parsers, queries = load_parsers()
     if "python" not in parsers:
         pytest.skip("python parser not available")
@@ -30,11 +31,15 @@ def _run_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
         queries=queries,
         project_name="repo",
     ).run()
-    out: set[tuple[str, str]] = set()
+    out: dict[str, set[tuple[str, str]]] = {"CALLS": set(), "REFERENCES": set()}
     for c in mock.ensure_relationship_batch.call_args_list:
-        if c.args[1] == "CALLS":
-            out.add((c.args[0][2], c.args[2][2]))
+        if c.args[1] in out:
+            out[c.args[1]].add((c.args[0][2], c.args[2][2]))
     return out
+
+
+def _run_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
+    return _run_edges(tmp_path, files)["CALLS"]
 
 
 def _has(calls: set[tuple[str, str]], caller_suffix: str, callee_suffix: str) -> bool:
@@ -70,16 +75,6 @@ def test_flat_src_namespace_and_monorepo_source_root_imports(tmp_path: Path) -> 
                 "packages/a/src/pkg/registry.py": CALLER.format(pkg="pkg"),
             },
             "src.pkg.registry.use",
-            "src.pkg.impls._handler",
-        ),
-        (
-            "src_dispatch_dict",
-            {
-                "packages/a/src/pkg/__init__.py": "",
-                "packages/a/src/pkg/impls.py": IMPL,
-                "packages/a/src/pkg/registry.py": DISPATCH.format(pkg="pkg"),
-            },
-            "src.pkg.registry",
             "src.pkg.impls._handler",
         ),
         (
@@ -123,6 +118,18 @@ def test_flat_src_namespace_and_monorepo_source_root_imports(tmp_path: Path) -> 
     for name, files, caller, callee in cases:
         calls = _run_calls(tmp_path / name, files)
         assert _has(calls, caller, callee), (name, calls)
+
+
+def test_dispatch_table_references_a_handler_from_a_source_root(tmp_path: Path) -> None:
+    files = {
+        "packages/a/src/pkg/__init__.py": "",
+        "packages/a/src/pkg/impls.py": IMPL,
+        "packages/a/src/pkg/registry.py": DISPATCH.format(pkg="pkg"),
+    }
+    pair = ("src.pkg.registry", "src.pkg.impls._handler")
+    edges = _run_edges(tmp_path, files)
+    assert _has(edges["REFERENCES"], *pair)
+    assert not _has(edges["CALLS"], *pair)
 
 
 def test_single_module_under_src_resolves_to_module(tmp_path: Path) -> None:

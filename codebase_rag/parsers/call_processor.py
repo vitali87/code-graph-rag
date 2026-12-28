@@ -234,6 +234,7 @@ class _RefEmitScope(NamedTuple):
     resolve_func: Callable[..., tuple[str, str] | None]
     ensure_rel: Callable[..., None]
     language: cs.SupportedLanguage | None
+    caller_node: Node | None = None
 
 
 class _GoValueReceiverCallee(NamedTuple):
@@ -341,7 +342,6 @@ class _CallScanContext:
     resolve_builtin: Callable[[str], tuple[str, str] | None] | None
     resolve_cpp_op: Callable[[str, str], tuple[str, str] | None] | None
     ensure_rel: Callable[..., None]
-    arg_ref_rel: cs.RelationshipType
     scala_bindings: dict[str, list[ScalaBinding]] | None = None
     callback_spans: dict[str, list[tuple[int, int]]] | None = None
     alias_map: dict[str, str] | None = None
@@ -1535,6 +1535,19 @@ def _dart_collection_values(node: Node) -> list[Node]:
             continue
         children.append(child)
     return children
+
+
+def _python_collection_owns_value(node: Node) -> bool:
+    if node.type != cs.TS_PY_DICTIONARY and node.type not in _PY_SEQUENCE_LITERAL_TYPES:
+        return False
+    # A decorator or default executes in the enclosing scope. Its collection
+    # walk stops at the definition, so let the call argument supply the site.
+    parent = node.parent
+    while parent is not None and parent.type != cs.TS_PY_BLOCK:
+        if parent.type in _PY_SCOPE_BOUNDARY_TYPES:
+            return False
+        parent = parent.parent
+    return True
 
 
 def _py_dict_values(node: Node) -> list[Node]:
@@ -8133,15 +8146,6 @@ class CallProcessor:
         # without the interprocedural callable-param flow, which is untuned
         # for them.
         is_arg_ref_lang = is_flow_lang or language in _ARG_REF_ONLY_LANGUAGES
-        # A method-group pass is not an invocation: C# records it as
-        # REFERENCES everywhere (CALLS here put 282 phantom edges into the
-        # Polly call graph, retrieval precision 1.0 -> 0.92); flow languages
-        # keep their historical CALLS form for external/builtin callees.
-        arg_ref_rel = (
-            cs.RelationshipType.CALLS
-            if is_flow_lang
-            else cs.RelationshipType.REFERENCES
-        )
         return _CallScanContext(
             caller_node=caller_node,
             caller_qn=caller_qn,
@@ -8166,7 +8170,6 @@ class CallProcessor:
             resolve_builtin=resolve_builtin,
             resolve_cpp_op=resolve_cpp_op,
             ensure_rel=self._emit_rel,
-            arg_ref_rel=arg_ref_rel,
         )
 
     def _ingest_operator(self, ctx: _CallScanContext, node: Node) -> bool:
@@ -8250,7 +8253,6 @@ class CallProcessor:
             ctx.resolve_func,
             ctx.ensure_rel,
             ctx.caller_qn,
-            ctx.arg_ref_rel,
             ctx.language,
         )
         return True
@@ -8278,7 +8280,7 @@ class CallProcessor:
             )
         if ctx.is_cpp:
             # What the call passes on is referenced as in any other call.
-            self._reference_arguments(ctx, call_node, ctx.arg_ref_rel)
+            self._reference_arguments(ctx, call_node)
         return True
 
     def _ingest_unnamed_callee(self, ctx: _CallScanContext, call_node: Node) -> None:
@@ -8286,13 +8288,9 @@ class CallProcessor:
         # or otherwise yields no name still consumes its arguments through
         # whatever callable it produced; reference first-party functions
         # passed to it or dead-code flags every django-style view
-        # decorator wrapper. REFERENCES (not arg_ref_rel) is
-        # deliberate and predates the C# split: with no callee name
-        # there is no invocation to assert, for ANY language.
+        # decorator wrapper.
         if ctx.is_arg_ref_lang:
-            self._reference_arguments(
-                ctx, call_node, cs.RelationshipType.REFERENCES, ctx.py_caller
-            )
+            self._reference_arguments(ctx, call_node, ctx.py_caller)
         self._record_python_chained_call(ctx, call_node)
 
     def _ingest_functor_call(self, ctx: _CallScanContext, call_node: Node) -> bool:
@@ -8314,7 +8312,6 @@ class CallProcessor:
         self,
         ctx: _CallScanContext,
         call_node: Node,
-        rel_type: cs.RelationshipType,
         caller_node: Node | None = None,
     ) -> None:
         self._ingest_argument_function_references(
@@ -8326,7 +8323,6 @@ class CallProcessor:
             ctx.resolve_func,
             ctx.ensure_rel,
             ctx.caller_qn,
-            rel_type,
             ctx.language,
             caller_node=caller_node,
         )
@@ -9188,23 +9184,6 @@ class CallProcessor:
 
         if not callee_info and ctx.is_python and cs.SEPARATOR_DOT in call_name:
             self._record_field_call(ctx, call_node, call_name, (call_var_types,))
-
-        if ctx.is_python and call_name.rsplit(cs.SEPARATOR_DOT, 1)[-1] in (
-            cs.HIGHER_ORDER_BUILTINS
-        ):
-            # sorted(xs, key=f) and friends invoke f synchronously in this
-            # frame, so the trace attributes the call to the enclosing fn.
-            self._ingest_higher_order_builtin_calls(
-                call_node,
-                ctx.caller_spec,
-                ctx.module_qn,
-                ctx.local_var_types,
-                ctx.class_context,
-                ctx.resolve_func,
-                ctx.ensure_rel,
-                ctx.caller_qn,
-                ctx.language,
-            )
 
         if not callee_info:
             self._ingest_unresolved_call(ctx, call_node, call_name)
@@ -11937,9 +11916,8 @@ class CallProcessor:
             # The callee is not first-party (a framework/stdlib call such as
             # grpclib Handler(self.__rpc_x), JS setTimeout(target), or a
             # runtime dispatcher), so the call chain cannot be followed into
-            # it. A first-party function handed to it as an argument is still
-            # invoked, so record it as referenced from this scope to keep it
-            # reachable, across every flow-traced language.
+            # it. Record the argument as a reference to keep the callback
+            # reachable even when we cannot see where it runs.
             self._ingest_argument_function_references(
                 call_node,
                 ctx.caller_spec,
@@ -11949,7 +11927,6 @@ class CallProcessor:
                 ctx.resolve_func,
                 ctx.ensure_rel,
                 ctx.caller_qn,
-                ctx.arg_ref_rel,
                 ctx.language,
                 caller_node=ctx.py_caller,
             )
@@ -12021,7 +11998,6 @@ class CallProcessor:
                     ctx.resolve_func,
                     ctx.ensure_rel,
                     ctx.caller_qn,
-                    ctx.arg_ref_rel,
                     ctx.language,
                     caller_node=ctx.py_caller,
                 )
@@ -12055,7 +12031,6 @@ class CallProcessor:
                 ctx.resolve_func,
                 ctx.ensure_rel,
                 ctx.caller_qn,
-                cs.RelationshipType.REFERENCES,
                 ctx.language,
                 caller_node=ctx.py_caller,
             )
@@ -14020,11 +13995,6 @@ class CallProcessor:
                 )
             if node.type == cs.TS_RETURN_STATEMENT:
                 for value in node.named_children:
-                    # A returned TUPLE hides its function elements one level
-                    # down (`return _load_field, (...)` in django Field's
-                    # __reduce__: pickle later calls the first element);
-                    # expand containers so each function handed back inside
-                    # one is referenced like a bare return.
                     for expanded in self._expand_py_first_class_values(value, language):
                         self._emit_callback_edge(
                             caller_spec,
@@ -14061,6 +14031,15 @@ class CallProcessor:
         stack = [value]
         while stack:
             node = stack.pop()
+            # The collection walk passes an opened set. Let it emit each
+            # literal once, even inside an argument or return. A bare return
+            # tuple (expression_list) still needs expansion here.
+            if (
+                opened is None
+                and language == cs.SupportedLanguage.PYTHON
+                and _python_collection_owns_value(node)
+            ):
+                continue
             children = _first_class_value_children(node, is_dart, is_js_ts)
             if children is None:
                 out.append(node)
@@ -14166,6 +14145,7 @@ class CallProcessor:
             resolve_func,
             ensure_rel,
             language,
+            caller_node if language == cs.SupportedLanguage.PYTHON else None,
         )
         # Containers an enclosing literal's expansion already peeled. Each
         # expansion covers the whole nested literal, so expanding every
@@ -14236,17 +14216,20 @@ class CallProcessor:
         opened: set[Node],
     ) -> None:
         for expanded in self._expand_py_first_class_values(value, language, opened):
-            self._emit_value_function_ref(
-                expanded,
-                scope.caller_spec,
-                scope.module_qn,
-                scope.local_var_types,
-                scope.class_context,
-                scope.resolve_func,
-                scope.ensure_rel,
-                scope.caller_qn,
-                scope.language,
-            )
+            for var_types in self._python_read_views(
+                scope.caller_node, expanded, scope.local_var_types, scope.module_qn
+            ) or (scope.local_var_types,):
+                self._emit_value_function_ref(
+                    expanded,
+                    scope.caller_spec,
+                    scope.module_qn,
+                    var_types,
+                    scope.class_context,
+                    scope.resolve_func,
+                    scope.ensure_rel,
+                    scope.caller_qn,
+                    scope.language,
+                )
 
     @_site_scoped
     def _ingest_table_references(self, module: str) -> None:
@@ -15124,6 +15107,7 @@ class CallProcessor:
             resolve_func,
             ensure_rel,
             caller_qn,
+            cs.RelationshipType.REFERENCES,
             collection_value=True,
             language=language,
         )
@@ -15993,8 +15977,8 @@ class CallProcessor:
         class_context: str | None,
         resolve_func,
         ensure_rel,
-        caller_qn: str | None = None,
-        rel_type: cs.RelationshipType = cs.RelationshipType.CALLS,
+        caller_qn: str | None,
+        rel_type: cs.RelationshipType,
         *,
         collection_value: bool = False,
         language: cs.SupportedLanguage | None,
@@ -16476,6 +16460,7 @@ class CallProcessor:
                     resolve_func,
                     self._passed_callback_recorder(param_name),
                     caller_qn,
+                    cs.RelationshipType.CALLS,
                     language=language,
                 )
 
@@ -17184,32 +17169,6 @@ class CallProcessor:
         self._emit_bound_target_calls(call.caller, guesses - exact, (call.site,))
 
     @_preserves_verdict
-    def _ingest_higher_order_builtin_calls(
-        self,
-        call_node: Node,
-        caller_spec: tuple[str, str, str],
-        module_qn: str,
-        local_var_types: dict[str, str] | None,
-        class_context: str | None,
-        resolve_func,
-        ensure_rel,
-        caller_qn: str | None,
-        language: cs.SupportedLanguage,
-    ) -> None:
-        positional, keyword = self._parse_call_arguments(call_node)
-        for arg_node in (*positional, *keyword.values()):
-            self._emit_callback_edge(
-                caller_spec,
-                arg_node,
-                module_qn,
-                local_var_types,
-                class_context,
-                resolve_func,
-                ensure_rel,
-                caller_qn,
-                language=language,
-            )
-
     def _cpp_passed_parameters(
         self,
         call_node: Node,
@@ -17237,7 +17196,6 @@ class CallProcessor:
         resolve_func,
         ensure_rel,
         caller_qn: str | None = None,
-        rel_type: cs.RelationshipType = cs.RelationshipType.CALLS,
         language: cs.SupportedLanguage | None = None,
         caller_node: Node | None = None,
     ) -> None:
@@ -17245,19 +17203,13 @@ class CallProcessor:
         # callee may invoke (external framework) or store for later dynamic
         # dispatch (first-party plumbing); either way the passing scope holds a
         # live reference, so emit an edge to keep the callback reachable.
-        # External/builtin callees keep the CALLS edge; first-party callees
-        # record the pass as REFERENCES (the precise invocation edge, if any,
-        # comes from callable-param flow).
+        # Invocation edges belong at the sites where an invoked parameter
+        # runs the callback, even for an argument to a builtin (#2689).
         parameters = self._cpp_passed_parameters(call_node, caller_qn, language)
         positional, keyword = self._parse_call_arguments(call_node)
         for arg_node in (*positional, *keyword.values()):
             if parameters and safe_decode_text(arg_node) in parameters:
                 continue
-            # A container-literal or conditional argument
-            # (`validators=[_simple_domain_name_validator]`, django's Site;
-            # `... if single else local_setter_noop`, its SQLCompiler) hides
-            # the passed functions one level down; each expanded value is a
-            # first-class reference exactly like a bare-name argument.
             for value_node in self._expand_py_first_class_values(arg_node, language):
                 # Dart's value pass owns named tear-offs even in arguments.
                 # Keep inline functions on the callback path.
@@ -17280,7 +17232,7 @@ class CallProcessor:
                         resolve_func,
                         ensure_rel,
                         caller_qn,
-                        rel_type,
+                        cs.RelationshipType.REFERENCES,
                         language=language,
                     )
 

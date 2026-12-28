@@ -38,23 +38,6 @@ isError: false
   },
   {
     "label": "Function",
-    "qualified_name": "body-parser.lib.read.read.anonymous_73_24",
-    "path": "lib/read.js",
-    "callee_path": "lib/read.js",
-    "line": 74,
-    "col": 24,
-    "col_char": 24,
-    "end_line": 133,
-    "end_col": 3,
-    "end_col_char": 3,
-    "arg_count": null,
-    "kwarg_names": null,
-    "resolution": "exact",
-    "depth": 1,
-    "through": "body-parser.lib.read.read"
-  },
-  {
-    "label": "Function",
     "qualified_name": "body-parser.lib.types.json.json.parse",
     "path": "lib/read.js",
     "callee_path": "lib/types/json.js",

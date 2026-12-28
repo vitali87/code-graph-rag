@@ -209,7 +209,7 @@ def test_a_local_binding_never_resolves_to_the_definition_it_shadows(
 # Negative: what must not change.
 
 KEPT = [
-    ("module-function-argument", "jobs.uses_module_key", "CALLS", "jobs.key"),
+    ("module-function-argument", "jobs.uses_module_key", "REFERENCES", "jobs.key"),
     ("module-function-call", "jobs.calls_module_key", "CALLS", "jobs.key"),
     ("nested-def", "jobs.nested_def_shadow", "CALLS", "jobs.nested_def_shadow.key"),
     ("declared-global", "jobs.declared_global", "CALLS", "jobs.key"),
@@ -232,6 +232,7 @@ KEPT = [
 
 
 def test_an_unshadowed_use_keeps_its_exact_edge(graph: dict[Edge, str]) -> None:
+    assert ("proj.jobs.uses_module_key", "CALLS", "proj.jobs.key") not in graph
     for case_id, caller, rel, target in KEPT:
         edge = (f"proj.{caller}", rel, f"proj.{target}")
         assert edge in graph, (case_id, sorted(e for e in graph if e[0] == edge[0]))
