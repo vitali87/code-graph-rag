@@ -1114,6 +1114,8 @@ class StackManager:
 
     def restart(self) -> None:
         logger.info(cs.MSG_RESTARTING_STACK)
+        # Before the stop: what `up` cannot start again stays running.
+        self.check_docker()
         self.down()
         self.up()
 
