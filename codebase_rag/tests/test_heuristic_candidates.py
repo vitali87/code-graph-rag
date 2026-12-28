@@ -140,3 +140,26 @@ class Runner { public void Run(Worker w) { w.Send(); } }
         (row,) = db.fetch_all(_QUERY)
         assert row["heuristic_kind"] == "overload_fallback"
         assert row["candidates"] is None
+
+
+def test_a_callback_of_a_comprehension_item_is_not_the_module_instance(
+    tmp_path: Path,
+) -> None:
+    source = """class Env:
+    def send(self): pass
+env = Env()
+def register(callback): pass
+def start(items):
+    register(env.send)
+    [register(env.send) for env in items]
+    run = lambda env: register(env.send)
+    [register(env.send) for item in items]
+"""
+    query = """
+MATCH ({name:'start'})-[r:REFERENCES]->({name:'send'})
+RETURN r.line AS line,r.resolution AS resolution ORDER BY line
+"""
+    with _db(tmp_path) as db:
+        _build(tmp_path / "app", db, "app", "", {"main.py": source})
+        rows = db.fetch_all(query)
+    assert [r["line"] for r in rows if r["resolution"] == "exact"] == [6, 9], rows

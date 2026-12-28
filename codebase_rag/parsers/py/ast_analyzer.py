@@ -1084,6 +1084,20 @@ def _module_call(bindings: dict[str, Node], name: str) -> Node | None:
     return _call_bound_by(binder) if binder is not None else None
 
 
+def _makes_a_typevar(call: Node, bindings: dict[str, Node]) -> bool:
+    """Whether a call is `TypeVar(...)` as the module imports it."""
+    function = safe_decode_text(call.child_by_field_name(cs.FIELD_FUNCTION)) or ""
+    head, dot, tail = function.partition(cs.SEPARATOR_DOT)
+    imported = bindings.get(head)
+    if imported is None or imported.type not in cs.PY_IMPORT_TYPES:
+        return False
+    module = imported.child_by_field_name(cs.FIELD_MODULE_NAME)
+    if module and (safe_decode_text(module) or "").startswith(cs.SEPARATOR_DOT):
+        return False
+    path = _import_binding_path(imported, head)
+    return bool(path) and f"{path}{dot}{tail}" in cs.PY_TYPEVAR_FUNCTIONS
+
+
 def _typevar_bound(node: Node, name: str) -> str | None:
     scope = _own_scope(node)
     if (
@@ -1093,18 +1107,8 @@ def _typevar_bound(node: Node, name: str) -> str | None:
     ):
         return None
     bindings = _module_bindings(scope)
-    if not (call := _module_call(bindings, name)):
-        return None
-    function = safe_decode_text(call.child_by_field_name(cs.FIELD_FUNCTION)) or ""
-    head, dot, tail = function.partition(cs.SEPARATOR_DOT)
-    imported = bindings.get(head)
-    if imported is None or imported.type not in cs.PY_IMPORT_TYPES:
-        return None
-    module = imported.child_by_field_name(cs.FIELD_MODULE_NAME)
-    if module and (safe_decode_text(module) or "").startswith(cs.SEPARATOR_DOT):
-        return None
-    path = _import_binding_path(imported, head)
-    if not path or (path + dot + tail) not in cs.PY_TYPEVAR_FUNCTIONS:
+    call = _module_call(bindings, name)
+    if call is None or not _makes_a_typevar(call, bindings):
         return None
     args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
     for arg in args.named_children if args else []:
@@ -1131,6 +1135,7 @@ def module_instance_class(
         not scope
         or scope.type != cs.TS_PY_FUNCTION_DEFINITION
         or name in local_names(scope, imports)
+        or _bound_around(node, name, scope)
     ):
         return None
     bindings = _module_bindings(_root_of(node))
@@ -1202,6 +1207,19 @@ def _call_bound_by(binder: Node) -> Node | None:
     return value if value is not None and value.type == cs.TS_PY_CALL else None
 
 
+def _bound_around(read: Node, name: str, scope: Node) -> bool:
+    """Whether a lambda or a comprehension between the read and its def binds
+    the name for itself."""
+    current = read.parent
+    while current is not None and current.id != scope.id:
+        if (
+            current.type == cs.TS_PY_LAMBDA or current.type in cs.PY_COMPREHENSION_TYPES
+        ) and name in _inner_scope_bindings(current):
+            return True
+        current = current.parent
+    return False
+
+
 def sole_bound_call(name: Node) -> Node | None:
     """The call the name read at `name` holds, if it holds anything: the def
     the read sits in binds it once, by a plain `name = call()`, annotated or
@@ -1217,13 +1235,8 @@ def sole_bound_call(name: Node) -> Node | None:
     scope = _own_scope(name)
     if not text or scope is None or scope.type != cs.TS_PY_FUNCTION_DEFINITION:
         return None
-    current = name.parent
-    while current is not None and current.id != scope.id:
-        if (
-            current.type == cs.TS_PY_LAMBDA or current.type in cs.PY_COMPREHENSION_TYPES
-        ) and text in _inner_scope_bindings(current):
-            return None
-        current = current.parent
+    if _bound_around(name, text, scope):
+        return None
     if text in _parameter_names(scope) or text in _declared_anywhere_in(scope):
         return None
     binders = [
