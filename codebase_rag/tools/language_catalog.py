@@ -438,8 +438,9 @@ def frontends_table(entries: list[FrontendEntry]) -> Table:
         ("Setting", None),
         ("Active", None),
     ):
-        # Keep setting names and their values together on an 80-column terminal,
-        # including when the legacy Windows border takes an extra cell.
+        # Keep setting names and their values together on an 80-column terminal.
+        # A legacy Windows console takes one cell of it, and two when both
+        # COLUMNS and LINES are set.
         table.add_column(
             header,
             style=style,
@@ -456,7 +457,7 @@ def frontends_table(entries: list[FrontendEntry]) -> Table:
         )
         table.add_row(
             entry.name.value,
-            "JS, TS, TSX"
+            "JS/TS/TSX"
             if entry.name == cs.FrontendName.TYPESCRIPT
             else cs.LANG_TABLE_SEPARATOR.join(entry.languages),
             toolchain,

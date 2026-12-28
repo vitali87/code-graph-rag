@@ -160,9 +160,13 @@ def test_table_renders_all_tiers_widths_and_legacy_windows_box(
     vt = _invoke().output
     monkeypatch.setattr("rich.console.detect_legacy_windows", lambda: True)
     legacy = _invoke().output
+    # rich takes a second cell off a legacy console that has both sizes set.
+    monkeypatch.setenv("LINES", "24")
+    narrow = _invoke().output
     assert legacy != vt
     for headers in (_LANGUAGE_HEADERS, _FRONTEND_HEADERS):
         assert _table(legacy, headers) == _table(vt, headers)
+        assert _table(narrow, headers) == _table(vt, headers)
 
 
 def test_verbose_lists_node_mappings_without_truncation_or_table_change() -> None:
