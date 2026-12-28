@@ -560,6 +560,35 @@ class TestUnresolvedSpecifierWaiters:
 
         assert keys == ["main.ts"]
 
+    @pytest.mark.parametrize(
+        ("path", "source"),
+        [
+            ("main.js", 'export default "./util";\n'),
+            ("main.ts", 'export = "./util";\n'),
+        ],
+        ids=["export-default", "export-assignment"],
+    )
+    def test_an_exported_string_names_no_module(
+        self, tmp_path: Path, path: str, source: str
+    ) -> None:
+        """The control for the re-export above: only `export ... from './util'`
+        names a module. `export default "./util"` exports the string, so the
+        module waits for no `util` file and a sync that creates one does not
+        re-parse it."""
+        root = tmp_path / "proj"
+        root.mkdir()
+        store = self._index(root, {path: source})
+
+        assert self._module(store, path)[cs.KEY_UNRESOLVED_SPECIFIERS] == []
+
+        (root / "util.ts").write_text(
+            "export function go(): number { return 1; }\n", encoding="utf-8"
+        )
+
+        assert (
+            self._updater_on(root, store)._unresolved_importer_keys(["util.ts"]) == []
+        )
+
     def test_a_bare_require_of_a_package_is_not_recorded(self, tmp_path: Path) -> None:
         """The control for the two above: only RELATIVE specifiers qualify.
 

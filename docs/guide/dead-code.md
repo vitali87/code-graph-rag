@@ -50,7 +50,7 @@ the command prints how many symbols were skipped:
 ```text
 No unreachable functions or methods found.
 (public symbols treated as roots; use --no-public-roots for application code)
-12 symbol(s) in structural-tier languages were not analyzed (no call graph for these languages).
+12 symbol(s) in structural-tier languages were not analyzed (call coverage is incomplete).
 ```
 
 PHP has no module privacy, so every function declared at file level and every
@@ -88,6 +88,25 @@ several, name one (see [Choosing the Project](cli-reference.md#choosing-the-proj
 ```bash
 cgr dead-code --project my-project
 ```
+
+## Filtering guesses
+
+By default, even a guessed call can keep a symbol reachable. If a name
+matches several definitions, a wrong choice can hide an unused method.
+Run the scan again with a confidence threshold to find symbols that rely
+on those guesses.
+
+```bash
+cgr dead-code --no-public-roots --min-resolution unique_name
+```
+
+`unique_name` keeps a heuristic edge only when it records a single eligible
+name match. This drops ranked choices and guesses without a count,
+including heuristic edges from older indexes. The remaining levels, in
+increasing order, are `overload`, `exact` and `trace_confirmed`. A `dynamic`
+edge has the same rank as a confirmed call. The MCP `dead_code` tool takes
+the same values in `min_resolution`. Review each finding before deleting
+code, especially when an excluded call could execute at runtime.
 
 ## Declaring Entry Points
 
@@ -152,8 +171,8 @@ Without public roots, the roots are:
   named only in annotations.
 - **Every `--entry-point`.**
 
-Symbols in structural-tier languages stay roots in both modes, since they have
-no call graph that could reach them.
+Symbols in structural-tier languages stay roots in both modes because call
+coverage is incomplete.
 
 A clean report names the rule that produced it, so an empty report on an
 application is not mistaken for a clean one:
@@ -174,8 +193,15 @@ or a page component that a router loads by file name. Name such symbols with
 
 ## Excluding Generated Code
 
-Generated or vendored code (API clients, protobuf stubs) is full of callbacks a
-library invokes and reports noisily. Exclude it by file-path glob:
+The report skips generated symbols by default. Generated code still takes
+part in reachability, so a helper called only by a generated client stays
+live. Pass `--include-generated` to see the suppressed candidates or
+`include_generated=true` to the MCP `dead_code` tool. With `--fail-on-found`
+they are counted, because anyone who can change a file can also add a banner
+to it. Pass `--skip-generated` in the CI job to leave them out of its verdict.
+
+Reindex older graphs to pick up [generated file markers](duplicates.md#generated-files).
+For vendored code and unmarked clients, use file-path globs.
 
 ```bash
 cgr dead-code --exclude '*client/core*' --exclude '*.gen.*'
@@ -209,6 +235,7 @@ Two rules keep a pattern from silently excluding nothing:
 | `--include-tests` / `--no-include-tests` | Treat test code as reachable roots so the production code it exercises is not reported. On by default. |
 | `--classes` / `--no-classes` | Also report unreachable classes. Off by default. |
 | `--public-roots` / `--no-public-roots` | Treat every public or exported symbol as a root, as suits a library. On by default; turn it off for an application (see [Libraries and Applications](#libraries-and-applications)). |
+| `--min-resolution` | Ignore weaker call, reference and construction edges at each step of the reachability walk. |
 | `--format` | Output format: `table` (default) or `json`. |
 | `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with code 1 when any candidate is found (useful in CI). |

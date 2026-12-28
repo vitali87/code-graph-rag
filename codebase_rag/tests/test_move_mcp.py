@@ -31,9 +31,7 @@ def _registry(
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     registry._live_updater = updater
     return registry
 
@@ -95,9 +93,7 @@ async def test_move_refuses_a_project_indexed_from_another_checkout(
 def test_move_dry_run_parameter_does_not_promise_a_diff() -> None:
     # A move plan reports files, importers and copied imports; it stages no
     # diff, so the schema must not advertise one.
-    registry = MCPToolsRegistry(
-        project_root=".", ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=".", ingestor=MagicMock())
     schema = next(
         s for s in registry.get_tool_schemas() if s.name == cs.MCPToolName.MOVE
     )

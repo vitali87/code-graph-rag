@@ -197,15 +197,13 @@ async def test_semantic_search_tool_formats_results(
     mock_search_embeddings: MagicMock,
     mock_ingestor: MagicMock,
 ) -> None:
-    from codebase_rag.tools.semantic_search import create_semantic_search_tool
-
-    tool = create_semantic_search_tool(mock_ingestor)
+    from codebase_rag.tools.semantic_search import semantic_search_functions
 
     with (
         patch("codebase_rag.embedder.embed_code", mock_embed_code),
         patch("codebase_rag.vector_store.search_embeddings", mock_search_embeddings),
     ):
-        result = await tool.function("find handlers")
+        result = await semantic_search_functions(mock_ingestor, "find handlers")
 
     assert "Found 3 semantic matches" in result
     assert "project.module.func1" in result
@@ -221,7 +219,7 @@ async def test_semantic_search_tool_formats_results(
 async def test_get_function_source_tool_returns_source(
     mock_ingestor: MagicMock,
 ) -> None:
-    from codebase_rag.tools.semantic_search import create_get_function_source_tool
+    from codebase_rag.tools.semantic_search import get_function_source_by_id
 
     mock_ingestor.fetch_all.return_value = [
         {
@@ -235,8 +233,6 @@ async def test_get_function_source_tool_returns_source(
     mock_validate = MagicMock(return_value=(True, MagicMock()))
     mock_extract = MagicMock(return_value="def func(): pass")
 
-    tool = create_get_function_source_tool(mock_ingestor)
-
     with (
         patch(
             "codebase_rag.utils.source_extraction.validate_source_location",
@@ -246,7 +242,7 @@ async def test_get_function_source_tool_returns_source(
             "codebase_rag.utils.source_extraction.extract_source_lines", mock_extract
         ),
     ):
-        result = await tool.function(123)
+        result = await get_function_source_by_id(mock_ingestor, 123)
 
     assert "Source code for node ID 123" in result
     assert "def func(): pass" in result

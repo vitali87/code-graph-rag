@@ -544,7 +544,8 @@ E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.B
 E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(ClassName,String...)"	Method	"javapoet.src.main.java.com.squareup.javapoet.Util.Util.checkArgument(boolean,String,Object...)"	{"arg_count":3,"col":8,"end_col":92,"end_line":308,"kwarg_names":[],"line":308,"resolution":"exact"}
 E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(Enum<?>)"	Method	"javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get(Class<?>)"	{"arg_count":1,"col":39,"end_col":72,"end_line":296,"kwarg_names":[],"line":296,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(Enum<?>)"	Method	"javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get(TypeElement)"	{"arg_count":1,"col":39,"end_col":72,"end_line":296,"kwarg_names":[],"line":296,"resolution":"overload"}
-E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(Enum<?>)"	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(ClassName,String...)"	{"arg_count":2,"col":13,"end_col":90,"end_line":296,"kwarg_names":[],"line":296,"resolution":"exact"}
+E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(Enum<?>)"	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(Class<?>,String...)"	{"arg_count":2,"col":13,"end_col":90,"end_line":296,"kwarg_names":[],"line":296,"resolution":"overload"}
+E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(Enum<?>)"	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(ClassName,String...)"	{"arg_count":2,"col":13,"end_col":90,"end_line":296,"kwarg_names":[],"line":296,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(Enum<?>)"	Method	"javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(Type)"	{"arg_count":1,"col":39,"end_col":72,"end_line":296,"kwarg_names":[],"line":296,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.addStaticImport(Enum<?>)"	Method	"javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(TypeMirror)"	{"arg_count":1,"col":39,"end_col":72,"end_line":296,"kwarg_names":[],"line":296,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.build()"	Method	"javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.JavaFile(Builder)"	{"arg_count":1,"col":13,"end_col":31,"end_line":333,"kwarg_names":[],"line":333,"resolution":"exact"}
@@ -1222,11 +1223,15 @@ E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.A
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getNullTypeMirror()"	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getTypes()"	{"arg_count":0,"col":19,"end_col":29,"end_line":200,"kwarg_names":[],"line":200,"resolution":"exact"}
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get(Class<?>)"	{"arg_count":1,"col":55,"end_col":69,"end_line":77,"kwarg_names":[],"line":77,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get(TypeElement)"	{"arg_count":1,"col":55,"end_col":69,"end_line":77,"kwarg_names":[],"line":77,"resolution":"overload"}
-E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.ParameterizedTypeName.ParameterizedTypeName.get(ClassName,TypeName...)"	{"arg_count":2,"col":41,"end_col":88,"end_line":77,"kwarg_names":[],"line":77,"resolution":"exact"}
+E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.ParameterizedTypeName.ParameterizedTypeName.get(Class<?>,Type...)"	{"arg_count":2,"col":41,"end_col":88,"end_line":77,"kwarg_names":[],"line":77,"resolution":"overload"}
+E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.ParameterizedTypeName.ParameterizedTypeName.get(ClassName,TypeName...)"	{"arg_count":2,"col":41,"end_col":88,"end_line":77,"kwarg_names":[],"line":77,"resolution":"overload"}
+E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.ParameterizedTypeName.ParameterizedTypeName.get(ParameterizedType,Map<Type, TypeVariableName>)"	{"arg_count":2,"col":41,"end_col":88,"end_line":77,"kwarg_names":[],"line":77,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(Type)"	{"arg_count":1,"col":24,"end_col":36,"end_line":76,"kwarg_names":[],"line":76,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(Type)"	{"arg_count":1,"col":55,"end_col":69,"end_line":77,"kwarg_names":[],"line":77,"resolution":"overload"}
+E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(Type,Map<Type, TypeVariableName>)"	{"arg_count":2,"col":41,"end_col":88,"end_line":77,"kwarg_names":[],"line":77,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(TypeMirror)"	{"arg_count":1,"col":24,"end_col":36,"end_line":76,"kwarg_names":[],"line":76,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(TypeMirror)"	{"arg_count":1,"col":55,"end_col":69,"end_line":77,"kwarg_names":[],"line":77,"resolution":"overload"}
+E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(TypeMirror,Map<TypeParameterElement, TypeVariableName>)"	{"arg_count":2,"col":41,"end_col":88,"end_line":77,"kwarg_names":[],"line":77,"resolution":"overload"}
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getElement(Class<?>)"	{"arg_count":1,"col":35,"end_col":56,"end_line":75,"kwarg_names":[],"line":75,"resolution":"exact"}
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getMirror(Class<?>)"	{"arg_count":1,"col":58,"end_col":81,"end_line":75,"kwarg_names":[],"line":75,"resolution":"exact"}
 E	CALLS	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getParameterizedTypeMirror()"	Method	"javapoet.src.test.java.com.squareup.javapoet.AbstractTypesTest.AbstractTypesTest.getTypes()"	{"arg_count":0,"col":8,"end_col":18,"end_line":75,"kwarg_names":[],"line":75,"resolution":"exact"}
@@ -7054,63 +7059,63 @@ N	Class	"javapoet.src.test.java.com.squareup.javapoet.UtilTest.UtilTest"	{"absol
 N	Enum	"javapoet.src.main.java.com.squareup.javapoet.LineWrapper.LineWrapper.FlushType"	{"absolute_path":"<root>/src/main/java/com/squareup/javapoet/LineWrapper.java","anchor_hash":"ah1:eaca107f7d3394ae99dd25cbe7fbea824b0df961fae4b4e539f6298267500b6c","decorators":[],"end_line":141,"is_exported":false,"modifiers":["private"],"name":"FlushType","path":"src/main/java/com/squareup/javapoet/LineWrapper.java","start_col":2,"start_line":139}
 N	Enum	"javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Kind"	{"absolute_path":"<root>/src/main/java/com/squareup/javapoet/TypeSpec.java","anchor_hash":"ah1:467b1ab9ebab3c7e97c8cfc11cb2fa7cfb919802f38099020dcf2415354d8d90","decorators":[],"end_line":407,"is_exported":true,"modifiers":["public"],"name":"Kind","path":"src/main/java/com/squareup/javapoet/TypeSpec.java","start_col":2,"start_line":368}
 N	Enum	"javapoet.src.test.java.com.squareup.javapoet.AnnotationSpecTest.AnnotationSpecTest.Breakfast"	{"absolute_path":"<root>/src/test/java/com/squareup/javapoet/AnnotationSpecTest.java","anchor_hash":"ah1:4fe1daa2cbed5210db8c882b40e2bf8d17015401236ad19d2316a5f1032ba172","decorators":[],"end_line":51,"is_exported":true,"modifiers":["public"],"name":"Breakfast","path":"src/test/java/com/squareup/javapoet/AnnotationSpecTest.java","start_col":2,"start_line":48}
-N	ExternalModule	"com.google.common.base"	{"name":"base","path":"com.google.common.base.Preconditions"}
-N	ExternalModule	"com.google.common.collect"	{"name":"collect","path":"com.google.common.collect.ImmutableSet"}
+N	ExternalModule	"com.google.common.base"	{"name":"base","path":"com.google.common.base"}
+N	ExternalModule	"com.google.common.collect"	{"name":"collect","path":"com.google.common.collect"}
 N	ExternalModule	"com.google.common.collect.Iterables.getOnlyElement"	{"name":"getOnlyElement","path":"com.google.common.collect.Iterables.getOnlyElement"}
-N	ExternalModule	"com.google.common.io"	{"name":"io","path":"com.google.common.io.ByteStreams"}
-N	ExternalModule	"com.google.common.jimfs"	{"name":"jimfs","path":"com.google.common.jimfs.Jimfs"}
+N	ExternalModule	"com.google.common.io"	{"name":"io","path":"com.google.common.io"}
+N	ExternalModule	"com.google.common.jimfs"	{"name":"jimfs","path":"com.google.common.jimfs"}
 N	ExternalModule	"com.google.common.truth.Truth.assertThat"	{"name":"assertThat","path":"com.google.common.truth.Truth.assertThat"}
-N	ExternalModule	"com.google.testing.compile"	{"name":"compile","path":"com.google.testing.compile.CompilationRule"}
+N	ExternalModule	"com.google.testing.compile"	{"name":"compile","path":"com.google.testing.compile"}
 N	ExternalModule	"com.google.testing.compile.CompilationSubject.assertThat"	{"name":"assertThat","path":"com.google.testing.compile.CompilationSubject.assertThat"}
 N	ExternalModule	"com.google.testing.compile.Compiler.javac"	{"name":"javac","path":"com.google.testing.compile.Compiler.javac"}
-N	ExternalModule	"java.io"	{"name":"io","path":"java.io.Serializable"}
+N	ExternalModule	"java.io"	{"name":"io","path":"java.io"}
 N	ExternalModule	"java.lang.Appendable"	{"name":"Appendable","path":"java.lang.Appendable"}
 N	ExternalModule	"java.lang.Character.isISOControl"	{"name":"isISOControl","path":"java.lang.Character.isISOControl"}
 N	ExternalModule	"java.lang.Cloneable"	{"name":"Cloneable","path":"java.lang.Cloneable"}
 N	ExternalModule	"java.lang.Comparable"	{"name":"Comparable","path":"java.lang.Comparable"}
 N	ExternalModule	"java.lang.Iterable"	{"name":"Iterable","path":"java.lang.Iterable"}
 N	ExternalModule	"java.lang.String.join"	{"name":"join","path":"java.lang.String.join"}
-N	ExternalModule	"java.lang.annotation"	{"name":"annotation","path":"java.lang.annotation.Target"}
-N	ExternalModule	"java.lang.reflect"	{"name":"reflect","path":"java.lang.reflect.Method"}
-N	ExternalModule	"java.math"	{"name":"math","path":"java.math.BigDecimal"}
-N	ExternalModule	"java.net"	{"name":"net","path":"java.net.URI"}
-N	ExternalModule	"java.nio.charset"	{"name":"charset","path":"java.nio.charset.Charset"}
-N	ExternalModule	"java.nio.charset.StandardCharsets"	{"name":"StandardCharsets","path":"java.nio.charset.StandardCharsets.UTF_8"}
-N	ExternalModule	"java.nio.file"	{"name":"file","path":"java.nio.file.Path"}
-N	ExternalModule	"java.nio.file.spi"	{"name":"spi","path":"java.nio.file.spi.FileSystemProvider"}
-N	ExternalModule	"java.util"	{"name":"util","path":"java.util.Set"}
-N	ExternalModule	"java.util.concurrent"	{"name":"concurrent","path":"java.util.concurrent.Callable"}
+N	ExternalModule	"java.lang.annotation"	{"name":"annotation","path":"java.lang.annotation"}
+N	ExternalModule	"java.lang.reflect"	{"name":"reflect","path":"java.lang.reflect"}
+N	ExternalModule	"java.math"	{"name":"math","path":"java.math"}
+N	ExternalModule	"java.net"	{"name":"net","path":"java.net"}
+N	ExternalModule	"java.nio.charset"	{"name":"charset","path":"java.nio.charset"}
+N	ExternalModule	"java.nio.charset.StandardCharsets"	{"name":"StandardCharsets","path":"java.nio.charset.StandardCharsets"}
+N	ExternalModule	"java.nio.file"	{"name":"file","path":"java.nio.file"}
+N	ExternalModule	"java.nio.file.spi"	{"name":"spi","path":"java.nio.file.spi"}
+N	ExternalModule	"java.util"	{"name":"util","path":"java.util"}
+N	ExternalModule	"java.util.concurrent"	{"name":"concurrent","path":"java.util.concurrent"}
 N	ExternalModule	"java.util.concurrent.Callable"	{"name":"Callable","path":"java.util.concurrent.Callable"}
-N	ExternalModule	"java.util.concurrent.atomic"	{"name":"atomic","path":"java.util.concurrent.atomic.AtomicReference"}
-N	ExternalModule	"java.util.regex"	{"name":"regex","path":"java.util.regex.Pattern"}
-N	ExternalModule	"java.util.stream"	{"name":"stream","path":"java.util.stream.StreamSupport"}
-N	ExternalModule	"javax.annotation"	{"name":"annotation","path":"javax.annotation.Nullable"}
-N	ExternalModule	"javax.annotation.processing"	{"name":"processing","path":"javax.annotation.processing.RoundEnvironment"}
+N	ExternalModule	"java.util.concurrent.atomic"	{"name":"atomic","path":"java.util.concurrent.atomic"}
+N	ExternalModule	"java.util.regex"	{"name":"regex","path":"java.util.regex"}
+N	ExternalModule	"java.util.stream"	{"name":"stream","path":"java.util.stream"}
+N	ExternalModule	"javax.annotation"	{"name":"annotation","path":"javax.annotation"}
+N	ExternalModule	"javax.annotation.processing"	{"name":"processing","path":"javax.annotation.processing"}
 N	ExternalModule	"javax.annotation.processing.Filer"	{"name":"Filer","path":"javax.annotation.processing.Filer"}
-N	ExternalModule	"javax.lang.model"	{"name":"model","path":"javax.lang.model.SourceVersion"}
-N	ExternalModule	"javax.lang.model.element"	{"name":"element","path":"javax.lang.model.element.TypeElement"}
-N	ExternalModule	"javax.lang.model.type"	{"name":"type","path":"javax.lang.model.type.TypeMirror"}
-N	ExternalModule	"javax.lang.model.util"	{"name":"util","path":"javax.lang.model.util.Types"}
+N	ExternalModule	"javax.lang.model"	{"name":"model","path":"javax.lang.model"}
+N	ExternalModule	"javax.lang.model.element"	{"name":"element","path":"javax.lang.model.element"}
+N	ExternalModule	"javax.lang.model.type"	{"name":"type","path":"javax.lang.model.type"}
+N	ExternalModule	"javax.lang.model.util"	{"name":"util","path":"javax.lang.model.util"}
 N	ExternalModule	"javax.lang.model.util.ElementFilter.fieldsIn"	{"name":"fieldsIn","path":"javax.lang.model.util.ElementFilter.fieldsIn"}
 N	ExternalModule	"javax.lang.model.util.ElementFilter.methodsIn"	{"name":"methodsIn","path":"javax.lang.model.util.ElementFilter.methodsIn"}
 N	ExternalModule	"javax.lang.model.util.SimpleAnnotationValueVisitor8"	{"name":"SimpleAnnotationValueVisitor8","path":"javax.lang.model.util.SimpleAnnotationValueVisitor8"}
-N	ExternalModule	"javax.tools"	{"name":"tools","path":"javax.tools.JavaFileObject"}
-N	ExternalModule	"javax.tools.JavaCompiler"	{"name":"JavaCompiler","path":"javax.tools.JavaCompiler.CompilationTask"}
-N	ExternalModule	"javax.tools.JavaFileObject"	{"name":"JavaFileObject","path":"javax.tools.JavaFileObject.Kind"}
+N	ExternalModule	"javax.tools"	{"name":"tools","path":"javax.tools"}
+N	ExternalModule	"javax.tools.JavaCompiler"	{"name":"JavaCompiler","path":"javax.tools.JavaCompiler"}
+N	ExternalModule	"javax.tools.JavaFileObject"	{"name":"JavaFileObject","path":"javax.tools.JavaFileObject"}
 N	ExternalModule	"javax.tools.SimpleJavaFileObject"	{"name":"SimpleJavaFileObject","path":"javax.tools.SimpleJavaFileObject"}
-N	ExternalModule	"org.eclipse.jdt.internal.compiler.tool"	{"name":"tool","path":"org.eclipse.jdt.internal.compiler.tool.EclipseCompiler"}
-N	ExternalModule	"org.junit"	{"name":"junit","path":"org.junit.Test"}
+N	ExternalModule	"org.eclipse.jdt.internal.compiler.tool"	{"name":"tool","path":"org.eclipse.jdt.internal.compiler.tool"}
+N	ExternalModule	"org.junit"	{"name":"junit","path":"org.junit"}
 N	ExternalModule	"org.junit.Assert.assertEquals"	{"name":"assertEquals","path":"org.junit.Assert.assertEquals"}
 N	ExternalModule	"org.junit.Assert.assertFalse"	{"name":"assertFalse","path":"org.junit.Assert.assertFalse"}
 N	ExternalModule	"org.junit.Assert.assertNotEquals"	{"name":"assertNotEquals","path":"org.junit.Assert.assertNotEquals"}
 N	ExternalModule	"org.junit.Assert.assertTrue"	{"name":"assertTrue","path":"org.junit.Assert.assertTrue"}
 N	ExternalModule	"org.junit.Assert.fail"	{"name":"fail","path":"org.junit.Assert.fail"}
-N	ExternalModule	"org.junit.rules"	{"name":"rules","path":"org.junit.rules.TestRule"}
+N	ExternalModule	"org.junit.rules"	{"name":"rules","path":"org.junit.rules"}
 N	ExternalModule	"org.junit.rules.TestRule"	{"name":"TestRule","path":"org.junit.rules.TestRule"}
-N	ExternalModule	"org.junit.runner"	{"name":"runner","path":"org.junit.runner.RunWith"}
-N	ExternalModule	"org.junit.runners"	{"name":"runners","path":"org.junit.runners.JUnit4"}
-N	ExternalModule	"org.junit.runners.model"	{"name":"model","path":"org.junit.runners.model.Statement"}
-N	ExternalModule	"org.mockito"	{"name":"mockito","path":"org.mockito.Mockito"}
+N	ExternalModule	"org.junit.runner"	{"name":"runner","path":"org.junit.runner"}
+N	ExternalModule	"org.junit.runners"	{"name":"runners","path":"org.junit.runners"}
+N	ExternalModule	"org.junit.runners.model"	{"name":"model","path":"org.junit.runners.model"}
+N	ExternalModule	"org.mockito"	{"name":"mockito","path":"org.mockito"}
 N	ExternalModule	"org.mockito.Mockito.when"	{"name":"when","path":"org.mockito.Mockito.when"}
 N	ExternalPackage	"com.google.errorprone:error_prone_core"	{}
 N	ExternalPackage	"com.google.jimfs:jimfs"	{}

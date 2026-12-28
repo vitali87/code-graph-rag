@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from functools import cache, lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from tree_sitter import QueryCursor
 
@@ -18,7 +18,10 @@ from ...constants import (
     TS_PY_IDENTIFIER,
 )
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType
+from ..param_slots import is_comment_node
 from ..utils import (
+    _latest_first,
+    _star_binds,
     follow_reexports,
     get_cached_query,
     safe_decode_text,
@@ -30,7 +33,26 @@ if TYPE_CHECKING:
 
     from ..import_processor import ImportProcessor
 
+# What a name a star import binds may be, for a caller that names no kinds.
+_PYTHON_CLASS_KINDS = frozenset({NodeType.CLASS})
 _LITERAL_RECEIVER_START = re.compile("(?:[rRbBuUfF]{1,2})?[\"']|[\\[{(0-9]")
+
+
+class AssignmentScope(NamedTuple):
+    """The class or module whose `self.x = ...` writes were read, by its place.
+
+    A key with its node would keep the whole syntax tree alive for as long as
+    the answer. A module of one class can span the same bytes as that class, so
+    the kind of node is part of the key."""
+
+    module_qn: str
+    node_type: str
+    start_byte: int
+    end_byte: int
+
+
+def assignment_scope(node: Node, module_qn: str) -> AssignmentScope:
+    return AssignmentScope(module_qn, node.type, node.start_byte, node.end_byte)
 
 
 def python_literal_type(
@@ -129,9 +151,23 @@ def unshadowed_literal_type(
         module_qn, builtin, import_processor, function_registry
     ):
         return None
-    if element := literal_element_type(node):
-        return cs.PY_LIST_TYPE_FORMAT.format(element=element)
     return builtin
+
+
+def annotated_name_qn(spelling: str, import_map: Mapping[str, str]) -> str:
+    """The qualified name a dotted name in an annotation stands for, by the
+    module's imports; as spelled when it imports none of it.
+
+    `import collections.abc` maps `collections` to `collections.abc`, so the
+    segments the import's target ends in are not repeated:
+    `collections.abc.Iterator`, not `collections.abc.abc.Iterator`.
+    """
+    head, *rest = spelling.split(SEPARATOR_DOT)
+    if (resolved := import_map.get(head)) is None:
+        return spelling
+    while rest and resolved.endswith(f"{SEPARATOR_DOT}{rest[0]}"):
+        rest = rest[1:]
+    return SEPARATOR_DOT.join([resolved, *rest])
 
 
 @lru_cache(maxsize=4096)
@@ -241,18 +277,10 @@ def resolve_dotted_class(
 def dotted_head_bases(
     head: str, module_qn: str, import_map: dict[str, str]
 ) -> Iterator[str]:
-    """What the first name of a dotted path can refer to, most specific first.
-
-    `import pkg._client` binds `pkg` but is recorded as `pkg ->
-    <project>.pkg._client`, so besides the recorded target the package
-    itself is tried: the target cut after its `pkg` segment.
-    """
+    """What the first name of a dotted path can refer to: the module's import
+    of it (`import pkg._client` binds `pkg`), then a name of its own."""
     if target := import_map.get(head):
         yield target
-        parts = target.split(SEPARATOR_DOT)
-        for end in range(len(parts) - 1, 0, -1):
-            if parts[end - 1] == head:
-                yield SEPARATOR_DOT.join(parts[:end])
     yield f"{module_qn}{SEPARATOR_DOT}{head}"
 
 
@@ -265,7 +293,10 @@ def resolve_class_name(
     kinds: frozenset[NodeType] | None = None,
 ) -> str | None:
     """The class qn `class_name` names from `module_qn`: import map first, then
-    the module and its enclosing packages, then the registry's name search.
+    the module and its enclosing packages, then a Python module's star imports,
+    then the registry's name search. A module with star imports gets no
+    project-wide guess: a name they do not bind is not another module's class
+    (issue #4292).
 
     `kinds` limits the two registry tiers to those node kinds. The name
     search matches any registered node whose last segment is the name, so
@@ -279,16 +310,45 @@ def resolve_class_name(
     )
     if mapped is not None:
         return mapped
-    return _class_in_module_or_enclosing_package(
+    local = _class_in_module_or_enclosing_package(
         class_name, module_qn, function_registry, kinds
-    ) or _class_by_simple_name(class_name, module_qn, function_registry, kinds)
+    )
+    if local is not None:
+        return local
+    stars = (
+        python_star_sources(module_qn, import_processor)
+        if SEPARATOR_DOT not in class_name
+        else []
+    )
+    if stars and _rebound_by_module(class_name, module_qn, import_processor):
+        starred = _runtime_class(
+            f"{module_qn}{SEPARATOR_DOT}{class_name}",
+            import_processor,
+            function_registry,
+            kinds,
+        )
+    else:
+        starred = _star_imported_class(
+            class_name, stars, import_processor, function_registry, kinds
+        )
+    return starred or _class_by_simple_name(
+        class_name,
+        module_qn,
+        function_registry,
+        kinds,
+        same_module_only=bool(stars),
+    )
 
 
-def _is_wanted_kind(
+def _is_wanted_type(
     qualified_name: str,
     function_registry: FunctionRegistryTrieProtocol,
     kinds: frozenset[NodeType] | None,
 ) -> bool:
+    # A C++ header `app.h` names its class as the package `app/` would, so a
+    # name found must also be one the module's language can write (issue #4316).
+    if not function_registry.is_nameable(qualified_name):
+        return False
     if kinds is None:
         return qualified_name in function_registry
     return function_registry.get(qualified_name) in kinds
@@ -316,6 +376,110 @@ def _import_mapped_class(
     return mapped
 
 
+def python_star_sources(module_qn: str, import_processor: ImportProcessor) -> list[str]:
+    """The modules a Python module star-imports, the last one bound first.
+
+    One imported under `TYPE_CHECKING` alone comes after those that run: it
+    can still name an annotation, but takes no name from them.
+    """
+    import_map = import_processor.import_mapping.get(module_qn)
+    if not import_map or not _is_python_module(module_qn, import_processor):
+        return []
+    order = import_processor.python_star_rules.binding_order.get(module_qn)
+    stars = [
+        (key, source)
+        for key, source in _latest_first(import_map, order)
+        if key.startswith(cs.GLOB_ALL)
+    ]
+    states = getattr(import_processor, "python_runtime_export_states", {})
+    if (state := states.get(module_qn)) is not None:
+        stars.sort(key=lambda star: not any(star[0] in path for path in state.paths))
+    return [source for _key, source in stars]
+
+
+def _is_python_module(module_qn: str, import_processor: ImportProcessor) -> bool:
+    path = getattr(import_processor, "module_qn_to_file_path", {}).get(module_qn)
+    if path is not None:
+        return path.suffix in cs.PY_EXTENSIONS
+    return module_qn in getattr(import_processor, "python_runtime_exports", {})
+
+
+def _rebound_by_module(
+    class_name: str, module_qn: str, import_processor: ImportProcessor
+) -> bool:
+    """Whether the module binds `class_name` itself (`Alias = Base`), below
+    every star import, on each path through it."""
+    states = getattr(import_processor, "python_runtime_export_states", {})
+    if (state := states.get(module_qn)) is None:
+        return False
+    return bool(state.paths) and all(
+        class_name
+        == next(
+            (
+                key
+                for key in reversed(path)
+                if key == class_name or key.startswith(cs.GLOB_ALL)
+            ),
+            None,
+        )
+        for path in state.paths
+    )
+
+
+def _runtime_class(
+    qualified_name: str,
+    import_processor: ImportProcessor,
+    function_registry: FunctionRegistryTrieProtocol,
+    kinds: frozenset[NodeType] | None,
+) -> str | None:
+    """The class a module's name ends at once the module has run."""
+    found = follow_reexports(
+        qualified_name,
+        import_processor.import_mapping,
+        function_registry,
+        import_processor.python_runtime_star_rules,
+    )
+    wanted = kinds or _PYTHON_CLASS_KINDS
+    return found if function_registry.get(found) in wanted else None
+
+
+def _star_imported_class(
+    class_name: str,
+    stars: list[str],
+    import_processor: ImportProcessor,
+    function_registry: FunctionRegistryTrieProtocol,
+    kinds: frozenset[NodeType] | None,
+) -> str | None:
+    """The class the first of `stars` that binds `class_name` gives it, and
+    None when that one binds something else or none of them binds it.
+
+    Asked only once every file is parsed: a source not read yet looks like
+    one that does not bind the name, as one outside the project does.
+    """
+    rules = import_processor.python_star_rules
+    states = getattr(import_processor, "python_runtime_export_states", {})
+    for source in stars:
+        binds = _star_binds(source, class_name, rules.exports)
+        if binds is False:
+            continue
+        written = f"{source}{SEPARATOR_DOT}{class_name}"
+        found = follow_reexports(
+            written,
+            import_processor.import_mapping,
+            function_registry,
+            getattr(import_processor, "python_runtime_star_rules", rules),
+        )
+        if found in function_registry:
+            wanted = kinds or _PYTHON_CLASS_KINDS
+            return found if function_registry.get(found) in wanted else None
+        # One the source binds some other way (an assignment, one arm of a
+        # `try`) is this star's too, and no earlier star's.
+        state = states.get(source)
+        if binds or found != written or (state and state.may_bind_name(class_name)):
+            return None
+    return None
+
+
 def _class_in_module_or_enclosing_package(
     class_name: str,
     module_qn: str,
@@ -323,13 +487,13 @@ def _class_in_module_or_enclosing_package(
     kinds: frozenset[NodeType] | None = None,
 ) -> str | None:
     same_module_qn = f"{module_qn}.{class_name}"
-    if _is_wanted_kind(same_module_qn, function_registry, kinds):
+    if _is_wanted_type(same_module_qn, function_registry, kinds):
         return same_module_qn
     module_parts = module_qn.split(SEPARATOR_DOT)
     for i in range(len(module_parts) - 1, 0, -1):
         parent_module = SEPARATOR_DOT.join(module_parts[:i])
         potential_qn = f"{parent_module}.{class_name}"
-        if _is_wanted_kind(potential_qn, function_registry, kinds):
+        if _is_wanted_type(potential_qn, function_registry, kinds):
             return potential_qn
     return None
 
@@ -339,11 +503,15 @@ def _class_by_simple_name(
     module_qn: str,
     function_registry: FunctionRegistryTrieProtocol,
     kinds: frozenset[NodeType] | None = None,
+    same_module_only: bool = False,
 ) -> str | None:
     matches = [
         match
         for match in function_registry.find_ending_with(class_name)
-        if kinds is None or function_registry.get(match) in kinds
+        if (kinds is None or function_registry.get(match) in kinds)
+        # The search crosses files, so it crosses languages too: a C++ class
+        # answered for a Dart receiver's type (issue #4316).
+        and function_registry.is_nameable(match)
     ]
     # Among same-named candidates in different files (gson's per-factory nested
     # `Adapter`), prefer one nested in the CURRENT module: a sibling/enclosing
@@ -362,6 +530,8 @@ def _class_by_simple_name(
     ]
     if same_module:
         return str(min(same_module, key=len))
+    if same_module_only:
+        return None
     for match in matches:
         if _ends_with_segments(match, wanted):
             return str(match)
@@ -404,6 +574,12 @@ def external_class_members(qualified_name: str) -> frozenset[str] | None:
     return frozenset(dir(base)) if isinstance(base, type) else None
 
 
+def external_class_may_bind(qualified_name: str, name: str) -> bool:
+    """Whether a class the graph holds nothing for may have a member `name`."""
+    members = external_class_members(qualified_name)
+    return members is None or name in members
+
+
 def _stdlib_class(qualified_name: str) -> type | None:
     import importlib
     import sys
@@ -423,6 +599,91 @@ def _stdlib_class(qualified_name: str) -> type | None:
         # rather than crash the indexing run.
         return None
     return base if isinstance(base, type) else None
+
+
+def _target_binds_name(target: Node, name: str) -> bool:
+    stack = [target]
+    while stack:
+        node = stack.pop()
+        if node.type in (cs.TS_PY_ATTRIBUTE, cs.TS_PY_SUBSCRIPT):
+            continue
+        if node.type == cs.TS_PY_IDENTIFIER and safe_decode_text(node) == name:
+            return True
+        stack.extend(node.named_children)
+    return False
+
+
+def module_assigns_name(root_node: Node, name: str) -> bool:
+    """Whether a module-scope assignment or type alias rebinds `name`."""
+    stack = list(root_node.named_children)
+    while stack:
+        node = stack.pop()
+        node_type = node.type
+        if node_type in (
+            cs.TS_PY_CLASS_DEFINITION,
+            cs.TS_PY_FUNCTION_DEFINITION,
+            cs.TS_PY_LAMBDA,
+        ):
+            continue
+        if node_type in (cs.TS_PY_ASSIGNMENT, "type_alias_statement"):
+            left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+            if left is not None and _target_binds_name(left, name):
+                return True
+            if node_type == cs.TS_PY_ASSIGNMENT and (
+                right := node.child_by_field_name(cs.TS_FIELD_RIGHT)
+            ):
+                stack.append(right)
+            continue
+        stack.extend(node.named_children)
+    return False
+
+
+def class_object_target(
+    annotation: str,
+    imports: Mapping[str, str],
+    *,
+    is_defined: Callable[[str], bool] | None = None,
+) -> str | None:
+    """The class held by a `type[T]` parameter, resolving typing aliases."""
+    return factory_result(annotation, imports, class_only=True, is_defined=is_defined)
+
+
+def factory_result(
+    annotation: str,
+    imports: Mapping[str, str],
+    *,
+    class_only: bool = False,
+    is_defined: Callable[[str], bool] | None = None,
+) -> str | None:
+    """The named result of a class or callable factory, without guessing unions."""
+    wrapper, _, args = annotation.partition(cs.PY_ANNOTATION_ARGS_OPEN)
+    if not args.endswith("]"):
+        return None
+    head, dot, tail = wrapper.strip().partition(SEPARATOR_DOT)
+    if is_defined is not None and is_defined(head):
+        return None
+    qualified = imports.get(head, head) + dot + tail
+    # Bare Type and Callable need a matching star import. A module-local
+    # wrapper of the same name does not say what its instances return.
+    if (modules := cs.PY_FACTORY_STAR_MODULES.get(qualified)) and not any(
+        target in modules for key, target in imports.items() if key.startswith("*")
+    ):
+        return None
+    if qualified in cs.PY_CLASS_OBJECT_QNS:
+        result = args[:-1].strip()
+    elif not class_only and qualified in cs.PY_CALLABLE_QNS:
+        parts = split_top_level(args[:-1])
+        if len(parts) != 2:
+            return None
+        result = parts[1]
+    else:
+        return None
+    result = result.strip(cs.PY_ANNOTATION_QUOTES)
+    return (
+        result
+        if all(part.isidentifier() for part in result.split(SEPARATOR_DOT))
+        else None
+    )
 
 
 def reduce_optional_annotation(text: str) -> str:
@@ -459,8 +720,8 @@ def annotation_text(type_node: Node) -> str | None:
     `Annotated["APIRouter", Doc(...)]`) is read unquoted (issue #2873).
     """
     subject = type_node
-    while (inner := _annotated_subject(subject)) is not None:
-        subject = inner
+    while arguments := annotated_arguments(subject):
+        subject = arguments[0]
     if subject is type_node:
         return safe_decode_text(type_node)
     subject = _type_expression(subject)
@@ -480,8 +741,8 @@ def _type_expression(node: Node) -> Node:
     return node
 
 
-def _annotated_subject(node: Node) -> Node | None:
-    # The first argument of an `Annotated[...]`, else None. A bare head parses
+def annotated_arguments(node: Node) -> list[Node]:
+    # The type and metadata of an `Annotated[...]`. A bare head parses
     # as a `generic_type`, a dotted one (`typing.Annotated`) as a `subscript`.
     node = _type_expression(node)
     if node.type == cs.TS_PY_GENERIC_TYPE:
@@ -495,14 +756,15 @@ def _annotated_subject(node: Node) -> Node | None:
         head = node.child_by_field_name(cs.FIELD_VALUE)
         arguments = node.children_by_field_name(cs.TS_PY_FIELD_SUBSCRIPT)
     else:
-        return None
+        return []
     if not arguments or safe_decode_text(head) not in cs.PY_ANNOTATED_NAMES:
-        return None
-    return arguments[0]
+        return []
+    return arguments
 
 
 def comprehension_clauses(caller: Node) -> dict[int, tuple[Node, ...]]:
-    """Index the for clauses visible at each call in one downward walk.
+    """Index what binds names around each call, outermost first, in one
+    downward walk: the visible for clauses, and the lambdas it is written in.
 
     Node.parent searches from the root. Walking up from every receiver
     repeatedly traverses long call chains even outside comprehensions.
@@ -511,25 +773,90 @@ def comprehension_clauses(caller: Node) -> dict[int, tuple[Node, ...]]:
     stack: list[tuple[Node, tuple[Node, ...]]] = [(caller, ())]
     while stack:
         node, visible = stack.pop()
-        if node.type in cs.PY_CALLABLE_CLOSURE_TYPES:
+        if node.type == cs.TS_PY_FUNCTION_DEFINITION:
             visible = ()
         if visible and node.type == TS_PY_CALL:
             sites[node.id] = visible
-        if node.type not in cs.PY_COMPREHENSION_TYPES:
+        if node.type in cs.PY_COMPREHENSION_TYPES:
+            stack.extend(_comprehension_parts(node, visible))
+        elif node.type == cs.TS_PY_LAMBDA:
+            stack.extend(_lambda_parts(node, visible))
+        else:
             stack.extend((child, visible) for child in node.named_children)
-            continue
-        # The body comes first in the source but runs after every clause.
-        # An iterable or filter sees only the targets introduced before it.
-        body = node.child_by_field_name(cs.FIELD_BODY)
-        for child in node.named_children:
-            if child == body:
-                continue
-            stack.append((child, visible))
-            if child.type == cs.TS_PY_FOR_IN_CLAUSE:
-                visible += (child,)
-        if body is not None:
-            stack.append((body, visible))
     return sites
+
+
+def _comprehension_parts(
+    comprehension: Node, visible: tuple[Node, ...]
+) -> Iterator[tuple[Node, tuple[Node, ...]]]:
+    """Each part of a comprehension with the bindings it sees.
+
+    The body comes first in the source but runs after every clause. An
+    iterable or filter sees only the targets introduced before it.
+    """
+    body = comprehension.child_by_field_name(cs.FIELD_BODY)
+    for child in comprehension.named_children:
+        if child == body:
+            continue
+        yield child, visible
+        if child.type == cs.TS_PY_FOR_IN_CLAUSE:
+            visible += (child,)
+    if body is not None:
+        yield body, visible
+
+
+def _lambda_parts(
+    function: Node, visible: tuple[Node, ...]
+) -> Iterator[tuple[Node, tuple[Node, ...]]]:
+    """A lambda's defaults, which run around it, and its body, which sees its
+    parameters over everything it captures."""
+    body = function.child_by_field_name(cs.FIELD_BODY)
+    for child in function.named_children:
+        yield child, (*visible, function) if child == body else visible
+
+
+def first_parameter(function: Node) -> Node | None:
+    """A def's first parameter, past a `# pylint: ...` after the bracket."""
+    parameters = function.child_by_field_name(cs.FIELD_PARAMETERS)
+    return next(
+        (
+            parameter
+            for parameter in (parameters.named_children if parameters else ())
+            if not is_comment_node(parameter)
+        ),
+        None,
+    )
+
+
+def lambda_parameter(function: Node, name: str) -> Node | None:
+    """The parameter by which a lambda binds `name`."""
+    parameters = function.child_by_field_name(cs.FIELD_PARAMETERS)
+    for parameter in parameters.named_children if parameters is not None else ():
+        # `x=default` binds its `name`; `x`, `*xs` and `**kw` what they are.
+        target = parameter.child_by_field_name(cs.FIELD_NAME) or parameter
+        if any(safe_decode_text(node) == name for node in pattern_names(target)):
+            return parameter
+    return None
+
+
+def pattern_names(target: Node) -> Iterator[Node]:
+    """The identifiers a binding target binds: itself, or every one inside a
+    pattern; nothing for an attribute or subscript target."""
+    if target.type == TS_PY_IDENTIFIER:
+        yield target
+    elif target.type in cs.PY_BINDING_PATTERN_TYPES:
+        for child in target.named_children:
+            yield from pattern_names(child)
+
+
+def binds_around_call(binder: Node, name: str) -> bool:
+    """Whether a `for` clause or lambda of `comprehension_clauses` binds `name`."""
+    if binder.type == cs.TS_PY_LAMBDA:
+        return lambda_parameter(binder, name) is not None
+    target = binder.child_by_field_name(cs.TS_FIELD_LEFT)
+    return target is not None and any(
+        safe_decode_text(node) == name for node in pattern_names(target)
+    )
 
 
 def unrun_annotation_spans(

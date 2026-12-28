@@ -60,6 +60,23 @@ func main(){ subject(); conversions(nil); shadow() }
 """,
 }
 
+EXTERNAL_CALLBACKS = {
+    "go.mod": FILES["go.mod"],
+    "main.go": """package main
+
+import "slices"
+
+type List[T any] []T
+type Ints []int
+
+func compare(a, b int) int { return a - b }
+
+func sorted(xs Ints)     { slices.SortFunc[Ints](xs, compare) }
+func wrapped() any       { return slices.Values[int](compare) }
+func converted(xs []int) { _ = List[int](xs) }
+""",
+}
+
 
 @pytest.mark.parametrize("frontend", [cs.GoFrontend.TREESITTER, cs.GoFrontend.GOTYPES])
 def test_explicit_calls_values_and_real_conversions(
@@ -157,9 +174,27 @@ def test_rename_keeps_type_arguments(
     )
     assert report.applied
     source = (root / "main.go").read_text(encoding="utf-8")
-    assert before not in source and after in source
+    assert before not in source
+    assert after in source
     assert "local[i](8)" in source
     if name == "main.local":
         assert "accept[func(int) int](lookup[int])" in source
     if name == "util.util.Max":
         assert "use(util.Bigger[int])" in source
+
+
+def test_a_callback_of_an_external_generic_call_is_referenced(
+    tmp_path: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+    root = tmp_path / "callback"
+    for rel, content in EXTERNAL_CALLBACKS.items():
+        _write(root, rel, content)
+    create_and_run_updater(root, mock_ingestor)
+    referenced = {
+        (edge.args[0][2], edge.args[2][2])
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.REFERENCES)
+    }
+    assert ("callback.main.sorted", "callback.main.compare") in referenced
+    assert ("callback.main.wrapped", "callback.main.compare") in referenced
+    assert not any(caller == "callback.main.converted" for caller, _ in referenced)

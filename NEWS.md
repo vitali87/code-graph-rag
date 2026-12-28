@@ -11,9 +11,30 @@ the README. The release workflow prepends feature entries via
 (dropping non-feature themes), and moves the marker below the block it
 inserted; hand edits remain welcome between releases and render too.
 
+- **Messaging** — Find publishers and consumers across services, check for unmatched topics and trace a payload to the receiving handler with `cgr topics` and MCP.
+- **Deployment** — Trace configuration keys to code, check for missing definitions and compare service calls with Compose and Kubernetes network paths.
+- **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
+- **JavaScript/TypeScript Fixes**: Several fixes addressing parameter binding, invocation ownership, and prototype inheritance in JavaScript and TypeScript code.
+- **Rust Improvements**: Enhanced handling of path-qualified impl methods, workspace paths, and resolver calls in Rust.
+- **Endpoint Indexing**: Expanded endpoint indexing to include Spring, ASP.NET Core, NestJS, and file-based JavaScript and TypeScript routes.
+- **Elixir Improvements**: Grouping of definition heads by module, name and arity in Elixir.
+- **Flow Support**: Enhanced support for FastAPI handler sinks in Flow.
+<!-- latest-release-end -->
+- **Feature Enhancements**: Added support for PHP framework routes, indexed structs and enums in Solidity, and introduced new features for graph and embeddings.
+- **Rust Engine Default**: Go is now indexed on the Rust engine by default.
+- **JS/TS Engine Preview**: JS/TS definitions are now read and extracted on the Rust engine under preview.
+- **Enhanced Error Handling**: Improved handling of various errors, including OS errors, trace input, and dependency installation.
+- **New Features**: Introduced support for self-hosted ArcadeDB and integration with gRPC clients and servicers.
+- **Rust Engine Improvements**: Index Go on the Rust engine by default and read JS/TS definitions on the engine.
+- **Security Fixes**: Confine file tool I/O to pinned handles and address potential TOCTOU vulnerabilities.
+- **Integration and Compatibility**: Support self-hosted ArcadeDB and resolve import issues in various languages.
+- **CodeQL Action**: Bump the codeql-action group across multiple directories with several updates.
+- **Rust Engine Enhancements**: Index Go on the Rust engine by default and read JS/TS definitions on the engine.
+- **Code Quality & Stability**: Eliminate main build flakes, resolve import issues, and address various test and CI race conditions.
+- **Feature Development**: Index structs, enums, and value types in Solidity, and support self-hosted ArcadeDB over Bolt.
+- **Integration Updates**: Improved support for various languages including Solidity, Dart, PHP, and Java.
 - **Rust Engine**: Index Go on the Rust engine by default, improving performance.
 - **Feature additions**: Added support for indexing structs, enums, value types, events and errors in Solidity and the ability to index self-hosted ArcadeDB over Bolt.
-<!-- latest-release-end -->
 - **Symbol Management**: **Graph-Native Symbol CRUD:**  Users can now add, replace, and delete symbols within the code graph.
 - **Container Handling**: **Workspace Project Scoping:**  Improved handling of container traceback repositories and workspace project scoping in read-only file tools.
 - **Rust Engine Integration**: **Go Language Support:**  Significant progress in integrating the Go language into the Rust engine, including type checking, definition extraction, and interface linking.

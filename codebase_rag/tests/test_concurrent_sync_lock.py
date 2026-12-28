@@ -19,7 +19,7 @@ import click
 import pytest
 from loguru import logger
 from typer.testing import CliRunner
-from watchdog.events import FileModifiedEvent
+from watchdog.events import FileModifiedEvent, FileSystemEvent
 
 from codebase_rag import constants as cs
 from codebase_rag import exceptions as ex
@@ -142,7 +142,6 @@ def repo(tmp_path: Path) -> Path:
 def cli_sync() -> Iterator[MagicMock]:
     with (
         patch("codebase_rag.cli.connect_memgraph") as connect,
-        patch("codebase_rag.cli._update_and_validate_models"),
     ):
         yield connect
 
@@ -160,12 +159,6 @@ def _updater(repo: Path, ingestor: MagicMock, project: str = "click") -> GraphUp
         queries=queries,
         project_name=project,
     )
-
-
-def _gone_pid() -> int:
-    child = subprocess.Popen([sys.executable, "-c", ""])
-    child.wait(timeout=60)
-    return child.pid
 
 
 def _record(pid: int, project: str = "click") -> bytes:
@@ -229,6 +222,9 @@ def _rules_handler(
         def __init__(self) -> None:
             self.repo_path = repo
             self.inputs = frozenset({repo / ".git" / "index"})
+
+        def changed_by(self, event: FileSystemEvent, paths: list[Path]) -> bool:
+            return True
 
         def reload(self) -> bool:
             return True
@@ -385,9 +381,7 @@ def test_cli_start_index_and_clean_locking(
 @pytest.mark.anyio
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
 async def test_mcp_update_and_index_refused_while_sync_runs(repo: Path) -> None:
-    registry = MCPToolsRegistry(
-        project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(repo), ingestor=MagicMock())
     with (
         _held_elsewhere(repo, "click__a4231746") as holder,
         patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls,
@@ -436,7 +430,7 @@ def test_waiting_lock_reingest_watcher_scan_and_rules_change(
 
     # 2. Watcher _initial_scan and rules-change (owed=False/True) wait for running sync; free lock runs immediately.
     for action in (
-        lambda ing: _initial_scan(_updater(repo, ing)),
+        lambda ing: _initial_scan(lambda: _updater(repo, ing), repo, "click"),
         lambda ing: _rules_handler(repo, _updater(repo, ing), owed=False).dispatch(
             FileModifiedEvent(str(repo / ".git" / "index"))
         ),
@@ -473,22 +467,96 @@ def test_waiting_lock_reingest_watcher_scan_and_rules_change(
         timer.join()
 
 
+def test_the_watchers_first_scan_reads_the_settings_under_the_lock(
+    repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Built before the wait, the updater would write back settings that the
+    # sync it waited for has just replaced.
+    built: list[tuple[str, GraphUpdater]] = []
+
+    def build() -> GraphUpdater:
+        others = _contend_elsewhere(repo)
+        built.append((others, _updater(repo, mock_ingestor)))
+        return built[-1][1]
+
+    scanned = _initial_scan(build, repo, "click")
+
+    assert built == [("refused", scanned)]
+    mock_ingestor.ensure_node_batch.assert_called()
+
+
+@contextmanager
+def _simulated_exited_holder(
+    repo: Path, pid: int, refusals: int
+) -> Iterator[tuple[MagicMock, MagicMock, MagicMock]]:
+    # Both contention and liveness are simulated here. A real departed
+    # child's PID can be reused before the last subcase runs. Drive the
+    # retry clock through the requested sleeps, not host scheduling.
+    with (
+        _lock_still_held(repo, _record(pid), refusals=refusals) as attempts,
+        patch.object(sync_lock, "pid_has_exited", return_value=True) as exited,
+        patch.object(sync_lock, "time") as clock,
+    ):
+        clock.monotonic.return_value = 0.0
+
+        def advance(seconds: float) -> None:
+            clock.monotonic.return_value += seconds
+
+        clock.sleep.side_effect = advance
+        yield attempts, exited, clock
+
+
 def test_dead_holder_release_grace_and_refusal_bounds(
     repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    gone = _gone_pid()
-    # Dead holder retries and succeeds, and holds lock for real once acquired.
-    with _lock_still_held(repo, _record(gone), refusals=3) as attempts:
+    gone = 12345
+    # A proven departed holder retries, succeeds and really holds the lock.
+    with _simulated_exited_holder(repo, gone, 3) as (attempts, exited, clock):
         _updater(repo, mock_ingestor).run()
     assert attempts.call_count == 4
+    assert exited.call_count == 3
+    exited.assert_called_with(gone)
+    assert clock.sleep.call_count == 3
     assert mock_ingestor.ensure_node_batch.called
 
-    with _lock_still_held(repo, _record(gone), refusals=3):
+    with _simulated_exited_holder(repo, gone, 3):
         with repo_sync_lock(repo, "click"):
             assert _contend_elsewhere(repo) == "refused"
     assert _contend_elsewhere(repo) == "acquired"
 
-    # Running holder & unreadable records refused immediately on 1 attempt.
+    # A lock outlasting grace is refused before it would become available;
+    # wait=True is not constrained by that grace. Bound the mock refusals so
+    # a broken deadline fails instead of hanging the test.
+    with (
+        patch.object(cs, "SYNC_LOCK_RELEASE_GRACE_SECONDS", 0.25),
+        _simulated_exited_holder(repo, gone, 6) as (att, exited, clock),
+    ):
+        _target = _updater(repo, MagicMock())
+        with pytest.raises(SyncInProgressError) as refused:
+            _target.run()
+        assert att.call_count == 6
+        assert exited.call_count == 6
+        exited.assert_called_with(gone)
+        assert clock.sleep.call_count == 5
+        assert clock.monotonic.return_value == pytest.approx(0.25)
+        assert f"pid {gone}," in str(refused.value)
+
+    with (
+        patch.object(cs, "SYNC_LOCK_RELEASE_GRACE_SECONDS", 0.1),
+        _simulated_exited_holder(repo, gone, 3) as (att, exited, clock),
+    ):
+        with repo_sync_lock(repo, "watcher", wait=True):
+            pass
+    assert att.call_count == 4
+    exited.assert_not_called()
+    assert clock.sleep.call_count == 3
+    assert clock.monotonic.return_value == pytest.approx(3 * cs.SYNC_LOCK_POLL_SECONDS)
+
+
+def test_live_or_unreadable_holder_refused_immediately(repo: Path) -> None:
+    # Real running process, and an unreadable record: neither receives
+    # the exited-holder grace. The real killed-holder test above still
+    # exercises release/reacquisition through the operating system.
     with (
         _held_elsewhere(repo, "click__a4231746") as holder,
         patch(
@@ -508,25 +576,6 @@ def test_dead_holder_release_grace_and_refusal_bounds(
                 _target.run()
             assert att.call_count == 1
             assert ex.SYNC_HOLDER_UNKNOWN in str(refused.value)
-
-    # Lock outlasting grace is refused; wait=True waits past grace.
-    with (
-        patch.object(cs, "SYNC_LOCK_RELEASE_GRACE_SECONDS", 0.25),
-        _lock_still_held(repo, _record(gone)) as att,
-    ):
-        _target = _updater(repo, MagicMock())
-        with pytest.raises(SyncInProgressError) as refused:
-            _target.run()
-        assert att.call_count > 1
-        assert f"pid {gone}," in str(refused.value)
-
-    with (
-        patch.object(cs, "SYNC_LOCK_RELEASE_GRACE_SECONDS", 0.1),
-        _lock_still_held(repo, _record(gone), refusals=3) as att,
-    ):
-        with repo_sync_lock(repo, "watcher", wait=True):
-            pass
-    assert att.call_count == 4
 
 
 def test_open_errors_ro_fallback_enlock_and_directory_lock(

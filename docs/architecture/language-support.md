@@ -30,7 +30,61 @@ Run `cgr language list-languages` to see every language below, its tier, and whe
 | TypeScript | Fully Supported | .ts, .mts, .cts | ✓ | ✓ | ✓ | - | Interfaces, type aliases, enums, namespaces, ES6/CommonJS modules |
 | Scala | In Development | .scala, .sc | ✓ | ✓ | ✓ | - | Case classes, objects |
 | SQL (PostgreSQL) | In Development | .sql | ✓ | - | ✓ | - | Stored functions (CREATE FUNCTION), each one a dead-code root, schema-qualified names, invocations between routines, and the DDL that runs a routine by name (trigger EXECUTE FUNCTION, aggregate SFUNC/FINALFUNC, cast WITH FUNCTION, operator FUNCTION, type INPUT/OUTPUT, HANDLER/VALIDATOR, SUPPORT). CREATE PROCEDURE and in-depth PL/pgSQL bodies await upstream grammar support: the published grammar parses plain SQL statements only |
+| SystemVerilog | In Development | .sv, .svh, .v, .vh | ✓ | ✓ | ✓ | - | Design units, packages, classes, functions, tasks, instances, static calls, package imports and includes |
 <!-- /SECTION:supported_languages -->
+
+## Database columns
+
+[Schema capture](../guide/schema.md) is opt-in. Recall below counts labelled
+file, line, column and direction combinations in the two
+[pinned samples](https://github.com/vitali87/code-graph-rag/blob/main/evals/README.md#database-column-access).
+It describes those files only.
+
+| Language | Sources | Read recall | Write recall |
+|---|---|---|---|
+| Python | Django, SQLAlchemy, Alembic, literal SQL | 30/30 | 2/2 |
+| Java | JPA mappings and accessors, JDBC calls, Flyway SQL | 9/13 | 10/10 |
+| Go | GORM tags, `TableName` and literal queries | Unmeasured | Unmeasured |
+| C# | EF Core attributes, `DbSet`, `ToTable` and SQL commands | Unmeasured | Unmeasured |
+| JavaScript, TypeScript | TypeORM, Drizzle, Knex, Prisma client and literal queries | Unmeasured | Unmeasured |
+| SQL, Prisma, Ruby | SQL DDL, Prisma models and Rails `schema.rb` | Declarations | Declarations |
+
+Neither sample produced extra accesses. The four missing Java reads came
+from untyped stream lambdas and the getters chained from them.
+
+## SystemVerilog
+
+Install the `treesitter-full` extra for [tree-sitter-systemverilog](https://pypi.org/project/tree-sitter-systemverilog/).
+The parser reads `.sv`, `.svh`, `.v` and `.vh` files. It treats a hardware module,
+interface, program, package or class as a `Class` inside the file's `Module`.
+A design unit also has a same-named `Method` for its executable body.
+
+```systemverilog
+module leaf;
+  task tick; endtask
+endmodule
+
+module top;
+  leaf u();
+  initial u.tick();
+endmodule
+```
+
+For `rtl/units.sv` in project `demo`, run
+`cgr graph callees demo.rtl.units.top.top -p demo`. The result includes
+`demo.rtl.units.leaf.leaf` for the instance and `demo.rtl.units.leaf.tick`
+for the task. The instance also has an `INSTANTIATES` edge to the container.
+Competing definitions leave the target unresolved. Changing a SystemVerilog
+file rechecks the project's HDL files because adding a second definition
+can invalidate a call anywhere in the design.
+
+Package imports and qualified references point to the declaring file.
+A literal include searches beside its source, then the repository root,
+then `include/`. Only indexed files participate. A macro that expands to a
+single design unit, function or task can introduce a generated definition
+at the invocation. Arguments must be identifiers. The parser skips nested
+expansion and token concatenation and does not evaluate conditional
+compilation, elaborate generate loops or trace port connectivity.
 
 ## Vue, Svelte and Astro components
 
@@ -57,8 +111,9 @@ execute preprocessors or model separate component lifecycle scopes.
 ## Scripts without a recognized extension
 
 For a regular file such as `scripts/report`, a first line like
-`#!/usr/bin/env -S python3.12 -u` selects the Python parser. The module
-keeps the name `scripts.report`. Indexing, watch updates and structural
+`#!/usr/bin/env -S python3.12 -u` selects the Python parser. The module is
+named `scripts.report.script`, so a `scripts/report.py` beside it, now or
+later, keeps `scripts.report`. Indexing, watch updates and structural
 search recognize Python and PyPy, Node.js, Lua and LuaJIT, PHP, Ruby and
 the shell interpreters sh, bash, dash, zsh and ksh. Ruby and shell scripts
 require the ast-grep extra for structural indexing.
@@ -205,15 +260,11 @@ sources open but one, which the warning names.
 
 ## Structural Support (ast-grep tier)
 
-These languages have no hand-written tree-sitter parser in cgr. They are
-handled by the pluggable [ast-grep](https://ast-grep.github.io/) tier, which
-emits `Module`, `Function` and `Class` nodes plus `IMPORTS` edges from a
-single YAML pattern file per language. Which node kinds a language yields
-depends on its config: the `-` entries below mark constructs the language
-does not have (Bash and Nix declare no class-like types).
-
-This is a **basic** tier: there is **no call-graph (`CALLS`) resolution**, so
-call-graph analyses such as dead-code detection skip these files.
+The `ast-grep` extra indexes definitions and imports. A YAML file per
+language supplies extensions and matching rules. COBOL, Fortran, PL/I and
+RPG use dedicated readers for their source formats and can follow some
+named calls. Dead-code detection skips the structural tier because call
+coverage is incomplete.
 
 Kotlin, Swift and Solidity name their members the way the tree-sitter tier
 does: a function in a type is a `Method` `<module>.<Type>.<name>` defined by
@@ -221,27 +272,95 @@ the type, a nested function is `<module>.<outer>.<name>`, and a second
 definition of one name (an overload) gets an `@<line>` suffix, so overloads
 and same-named methods of different types stay distinct nodes. A Swift
 `extension T` and a Kotlin extension function `fun T.f()` add their members to
-`T` rather than declaring a second `T`. The other languages here keep flat
-`<module>.<name>` names: an Elixir multi-clause `def` or a Haskell equation
-per pattern is one function, which a per-line suffix would split. It requires the `ast-grep`
+`T` without declaring a second `T`.
+
+Ruby methods belong to their enclosing class or module. The instance
+method `Worker.build` and the singleton method `Worker.self.build` stay
+distinct. Both `def self.build` and `def build` in `class << self` use the
+singleton form. A leading `::` starts a constant path at the file root.
+
+Perl uses the [tree-sitter-perl](https://pypi.org/project/tree-sitter-perl/)
+grammar installed with the `ast-grep` extra. Each `package` or `class`
+is a `Class` container. A named `sub` with a body is a `Function` and a
+`method` is a `Method`. Anonymous subs and forward declarations add no
+definition. A semicolon package applies until the next such declaration
+or the end of its scope. A block package restores the previous namespace
+on exit.
+
+```perl
+package Shop::Cart;
+sub total { return 42 }
+package Shop::Test { sub total { 0 } }
+sub display { total() }
+1;
+```
+
+In `lib/Shop/Cart.pm`, `cgr graph resolve total` finds both
+`<project>.lib.Shop.Cart_pm.Shop.Cart.total` and
+`<project>.lib.Shop.Cart_pm.Shop.Test.total`. The `display` sub belongs
+to `Shop::Cart`.
+
+`use Shop::Cart` and `require Shop::Cart` look up `Shop/Cart.pm` in the
+project root and conventional `lib/` directories. A quoted literal such
+as `require "Shop/Cart.pm"` keeps its filename. Only a unique match
+receives a local edge. The indexer skips computed paths. It does not run
+Perl, evaluate `@INC` changes, or infer dispatch from `bless`.
+
+Nix qualifies functions by their enclosing bindings. For example,
+`str = { check = x: true; };` defines `<module>.str.check`. Ordinary
+attribute sets supply names without adding class nodes. Functions nested
+in a lambda belong to that function, and repeated names in anonymous
+scopes get a location suffix.
+
+Haskell equations in the same binding group form a single function
+spanning the adjacent type signature and all its clauses. Helpers in a
+`where` or `let` belong to their enclosing function, so `total.go` and `count.go` remain separate.
+
+Elixir functions use the enclosing module and declared arity. For example,
+`Shapes.scale/1` and `Shapes.scale/2` share a lookup name, `scale`, and each
+has its own span covering all clauses. Guarded and keyword-form definitions,
+delegates and guard macros follow the same rule.
+
+Haskell typeclass methods and Elixir protocol functions stay under their
+own instances. For example, `Shape[Circle].area` (Haskell) and
+`Shape.Circle.area/1` (Elixir) identify implementations for `Circle`.
+An `IMPLEMENTS` edge links a local Haskell type to its typeclass or an
+Elixir implementation module to its protocol when the two are present
+in the same file.
+
+The other languages here keep flat `<module>.<name>` names. The structural tier requires the `ast-grep`
 extra (`pip install 'code-graph-rag[ast-grep]'`).
+
+When an import identifies an indexed file, `IMPORTS` points to its
+`Module`. Ruby uses `require_relative` and the `lib` load path, plus the
+local `spec` or `test` root inside tests. Bash, Solidity and Nix resolve
+relative paths from the importing file. A Nix directory names `default.nix`.
+
+Haskell and Elixir use declared module names. Kotlin uses package and
+declaration names, including overloads and wildcard imports. Swift targets
+the files under `Sources/<Module>`. Missing and ambiguous targets stay
+external. Use `cgr graph importers` with the target file's qualified name
+to see each statement and its location.
 
 A module's qualified name carries its extension: `app.rb` becomes
 `<project>.app_rb`. Several of these languages accept two extensions, and a
 `Module` is identified by its qualified name, so dropping the suffix would
 merge `Main.kt` and `Main.kts` onto one node.
 
-Graphs indexed before this keep the unsuffixed names, and a saved query
-written against the old shape stops matching once they move. An incremental
-sync will not move them: it compares each file's mtime against the hash cache
-rather than hashing its content, so it skips every file whose mtime has not
-advanced since the last sync. This change alters how a name is emitted rather
-than the file itself, so cgr warns that the parser changed but keeps the old
-results. Rebuilding with
-`cgr start --clean --update-graph` is what re-emits them. Both flags are
-required: `--clean` on its own deletes the graph and returns without
-rebuilding. Note that it clears **every** project in a shared graph, so
-re-index the others afterwards.
+A graph built before either naming keeps the old names until its next sync.
+That sync sees that the parser changed and re-parses every file once, so
+`cgr start --update-graph` is all it takes. A saved query written against an
+old name stops matching then, and one for a flat Nix name can match another
+function: `lib_nix.check` may have been the `check` in `str` and be an outer
+`check` now.
+
+Do not rebuild with `--clean` for this. It deletes the whole database, every
+other project in it included, and with it the Gloss notes, which exist only
+in the graph and cannot be read again from the source. The sync keeps the
+notes. One on a function it renamed follows the function and reads `MOVED`.
+If the file was edited since the last sync and now holds more functions of
+that name than the graph did, the note could belong to any of them: it reads
+`AMBIGUOUS`, attached to none, with the candidates listed.
 
 Haskell operator definitions keep their operator text as the stored name (for
 example, `<+>` or `|*|`); backtick definitions use the bare name (`plus`).
@@ -258,12 +377,17 @@ without `--clean`.
 | Language | Extensions | Functions | Classes/Types | Imports |
 |---|---|---|---|---|
 | Ruby | .rb | methods, singleton methods | classes, modules | require, require_relative |
+| Perl | .pl, .pm, .t, .psgi | named subs and methods with bodies | packages, classes | use, static require |
 | Kotlin | .kt, .kts | functions incl. suspend/private/override, companion members, extension functions | classes, interfaces, data classes, objects, enums | import |
 | Swift | .swift | functions, initializers, protocol requirements, extension members | classes, structs, enums, protocols | import |
-| Elixir | .ex, .exs | def, defp, defmacro incl. zero-arg and guarded | defmodule, defprotocol, defimpl | import, alias, require, use |
+| Elixir | .ex, .exs | def, defp, defmacro, defmacrop, defdelegate, defguard, defguardp incl. zero-arg and guarded | defmodule, defprotocol, defimpl | import, alias, require, use |
 | Haskell | .hs | equations and nullary binds, including operators and backtick names | data, newtype, type, class | import |
 | Solidity | .sol | functions, constructors, modifiers, `receive`/`fallback`, events, custom errors | contracts, interfaces, libraries, structs, enums, user-defined value types | import |
 | Bash | .sh, .bash | all three `function`/`()` spellings | - | source, . |
+| COBOL | .cob, .cbl, .cobol, .cpy, .copy | programs, sections, paragraphs | record groups | COPY |
+| Fortran | .f, .for, .ftn, .f77, .f90, .f95, .f03, .f08, .f18 | programs, functions, subroutines | modules, derived types | USE, INCLUDE |
+| PL/I | .pli, .pl1, .plinc, .inc | procedures | level-one structures | %INCLUDE, %XINCLUDE |
+| RPG | .rpg, .rpgle, .sqlrpgle, .rpgleinc | procedures, subroutines | data structures | /COPY, /INCLUDE |
 | Nix | .nix | lambda bindings | - | import |
 
 ![cgr start --update-graph on JakeWharton/timber, and cgr graph resolve plant returning Kotlin methods named Timber_kt.Timber.plant, with @line suffixes on the overloads](../assets/demos/language-support-ast-grep.gif)
@@ -273,8 +397,39 @@ without `--clean`.
 To add another language, drop a YAML file into
 `codebase_rag/parsers/ast_grep_patterns/`; see the
 [README](https://github.com/vitali87/code-graph-rag/blob/main/codebase_rag/parsers/ast_grep_patterns/README.md)
-there for the rule format. Only languages with an ast-grep built-in grammar
-are supported.
+there for the rule format. YAML alone works for grammars bundled with
+ast-grep. Other grammars need an installed library and a registration step.
+
+### COBOL, Fortran, PL/I and RPG
+
+Install `code-graph-rag[ast-grep]` to index these languages. Their readers
+share the structural tier's file names and definition scopes. They preserve
+source spelling and match names without regard to case. They can follow
+statically named calls. They do not provide ast-grep pattern search.
+
+| Language | Definitions and calls | Imports |
+|---|---|---|
+| COBOL | `PROGRAM-ID`, sections, paragraphs, level-one record groups, `PERFORM` and literal `CALL` | `COPY` |
+| Fortran | Programs, modules, derived types, subroutines, functions and direct `CALL` statements | `USE`, including `ONLY` and renames, and literal includes |
+| PL/I | Procedures, nested procedures, level-one structures and named `CALL` statements | `%INCLUDE` and `%XINCLUDE` |
+| RPG | Free-form procedures, data structures, subroutines, fixed RPG IV specifications, `CALLP` and `EXSR` | `/COPY` and `/INCLUDE` |
+
+For `pay/pay.cbl` containing `PROGRAM-ID. PAYROLL.`, run
+`cgr graph callees demo.pay.pay_cbl.PAYROLL -p demo` to follow a `PERFORM`
+to its paragraph. Run `cgr graph importers demo.pay.card_cpy -p demo`
+to see which programs copy `pay/card.cpy`.
+
+Fortran uses [tree-sitter-fortran](https://pypi.org/project/tree-sitter-fortran/).
+The other readers recognize statements and column layouts in text exports.
+Convert EBCDIC source to UTF-8 before indexing. A shared `.inc` file needs
+a PL/I declaration. Include members resolve beside the caller or by a
+unique name in the same language. External procedures matched by name
+alone have heuristic confidence. Tied names stay unresolved.
+
+The readers do not expand macros or copybooks, run a precompiler, resolve
+computed targets or interpret database statements. Fortran array references
+can look like function invocations, so expression calls are omitted. Changes
+to providers recheck files of the same language, including unchanged callers.
 
 ## Document Support (document tier)
 

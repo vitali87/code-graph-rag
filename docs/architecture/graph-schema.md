@@ -13,7 +13,7 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 <!-- SECTION:node_schemas -->
 | Label | Properties |
 |-----|----------|
-| Project | `{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?}` |
+| Project | `{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?, python_frontend: string?, call_pass_failures: list[string]?}` |
 | Package | `{qualified_name: string, name: string, path: string, absolute_path: string}` |
 | Folder | `{path: string, name: string, absolute_path: string}` |
 | File | `{path: string, name: string, extension: string?, absolute_path: string}` |
@@ -30,6 +30,11 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 | ExternalPackage | `{name: string}` |
 | ExternalModule | `{qualified_name: string, name: string, path: string}` |
 | Resource (opt-in: [`io`](#capture-groups)) | `{qualified_name: string, name: string, kind: string, project: string?}` |
+| Table (opt-in: [`schema`](#capture-groups)) | `{qualified_name: string, name: string, schema: string, project: string, path: string, start_line: int, end_line: int, source_kind: string, database_ids: list[string]?}` |
+| Column (opt-in: [`schema`](#capture-groups)) | `{qualified_name: string, name: string, project: string, path: string, start_line: int, data_type: string?, nullable: boolean?, is_primary_key: boolean?}` |
+| Service (opt-in: [`deployment`](#capture-groups)) | `{qualified_name: string, name: string, project: string, environment: string, hostnames: list[string], ports: list[string], image: string?, build_context: string?, source: string, path: string, start_line: int}` |
+| Environment (opt-in: [`deployment`](#capture-groups)) | `{qualified_name: string, name: string, project: string, source: string, path: string, start_line: int}` |
+| ConfigKey (opt-in: [`deployment`](#capture-groups)) | `{qualified_name: string, key: string, kind: string, project: string, environment: string, origin: string?, path: string, start_line: int, has_value: boolean}` |
 | Section | `{qualified_name: string, name: string, heading_level: int, start_line: int, end_line: int, path: string, absolute_path: string}` |
 | Pattern (opt-in: [`findings`](#capture-groups)) | `{qualified_name: string, name: string, message: string, start_line: int, end_line: int, path: string, snippet: string?}` |
 | CodeSmell (opt-in: [`findings`](#capture-groups)) | `{qualified_name: string, name: string, message: string, start_line: int, end_line: int, path: string, snippet: string?}` |
@@ -43,7 +48,7 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 
 `start_col` and `name_start_col` are 0-based UTF-8 byte offsets into their line, the unit tree-sitter counts, not characters: on a line with non-ASCII text before the definition they are larger than the column an editor shows (issue #3162).
 
-`ExternalModule` stands for an imported module that lives outside the repository (a third-party or stdlib target of `IMPORTS`, or a positively-external base class target of `INHERITS`/`IMPLEMENTS`).
+`ExternalModule` stands for an imported module that lives outside the repository (a third-party or stdlib target of `IMPORTS`, or a positively-external base class target of `INHERITS`/`IMPLEMENTS`). Its `path` is the resolved external module path, not a member name from an individual import. Rebuild indexes created by older versions to normalize all existing external-module paths.
 
 `Project.captured_relationships` lists the relationship types the project's last sync captured (the resolved capture selection, as the index manifest records it). The `endpoints`, `endpoint_callers` and `remote_dependencies` tools read it: on a project synced without the `io` group they explain that and how to re-index, instead of answering `[]`. A graph synced before the property existed has none, and those tools answer as before.
 
@@ -88,10 +93,30 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 | Module, Function, Method, Class | REFERENCES | Function, Method, Class, Module |
 | Module, Function, Method, Class | INSTANTIATES | Class |
 | Module, Function, Method | REFERENCES | Interface, Enum |
+| Module, Function, Method | PUBLISHES_TO (opt-in: [`io`](#capture-groups)) | Resource |
+| Module, Function, Method | CONSUMES_FROM (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method | READS_FROM (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method | WRITES_TO (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method, Resource | FLOWS_TO (opt-in: [`io`](#capture-groups)) | Module, Function, Method, Resource |
 | Function, Method, File | EXPOSES (opt-in: [`io`](#capture-groups)) | Resource |
+| Project | HAS_SERVICE (opt-in: [`deployment`](#capture-groups)) | Service |
+| Project | HAS_ENVIRONMENT (opt-in: [`deployment`](#capture-groups)) | Environment |
+| Environment | HAS_CONFIG (opt-in: [`deployment`](#capture-groups)) | ConfigKey |
+| Environment | DEPLOYS (opt-in: [`deployment`](#capture-groups)) | Service |
+| Service | BUILDS (opt-in: [`deployment`](#capture-groups)) | Project |
+| Service | INJECTS (opt-in: [`deployment`](#capture-groups)) | ConfigKey |
+| ConfigKey | DEFINES_ENV (opt-in: [`deployment`](#capture-groups)) | Resource |
+| Service | MAY_REACH (opt-in: [`deployment`](#capture-groups)) | Service |
+| Project | HAS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| File | DEFINES_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| File | ALTERS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| Table | HAS_COLUMN (opt-in: [`schema`](#capture-groups)) | Column |
+| Class, Type, Interface | MAPS_TO (opt-in: [`schema`](#capture-groups)) | Table |
+| Module, Function, Method | READS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| Module, Function, Method | WRITES_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| Module, Function, Method | READS_COLUMN (opt-in: [`schema`](#capture-groups)) | Column |
+| Module, Function, Method | WRITES_COLUMN (opt-in: [`schema`](#capture-groups)) | Column |
+| Table | SAME_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
 | Resource | RESOLVES_TO (opt-in: [`io`](#capture-groups)) | Resource |
 | Module | IMPLEMENTS_PATTERN (opt-in: [`findings`](#capture-groups)) | Pattern |
 | Module | HAS_SMELL (opt-in: [`findings`](#capture-groups)) | CodeSmell |
@@ -106,6 +131,58 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 <!-- /SECTION:relationship_schemas -->
 
 `REFERENCES` records a non-call mention of a callable or class (a function passed as a value, a callback stored in a dict, a Java method reference such as `Acc::add`). A template tag such as `<ArticleMeta />` can also reference an imported component module in [Vue, Svelte or Astro](language-support.md#vue-svelte-and-astro-components). `INSTANTIATES` records a class being constructed; a Java constructor reference (`Acc::new`) instantiates its class and references each declared constructor. Both belong to the default `calls` capture group. The findings relationships (`IMPLEMENTS_PATTERN`, `HAS_SMELL`, `HAS_VULNERABILITY`) are opt-in with the `findings` capture group.
+
+### Deployment and configuration
+
+The [deployment](../guide/deployment.md) capture group connects a manifest
+owner to `Service` through `HAS_SERVICE` and to `Environment` through
+`HAS_ENVIRONMENT`. An environment `DEPLOYS` services and owns `ConfigKey`
+nodes through `HAS_CONFIG`. For example, `environment::infra::compose:default`
+can deploy `service::infra::api` and define
+`config::infra::compose:default::RATE_LIMIT`. Duplicate service names add
+the environment to the identity, and the kind where two Kubernetes workloads
+of one namespace share a name. Duplicate declarations add their origin and
+line. A configuration node keeps `has_value`, kind, key and location only.
+
+`BUILDS` goes from a service to its code project. The `via` property records
+whether the match came from context, image or Dockerfile. `INJECTS.as_name`
+is the variable a service sees, which may differ from a secret's key. The
+variables of a pod's second and later containers carry `container` and
+`image`. They reach the readers of that image's project, not the service's.
+`DEFINES_ENV.project` identifies the consuming project on a link from the
+definition to a shared `ENV` resource. Follow `READS_FROM` backwards to the
+code, limiting readers to that project. In the absence of a build match a
+key may link to readers in multiple projects by spelling alone.
+
+`MAY_REACH` is directed. Its `via` identifies the source of the declaration.
+A project whose manifests would take too many comparisons, about 550 pods that
+can all reach each other, keeps its services and settings without these links.
+The index run then logs a warning.
+With `io` capture the network-to-endpoint `RESOLVES_TO` link records
+`resolution` as `exact` for an unambiguous deployment host or `heuristic`
+for a fallback. With `schema` capture, shared injection of one
+`DATABASE_URL` declaration can produce `SAME_TABLE` with `via=deployment`.
+
+### Tables and columns
+
+The opt-in `schema` group gives every table an identity of the form
+`table::<project>::<schema>.<name>`. The default schema is `public`. A column
+appends its name, for example `table::api::public.users.email`. `HAS_TABLE`
+and `HAS_COLUMN` carry ownership through scoped exports and project deletion.
+`SAME_TABLE` links separate project identities. Follow it in either direction.
+
+`DEFINES_TABLE` and `ALTERS_TABLE` connect source files to a surviving table.
+Both carry a replay `step`. The latter also records `line`, `op`, the
+affected `column` and the new name
+`to_name` where applicable. Only head columns have nodes. The table records
+its `source_kind` as `ddl`, `migration`, `orm` or `inferred`. `MAPS_TO`
+records a model's physical fields and their declared types.
+
+Each read or write records `language`, `via` (`sql` or `orm`), `line` and `col`.
+An access to a missing column keeps its name on a table edge for
+[migration checks](../guide/schema.md#review-a-migration). A single-value
+write may carry a `bind_site` matching a database `FLOWS_TO` edge's `via`
+in the same function. The query uses both to resolve a column sink.
 
 ### JVM build dependencies
 
@@ -125,15 +202,19 @@ The indexer reads repository files without running build scripts or downloading 
 
 | Edge types | Property | Meaning |
 |---|---|---|
+| PUBLISHES_TO, CONSUMES_FROM | `project: string`, `path: string`, `line: int`, `col: int`, `end_line: int`, `end_col: int`, `env: string?`, `parameter: int?` | One edge per source site. Its merge key includes the registration path and start position. `env` is a key name. `parameter` is the zero-based message argument of a resolved handler. |
 | CALLS, REFERENCES, INSTANTIATES, IMPORTS | `line: int`, `col: int`, `end_line: int`, `end_col: int` | Span of the producing expression (the call, the referencing name, the constructor invocation) or of the import statement. Lines are 1-based, columns are 0-based UTF-8 byte offsets into the line, and the end is exclusive, matching node `start_line` / `start_col`. |
 | CALLS, REFERENCES, INSTANTIATES | `arg_count: int?`, `kwarg_names: list[string]?` | Present when the site has an argument list: the number of arguments passed (positional plus keyword) and the keyword names in source order. A Python `*rest` or `**opts` unpacking is not counted: it passes an unknown number of arguments, and `star_args` / `star_kwargs` record it instead. A reference site (a bare function value) carries neither. |
 | CALLS, REFERENCES, INSTANTIATES | `star_args: boolean?`, `star_kwargs: boolean?` | `true` when the Python argument list unpacks a sequence (`f(*rest)`) or a mapping (`f(**opts)`); absent otherwise (issue #2635). The arguments written beside a `*rest` are a lower bound on the positionals passed, which is how `cgr check` reads them. |
 | IMPORTS | `alias: string?` | The name the statement binds in the importing scope: the `as` name when renamed, otherwise the imported symbol or module name. Wildcard imports and Go dot-imports bind no name and carry no alias. |
 | IMPORTS | `imported_name: string?` | For symbol-level imports (`from x import y`, `import { y as z }`, `use a::b::y`, Java `import a.b.C`, `const { y } = require(...)`) the symbol's own name; `*` for wildcards; absent for whole-module imports. |
 | CALLS, REFERENCES, INSTANTIATES | `resolution: string?` | How the edge was bound (issue #1526): `exact` (scope, import, type or signature), `overload` (one edge per same-named candidate), `heuristic` (name-only: trie suffix, wildcard import, package member, or a Python receiver typed only by its parameter's name, e.g. `payload` as `Payload`; a Rust glob `use` is `exact` when exactly one function it supplies is visible to the caller, judged by the function's `rust_visibility`: the path a `pub(crate)`, `pub(super)` or `pub(in ...)` restricts it to, `self` when private or a `macro_rules!` macro, which no glob of its module imports, absent when plain `pub`), `trace_confirmed` (a static edge a runtime trace observed), `dynamic` (a call only a trace saw). Absent on edges emitted before the label existed; they rank as `exact`. |
+| CALLS, REFERENCES, INSTANTIATES | `candidates: int?` | Number of eligible definitions at the name lookup (issue #3165). Visibility, language and receiver rules can narrow this set. An absent count means the edge carries no such evidence. |
+| CALLS, REFERENCES, INSTANTIATES | `heuristic_kind: string?` | `unique_name` for one eligible name match, `ranked` for a choice among several. Both retain `resolution: "heuristic"`. SQL `schema_fan_out` records the count on every matching routine. Other guesses can identify a wildcard import, an unimported declaration, receiver inference, dispatch, overload fallback or a build variant without claiming a count. |
 | INHERITS, IMPLEMENTS (C#) | `resolution: string?` | `heuristic` when neither the class's namespace, an enclosing namespace, nor a `using` alias or namespace declares the base, and it was bound by a project-wide name match instead (issue #2534). Absent when scope resolved it. |
 | IMPLEMENTS, OVERRIDES (Go) | `resolution: string?` | `heuristic` when a type was matched to an interface by method names and parameter counts alone, where the go/types frontend did not analyse both (issue #2483), on the IMPLEMENTS edge and on each OVERRIDES edge the pair implies. Absent for a pair go/types proved. A `CALLS` edge from a call through the interface to such an implementation is `heuristic` too, and `cgr rename` asks for `allow_heuristic` before rewriting a declaration reached only through these edges. |
 | CALLS, INSTANTIATES | `via_param: string?` | Present when the source runs a callable it was handed (issue #2459): the parameter it invokes it through. `apply(double, 3)` in `main.py` with `f(y)` in `apply` yields `apply -[:CALLS {via_param: "f"}]-> double` located at `f(y)`, one edge per invocation, in `apply`'s own file. The text at that site is the parameter, not the callee's name; where `double` is named is the passing scope's `REFERENCES` edge. |
+| CALLS | `via: string?`, `requested_as: string?` | `via: "fixture"` marks a call pytest makes: a test or a fixture requests the fixture through a parameter, a `usefixtures` mark or `autouse`. `requested_as` is the name it is requested by, which `name=` in the decorator or an import can make another than the function's own. No source line writes such a call, so the edge has no `line` or `col`. |
 | CALLS (`dynamic` only) | `dispatch_literal: boolean?`, `unlocatable: boolean?` | `dispatch_literal: true` with `line`/`col` pointing at the `getattr(obj, "name")` argument or the registry-key literal the call went through; `unlocatable: true` when the caller's own body (nested definitions excluded) holds no such literal, or more than one, since two candidates cannot be told apart statically. |
 | CALLS, REFERENCES, INSTANTIATES | `spread_args: boolean?` | `true` when a TypeScript, JavaScript, PHP or Go call passes a number of values its written arguments do not show: `f(...xs)`, `f(...$xs)`, `f(xs...)`, a Go call whose lone argument is itself a call (`f(pair())` passes every result of `pair`), or a tagged template, which passes its strings array and one value per substitution. `arg_count` keeps what is written; absent otherwise (issue #2517). `cgr check` gives such a site no definite arity verdict. |
 | CALLS, REFERENCES, INSTANTIATES | `call_qualifier: string?` | What a Rust or C# call is written through: the last name of a Rust path (`S` in `S::m(s, 1)`, `Self`, `<S as Trait>`) or of a C# member call's left side when that name binds no local, parameter, field or property at the call (`Util` in `Util.Ext(s, 1)`), and `""` when the left side is a value (every Rust `s.m(1)`; C# `s.Ext(1)` for a parameter `s`, `"x".Ext(1)`, `this.Ext(1)`, `s?.Ext(1)`). Absent for a bare call and in other languages (issue #2517). `cgr check` reads it to count a Rust `self` or C# extension receiver only where the call passes it. |
@@ -141,6 +222,8 @@ The indexer reads repository files without running build scripts or downloading 
 A column counts bytes, not characters, so on a line with non-ASCII text before the site (an accented or Cyrillic string, a CJK comment, an emoji) it is larger than the column an editor or a Python `str` index uses. `cgr graph callers`, `callees` and `importers`, and the MCP `callers`, `callees` and `importers` tools, also return each column in characters (Unicode code points): `col_char` next to `col` and `end_col_char` next to `end_col` (issue #3162). They are worked out when the answer is read, from the file in the checkout the project was indexed from, as the indexer read it (a source declaring another encoding, a UTF-16 one and a notebook are first turned into the UTF-8 text it parsed), and are left out of a row when that file cannot be read there, when it is a Java source of a Lombok build (which the indexer may have parsed from its delombok expansion, whose columns are not the file's), or when the byte offset does not fall on a character of the line. The graph stores only the byte columns, which `cgr rename` and the other edits use.
 
 A function running a callable it was handed is the exception among the interprocedural callable-parameter flow edges listed below (issue #2459): its `CALLS` (or `INSTANTIATES`, for a class) to that callable is located at each invocation of the parameter in its own body and names the parameter in `via_param`. The rest of that flow, a function's edge to a nested closure it returns and a scope's edge to the closure a factory-alias call (`run = make(); run(cb)`) runs, has no syntactic site.
+
+`DEPENDS_ON_EXTERNAL` edges carry what the manifest declares: `version_spec: string?`, as written, and `group: string?`, the extra, the dependency group or the Cargo target (`cfg(unix)`) that names the package. The group joins the `MERGE` key too, so a package required for everyone and again in a group has one edge for each.
 
 Sites are stored as **one edge per site**: a function that calls `g` twice has two `CALLS` edges to `g`, one per call expression, and `from x import a, b` yields two `IMPORTS` edges to `x` (same statement span, different `alias`). The site properties join the write-time `MERGE` key (`line`, `col`; plus `alias` for `IMPORTS`), the same mechanism that keeps parallel `FLOWS_TO` edges apart, so re-indexing is idempotent. A query that wants callers rather than call sites should `DISTINCT` on the endpoint; a query that wants the sites reads `r.line`.
 
@@ -235,7 +318,9 @@ Which parts of the schema above an index writes is chosen per capture group. Eve
 | `calls` | ✓ | - | CALLS, REFERENCES, INSTANTIATES | Call sites, functions and classes used as values, and class instantiations. |
 | `types` | ✓ | - | IMPLEMENTS_MODULE, INHERITS, IMPLEMENTS, OVERRIDES, RETURNS, ACCEPTS | Inheritance, interface and module implementation, method overrides, and the project types a signature returns or accepts. |
 | `imports` | ✓ | - | IMPORTS, EXPORTS, EXPORTS_MODULE, DEPENDS_ON_EXTERNAL, LINKS_TO | Imports and exports between modules, the project's external package dependencies, and document links to files. |
-| `io` | - | Resource | READS_FROM, WRITES_TO, FLOWS_TO, EXPOSES, RESOLVES_TO | External resources code reads, writes or exposes (files, environment variables, network, databases, endpoints), value flow between them, and client calls resolved to the endpoints they reach. |
+| `schema` | - | Table, Column | HAS_TABLE, DEFINES_TABLE, ALTERS_TABLE, HAS_COLUMN, MAPS_TO, READS_TABLE, WRITES_TABLE, READS_COLUMN, WRITES_COLUMN, SAME_TABLE | Database tables and columns, migrations, ORM mappings and the code that reads and writes them. |
+| `deployment` | - | Service, Environment, ConfigKey | HAS_SERVICE, HAS_ENVIRONMENT, HAS_CONFIG, DEPLOYS, BUILDS, INJECTS, DEFINES_ENV, MAY_REACH | Deployment services, environments and configuration keys, with network paths and links to code that reads them. |
+| `io` | - | Resource | PUBLISHES_TO, CONSUMES_FROM, READS_FROM, WRITES_TO, FLOWS_TO, EXPOSES, RESOLVES_TO | External resources code reads, writes or exposes (files, environment variables, network, databases, endpoints, message topics), value flow between them, and client calls resolved to the endpoints they reach. |
 | `findings` | - | Pattern, CodeSmell, SecurityIssue | IMPLEMENTS_PATTERN, HAS_SMELL, HAS_VULNERABILITY | ast-grep findings on each module: design patterns, code smells and security issues. |
 | `glosses` | - | Gloss | ANNOTATES, MENTIONS | Notes agents write about definitions with the annotate MCP tool, rather than anything parsed from source. |
 | `parameters` | - | Parameter | HAS_PARAMETER, OF_TYPE | One node per declared parameter of a function or method, and the OF_TYPE edge from a parameter or field to the project type its annotation names. |
@@ -327,6 +412,15 @@ writes, exposes or calls. Its `kind` is one of:
 | CONTRACT | A codegen contract operation shared by client stubs and server implementations |
 | RPC | An RPC method a handler exposes; callers join it directly |
 | DISPATCH | A string-keyed dispatch target (a queue name, a command key); callers join it directly, or through `RESOLVES_TO` from a `key/deployment` variant of the key |
+| TOPIC | A broker and destination shared across projects. The qualified name is `resource::TOPIC::<broker>::<name>`. |
+
+`PUBLISHES_TO` and `CONSUMES_FROM` join a module, function or method to a
+TOPIC. The broker is part of its identity across projects. A queue
+`RESOLVES_TO` the source topic it is bound to. A dynamic topic can also
+resolve to the ENV key read at the site. Dynamic names never join two
+sites in a messaging report. The live index retains per-project binding
+rules in `Project._topic_bindings` to relink when another project arrives.
+See [Messaging](../guide/messaging.md).
 
 `EXPOSES` joins a handler to the ENDPOINT, RPC or DISPATCH resource it
 serves. `RESOLVES_TO` joins a client's NETWORK resource to the ENDPOINT its
@@ -334,17 +428,33 @@ literal URL matches, a client stub's RPC operation and a server's ENDPOINT
 to the CONTRACT they implement, and a `key/deployment` DISPATCH variant to
 its head key.
 
+PHP routes are part of the `io` capture group. For example, a Laravel
+`Route::get('articles/{slug}', [ArticleController::class, 'show'])` in
+`routes/api.php` exposes `GET /api/articles/{slug}` from the controller's
+`show` method. The indexer assumes Laravel's conventional `/api` mount,
+combines literal group prefixes and expands unfiltered `resource` and
+`apiResource` calls for regular plurals such as `photos`. It also reads
+Symfony `#[Route]` attributes on classes and methods, and registrations
+on locally created Slim, Lumen and Mezzio apps. Inline handlers use the
+closure or its module. Dynamic paths and unresolved controllers are skipped.
+
 ## I/O and Data-Flow Edges
 
 The `io` capture group (opt-in; excluded from the default capture set) adds the relationships that model how code touches external resources and how values move between them: the three below, and `EXPOSES` and `RESOLVES_TO` from [Resource Kinds](#resource-kinds).
 
 `READS_FROM` and `WRITES_TO` connect a callable to a `Resource` it reads from or writes to (for example `os.getenv("K")` reads the `ENV` resource, `print(x)` writes the `STDOUT` resource).
 
-`FLOWS_TO` records value flow, turning provenance questions into graph reachability. It is emitted in three shapes, distinguished by a `kind` edge property:
+For example, a JavaScript `fetch("http://server:8000/items", {method: "POST"})`
+writes to a NETWORK resource. Its `RESOLVES_TO` edge points to the
+`POST /items` ENDPOINT that a FastAPI `@app.post("/items")` handler exposes.
+An RPC client and a Go Connect handler instead meet on the RPC operation.
+
+`FLOWS_TO` records value flow, turning provenance questions into graph reachability. It is emitted in four shapes, distinguished by a `kind` edge property:
 
 - **resource → resource** (`kind = resource`): a value read from one resource reaches a write to another within a function body, e.g. `x = os.getenv("K"); print(x)` yields `Resource(ENV::K) -FLOWS_TO-> Resource(STDOUT)`.
 - **caller → callee** (`kind = arg`): a tainted local value is passed as an argument to a first-party callee. A `via` edge property names the conduit as `arg:<index>` or `kw:<name>`.
 - **callee → caller** (`kind = return`, `via = return`): a callee whose return value is tainted flows that value back to its caller. The edge terminates at the calling function, not at the assignment that received the value.
+- **handler → resource** (`kind = request`) records where an explicit FastAPI body parameter flows. Its name appears in `via`, `method` holds the verb of the request it is sent on in, if any, and `sends_body` tells whether that request's body carries it. On the sending side `via = body:POST` identifies a value in a POST body and `sends_body` on `WRITES_TO` marks a call with a payload. See the [two-project example](data-flow-edges.md#following-an-http-request-body).
 
 Taint is propagated through plain `x = y` assignments. `FLOWS_TO` is intentionally conservative in this phase: flow inside a body is tracked by an intra-procedural walk, return taint composes transitively across functions and files, and argument hand-off is one level.
 
@@ -485,6 +595,7 @@ The function- and class-defining AST node types captured per language (auto-gene
 - **Rust**: `closure_expression`, `enum_item`, `function_item`, `function_signature_item`, `impl_item`, `macro_definition`, `struct_item`, `trait_item`, `type_item`, `union_item`
 - **TypeScript (TSX)**: `abstract_class_declaration`, `arrow_function`, `class`, `class_declaration`, `enum_declaration`, `function_declaration`, `function_expression`, `function_signature`, `generator_function`, `generator_function_declaration`, `interface_declaration`, `internal_module`, `method_definition`, `type_alias_declaration`
 - **TypeScript**: `abstract_class_declaration`, `arrow_function`, `class`, `class_declaration`, `enum_declaration`, `function_declaration`, `function_expression`, `function_signature`, `generator_function`, `generator_function_declaration`, `interface_declaration`, `internal_module`, `method_definition`, `type_alias_declaration`
-- **Scala**: `class_definition`, `function_declaration`, `function_definition`, `object_definition`, `trait_definition`
+- **Scala**: `class_definition`, `function_declaration`, `function_definition`, `given_definition`, `object_definition`, `trait_definition`
 - **SQL (PostgreSQL)**: `create_function`
+- **SystemVerilog**: `class_constructor_declaration`, `class_declaration`, `function_declaration`, `interface_ansi_header`, `interface_declaration`, `interface_nonansi_header`, `module_ansi_header`, `module_declaration`, `module_nonansi_header`, `package_declaration`, `program_ansi_header`, `program_declaration`, `program_nonansi_header`, `task_declaration`
 <!-- /SECTION:language_mappings -->

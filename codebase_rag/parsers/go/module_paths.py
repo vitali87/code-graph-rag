@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from loguru import logger
 
@@ -29,6 +29,15 @@ def _module_directive(gomod: Path) -> str | None:
     return None
 
 
+def module_folder_kept(rel_dir: PurePath) -> bool:
+    """Whether the module discovery keeps a go.mod in the folder at `rel_dir`
+    from the repository's root: not one the walk leaves out for its name,
+    whose path would reach the import map, which cannot store it (#3722)."""
+    return not any(
+        part in cs.IGNORE_PATTERNS or not is_utf8_name(part) for part in rel_dir.parts
+    )
+
+
 def discover_go_module_paths(repo_path: Path) -> list[tuple[str, str, Path]]:
     # Go import paths are module-path-prefixed (github.com/acme/tool/pkg), so no
     # local import matches a repo-relative qn directly. Map every go.mod module
@@ -40,12 +49,7 @@ def discover_go_module_paths(repo_path: Path) -> list[tuple[str, str, Path]]:
     mappings: list[tuple[str, str, Path]] = []
     for gomod in rglob_files(repo_path, cs.DEP_FILE_GOMOD):
         rel_dir = gomod.parent.relative_to(repo_path)
-        # A folder the walk leaves out for its name holds no module either:
-        # its path would reach the import map, which cannot store it (#3722).
-        if any(
-            part in cs.IGNORE_PATTERNS or not is_utf8_name(part)
-            for part in rel_dir.parts
-        ):
+        if not module_folder_kept(rel_dir):
             continue
         if module_path := _module_directive(gomod):
             dotted = (

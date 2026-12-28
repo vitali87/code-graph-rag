@@ -32,9 +32,11 @@ REFERENCE_ENV = {
     "GRAPH_BACKEND": "sqlite",
     "CGR_SKIP_EMBEDDINGS": "true",
     "CPP_FRONTEND": "treesitter",
+    "DART_FRONTEND": "treesitter",
     "CSHARP_FRONTEND": "treesitter",
     "GO_FRONTEND": "treesitter",
     "JAVA_FRONTEND": "heuristic",
+    "LUA_FRONTEND": "heuristic",
     "PHP_FRONTEND": "treesitter",
     "TS_FRONTEND": "treesitter",
     "PYTHON_FRONTEND": "heuristic",
@@ -57,9 +59,9 @@ REFERENCE_JSON_SEPARATORS = (",", ":")
 REFERENCE_ONLY_EXPECTED = "- {line}"
 REFERENCE_ONLY_ACTUAL = "+ {line}"
 
-# Languages with no repository of their own yet: TSX is the TypeScript
-# grammar's JSX dialect, and the SQL indexer reads only stored routines,
-# which none of the small repositories chosen so far has.
+# Languages no pinned repository is mainly in: TSX is the TypeScript
+# grammar's JSX dialect, and the SQL indexer reads only stored routines.
+# react-native-localize and open-location-code have some of each.
 REFERENCE_EXEMPT_LANGUAGES = frozenset({"tsx", "sql"})
 
 # What the install could parse when the graphs were recorded, kept beside

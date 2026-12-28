@@ -9,13 +9,10 @@ instead.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.tools.codebase_query import (
-    create_query_tool,
     requires_project_evidence,
     unscopeable_message,
 )
@@ -122,23 +119,3 @@ def test_adding_the_predicate_the_refusal_names_makes_the_query_pass() -> None:
     )
 
     assert requires_project_evidence(fixed, ALPHA)
-
-
-@pytest.mark.asyncio
-async def test_the_scoped_tool_returns_the_named_refusal() -> None:
-    cypher_gen = MagicMock()
-
-    async def _generate(_query: str) -> str:
-        return MOST_CALLED
-
-    cypher_gen.generate = _generate
-    ingestor = MagicMock()
-
-    tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
-    result = await tool.function("which functions have the most callers")
-
-    assert result.results == []
-    assert result.error == result.summary
-    assert "`caller`" in result.summary
-    assert "returns no qualified name" not in result.summary
-    ingestor.fetch_all.assert_not_called()

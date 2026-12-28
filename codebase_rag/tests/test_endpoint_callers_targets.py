@@ -155,9 +155,7 @@ def registry(tmp_path: Path) -> MCPToolsRegistry:
     ingestor.fetch_all = MagicMock(side_effect=FakeGraph())
     ingestor.list_projects.return_value = [P]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        return MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        return MCPToolsRegistry(project_root=str(tmp_path), ingestor=ingestor)
 
 
 async def test_the_mcp_tool_answers_the_documented_form(

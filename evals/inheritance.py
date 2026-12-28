@@ -660,10 +660,36 @@ def main(
     language: Annotated[
         ec.InheritanceLanguage, typer.Option(help=ec.INHERITANCE_LANGUAGE_HELP)
     ] = ec.InheritanceLanguage.PYTHON,
+    resolved: Annotated[
+        bool,
+        typer.Option(
+            "--resolved",
+            help="Grade compiler-resolved bases and overrides for TS, Java or C#. Go always grades interface satisfaction.",
+        ),
+    ] = False,
 ) -> None:
     target = target.resolve()
     project = project_name or target.name
     logger.info(ls.INHERITANCE_TARGET.format(target=target, project=project))
+
+    if language == ec.InheritanceLanguage.GO or (
+        resolved and language != ec.InheritanceLanguage.PYTHON
+    ):
+        from .resolved_edges import INHERITANCE_METRICS, grade
+
+        if language == ec.InheritanceLanguage.CPP:
+            logger.error(ls.RESOLVED_UNSUPPORTED, language=language)
+            raise typer.Exit(code=1)
+        grade(
+            ec.ResolvedLanguage(language.value),
+            target,
+            project,
+            out_dir,
+            INHERITANCE_METRICS,
+            ec.INHERITANCE_SCORES_FILENAME,
+            ec.INHERITANCE_DIFF_FILENAME,
+        )
+        return
 
     arm = _located_arms().get(language)
     if arm is None:

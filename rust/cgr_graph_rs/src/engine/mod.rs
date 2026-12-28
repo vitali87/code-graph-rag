@@ -29,6 +29,7 @@
 pub mod discover;
 pub mod go;
 pub mod ignore;
+pub mod js_ts;
 mod lstat;
 pub mod merge;
 #[cfg(feature = "python")]
@@ -64,7 +65,8 @@ const POOLED_FROM: usize = 16;
 pub struct Engine {
     pool: ThreadPool,
     /// `POOLED_FROM`, or 0 for an engine that pools every batch, which
-    /// tests hold the calling thread's results to.
+    /// the tests and the JS/TS fuzz target hold the calling thread's results
+    /// to.
     pooled_from: usize,
 }
 
@@ -85,9 +87,9 @@ impl Engine {
         })
     }
 
-    /// An engine that hands every batch to the pool, whatever its size.
-    #[cfg(test)]
-    pub(crate) fn always_pooled(threads: usize) -> Result<Engine, ThreadPoolBuildError> {
+    /// An engine that hands every batch to the pool, whatever its size, so
+    /// a few files still take the path a repository's many do.
+    pub fn always_pooled(threads: usize) -> Result<Engine, ThreadPoolBuildError> {
         Ok(Engine {
             pooled_from: 0,
             ..Engine::new(threads)?

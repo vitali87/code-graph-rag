@@ -179,3 +179,185 @@ def local_class(value):
 """,
     )
     assert calls == {("dotted", "Store.get", "exact")}
+
+
+def test_a_narrowed_receiver_reaches_a_stored_callback(temp_repo: Path) -> None:
+    # Review of PR 4220: the class has no method of that name, but keeps a
+    # callback under it.
+    (temp_repo / "hooks.py").write_text(
+        """class Hook:
+    def __init__(self, handler):
+        self.handler = handler
+
+def target(): pass
+def consume(obj):
+    if isinstance(obj, Hook):
+        obj.handler()
+def run(): consume(Hook(target))
+""",
+        encoding="utf-8",
+    )
+    graph = MagicMock()
+    create_and_run_updater(temp_repo, graph, skip_if_missing="python")
+    module = f"{temp_repo.name}.hooks"
+    assert (f"{module}.consume", f"{module}.target") in {
+        (edge.args[0][2], edge.args[2][2]) for edge in get_relationships(graph, "CALLS")
+    }
+
+
+def test_the_innermost_clause_binds_a_comprehension_receiver(temp_repo: Path) -> None:
+    calls = _calls(
+        temp_repo,
+        """from store import Store, Cache
+
+def replaced(stores: list[Store], caches: list[Cache]):
+    return [s.get(0) for _, s in enumerate(stores) for s in caches]
+def reversed_order(stores: list[Store], caches: list[Cache]):
+    return [s.get(0) for s in caches for _, s in enumerate(stores)]
+def hidden(stores: list[Store], unknown):
+    return [s.get(0) for stores in unknown for _, s in enumerate(stores)]
+def parameter(stores: list[Store]):
+    return [(lambda s: s.get(0)) for _, s in enumerate(stores)]
+def captured(stores: list[Store]):
+    return [(lambda: s.get(0)) for _, s in enumerate(stores)]
+""",
+    )
+    assert calls == {
+        ("replaced", "Cache.get", "exact"),
+        ("reversed_order", "Store.get", "exact"),
+        ("captured", "Store.get", "exact"),
+    }
+
+
+def test_a_replaced_container_gives_its_new_element(temp_repo: Path) -> None:
+    calls = _calls(
+        temp_repo,
+        """from store import Store, Cache
+
+def copied(items: list[Store], caches: list[Cache]):
+    items = caches
+    first = items[0]
+    first.get(0)
+def direct(items: list[Store], caches: list[Cache]):
+    items = caches
+    items[0].get(0)
+def looped(items: list[Store], caches: list[Cache]):
+    items = caches
+    for _, item in enumerate(items):
+        item.get(0)
+def before(items: list[Store], caches: list[Cache]):
+    items[0].get(0)
+    items = caches
+def either(items: list[Store], caches: list[Cache], swap):
+    if swap:
+        items = caches
+    items[0].get(0)
+def annotated(raw):
+    items: list[Store] = raw
+    items[0].get(0)
+def foreign(items: list[Store], load):
+    items = load()
+    items[0].get(0)
+""",
+    )
+    assert calls == {
+        ("copied", "Cache.get", "exact"),
+        ("direct", "Cache.get", "exact"),
+        ("looped", "Cache.get", "exact"),
+        ("before", "Store.get", "exact"),
+        ("annotated", "Store.get", "exact"),
+    }
+
+
+def test_a_class_passed_as_an_argument_is_not_the_import(temp_repo: Path) -> None:
+    calls = _calls(
+        temp_repo,
+        """from typing import cast
+from store import Store
+
+def tested(value, Store):
+    if isinstance(value, Store):
+        value.get(0)
+def converted(value, Store):
+    return cast(Store, value).get(0)
+def imported(value):
+    if isinstance(value, Store):
+        value.get(0)
+""",
+    )
+    assert calls == {("imported", "Store.get", "exact")}
+
+
+def test_an_unknown_earlier_base_may_define_the_method(temp_repo: Path) -> None:
+    calls = _calls(
+        temp_repo,
+        """import vendor
+from store import Store
+
+class Combined(dict, Store): pass
+class Foreign(vendor.Base, Store): pass
+class Ordered(Store, dict): pass
+
+def builtin(value):
+    if isinstance(value, Combined):
+        value.get(0)
+def unknown(value):
+    if isinstance(value, Foreign):
+        value.get(0)
+def known(value):
+    if isinstance(value, Ordered):
+        value.get(0)
+""",
+    )
+    assert calls == {("known", "Store.get", "exact")}
+
+
+def test_only_a_standard_mapping_gives_its_value_type(temp_repo: Path) -> None:
+    (temp_repo / "own.py").write_text(
+        "class Mapping:\n    def __getitem__(self, key): return key\n",
+        encoding="utf-8",
+    )
+    calls = _calls(
+        temp_repo,
+        """import collections.abc
+from own import Mapping
+from store import Store
+
+def own(items: Mapping[str, Store], key):
+    first = items[key]
+    first.get(0)
+def own_values(items: Mapping[str, Store]):
+    for item in items.values():
+        item.get(0)
+def standard(items: collections.abc.Mapping[str, Store], key):
+    first = items[key]
+    first.get(0)
+""",
+    )
+    assert calls == {("standard", "Store.get", "exact")}
+
+
+def test_a_module_may_replace_a_builtin(temp_repo: Path) -> None:
+    calls = _calls(
+        temp_repo,
+        """from typing import cast
+from store import Store
+
+class Predicate:
+    def __call__(self, value, typ): return True
+
+isinstance = Predicate()
+enumerate = Predicate()
+cast = Predicate()
+
+def tested(value):
+    if isinstance(value, Store):
+        value.get(0)
+def listed(items: list[Store]):
+    for _, item in enumerate(items):
+        item.get(0)
+def converted(value):
+    return cast(Store, value).get(0)
+""",
+    )
+    assert calls == set()

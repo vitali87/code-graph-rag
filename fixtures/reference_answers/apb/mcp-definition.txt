@@ -1,0 +1,17 @@
+> tools/call definition {"qualified_name": "apb.src.apb_test.apb_test.apb_driver.read"}
+isError: false
+--- text
+{
+  "label": "Method",
+  "qualified_name": "apb.src.apb_test.apb_test.apb_driver.read",
+  "path": "src/apb_test.sv",
+  "start_line": 83,
+  "end_line": 108,
+  "start_col": 4,
+  "name_line": 83,
+  "decorators": [],
+  "name": "read",
+  "docstring": null,
+  "source": "task read(\n      input  addr_t addr,\n      output data_t data,\n      output logic  err\n    );\n      while (!lock.try_get()) begin\n        cycle_end();\n      end\n      apb.paddr   <= #TA addr;\n      apb.pwrite  <= #TA 1'b0;\n      apb.psel    <= #TA 1'b1;\n      cycle_end();\n      apb.penable <= #TA 1'b1;\n      cycle_start();\n      while (!apb.pready) begin\n        cycle_end();\n        cycle_start();\n      end\n      data  = apb.prdata;\n      err   = apb.pslverr;\n      cycle_end();\n      apb.paddr   <= #TA '0;\n      apb.psel    <= #TA 1'b0;\n      apb.penable <= #TA 1'b0;\n      lock.put();\n    endtask",
+  "found": true
+}

@@ -68,6 +68,14 @@ update. A file that keeps changing is still applied after `--max-wait` seconds
 cgr watch --repo-path /path/to/your/repo --debounce 2 --max-wait 10
 ```
 
+With Go on the Rust engine, a Go file can change again between the moment the
+update reads it and the moment the engine reads it. The update then leaves that
+file's package, and the packages that import it, as the graph held them, and
+the watcher tries the file again: first after the debounce (at least a
+second), then after twice as long each time, up to `--max-wait`, five times
+in all. After that the next sync re-reads it. A save in the meantime replaces
+the retry.
+
 ## Multi-Terminal Workflow
 
 `cgr watch` resolves the repository and names the project exactly as
@@ -114,9 +122,11 @@ still going, even one from another checkout under the same project name, keeps
 its marker, and so does a run on another machine or in another container. A
 marker an older release wrote names no process, so it stays too. The check
 needs a machine whose processes cannot be mistaken for another machine's:
-Linux, where the boot id and the pid namespace tell them apart. On macOS and
-Windows, which name the machine by its hostname alone, such a marker stays,
-as it did before.
+Linux, where the boot id and the pid namespace tell them apart, or macOS,
+where the boot session does. A marker left before the machine restarted is
+taken off only on a Mac, whose hardware id outlives the restart, and not in a
+macOS virtual machine, whose id a clone shares. On Windows, which names the
+machine by its hostname alone, every such marker stays.
 
 ### One sync of a checkout at a time
 

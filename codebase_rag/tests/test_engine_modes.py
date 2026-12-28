@@ -90,7 +90,7 @@ def test_own(own_selection, tmp_path):
 CHILD_RUST_DEFAULT = (
     "Index engine: this build cannot index python, javascript, typescript, "
     "tsx, rust, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia, "
-    "lean on Rust, so they index on Python"
+    "lean, systemverilog on Rust, so they index on Python"
 )
 
 # Indexes a small Go repository into an embedded graph, as a test of the

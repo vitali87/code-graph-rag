@@ -170,3 +170,18 @@ def use():
         ("src.ns.tools.first.run", "exact"),
         ("src.ns.tools.second.run", "exact"),
     }
+
+
+def test_a_submodule_named_after_its_package_does_not_take_its_calls(
+    temp_repo: Path,
+) -> None:
+    # Review of PR 4219.
+    (temp_repo / "pkg").mkdir()
+    (temp_repo / "pkg/pkg.py").write_text("def top(): return 9\n", encoding="utf-8")
+    graph = _index(
+        temp_repo,
+        """import pkg.a
+def use(): return pkg.top()
+""",
+    )
+    assert _calls(graph, temp_repo) == {("pkg.top", "exact")}

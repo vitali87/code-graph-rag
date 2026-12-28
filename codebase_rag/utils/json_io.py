@@ -11,13 +11,18 @@ handling and aborted the whole index run (#2261). Raising
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import tempfile
+from pathlib import Path
 from typing import IO
 
+from .. import constants as cs
 from .. import exceptions as ex
 from ..types_defs import JsonValue
 
-__all__ = ["load_json", "loads_json", "strip_jsonc"]
+__all__ = ["load_json", "loads_json", "replace_json", "strip_jsonc"]
 
 
 def loads_json(text: str) -> JsonValue:
@@ -29,6 +34,22 @@ def loads_json(text: str) -> JsonValue:
 
 def load_json(stream: IO[str]) -> JsonValue:
     return loads_json(stream.read())
+
+
+def replace_json(path: Path, value: object) -> None:
+    """Write `value` to `path` whole, through a sibling replaced into place,
+    so a reader sees the previous file or this one, never part of one."""
+    handle, name = tempfile.mkstemp(
+        dir=path.parent, prefix=f"{path.name}.", suffix=cs.TMP_EXTENSION
+    )
+    temp = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding=cs.ENCODING_UTF8) as out:
+            json.dump(value, out, indent=cs.JSON_INDENT)
+        os.replace(temp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)
 
 
 def strip_jsonc(text: str) -> str:

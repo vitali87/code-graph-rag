@@ -179,6 +179,14 @@ def test_endpoint_queries_cypher_scoping_and_schema_docs() -> None:
         for line in table.splitlines()
         if line.startswith("| ")
     }
+    relationships = doc.split("<!-- SECTION:relationship_schemas -->", 1)[1].split(
+        "<!-- /SECTION:relationship_schemas -->", 1
+    )[0]
+    assert {
+        line.split("|")[2].strip().split()[0]
+        for line in relationships.splitlines()
+        if line.startswith("| ") and not line.startswith("| Source |")
+    } == {relationship.value for relationship in cs.RelationshipType}
     documented.discard("Kind")
     assert documented == {kind.value for kind in ResourceKind}
     for rel in (
@@ -193,9 +201,7 @@ async def test_mcp_endpoint_tools_schemas_and_project_guard(tmp_path: Path) -> N
     ingestor = MagicMock()
     ingestor.list_projects.return_value = [P]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        registry = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        registry = MCPToolsRegistry(project_root=str(tmp_path), ingestor=ingestor)
     schemas = {s.name: s for s in registry.get_tool_schemas()}
     for name in (
         cs.MCPToolName.ENDPOINTS,

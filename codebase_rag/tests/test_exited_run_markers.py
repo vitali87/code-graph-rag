@@ -33,7 +33,9 @@ from codebase_rag.utils.process_owner import process_host
 
 @pytest.fixture(autouse=True)
 def _identified_process_table() -> Iterator[None]:
-    with patch("codebase_rag.sync_guard.process_table_identified", return_value=True):
+    with patch(
+        "codebase_rag.utils.process_owner.process_table_identified", return_value=True
+    ):
         yield
 
 

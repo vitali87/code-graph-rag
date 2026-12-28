@@ -25,9 +25,7 @@ from codebase_rag.types_defs import MCPInputSchema
 @pytest.fixture
 def reingest_schema(tmp_path: Path) -> MCPInputSchema:
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        registry = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
+        registry = MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
     schemas = {s.name: s for s in registry.get_tool_schemas()}
     return schemas[cs.MCPToolName.REINGEST].inputSchema
 

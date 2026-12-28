@@ -1,0 +1,15 @@
+[
+  {"name": "stats", "cli": ["stats", "--project", "rtoml"]},
+  {"name": "graph-resolve", "cli": ["graph", "resolve", "deserialize", "--project", "rtoml"]},
+  {"name": "graph-callers", "cli": ["graph", "callers", "rtoml.python.rtoml.loads", "--project", "rtoml"]},
+  {"name": "graph-definition", "cli": ["graph", "definition", "rtoml.python.rtoml._rtoml.deserialize", "--project", "rtoml", "--repo-path", "<root>"]},
+  {"name": "graph-definition-other-language", "cli": ["graph", "definition", "rtoml.src.lib.deserialize", "--project", "rtoml", "--repo-path", "<root>"]},
+  {"name": "graph-callers-unknown-target", "cli": ["graph", "callers", "rtoml.no_such_function", "--project", "rtoml"]},
+  {"name": "dead-code", "cli": ["dead-code", "--project", "rtoml"]},
+  {"name": "mcp-resolve", "tool": "resolve", "arguments": {"target": "deserialize"}},
+  {"name": "mcp-callees", "tool": "callees", "arguments": {"qualified_name": "rtoml.src.lib.deserialize"}},
+  {"name": "mcp-context", "tool": "context", "arguments": {"target": "rtoml.src.lib.deserialize", "budget_tokens": 1500}},
+  {"name": "mcp-find-duplicate-code", "tool": "find_duplicate_code"},
+  {"name": "mcp-structural-search", "tool": "structural_search", "arguments": {"pattern": "_rtoml.deserialize($$$ARGS)", "language": "python"}},
+  {"name": "mcp-list-directory", "tool": "list_directory", "arguments": {"directory_path": "src"}}
+]

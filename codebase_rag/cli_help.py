@@ -6,7 +6,6 @@ class CLICommandName(StrEnum):
     INDEX = "index"
     WATCH = "watch"
     EXPORT = "export"
-    OPTIMIZE = "optimize"
     MCP_SERVER = "mcp-server"
     GRAPH_LOADER = "graph-loader"
     LANGUAGE = "language"
@@ -20,6 +19,10 @@ class CLICommandName(StrEnum):
     WORKSPACE = "workspace"
     TRACE = "trace"
     EDITS = "edits"
+    CONFIG = "config"
+    TOPICS = "topics"
+    TOPOLOGY = "topology"
+    SCHEMA = "schema"
     GRAPH = "graph"
     CHECK = "check"
     RENAME = "rename"
@@ -41,7 +44,7 @@ class CLICommandName(StrEnum):
 
 APP_DESCRIPTION = (
     "Analyse source code with Tree-sitter, store its structure in a shared "
-    "knowledge graph, and query it in natural language."
+    "knowledge graph, and query or edit it through the CLI and MCP server."
 )
 APP_EPILOG = "Run 'cgr help COMMAND' for details about a command."
 
@@ -50,11 +53,10 @@ PANEL_GRAPH = "Build and inspect the graph"
 PANEL_MANAGE = "Manage cgr"
 PANEL_HELP = "Help"
 
-CMD_START = "Open the code assistant for a repository or workspace"
+CMD_START = "Sync or clean the shared knowledge graph for a repository or workspace"
 CMD_INDEX = "Write an offline protobuf index for a repository"
 CMD_WATCH = "Keep a repository's graph in sync while you edit it"
 CMD_EXPORT = "Export the shared graph, or chosen projects, to JSON"
-CMD_OPTIMIZE = "Run a language-focused code optimisation session"
 CMD_MCP_SERVER = "Serve cgr tools over stdio or HTTP"
 CMD_GRAPH_LOADER = "Summarise an exported graph JSON file"
 CMD_LANGUAGE = "Manage language grammars and parser metadata"
@@ -127,6 +129,39 @@ HELP_EDITS_REPO_PATH = (
     "Repository whose edit history to use (default: current directory)."
 )
 HELP_EDITS_DIFF = "Print each transaction's unified diff."
+CMD_CONFIG = "Find missing or unused configuration and trace keys to readers."
+CMD_TOPICS = "List message topics and counts of publish and consume sites by project."
+HELP_TOPICS_DEAD = (
+    "Show destinations with no indexed publishers or no indexed consumers."
+)
+HELP_TOPICS_IMPACT = "Follow message deliveries from this topic to downstream handlers."
+CMD_TOPOLOGY = "Compare declared service paths with observed requests."
+HELP_CONFIG_JSON = "Print the report as JSON."
+HELP_CONFIG_DOT = "Print the service graph in Graphviz DOT format."
+HELP_CONFIG_ENVIRONMENT = "Only report reads in this environment."
+HELP_CONFIG_UNRESOLVED = (
+    "Find environment reads without a definition for that deployment."
+)
+HELP_CONFIG_STRICT = "Exit with status 1 for unresolved variables."
+HELP_CONFIG_UNUSED = "Find keys with no indexed reads."
+HELP_CONFIG_SECRET = "Only show unused Kubernetes Secret keys."
+HELP_CONFIG_DOCKERFILE = "Only show unused Dockerfile keys."
+HELP_CONFIG_IMPACT = "Find definitions, services, readers and HTTP handlers for KEY."
+CMD_SCHEMA = (
+    "Find database columns, their readers and writers, migration risks and ORM drift."
+)
+HELP_SCHEMA_JSON = "Print the full report as JSON."
+HELP_SCHEMA_UNUSED = (
+    "Show only columns with no known reads, including written-only columns."
+)
+HELP_SCHEMA_WRITTEN = "Show only columns with writes and no known reads."
+HELP_SCHEMA_STRICT = "Exit with status 1 if an affected column has readers or writers."
+HELP_SCHEMA_COLUMNS = "Count reads and writes of columns in the current schema."
+HELP_SCHEMA_IMPACT = "List readers, writers and upstream handlers of TABLE.COLUMN."
+HELP_SCHEMA_MIGRATION = (
+    "Check drops, renames and type changes in PATH or an inclusive FIRST..LAST range."
+)
+HELP_SCHEMA_DRIFT = "Compare ORM fields to the head of the migration or DDL schema."
 CMD_GRAPH = "Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM."
 CMD_GRAPH_GROUP = CMD_GRAPH
 CMD_GRAPH_RESOLVE = "Resolve a name, dotted suffix, or path:line to qualified names."
@@ -178,7 +213,7 @@ HELP_GRAPH_THROUGH_REEXPORTS = (
 )
 CMD_CHECK = (
     "Report the structural delta of the working tree against a git ref: "
-    "dangling callers and importers, arity findings, new duplicates, new "
+    "dangling callers and importers, endpoint changes, arity findings, new duplicates, new "
     "import cycles, tests reaching the edited symbols."
 )
 EXAMPLES_CHECK = (
@@ -192,7 +227,8 @@ HELP_CHECK_FAIL_ON_FOUND = (
     "Exit with status 1 when the delta reports dangling callers, dangling "
     "importers, calls with too many arguments, too few for a required "
     "parameter or a keyword the callee does not accept, calls to a Python def "
-    "that turned async or back, new duplicates or new import cycles. A "
+    "that turned async or back, remote callers broken by a changed route, "
+    "new duplicates or new import cycles. A "
     "possibly_missing site is reported but does not fail the check."
 )
 HELP_CHECK_ISOLATED = (
@@ -209,10 +245,15 @@ CMD_RENAME = (
 )
 EXAMPLES_RENAME = (
     "Examples:\n  cgr rename myproj.pkg.util.helper assist --dry-run\n"
+    "  cgr rename myproj.pkg.Invoice.release publish --allow-unique-heuristic --dry-run\n"
     "  cgr rename myproj.pkg.Store.get fetch --allow-heuristic"
 )
 HELP_RENAME_QN = "Qualified name of the definition to rename."
 HELP_RENAME_NEW_NAME = "The new identifier."
+HELP_RENAME_ALLOW_UNIQUE_HEURISTIC = (
+    "Also rewrite heuristic sites where the resolver found just one eligible "
+    "name match. Ranked guesses and unplanned occurrences still refuse."
+)
 HELP_RENAME_ALLOW_HEURISTIC = (
     "Rewrite through heuristic, overload and trace-only sites, and through "
     "occurrences of the old name the graph has no site for, as well."
@@ -387,9 +428,9 @@ CMD_STATUS = "Show stack state and the last sync time for each project"
 
 EXAMPLES_START = (
     "EXAMPLES\n\n"
-    "  cgr start --repo-path ./my-repo\n\n"
-    "  cgr start --workspace backend\n\n"
-    '  cgr start --ask-agent "Where is authentication handled?"'
+    "  cgr start --update-graph --repo-path ./my-repo\n\n"
+    "  cgr start --update-graph --workspace backend\n\n"
+    "  cgr start --clean --update-graph --repo-path ./my-repo"
 )
 EXAMPLES_INDEX = "EXAMPLE\n\n  cgr index --repo-path ./my-repo -o ./index-out"
 EXAMPLES_WATCH = (
@@ -405,7 +446,6 @@ EXAMPLES_EXPORT = (
     "  cgr export -o this-repo.json --repo-path .\n\n"
     "  cgr export -o shop.json --workspace shop"
 )
-EXAMPLES_OPTIMIZE = "EXAMPLE\n\n  cgr optimize python --repo-path ./my-repo"
 EXAMPLES_MCP_SERVER = (
     "EXAMPLES\n\n  cgr mcp-server\n\n  cgr mcp-server --transport http --port 8080"
 )
@@ -599,33 +639,24 @@ HELP_DAEMON_LOGS_SERVICE = (
     "Show only SERVICE logs (memgraph, qdrant, or lab). By default, show all services."
 )
 HELP_NO_START_STACK = "Do not start the shared stack automatically."
-HELP_NO_SYNC = "Do not synchronise the graph before starting the assistant."
 HELP_NO_EMBEDDINGS = (
     "Do not generate semantic embeddings during sync. Graph nodes and relationships "
     "are still updated. Equivalent env: CGR_SKIP_EMBEDDINGS=1."
 )
-HELP_PROJECTS = (
-    "Limit queries to comma-separated project names. Overrides --project-name; "
-    "defaults to the selected repository or workspace."
-)
-HELP_WORKSPACE = "Query every project defined in workspace NAME."
+HELP_WORKSPACE = "Sync every project defined in workspace NAME."
 
 HELP_BATCH_SIZE = "Flush to Memgraph after this many buffered nodes or relationships."
 HELP_MEMGRAPH_HOST = "Memgraph host."
 HELP_MEMGRAPH_PORT = "Memgraph port."
-HELP_ORCHESTRATOR = (
-    "Model for the planning assistant, in provider:model form "
-    "(for example openai:gpt-5.6-terra or ollama:qwen2.5-coder)."
-)
-HELP_CYPHER_MODEL = "Model used to generate Cypher, in provider:model form."
-HELP_NO_CONFIRM = "Skip edit confirmation prompts."
-HELP_NO_INSTRUCTIONS = (
-    "Do not load ~/.cgr.md or <repo>/.cgr.md into the session prompt."
-)
 
-HELP_REPO_PATH_RETRIEVAL = "Repository to open. Defaults to the current directory."
+HELP_REPO_PATH_RETRIEVAL = (
+    "Repository to sync or clean. Defaults to the current directory."
+)
+HELP_PROJECT_NAME_INDEX = (
+    "Project prefix for this snapshot. Defaults to the repository name from "
+    "the Git origin, then the directory name. Use the same name for both sides of a diff."
+)
 HELP_REPO_PATH_INDEX = "Repository to index. Defaults to the current directory."
-HELP_REPO_PATH_OPTIMIZE = "Repository to optimise. Defaults to the current directory."
 HELP_REPO_PATH_WATCH = "Repository to watch. Defaults to the current directory."
 HELP_PROJECT_NAME_WATCH = (
     "Project name to store in the graph. Defaults to the name "
@@ -644,14 +675,13 @@ HELP_MAX_WAIT = (
     "anyway. Raised to --debounce when lower."
 )
 
+HELP_FAIL_ON_CALL_ERRORS = (
+    "Exit 1 after sync if call analysis failed in any file. "
+    "The next sync retries those files even without edits."
+)
 HELP_UPDATE_GRAPH = (
-    "Parse the repository, sync its graph, then exit without starting the "
-    "assistant (cgr start already syncs before it starts), so it cannot be "
-    "combined with --ask-agent, --output-format json or --projects. With "
-    "--workspace, sync each of the workspace's repositories instead, then "
-    "start the assistant scoped to the workspace, which takes --ask-agent, "
-    "--output-format and --projects as usual. Cannot be combined with "
-    "--no-sync in either case."
+    "Parse the repository and sync its graph (with --workspace, sync every "
+    "repository in the workspace instead)."
 )
 HELP_CLEAN_DB = (
     "DESTRUCTIVE: Delete every project from the shared graph and clear the selected "
@@ -683,8 +713,6 @@ HELP_EXPORT_REPO_PATH = (
 )
 HELP_OUTPUT_PROTO_DIR = "Write protobuf index files under DIRECTORY."
 HELP_SPLIT_INDEX = "Write separate nodes.bin and relationships.bin files."
-HELP_LANGUAGE_ARG = "Language to optimise, such as python, java, javascript, or cpp."
-HELP_REFERENCE_DOC = "Reference document to use during optimisation."
 HELP_GRAPH_FILE = "Exported graph JSON file to load."
 HELP_EXPORTED_GRAPH_FILE = "Path to the exported_graph.json file."
 
@@ -725,15 +753,11 @@ HELP_CAPTURE = (
     "unknown group or type is an error."
 )
 
-HELP_ASK_AGENT = "Ask one question, write the answer to stdout, and exit."
-
-HELP_QUERY_OUTPUT_FORMAT = "Format --ask-agent output as table or json."
-
 HELP_MCP_TRANSPORT = "Transport to serve: stdio or http."
 HELP_MCP_HTTP_HOST = "HTTP bind host. Used only with --transport http."
 HELP_MCP_HTTP_PORT = "HTTP bind port. Used only with --transport http."
 HELP_MCP_READ_ONLY = (
-    "Serve only the tools that read (graph queries, file reads, ask_agent); "
+    "Serve only the tools that read (graph queries, file reads, search); "
     "write_file, the edit tools, indexing, annotate and the delete tools are "
     "neither listed nor run. Also set by MCP_READ_ONLY=true."
 )
@@ -798,10 +822,12 @@ HELP_DEADCODE_ENDPOINT_ROOTS = (
     "through that call. Endpoints are recorded only by the io capture group: "
     "index the project with --capture io first, or the command refuses."
 )
-HELP_DEADCODE_MIN_RESOLUTION = (
-    "Ignore call edges below this confidence when deciding liveness: "
-    "heuristic < overload < exact < trace_confirmed (dynamic counts as confirmed)."
+HELP_GRAPH_MIN_RESOLUTION = (
+    "Ignore weaker edges at every hop. In order of confidence, heuristic < "
+    "unique_name < overload < exact < trace_confirmed (dynamic counts as confirmed). "
+    "unique_name requires one recorded name match for a heuristic to pass."
 )
+HELP_DEADCODE_MIN_RESOLUTION = HELP_GRAPH_MIN_RESOLUTION
 HELP_DEADCODE_FAIL_ON_FOUND = (
     "Exit with status 1 when any candidate is found. Useful in CI."
 )
@@ -811,9 +837,19 @@ HELP_DEADCODE_PUBLIC_ROOTS = (
     "--no-public-roots, for an application or service, a symbol is a root "
     "only as an entry point, test, decorated handler or runtime hook, so "
     "unused public code is reported. Symbols in structural-tier languages "
-    "stay roots, having no call graph."
+    "stay roots because call coverage is incomplete."
 )
 
+HELP_INCLUDE_GENERATED = (
+    "Report symbols in generated files, or leave them out. They are left out "
+    "by default, except with --fail-on-found, where a file's own banner must "
+    "not decide whether the gate passes."
+)
+HELP_CHECK_INCLUDE_GENERATED = (
+    "Compare generated files too when checking for new duplicates, or leave "
+    "them out. They are left out by default, except with --fail-on-found, "
+    "where a file's own banner must not decide whether the gate passes."
+)
 HELP_DUPLICATES_THRESHOLD = (
     "Minimum branch-overlap similarity for a near-duplicate pair, 0-1."
 )
@@ -859,7 +895,6 @@ CMD_DIFF_INDEX = "Structural diff between two protobuf index snapshots"
 
 CLI_COMMANDS: dict[CLICommandName, str] = {
     CLICommandName.START: CMD_START,
-    CLICommandName.OPTIMIZE: CMD_OPTIMIZE,
     CLICommandName.MCP_SERVER: CMD_MCP_SERVER,
     CLICommandName.INDEX: CMD_INDEX,
     CLICommandName.WATCH: CMD_WATCH,
@@ -874,6 +909,10 @@ CLI_COMMANDS: dict[CLICommandName, str] = {
     CLICommandName.DAEMON: CMD_DAEMON,
     CLICommandName.TRACE: CMD_TRACE,
     CLICommandName.EDITS: CMD_EDITS,
+    CLICommandName.CONFIG: CMD_CONFIG,
+    CLICommandName.TOPICS: CMD_TOPICS,
+    CLICommandName.TOPOLOGY: CMD_TOPOLOGY,
+    CLICommandName.SCHEMA: CMD_SCHEMA,
     CLICommandName.GRAPH: CMD_GRAPH,
     CLICommandName.CHECK: CMD_CHECK,
     CLICommandName.RENAME: CMD_RENAME,
@@ -901,4 +940,7 @@ HELP_TRUSTED_MANIFEST_SHA = (
 )
 HELP_DIFF_OLD = "Directory holding the OLD snapshot artifacts."
 HELP_DIFF_NEW = "Directory holding the NEW snapshot artifacts."
+HELP_DIFF_ALLOW_CAPTURE_MISMATCH = (
+    "Compare only shared capture categories and report exclusions in the JSON delta."
+)
 HELP_DIFF_JSON_OUT = "Write the JSON delta to FILE instead of stdout."

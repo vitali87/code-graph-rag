@@ -1,0 +1,18 @@
+$ cgr -q graph definition open-location-code.go.encode.Encode --project open-location-code --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": "Encode a location into an Open Location Code.\n\nProduces a code of the specified codeLen, or the default length if\ncodeLen < 8;\nif codeLen is odd, it is incremented to be even.\n\nlatitude is signed decimal degrees. Will be clipped to the range -90 to 90.\nlongitude is signed decimal degrees. Will be normalised to the range -180 to 180.\nThe length determines the accuracy of the code. The default length is\n10 characters, returning a code of approximately 13.5x13.5 meters. Longer\ncodes represent smaller areas, but lengths > 14 are sub-centimetre and so\n11 or 12 are probably the limit of useful codes.",
+  "end_line": 47,
+  "found": true,
+  "label": "Function",
+  "name": "Encode",
+  "name_line": 40,
+  "path": "go/encode.go",
+  "qualified_name": "open-location-code.go.encode.Encode",
+  "source": "func Encode(lat, lng float64, codeLen int) string {\n\t// This approach converts each value to an integer after multiplying it by the final precision.\n\t// This allows us to use only integer operations, so avoiding any accumulation of floating point representation errors.\n\tlatVal := latitudeAsInteger(lat)\n\tlngVal := longitudeAsInteger(lng)\n\t// Call the integer based encoding method.\n\treturn integerEncode(latVal, lngVal, codeLen)\n}",
+  "start_col": 0,
+  "start_line": 40
+}
+--- stderr

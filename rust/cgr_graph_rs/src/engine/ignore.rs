@@ -27,15 +27,15 @@ mod tests;
 mod tracked;
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 pub use files::{load_ignore_patterns, IgnorePatterns, CGRIGNORE_FILENAME, GITIGNORE_FILENAME};
 pub use pathspec::{Flavor, Pattern, REGEX_DFA_SIZE_LIMIT, REGEX_SIZE_LIMIT};
 pub use python_str::{string_from_code_points, string_from_os_str};
 pub use tracked::{
-    tracked_source_rescue, TrackedRescue, GIT_LS_FILES_TIMEOUT, TRACKED_PATH_PATTERN_CHARS,
-    TRACKED_SOURCE_DIR_NAMES,
+    tracked_source_rescue, TrackedRescue, GIT_LS_FILES_TIMEOUT, GIT_RUN_NOTHING_ARGS,
+    GIT_RUN_NOTHING_ENV, TRACKED_PATH_PATTERN_CHARS, TRACKED_SOURCE_DIR_NAMES,
 };
 
 use pathspec::{git_ignore_spec_include, normalize_file, path_spec_include};
@@ -112,6 +112,8 @@ const NEGATION: char = '!';
 const DIRS_INSIDE_SUFFIX: &str = "/**/";
 /// `cs.GLOB_DOUBLE_STAR`.
 const DOUBLE_STAR: &str = "**";
+/// `_PATTERN_MAGIC`.
+const PATTERN_MAGIC: [char; 4] = ['*', '?', '[', '\\'];
 /// `_GLOB_MAGIC`.
 const GLOB_MAGIC: [char; 3] = ['*', '?', '['];
 
@@ -157,14 +159,67 @@ impl fmt::Display for PatternError {
 
 impl std::error::Error for PatternError {}
 
+/// `_pattern_folder`: the folder every match of an ignore line lies in, up
+/// to its first wildcard or escape; "" where a match can lie anywhere.
+fn pattern_folder(line: &str) -> String {
+    let rule = python_str::rstrip(line.strip_prefix(NEGATION).unwrap_or(line));
+    let rule = rule.strip_prefix(SLASH).unwrap_or(rule);
+    let Some((folders, _)) = rule.trim_end_matches(SLASH).rsplit_once(SLASH) else {
+        return String::new();
+    };
+    folders
+        .split(SLASH)
+        .take_while(|part| !part.is_empty() && !part.contains(PATTERN_MAGIC))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `_ByFolder`: patterns, or a block's line numbers, by `pattern_folder`. A
+/// nested ignore file's rules all name its folder, so a path is checked
+/// against those of the folders above it, not of the whole repository.
+#[derive(Debug, Clone)]
+struct ByFolder<T> {
+    anywhere: Vec<T>,
+    inside: HashMap<String, Vec<T>>,
+}
+
+impl<T> ByFolder<T> {
+    fn new(entries: impl IntoIterator<Item = (String, T)>) -> ByFolder<T> {
+        let mut grouped = ByFolder {
+            anywhere: Vec::new(),
+            inside: HashMap::new(),
+        };
+        for (folder, entry) in entries {
+            if folder.is_empty() {
+                grouped.anywhere.push(entry);
+            } else {
+                grouped.inside.entry(folder).or_default().push(entry);
+            }
+        }
+        grouped
+    }
+
+    /// `_of_folders_above`, for a normalised path.
+    fn above<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a [T]> {
+        let slashes = if self.inside.is_empty() { "" } else { path };
+        std::iter::once(self.anywhere.as_slice()).chain(
+            slashes
+                .match_indices(SLASH)
+                .filter_map(|(end, _)| self.inside.get(&path[..end]))
+                .map(Vec::as_slice),
+        )
+    }
+}
+
 /// One ordered `.gitignore` block (`_OrderedBlock`): its lines in order,
 /// each compiled as `GitIgnoreSpec` compiles it.
 #[derive(Debug, Clone)]
 struct OrderedBlock {
     lines: Vec<(String, Pattern)>,
+    line_numbers: ByFolder<usize>,
     /// The block's excludes alone, so a path none of them reaches costs one
     /// match.
-    excludes: Vec<Pattern>,
+    excludes: ByFolder<Pattern>,
 }
 
 impl OrderedBlock {
@@ -180,35 +235,43 @@ impl OrderedBlock {
                 block: block.to_owned(),
             });
         }
+        let folders = || lines.iter().map(|line| pattern_folder(line));
         let excludes = lines
             .iter()
-            .zip(&compiled)
+            .zip(folders().zip(&compiled))
             .filter(|(line, _)| !line.starts_with(NEGATION))
-            .map(|(_, pattern)| pattern.clone())
-            .collect();
+            .map(|(_, (folder, pattern))| (folder, pattern.clone()));
         Ok(OrderedBlock {
+            excludes: ByFolder::new(excludes),
+            line_numbers: ByFolder::new(folders().zip(0..)),
             lines: lines
                 .iter()
                 .map(|line| (*line).to_owned())
                 .zip(compiled)
                 .collect(),
-            excludes,
         })
     }
 
     /// `_git_ignores`: whether git ignores the path, at the path itself or
     /// at a directory above it, the last line matching that level deciding.
     fn git_ignores(&self, rel_path: &str) -> bool {
-        if git_ignore_spec_include(&self.excludes, &normalize_file(rel_path)) != Some(true) {
+        let file = normalize_file(rel_path);
+        if !self
+            .excludes
+            .above(&file)
+            .any(|excludes| git_ignore_spec_include(excludes, &file) == Some(true))
+        {
             return false;
         }
+        let mut numbers: Vec<usize> = self.line_numbers.above(&file).flatten().copied().collect();
+        numbers.sort_unstable();
         let is_dir = rel_path.ends_with(SLASH);
         let parts: Vec<&str> = rel_path.trim_end_matches(SLASH).split(SLASH).collect();
         for depth in 1..=parts.len() {
             let level = parts[..depth].join("/");
             let level_is_dir = is_dir || depth < parts.len();
             let mut ignored = false;
-            for (line, pattern) in &self.lines {
+            for (line, pattern) in numbers.iter().map(|&number| &self.lines[number]) {
                 if let Some(include) = pattern.include() {
                     if matches_level(line, pattern, &level, level_is_dir) {
                         ignored = include;
@@ -253,7 +316,7 @@ fn matches_level(line: &str, pattern: &Pattern, level: &str, is_dir: bool) -> bo
 #[derive(Debug, Clone)]
 pub struct PatternSet {
     /// The single patterns, sorted, compiled with `Flavor::Basic`.
-    patterns: Vec<Pattern>,
+    patterns: ByFolder<Pattern>,
     /// The ordered `.gitignore` blocks, sorted.
     ordered_blocks: Vec<OrderedBlock>,
 }
@@ -274,17 +337,26 @@ impl PatternSet {
         let (blocks, single): (Vec<&String>, Vec<&String>) = unique
             .iter()
             .partition(|pattern| pattern.contains(BLOCK_SEPARATOR));
+        // A `!` line undoes the ones before it, so these stay one list in order.
+        let ordered = single.iter().any(|pattern| pattern.starts_with(NEGATION));
         let patterns = single
             .iter()
             .filter(|pattern| !pattern.is_empty())
-            .map(|pattern| Pattern::new(pattern, Flavor::Basic))
-            .collect::<Result<_, _>>()?;
+            .map(|pattern| {
+                let folder = if ordered {
+                    String::new()
+                } else {
+                    pattern_folder(pattern)
+                };
+                Ok((folder, Pattern::new(pattern, Flavor::Basic)?))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let ordered_blocks = blocks
             .iter()
             .map(|block| OrderedBlock::new(block))
             .collect::<Result<_, _>>()?;
         Ok(PatternSet {
-            patterns,
+            patterns: ByFolder::new(patterns),
             ordered_blocks,
         })
     }
@@ -292,7 +364,10 @@ impl PatternSet {
     /// `_IgnoreMatcher.match_file`: whether the relative path (with a
     /// trailing `/` for a directory) is matched.
     pub fn match_file(&self, rel_path: &str) -> bool {
-        path_spec_include(&self.patterns, &normalize_file(rel_path)) == Some(true)
+        let file = normalize_file(rel_path);
+        self.patterns
+            .above(&file)
+            .any(|patterns| path_spec_include(patterns, &file) == Some(true))
             || self
                 .ordered_blocks
                 .iter()

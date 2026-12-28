@@ -13,6 +13,7 @@ live here.
 
 import os
 import uuid
+from collections import deque
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,9 +27,8 @@ from . import logs as ls
 from .services import QueryProtocol
 from .types_defs import PropertyValue, ResultRow
 from .utils.process_owner import (
-    pid_has_exited,
     process_host,
-    process_table_identified,
+    recorded_process_has_exited,
 )
 
 
@@ -154,6 +154,10 @@ def sync_marker_params(project_name: str) -> dict[str, PropertyValue]:
 # A delete in the same process sees its own pid alive whether or not the sync
 # that wrote a marker has returned, so the pid cannot answer for these.
 RUNNING_SYNC_TOKENS: set[str] = set()
+# Tokens minted by THIS process whose `sync_owner` context has already exited,
+# bounded so long-lived processes stay O(1): lets same-process cleanup clear
+# its own failed marker even when `process_table_identified()` is False.
+FINISHED_SYNC_TOKENS: deque[str] = deque(maxlen=256)
 
 
 @contextmanager
@@ -169,6 +173,7 @@ def sync_owner() -> Generator[dict[str, PropertyValue]]:
         }
     finally:
         RUNNING_SYNC_TOKENS.discard(token)
+        FINISHED_SYNC_TOKENS.append(token)
 
 
 def mark_sync_incomplete(
@@ -296,6 +301,7 @@ class StrandedRun(NamedTuple):
     run_id: str
     owner_host: str
     owner_pid: int
+    owner_token: str | None = None
 
 
 def run_owner() -> dict[str, PropertyValue]:
@@ -306,26 +312,26 @@ def run_owner() -> dict[str, PropertyValue]:
 def _stopped_run(row: ResultRow) -> StrandedRun | None:
     """The run a marker names if its process provably exited.
 
-    Only a process in this process table can be checked, and only where the
-    host's name tells this table from every other (`process_table_identified`):
-    a hostname alone may be another machine's, whose pid is no process here.
+    Only a process of this machine can be checked, and only where the host's
+    name tells it from every other (`recorded_process_has_exited`): a hostname
+    alone may be another machine's, whose pid is no process here.
     A marker from another host, from a live process (this one included), or
     from before markers named their process is kept: it may guard a graph its
     run is still writing, as `cli._stopped_sync_token` reasons.
     """
     run_id = row.get(cs.KEY_RUN_ID)
     pid = row.get(cs.KEY_OWNER_PID)
-    here = process_host()
+    host = row.get(cs.KEY_OWNER_HOST)
     if (
         not isinstance(run_id, str)
-        or not process_table_identified()
-        or row.get(cs.KEY_OWNER_HOST) != here
+        or not isinstance(host, str)
         or not isinstance(pid, int)
-        or pid == os.getpid()
-        or not pid_has_exited(pid)
+        or not recorded_process_has_exited(host, pid)
     ):
         return None
-    return StrandedRun(run_id, here, pid)
+    raw_token = row.get(cs.KEY_OWNER_TOKEN)
+    token = raw_token if isinstance(raw_token, str) else None
+    return StrandedRun(run_id, host, pid, token)
 
 
 def stranded_runs(
@@ -382,20 +388,23 @@ def _retire_markers(
     """Delete each run's marker while it still names the exited process.
 
     The CLI sync's run id is shared, so a CLI writer that started since has
-    marked the node under its own process and keeps it. Returns the error
-    that stopped it, if any.
+    marked the node under its own process (and fresh owner token) and keeps it.
+    Returns the error that stopped it, if any.
     """
     try:
         for run in runs:
-            ingestor.execute_write(
-                cq.CYPHER_RETIRE_STRANDED_RUN,
-                {
-                    cs.KEY_PROJECT_NAME: project_name,
-                    cs.KEY_RUN_ID: run.run_id,
-                    cs.KEY_OWNER_HOST: run.owner_host,
-                    cs.KEY_OWNER_PID: run.owner_pid,
-                },
-            )
+            params: dict[str, PropertyValue] = {
+                cs.KEY_PROJECT_NAME: project_name,
+                cs.KEY_RUN_ID: run.run_id,
+                cs.KEY_OWNER_HOST: run.owner_host,
+                cs.KEY_OWNER_PID: run.owner_pid,
+            }
+            if run.owner_token is not None:
+                query = cq.CYPHER_RETIRE_STRANDED_RUN_WITH_TOKEN
+                params[cs.KEY_OWNER_TOKEN] = run.owner_token
+            else:
+                query = cq.CYPHER_RETIRE_STRANDED_RUN
+            ingestor.execute_write(query, params)
     except Exception as exc:
         return exc
     return None

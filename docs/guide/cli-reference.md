@@ -29,8 +29,7 @@ Every top-level command, from the CLI's own help registry:
 <!-- SECTION:cli_commands -->
 | Command | Description |
 |-------|-----------|
-| `cgr start` | Open the code assistant for a repository or workspace |
-| `cgr optimize` | Run a language-focused code optimisation session |
+| `cgr start` | Sync or clean the shared knowledge graph for a repository or workspace |
 | `cgr mcp-server` | Serve cgr tools over stdio or HTTP |
 | `cgr index` | Write an offline protobuf index for a repository |
 | `cgr watch` | Keep a repository's graph in sync while you edit it |
@@ -45,8 +44,12 @@ Every top-level command, from the CLI's own help registry:
 | `cgr daemon` | Manage the shared Memgraph and Qdrant stack |
 | `cgr trace` | Ingest runtime call traces as dynamic CALLS edges |
 | `cgr edits` | Show or undo recorded edit transactions (multi-file edits applied through cgr). |
+| `cgr config` | Find missing or unused configuration and trace keys to readers. |
+| `cgr topics` | List message topics and counts of publish and consume sites by project. |
+| `cgr topology` | Compare declared service paths with observed requests. |
+| `cgr schema` | Find database columns, their readers and writers, migration risks and ORM drift. |
 | `cgr graph` | Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM. |
-| `cgr check` | Report the structural delta of the working tree against a git ref: dangling callers and importers, arity findings, new duplicates, new import cycles, tests reaching the edited symbols. |
+| `cgr check` | Report the structural delta of the working tree against a git ref: dangling callers and importers, endpoint changes, arity findings, new duplicates, new import cycles, tests reaching the edited symbols. |
 | `cgr rename` | Rename a definition everywhere the graph references it (definition, call and reference sites, imports, overrides, __all__); refuses on guessed sites, on occurrences the graph has no site for, and on a graph a stopped sync left partial. |
 | `cgr change-signature` | Change a definition's parameter list (Python, JS/TS, Go, Rust, Java, C#, C, C++) and rewrite every call site the graph knows; sites the mapping cannot complete are listed, not touched; refuses on a graph a stopped sync left partial. |
 | `cgr move` | Move a module-level definition to another module: importers rewritten, needed imports carried, refused when it would create an import cycle. |
@@ -92,10 +95,10 @@ replaced (`-n`/`--project-name`, and `--name` on `delete-project`) still work.
 
 ### `cgr start`
 
-Parse a repository and/or start the interactive query CLI.
+Index, sync, or clean a repository's knowledge graph.
 
 ```bash
-cgr start --repo-path /path/to/repo [OPTIONS]
+cgr start --repo-path /path/to/repo --update-graph [OPTIONS]
 ```
 
 ![cgr start --repo-path . --update-graph indexing the pallets/click repository](../assets/demos/quickstart-update-graph.gif)
@@ -103,28 +106,28 @@ cgr start --repo-path /path/to/repo [OPTIONS]
 <!-- SECTION:cli_options_start -->
 | Option | Description |
 |------|-----------|
-| `--repo-path` | Repository to open. Defaults to the current directory. |
-| `--update-graph` | Parse the repository, sync its graph, then exit without starting the assistant (cgr start already syncs before it starts), so it cannot be combined with --ask-agent, --output-format json or --projects. With --workspace, sync each of the workspace's repositories instead, then start the assistant scoped to the workspace, which takes --ask-agent, --output-format and --projects as usual. Cannot be combined with --no-sync in either case. |
+| `--repo-path` | Repository to sync or clean. Defaults to the current directory. |
+| `--fail-on-call-errors` | Exit 1 after sync if call analysis failed in any file. The next sync retries those files even without edits. |
+| `--update-graph` | Parse the repository and sync its graph (with --workspace, sync every repository in the workspace instead). |
 | `--clean` | DESTRUCTIVE: Delete every project from the shared graph and clear the selected repository's sync cache. With --update-graph, rebuild after deletion. Asks for confirmation when other projects would be destroyed; use --yes to skip the prompt. |
 | `--yes`, `-y` | Answer yes to destructive confirmations, such as the one --clean asks before deleting other projects from the shared graph. |
 | `--output`, `-o` | Write this repository's project graph to PATH as JSON. Requires --update-graph. Use cgr export for the whole shared graph. |
-| `--orchestrator` | Model for the planning assistant, in provider:model form (for example openai:gpt-5.6-terra or ollama:qwen2.5-coder). |
-| `--cypher` | Model used to generate Cypher, in provider:model form. |
-| `--no-confirm` | Skip edit confirmation prompts. |
-| `--no-instructions` | Do not load ~/.cgr.md or &lt;repo>/.cgr.md into the session prompt. |
 | `--batch-size` | Flush to Memgraph after this many buffered nodes or relationships. [x>=1] |
 | `--project-name` | Project name to store in the graph. Defaults to the directory name plus an 8-hex hash of its absolute path (e.g. myrepo__1a2b3c4d), so two checkouts on one machine get different names barring a rare hash collision; machines that sync into one graph should each pass their own name, since the same path hashes alike on every machine. cgr status lists the names already stored. A chosen name has no hash: syncing a repository under a name another repository already indexes needs --yes and replaces that project. |
 | `--exclude` | Exclude paths matching PATTERN from indexing. Repeat the option to add patterns. |
-| `--capture` | Capture GROUP on top of the defaults (structure, calls, types, imports). Opt-in groups: io, findings, glosses, parameters, fields, enum_variants, constants. +NAME adds and -NAME drops a GROUP or a relationship type such as OVERRIDES; all or none replaces the selection, so none first captures only what follows (none,structure). Repeatable or comma-separated; later values override CGR_CAPTURE. An unknown group or type is an error. |
+| `--capture` | Capture GROUP on top of the defaults (structure, calls, types, imports). Opt-in groups: schema, deployment, io, findings, glosses, parameters, fields, enum_variants, constants. +NAME adds and -NAME drops a GROUP or a relationship type such as OVERRIDES; all or none replaces the selection, so none first captures only what follows (none,structure). Repeatable or comma-separated; later values override CGR_CAPTURE. An unknown group or type is an error. |
 | `--interactive-setup` | Choose which detected directories remain included. |
-| `--ask-agent`, `-a` | Ask one question, write the answer to stdout, and exit. |
-| `--output-format` | Format --ask-agent output as table or json. [default: table] |
 | `--no-start-stack` | Do not start the shared stack automatically. |
-| `--no-sync` | Do not synchronise the graph before starting the assistant. |
 | `--no-embeddings` | Do not generate semantic embeddings during sync. Graph nodes and relationships are still updated. Equivalent env: CGR_SKIP_EMBEDDINGS=1. |
-| `--projects` | Limit queries to comma-separated project names. Overrides --project-name; defaults to the selected repository or workspace. |
-| `--workspace` | Query every project defined in workspace NAME. |
+| `--workspace` | Sync every project defined in workspace NAME. |
 <!-- /SECTION:cli_options_start -->
+
+For a CI job that depends on complete call edges, run
+`cgr start --update-graph --fail-on-call-errors`. A call analysis failure
+makes this command exit 1 after saving the rest of the graph. The default
+command warns and continues. `cgr status` shows the affected files from the
+last project sync. The next sync retries them even if their contents have
+not changed.
 
 `--clean` asks for confirmation before it deletes other projects. When it runs
 non-interactively and other projects would be destroyed, or when the existing
@@ -190,30 +193,6 @@ under `metadata.projects`. `--batch-size` and
 
 ![cgr export writing the whole graph and one project, then refusing a directory as --output and an unindexed project name](../assets/demos/cli-export.gif)
 
-### `cgr optimize`
-
-AI-powered codebase optimisation.
-
-```bash
-cgr optimize <language> --repo-path /path/to/repo [OPTIONS]
-```
-
-![cgr optimize starts a Python review with guidelines.md and edit confirmation enabled](../assets/demos/code-optimization.gif)
-
-<!-- SECTION:cli_options_optimize -->
-| Option | Description |
-|------|-----------|
-| `--repo-path` | Repository to optimise. Defaults to the current directory. |
-| `--reference-document` | Reference document to use during optimisation. |
-| `--orchestrator` | Model for the planning assistant, in provider:model form (for example openai:gpt-5.6-terra or ollama:qwen2.5-coder). |
-| `--cypher` | Model used to generate Cypher, in provider:model form. |
-| `--no-confirm` | Skip edit confirmation prompts. |
-| `--no-instructions` | Do not load ~/.cgr.md or &lt;repo>/.cgr.md into the session prompt. |
-| `--batch-size` | Flush to Memgraph after this many buffered nodes or relationships. [x>=1] |
-<!-- /SECTION:cli_options_optimize -->
-
-Supported languages: `python`, `javascript`, `typescript`, `rust`, `go`, `java`, `scala`, `c`, `cpp`
-
 ### `cgr stats`
 
 Count the nodes and relationships in the shared graph, by label and type.
@@ -257,15 +236,49 @@ cgr dead-code [OPTIONS]
 | `--exclude` | Exclude symbols whose file path matches GLOB. The glob must cover the whole repo-relative path ('\*' spans directories) and be quoted ('tests/\*' for a root-level tests directory, '\*/tests/\*' for nested ones) so the shell cannot expand it first. Repeatable. |
 | `--include-tests` / `--no-include-tests` | Treat test code as reachable so exercised production code is not reported. [default: include-tests] |
 | `--classes` / `--no-classes` | Also report unreachable classes. This can include false positives for types used only by annotations or dynamic lookups. [default: no-classes] |
+| `--include-generated` / `--skip-generated` | Report symbols in generated files, or leave them out. They are left out by default, except with --fail-on-found, where a file's own banner must not decide whether the gate passes. |
 | `--format` | Report format: table or json. [default: table] |
 | `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with status 1 when any candidate is found. Useful in CI. |
-| `--min-resolution` | Ignore call edges below this confidence when deciding liveness: heuristic &lt; overload &lt; exact &lt; trace_confirmed (dynamic counts as confirmed). |
+| `--min-resolution` | Ignore weaker edges at every hop. In order of confidence, heuristic &lt; unique_name &lt; overload &lt; exact &lt; trace_confirmed (dynamic counts as confirmed). unique_name requires one recorded name match for a heuristic to pass. |
 | `--endpoint-roots` / `--no-endpoint-roots` | Treat a decorator-routed handler (FastAPI, Flask) as reachable by its route decorator alone (default). With --no-endpoint-roots, such a handler is live only if some indexed call site resolves to its endpoint (RESOLVES_TO into it, or a direct READS_FROM/WRITES_TO for RPC and dispatch resources), so an endpoint nobody calls is reported. A handler registered by a call (Go HandleFunc, Express app.get) stays live through that call. Endpoints are recorded only by the io capture group: index the project with --capture io first, or the command refuses. [default: endpoint-roots] |
-| `--public-roots` / `--no-public-roots` | Treat every public or exported symbol as a root (default), as suits a library whose API is called from outside the repository. With --no-public-roots, for an application or service, a symbol is a root only as an entry point, test, decorated handler or runtime hook, so unused public code is reported. Symbols in structural-tier languages stay roots, having no call graph. [default: public-roots] |
+| `--public-roots` / `--no-public-roots` | Treat every public or exported symbol as a root (default), as suits a library whose API is called from outside the repository. With --no-public-roots, for an application or service, a symbol is a root only as an entry point, test, decorated handler or runtime hook, so unused public code is reported. Symbols in structural-tier languages stay roots because call coverage is incomplete. [default: public-roots] |
 <!-- /SECTION:cli_options_dead_code -->
 
 ![cgr dead-code --project-name listing unreachable C functions in pallets/markupsafe](../assets/demos/cli-dead-code.gif)
+
+### `cgr topics`
+
+Index with `--capture +io`. Use `cgr topics -p billing` for site counts by
+project, `--dead` for unmatched destinations or `--impact kafka::orders` for
+downstream handlers. All three reports accept `--json`. See
+[Messaging](messaging.md) for supported clients and queue bindings.
+
+### `cgr config` and `cgr topology`
+
+Index code and manifests with `--capture +deployment,+io`. Select a project with
+`--project` / `-p` or `--repo-path`. All four commands support `--json`. See
+[Deployment](deployment.md) for a multi-project example and scope rules.
+
+| Command | Result |
+| --- | --- |
+| `cgr config unresolved [--environment NAME] [--strict]` | Reads without a definition by service and environment. `--strict` returns 1 on findings. |
+| `cgr config unused [--secret / --dockerfile]` | Definitions with no reader. Choose up to one kind filter. `--secrets` is an alias for `--secret`. |
+| `cgr config impact KEY` | Definitions, injection sites, readers and upstream HTTP handlers for a case-sensitive key. |
+| `cgr topology [--dot]` | Services and directed paths seen in code, declared in manifests or both. `--dot` and `--json` are mutually exclusive. |
+
+### `cgr schema`
+
+Index with `--capture +schema`. Each command accepts `--project` / `-p`,
+`--repo-path` and `--json`. The [database schema guide](schema.md)
+explains cross-project sharing, coverage and exit statuses.
+
+| Command | Result |
+|---|---|
+| `cgr schema columns [--unused] [--written-only]` | Current columns with read and write counts |
+| `cgr schema impact TABLE.COLUMN` | Readers and writers by service and language, with known handlers |
+| `cgr schema migration-check PATH [--strict]` | Known uses of dropped, renamed and retyped columns in a file or inclusive `FIRST..LAST` range. Strict mode exits 1 on affected code. |
+| `cgr schema drift` | Differences between the model and DDL or migration columns |
 
 ### `cgr duplicates`
 
@@ -290,6 +303,7 @@ cgr duplicates [OPTIONS]
 | `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with status 1 when any duplicate is found. Useful in CI. |
 | `--open` | Open group N's first two members side by side in your editor (CGR_EDITOR picks the editor; CGR_DIFF_COMMAND overrides the command). [x>=1] |
+| `--include-generated` / `--skip-generated` | Report symbols in generated files, or leave them out. They are left out by default, except with --fail-on-found, where a file's own banner must not decide whether the gate passes. |
 <!-- /SECTION:cli_options_duplicates -->
 
 ![cgr duplicates --project-name finding one exact clone group in pallets/itsdangerous](../assets/demos/cli-duplicates.gif)
@@ -309,7 +323,7 @@ cgr mcp-server
 | `--host` | HTTP bind host. Used only with --transport http. |
 | `--port` | HTTP bind port. Used only with --transport http. |
 | `--workspace` | Serve the projects of workspace NAME: `list_projects` shows them, a `project` argument, when given, must name one (omitted, the server takes the project rooted at its directory, or the workspace's only one), and source is read from each repo's own root. Also read from the MCP_WORKSPACE environment variable. |
-| `--read-only` | Serve only the tools that read (graph queries, file reads, ask_agent); write_file, the edit tools, indexing, annotate and the delete tools are neither listed nor run. Also set by MCP_READ_ONLY=true. |
+| `--read-only` | Serve only the tools that read (graph queries, file reads, search); write_file, the edit tools, indexing, annotate and the delete tools are neither listed nor run. Also set by MCP_READ_ONLY=true. |
 <!-- /SECTION:cli_options_mcp_server -->
 
 ### `cgr index`
@@ -324,10 +338,11 @@ cgr index -o ./index-output --repo-path ./my-project
 | Option | Description |
 |------|-----------|
 | `--repo-path` | Repository to index. Defaults to the current directory. |
+| `--project-name` | Project prefix for this snapshot. Defaults to the repository name from the Git origin, then the directory name. Use the same name for both sides of a diff. |
 | `--output-proto-dir`, `-o` | Write protobuf index files under DIRECTORY. [required] |
 | `--split-index` | Write separate nodes.bin and relationships.bin files. |
 | `--exclude` | Exclude paths matching PATTERN from indexing. Repeat the option to add patterns. |
-| `--capture` | Capture GROUP on top of the defaults (structure, calls, types, imports). Opt-in groups: io, findings, glosses, parameters, fields, enum_variants, constants. +NAME adds and -NAME drops a GROUP or a relationship type such as OVERRIDES; all or none replaces the selection, so none first captures only what follows (none,structure). Repeatable or comma-separated; later values override CGR_CAPTURE. An unknown group or type is an error. |
+| `--capture` | Capture GROUP on top of the defaults (structure, calls, types, imports). Opt-in groups: schema, deployment, io, findings, glosses, parameters, fields, enum_variants, constants. +NAME adds and -NAME drops a GROUP or a relationship type such as OVERRIDES; all or none replaces the selection, so none first captures only what follows (none,structure). Repeatable or comma-separated; later values override CGR_CAPTURE. An unknown group or type is an error. |
 | `--interactive-setup` | Choose which detected directories remain included. |
 <!-- /SECTION:cli_options_index -->
 
@@ -335,15 +350,13 @@ cgr index -o ./index-output --repo-path ./my-project
 
 ### `cgr doctor`
 
-Check that the services, credentials and tools a session needs are in place.
+Check that the services and tools needed by the configured runtime are in place.
 
 ```bash
 cgr doctor
 ```
 
-![cgr doctor checking Docker, Memgraph, the configured models and ripgrep](../assets/demos/installation-doctor.gif)
-
-It reports, one line per check: the Docker daemon; a connection to the configured graph engine (and, when reachable, the graph's structural integrity); the orchestrator and Cypher models: for a key-based provider, whether its credentials pass the rule `cgr start` applies (reported as "credentials present", with no network call); for a local Ollama model, whether Ollama answers at `OLLAMA_BASE_URL` and has the model pulled (reported as "ready", "not reachable" or "not pulled", with the `ollama pull` command to run); and ripgrep. The exit status is 1 when any check fails. On a terminal that cannot display `✓`/`✗` the marks are printed as `PASS`/`FAIL`.
+It reports, one line per check: a connection to the configured graph engine (and, when reachable, the graph's structural integrity), Docker when `GRAPH_BACKEND=memgraph` or `CGR_VECTOR_STORE_BACKEND=qdrant` is selected, and ripgrep. The exit status is 1 when any check fails. On a terminal that cannot display `✓`/`✗` the marks are printed as `PASS`/`FAIL`.
 
 ### `cgr language`
 
@@ -384,6 +397,18 @@ exactly one definition: a bare name, a dotted suffix of a qualified name, or
 `path:line`, which names the innermost definition spanning that line. A dotted
 name has to end a qualified name: `util.helper` names `pkg.util.helper`, but
 `pkg.helper` does not, however unique `helper` is.
+
+`callers` and `callees` show `candidates` and `heuristic_kind` on name
+matches. A site with `{"resolution":"heuristic","candidates":3,"heuristic_kind":"ranked"}`
+chose one of three eligible definitions. To follow single matches and
+stronger edges, use `--min-resolution unique_name`. The filter runs before
+each hop, including on `tests-reaching`. The corresponding MCP tools take
+`min_resolution`.
+
+```bash
+cgr graph callers Store.get --depth 2 --min-resolution unique_name
+cgr graph tests-reaching Store.get --min-resolution exact
+```
 
 The project is `--project`, or else the one `--repo-path` (default `.`) was
 indexed as. The exit status tells an empty answer apart from a question the

@@ -287,9 +287,7 @@ async def test_mcp_move_tool_reports_and_refuses(
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     registry._live_updater = updater
     schema = next(
         s for s in registry.get_tool_schemas() if s.name == cs.MCPToolName.MOVE

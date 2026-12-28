@@ -20,6 +20,7 @@ from ..types_defs import (
     FunctionLocations,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
+    JsTsModuleTables,
     PendingTypeFact,
     PropertyDict,
     RustTraitImpl,
@@ -41,6 +42,7 @@ from .dependency_parser import read_manifest
 from .field_nodes import PendingFieldType
 from .frontends.protocol import ImplementsPair, ResolvedCallSite
 from .function_ingest import FunctionIngestMixin
+from .generated import generated_props
 from .go import utils as go_utils
 from .go.builds import Expr, GoBuilds
 from .go.interface_ingest import GoInterfaceMixin
@@ -51,11 +53,13 @@ from .interface_fingerprint import interface_fingerprint
 from .java_generated import generator_hint
 from .js_ts.ingest import JsTsIngestMixin
 from .js_ts.overloads import folded_overload_signatures, implementation_signatures
+from .jvm_manifests import ParsedBuildFiles
 from .lean.recovery import lost_lean_declarations
 from .module_docstring import extract_module_docstring
 from .module_names import disambiguate_module_qn
 from .parameter_nodes import PendingParameterType
 from .php.namespaces import declared_namespace
+from .py.descriptors import property_decorator
 from .py.overloads import folded_overload_stubs
 from .sql_recovery import lost_sql_functions
 from .utils import (
@@ -88,6 +92,20 @@ def _signature_docstring(node: ASTNode, language: cs.SupportedLanguage) -> str |
         ),
         None,
     )
+
+
+def _ts_folded_overloads(
+    root_node: ASTNode,
+    language: cs.SupportedLanguage,
+    queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+    combined_captures: dict[str, list] | None,
+) -> frozenset[int]:
+    # The signatures are function captures, so the passes that register them
+    # read the same nodes this folds.
+    if combined_captures is None:
+        found = get_function_captures(root_node, language, queries)
+        combined_captures = found.captures if found else {}
+    return folded_overload_signatures(combined_captures.get(cs.CAPTURE_FUNCTION, ()))
 
 
 class DefinitionProcessor(
@@ -241,7 +259,9 @@ class DefinitionProcessor(
         # lazily. Bare-name resolution uses this to honor C# scoping: a local
         # fn is callable only from inside its host, and shadows same-name
         # method overloads there (Polly's PredicateBuilder.HandleInner).
-        self.csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]] = {}
+        self.csharp_local_functions: dict[
+            str, tuple[FunctionSpanKey, int, tuple[int, int]]
+        ] = {}
         # qns of C# methods declared WITH type parameters (`M<T>(X)`), so
         # bare-call resolution can prefer the overload whose genericness
         # matches the callee shape (`M<TResult>(x)` vs `M(x)`) when
@@ -473,6 +493,9 @@ class DefinitionProcessor(
         # {manifest path: why its content could not be parsed}, for the one
         # WARNING the updater logs per run in place of a line per file.
         self.unparsable_manifests: dict[Path, str] = {}
+        # Parent POMs and version catalogs, which every module of a build
+        # reads: held for one run.
+        self.parsed_build_files = ParsedBuildFiles()
         self._deferred_cpp_module_impls: list[tuple[str, str]] = []
         # Inline (non-file) module qns, e.g. Rust `mod x {}`; deferred
         # import verification counts them as real internal targets.
@@ -487,6 +510,9 @@ class DefinitionProcessor(
         # (issue #877). (label, qn, route decorators, module_qn).
         self.pending_endpoints: list[
             tuple[cs.NodeLabel, str, list[str], str | None]
+        ] = []
+        self.pending_python_properties: list[
+            tuple[str, str, list[str], PropertyDict]
         ] = []
         # Return/parameter annotations awaiting the full registry (#1527).
         self.pending_type_facts: list[PendingTypeFact] = []
@@ -572,11 +598,32 @@ class DefinitionProcessor(
             self.unignore_paths,
         )
 
+    def resolve_python_properties(self) -> None:
+        # The descriptor class may be in a later file. Persist the decision
+        # too, so an unchanged getter survives registry rehydration.
+        for module, method, decorators, props in self.pending_python_properties:
+            if any(
+                property_decorator(
+                    d,
+                    module,
+                    self.import_processor,
+                    self.function_registry,
+                    self.class_inheritance,
+                )
+                for d in decorators
+            ):
+                self.function_registry.mark_property(method)
+                self.ingestor.ensure_node_batch(
+                    cs.NodeLabel.METHOD,
+                    {**props, cs.KEY_IS_PROPERTY: True},
+                )
+        self.pending_python_properties.clear()
+
     def emit_type_edges(
         self,
         restore_imports: Callable[[str], None] | None = None,
         recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
-        resolve_java_type: Callable[[str, str], str | None] | None = None,
+        resolve_java_type: Callable[[str, str, str], str | None] | None = None,
     ) -> int:
         """Resolve queued return/parameter annotations into RETURNS/ACCEPTS.
 
@@ -672,6 +719,38 @@ class DefinitionProcessor(
                 pre_parsed,
             )
 
+    def _load_source_bytes(
+        self,
+        file_path: Path,
+        language: cs.SupportedLanguage,
+        source_bytes: bytes | None,
+        pre_parsed: tuple[ASTNode, dict[str, list] | None] | None,
+    ) -> bytes | None:
+        source_bytes = self._read_sql_once(file_path, language, source_bytes)
+        if pre_parsed is None and source_bytes is None:
+            return file_path.read_bytes()
+        return source_bytes
+
+    def _record_post_parse_metadata(
+        self,
+        file_path: Path,
+        relative_path_str: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        root_node: ASTNode,
+        source_bytes: bytes | None,
+    ) -> None:
+        if language == cs.SupportedLanguage.SQL:
+            self._settle_sql_file(file_path, relative_path_str, root_node, source_bytes)
+        elif language == cs.SupportedLanguage.LEAN:
+            self._warn_lost_lean_declarations(
+                file_path, relative_path_str, root_node, source_bytes
+            )
+        elif language == cs.SupportedLanguage.GO and (
+            package_name := go_utils.extract_package_name(root_node)
+        ):
+            self.go_package_names[module_qn] = package_name
+
     def _process_file(
         self,
         file_path: Path,
@@ -693,28 +772,25 @@ class DefinitionProcessor(
                 return None
 
             self._handler = get_handler(language)
-            source_bytes = self._read_sql_once(file_path, language, source_bytes)
+            source_bytes = self._load_source_bytes(
+                file_path, language, source_bytes, pre_parsed
+            )
             parsed = self._parse_file_root(
                 file_path, language, queries, source_bytes, pre_parsed
             )
             if parsed is None:
                 return None
             root_node, pre_combined_captures = parsed
-            if language == cs.SupportedLanguage.SQL:
-                self._settle_sql_file(
-                    file_path, relative_path_str, root_node, source_bytes
-                )
-            elif language == cs.SupportedLanguage.LEAN:
-                self._warn_lost_lean_declarations(
-                    file_path, relative_path_str, root_node, source_bytes
-                )
-
             module_qn = self._module_qn(relative_path, file_path)
             self.module_qn_to_file_path[module_qn] = file_path
-            if language == cs.SupportedLanguage.GO and (
-                package_name := go_utils.extract_package_name(root_node)
-            ):
-                self.go_package_names[module_qn] = package_name
+            self._record_post_parse_metadata(
+                file_path,
+                relative_path_str,
+                module_qn,
+                language,
+                root_node,
+                source_bytes,
+            )
 
             module_props = self._ingest_module_node(
                 file_path,
@@ -723,6 +799,7 @@ class DefinitionProcessor(
                 language,
                 root_node,
                 structural_elements,
+                source_bytes,
             )
 
             # Module-level constants (issue #1806). AFTER the Module node is
@@ -973,12 +1050,14 @@ class DefinitionProcessor(
             ),
         }
 
-    def _generator_props(self, relative_path_str: str) -> PropertyDict:
+    def _generator_props(
+        self, relative_path_str: str, source: bytes | None = None
+    ) -> PropertyDict:
         if self.generated_source_prefixes and (
             hint := generator_hint(relative_path_str, self.generated_source_prefixes)
         ):
             return {cs.KEY_GENERATED: True, cs.KEY_GENERATOR: hint}
-        return {}
+        return generated_props(self.repo_path / relative_path_str, source)
 
     def _ingest_module_node(
         self,
@@ -988,6 +1067,7 @@ class DefinitionProcessor(
         language: cs.SupportedLanguage,
         root_node: ASTNode,
         structural_elements: dict[Path, str | None],
+        source: bytes | None = None,
     ) -> PropertyDict:
         relative_path_str = relative_path.as_posix()
         module_props: PropertyDict = {
@@ -1005,7 +1085,7 @@ class DefinitionProcessor(
             namespace := declared_namespace(root_node)
         ):
             module_props[cs.KEY_PHP_NAMESPACE] = namespace
-        module_props.update(self._generator_props(relative_path_str))
+        module_props.update(self._generator_props(relative_path_str, source))
         self.ingestor.ensure_node_batch(cs.NodeLabel.MODULE, module_props)
 
         parent_rel_path = relative_path.parent
@@ -1047,14 +1127,40 @@ class DefinitionProcessor(
             case cs.SupportedLanguage.PYTHON:
                 self.folded_overloads[module_qn] = folded_overload_stubs(root_node)
             case cs.SupportedLanguage.TS | cs.SupportedLanguage.TSX:
-                # The signatures are function captures, so the passes that
-                # register them read the same nodes this folds.
-                if combined_captures is None:
-                    found = get_function_captures(root_node, language, queries)
-                    combined_captures = found.captures if found else {}
-                self.folded_overloads[module_qn] = folded_overload_signatures(
-                    combined_captures.get(cs.CAPTURE_FUNCTION, ())
+                self.folded_overloads[module_qn] = _ts_folded_overloads(
+                    root_node, language, queries, combined_captures
                 )
+
+    def recover_js_ts_tables(
+        self,
+        root_node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        tables: JsTsModuleTables,
+    ) -> None:
+        """Fill what `tables` lacks of a JS/TS module pass 2 records as it
+        parses the module: its default and CommonJS exports and its folded
+        overloads, read off its tree without registering or writing
+        anything, for a reader beside the run that needs them of a module
+        the run did not parse (an incremental run's hand-off)."""
+        if module_qn not in tables.default_exports and (
+            target := self.esm_default_export_target(root_node, module_qn)
+        ):
+            tables.default_exports[module_qn] = target
+        if module_qn not in tables.commonjs_exports and (
+            target := self.commonjs_direct_export_target(
+                root_node, module_qn, language, queries
+            )
+        ):
+            tables.commonjs_exports[module_qn] = target
+        if module_qn not in tables.overloads and language in (
+            cs.SupportedLanguage.TS,
+            cs.SupportedLanguage.TSX,
+        ):
+            tables.overloads[module_qn] = _ts_folded_overloads(
+                root_node, language, queries, None
+            )
 
     def _file_combined_captures(
         self,
@@ -1159,6 +1265,7 @@ class DefinitionProcessor(
             repo_path=self.repo_path,
             exclude_paths=self.exclude_paths,
             unignore_paths=self.unignore_paths,
+            parsed=self.parsed_build_files,
         )
         if manifest.unparsable is not None:
             self.unparsable_manifests[filepath] = manifest.unparsable

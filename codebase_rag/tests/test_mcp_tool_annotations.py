@@ -11,9 +11,8 @@ refusals are checked where a client reads them.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from mcp import Client
@@ -45,6 +44,7 @@ WRITERS = frozenset(
         cs.MCPToolName.REPLACE_SYMBOL,
         cs.MCPToolName.DELETE_SYMBOL,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
+        cs.MCPToolName.AUTHOR_MARKDOWN,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.DELETE_FILE,
         cs.MCPToolName.MOVE_FILE,
@@ -58,6 +58,10 @@ WRITERS = frozenset(
 # The graph-driven edit operations, each called with arguments that would
 # rewrite the repository if the server ran it.
 EDIT_CALLS: list[tuple[cs.MCPToolName, dict[str, str | int | list[str]]]] = [
+    (
+        cs.MCPToolName.AUTHOR_MARKDOWN,
+        {"action": "append", "target": "plan.md", "content": "- a task"},
+    ),
     (
         cs.MCPToolName.CHANGE_SIGNATURE,
         {"qualified_name": "proj.lib.helper", "new_params": ["a", "b"]},
@@ -109,12 +113,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def no_llm() -> Iterator[None]:
-    with patch.object(mcp_server, "LazyCypherGenerator", MagicMock()):
-        yield
-
-
-@pytest.fixture
 def read_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "MCP_READ_ONLY", True)
 
@@ -154,9 +152,7 @@ def test_every_tool_is_classified() -> None:
     assert cs.MCP_IDEMPOTENT_TOOLS <= WRITERS
 
 
-async def test_every_listed_tool_says_whether_it_writes(
-    repo: Path, no_llm: None
-) -> None:
+async def test_every_listed_tool_says_whether_it_writes(repo: Path) -> None:
     tools = await _tools()
 
     # Every tool but semantic_search, which needs the `semantic` extra.
@@ -169,13 +165,14 @@ async def test_every_listed_tool_says_whether_it_writes(
         assert tool.annotations.open_world_hint is False, name
 
 
-async def test_the_destructive_tools_say_so(repo: Path, no_llm: None) -> None:
+async def test_the_destructive_tools_say_so(repo: Path) -> None:
     tools = await _tools()
 
     for name in (
         cs.MCPToolName.WIPE_DATABASE,
         cs.MCPToolName.DELETE_PROJECT,
         cs.MCPToolName.DELETE_GLOSS,
+        cs.MCPToolName.AUTHOR_MARKDOWN,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.DELETE_FILE,
         cs.MCPToolName.MOVE_FILE,
@@ -198,7 +195,7 @@ async def test_the_destructive_tools_say_so(repo: Path, no_llm: None) -> None:
 
 
 async def test_a_read_only_server_lists_no_writer(
-    repo: Path, no_llm: None, monkeypatch: pytest.MonkeyPatch
+    repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     everything = set(await _tools())
     monkeypatch.setattr(settings, "MCP_READ_ONLY", True)
@@ -212,7 +209,7 @@ async def test_a_read_only_server_lists_no_writer(
 
 
 async def test_a_read_only_server_refuses_a_writer_called_by_name(
-    repo: Path, no_llm: None, read_only: None
+    repo: Path, read_only: None
 ) -> None:
     result = await _call(
         cs.MCPToolName.WRITE_FILE, {"file_path": "new.py", "content": "x = 1\n"}
@@ -228,7 +225,6 @@ async def test_a_read_only_server_refuses_a_writer_called_by_name(
 )
 async def test_a_read_only_server_refuses_an_edit_operation(
     repo: Path,
-    no_llm: None,
     read_only: None,
     name: cs.MCPToolName,
     arguments: dict[str, str | int | list[str]],
@@ -242,9 +238,7 @@ async def test_a_read_only_server_refuses_an_edit_operation(
     assert _files(repo) == before
 
 
-async def test_a_read_only_server_still_reads(
-    repo: Path, no_llm: None, read_only: None
-) -> None:
+async def test_a_read_only_server_still_reads(repo: Path, read_only: None) -> None:
     result = await _call(cs.MCPToolName.READ_FILE, {"file_path": "lib.py"})
 
     assert result.is_error is False

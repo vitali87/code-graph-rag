@@ -22,10 +22,16 @@ also asks whether the note was written about the project just deleted.
 
 from __future__ import annotations
 
+from pathlib import Path
+from unittest.mock import MagicMock
+
 from codebase_rag import constants as cs
+from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.services.gloss_cleanup import (
     CYPHER_DELETE_ORPHANED_GLOSSES,
+    prune_orphaned_glosses,
 )
+from codebase_rag.services.graph_service import MemgraphIngestor
 
 
 def test_the_project_delete_does_not_reach_a_gloss() -> None:
@@ -114,3 +120,42 @@ def test_the_index_path_does_not_sweep_glosses() -> None:
         "after the delete, so every gloss is momentarily an orphan and "
         "would be destroyed"
     )
+
+
+def test_the_sweep_leaves_a_nested_projects_legacy_note(tmp_path: Path) -> None:
+    """A note with no recorded `project` belongs to its longest project.
+
+    `foo.` prefixes `foo.bar`'s names too, so deleting `foo` swept the
+    unattached legacy notes of the `foo.bar` still in the graph.
+    """
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "graph.sqlite"),
+    ) as store:
+        store.execute_write(
+            """CREATE (:Project {name: 'foo.bar'}),
+       (:Gloss {qualified_name: 'gloss:foo', target_qn: 'foo.m.f'}),
+       (:Gloss {qualified_name: 'gloss:gone', target_qn: 'foo.old.m.f'}),
+       (:Gloss {qualified_name: 'gloss:nested', target_qn: 'foo.bar.m.f'}),
+       (:Gloss {qualified_name: 'gloss:sibling', target_qn: 'foo.barn.m.f'})"""
+        )
+
+        assert prune_orphaned_glosses(store, "foo")
+
+        left = {
+            row["qn"]
+            for row in store.fetch_all("MATCH (g:Gloss) RETURN g.qualified_name AS qn")
+        }
+    assert left == {"gloss:nested"}
+
+
+def test_the_sweep_deletes_nothing_when_the_projects_cannot_be_read() -> None:
+    """Without the list, a nested project's notes cannot be told apart."""
+    ingestor = MagicMock()
+    ingestor.fetch_all.side_effect = RuntimeError("connection reset")
+
+    assert not prune_orphaned_glosses(ingestor, "foo")
+
+    ingestor.execute_write.assert_not_called()

@@ -1,6 +1,9 @@
 {
   "python": [
-    ["resource::ENV::TOKEN", "resource::STDOUT::<dynamic>", "resource"]
+    ["resource::ENV::TOKEN", "resource::STDOUT::<dynamic>", "resource"],
+    ["python.relay.endpoint", "python.relay.relay", "return", "return"],
+    ["python.relay.relay", "python.relay.publish", "arg", "arg:1"],
+    ["resource::ENV::ENDPOINT", "resource::STDOUT::<dynamic>", "resource"]
   ],
   "javascript": [
     ["resource::ENV::TOKEN", "resource::STDOUT::<dynamic>", "resource"]

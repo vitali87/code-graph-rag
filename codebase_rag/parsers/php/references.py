@@ -14,7 +14,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...types_defs import NodeType
-from ..call_resolver import CallResolver, _php_fold
+from ..call_resolver import CallResolver, CallVerdict, _php_fold
 from . import callables as php_callables
 from . import class_names as php_class_names
 
@@ -34,9 +34,7 @@ _TRAIT_USERS = frozenset(
 
 class _PhpEmitter(Protocol):
     _resolver: CallResolver
-    # The processor annotates this as str. The stored values are
-    # EdgeResolution members, which are strings.
-    _resolution: str
+    _resolution: CallVerdict
     _site_node: Node | None
 
     def _emit_rel(
@@ -94,13 +92,16 @@ def ingest_php_callable_values(
     stack = list(caller_node.children)
     while stack:
         node = stack.pop()
-        if php_callables.value_walk_stop(node.type):
+        kind = node.type
+        if php_callables.value_walk_stop(kind):
             continue
-        if php_callables.in_value_position(node) and _emit_value(
-            host, caller_spec, class_context, node
+        if (
+            php_callables.may_be_callable(kind)
+            and php_callables.in_value_position(node)
+            and _emit_value(host, caller_spec, class_context, node)
         ):
             # The method-name literal is not a second callable.
-            if node.type == cs.TS_PHP_ARRAY_CREATION_EXPRESSION:
+            if kind == cs.TS_PHP_ARRAY_CREATION_EXPRESSION:
                 continue
         stack.extend(node.children)
 
@@ -113,6 +114,9 @@ def _ingest_instanceof(host: _PhpEmitter, ctx: _CallView, node: Node) -> None:
     path = paths[0] if paths else php_class_names.written_class_path(written)
     if not path:
         return
+    host._resolver.import_processor.note_unresolved(
+        ctx.module_qn, php_class_names.declared_name(path)
+    )
     owners = host._resolver.import_processor.php_class_index.get(
         _php_fold(cs.SEPARATOR_DOT.join(path))
     )

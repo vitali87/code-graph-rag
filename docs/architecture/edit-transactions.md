@@ -74,6 +74,12 @@ adds those entries to this one, so `cgr edits undo` reverses them too, and
 an edit refuses to commit while they cannot be added, so that its entry
 never goes before theirs.
 
+An edit of several files is recorded before the first one is replaced, and
+marked as being applied until the last one is. If the process is killed in
+between, `cgr edits show` lists the edit as interrupted and `cgr edits undo`
+puts back the files it had changed, leaving the ones it had not reached. An
+undo that is killed part way is finished by the next one in the same way.
+
 ```bash
 cgr edits show            # newest first; --diff prints each patch set
 cgr edits undo            # reverse the latest transaction

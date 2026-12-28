@@ -212,6 +212,8 @@ class RecordedGraph:
                                 cs.KEY_ARG_COUNT,
                                 cs.KEY_KWARG_NAMES,
                                 cs.KEY_RESOLUTION,
+                                cs.KEY_CANDIDATES,
+                                cs.KEY_HEURISTIC_KIND,
                             )
                         },
                     }
@@ -868,9 +870,7 @@ async def test_mcp_rename_reingests_the_written_files(temp_repo: Path) -> None:
     )
     updater.run(force=True)
     store.list_projects = lambda: [project]  # type: ignore[attr-defined]
-    registry = MCPToolsRegistry(
-        project_root=str(temp_repo), ingestor=store, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(temp_repo), ingestor=store)
     registry._live_updater = updater
     payload = await registry.rename(
         qualified_name=f"{project}.pkg.util.helper", new_name="assist", project=project
@@ -902,9 +902,7 @@ async def test_mcp_rename_refusal_is_a_payload_not_an_exception(
     # derives to, and an unindexed project is refused before the rename runs
     # (issue #2461), so the call names it.
     ingestor.list_projects.return_value = [graph.project]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     payload = await registry.rename(
         qualified_name=f"{graph.project}.pkg.util.helper",
         new_name="not valid",

@@ -5,7 +5,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag import constants as cs
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
+from evals.cgr_graph import _StatefulIngestor
 
 
 def _graph(tmp_path: Path, ext: str, source: str) -> RecordedGraph:
@@ -116,3 +120,100 @@ def test_dynamic_specifier_does_not_guess_an_unrelated_export(tmp_path: Path) ->
     assert any(
         a.endswith(".app.load") and ".anonymous_" in b for a, _, b, _ in graph.edges
     )
+
+
+def _run_calls(graph: RecordedGraph) -> set[tuple[int, str, str]]:
+    return {
+        (p["line"], b.removeprefix(graph.project + "."), p["resolution"])
+        for a, rel, b, p in graph.edges
+        if rel == "CALLS" and b.endswith(".renderChart")
+    }
+
+
+def test_a_variable_written_again_holds_the_module_last_imported(
+    tmp_path: Path,
+) -> None:
+    graph = _graph(
+        tmp_path,
+        "js",
+        """async function straight() {
+  let m = await import('./aaa'); m.renderChart()
+  m = await import('./charts'); m.renderChart()
+}
+async function maybe(late) {
+  let m = await import('./aaa')
+  if (late) { m = await import('./charts'); m.renderChart() }
+  m.renderChart()
+}
+async function looped(xs) {
+  let m = await import('./aaa')
+  for (const x of xs) {
+    m.renderChart()
+    m = await import('./charts')
+  }
+}
+async function hidden() {
+  let m = await import('./aaa')
+  function other() { let m; m = 1; return m }
+  m.renderChart()
+}
+async function captured() {
+  let m = await import('./aaa')
+  function swap(next) { m = next }
+  m.renderChart()
+}
+""",
+    )
+    assert _run_calls(graph) == {
+        (2, "aaa.renderChart", "exact"),
+        (3, "charts.renderChart", "exact"),
+        (7, "charts.renderChart", "exact"),
+        (20, "aaa.renderChart", "exact"),
+    }
+
+
+def test_a_chain_after_an_import_is_not_that_import(tmp_path: Path) -> None:
+    graph = _graph(
+        tmp_path,
+        "js",
+        """async function first() {
+  const m = await import('./aaa').then(() => import('./charts'))
+  m.renderChart()
+}
+async function second() {
+  import('./aaa').then(a => a.renderChart()).then(b => b.renderChart())
+}
+""",
+    )
+    assert _run_calls(graph) == {(6, "aaa.renderChart", "exact")}
+
+
+def test_an_edited_caller_keeps_its_call_through_a_barrel(tmp_path: Path) -> None:
+    parsers, queries = load_parsers()
+    if "javascript" not in parsers:
+        pytest.skip("javascript parser not available")
+    root = tmp_path / "project"
+    app = (
+        "async function go() { const {render} = await import('./barrel'); render() }\n"
+    )
+    _write(root, "charts.js", "export function renderChart() {}\n")
+    _write(root, "barrel.js", "export {renderChart as render} from './charts.js'\n")
+    _write(root, "app.js", app)
+    store = _StatefulIngestor()
+
+    def calls(force: bool) -> set[str]:
+        GraphUpdater(
+            ingestor=store, repo_path=root, parsers=parsers, queries=queries
+        ).run(force=force)
+        return {
+            str(target)
+            for _, source, rel, _, target in store.edges
+            if rel == cs.RelationshipType.CALLS.value and str(source).endswith(".go")
+        }
+
+    full = calls(True)
+    assert {target.rpartition(".project.")[2] for target in full} == {
+        "project.charts.renderChart"
+    }
+    (root / "app.js").write_text(app + "// touched\n", encoding="utf-8")
+    assert calls(False) == full

@@ -179,6 +179,10 @@ LANGUAGE_FIXTURES: dict[cs.SupportedLanguage, dict[str, str]] = {
         "src/Util.jl": "module Util\nexport helper\nhelper(x) = x + 1\nend\n",
         "src/Main.jl": 'include("Util.jl")\nusing .Util\nrun() = helper(2)\n',
     },
+    L.SYSTEMVERILOG: {
+        "helper_pkg.sv": "package helpers; function int inc(int i); return i+1; endfunction endpackage\n",
+        "design.sv": "module main; import helpers::*; initial $display(inc(2)); endmodule\n",
+    },
     L.LEAN: {
         "Lib/Util.lean": (
             "namespace Util\n\nstructure Greeter where\n  times : Nat\n\n"
@@ -601,11 +605,12 @@ def test_every_selection_gives_the_same_ingestor_calls(
 
     for setting_value, spec in _selections(language):
         calls = index(setting_value, spec)
-        if language == L.GO:
+        if language == L.GO or language in cs.JS_TS_LANGUAGES:
             # Go's definition rows come from the engine at stage 6 when Go is
             # on Rust, where pass 2 wrote them file by file; the same calls,
             # in another order (docs/reports/PHASE3_GO.md, section 3, "The
-            # rows": the store is what is compared).
+            # rows": the store is what is compared). So do JS/TS's under the
+            # family's preview (PHASE4_JSTS.md, step 4b).
             assert _call_counts(calls) == _call_counts(today), (setting_value, spec)
         else:
             assert calls == today, (setting_value, spec)
@@ -760,6 +765,7 @@ class TestReplica:
         "exclude_paths": "exclude_paths",
         "project_name": "project_name",
         "capture": "capture",
+        "python_frontend": "python_frontend",
         "skip_embeddings": "skip_embeddings",
         "project_named": "project_named",
         "state_dir": "state_dir",
@@ -787,6 +793,7 @@ class TestReplica:
             state_dir=tmp_path / "original-state",
             index_engine=parse_index_engine("python,go=rust"),
             handoff_dir=tmp_path / "original-handoffs",
+            python_frontend=cs.PythonFrontend.JEDI,
         )
 
     def test_the_table_names_every_input(self) -> None:

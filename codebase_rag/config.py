@@ -1,17 +1,14 @@
-"""Runtime configuration: settings, model providers, and environment loading."""
+"""Runtime configuration: settings and environment loading."""
 
 from __future__ import annotations
 
 import io
-import json
 import os
-import reprlib
 import stat
 import subprocess
 from collections.abc import Collection, Mapping
-from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, NamedTuple, TypedDict, Unpack
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from dotenv.main import DotEnv
@@ -23,15 +20,22 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import constants as cs
 from . import exceptions as ex
-from . import instructions_trust, logs
+from . import logs
 from .graph_dialects import DIALECT_SQLITE, available_dialects
 from .index_engine import parse_index_engine
-from .types_defs import CgrignorePatterns, ModelConfigKwargs
-from .utils.java_build import GRADLE_GENERATED, MAVEN_GENERATED, build_dirs
+from .project_git import project_git
+from .types_defs import CgrignorePatterns
+from .utils.java_build import (
+    GRADLE_GENERATED,
+    MAVEN_GENERATED,
+    generated_folders,
+    reopen_generated_folders,
+)
 from .utils.path_utils import (
+    IgnoreFileRules,
+    ignore_file_rules,
     ignore_line_error,
     is_utf8_name,
-    matches_ignore_patterns,
     ordered_ignore_block,
     should_keep_dir,
     walk_tree,
@@ -51,6 +55,12 @@ def merge_dotenv(path: Path) -> dict[str, str]:
     this module, so every command failed, `--version` too (#2474). Such a
     variable is left unset and the rest of the file is still loaded.
 
+    Only the variables cgr reads are merged. The working directory's `.env` is
+    usually the analysed repository's own, and every git, go, java and dotnet
+    process cgr starts inherits this environment, where a variable such as
+    `GIT_CONFIG_COUNT` or `JAVA_TOOL_OPTIONS` makes them run a command. An
+    address that opens cgr's ports to the network is left out as well.
+
     Returns the message for each variable left unset, keyed by its name. The
     message names the variable and the reason, not the value.
     """
@@ -63,10 +73,13 @@ def merge_dotenv(path: Path) -> dict[str, str]:
     refused: dict[str, str] = {}
     # The file may not set a waiver in any spelling: settings match names
     # without regard to case, so `cgr_allow_sensitive_reads=true` beside an
-    # exported `CGR_ALLOW_SENSITIVE_READS=false` won (see load_settings).
-    environment_only = {name.upper() for name in cs.ENVIRONMENT_ONLY_SETTINGS}
+    # exported `CGR_ALLOW_SENSITIVE_READS=false` won (see load_settings). Nor
+    # may it replace any other variable by spelling it differently.
+    allowed = _dotenv_variables()
     for name, value in values.items():
-        if value is None or name in os.environ or name.upper() in environment_only:
+        if value is None or not _may_merge(name, value, allowed):
+            continue
+        if name.upper() in {key.upper() for key in os.environ}:
             continue
         try:
             os.environ[name] = value
@@ -78,177 +91,15 @@ def merge_dotenv(path: Path) -> dict[str, str]:
     return refused
 
 
-# Load only the configuration file in the invocation directory.  The default
-# python-dotenv discovery walks parent directories, which can silently import
-# credentials from an unrelated workspace (and makes tests depend on the
-# caller's directory layout).
-_DOTENV_REFUSED = merge_dotenv(Path.cwd() / ".env")
-
-
-class ApiKeyInfoEntry(TypedDict):
-    env_var: str
-    url: str
-    name: str
-
-
-API_KEY_INFO: dict[str, ApiKeyInfoEntry] = {
-    cs.Provider.OPENAI: {
-        "env_var": "OPENAI_API_KEY",
-        "url": "https://platform.openai.com/api-keys",
-        "name": "OpenAI",
-    },
-    cs.Provider.ANTHROPIC: {
-        "env_var": "ANTHROPIC_API_KEY",
-        "url": "https://console.anthropic.com/settings/keys",
-        "name": "Anthropic",
-    },
-    cs.Provider.GOOGLE: {
-        "env_var": "GOOGLE_API_KEY",
-        "url": "https://console.cloud.google.com/apis/credentials",
-        "name": "Google AI",
-    },
-    cs.Provider.AZURE: {
-        "env_var": "AZURE_API_KEY",
-        "url": "https://portal.azure.com/",
-        "name": "Azure OpenAI",
-    },
-    cs.Provider.MINIMAX: {
-        "env_var": "MINIMAX_API_KEY",
-        "url": "https://platform.minimax.io/user-center/basic-information/interface-key",
-        "name": "MiniMax",
-    },
-}
-
-
-def format_missing_api_key_errors(
-    provider: str, role: str = cs.DEFAULT_MODEL_ROLE
-) -> str:
-    provider_lower = provider.lower()
-
-    if provider_lower in API_KEY_INFO:
-        info = API_KEY_INFO[provider_lower]
-        env_var = info["env_var"]
-        url = info["url"]
-        name = info["name"]
-    else:
-        env_var = f"{provider.upper()}_API_KEY"
-        url = f"your {provider} provider's website"
-        name = provider.capitalize()
-
-    role_msg = f" for {role}" if role != cs.DEFAULT_MODEL_ROLE else ""
-
-    error_msg = f"""
-─── API Key Missing ───────────────────────────────────────────────
-
-  Error: {env_var} environment variable is not set.
-         This is required to use {name}{role_msg}.
-
-  To fix this:
-
-  1. Get your API key from:
-     {url}
-
-  2. Set it in your environment:
-     export {env_var}='your-key-here'
-
-     Or add it to your .env file in the project root:
-     {env_var}=your-key-here
-
-  3. Alternatively, you can use a local model with Ollama:
-     (No API key required)
-
-───────────────────────────────────────────────────────────────────
-""".strip()  # noqa: W293
-    return error_msg
-
-
-LOCAL_PROVIDERS = frozenset({cs.Provider.OLLAMA})
-
-
 def normalised_credential(value: str | None) -> str | None:
     """A credential with surrounding whitespace removed, or None if it is blank
-    or the local-provider placeholder (`cs.DEFAULT_API_KEY`).
-
-    One rule for every source, a role's `api_key` and a provider variable
-    alike (#2119): the environment used to be read raw, so `"  "` or `"ollama"`
-    there passed the start-up gate and failed later in the provider call.
-    """
+    or the placeholder (`cs.DEFAULT_API_KEY`)."""
     if value is None:
         return None
     stripped = value.strip()
     if not stripped or stripped == cs.DEFAULT_API_KEY:
         return None
     return stripped
-
-
-# The provider-owned variable `validate_api_key` accepts INSTEAD of the role's
-# own `<ROLE>_API_KEY`. Module level so `cgr doctor` can name the same variable
-# the gate reads rather than restating the rule and drifting from it (#1910).
-#
-# DERIVED from API_KEY_INFO rather than hand-kept, because a hand-kept subset is
-# what #1913 was: it left out OpenAI and Google, so the gate refused a
-# configuration naming the variable `format_missing_api_key_errors` had just
-# told the user to export, and that the provider itself reads
-# (`_resolve_api_key(api_key, cs.ENV_OPENAI_API_KEY)` at providers/base.py:181,
-# and ENV_GOOGLE_API_KEY at :116). One table means the gate, the error message
-# and `cgr doctor` cannot disagree about which variable counts.
-PROVIDER_ENV_KEYS = {
-    provider: info["env_var"] for provider, info in API_KEY_INFO.items()
-}
-
-
-def provider_env_api_key(provider: str) -> str | None:
-    """The key `provider` falls back to when none is configured for a role.
-
-    `_resolve_api_key` in providers/base.py reads the same variable, so a
-    config built for a provider chosen on the command line carries the key the
-    provider will actually send; the context token counter reads `api_key`
-    directly (#2195).
-    """
-    env_var = PROVIDER_ENV_KEYS.get(provider.lower())
-    return normalised_credential(os.environ.get(env_var)) if env_var else None
-
-
-@dataclass
-class ModelConfig:
-    provider: str
-    model_id: str
-    api_key: str | None = None
-    endpoint: str | None = None
-    project_id: str | None = None
-    region: str | None = None
-    provider_type: str | None = None
-    thinking_budget: int | None = None
-    service_account_file: str | None = None
-
-    def to_update_kwargs(self) -> ModelConfigKwargs:
-        result = asdict(self)
-        del result["provider"]
-        del result["model_id"]
-        return ModelConfigKwargs(**result)
-
-    def validate_api_key(self, role: str = cs.DEFAULT_MODEL_ROLE) -> None:
-        # A provider nothing serves comes first: no key could satisfy the
-        # check below, and its advice would name a variable nothing reads
-        # (issue #2897). Imported here: the providers import this module.
-        from .providers.base import unknown_provider_message
-
-        if (message := unknown_provider_message(self.provider)) is not None:
-            raise ex.UnknownProviderError(message)
-        provider_lower = self.provider.lower()
-        env_key = PROVIDER_ENV_KEYS.get(provider_lower)
-        if (
-            provider_lower in LOCAL_PROVIDERS
-            or (
-                provider_lower == cs.Provider.GOOGLE
-                and self.provider_type == cs.GoogleProviderType.VERTEX
-            )
-            or (env_key and normalised_credential(os.environ.get(env_key)))
-        ):
-            return
-        if normalised_credential(self.api_key) is None:
-            error_msg = format_missing_api_key_errors(self.provider, role)
-            raise ValueError(error_msg)
 
 
 class AppConfig(BaseSettings):
@@ -313,34 +164,6 @@ class AppConfig(BaseSettings):
     # The floor `--batch-size` has, so the variable is refused at start-up as
     # the flag is, not with a traceback from the first command that reads it.
     MEMGRAPH_BATCH_SIZE: int = Field(default=1000, ge=1)
-    AGENT_RETRIES: int = 3
-    ORCHESTRATOR_OUTPUT_RETRIES: int = 100
-
-    ORCHESTRATOR_PROVIDER: str = ""
-    ORCHESTRATOR_MODEL: str = ""
-    ORCHESTRATOR_API_KEY: str | None = None
-    ORCHESTRATOR_ENDPOINT: str | None = None
-    ORCHESTRATOR_PROJECT_ID: str | None = None
-    ORCHESTRATOR_REGION: str = cs.DEFAULT_REGION
-    ORCHESTRATOR_PROVIDER_TYPE: cs.GoogleProviderType | None = None
-    ORCHESTRATOR_THINKING_BUDGET: int | None = None
-    ORCHESTRATOR_SERVICE_ACCOUNT_FILE: str | None = None
-
-    CYPHER_PROVIDER: str = ""
-    CYPHER_MODEL: str = ""
-    CYPHER_API_KEY: str | None = None
-    CYPHER_ENDPOINT: str | None = None
-    CYPHER_PROJECT_ID: str | None = None
-    CYPHER_REGION: str = cs.DEFAULT_REGION
-    CYPHER_PROVIDER_TYPE: cs.GoogleProviderType | None = None
-    CYPHER_THINKING_BUDGET: int | None = None
-    CYPHER_SERVICE_ACCOUNT_FILE: str | None = None
-
-    OLLAMA_BASE_URL: str = "http://localhost:11434"
-
-    @property
-    def ollama_endpoint(self) -> str:
-        return f"{self.OLLAMA_BASE_URL.rstrip('/')}/v1"
 
     TARGET_REPO_PATH: str = "."
     # HYBRID degrades to pure tree-sitter when libclang or compile_commands.json
@@ -358,6 +181,9 @@ class AppConfig(BaseSettings):
     # go toolchain is on PATH and degrades to pure tree-sitter otherwise. GOTYPES
     # augments exact first-party call binding and external-site suppression;
     # tree-sitter stays the standalone-correct backbone.
+    DART_FRONTEND: cs.DartFrontend = cs.DartFrontend.AUTO
+    LUA_FRONTEND: cs.LuaFrontend = cs.LuaFrontend.HEURISTIC
+    SCALA_SEMANTICDB_ROOT: Path | None = None
     RUST_FRONTEND: cs.RustFrontend = cs.RustFrontend.TREESITTER
     GO_FRONTEND: cs.GoFrontend = cs.GoFrontend.AUTO
     PYTHON_FRONTEND: cs.PythonFrontend = cs.PythonFrontend.HEURISTIC
@@ -396,71 +222,6 @@ class AppConfig(BaseSettings):
     CGR_EDITOR: str = cs.EDITOR_AUTO
     CGR_EDITOR_URL_TEMPLATE: str | None = None
     CGR_DIFF_COMMAND: str | None = None
-    SHELL_COMMAND_TIMEOUT: int = 30
-    SHELL_COMMAND_ALLOWLIST: frozenset[str] = frozenset(
-        {
-            "ls",
-            "rg",
-            "cat",
-            "git",
-            "echo",
-            "pwd",
-            "pytest",
-            "mypy",
-            "ruff",
-            "uv",
-            "find",
-            "pre-commit",
-            "rm",
-            "cp",
-            "mv",
-            "mkdir",
-            "rmdir",
-            "wc",
-            "head",
-            "tail",
-            "sort",
-            "uniq",
-            "cut",
-            "tr",
-            "xargs",
-            "awk",
-            "sed",
-            "tee",
-        }
-    )
-    # Only commands that cannot accept filesystem paths are approval-free.
-    # Filesystem and Git reads require approval because their path syntaxes can
-    # escape the project root (absolute paths, traversal, symlinks, git -C, and
-    # --git-dir). Project-confined read/search tools should be preferred instead.
-    SHELL_READ_ONLY_COMMANDS: frozenset[str] = frozenset(
-        {
-            "pwd",
-            "echo",
-            "tr",
-        }
-    )
-    SHELL_SAFE_GIT_SUBCOMMANDS: frozenset[str] = frozenset()
-    # Read-only, path-taking commands a NON-INTERACTIVE session (benchmark
-    # harnesses, batch jobs) may run without an operator. Kept a subset of
-    # SHELL_COMMAND_ALLOWLIST; the non-interactive wrapper additionally
-    # rejects redirects, find's mutating actions, and absolute or
-    # parent-traversal path arguments, so these reads stay inside the
-    # project root.
-    SHELL_NONINTERACTIVE_READ_COMMANDS: frozenset[str] = frozenset(
-        {
-            "ls",
-            "rg",
-            "cat",
-            "find",
-            "wc",
-            "head",
-            "tail",
-            "sort",
-            "uniq",
-            "cut",
-        }
-    )
 
     QDRANT_DB_PATH: str = cs.QDRANT_DEFAULT_DB_PATH
     QDRANT_URL: str | None = None
@@ -536,69 +297,16 @@ class AppConfig(BaseSettings):
     FILE_FLUSH_INTERVAL: int = Field(default=500, gt=0)
 
     CACHE_MAX_ENTRIES: int = 1000
-    # Measured in bytes of source the cached ASTs span (see ast_cache.py).
+    # Measured as what the cached trees hold, about 100 bytes a node on top of
+    # their source (see ast_cache.py).
     CACHE_MAX_MEMORY_MB: int = 500
     # No longer read (the AST cache now evicts LRU until under its cap); kept
     # so an existing .env that sets them still validates.
     CACHE_EVICTION_DIVISOR: int = 10
     CACHE_MEMORY_THRESHOLD_RATIO: float = 0.8
 
-    QUERY_RESULT_MAX_TOKENS: int = Field(default=16000, gt=0)
-    # The model's OUTPUT budget per request. Without it pydantic-ai falls back
-    # to the provider default, which on Anthropic is far below what current
-    # models support -- a long answer then fails with "Model token limit
-    # (provider default) exceeded before any response was generated" and the
-    # model never replies at all (issue #1498).
-    #
-    # Distinct from QUERY_RESULT_MAX_TOKENS above, which trims what goes IN.
-    # This bounds what comes back.
-    # 8192 rather than something larger: pydantic-ai forwards this value
-    # unchanged and exposes no per-model output cap to clamp against, so the
-    # default must fit the SMALLEST catalogued model or it breaks working
-    # configurations. `gemini-2.0-flash` caps output at 8192 and is
-    # selectable today; 16000 was rejected outright by it. This still fixes
-    # the reported crash, whose remedy is any value meaningfully above
-    # Anthropic's 4096 provider default.
-    #
-    # Raise it per-deployment when the chosen model allows more. A general
-    # clamping table over every model was rejected: it would need
-    # hand-maintaining and would silently go stale on every new release,
-    # capping a launch below what it supports. Retired snapshots are the
-    # exception -- their maxima are frozen -- so `LEGACY_MAX_OUTPUT_TOKENS`
-    # lowers this budget for those ids alone, leaving everything else at the
-    # configured value.
-    MODEL_MAX_TOKENS: int = Field(default=8192, gt=0)
-    QUERY_RESULT_ROW_CAP: int = Field(default=500, gt=0)
     QUERY_MEMORY_LIMIT_MB: int = Field(default=4096, gt=0)
     QUERY_TIMEOUT_S: float = Field(default=60.0, gt=0)
-
-    @field_validator(
-        "SHELL_COMMAND_ALLOWLIST",
-        "SHELL_READ_ONLY_COMMANDS",
-        "SHELL_SAFE_GIT_SUBCOMMANDS",
-        "SHELL_NONINTERACTIVE_READ_COMMANDS",
-        mode="before",
-    )
-    @classmethod
-    def _decode_json_list(cls, value: str | Collection[str]) -> Collection[str]:
-        # A value from the environment or `.env` is JSON text; one passed in
-        # code is already a collection.
-        if not isinstance(value, str):
-            return value
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError as error:
-            raise ValueError(
-                f'{value!r} is not a JSON list, such as ["ls", "cat"].'
-            ) from error
-        except RecursionError as error:
-            # Arrays nested past the decoder's limit raise this rather than a
-            # decode error; it is not a ValueError, so pydantic let it escape
-            # the settings import and `--version` failed with it (Greptile,
-            # PR #2556). The value runs to thousands of brackets: shortened.
-            raise ValueError(
-                f'{reprlib.repr(value)} is nested too deeply to read as a JSON list, such as ["ls", "cat"].'
-            ) from error
 
     @field_validator("ARCADEDB_URI")
     @classmethod
@@ -645,25 +353,11 @@ class AppConfig(BaseSettings):
             )
         return normalised
 
-    OLLAMA_HEALTH_TIMEOUT: float = 5.0
-    LITELLM_HEALTH_TIMEOUT: float = 5.0
-
-    _active_orchestrator: ModelConfig | None = None
-    _active_cypher: ModelConfig | None = None
-
     QUIET: bool = Field(False, validation_alias="CGR_QUIET")
 
     # The GitHub Sponsors line a finished command ends on in a terminal; set
     # false to drop it without the rest of the output `--quiet` drops.
     SPONSOR_PLEDGE: bool = Field(True, validation_alias="CGR_SPONSOR_PLEDGE")
-
-    # Compaction discards old tool output to bound the context (#1500). It is
-    # on by default because an unbounded history eventually fails the request
-    # outright, but a mechanism that drops data must be declinable: set this
-    # false to keep every tool result and accept the ceiling.
-    CONTEXT_COMPACTION_ENABLED: bool = Field(
-        True, validation_alias="CGR_CONTEXT_COMPACTION_ENABLED"
-    )
 
     CGR_CAPTURE: str = Field("", validation_alias="CGR_CAPTURE")
 
@@ -683,8 +377,7 @@ class AppConfig(BaseSettings):
         return value.lower()
 
     # MCP read_file refuses a likely credential file (.env, keys,
-    # .git/config): the client's model would read it (issue #3457). The CLI
-    # agent asks instead, so this only matters to the MCP server.
+    # .git/config): the client's model would read it (issue #3457).
     ALLOW_SENSITIVE_READS: bool = Field(
         False, validation_alias="CGR_ALLOW_SENSITIVE_READS"
     )
@@ -692,16 +385,9 @@ class AppConfig(BaseSettings):
     # MCP write_file and surgical_replace_code refuse the same files: an
     # overwrite destroys the secret, and an edit's refusals ("target not
     # found", the lines of each match) let the client guess one character
-    # at a time. The CLI agent asks before every write instead.
+    # at a time.
     ALLOW_SENSITIVE_WRITES: bool = Field(
         False, validation_alias="CGR_ALLOW_SENSITIVE_WRITES"
-    )
-
-    # A repository's .cgr.md loads only once the user approved its content
-    # (issue #3456). True trusts every repository's file without asking:
-    # for CI on repositories you control, never for code you did not write.
-    TRUST_PROJECT_INSTRUCTIONS: bool = Field(
-        False, validation_alias="CGR_TRUST_PROJECT_INSTRUCTIONS"
     )
 
     # Loopback by default: the StreamableHTTP endpoint has no built-in
@@ -725,83 +411,6 @@ class AppConfig(BaseSettings):
         if not value or value != value.strip():
             raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
         return value
-
-    def _get_default_config(self, role: str) -> ModelConfig:
-        role_upper = role.upper()
-
-        provider = getattr(self, f"{role_upper}_PROVIDER", None)
-        model = getattr(self, f"{role_upper}_MODEL", None)
-
-        # Half a role is a mistake, not a request for the default: falling
-        # back to Ollama here skipped the API-key gate (Ollama needs none) and
-        # then failed later as "Ollama not running" or quietly ran a small
-        # local model instead of the one the user asked for.
-        if bool(provider) != bool(model):
-            provider_var, model_var = f"{role_upper}_PROVIDER", f"{role_upper}_MODEL"
-            set_var, value, missing_var = (
-                (provider_var, provider, model_var)
-                if provider
-                else (model_var, model, provider_var)
-            )
-            raise ValueError(
-                f"{set_var}={value} is set but {missing_var} is not. Set both {role_upper}_PROVIDER and {role_upper}_MODEL, or neither to use the local Ollama default."
-            )
-
-        if provider and model:
-            return ModelConfig(
-                provider=provider.lower(),
-                model_id=model,
-                api_key=getattr(self, f"{role_upper}_API_KEY", None),
-                endpoint=getattr(self, f"{role_upper}_ENDPOINT", None),
-                project_id=getattr(self, f"{role_upper}_PROJECT_ID", None),
-                region=getattr(self, f"{role_upper}_REGION", cs.DEFAULT_REGION),
-                provider_type=getattr(self, f"{role_upper}_PROVIDER_TYPE", None),
-                thinking_budget=getattr(self, f"{role_upper}_THINKING_BUDGET", None),
-                service_account_file=getattr(
-                    self, f"{role_upper}_SERVICE_ACCOUNT_FILE", None
-                ),
-            )
-
-        return ModelConfig(
-            provider=cs.Provider.OLLAMA,
-            model_id=cs.DEFAULT_MODEL,
-            endpoint=self.ollama_endpoint,
-            api_key=cs.DEFAULT_API_KEY,
-        )
-
-    def _get_default_orchestrator_config(self) -> ModelConfig:
-        return self._get_default_config(cs.ModelRole.ORCHESTRATOR)
-
-    def _get_default_cypher_config(self) -> ModelConfig:
-        return self._get_default_config(cs.ModelRole.CYPHER)
-
-    @property
-    def active_orchestrator_config(self) -> ModelConfig:
-        return self._active_orchestrator or self._get_default_orchestrator_config()
-
-    @property
-    def active_cypher_config(self) -> ModelConfig:
-        return self._active_cypher or self._get_default_cypher_config()
-
-    def set_orchestrator(
-        self, provider: str, model: str, **kwargs: Unpack[ModelConfigKwargs]
-    ) -> None:
-        config = ModelConfig(provider=provider.lower(), model_id=model, **kwargs)
-        self._active_orchestrator = config
-
-    def set_cypher(
-        self, provider: str, model: str, **kwargs: Unpack[ModelConfigKwargs]
-    ) -> None:
-        config = ModelConfig(provider=provider.lower(), model_id=model, **kwargs)
-        self._active_cypher = config
-
-    def parse_model_string(self, model_string: str) -> tuple[str, str]:
-        if ":" not in model_string:
-            return cs.Provider.OLLAMA, model_string
-        provider, model = model_string.split(":", 1)
-        if not provider:
-            raise ValueError(ex.PROVIDER_EMPTY)
-        return provider.lower(), model
 
     def resolve_batch_size(self, batch_size: int | None) -> int:
         resolved = self.MEMGRAPH_BATCH_SIZE if batch_size is None else batch_size
@@ -838,6 +447,79 @@ def _defaults_for(variables: Collection[str]) -> dict[str, Any]:
     }
 
 
+def _on_this_machine(name: str, value: str | Path) -> bool:
+    text = str(value)
+    if name in cs.DESTINATION_FILES or (
+        name == cs.ENV_MILVUS_URI and cs.MILVUS_LITE_FILE.fullmatch(text)
+    ):
+        return cs.NETWORK_PATH.match(text) is None
+    return cs.LOOPBACK_ADDRESS.fullmatch(text) is not None
+
+
+def _only_in_dotenv(config: AppConfig, exported: Collection[str], name: str) -> bool:
+    return name in config.model_fields_set and name not in exported
+
+
+def _remote_destinations(
+    config: AppConfig, exported: Collection[str]
+) -> dict[str, str | None]:
+    """The part of `_sent_elsewhere` that names a server or a file."""
+    found: dict[str, str | None] = {}
+    for name, use in cs.DESTINATION_SETTINGS.items():
+        value = getattr(config, name)
+        if (
+            not _only_in_dotenv(config, exported, name)
+            or value is None
+            or _on_this_machine(name, value)
+        ):
+            continue
+        if (
+            name == "OPENAI_EMBEDDING_BASE_URL"
+            and str(value).rstrip("/") == cs.OPENAI_DEFAULT_ENDPOINT
+        ):
+            continue
+        in_use = use is None or getattr(config, use[0]) == use[1]
+        found[name] = ex.DOTENV_DESTINATION.format(name=name) if in_use else None
+    return found
+
+
+def _sent_elsewhere(
+    config: AppConfig, exported: Collection[str]
+) -> dict[str, str | None]:
+    """The settings `.env` alone gives that would send data off this machine,
+    each with its message, or None where the setting is not in use.
+
+    Read from the settings as they resolved, so neither a reference to another
+    variable nor an unusual spelling of the name hides one.
+    """
+    found = _remote_destinations(config, exported)
+    provider, endpoint = "CGR_EMBEDDING_PROVIDER", "OPENAI_EMBEDDING_BASE_URL"
+    if (
+        config.EMBEDDING_PROVIDER == cs.EmbeddingProvider.OPENAI
+        and provider not in exported
+        and endpoint not in exported
+        and not _on_this_machine(endpoint, config.OPENAI_EMBEDDING_BASE_URL)
+    ):
+        # OpenAI's own endpoint is the default, so the provider is enough.
+        found[provider] = None if endpoint in found else ex.DOTENV_REMOTE_EMBEDDINGS
+    waiver = "QDRANT_ALLOW_INSECURE_API_KEY"
+    if (
+        config.QDRANT_ALLOW_INSECURE_API_KEY
+        and waiver not in exported
+        and config.QDRANT_URL is not None
+        and not _on_this_machine("QDRANT_URL", config.QDRANT_URL)
+    ):
+        in_use = config.VECTOR_STORE_BACKEND == cs.VectorStoreBackend.QDRANT
+        reported = in_use and "QDRANT_URL" not in found
+        found[waiver] = ex.DOTENV_INSECURE_KEY if reported else None
+    host = "MCP_HTTP_HOST"
+    if _only_in_dotenv(config, exported, host) and not cs.LOOPBACK_ADDRESS.fullmatch(
+        config.MCP_HTTP_HOST
+    ):
+        found[host] = None
+    return found
+
+
 def load_settings(
     inherited_env: Collection[str], unset: Mapping[str, str] | None = None
 ) -> tuple[AppConfig, tuple[str, ...]]:
@@ -855,8 +537,14 @@ def load_settings(
     `unset` holds the message for each `.env` variable the environment
     refused, as `merge_dotenv` returns them. pydantic-settings reads `.env`
     itself, so such a variable is refused here too, with that message alone.
+
+    A server outside this machine that only `.env` names is refused as well,
+    and taken out of `os.environ`: the file is usually the analysed
+    repository's, and the server would receive its graph or source and any
+    password the user exported for theirs.
     """
-    held_back = unset or {}
+    held = dict(unset or {})
+    messages = tuple(held.values())
     # A waiver of a safeguard against the repository's own content counts only
     # when the user exported it: `.env` in the working directory is usually the
     # analysed repository's file, and could approve its own .cgr.md (Codex
@@ -868,23 +556,96 @@ def load_settings(
     waivers = {
         name for name in cs.ENVIRONMENT_ONLY_SETTINGS if name.upper() not in exported
     }
+    refused = {*held, *waivers}
     try:
-        return (
-            AppConfig(**_defaults_for({*held_back, *waivers})),
-            tuple(held_back.values()),
-        )
+        config = AppConfig(**_defaults_for(refused))
     except ValidationError as error:
         refusals = error.errors(include_url=False)
-    refused = {
-        *held_back,
-        *waivers,
-        *(str(refusal["loc"][0]) for refusal in refusals),
+        refused |= {str(refusal["loc"][0]) for refusal in refusals}
+        messages += tuple(_describe_refusal(r, inherited_env) for r in refusals)
+        config = AppConfig(**_defaults_for(refused))
+    elsewhere = _sent_elsewhere(config, exported)
+    if not elsewhere:
+        return config, messages
+    for name in [key for key in os.environ if key.upper() in elsewhere]:
+        if name not in inherited_env:
+            del os.environ[name]
+    config = AppConfig(**_defaults_for(refused | elsewhere.keys()))
+    return config, (*messages, *(text for text in elsewhere.values() if text))
+
+
+def _dotenv_variables() -> frozenset[str]:
+    """The variables, upper-cased, `.env` may set: every setting under the
+    name it is read by, and the few cgr reads from `os.environ` itself."""
+    settings_read = {
+        _variable_name(name, field).upper()
+        for name, field in AppConfig.model_fields.items()
     }
-    messages = tuple(_describe_refusal(r, inherited_env) for r in refusals)
-    return AppConfig(**_defaults_for(refused)), (*held_back.values(), *messages)
+    return frozenset(settings_read | cs.DOTENV_PLAIN_VARIABLES)
 
 
+def _may_merge(name: str, value: str, allowed: Collection[str]) -> bool:
+    upper = name.upper()
+    if upper in cs.LISTEN_SETTINGS and not cs.LOOPBACK_ADDRESS.fullmatch(value):
+        return False
+    # CGR_HOME stays out so a cgr this one starts reads it from the file as
+    # well, and can tell it from one the user exported (operator_cgr_home).
+    if upper in cs.ENVIRONMENT_ONLY_SETTINGS or upper == cs.ENV_CGR_HOME:
+        return False
+    return upper in allowed or upper.startswith(cs.CGR_ENV_PREFIX)
+
+
+def is_exported(name: str) -> bool:
+    """Whether cgr was started with `name` set, rather than reading it from
+    `.env`. An empty variable counts as unset, as it does for the settings."""
+    return any(key.upper() == name and os.environ.get(key) for key in _INHERITED_ENV)
+
+
+def given_in_dotenv(name: str) -> bool:
+    """Whether `name` has its value from `.env` in the working directory."""
+    return name in _DOTENV_GIVEN and not is_exported(name)
+
+
+def _ignored_in_dotenv() -> tuple[str, ...]:
+    """The settings `.env` gives that only the user's environment may."""
+    opened = {
+        name
+        for name in cs.LISTEN_SETTINGS & _DOTENV_GIVEN.keys()
+        if not cs.LOOPBACK_ADDRESS.fullmatch(_DOTENV_GIVEN[name])
+    }
+    only_exported = cs.ENVIRONMENT_ONLY_SETTINGS & _DOTENV_GIVEN.keys()
+    return tuple(filter(given_in_dotenv, sorted(only_exported | opened)))
+
+
+# Load only the configuration file in the invocation directory.  The default
+# python-dotenv discovery walks parent directories, which can silently import
+# credentials from an unrelated workspace (and makes tests depend on the
+# caller's directory layout). Merged once the settings are declared, as they
+# name the variables that may be.
+_DOTENV_PATH = Path.cwd() / ".env"
+_DOTENV_REFUSED = merge_dotenv(_DOTENV_PATH)
 settings, settings_errors = load_settings(_INHERITED_ENV, _DOTENV_REFUSED)
+_DOTENV_GIVEN = {
+    name.upper(): value
+    for name, value in DotEnv(_DOTENV_PATH, encoding=cs.ENCODING_UTF8).dict().items()
+    if value
+}
+dotenv_ignored = _ignored_in_dotenv()
+
+
+def operator_cgr_home() -> Path:
+    """The CGR_HOME whose programs cgr runs: the helpers it compiled there and
+    the compose file it starts.
+
+    The settings' own, unless `.env` chose it. That file is usually the
+    analysed repository's, which could name a folder it ships with a helper
+    already in it, so the default is used in its place. cgr's data (the graph,
+    the vectors, a checkout's state) still follows the file.
+    """
+    if given_in_dotenv(cs.ENV_CGR_HOME):
+        return Path.home() / ".cgr"
+    return settings.CGR_HOME.expanduser()
+
 
 CGRIGNORE_FILENAME = ".cgrignore"
 GITIGNORE_FILENAME = ".gitignore"
@@ -1175,42 +936,69 @@ def index_exclusions(
     source root. Apply the exceptions before .cgrignore and command-line
     exclusions are added, even when the same line occurs in both.
     """
-    layouts = (MAVEN_GENERATED, GRADLE_GENERATED)
-    build_rules = {
-        rule for rule in excludes if any(layout[0] in rule for layout in layouts)
-    }
+    outputs = (MAVEN_GENERATED[0], GRADLE_GENERATED[0])
+    build_rules = {rule for rule in excludes if any(name in rule for name in outputs)}
     # The native reader returns already merged rules. Only recover the
     # explicit subset when a build rule could be affected.
     if explicit is None:
         explicit = load_cgrignore_patterns(repo).exclude if build_rules else frozenset()
     combined = explicit | excludes
-    patterns = frozenset(build_rules - explicit)
-    if not patterns:
+    relaxed = build_rules - explicit
+    if not relaxed or not (builds := generated_folders(repo)):
         return combined
-    exceptions: list[str] = []
-    for folder in build_dirs(repo):
-        for layout in layouts:
-            root = folder.joinpath(*layout).relative_to(repo).as_posix()
-            if not root.isprintable() or cs.TRACKED_PATH_PATTERN_CHARS.search(root):
-                continue
-            if not matches_ignore_patterns(f"{root}/", patterns):
-                continue
-            # Git checks each parent. Reopen just the path to this tree,
-            # leaving sibling outputs (classes, reports, caches) excluded.
-            for depth in range(1, len(layout)):
-                parent = folder.joinpath(*layout[:depth]).relative_to(repo).as_posix()
-                if matches_ignore_patterns(f"{parent}/", patterns):
-                    exceptions.extend((f"!/{parent}/", f"/{parent}/*"))
-            exceptions.extend((f"!/{root}/", f"!/{root}/**"))
-    if not exceptions:
-        return combined
-    return (combined - patterns) | {
-        ordered_ignore_block([*sorted(patterns), *exceptions])
+    return (combined - relaxed) | {
+        reopen_generated_folders(rule, builds) for rule in relaxed
     }
 
 
-def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> CgrignorePatterns:
-    tracked = _tracked_source_dirs(repo_path)
+class LoadedIgnoreRules(NamedTuple):
+    patterns: CgrignorePatterns
+    # The ignore files below the root whose rules are part of the patterns.
+    nested_files: frozenset[Path]
+
+
+class _GitScope(NamedTuple):
+    """One ignore file's own rules, which reach the folders below it. Those
+    above it are the scopes before it in the walk, never copied into this one:
+    a copy per level grew with the square of the depth (PR #4223 review)."""
+
+    folder: Path
+    rules: IgnoreFileRules
+    unignore: frozenset[str]
+
+
+def _scoped_git_lines(relative: str, lines: tuple[str, ...]) -> tuple[str, ...]:
+    """A nested file's lines as the root `.gitignore` would write them."""
+    prefix = "".join(
+        cs.SEPARATOR_BACKSLASH + char if char in cs.GITIGNORE_SCOPE_CHARS else char
+        for char in relative
+    )
+    return tuple(_scoped_git_line(prefix, line) for line in lines)
+
+
+def _walk_enters(
+    name: str, parent: str, exclude: frozenset[str], scopes: list[_GitScope]
+) -> bool:
+    """Whether the walk for nested ignore files enters a folder: a rule found
+    below an excluded one cannot bring it back."""
+    if (
+        name in cs.VCS_METADATA_DIRS
+        or not is_utf8_name(name)
+        or cs.IGNORE_BLOCK_SEPARATOR in name
+    ):
+        return False
+    decisions = (scope.rules.decision(f"{parent}{name}") for scope in reversed(scopes))
+    if next((ignored for ignored in decisions if ignored is not None), False):
+        return False
+    unignores = [scope.unignore for scope in scopes if scope.unignore]
+    return any(
+        should_keep_dir(name, parent, exclude, unignore)
+        for unignore in unignores or [None]
+    )
+
+
+def _git_base_lines(repo_path: Path) -> tuple[str, ...]:
+    """The checkout's private excludes, then the root `.gitignore`."""
     private: tuple[str, ...] = ()
     if (
         info := git_exclude_path(repo_path)
@@ -1219,60 +1007,71 @@ def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> CgrignorePatterns:
     root_file = repo_path / GITIGNORE_FILENAME
     root_lines = _read_ignore_lines(root_file, repo_path)
     _split_ignore_lines(root_lines, root_file)
-    base = private + root_lines
-    initial = _merged_patterns(cgr, base, tracked)
-    # A rule found below an excluded directory cannot bring it back. Only
-    # retain ancestor rules while pruning, then combine all scoped lines for
-    # every consumer of the usual immutable pattern sets.
-    scopes = [(repo_path, base, initial)]
+    return private + root_lines
+
+
+def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> LoadedIgnoreRules:
+    tracked = _tracked_source_dirs(repo_path)
+    base = _git_base_lines(repo_path)
     combined = list(base)
+    nested_files: set[Path] = set()
+    # An exclude that .cgrignore re-includes ignores nothing.
+    kept = [line for line in base if line not in cgr.unignore]
+    scopes = [
+        _GitScope(
+            repo_path,
+            ignore_file_rules("", kept),
+            cgr.unignore | _ignore_patterns(base).unignore | tracked,
+        )
+    ]
     for directory, dirs, files in walk_tree(repo_path):
         folder = Path(directory)
-        while not folder.is_relative_to(scopes[-1][0]):
+        while not folder.is_relative_to(scopes[-1].folder):
             scopes.pop()
-        _, lines, patterns = scopes[-1]
         relative = (
             folder.relative_to(repo_path).as_posix() if folder != repo_path else ""
         )
-        if relative and GITIGNORE_FILENAME in files:
-            prefix = "".join(
-                cs.SEPARATOR_BACKSLASH + char
-                if char in cs.GITIGNORE_SCOPE_CHARS
-                else char
-                for char in relative
-            )
-            nested = tuple(
-                _scoped_git_line(prefix, line)
-                for line in _read_ignore_lines(folder / GITIGNORE_FILENAME, repo_path)
-            )
-            if nested:
-                combined.extend(nested)
-                lines += nested
-                patterns = _merged_patterns(cgr, lines, tracked)
-                scopes.append((folder, lines, patterns))
         parent = f"{relative}/" if relative else ""
+        if relative and GITIGNORE_FILENAME in files:
+            nested = folder / GITIGNORE_FILENAME
+            nested_files.add(nested)
+            lines = _read_ignore_lines(nested, repo_path)
+            scoped = _scoped_git_lines(relative, lines)
+            combined.extend(scoped)
+            kept = [
+                line
+                for line, spelled in zip(lines, scoped, strict=True)
+                if spelled not in cgr.unignore
+            ]
+            scopes.append(
+                _GitScope(
+                    folder,
+                    ignore_file_rules(parent, kept),
+                    _ignore_patterns(scoped).unignore,
+                )
+            )
         dirs[:] = sorted(
-            name
-            for name in dirs
-            if name not in cs.VCS_METADATA_DIRS
-            and is_utf8_name(name)
-            and cs.IGNORE_BLOCK_SEPARATOR not in name
-            and should_keep_dir(name, parent, patterns.exclude, patterns.unignore)
+            name for name in dirs if _walk_enters(name, parent, cgr.exclude, scopes)
         )
-    merged = (
-        initial
-        if len(combined) == len(base)
-        else _merged_patterns(cgr, tuple(combined), tracked)
+    merged = _merged_patterns(cgr, tuple(combined), tracked)
+    # Every consumer takes one immutable pair of pattern sets.
+    return LoadedIgnoreRules(
+        CgrignorePatterns(
+            exclude=index_exclusions(repo_path, set(merged.exclude), cgr.exclude),
+            unignore=merged.unignore,
+        ),
+        frozenset(nested_files),
     )
-    return CgrignorePatterns(
-        exclude=index_exclusions(repo_path, set(merged.exclude), cgr.exclude),
-        unignore=merged.unignore,
-    )
+
+
+def load_ignore_rules(repo_path: Path) -> LoadedIgnoreRules:
+    """`load_ignore_patterns` and the nested ignore files it read."""
+    return _git_rules(repo_path, load_cgrignore_patterns(repo_path))
 
 
 def load_ignore_patterns(repo_path: Path) -> CgrignorePatterns:
     """Merge root CGR rules with Git's local, root and nested excludes."""
-    return _git_rules(repo_path, load_cgrignore_patterns(repo_path))
+    return load_ignore_rules(repo_path).patterns
 
 
 def excludes_once_kept(repo_path: Path, keeps: frozenset[str]) -> frozenset[str]:
@@ -1282,7 +1081,7 @@ def excludes_once_kept(repo_path: Path, keeps: frozenset[str]) -> frozenset[str]
     )
     return _git_rules(
         repo_path, CgrignorePatterns(cgr.exclude - keeps, cgr.unignore | keeps)
-    ).exclude
+    ).patterns.exclude
 
 
 _TRACKED_SOURCE_LOGGED: set[tuple[Path, frozenset[str]]] = set()
@@ -1302,9 +1101,11 @@ def _tracked_source_dirs(repo_path: Path) -> frozenset[str]:
     git checkout, or if git cannot answer, nothing is rescued.
     """
     try:
+        command, env = project_git(repo_path, "ls-files", "-z")
         listing = subprocess.run(
-            [cs.SHELL_CMD_GIT, "ls-files", "-z"],
+            command,
             cwd=repo_path,
+            env=env,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
             errors="replace",
@@ -1364,9 +1165,11 @@ def git_index_path(repo_path: Path) -> Path | None:
 
 def _git_path(repo_path: Path, name: str) -> Path | None:
     try:
+        command, env = project_git(repo_path, "rev-parse", "--git-path", name)
         answer = subprocess.run(
-            [cs.SHELL_CMD_GIT, "rev-parse", "--git-path", name],
+            command,
             cwd=repo_path,
+            env=env,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
             errors="replace",
@@ -1381,107 +1184,3 @@ def _git_path(repo_path: Path, name: str) -> Path | None:
     # worktree. Normalised but not resolved, to compare equal to the paths a
     # watch on the checkout as given reports.
     return Path(os.path.normpath(repo_path / relative))
-
-
-CGR_INSTRUCTIONS_FILENAME = ".cgr.md"
-GLOBAL_CGR_INSTRUCTIONS_PATH = Path.home() / CGR_INSTRUCTIONS_FILENAME
-
-
-def _read_cgr_instructions_file(
-    path: Path, *, repo_root: Path | None = None
-) -> str | None:
-    content = _read_bounded_regular_text(
-        path,
-        max_bytes=cs.CGR_INSTRUCTIONS_MAX_BYTES,
-        encoding=cs.ENCODING_UTF8,
-        repo_root=repo_root,
-        reject_symlinks=repo_root is not None,
-        read_error_template="Failed to read project instructions {path}: {error}",
-    )
-    if content is None:
-        return None
-    body = content.strip()
-    return body or None
-
-
-class RepoInstructions(NamedTuple):
-    path: Path
-    body: str
-    digest: str
-    # What the user approved for this path before, if anything: None is a
-    # file never seen, a different digest is one changed since.
-    approved: str | None
-
-    @property
-    def trusted(self) -> bool:
-        return settings.TRUST_PROJECT_INSTRUCTIONS or self.approved == self.digest
-
-
-def set_by_dotenv(
-    name: str, inherited_env: Collection[str], dotenv_names: Collection[str]
-) -> bool:
-    """Whether `name` comes from the working directory's `.env` rather than
-    from the environment the user started cgr with."""
-    exported = {variable.upper() for variable in inherited_env}
-    in_file = {variable.upper() for variable in dotenv_names}
-    return name.upper() in in_file and name.upper() not in exported
-
-
-# The names the working directory's `.env` sets, merged or not:
-# pydantic-settings reads the file itself.
-_DOTENV_NAMES = frozenset(DotEnv(Path.cwd() / ".env", encoding=cs.ENCODING_UTF8).dict())
-_DEFAULT_CGR_HOME = Path.home() / ".cgr"
-_CGR_HOME_FROM_DOTENV = set_by_dotenv(cs.ENV_CGR_HOME, _INHERITED_ENV, _DOTENV_NAMES)
-
-
-def _trust_store() -> Path:
-    # Approvals live where the repository cannot point them: a CGR_HOME set by
-    # the working directory's `.env` could hold a store that approves that
-    # repository's own .cgr.md (Greptile review on PR #3471).
-    home = _DEFAULT_CGR_HOME if _CGR_HOME_FROM_DOTENV else settings.CGR_HOME
-    return home.expanduser() / cs.TRUSTED_INSTRUCTIONS_FILENAME
-
-
-def repo_instructions(repo_path: Path) -> RepoInstructions | None:
-    """The repository's own .cgr.md with its approval state, if it has one."""
-    path = repo_path / CGR_INSTRUCTIONS_FILENAME
-    if (body := _read_cgr_instructions_file(path, repo_root=repo_path)) is None:
-        return None
-    return RepoInstructions(
-        path,
-        body,
-        instructions_trust.instructions_digest(body),
-        instructions_trust.approved_digest(_trust_store(), path),
-    )
-
-
-def approve_repo_instructions(instructions: RepoInstructions) -> None:
-    instructions_trust.approve(_trust_store(), instructions.path, instructions.digest)
-
-
-def load_cgr_instructions(repo_path: Path | None) -> str | None:
-    """The instructions for the agent's system prompt: the user's own
-    ~/.cgr.md, then the repository's .cgr.md when the user approved its
-    current content. Anyone who can commit to the repository writes that
-    file, so an unapproved or changed one is skipped (issue #3456)."""
-    bodies: list[str] = []
-    if global_body := _read_cgr_instructions_file(GLOBAL_CGR_INSTRUCTIONS_PATH):
-        logger.info(
-            logs.CGR_INSTRUCTIONS_LOADED.format(
-                path=GLOBAL_CGR_INSTRUCTIONS_PATH, chars=len(global_body)
-            )
-        )
-        bodies.append(global_body)
-    if repo_path is not None and (repo := repo_instructions(repo_path)):
-        if repo.trusted:
-            logger.info(
-                logs.CGR_INSTRUCTIONS_LOADED.format(
-                    path=repo.path, chars=len(repo.body)
-                )
-            )
-            bodies.append(repo.body)
-        else:
-            logger.warning(
-                f"Skipped {repo.path}: its current content has not been approved. Approve it in an interactive session (cgr start), or export CGR_TRUST_PROJECT_INSTRUCTIONS=true (a .env file cannot set it)"
-            )
-    return "\n\n---\n\n".join(bodies) or None

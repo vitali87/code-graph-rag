@@ -1,17 +1,13 @@
-"""Importing the CLI must not load the LLM or vector-store stack (issue #2253)."""
+"""Importing the CLI must not load the vector-store or parser stack (issue #2253)."""
 
+import importlib.util
 import os
 import subprocess
 import sys
-from unittest.mock import patch
 
-from codebase_rag import cli
-
-_LLM_PACKAGES = ("pydantic_ai", "anthropic", "openai", "google.genai")
 _VECTOR_PACKAGES = ("qdrant_client", "pymilvus", "sqlite_vec")
-_DEFERRED_MODULES = ("logfire", "prompt_toolkit", "codebase_rag.parsers")
-_HEAVY_PACKAGES = _LLM_PACKAGES + _VECTOR_PACKAGES + _DEFERRED_MODULES
-_PROVIDER_SDKS = ("anthropic", "openai", "google.genai")
+_DEFERRED_MODULES = ("logfire", "codebase_rag.parsers")
+_HEAVY_PACKAGES = _VECTOR_PACKAGES + _DEFERRED_MODULES
 _TIMEOUT_SECONDS = 120
 
 
@@ -43,17 +39,19 @@ def _loaded_by(
 def test_probe_detects_heavy_and_deferred_packages() -> None:
     statement = (
         "import importlib.util\n"
-        "import pydantic_ai.models.anthropic, pydantic_ai.models.google, pydantic_ai.models.openai\n"
-        "import codebase_rag.main, codebase_rag.graph_updater\n"
-        "if importlib.util.find_spec('qdrant_client'): import codebase_rag.vector_store\n"
+        "import codebase_rag.graph_updater\n"
+        "if importlib.util.find_spec('qdrant_client'):\n"
+        "    import codebase_rag.vector_store\n"
+        "    _ = codebase_rag.vector_store.QdrantClient\n"
         "if importlib.util.find_spec('logfire'):\n"
         "    from pydantic_settings import BaseSettings\n"
         "    class S(BaseSettings): x: int = 1\n"
         "    S()\n"
     )
     loaded = _loaded_by(statement)
-    for pkg in (*_LLM_PACKAGES, "prompt_toolkit", "codebase_rag.parsers"):
-        assert pkg in loaded, pkg
+    assert "codebase_rag.parsers" in loaded
+    if importlib.util.find_spec("qdrant_client"):
+        assert "qdrant_client" in loaded
 
 
 def test_cli_startup_version_graph_query_and_env_defaults() -> None:
@@ -67,7 +65,8 @@ def test_cli_startup_version_graph_query_and_env_defaults() -> None:
         "import codebase_rag.cli\n"
         "assert os.environ['PYDANTIC_AI_NO_BANNER'] == '1'\n"
         "res = CliRunner().invoke(codebase_rag.cli.app, ['--version'])\n"
-        "assert res.exit_code == 0 and 'code-graph-rag version' in res.output\n"
+        "assert res.exit_code == 0\n"
+        "assert 'code-graph-rag version' in res.output\n"
         "from codebase_rag import graph_cli\n"
         "with patch('codebase_rag.cli_runtime.MemgraphIngestor') as ing:\n"
         "    graph_cli._project_and_fetch('proj', Path('.'))\n"
@@ -91,21 +90,6 @@ def test_cli_startup_version_graph_query_and_env_defaults() -> None:
         "assert 'PYDANTIC_DISABLE_PLUGINS' not in os.environ\n"
         "assert 'PYDANTIC_AI_NO_BANNER' not in os.environ\n"
     )
-
-    # CLI wrapper delegates to codebase_rag.main.
-    sentinel = object()
-    with patch("codebase_rag.main.main_single_query", return_value=sentinel) as real:
-        assert cli.main_single_query("repo", 7, "q", active_projects=["p"]) is sentinel
-    real.assert_called_once_with("repo", 7, "q", active_projects=["p"])
-
-
-def test_provider_module_defers_sdk_imports() -> None:
-    assert _loaded_by("import codebase_rag.providers.base", _PROVIDER_SDKS) == []
-    assert _loaded_by(
-        "from codebase_rag.providers.base import OpenAIProvider\n"
-        "OpenAIProvider(api_key='sk-test').create_model('gpt-4o')",
-        _PROVIDER_SDKS,
-    ) == ["openai"]
 
 
 def test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports() -> None:
@@ -158,7 +142,13 @@ def test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports() -> None:
         "assert (vs.QdrantClient is not None) == has_qdrant_client()\n"
         "assert (vs.MilvusClient is not None) == has_pymilvus()\n"
         "if has_torch() and has_transformers():\n"
-        "    assert emb.torch is not None and emb.UniXcoder is not None\n"
+        "    from unittest.mock import patch\n"
+        "    assert emb.torch is not None\n"
+        "    assert 'transformers' not in sys.modules\n"
+        "    with patch.object(emb.torch.backends.mps, 'is_available', return_value=False):\n"
+        "        _ = emb._select_device(warn=False)\n"
+        "    assert 'transformers' not in sys.modules\n"
+        "    assert emb.UniXcoder is not None\n"
         "for mod in (emb, vs):\n"
         "    try:\n"
         "        getattr(mod, '_nonexistent_lazy_attr')\n"
@@ -188,6 +178,26 @@ def test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports() -> None:
         "assert not errors, errors\n"
         "assert os.environ.get('MILVUS_URI') == './concurrent_milvus.db'\n",
         (),
+    )
+    # Device selection in a cold process must only import torch (never
+    # transformers / torch._dynamo), even when torch.backends.mps.is_available
+    # is mocked by a caller or test.
+    assert (
+        _loaded_by(
+            "from unittest.mock import patch\n"
+            "from codebase_rag.utils.dependencies import has_torch, has_transformers\n"
+            "if has_torch() and has_transformers():\n"
+            "    import torch\n"
+            "    from codebase_rag import constants as cs\n"
+            "    from codebase_rag.embedder import _select_device\n"
+            "    with (\n"
+            "        patch.object(torch.cuda, 'is_available', return_value=False),\n"
+            "        patch.object(torch.backends.mps, 'is_available', return_value=False),\n"
+            "    ):\n"
+            "        assert _select_device() == cs.EmbeddingDevice.CPU\n",
+            ("transformers",),
+        )
+        == []
     )
     # In-process check so coverage observes the unknown-attribute error path
     # without triggering any heavy lazy import.

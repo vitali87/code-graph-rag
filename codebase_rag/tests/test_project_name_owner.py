@@ -26,8 +26,8 @@ from codebase_rag import cypher_queries as cq
 from codebase_rag.checkout_state import state_file
 from codebase_rag.cli import (
     _exit_if_project_owned_elsewhere,
-    _pre_chat_sync,
     _run_graph_sync,
+    _sync_workspace,
     app,
 )
 from codebase_rag.cli_help import HELP_PROJECT_NAME
@@ -208,8 +208,6 @@ def graph() -> Generator[MagicMock, None, None]:
     ingestor.fetch_all.return_value = []
     with (
         patch("codebase_rag.cli.connect_memgraph") as connect,
-        patch("codebase_rag.cli._update_and_validate_models"),
-        patch("codebase_rag.cli.main_single_query"),
         patch("codebase_rag.graph_updater.GraphUpdater") as updater,
     ):
         connect.return_value.__enter__ = MagicMock(return_value=ingestor)
@@ -362,13 +360,12 @@ def test_a_padded_name_this_repo_owns_syncs_under_the_stripped_name(
 
 
 def _workspace_sync(repo: Path, project_name: str) -> None:
-    # The pre-chat sync of an active workspace, whose repositories carry the
-    # project name their workspace file records.
+    # A workspace sync whose repositories carry the project name recorded in
+    # the workspace file.
     workspace = WorkspaceConfig(
         name="ws", repos=[WorkspaceRepo(path=str(repo), project_name=project_name)]
     )
-    sync, _ = _pre_chat_sync(workspace, lambda: None, 10, None, None, False)
-    sync()
+    _sync_workspace(workspace, 10, None)
 
 
 @pytest.mark.parametrize("padded", [" api2", "api2 ", "  api2  "])
@@ -615,42 +612,6 @@ def test_a_successful_first_sync_keeps_its_claim(tmp_path: Path) -> None:
 
     assert _root(store) == str(org_a.resolve())
     assert not _owner_check(org_b, store)
-
-
-def _chat(repo: Path, *extra: str) -> list[str]:
-    return [
-        "start",
-        "--repo-path",
-        str(repo),
-        "--project-name",
-        "api2",
-        "--no-start-stack",
-        *extra,
-        "--ask-agent",
-        "hi",
-    ]
-
-
-def test_the_pre_chat_sync_refuses_too(graph: MagicMock, tmp_path: Path) -> None:
-    # The chat's own sync runs before the question; it must not take over
-    # another repository's project either.
-    org_a, org_b = _repos(tmp_path)
-    _owned_by(graph, org_a)
-
-    result = runner.invoke(app, _chat(org_b))
-
-    assert result.exit_code == 1, result.output
-    graph.updater.assert_not_called()
-
-
-def test_the_pre_chat_sync_honours_yes(graph: MagicMock, tmp_path: Path) -> None:
-    org_a, org_b = _repos(tmp_path)
-    _owned_by(graph, org_a)
-
-    result = runner.invoke(app, _chat(org_b, "--yes"))
-
-    assert result.exit_code == 0, result.output
-    graph.updater.return_value.run.assert_called_once()
 
 
 def test_the_help_states_the_real_default() -> None:

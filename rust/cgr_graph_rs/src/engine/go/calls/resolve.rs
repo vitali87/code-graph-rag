@@ -8,9 +8,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::infer::{get, UNTYPED};
 use super::view::{
-    container_of_or_empty, file_stem, folder, is_identifier, last, natural, View, DOT, TEST_SUFFIX,
+    container_of_or_empty, file_stem, folder, is_identifier, last, natural, Named, View, DOT,
+    TEST_SUFFIX,
 };
 use crate::engine::go::builds::{all_of, holds_wherever, possible, Expr};
+use crate::engine::go::index::MethodSpec;
 use crate::engine::go::interfaces::compatible;
 use crate::engine::merge::Label;
 
@@ -23,7 +25,8 @@ pub type Locals = Vec<(String, String)>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
     Exact,
-    Heuristic,
+    Heuristic(&'static str),
+    ByName(usize),
     Overload,
 }
 
@@ -35,7 +38,7 @@ impl Resolution {
     pub fn name(self) -> &'static str {
         match self {
             Resolution::Exact => EXACT,
-            Resolution::Heuristic => HEURISTIC,
+            Resolution::Heuristic(_) | Resolution::ByName(_) => HEURISTIC,
             Resolution::Overload => OVERLOAD,
         }
     }
@@ -49,7 +52,8 @@ const PAREN_OPEN: char = '(';
 const PAREN_CLOSE: char = ')';
 const UNION: char = '|';
 const NONE: &str = "None";
-const EXTERNAL_RESULT: &str = "<external>";
+/// A type no definition of the project is.
+pub(super) const EXTERNAL_RESULT: &str = "<external>";
 const GLOB_ALL: &str = "*";
 const BUILTIN_PREFIX: &str = "builtin";
 const PROTOTYPE: &str = ".prototype.";
@@ -61,6 +65,12 @@ const JS_BUILTIN_TYPES: [&str; 12] = [
 ];
 const TYPE_LABELS: [Label; 3] = [Label::Class, Label::Type, Label::Interface];
 
+/// Each (module, name) a nearest definition was chosen for, once per choice:
+/// the test holding a file to one choice counts its own among the others'.
+#[cfg(test)]
+pub(super) static NAMES_CHOSEN: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
 pub struct Resolver<'v, 'a> {
     pub view: &'v View<'a>,
     pub last_resolution: Resolution,
@@ -68,6 +78,10 @@ pub struct Resolver<'v, 'a> {
     cache: HashMap<String, (Option<Callee>, Resolution)>,
     /// The same memo for what the I/O group's flow walk asks (`for_flow`).
     flow_cache: HashMap<String, (Option<Callee>, Resolution)>,
+    /// The nearest definition of each name a call asked for by name alone,
+    /// selectors' apart from bare names' (`via_trie`): of the file's module,
+    /// whatever the caller and its locals.
+    nearest: [HashMap<String, Option<(&'a str, usize)>>; 2],
     /// `go_local_scopes`: each caller's local names and their spans.
     pub local_scopes: HashMap<String, HashMap<String, Vec<(usize, usize)>>>,
 }
@@ -82,6 +96,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
             last_resolution: Resolution::Exact,
             cache: HashMap::new(),
             flow_cache: HashMap::new(),
+            nearest: Default::default(),
             local_scopes: HashMap::new(),
         }
     }
@@ -90,6 +105,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
     pub fn start_file(&mut self) {
         self.cache.clear();
         self.flow_cache.clear();
+        self.nearest.iter_mut().for_each(HashMap::clear);
     }
 
     /// `resolve` as the I/O group's flow walk asks it of a call
@@ -206,6 +222,10 @@ impl<'v, 'a> Resolver<'v, 'a> {
             if let Some(found) = self.self_sibling_method(call_name, class_qn) {
                 return Some(found);
             }
+        }
+        if let Some(found) = self.package_var_call(call_name, module_qn) {
+            self.remember(cacheable, call_name, Some(found.clone()));
+            return Some(found);
         }
         // `_resolve_external_target`.
         if (!call_name.contains(DOT) && self.is_external_import(call_name, module_qn))
@@ -881,18 +901,11 @@ impl<'v, 'a> Resolver<'v, 'a> {
         if package_qn != project && !package_qn.starts_with(&format!("{project}{DOT}")) {
             return None;
         }
-        let depth = package_qn.matches(DOT).count() + 2;
-        let candidates: Vec<String> = self
-            .view
-            .with_prefix(package_qn)
-            .into_iter()
-            .filter(|qn| qn.matches(DOT).count() == depth && last(qn) == member_name)
-            .collect();
-        let member_qn = candidates.iter().min()?.clone();
-        if candidates.len() > 1 {
-            self.last_resolution = Resolution::Heuristic;
+        let (member_qn, holders) = self.view.package_member(package_qn, member_name)?;
+        if holders > 1 {
+            self.last_resolution = Resolution::ByName(holders);
         }
-        self.registered(&member_qn)
+        self.registered(member_qn)
     }
 
     /// `_resolve_multi_part_call`.
@@ -1014,14 +1027,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
 
     /// `module_qn_for_entity`: the longest module above a definition.
     fn module_of_entity(&self, qn: &str) -> Option<String> {
-        let mut probe = qn;
-        while let Some(at) = probe.rfind(DOT) {
-            probe = &probe[..at];
-            if self.view.index.modules.contains_key(probe) {
-                return Some(probe.to_owned());
-            }
-        }
-        None
+        self.view.module_of(qn).map(str::to_owned)
     }
 
     /// `_try_resolve_same_module`.
@@ -1129,35 +1135,6 @@ impl<'v, 'a> Resolver<'v, 'a> {
 
     // The trie.
 
-    /// `_nameable_candidates` over `find_ending_with(search_name)`.
-    fn trie_candidates(&self, call_name: &str, module_qn: &str) -> Vec<String> {
-        let caller_go = self.view.module_is_go(module_qn);
-        let reachable: Vec<String> = self
-            .view
-            .ending_with(trie_search_name(call_name))
-            .into_iter()
-            .filter(|qn| match (caller_go, self.view.module_is_go(qn)) {
-                (Some(caller), Some(candidate)) => caller == candidate,
-                _ => true,
-            })
-            .collect();
-        let unscoped: Vec<String> = reachable
-            .iter()
-            .filter(|qn| {
-                !matches!(
-                    self.view.label(container_of_or_empty(qn)),
-                    Some(Label::Function | Label::Method)
-                )
-            })
-            .cloned()
-            .collect();
-        if unscoped.is_empty() {
-            reachable
-        } else {
-            unscoped
-        }
-    }
-
     /// `_try_resolve_via_trie`.
     pub fn via_trie(
         &mut self,
@@ -1167,9 +1144,10 @@ impl<'v, 'a> Resolver<'v, 'a> {
         receiverless: bool,
     ) -> Option<Callee> {
         let search_name = trie_search_name(call_name);
-        let mut matches = self.trie_candidates(call_name, module_qn);
         if call_name.contains(DOT) {
             let parts: Vec<_> = call_name.split(DOT).collect();
+            // A known receiver's method set has already answered, an
+            // ambiguous promotion included: no namesake answers instead.
             if self
                 .field_receiver(&parts, self.imports(module_qn), module_qn, locals)
                 .as_deref()
@@ -1178,27 +1156,54 @@ impl<'v, 'a> Resolver<'v, 'a> {
             {
                 return None;
             }
-            let local = self.go_file_package(module_qn);
-            let imports = self.imports(module_qn);
-            matches.retain(|qn| {
-                self.view.label(qn) == Some(Label::Method)
-                    && self.module_of_entity(qn).is_some_and(|declaring| {
-                        let package = self.go_file_package(&declaring);
-                        package == local
-                            || imports.is_some_and(|map| map.values().any(|v| v == &package))
-                    })
-            });
         }
         // A bare Go name names no method (`BARE_CALL_NO_METHOD_LANGUAGES`).
-        if receiverless || search_name == call_name {
-            matches.retain(|qn| self.view.label(qn) != Some(Label::Method));
-        }
-        if matches.is_empty() {
-            return None;
-        }
-        let best = best_trie_candidate(&matches, module_qn);
-        self.last_resolution = Resolution::Heuristic;
-        self.registered(&best)
+        let bare = receiverless || search_name == call_name;
+        let (nearest, eligible) = match self.nearest[usize::from(bare)].get(search_name) {
+            Some(nearest) => *nearest,
+            None => {
+                let nearest = self.nearest_named(search_name, module_qn, bare);
+                self.nearest[usize::from(bare)].insert(search_name.to_owned(), nearest);
+                nearest
+            }
+        }?;
+        self.last_resolution = Resolution::ByName(eligible);
+        self.registered(nearest)
+    }
+
+    fn nearest_named(&self, name: &str, module_qn: &str, bare: bool) -> Option<(&'a str, usize)> {
+        #[cfg(test)]
+        NAMES_CHOSEN
+            .lock()
+            .unwrap()
+            .push((module_qn.to_owned(), name.to_owned()));
+        let caller_go = self.view.module_is_go(module_qn);
+        let listed = self.view.definitions_named(name);
+        // `_nameable_candidates`: of the caller's language, and none a
+        // function holds while there is another.
+        let same_language =
+            |named: &&Named<'a>| caller_go.is_none() || named.go.is_none() || caller_go == named.go;
+        let reachable = || listed.get().into_iter().flatten().filter(same_language);
+        let any_unscoped = reachable().any(|named| !named.nested);
+        // A selector calls a method, and only a package the file is in or
+        // imports can supply one.
+        let local = self.go_file_package(module_qn);
+        let imports = self.imports(module_qn);
+        let visible = |package: &str| {
+            package == local
+                || imports.is_some_and(|map| map.values().any(|imported| imported == package))
+        };
+        let callable = |named: &&Named<'a>| match bare {
+            true => !named.method,
+            false => named.method && named.package.as_deref().is_some_and(visible),
+        };
+        nearest(
+            reachable()
+                .filter(|named| !(any_unscoped && named.nested))
+                .filter(callable)
+                .map(|named| named.qualified_name),
+            module_qn,
+        )
     }
 
     // Inherited methods (`_resolve_inherited_method` and Go's variants).
@@ -1224,13 +1229,42 @@ impl<'v, 'a> Resolver<'v, 'a> {
         self.inherited_breadth_first(class_qn, method_name)
     }
 
+    /// `go_embedded_type`: the type a struct embeds, whatever alias it is
+    /// written by.
     fn go_embedded_type(&self, owner: &str, written: &str) -> Option<String> {
-        let module = container_of_or_empty(owner);
-        if written.contains(DOT) {
-            self.go_written_type(written, module)
-        } else {
-            self.go_type_in_package(&self.go_file_package(module), written)
+        let mut type_qn = self.go_type_named(container_of_or_empty(owner), written)?;
+        let mut seen = HashSet::new();
+        while let Some(aliased) = self.view.aliased(&type_qn) {
+            if !seen.insert(type_qn.clone()) {
+                break;
+            }
+            type_qn = self.go_type_named(container_of_or_empty(&type_qn), aliased)?;
         }
+        Some(type_qn)
+    }
+
+    /// `_go_declared_method`: a type's method, or the one an interface takes
+    /// from another it embeds.
+    fn declared_method(&self, type_qn: &str, name: &str) -> Option<String> {
+        let mut pending = vec![type_qn.to_owned()];
+        let mut seen = HashSet::from([type_qn.to_owned()]);
+        let mut at = 0;
+        while let Some(current) = pending.get(at).cloned() {
+            at += 1;
+            let method = format!("{current}{DOT}{name}");
+            if self.view.label(&method) == Some(Label::Method) {
+                return Some(method);
+            }
+            if self.view.label(&current) != Some(Label::Interface) {
+                continue;
+            }
+            for parent in self.view.parents(&current).into_iter().flatten() {
+                if seen.insert(parent.clone()) {
+                    pending.push(parent.clone());
+                }
+            }
+        }
+        None
     }
 
     /// A unique shallowest selector. Count paths up to two so that a
@@ -1264,10 +1298,9 @@ impl<'v, 'a> Resolver<'v, 'a> {
                 if hides(target) {
                     return None;
                 }
-                let method = format!("{target}{DOT}{name}");
-                if self.view.label(&method) != Some(Label::Method) {
+                let Some(method) = self.declared_method(target, name) else {
                     continue;
-                }
+                };
                 if found.is_some() || *paths > 1 {
                     return None;
                 }
@@ -1515,6 +1548,55 @@ impl<'v, 'a> Resolver<'v, 'a> {
         }
     }
 
+    /// Follow unambiguous package variables to their originating function.
+    pub fn package_var_call(&self, call_name: &str, module_qn: &str) -> Option<Callee> {
+        let bindings = &self.view.index.go.package_bindings;
+        if bindings.is_empty() {
+            return None;
+        }
+        let mut name = call_name;
+        let mut module = module_qn;
+        let mut seen = HashSet::new();
+        loop {
+            let (package, member) = match name.split_once(DOT) {
+                Some((prefix, member)) if !member.contains(DOT) => {
+                    (self.imports(module)?.get(prefix)?.clone(), member)
+                }
+                Some(_) => return None,
+                None => (file_package(self.view, module), name),
+            };
+            let key = format!("{package}{DOT}{member}");
+            let (owner, rhs) = bindings.get(&key)?.as_ref()?;
+            if !seen.insert(key) {
+                return None;
+            }
+            if let Some((prefix, function)) = rhs.split_once(DOT) {
+                let imported = self.imports(owner)?.get(prefix)?;
+                if let Some(found) = self
+                    .view
+                    .with_prefix(imported)
+                    .filter(|qn| {
+                        last(qn) == function
+                            && file_package(self.view, container_of_or_empty(qn)) == *imported
+                    })
+                    .find_map(|qn| {
+                        self.registered(qn)
+                            .filter(|(label, _)| *label == Label::Function)
+                    })
+                {
+                    return Some(found);
+                }
+            } else if let Some(found) = self
+                .same_module(rhs, owner)
+                .or_else(|| self.go_same_package(rhs, owner))
+            {
+                return (found.0 == Label::Function).then_some(found);
+            }
+            name = rhs;
+            module = owner;
+        }
+    }
+
     /// `_try_resolve_go_same_package`.
     fn go_same_package(&self, call_name: &str, module_qn: &str) -> Option<Callee> {
         let candidates = self.go_package_scope(call_name, module_qn, &[Label::Function]);
@@ -1610,15 +1692,43 @@ impl<'v, 'a> Resolver<'v, 'a> {
             .filter(|target| !target.is_empty())
     }
 
-    fn go_type_in_package(&self, package_qn: &str, name: &str) -> Option<String> {
-        let declared = self.package_level(name, &TYPE_LABELS, |qn| {
-            self.go_imported_file(container_of_or_empty(qn), package_qn)
-        });
-        one_declaration(&declared, &self.view.declaration_variants)
+    /// `_go_type_named`: the type a Go file names by `written`.
+    fn go_type_named(&self, module_qn: &str, written: &str) -> Option<String> {
+        if written.contains(DOT) {
+            self.go_written_type(written, module_qn)
+        } else {
+            self.go_type_in_scope(module_qn, written)
+        }
     }
 
-    fn go_imported_file(&self, module_qn: &str, package_qn: &str) -> bool {
-        self.go_file_package(module_qn) == package_qn && !self.go_external_test(module_qn)
+    /// `_go_type_in_scope`: the one type a bare name is in a Go file, its own
+    /// package's, which for an external test file is `p_test`.
+    fn go_type_in_scope(&self, module_qn: &str, name: &str) -> Option<String> {
+        let package_qn = self.go_file_package(module_qn);
+        self.go_one_type(&package_qn, name, self.view.package(module_qn))
+    }
+
+    fn go_type_in_package(&self, package_qn: &str, name: &str) -> Option<String> {
+        self.go_one_type(package_qn, name, None)
+    }
+
+    /// `_go_one_type`: the one type `name` a folder's files under `clause`
+    /// declare, or with none, its files an import reaches.
+    fn go_one_type(&self, package_qn: &str, name: &str, clause: Option<&str>) -> Option<String> {
+        let key = format!("{package_qn}\n{name}\n{}", clause.unwrap_or("\n"));
+        self.view.one_type(
+            &key,
+            package_qn,
+            name,
+            &TYPE_LABELS,
+            |module_qn| match clause {
+                None => !self.go_external_test(module_qn),
+                Some(clause) => self
+                    .view
+                    .package(module_qn)
+                    .is_none_or(|other| other == clause),
+            },
+        )
     }
 
     /// `_go_file_package` (`file_package_qn`).
@@ -1664,7 +1774,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
         let local = if base_type.contains(DOT) {
             None
         } else {
-            self.go_type_in_package(&self.go_file_package(module_qn), base_type)
+            self.go_type_in_scope(module_qn, base_type)
         };
         let mut class_qn = local
             .or_else(|| self.ti_resolve_class_name(base_type, module_qn))
@@ -1688,18 +1798,57 @@ impl<'v, 'a> Resolver<'v, 'a> {
             };
         }
         let name = segments.last()?;
-        let mut method_qn = format!("{class_qn}{DOT}{name}");
+        let method_qn = format!("{class_qn}{DOT}{name}");
         if self.view.struct_embeds(&class_qn).is_some() && self.view.label(&method_qn).is_none() {
-            method_qn = self.promoted_method(&class_qn, name)?;
-            class_qn = container_of_or_empty(&method_qn).to_owned();
+            return self.go_method_result(&self.promoted_method(&class_qn, name)?);
         }
-        let return_type = self.view.chain_return(&method_qn)?;
-        let declaring = self
-            .view
-            .method_spec(&method_qn)
-            .and_then(|spec| self.view.path_to_module.get(&spec.file))
-            .map_or_else(|| container_of_or_empty(&class_qn), String::as_str);
-        self.go_declared_result(return_type, declaring)
+        self.go_method_result(&method_qn)
+    }
+
+    /// `_go_method_result`: what a method returns, read where it is
+    /// declared, each build variant's result with its own file's imports;
+    /// none where the builds disagree.
+    fn go_method_result(&self, method_qn: &str) -> Option<String> {
+        let written = self.view.chain_return(method_qn)?;
+        let owner_module = container_of_or_empty(container_of_or_empty(method_qn));
+        let module_of = |spec: &MethodSpec| {
+            self.view
+                .path_to_module
+                .get(&spec.file)
+                .map_or(owner_module, String::as_str)
+                .to_owned()
+        };
+        let variants = self.view.variants(method_qn);
+        let builds: Vec<&MethodSpec> = variants
+            .iter()
+            .filter_map(|qn| self.view.method_spec(qn))
+            .collect();
+        if builds.len() < 2 {
+            let declaring = builds
+                .first()
+                .map_or_else(|| owner_module.to_owned(), |spec| module_of(spec));
+            return self.go_result_type(written, &declaring);
+        }
+        let mut result = None;
+        for spec in builds {
+            let name = single_result_name(&spec.signature.results)?;
+            let ty = self.go_result_type(name, &module_of(spec))?;
+            if result.as_ref().is_some_and(|other| *other != ty) {
+                return None;
+            }
+            result = Some(ty);
+        }
+        result
+    }
+
+    /// `_go_result_type`: a bare name is its own package's type, which the
+    /// caller's file can hold another of.
+    fn go_result_type(&self, written: &str, declaring: &str) -> Option<String> {
+        if written.contains(DOT) {
+            return self.go_declared_result(written, declaring);
+        }
+        self.go_type_in_scope(declaring, written)
+            .or_else(|| Some(written.to_owned()))
     }
 
     fn go_external_package(&self, package_qn: &str) -> bool {
@@ -2049,6 +2198,21 @@ fn ends_with_segments(qn: &str, wanted: &[&str]) -> bool {
     parts.len() >= wanted.len() && parts[parts.len() - wanted.len()..] == *wanted
 }
 
+/// `single_result_name`: `chain_return` of a method its signature alone is
+/// held of.
+fn single_result_name(results: &[String]) -> Option<&str> {
+    let [written] = results else { return None };
+    let written = written.trim_start_matches('*');
+    let (name, arguments) = written.split_at(written.find('[').unwrap_or(written.len()));
+    let parts: Vec<&str> = name.split(DOT).collect();
+    let named = parts.len() <= 2
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        && !matches!(name, "map" | "chan" | "func" | "struct" | "interface");
+    (named && (arguments.is_empty() || arguments.ends_with(']'))).then_some(name)
+}
+
 /// `one_declaration`.
 pub fn one_declaration(
     declared: &[String],
@@ -2068,7 +2232,7 @@ pub fn one_declaration(
 
 /// `_go_file_package` (`file_package_qn`): the package a module's file is
 /// in, by its folder.
-fn file_package(view: &View<'_>, module_qn: &str) -> String {
+pub(super) fn file_package(view: &View<'_>, module_qn: &str) -> String {
     match view.module_path(module_qn) {
         Some(path) => {
             let mut package = view.project.to_owned();
@@ -2232,36 +2396,26 @@ fn split_receiver_chain(expr: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
-/// `_best_trie_candidate`: the nearest by import distance, then by name.
-fn best_trie_candidate(matches: &[String], module_qn: &str) -> String {
-    if matches.len() == 1 {
-        return matches[0].clone();
-    }
+/// `_best_trie_candidate`: the nearest by import distance, then by name, and
+/// how many there were to choose from.
+fn nearest<'n>(names: impl Iterator<Item = &'n str>, module_qn: &str) -> Option<(&'n str, usize)> {
     let caller_parts: Vec<&str> = module_qn.split(DOT).collect();
-    let caller_parent_prefix = if caller_parts.len() > 1 {
-        format!("{}.", caller_parts[..caller_parts.len() - 1].join("."))
-    } else {
-        String::new()
-    };
-    matches
-        .iter()
-        .min_by(|a, b| {
-            let da = import_distance(a, &caller_parts, &caller_parent_prefix);
-            let db = import_distance(b, &caller_parts, &caller_parent_prefix);
-            da.cmp(&db).then_with(|| a.cmp(b))
-        })
-        .cloned()
-        .unwrap_or_default()
+    let caller_parent = &module_qn[..module_qn.rfind(DOT).map_or(0, |at| at + 1)];
+    let mut eligible = 0;
+    names
+        .inspect(|_| eligible += 1)
+        .min_by_key(|name| (import_distance(name, &caller_parts, caller_parent), *name))
+        .map(|name| (name, eligible))
 }
 
 fn import_distance(candidate: &str, caller_parts: &[&str], caller_parent_prefix: &str) -> i64 {
-    let parts: Vec<&str> = candidate.split(DOT).collect();
+    let parts = candidate.matches(DOT).count() + 1;
     let common = caller_parts
         .iter()
-        .zip(&parts)
-        .take_while(|(a, b)| a == b)
+        .zip(candidate.split(DOT))
+        .take_while(|(a, b)| *a == b)
         .count();
-    let mut distance = caller_parts.len().max(parts.len()) as i64 - common as i64;
+    let mut distance = caller_parts.len().max(parts) as i64 - common as i64;
     if !caller_parent_prefix.is_empty() && candidate.starts_with(caller_parent_prefix) {
         distance -= 1;
     }

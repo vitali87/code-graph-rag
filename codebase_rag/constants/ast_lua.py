@@ -23,6 +23,11 @@ LUA_DEFAULT_VAR_TYPES = (TS_LUA_IDENTIFIER,)
 
 LUA_METHOD_SEPARATOR = ":"
 LUA_FIELD_SEPARATOR = "."
+# `setmetatable(obj, T)` returns `obj` with `T` as its metatable: the idiom
+# that makes `obj` an instance of `T`.
+LUA_SETMETATABLE = "setmetatable"
+LUA_INDEX = "__index"
+LUA_CONSTRUCTOR = "new"
 
 # Tree-sitter Lua node types for language_spec
 TS_LUA_CHUNK = "chunk"
@@ -60,6 +65,8 @@ LUA_NAMING_ASSIGNMENT_TARGETS = (
 )
 # Words a Lua name cannot be (Lua 5.4 manual, section 3.1): a string key
 # spelling one (`t["end"]`) has no dotted form to mirror.
+# `x or y` and `x and y` are one of their operands.
+LUA_SHORT_CIRCUIT_OPERATORS = frozenset({"and", "or"})
 LUA_RESERVED_WORDS = frozenset(
     {
         "and",

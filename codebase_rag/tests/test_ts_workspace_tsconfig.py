@@ -1,11 +1,15 @@
 """TypeScript configs shared by package name inside a workspace (#3576)."""
 
 import json
+import posixpath
 from pathlib import Path
 
 import pytest
 
+from codebase_rag import constants as cs
 from codebase_rag.editing.import_paths import ScriptConfigs
+from codebase_rag.parsers import import_processor as ip
+from codebase_rag.parsers.js_ts import module_paths
 from evals.cgr_graph import _capture
 
 
@@ -35,6 +39,18 @@ def _write(root: Path, files: dict[str, str]) -> None:
             "base",
         ),
         ("@org/config/shared/base", {"exports": {"./shared/*": "./*.json"}}, "base"),
+        (
+            "@org/config/shared/base.json",
+            {"exports": {"./shared/*": "./old/*", "./shared/*.json": "./*.json"}},
+            "base",
+        ),
+        # The longer key wins even where the shorter one names a file.
+        (
+            "@org/config/shared/base.json",
+            {"exports": {"./shared/*": "./*", "./shared/*.json": "./gone/*.json"}},
+            None,
+        ),
+        ("@org/config/nested", {}, "nested"),
         ("@org/config/base", {"exports": {"./base": None}}, None),
         ("@org/config/base", {"exports": "./tsconfig.json"}, None),
         ("@org/config/../other", {}, None),
@@ -55,6 +71,7 @@ def test_package_base_resolution(
             ),
             "packages/settings/base.json": '{"compilerOptions":{"baseUrl":"base"}}',
             "packages/settings/tsconfig.json": '{"compilerOptions":{"baseUrl":"default"}}',
+            "packages/settings/nested/tsconfig.json": '{"compilerOptions":{"baseUrl":"../nested"}}',
             "packages/other.json": '{"compilerOptions":{"baseUrl":"other"}}',
             "node_modules/@external/config/package.json": '{"name":"@external/config"}',
             "node_modules/@external/config/tsconfig.json": '{"compilerOptions":{"baseUrl":"external"}}',
@@ -63,7 +80,9 @@ def test_package_base_resolution(
     )
     config = ScriptConfigs(tmp_path).nearest(("apps", "web"))
     assert config is not None
-    assert config.base_url == (f"packages/settings/{base}/" if base else None)
+    expected = None if base is None else f"packages/settings/{base}"
+    found = config.base_url
+    assert (None if found is None else posixpath.normpath(found)) == expected
 
 
 def test_shared_base_url_and_aliases_survive_chained_and_cyclic_extends(
@@ -111,3 +130,40 @@ def test_package_config_cannot_follow_links_out_of_the_workspace(
     rule = ScriptConfigs(root).nearest(("web",))
     assert rule is not None
     assert rule.base_url is None
+
+
+def test_a_package_named_by_many_entries_has_its_manifest_read_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each entry read and parsed the package's manifest again: a config of a
+    # megabyte naming a package whose manifest holds ten kept an index busy
+    # for hours (review of #4066).
+    budget = 20
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", budget)
+    entries = [f"@org/config/missing{at}" for at in range(budget * 5)]
+    _write(
+        tmp_path,
+        {
+            "config/package.json": '{"name":"@org/config","exports":{"./b":"./b.json"}}',
+            "web/tsconfig.json": json.dumps({"extends": entries * 2}),
+        },
+    )
+    parsed: list[str] = []
+    matched: list[str] = []
+    read, match = module_paths.loads_json, module_paths._exports_matches
+    monkeypatch.setattr(
+        module_paths, "loads_json", lambda text: parsed.append(text) or read(text)
+    )
+    monkeypatch.setattr(
+        module_paths,
+        "_exports_matches",
+        lambda exports, subpath, **how: (
+            matched.append(subpath) or match(exports, subpath, **how)
+        ),
+    )
+
+    index = ip.load_tsconfig_index(tmp_path)
+
+    assert len(parsed) == 1
+    assert len(matched) == len(set(matched)) == budget
+    assert index.extended.cut

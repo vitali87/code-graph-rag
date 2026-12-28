@@ -194,11 +194,36 @@ def python_locally_assigned_names(scope_node: Node) -> set[str]:
         node = stack.pop()
         if node.type in PY_SCOPE_BOUNDARIES:
             continue
+        if node.type == cs.TS_PY_LAMBDA:
+            if (params := node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+                stack.append(params)
+            continue
         if (target := _binding_target(node)) is not None:
             names |= _binding_identifiers(target)
         stack.extend(node.children)
     if scope_node.type != cs.TS_PY_MODULE:
         names -= _global_declared_names(scope_node)
+    return names
+
+
+def python_lambda_local_names(lambda_node: Node) -> set[str]:
+    """Plain names local to a lambda body (its parameters and own-body walruses)."""
+    names = python_names_bound_by(lambda_node)
+    body = lambda_node.child_by_field_name(cs.FIELD_BODY)
+    if body is None:
+        return names
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node.type in PY_SCOPE_BOUNDARIES:
+            continue
+        if node.type == cs.TS_PY_LAMBDA:
+            if (params := node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+                stack.append(params)
+            continue
+        if (target := _binding_target(node)) is not None:
+            names |= _binding_identifiers(target)
+        stack.extend(node.children)
     return names
 
 
@@ -1013,33 +1038,12 @@ def lean_binding_values(
     return [node]
 
 
-def _deconstruction_children(
-    node: Node, descriptor: LanguageDescriptor
-) -> tuple[Node, Node] | None:
-    # A deconstructing declarator (`var (a, b) = (x, y)`) carries neither a
-    # `name` nor a `value` field, only a pattern child and a tuple child.
-    pattern = next(
-        (c for c in node.named_children if c.type == descriptor.tuple_pattern_type),
-        None,
-    )
-    value = next(
-        (c for c in node.named_children if c.type == descriptor.tuple_value_type),
-        None,
-    )
-    return None if pattern is None or value is None else (pattern, value)
-
-
-def _is_tuple_assignment(
-    left: Node, right: Node | None, descriptor: LanguageDescriptor
-) -> bool:
-    # `(string a, int b) = (x, y)` is an ASSIGNMENT whose left is a tuple rather
-    # than a declarator, so it never reaches the deconstruction branch that
-    # handles `var (a, b) = ...`.
-    return (
-        descriptor.tuple_value_type is not None
-        and left.type == descriptor.tuple_value_type
-        and right is not None
-        and right.type == descriptor.tuple_value_type
+def _is_tuple_pattern(target: Node, descriptor: LanguageDescriptor) -> bool:
+    # `(string a, int b) = ...` writes its targets as a tuple; those of
+    # `var (a, b) = ...` are a pattern of its own.
+    return target.type in (
+        descriptor.tuple_pattern_type,
+        descriptor.tuple_value_type,
     )
 
 
@@ -1078,11 +1082,10 @@ def _deconstruction_pairs(
         if element is None:
             continue
         target = _deconstruction_slot(target, descriptor)
-        nested_pattern = target.type in (
-            descriptor.tuple_pattern_type,
-            descriptor.tuple_value_type,
-        )
-        if nested_pattern and element.type == descriptor.tuple_value_type:
+        if (
+            _is_tuple_pattern(target, descriptor)
+            and element.type == descriptor.tuple_value_type
+        ):
             sub_names, sub_values = _deconstruction_pairs(target, element, descriptor)
             names.extend(sub_names)
             values.extend(sub_values)
@@ -1132,8 +1135,12 @@ def binding_targets_values(
     left = node.child_by_field_name(cs.FIELD_LEFT)
     if left is not None:
         right = node.child_by_field_name(cs.FIELD_RIGHT)
-        if right is not None and _is_tuple_assignment(left, right, descriptor):
-            return _deconstruction_pairs(left, right, descriptor)
+        if right is not None and right.type == descriptor.tuple_value_type:
+            # Pattern names and tuple elements pair BY POSITION, which is
+            # exactly what the caller already does for a multi-target binding.
+            pattern = _deconstruction_slot(left, descriptor)
+            if _is_tuple_pattern(pattern, descriptor):
+                return _deconstruction_pairs(pattern, right, descriptor)
         return (
             lean_binding_targets(left, descriptor),
             lean_binding_values(right, descriptor),
@@ -1145,20 +1152,6 @@ def binding_targets_values(
         return _declarator_field_targets(
             node, descriptor.declarator_name_field, descriptor
         ), lean_binding_values(node.child_by_field_name(cs.FIELD_VALUE), descriptor)
-    if (
-        descriptor.tuple_pattern_type is not None
-        and descriptor.tuple_value_type is not None
-        and node.type == descriptor.declarator_type
-    ):
-        # A deconstructing declarator (`var (a, b) = (x, y)`) has neither a
-        # `name` nor a `value` field, so the branches above find nothing and the
-        # binding is skipped entirely -- every deconstructed name stays untainted.
-        # Pattern names and tuple elements pair BY POSITION, which is exactly
-        # what the caller already does for a multi-target binding.
-        pair = _deconstruction_children(node, descriptor)
-        if pair is not None:
-            return _deconstruction_pairs(pair[0], pair[1], descriptor)
-
     if (
         descriptor.binding_target_container_type is not None
         and node.type == descriptor.declarator_type

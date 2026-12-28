@@ -129,6 +129,41 @@ def test_reference_timeout_follows_runner_selection() -> None:
     assert reference["timeout-minutes"] == gate + "45 || 30 }}"
 
 
+def test_newer_python_versions_run_the_installed_wheel_checks() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    job = jobs["wheel-fresh-resolution"]
+    setup = next(
+        step["with"]
+        for step in job["steps"]
+        if step.get("uses", "").startswith("actions/setup-python@")
+    )
+    assert setup["python-version"] == "${{ matrix.python-version }}"
+    versions = job["strategy"]["matrix"]["python-version"]
+    assert {"3.12", "3.14", "3.15"} <= set(versions)
+    commands = [step["run"] for step in job["steps"] if "run" in step]
+    assert any("python -m venv .fresh-venv" in command for command in commands)
+    assert any(
+        ".fresh-venv/bin/python scripts/smoke_wheel.py" in command
+        for command in commands
+    )
+    assert "wheel-fresh-resolution" in jobs["all-checks-pass"]["needs"]
+
+
+def test_pre_merge_verifier_recognizes_legacy_and_versioned_wheel_smoke() -> None:
+    from scripts.check_pr_gated import aggregated_job_for, missing_aggregated_jobs
+
+    for name in (
+        "Wheel Smoke (unlocked resolution)",
+        "Wheel Smoke (py3.12, unlocked resolution)",
+        "Wheel Smoke (py3.14, unlocked resolution)",
+        "Wheel Smoke (py3.15, unlocked resolution)",
+    ):
+        assert aggregated_job_for(name) == "Wheel Smoke"
+        assert "Wheel Smoke" not in missing_aggregated_jobs([{"name": name}])
+    assert aggregated_job_for("Wheel Smoke Imposter") is None
+    assert "Wheel Smoke" in missing_aggregated_jobs([{"name": "Wheel Smoke Imposter"}])
+
+
 def test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters() -> None:
     workflows_dir = WORKFLOW.parent
     ci_jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -380,8 +415,28 @@ def test_windows_cache_parity_stays_in_the_required_unit_matrix() -> None:
         "codebase_rag/tests/test_cli_startup_imports.py::"
         "test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports"
     )
-    assert other["run"].count("--deselect") == 3
-    for key in ("WINDOWS_CACHE_CASE", "WINDOWS_PROBE_CASE", "WINDOWS_IMPORT_CASE"):
+    assert unit["env"]["WINDOWS_SEARCH_CASE"] == (
+        "codebase_rag/tests/test_mcp_read_traversal_diagnostics.py::TestFindFilesAndSearchText::"
+        "test_find_files_and_search_text_respect_ignores_and_secrets"
+    )
+    assert unit["env"]["WINDOWS_REGEX_CASE"] == (
+        "codebase_rag/tests/test_mcp_read_traversal_diagnostics.py::TestDiagnosticsReviewEdgeCases::"
+        "test_regex_worker_isolates_checkout_imports_and_supports_frozen_entry_point"
+    )
+    assert unit["env"]["WINDOWS_FRAME_CASE"] == (
+        "codebase_rag/tests/test_engine_merge.py::"
+        "test_every_existing_hand_off_and_naming_test_agrees_with_the_frame"
+    )
+    cases = (
+        "WINDOWS_CACHE_CASE",
+        "WINDOWS_PROBE_CASE",
+        "WINDOWS_IMPORT_CASE",
+        "WINDOWS_SEARCH_CASE",
+        "WINDOWS_REGEX_CASE",
+        "WINDOWS_FRAME_CASE",
+    )
+    assert other["run"].count("--deselect") == len(cases)
+    for key in cases:
         assert (
             "matrix.os == 'windows-latest' && format('--deselect={0}', env." + key + ")"
             in other["run"]

@@ -1,0 +1,24 @@
+$ cgr -q dead-code --project rtoml
+status: 0
+--- stdout
+                         Dead Code Candidates (rtoml)                         
+┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━┓
+┃ Kind     ┃ Qualified Name                      ┃ Path            ┃   Lines ┃
+┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━┩
+│ Method   │ rtoml.src.datetime.TzInfo.__repr__  │ src/datetime.rs │ 163-165 │
+│ Method   │ rtoml.src.datetime.TzInfo.__str__   │ src/datetime.rs │ 167-175 │
+│ Method   │ rtoml.src.datetime.TzInfo.dst       │ src/datetime.rs │ 159-161 │
+│ Method   │ rtoml.src.datetime.TzInfo.seconds   │ src/datetime.rs │ 147-149 │
+│ Method   │ rtoml.src.datetime.TzInfo.tzname    │ src/datetime.rs │ 155-157 │
+│ Method   │ rtoml.src.datetime.TzInfo.utcoffset │ src/datetime.rs │ 151-153 │
+│ Function │ rtoml.src.lib._rtoml                │ src/lib.rs      │   62-73 │
+│ Function │ rtoml.src.lib.anonymous_18_62       │ src/lib.rs      │   19-19 │
+│ Function │ rtoml.src.lib.anonymous_20_43       │ src/lib.rs      │   21-21 │
+│ Function │ rtoml.src.lib.deserialize           │ src/lib.rs      │   18-22 │
+│ Function │ rtoml.src.lib.parsing_error         │ src/lib.rs      │   26-37 │
+│ Function │ rtoml.src.lib.serialize             │ src/lib.rs      │   41-43 │
+│ Function │ rtoml.src.lib.serialize_pretty      │ src/lib.rs      │   47-49 │
+│ Function │ rtoml.src.ser.fmt_err               │ src/ser.rs      │ 385-387 │
+└──────────┴─────────────────────────────────────┴─────────────────┴─────────┘
+14 candidate(s) for review.
+--- stderr

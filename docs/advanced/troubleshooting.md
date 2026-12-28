@@ -1,5 +1,5 @@
 ---
-description: "Troubleshoot common Code-Graph-RAG issues with Memgraph, Ollama, and model configuration."
+description: "Troubleshoot common Code-Graph-RAG issues with Memgraph, grammars, and configuration."
 ---
 
 # Troubleshooting
@@ -36,22 +36,13 @@ imports cleanly.
 
 ![Memgraph Lab connected to memgraph:7687, drawing the result of MATCH (n)-[r]->(m) RETURN n,r,m LIMIT 60 on the indexed graph](../assets/demos/troubleshooting-memgraph-lab.png)
 
-## Local Model Issues (Ollama)
-
-- Verify Ollama is running: `ollama list`
-- Check if models are downloaded: `ollama pull qwen2.5-coder`
-- Test Ollama API: `curl http://localhost:11434/v1/models`
-- Check Ollama logs: `ollama logs`
-
 ## General Checklist
 
 1. Check the logs for error details
-2. Verify Memgraph connection
+2. Verify graph backend configuration (`SQLITE_GRAPH_PATH` or Memgraph/Neo4j connection)
 3. Ensure all environment variables are set
 4. Review the graph schema matches your expectations
 5. Run `cgr doctor` to validate your setup
-
-![cgr doctor checking Docker, Memgraph, the configured models and ripgrep](../assets/demos/installation-doctor.gif)
 
 ## Language Grammar Issues
 

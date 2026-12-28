@@ -1,0 +1,39 @@
+> tools/call callees {"qualified_name": "react-native-localize.src.module.getLocales"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "react-native-localize.src.module.getCountryImpl",
+    "path": "src/module.ts",
+    "callee_path": "src/module.ts",
+    "line": 173,
+    "col": 35,
+    "col_char": 35,
+    "end_line": 173,
+    "end_col": 60,
+    "end_col_char": 60,
+    "arg_count": 1,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "react-native-localize.src.module.getLocales"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "react-native-localize.src.module.getLocalesImpl",
+    "path": "src/module.ts",
+    "callee_path": "src/module.ts",
+    "line": 173,
+    "col": 9,
+    "col_char": 9,
+    "end_line": 173,
+    "end_col": 61,
+    "end_col_char": 61,
+    "arg_count": 2,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "react-native-localize.src.module.getLocales"
+  }
+]

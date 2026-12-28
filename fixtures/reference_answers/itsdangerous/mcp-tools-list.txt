@@ -82,6 +82,9 @@
         "project": {
           "type": "string"
         },
+        "service": {
+          "type": "string"
+        },
         "target": {
           "type": "string"
         }
@@ -101,6 +104,9 @@
         },
         "qualified_name": {
           "type": "string"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [
@@ -119,10 +125,24 @@
         "limit": {
           "type": "integer"
         },
+        "min_resolution": {
+          "enum": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "type": "string"
+        },
         "project": {
           "type": "string"
         },
         "qualified_name": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         }
       },
@@ -142,10 +162,24 @@
         "limit": {
           "type": "integer"
         },
+        "min_resolution": {
+          "enum": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "type": "string"
+        },
         "project": {
           "type": "string"
         },
         "qualified_name": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         }
       },
@@ -170,6 +204,9 @@
         },
         "qualified_name": {
           "type": "string"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [
@@ -189,6 +226,9 @@
           "type": "string"
         },
         "qualified_name": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         }
       },
@@ -236,6 +276,9 @@
         "project": {
           "type": "string"
         },
+        "service": {
+          "type": "string"
+        },
         "target": {
           "type": "string"
         }
@@ -276,6 +319,9 @@
         "include_classes": {
           "type": "boolean"
         },
+        "include_generated": {
+          "type": "boolean"
+        },
         "include_tests": {
           "type": "boolean"
         },
@@ -283,11 +329,25 @@
           "minimum": 1,
           "type": "integer"
         },
+        "min_resolution": {
+          "enum": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "type": "string"
+        },
         "project": {
           "type": "string"
         },
         "public_roots": {
           "type": "boolean"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [],
@@ -300,6 +360,9 @@
       "properties": {
         "base": {
           "type": "string"
+        },
+        "include_generated": {
+          "type": "boolean"
         },
         "isolated": {
           "type": "boolean"
@@ -340,6 +403,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "service": {
+          "type": "string"
         },
         "sink": {
           "type": "string"
@@ -447,6 +513,9 @@
         "project": {
           "type": "string"
         },
+        "service": {
+          "type": "string"
+        },
         "through_reexports": {
           "type": "boolean"
         }
@@ -467,10 +536,24 @@
         "max_depth": {
           "type": "integer"
         },
+        "min_resolution": {
+          "enum": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "type": "string"
+        },
         "project": {
           "type": "string"
         },
         "qualified_name": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         }
       },
@@ -486,6 +569,267 @@
       "properties": {
         "project": {
           "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "services"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "name": "config_readers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "name": "config_definitions"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "environment": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "unresolved_config"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "topics"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    },
+    "name": "topic_consumers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    },
+    "name": "topic_publishers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "topology"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "tables"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "type": "object"
+    },
+    "name": "columns"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column"
+      ],
+      "type": "object"
+    },
+    "name": "column_readers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column"
+      ],
+      "type": "object"
+    },
+    "name": "column_writers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "table_for_model"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "migration_impact"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [],
@@ -497,6 +841,9 @@
     "inputSchema": {
       "properties": {
         "project": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         },
         "target": {
@@ -515,6 +862,9 @@
       "properties": {
         "project": {
           "type": "string"
+        },
+        "service": {
+          "type": "string"
         }
       },
       "required": [],
@@ -529,7 +879,11 @@
           "type": "boolean"
         },
         "allow_heuristic": {
-          "type": "boolean"
+          "enum": [
+            false,
+            true,
+            "unique_name"
+          ]
         },
         "dry_run": {
           "type": "boolean"
@@ -768,10 +1122,108 @@
   {
     "inputSchema": {
       "properties": {
+        "confidence": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "natural_language_query": {
+          "type": "string"
+        },
+        "plan": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "depends_on": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "maxItems": 12,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "extract": {
+                "default": "symbols",
+                "enum": [
+                  "symbols",
+                  "entity_ids",
+                  "file_paths"
+                ],
+                "type": "string"
+              },
+              "notes": {
+                "default": "",
+                "maxLength": 1024,
+                "type": "string"
+              },
+              "query": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "step": {
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "graph",
+                  "semantic"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "type",
+              "query"
+            ],
+            "type": "object"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "type": "array"
+        },
+        "project": {
+          "type": "string"
+        },
+        "stop_conditions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "top_k": {
+          "default": 5,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "natural_language_query"
+      ],
+      "type": "object"
+    },
+    "name": "intelligent_code_search"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "budget_tokens": {
           "type": "integer"
         },
         "project": {
+          "type": "string"
+        },
+        "service": {
           "type": "string"
         },
         "target": {
@@ -784,23 +1236,6 @@
       "type": "object"
     },
     "name": "context"
-  },
-  {
-    "inputSchema": {
-      "properties": {
-        "natural_language_query": {
-          "type": "string"
-        },
-        "project": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "natural_language_query"
-      ],
-      "type": "object"
-    },
-    "name": "query_code_graph"
   },
   {
     "inputSchema": {
@@ -862,6 +1297,48 @@
       "type": "object"
     },
     "name": "read_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "apply_preview": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "previous": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "author_markdown"
   },
   {
     "inputSchema": {
@@ -1027,6 +1504,10 @@
   {
     "inputSchema": {
       "properties": {
+        "include_generated": {
+          "default": false,
+          "type": "boolean"
+        },
         "limit": {
           "default": 20,
           "type": "integer"
@@ -1062,20 +1543,6 @@
       "type": "object"
     },
     "name": "get_function_source"
-  },
-  {
-    "inputSchema": {
-      "properties": {
-        "question": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "question"
-      ],
-      "type": "object"
-    },
-    "name": "ask_agent"
   },
   {
     "inputSchema": {

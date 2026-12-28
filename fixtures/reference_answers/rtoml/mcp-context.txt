@@ -1,0 +1,62 @@
+> tools/call context {"budget_tokens": 1500, "target": "rtoml.src.lib.deserialize"}
+isError: false
+--- text
+{
+  "target": "rtoml.src.lib.deserialize",
+  "resolved": "rtoml.src.lib.deserialize",
+  "resolved_by": "name",
+  "reason": null,
+  "budget_tokens": 1500,
+  "used_tokens": 454,
+  "pieces": [
+    {
+      "qualified_name": "rtoml.src.lib.deserialize",
+      "file": "src/lib.rs",
+      "span": [
+        16,
+        22
+      ],
+      "why_included": "target",
+      "source": "#[pyfunction]\n#[pyo3(signature = (toml_data, none_value=None))]\nfn deserialize(py: Python, toml_data: &str, none_value: Option<&str>) -> PyResult<Py<PyAny>> {\n    let deserializer = Deserializer::parse(toml_data).map_err(|e| parsing_error(e, toml_data))?;\n    let seed = de::PyDeserializer::new(py, none_value);\n    seed.deserialize(deserializer).map_err(|e| parsing_error(e, toml_data))\n}",
+      "tokens": 182
+    },
+    {
+      "qualified_name": "rtoml.src.de.PyDeserializer.deserialize",
+      "file": "src/de.rs",
+      "span": [
+        29,
+        29
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>",
+      "tokens": 90
+    },
+    {
+      "qualified_name": "rtoml.src.de.PyDeserializer.new",
+      "file": "src/de.rs",
+      "span": [
+        21,
+        21
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "pub fn new(py: Python<'py>, none_value: Option<&'py str>) -> Self {",
+      "tokens": 91
+    },
+    {
+      "qualified_name": "rtoml.src.lib.parsing_error",
+      "file": "src/lib.rs",
+      "span": [
+        26,
+        26
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "fn parsing_error(e: toml::de::Error, toml_data: &str) -> PyErr {",
+      "tokens": 91
+    }
+  ],
+  "omitted": [],
+  "omitted_count": 0,
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
+}

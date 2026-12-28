@@ -111,3 +111,45 @@ def factory(): return models.factory().prepare()
         ("factory", "pkg.models.factory", "exact"),
         ("factory", "pkg.models.PreparedRequest.prepare", "exact"),
     }
+
+
+def test_another_functions_import_does_not_type_the_call(temp_repo: Path) -> None:
+    # Review of PR 4221: the import map holds one `api` for the whole file.
+    for name in ("first", "second"):
+        (temp_repo / f"{name}.py").write_text(
+            """class Request:
+    def prepare(self): return self
+class Store:
+    def get(self, key): return key
+""",
+            encoding="utf-8",
+        )
+    graph = _index(
+        temp_repo,
+        """from typing import cast
+import first as api
+from first import Store
+
+def use(): return api.Request().prepare()
+def other():
+    import second as api
+    from second import Store
+    api.Request().prepare()
+    return Store
+def tested(value):
+    if isinstance(value, Store):
+        value.get(0)
+def converted(value): return cast(api.Store, value).get(0)
+def own(value):
+    from second import Store
+    if isinstance(value, Store):
+        value.get(0)
+""",
+    )
+    assert _edges(graph, "CALLS") == {
+        ("use", "first.Request.prepare", "exact"),
+        ("other", "second.Request.prepare", "exact"),
+        ("tested", "first.Store.get", "exact"),
+        ("converted", "first.Store.get", "exact"),
+        ("own", "second.Store.get", "exact"),
+    }

@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from codebase_rag import constants as cs
-from codebase_rag.main import (
+from codebase_rag.ignore_setup import (
     _get_grouping_key,
     _group_paths_by_pattern,
     detect_excludable_directories,
@@ -77,9 +77,9 @@ def test_grouping_key_and_group_paths_by_pattern() -> None:
     assert groups["custom_vendor"] == ["custom_vendor"]
 
 
-@patch("codebase_rag.main.Confirm.ask", return_value=False)
-@patch("codebase_rag.main.Prompt.ask")
-@patch("codebase_rag.main.app_context")
+@patch("codebase_rag.ignore_setup.Confirm.ask", return_value=False)
+@patch("codebase_rag.ignore_setup.Prompt.ask")
+@patch("codebase_rag.ignore_setup.app_context")
 def test_prompt_for_unignored_directories(
     mock_ctx: MagicMock, mock_ask: MagicMock, _confirm: MagicMock, tmp_path: Path
 ) -> None:

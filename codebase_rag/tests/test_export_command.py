@@ -51,7 +51,11 @@ def _isolated_output(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, N
 def connect() -> Generator[MagicMock, None, None]:
     ingestor = MagicMock()
     ingestor.list_projects.return_value = INDEXED
-    ingestor.export_graph_to_dict.return_value = GRAPH
+    ingestor.iter_export_nodes.side_effect = lambda *a, **k: iter(GRAPH["nodes"])
+    ingestor.iter_export_relationships.side_effect = lambda *a, **k: iter(
+        GRAPH["relationships"]
+    )
+    ingestor.export_graph_metadata.return_value = GRAPH["metadata"]
     with patch("codebase_rag.cli.connect_memgraph") as mock_connect:
         mock_connect.return_value.__enter__ = MagicMock(return_value=ingestor)
         mock_connect.return_value.__exit__ = MagicMock(return_value=False)
@@ -67,7 +71,7 @@ def _run(args: list[str]) -> Result:
 
 
 def _scope(connect: MagicMock) -> list[str]:
-    call = _ingestor(connect).export_graph_to_dict.call_args
+    call = _ingestor(connect).iter_export_nodes.call_args
     return (
         list(call.args[0]) if call.args else list(call.kwargs.get("project_names", []))
     )
@@ -119,13 +123,13 @@ def test_export_project_workspace_and_unscoped_behavior(
         assert _scope(connect) == expected
 
     # Unknown project names indexed projects and creates no output file.
-    _ingestor(connect).export_graph_to_dict.reset_mock()
+    _ingestor(connect).iter_export_nodes.reset_mock()
     missing_out = tmp_path / "nope.json"
     bad = _run(["export", "-o", str(missing_out), "-n", "nope"])
     assert bad.exit_code == 1
     assert "nope" in bad.output
     assert "alpha, beta, gamma" in bad.output
-    _ingestor(connect).export_graph_to_dict.assert_not_called()
+    _ingestor(connect).iter_export_nodes.assert_not_called()
     assert not missing_out.exists()
 
     # Unknown workspace, blank project name, and empty workspace exit 1 before connecting.
@@ -276,7 +280,7 @@ def test_export_output_validation_before_graph_read(
 def test_export_failure_logging_and_sync_exit(
     connect: MagicMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _ingestor(connect).export_graph_to_dict.side_effect = RuntimeError("boom")
+    _ingestor(connect).iter_export_nodes.side_effect = RuntimeError("boom")
     res_q = _run(["-q", "export", "-o", str(tmp_path / "x.json")])
     assert res_q.exit_code == 1
     assert _lines(res_q) == ["Failed to export graph: boom"]

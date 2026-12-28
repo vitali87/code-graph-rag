@@ -347,6 +347,29 @@ def test_unseen_edits_skip_callers_in_sync_and_reingest(tmp_path: Path) -> None:
         assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
 
 
+def test_external_module_path_uses_the_module_not_the_last_import(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "a.py": "from functools import update_wrapper\n",
+        "z.py": "from functools import partial\n",
+    }
+    module = (cs.NodeLabel.EXTERNAL_MODULE, "functools")
+    _materialise(tmp_path, files)
+    store = _StatefulIngestor()
+    _updater(store, tmp_path).run(force=True)
+    before = store.nodes[module][cs.KEY_PATH]
+
+    _edit_after_cache(tmp_path, {"a.py": files["a.py"] + "# Just a comment.\n"})
+    _updater(store, tmp_path).reingest(["a.py"])
+
+    assert store.nodes[module][cs.KEY_PATH] == before
+    assert before == "functools"
+    actual = _snapshot(store)
+    expected = _clean(tmp_path)
+    assert actual == expected, _diff(actual, expected)
+
+
 def test_seen_interface_edits_reparse_callers_across_languages(tmp_path: Path) -> None:
     reexport_helper = "def helper(x: int) -> int:\n    y = x + 1\n    return y + 1\n"
     cases: list[tuple[str, dict[str, str], dict[str, Edit], str | None]] = [

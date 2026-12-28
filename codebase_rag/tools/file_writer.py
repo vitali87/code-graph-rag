@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from loguru import logger
-from pydantic_ai import Tool
 
 from .. import logs as ls
 from .. import tool_errors as te
@@ -11,8 +10,6 @@ from ..decorators import validate_project_path
 from ..schemas import FileCreationResult
 from ..secure_files import ProjectFiles
 from ..sensitive_paths import is_git_internal
-from ..types_defs import AfterWrite
-from . import tool_descriptions as td
 
 
 class FileWriter:
@@ -60,22 +57,3 @@ class FileWriter:
         self, file_path: Path, content: str
     ) -> FileCreationResult:
         return self._write_validated(file_path, content)
-
-
-def create_file_writer_tool(
-    file_writer: FileWriter, after_write: AfterWrite | None = None
-) -> Tool:
-    async def create_new_file(file_path: str, content: str) -> FileCreationResult:
-        result = await file_writer.create_file(file_path, content)
-        # The chat session re-ingests what it writes, so its next question
-        # reads the new file (issue #2916).
-        if result.success and after_write is not None:
-            result.graph_update = await after_write([file_path]) or None
-        return result
-
-    return Tool(
-        function=create_new_file,
-        name=td.AgenticToolName.CREATE_FILE,
-        description=td.FILE_WRITER,
-        requires_approval=True,
-    )

@@ -9,8 +9,12 @@ from codebase_rag.tests.test_incremental_interface_skip import (
     PROJECT,
     _calls,
     _clean,
+    _edit_after_cache,
+    _materialise,
     _sync,
+    _updater,
 )
+from evals.cgr_graph import _StatefulIngestor
 
 _ACCOUNT = """class Account:
     @property
@@ -166,3 +170,44 @@ def use(a: Account):
 """,
     )
     assert sites == [(11, _SET, "exact"), (12, f"{_GET}@9", "exact")]
+
+
+def test_a_new_property_drops_the_older_ones_accessors(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    sites = _sites(
+        tmp_path,
+        mock_ingestor,
+        _ACCOUNT
+        + """    @property
+    def balance(self): return 0
+    @balance.deleter
+    def balance(self): pass
+def use(a: Account):
+    a.balance = 0
+    del a.balance
+    return a.balance
+""",
+    )
+    assert sites == [(14, f"{_GET}@11", "exact"), (15, f"{_GET}@9", "exact")]
+
+
+def test_a_scripts_accessors_are_restored_too(tmp_path: Path) -> None:
+    # Only its first line says that `bank` is Python.
+    root = tmp_path / PROJECT
+    _materialise(root, {"bank": f"#!/usr/bin/env python3\n{_ACCOUNT}", "use.py": ""})
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    _edit_after_cache(root, {"use.py": "x = 1\n"})
+    updater = _updater(store, root)
+    updater.run()
+    assert updater._reparsed_file_keys == {"use.py"}
+    balance = "proj.bank.script.Account.balance"
+    assert [
+        updater.function_registry.python_property_target(balance, role)
+        for role in (
+            cs.PY_PROPERTY_GETTER,
+            cs.PY_PROPERTY_SETTER,
+            cs.PY_PROPERTY_DELETER,
+        )
+    ] == [balance, f"{balance}@6", f"{balance}@8"]

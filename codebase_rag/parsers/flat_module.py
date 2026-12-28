@@ -77,6 +77,9 @@ def flat_module_qn(
         # "guide.md" -> "guide_md": the dot would read as another level of
         # hierarchy to every consumer that splits a qn on it.
         parts[-1] = f"{parts[-1]}_{relative_path.suffix.lstrip(cs.SEPARATOR_DOT)}"
+    elif distinguish_suffix:
+        # As `base_module_qn` names a script: `tool` is `tool.py`'s name.
+        parts.append(cs.SCRIPT_MODULE_SEGMENT)
     return cs.SEPARATOR_DOT.join([project_name, *parts])
 
 

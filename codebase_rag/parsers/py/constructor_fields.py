@@ -21,12 +21,17 @@ def constructor_fields(body: Node) -> tuple[tuple[str, ...], dict[str, str]]:
     return _annotated_field_names(body), {}
 
 
-def invoked_constructor_slots(body: Node) -> tuple[tuple[str, ...], frozenset[int]]:
+def has_init_method(body: Node) -> bool:
+    return _find_init_method(body) is not None
+
+
+def invoked_constructor_slots(
+    body: Node, params: tuple[str, ...], attrs: dict[str, str]
+) -> frozenset[int]:
     """A wrapper forwarding a callback into Job(fn) also seeds Job.run
     when it calls self._fn(). Bring both files back for a changed callback."""
-    params, attrs = constructor_fields(body)
     if not params:
-        return (), frozenset()
+        return frozenset()
     calls: set[str] = set()
     stack = list(body.named_children)
     while stack:
@@ -42,7 +47,7 @@ def invoked_constructor_slots(body: Node) -> tuple[tuple[str, ...], frozenset[in
         ):
             calls.add(name[len(cs.PY_SELF_PREFIX) :])
         stack.extend(node.named_children)
-    return params, frozenset(
+    return frozenset(
         i for i, param in enumerate(params) if attrs.get(param, param) in calls
     )
 

@@ -3,9 +3,14 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from codebase_rag import constants as cs
-from codebase_rag.capture import ALL_ENABLED
+from codebase_rag.capture import ALL_ENABLED, resolve_capture
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import create_and_run_updater, get_relationships
+from evals.cgr_graph import _StatefulIngestor
 
 _FILES = {
     "com/acme/a/Util.java": """package com.acme.a;
@@ -91,3 +96,98 @@ class Use {
     )
     for kind in ("INSTANTIATES", "RETURNS", "ACCEPTS", "OF_TYPE"):
         assert not get_relationships(graph, kind)
+
+
+_P_BOX = "package p; public class Box { public Box() {} }\n"
+
+
+def _edges_from(graph: MagicMock, holder: str) -> set[tuple[str, str]]:
+    return {
+        (kind, edge.args[2][2].split(".src.main.java.")[1])
+        for kind in ("INSTANTIATES", "RETURNS", "ACCEPTS", "OF_TYPE")
+        for edge in get_relationships(graph, kind)
+        if f".{holder}." in edge.args[0][2]
+    }
+
+
+def test_a_class_in_scope_hides_a_package_of_its_name(temp_repo: Path) -> None:
+    graph = _index(
+        temp_repo,
+        {
+            "p/Box.java": _P_BOX,
+            "app/Use.java": """package app;
+class p { static class Box { Box() {} } }
+class Use {
+    p.Box echo(p.Box x) { return new p.Box(); }
+}
+""",
+            "other/Far.java": """package other;
+class Far {
+    p.Box echo(p.Box x) { return new p.Box(); }
+}
+""",
+        },
+    )
+    every_kind = ("INSTANTIATES", "RETURNS", "ACCEPTS", "OF_TYPE")
+    assert _edges_from(graph, "Use.Use") == {
+        (kind, "app.Use.p.Box") for kind in every_kind
+    }
+    assert _edges_from(graph, "Far.Far") == {(kind, "p.Box.Box") for kind in every_kind}
+
+
+def test_a_dotted_annotation_reaches_an_inherited_member_type(temp_repo: Path) -> None:
+    graph = _index(
+        temp_repo,
+        {
+            "p/Base.java": "package p; public class Base { public static class Lid {} }\n",
+            "p/Box.java": "package p; public class Box extends Base {}\n",
+            "app/Use.java": """package app;
+import p.Box;
+class Use { Box.Lid lid; void close(Box.Lid with) {} }
+""",
+        },
+    )
+    assert _edges_from(graph, "Use.Use") == {
+        ("ACCEPTS", "p.Base.Base.Lid"),
+        ("OF_TYPE", "p.Base.Base.Lid"),
+    }
+
+
+def test_a_later_run_resolves_annotations_to_a_file_it_added(temp_repo: Path) -> None:
+    # The same updater runs twice, so its Java engine must see the new file.
+    use = "package app;\nclass Use {{ p.Box echo(p.Box x) {{ return x; }} }}{0}\n"
+    parsers, queries = load_parsers()
+    if cs.SupportedLanguage.JAVA not in parsers:
+        pytest.skip("java parser not available")
+
+    def updater_of(store: _StatefulIngestor) -> GraphUpdater:
+        return GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture(["+parameters"]),
+        )
+
+    def write(name: str, source: str) -> None:
+        dest = temp_repo / "src/main/java" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(source, encoding="utf-8")
+
+    def typed(store: _StatefulIngestor) -> set[tuple[str, str]]:
+        return {
+            (str(edge[2]), str(edge[4]))
+            for edge in store.keyed_edges
+            if str(edge[2]) in {"RETURNS", "ACCEPTS", "OF_TYPE"}
+        }
+
+    write("app/Use.java", use.format(""))
+    store = _StatefulIngestor()
+    updater = updater_of(store)
+    updater.run()
+    assert typed(store) == set()
+    write("p/Box.java", _P_BOX)
+    write("app/Use.java", use.format(" // edited"))
+    updater.run()
+    box = f"{temp_repo.name}.src.main.java.p.Box.Box"
+    assert typed(store) == {(rel, box) for rel in ("RETURNS", "ACCEPTS", "OF_TYPE")}

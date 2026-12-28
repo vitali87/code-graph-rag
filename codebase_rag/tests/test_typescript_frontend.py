@@ -459,6 +459,173 @@ export function branch(flag: boolean) {
     )
 
 
+_NAMED_CALLS = """export function a() {}
+export function b() {}
+export function make() { return function made() {}; }
+export function either(f: boolean) { if (f) return a; return b; }
+declare function keep<T>(callback: T, deps: unknown[]): T;
+const table = { run: a, b };
+class Box { readonly held = a; loose = a; get got() { return a; } }
+export function annotated() { const f: typeof a = b; f(); }
+export function asserted() { const f = b as typeof a; f(); }
+export function parameter(f: typeof a) { f(); }
+export function defaulted(f = a) { f(); }
+export function reassigned() { let f = a; f = b; f(); }
+export function picked(i: number) { const fs = [a, b]; for (const f of fs) f(); }
+export function chosen(x: boolean) { const f = either(x); f(); }
+export function loose(box: Box) { box.loose(); }
+export function own() { const f: typeof a = () => { b(); }; f(); }
+export function constant() { const f = a, g = f; g(); }
+export function member() { table.run(); }
+export function shorthand() { table.b(); }
+export function unpacked() { const { run } = table; run(); }
+export function renamed() { const { run: go } = table; go(); }
+export function kept() { const f = keep(a, []); f(); }
+export function returned() { const f = make(); f(); }
+export function field(box: Box) { box.held(); }
+export function getter(box: Box) { box.got(); }
+"""
+
+
+def test_a_signature_names_the_target_only_where_the_callee_holds_it(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(root, {"app.ts": _NAMED_CALLS})
+    facts = _TOOL.run(root, files)
+    lines = _NAMED_CALLS.splitlines()
+    callers = {
+        n: line.removeprefix("export function ").split("(")[0]
+        for n, line in enumerate(lines, 1)
+        if n > lines.index(next(x for x in lines if x.startswith("class Box")))
+    }
+    found: dict[str, set[str]] = {}
+    for (_path, line, _column, _name), target in facts.resolved_call_sites.items():
+        found.setdefault(callers[line], set()).add(target.name)
+    assert found == {
+        "annotated": {"b"},
+        "asserted": {"b"},
+        "chosen": {"either"},
+        "own": {"", "b"},
+        "constant": {"a"},
+        "member": {"a"},
+        "shorthand": {"b"},
+        "unpacked": {"a"},
+        "renamed": {"a"},
+        "kept": {"a", "keep"},
+        "returned": {"made", "make"},
+        "field": {"a"},
+        "getter": {"a"},
+    }
+
+
+def test_a_call_through_another_functions_type_runs_the_value(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    _repo(
+        root,
+        {
+            "app.ts": """function a() {}
+function b() {}
+export function run() { const f: typeof a = b; f(); }"""
+        },
+    )
+    calls = _pairs(_graph(root), "CALLS")
+    assert {target for caller, target in calls if caller == "proj.app.run"} == {
+        "proj.app.b"
+    }
+
+
+def test_a_function_named_require_loads_no_module(
+    tmp_path: Path, compiler: None
+) -> None:
+    # PR #4236 review: its result was taken for a package's.
+    root = tmp_path / "proj"
+    files = _repo(
+        root,
+        {
+            "own.ts": """class Worker { run() {} }
+function require(name: string) { return new Worker(); }
+const worker = require("local");
+export function start() { worker.run(); }
+""",
+            "node.mjs": """import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const other = require("absent");
+export function start() { other.run(); }
+""",
+            "plain.js": 'const other = require("absent");\nfunction go() { other.run(); }',
+        },
+    )
+    facts = _TOOL.run(root, files)
+    assert {key[0] for key in facts.module_resolutions if key[1] != "node:module"} == {
+        "node.mjs",
+        "plain.js",
+    }
+    assert {site[0] for site in facts.external_sites if site[-1] == "run"} == {
+        "node.mjs",
+        "plain.js",
+    }
+    assert ("proj.own.start", "proj.own.Worker.run") in _pairs(_graph(root), "CALLS")
+
+
+def test_an_alias_only_vite_knows_is_left_to_the_indexer(
+    tmp_path: Path, compiler: None
+) -> None:
+    # PR #4236 review: the lookup that failed took the import out of the project.
+    root = tmp_path / "proj"
+    files = _repo(
+        root,
+        {
+            "web/vite.config.ts": """import { fileURLToPath } from "node:url";
+export default { resolve: { alias: {
+  "@": fileURLToPath(new URL("./src", import.meta.url)),
+} } };
+""",
+            "web/src/worker.ts": "export function run() {}",
+            "web/src/main.ts": 'import { run } from "@/worker";\n'
+            'import { gone } from "absent";\n'
+            "export function start() { run(); gone(); }\n",
+        },
+    )
+    facts = _TOOL.run(root, files)
+    assert {
+        key[1] for key in facts.module_resolutions if key[0] == "web/src/main.ts"
+    } == {"absent"}
+    assert ("web/src/main.ts", 3, 33, "gone") in facts.external_sites
+    assert ("proj.web.src.main.start", "proj.web.src.worker.run") in _pairs(
+        _graph(root), "CALLS"
+    )
+
+
+@pytest.mark.parametrize(
+    ("memory", "limit"), [(2**30, 1024), (8 * 2**30, 2048), (256 * 2**30, 4096)]
+)
+def test_the_checkers_heap_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, memory: int, limit: int
+) -> None:
+    # PR #4236 review: types that expand without end took the whole machine.
+    root = tmp_path / "proj"
+    files = _repo(root, {"app.ts": "run();"})
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "cache")
+    monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.TYPESCRIPT)
+    monkeypatch.setattr(ts, "ts_frontend_available", lambda: True)
+    monkeypatch.setattr(ts, "_compiler", lambda: Path(__file__))
+    monkeypatch.setattr(ts.shutil, "which", lambda name: name)
+    monkeypatch.setattr(
+        ts.os,
+        "sysconf",
+        {"SC_PAGE_SIZE": 4096, "SC_PHYS_PAGES": memory // 4096}.__getitem__,
+        raising=False,
+    )
+    run = MagicMock(side_effect=subprocess.CalledProcessError(134, ["node"]))
+    monkeypatch.setattr(ts.subprocess, "run", run)
+    assert _TOOL.run(root, files).is_empty()
+    command = run.call_args.args[0]
+    assert command[:2] == [cs.TS_NODE_BINARY, f"--max-old-space-size={limit}"]
+
+
 _STORE = """type Setter = { _(value: number): void }['_'];
 export interface Store { set: Setter; load: Setter; }
 export interface Other { set: Setter; }

@@ -63,6 +63,11 @@ CSHARP_CGR_DONE = "cgr C# nodes: {count}"
 CSHARP_EXTRACTING_ORACLE = "Running Roslyn syntax oracle ({binary}) over {target}"
 CSHARP_ORACLE_DONE = "C# oracle nodes: {count}"
 CSHARP_ORACLE_MISSING = "dotnet not found on PATH; cannot run the C# oracle"
+RUBY_EXTRACTING_CGR = "Building cgr Ruby nodes for {target} (project={project})"
+RUBY_CGR_DONE = "cgr Ruby nodes: {count}"
+RUBY_EXTRACTING_ORACLE = "Running Prism oracle ({binary}) over {target}"
+RUBY_ORACLE_DONE = "Prism nodes: {count}"
+RUBY_TIER_MISSING = "Install the ast-grep extra to grade Ruby structure."
 LUA_EXTRACTING_CGR = "Building cgr Lua nodes for {target} (project={project})"
 LUA_CGR_DONE = "cgr Lua nodes: {count}"
 LUA_EXTRACTING_ORACLE = "Running luaparse oracle ({binary}) over {target}"
@@ -139,6 +144,10 @@ LANG_RETRIEVAL_CGR = (
 )
 LANG_RETRIEVAL_CGR_DONE = "cgr {language} call edges (first-party): {count}"
 JAVA_ORACLE_MISSING = "Java toolchain '{binary}' not found on PATH; cannot run oracle"
+DART_ORACLE_MISSING = (
+    "Dart SDK 3.11 or newer is required on PATH to run the analyzer oracle."
+)
+DART_ORACLE_EMPTY = "The Dart analyzer returned no usable units. Check the target, SDK and locked tool dependencies."
 SCALA_ORACLE_MISSING = "Scala toolchain '{binary}' not found on PATH; cannot run oracle"
 SCALA_ORACLE_DECODE_FAILED = "scala-cli oracle did not emit JSON on stdout.\nstderr:\n{stderr}\nstdout:\n{stdout}"
 TS_ORACLE_MISSING = "Node toolchain '{binary}' not found on PATH; cannot run oracle"
@@ -185,3 +194,38 @@ PARITY_SUMMARY = (
 PARITY_DIFFERS = "  differs: {name}"
 PARITY_ERRORS = "  error:   {name}: {error}"
 JARVIS_FETCHING = "Fetching the JARVIS micro-benchmark at {commit}"
+PERF_FETCHING = "Fetching {name} at {commit}"
+PERF_ROUND = "{name}: round {round} of {rounds}, {label}"
+PERF_STAGE_DONE = "{name}: {label} {stage} {cpu:.1f} s CPU, {rss:.0f} MiB"
+PERF_TIMED_OUT = "`{command}` was stopped at the limit of {limit} s"
+PERF_COMMAND_FAILED = "`{command}` exited {code}\n{output}"
+PERF_NO_EXPORT = "`cgr export` succeeded on {label} but wrote no file"
+PERF_UNKNOWN_REPOS = "unknown repositories: {names}"
+PERF_BAD_SIDE = "--cgr takes LABEL=COMMAND, not {text!r}"
+PERF_NOT_POSITIVE = "takes a whole number of 1 or more, not {text!r}"
+PERF_TWO_SIDES = "--cgr takes one or two installs with different labels"
+PERF_PROBLEM_ERROR = "`{name}` failed on {label}: {error}"
+PERF_PROBLEM_GRAPH = (
+    "`{name}`: the two installs built different graphs ({count} lines differ)"
+)
+PERF_PROBLEM_LANGUAGES = "`{name}`: nothing was indexed of {languages}"
+PERF_PROBLEM_SIDES = "`{name}` timed {sides}, and the report is about {expected}"
+PERF_PROBLEM_MISSING = "`{name}` left no result"
+PERF_PROBLEM_NO_RESULTS = "there are no results to report on"
+
+RESOLVED_FILES = "{language} oracle covered {checked} of {selected} files, {symbols} declarations and {flows} flow scopes"
+RESOLVED_NO_FILES = "No eligible {language} sources in {target}"
+RESOLVED_INVALID = "{language} compiler oracle failed: {error}"
+RESOLVED_MISSING = "{binary} is required for the resolved-edge oracle"
+RESOLVED_EMPTY = "The compiler found no gradeable edges for this selection."
+RESOLVED_UNSUPPORTED = "Compiler resolution is unavailable for {language}."
+RESOLVED_GO_MODULE = "The Go oracle needs a go.mod at the target root."
+RESOLVED_INVALID_REFERENCES = (
+    "Compiler output contains invalid or ambiguous source references."
+)
+RUBY_ORACLE_MISSING = "Prism requires {binary} and npm on PATH."
+DEFINITION_SKIP = "No installed parser for {language}. No grade recorded."
+DEFINITION_INVALID = "Invalid or missing definition case for {language}"
+RESOLVED_JOIN = (
+    "Matched {matched} of {available} compiler declarations to indexed definitions"
+)

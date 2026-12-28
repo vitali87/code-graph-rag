@@ -214,7 +214,7 @@ def test_an_unreadable_tsconfig_is_named_once(
     cfg = tmp_path / "tsconfig.json"
     if unreadable == "permission-denied":
         cfg.write_text(_REPRO, encoding="utf-8")
-        monkeypatch.setattr(Path, "read_text", _denied)
+        monkeypatch.setattr(Path, "read_bytes", _denied)
     else:
         cfg.write_bytes(_REPRO.replace("preserve", "pr\u00e9serve").encode("latin-1"))
     assert import_processor._load_jsonc(cfg) is None

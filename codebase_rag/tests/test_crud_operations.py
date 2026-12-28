@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 from typer.testing import CliRunner
@@ -640,7 +639,6 @@ class TestCrudCliAndMcp:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             add_res = await registry.add_symbol(
                 target=f"{project}.mod",
@@ -1345,7 +1343,6 @@ class TestCrudEdgeCasesFromReviews:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             # Incomplete graph must refuse delete_symbol even for dry_run=True.
             registry._graph_incomplete = True
@@ -1584,7 +1581,6 @@ class TestCrudEdgeCasesFromReviews:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             lock_calls: list[bool] = []
             orig_lock = sync_lock.repo_sync_lock
@@ -1787,7 +1783,6 @@ class TestCrudEdgeCasesFromReviews:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             registry._live_updater = updater
             orig_reingest = updater.reingest
@@ -1990,7 +1985,6 @@ class TestCrudEdgeCasesFromReviews:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             res = await registry.replace_symbol(
                 qualified_name=f"{project}.lib.target",
@@ -2007,7 +2001,6 @@ class TestCrudEdgeCasesFromReviews:
             registry2 = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             orig_hydrate = registry2._hydrate_reingest_updater
 
@@ -2233,7 +2226,6 @@ class TestCrudEdgeCasesFromReviews:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Warm updater persists a writing=True marker before source commit and clears on no-write refusal."""
-        from unittest.mock import MagicMock
 
         from codebase_rag.mcp.tools import MCPToolsRegistry
 
@@ -2245,7 +2237,6 @@ class TestCrudEdgeCasesFromReviews:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             registry._live_updater = updater
             observed_markers: list[bool | None] = []

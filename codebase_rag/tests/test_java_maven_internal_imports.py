@@ -308,6 +308,7 @@ def test_reingest_on_fresh_updater_preserves_nested_java_imports(
                 repo_path=repo,
                 parsers=parsers,
                 queries=queries,
+                skip_embeddings=True,
             )
 
         def imports() -> list[tuple[list[str], str]]:

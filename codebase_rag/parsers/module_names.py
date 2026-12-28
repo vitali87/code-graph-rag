@@ -89,7 +89,8 @@ def disambiguate_module_qn(
     existing = claimed.get(module_qn)
     if existing is None or existing == file_path:
         return module_qn
-    return f"{module_qn}{cs.SEPARATOR_DOT}{file_path.suffix.lstrip(cs.SEPARATOR_DOT)}"
+    own = file_path.suffix.lstrip(cs.SEPARATOR_DOT) or cs.SCRIPT_MODULE_SEGMENT
+    return f"{module_qn}{cs.SEPARATOR_DOT}{own}"
 
 
 def build_module_qn_map(

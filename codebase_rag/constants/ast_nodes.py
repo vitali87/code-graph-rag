@@ -185,13 +185,14 @@ RENAME_JS_BLOCKS = frozenset(
     }
 )
 RENAME_PARAMETER_MARKER = "parameter"
+TS_IMPORT_REQUIRE_CLAUSE = "import_require_clause"
 # The JS/TS imports that bind a name the importer chooses, with no `alias`
 # field to say so: the default import (`import mul from`), a namespace
 # import (`import * as mul from`) and TypeScript's `import mul =
 # require(...)` and `import mul = a.b`. Their first named child is a local
 # of the file, as an alias is, not the exported symbol's own name.
 RENAME_JS_IMPORT_BINDINGS = frozenset(
-    {"import_clause", "namespace_import", "import_require_clause", "import_alias"}
+    {"import_clause", "namespace_import", TS_IMPORT_REQUIRE_CLAUSE, "import_alias"}
 )
 RENAME_LABEL_TYPES = frozenset({"label", "name_colon"})
 # What opens a scope a local binding shadows; a class body does not, since a
@@ -402,6 +403,8 @@ TS_AWAIT_EXPRESSION = "await_expression"
 # tree-sitter parses comments as named children, so the flow walk filters them
 # out before indexing arguments or reading a single sub-expression.
 TS_COMMENT = "comment"
+# Dart's doc comments, and C#'s `///` lines.
+TS_DOCUMENTATION_COMMENT = "documentation_comment"
 TS_SPREAD_ELEMENT = "spread_element"
 TS_CONTINUE_STATEMENT = "continue_statement"
 TS_FOR_IN_STATEMENT = "for_in_statement"
@@ -427,6 +430,7 @@ TS_PRIVATE_PROPERTY_IDENTIFIER = "private_property_identifier"
 
 TS_IMPORT_DECLARATION = "import_declaration"
 TS_STATIC = "static"
+TS_DECLARE = "declare"
 TS_SCOPED_IDENTIFIER = "scoped_identifier"
 
 TS_USE_DECLARATION = "use_declaration"
@@ -435,6 +439,7 @@ TS_IMPORT_SPEC = "import_spec"
 
 TS_DECLARATION = "declaration"
 TS_STRING_LITERAL = "string_literal"
+TS_SYSTEM_LIB_STRING = "system_lib_string"
 TS_TEMPLATE_ARGUMENT_LIST = "template_argument_list"
 # Plain call/constructor argument list (C++ `in("x.txt")` init_declarator
 # value, Java `new FileWriter("x")` arguments).
@@ -448,6 +453,7 @@ TS_TYPE_ARGUMENTS = "type_arguments"
 TS_FORMAL_PARAMETERS = "formal_parameters"
 
 TS_RETURN_STATEMENT = "return_statement"
+TS_GUARD_IF = "if_statement"
 TS_NEW_EXPRESSION = "new_expression"
 
 TS_IMPL_ITEM = "impl_item"

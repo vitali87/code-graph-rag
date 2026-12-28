@@ -37,7 +37,7 @@ class GeneratedMethod(BaseModel, frozen=True):
     sites: tuple[_Site, ...]
 
 
-def _rows[T: BaseModel](model: type[T], rows: JsonValue) -> tuple[T, ...]:
+def _parse_valid_rows[T: BaseModel](model: type[T], rows: JsonValue) -> tuple[T, ...]:
     result: list[T] = []
     if isinstance(rows, list):
         for row in rows:
@@ -49,15 +49,15 @@ def _rows[T: BaseModel](model: type[T], rows: JsonValue) -> tuple[T, ...]:
 
 
 class MemberFacts(BaseModel, frozen=True):
-    generated: tuple[GeneratedMethod, ...]
-    implements: tuple[MemberPair, ...]
-    overrides: tuple[MemberPair, ...]
+    generated: tuple[GeneratedMethod, ...] = ()
+    implements: tuple[MemberPair, ...] = ()
+    overrides: tuple[MemberPair, ...] = ()
 
 
 def parse_members(payload: dict[str, JsonValue]) -> MemberFacts | None:
-    generated = _rows(GeneratedMethod, payload.get("invisible_constructs"))
-    implements = _rows(MemberPair, payload.get("implements"))
-    overrides = _rows(MemberPair, payload.get("overrides"))
+    generated = _parse_valid_rows(GeneratedMethod, payload.get("invisible_constructs"))
+    implements = _parse_valid_rows(MemberPair, payload.get("implements"))
+    overrides = _parse_valid_rows(MemberPair, payload.get("overrides"))
     if not (generated or implements or overrides):
         return None
     return MemberFacts(generated=generated, implements=implements, overrides=overrides)

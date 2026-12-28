@@ -17,13 +17,14 @@ use crate::engine::go::syntax::{
     FIELD_DECLARATION_LIST, FIELD_ELEMENT, FIELD_FIELD, FIELD_FUNCTION, FIELD_IDENTIFIER,
     FIELD_INITIALIZER, FIELD_KEY, FIELD_LEFT, FIELD_NAME, FIELD_OPERAND, FIELD_PACKAGE,
     FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT, FIELD_RIGHT, FIELD_TYPE, FIELD_TYPE_ARGUMENTS,
-    FIELD_VALUE, FOR_CLAUSE, FOR_STATEMENT, FUNCTION_DECLARATION, FUNCTION_TYPE, FUNC_LITERAL,
-    GENERIC_TYPE, IDENTIFIER, IF_STATEMENT, MAP_TYPE, METHOD_DECLARATION, PARAMETER_DECLARATION,
-    PARAMETER_LIST, PARENTHESIZED_EXPRESSION, POINTER_TYPE, QUALIFIED_TYPE, RANGE_CLAUSE,
-    RECEIVE_STATEMENT, SELECTOR_EXPRESSION, SELECT_STATEMENT, SHORT_VAR_DECLARATION, SLICE_TYPE,
-    SOURCE_FILE, STRUCT_TYPE, TYPE_ASSERTION_EXPRESSION, TYPE_CASE, TYPE_ELEM, TYPE_IDENTIFIER,
-    TYPE_SPEC, TYPE_SWITCH_STATEMENT, UNARY_EXPRESSION, VARIADIC_PARAMETER_DECLARATION,
-    VAR_DECLARATION, VAR_SPEC, VAR_SPEC_LIST,
+    FIELD_TYPE_PARAMETERS, FIELD_VALUE, FOR_CLAUSE, FOR_STATEMENT, FUNCTION_DECLARATION,
+    FUNCTION_TYPE, FUNC_LITERAL, GENERIC_TYPE, IDENTIFIER, IF_STATEMENT, MAP_TYPE,
+    METHOD_DECLARATION, PARAMETER_DECLARATION, PARAMETER_LIST, PARENTHESIZED_EXPRESSION,
+    POINTER_TYPE, QUALIFIED_TYPE, RANGE_CLAUSE, RECEIVE_STATEMENT, SELECTOR_EXPRESSION,
+    SELECT_STATEMENT, SHORT_VAR_DECLARATION, SLICE_TYPE, SOURCE_FILE, STRUCT_TYPE,
+    TYPE_ASSERTION_EXPRESSION, TYPE_CASE, TYPE_ELEM, TYPE_IDENTIFIER, TYPE_SPEC,
+    TYPE_SWITCH_STATEMENT, UNARY_EXPRESSION, VARIADIC_PARAMETER_DECLARATION, VAR_DECLARATION,
+    VAR_SPEC, VAR_SPEC_LIST,
 };
 
 /// A span-scoped binding: from byte `start` to `end`, `name` has the type
@@ -279,7 +280,10 @@ fn binding_span(node: Node<'_>) -> Option<(usize, usize)> {
 
 /// `local_bindings`.
 pub fn local_bindings<'t>(func: Node<'t>, source: &[u8]) -> Bindings<'t> {
+    #[cfg(test)]
+    super::walk::count_work("bindings", source);
     let mut bindings = Bindings::default();
+    let mut cursor = func.walk();
     let mut stack = vec![func];
     while let Some(node) = stack.pop() {
         let names = bound_names(node, source);
@@ -294,7 +298,7 @@ pub fn local_bindings<'t>(func: Node<'t>, source: &[u8]) -> Bindings<'t> {
                 }
             }
         }
-        stack.extend(named_children(node));
+        stack.extend(node.named_children(&mut cursor));
     }
     bindings
 }
@@ -512,39 +516,86 @@ fn element_name(type_node: Option<Node<'_>>, source: &[u8]) -> Option<String> {
     written_type_text(type_node, source)
 }
 
-/// Type arguments of explicitly specialized parameters, in declaration order.
-pub fn type_arguments(caller: Node<'_>, source: &[u8]) -> HashMap<String, Vec<String>> {
-    let mut result = HashMap::new();
-    let Some(params) = field(caller, FIELD_PARAMETERS) else {
-        return result;
-    };
-    for param in named_children(params) {
-        let Some(mut ty) = field(param, FIELD_TYPE) else {
-            continue;
-        };
-        if ty.kind() == POINTER_TYPE {
-            let Some(inner) = ty.named_child(0) else {
-                continue;
-            };
-            ty = inner;
-        }
-        if ty.kind() != GENERIC_TYPE {
-            continue;
-        }
-        let Some(args) = field(ty, FIELD_TYPE_ARGUMENTS) else {
-            continue;
-        };
-        let names: Vec<_> = named_children(args)
-            .into_iter()
-            .filter(|node| node.kind() == TYPE_ELEM)
-            .map(|node| text(node, source))
-            .collect();
-        let mut cursor = param.walk();
-        for name in param.children_by_field_name(FIELD_NAME, &mut cursor) {
-            result.insert(text(name, source), names.clone());
-        }
+/// The type a declaration writes for `name`: a parameter's, a `var`'s or the
+/// one of the literal in `name := Box[Widget]{}`.
+fn type_written_for<'t>(declaration: Node<'t>, name: &str, source: &[u8]) -> Option<Node<'t>> {
+    if declaration.kind() == VARIADIC_PARAMETER_DECLARATION {
+        return None;
     }
-    result
+    if let Some(ty) = field(declaration, FIELD_TYPE) {
+        return Some(ty);
+    }
+    let left = named_children(field(declaration, FIELD_LEFT)?);
+    let at = left.into_iter().position(|n| text(n, source) == name)?;
+    let mut value = *named_children(field(declaration, FIELD_RIGHT)?).get(at)?;
+    if value.kind() == UNARY_EXPRESSION {
+        value = field(value, FIELD_OPERAND)?;
+    }
+    if value.kind() != COMPOSITE_LITERAL {
+        return None;
+    }
+    field(value, FIELD_TYPE)
+}
+
+/// The type written for the declaration of `name` that a read at `point`
+/// sees, so an inner `b := Other[T]{}` hides the parameter `b Box[T]`.
+fn visible_type<'t>(
+    bindings: &Bindings<'t>,
+    name: &str,
+    point: usize,
+    source: &[u8],
+) -> Option<Node<'t>> {
+    let declarations = bindings.declarations(name);
+    let (_, declaration) = declarations
+        .iter()
+        .rev()
+        .find(|((start, end), _)| *start <= point && point < *end)?;
+    type_written_for(*declaration, name, source)
+}
+
+/// The generic type `name` is declared with where `point` reads it, and the
+/// type arguments written for it, in order.
+pub fn applied_type(
+    bindings: &Bindings<'_>,
+    name: &str,
+    point: usize,
+    source: &[u8],
+) -> Option<(String, Vec<String>)> {
+    let mut ty = visible_type(bindings, name, point, source)?;
+    if ty.kind() == POINTER_TYPE {
+        ty = ty.named_child(0)?;
+    }
+    if ty.kind() != GENERIC_TYPE {
+        return None;
+    }
+    let args = named_children(field(ty, FIELD_TYPE_ARGUMENTS)?)
+        .into_iter()
+        .filter(|node| node.kind() == TYPE_ELEM)
+        .map(|node| text(node, source))
+        .collect();
+    Some((text(field(ty, FIELD_TYPE)?, source), args))
+}
+
+/// Whether `name` is a type parameter of `caller` or of its receiver's type,
+/// which no declared type of the package is.
+pub fn is_type_parameter(caller: Node<'_>, name: &str, source: &[u8]) -> bool {
+    let own = field(caller, FIELD_TYPE_PARAMETERS)
+        .map(named_children)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|declaration| fields(declaration, FIELD_NAME));
+    let receiver = field(caller, FIELD_RECEIVER)
+        .map(named_children)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|param| field(param, FIELD_TYPE))
+        .filter_map(|ty| match ty.kind() {
+            POINTER_TYPE => ty.named_child(0),
+            _ => Some(ty),
+        })
+        .filter_map(|ty| field(ty, FIELD_TYPE_ARGUMENTS))
+        .flat_map(named_children);
+    own.chain(receiver).any(|node| text(node, source) == name)
 }
 
 fn range_slots(type_node: Node<'_>, source: &[u8]) -> Option<Slots> {
@@ -606,21 +657,25 @@ pub fn indexed_fields(mut node: Node<'_>, source: &[u8]) -> HashMap<(String, Str
 }
 
 fn indexed_element(decl: Node<'_>, source: &[u8]) -> Option<String> {
-    let ty = field(decl, FIELD_TYPE)?;
+    written_element(field(decl, FIELD_TYPE)?, source)
+}
+
+fn written_element(ty: Node<'_>, source: &[u8]) -> Option<String> {
     if !matches!(ty.kind(), SLICE_TYPE | ARRAY_TYPE) {
         return None;
     }
     range_slots(ty, source)?.1
 }
 
-pub fn indexed_parameter(caller: Node<'_>, name: &str, source: &[u8]) -> Option<String> {
-    let params = field(caller, FIELD_PARAMETERS)?;
-    let decl = named_children(params).into_iter().find(|p| {
-        fields(*p, FIELD_NAME)
-            .into_iter()
-            .any(|n| text(n, source) == name)
-    })?;
-    indexed_element(decl, source)
+/// The element type of the slice or array `name` is declared as where
+/// `point` reads it.
+pub fn visible_element(
+    bindings: &Bindings<'_>,
+    name: &str,
+    point: usize,
+    source: &[u8],
+) -> Option<String> {
+    written_element(visible_type(bindings, name, point, source)?, source)
 }
 
 fn declared_slots(declaration: Node<'_>, source: &[u8]) -> Option<Slots> {

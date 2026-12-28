@@ -16,10 +16,10 @@ import pytest
 from typer.testing import CliRunner
 
 from codebase_rag import constants as cs
-from codebase_rag import main as main_module
+from codebase_rag import ignore_setup as main_module
 from codebase_rag.cli import app
 from codebase_rag.config import CGRIGNORE_FILENAME, load_ignore_patterns
-from codebase_rag.main import prompt_for_unignored_directories
+from codebase_rag.ignore_setup import prompt_for_unignored_directories
 from codebase_rag.utils.path_utils import should_skip_path, walk_eligible_files
 
 
@@ -43,7 +43,7 @@ def _make_vendored(root: Path) -> Path:
 
 @pytest.fixture
 def console() -> Generator[MagicMock, None, None]:
-    with patch("codebase_rag.main.app_context") as context:
+    with patch("codebase_rag.ignore_setup.app_context") as context:
         yield context.console
 
 
@@ -53,7 +53,7 @@ def _printed(console: MagicMock) -> str:
 
 def _keep(repo: Path, answer: str, confirm: bool) -> tuple[frozenset[str], MagicMock]:
     with (
-        patch("codebase_rag.main.Prompt.ask", return_value=answer),
+        patch("codebase_rag.ignore_setup.Prompt.ask", return_value=answer),
         patch("rich.prompt.Confirm.ask", return_value=confirm) as confirm_ask,
     ):
         kept = prompt_for_unignored_directories(repo)
@@ -64,7 +64,7 @@ def _keep_nested(
     repo: Path, answers: list[str], confirm: bool
 ) -> tuple[frozenset[str], MagicMock]:
     with (
-        patch("codebase_rag.main.Prompt.ask", side_effect=answers),
+        patch("codebase_rag.ignore_setup.Prompt.ask", side_effect=answers),
         patch("rich.prompt.Confirm.ask", return_value=confirm) as confirm_ask,
     ):
         kept = prompt_for_unignored_directories(repo)
@@ -167,7 +167,7 @@ def test_lifting_cgrignore_exclusions_bom_and_escaped_space(
         patch("codebase_rag.cli.connect_memgraph") as connect,
         patch("codebase_rag.graph_updater.GraphUpdater") as updater,
         patch("codebase_rag.cli.load_parsers", return_value=({}, {})),
-        patch("codebase_rag.main.Prompt.ask", return_value="3"),
+        patch("codebase_rag.ignore_setup.Prompt.ask", return_value="3"),
         patch("rich.prompt.Confirm.ask", return_value=True),
     ):
         connect.return_value.__enter__ = MagicMock(return_value=MagicMock())
@@ -209,7 +209,7 @@ def test_atomic_write_symlink_safety_permissions_and_concurrency(
 
     with (
         patch.object(Path, "write_text", disk_fills),
-        patch("codebase_rag.main.os.fdopen", _FullDisk),
+        patch("codebase_rag.ignore_setup.os.fdopen", _FullDisk),
     ):
         _keep(v1, "3", confirm=True)
     assert (v1 / CGRIGNORE_FILENAME).read_text() == before

@@ -158,6 +158,7 @@ class RetrievalLanguage(StrEnum):
     C = "c"
     CPP = "cpp"
     CSHARP = "csharp"
+    DART = "dart"
     GO = "go"
     JAVA = "java"
     JS = "js"
@@ -172,6 +173,9 @@ class RetrievalLanguage(StrEnum):
 C_LANGUAGE_NAME = "C"
 CPP_LANGUAGE_NAME = "C++"
 CSHARP_LANGUAGE_NAME = "C#"
+DART_LANGUAGE_NAME = "Dart"
+DART_ORACLE_NAME = "package:analyzer"
+DART_BIN = "dart"
 GO_LANGUAGE_NAME = "Go"
 JAVA_LANGUAGE_NAME = "Java"
 JS_LANGUAGE_NAME = "JavaScript"
@@ -544,6 +548,7 @@ LUA_DIFF_FILENAME = "lua_diff.json"
 # label as a regression. The exclusion keeps that gap visible and honest.
 # Definitions nested inside a module are still graded — they are real nodes cgr
 # emits.
+RUBY_SUFFIX = ".rb"
 RUBY_SCORED_NODE_KINDS: tuple[cs.NodeLabel, ...] = (
     cs.NodeLabel.FUNCTION,
     cs.NodeLabel.METHOD,
@@ -785,7 +790,47 @@ CSHARP_SUPERTYPES_LABEL = "supertypes(simple-name)"
 TS_SUPERTYPES_LABEL = "supertypes(simple-name)"
 
 
+class ResolvedLanguage(StrEnum):
+    TYPESCRIPT = "typescript"
+    JAVA = "java"
+    CSHARP = "csharp"
+    GO = "go"
+
+
+class ImportLanguage(StrEnum):
+    PYTHON = "python"
+    TYPESCRIPT = "typescript"
+    JAVA = "java"
+    CSHARP = "csharp"
+    GO = "go"
+
+
+class ResolvedMetric(StrEnum):
+    INTERNAL = "imports-internal"
+    EXTERNAL = "imports-external"
+    IMPORTS = "imports"
+    BASES = "direct-bases"
+    SATISFACTION = "interface-satisfaction"
+    OVERRIDES = "overrides"
+    CALLS = "qualified-calls"
+    FLOW = "env-stdout"
+
+
+RESOLVED_LANGUAGE_HELP = "Compiler oracle for TypeScript, Java, C# or Go."
+RESOLVED_TITLE = "Resolved first-party edges and dependencies ({language})"
+RESOLVED_STEM = "resolved_{language}"
+RESOLVED_SCORES = "{stem}_scores.csv"
+RESOLVED_DIFF = "{stem}_diff.json"
+RESOLVED_TIMEOUT_S = 180
+RESOLVED_JAVA = "Resolved.java"
+RESOLVED_TS = "resolved.js"
+RESOLVED_GO = "go_resolved"
+RESOLVED_CS = "Resolved.cs"
+RESOLVED_MANIFEST = "sources.txt"
+
+
 class InheritanceLanguage(StrEnum):
+    GO = "go"
     PYTHON = "python"
     JAVA = "java"
     CPP = "cpp"
@@ -796,26 +841,12 @@ class InheritanceLanguage(StrEnum):
 INHERITANCE_LANGUAGE_HELP = (
     "Language to grade: python (ast oracle), java (javac oracle), "
     "cpp (libclang oracle), csharp (Roslyn oracle) or "
-    "typescript (tsc oracle)."
+    "typescript (tsc oracle), or go (interface satisfaction)."
 )
 
 INDEXING_DEFAULT_CORPUS = "django"
 INDEXING_CORPUS_DIR = "evals/results/corpora"
 INDEXING_RESULTS_FILE = "indexing_bench.json"
-
-AGENTIC_DEFAULT_SAMPLE = 40
-AGENTIC_QA_TIMEOUT_S = 300
-AGENTIC_RESULTS_FILE = "agentic_qa{suffix}.json"
-AGENTIC_RECORDS_FILE = "agentic_qa{suffix}_records.jsonl"
-
-# First-tool eval (issue #2359).
-FIRST_TOOL_TABLE_TITLE = "First tool call per structural question"
-FIRST_TOOL_COL_QUESTION = "Question"
-FIRST_TOOL_COL_TOOL = "First tool"
-FIRST_TOOL_COL_GRAPH_FIRST = "Graph first"
-FIRST_TOOL_NO_TOOL = "(none)"
-FIRST_TOOL_PASS = "yes"
-FIRST_TOOL_MISS = "no"
 
 # Memgraph rejects a statement whose `$name` has no value; the graph double
 # refuses it the same way so a caller that forgets one fails a unit test
@@ -902,3 +933,104 @@ JARVIS_COLUMNS = ("category", "precision", "recall", "tp", "fp", "fn")
 JARVIS_HELP_CACHE = "Checkout of the dataset."
 JARVIS_HELP_OUT = "Where to write scores and diffs."
 JARVIS_HELP_CATEGORY = "Score one category only."
+
+DEFINITION_CASES = "definition_cases"
+DEFINITION_CASE_FILES = "*.toml"
+DEFINITION_LABEL = "definitions"
+DEFINITION_SCORES = "definition_scores.csv"
+DEFINITION_DIFF = "definition_diff.json"
+DEFINITION_TITLE = "Definition coverage against hand-labelled examples"
+DEFINITION_KINDS = frozenset(
+    {
+        cs.NodeLabel.FUNCTION,
+        cs.NodeLabel.METHOD,
+        cs.NodeLabel.CLASS,
+        cs.NodeLabel.INTERFACE,
+        cs.NodeLabel.TYPE,
+        cs.NodeLabel.ENUM,
+        cs.NodeLabel.SECTION,
+    }
+)
+
+
+# Performance suite (issue #1374): two cgr installs timed on large pinned
+# repositories, which between them hold every language cgr indexes.
+class PerfTier(StrEnum):
+    # Run on every performance pull request.
+    STANDARD = "standard"
+    # Too long for that: run weekly and on request.
+    LARGE = "large"
+
+
+class PerfStage(StrEnum):
+    INDEX = "index"
+    SYNC = "sync"
+    QUERY = "query"
+
+
+PERF_MANIFEST = "performance_repos.json"
+PERF_LAUNCHER = "performance_launcher.py"
+PERF_CACHE_DIRNAME = "cgr-performance-repos"
+PERF_DEFAULT_OUT = "evals/results/performance"
+PERF_DEFAULT_REPORT = "evals/results/performance/report.md"
+PERF_DEFAULT_CGR = "head=cgr"
+PERF_SIDE_SEPARATOR = "="
+PERF_DEFAULT_ROUNDS = 2
+# A sync or a query this short is timed several times a round.
+PERF_SHORT_COMMAND_S = 10
+PERF_SHORT_REPEATS = 3
+# An index over this is not run again for a second round.
+PERF_LONG_INDEX_S = 600
+# A repository over this is stopped and reported, so one that never ends
+# cannot use up the job's whole budget.
+PERF_TIMEOUT_S = 3600
+PERF_ERROR_CHARS = 2000
+PERF_DIFFERENCE_LINES = 40
+# How far apart two runs of the same code land on a shared CI machine.
+PERF_NOISE = 0.10
+# And with a single round, where nothing evens out which side went first: the
+# second has cost up to 12% more for it.
+PERF_NOISE_ONE_ROUND = 0.15
+PERF_SCRATCH_PREFIX = "cgr-performance-"
+PERF_START_ARGS = (
+    "-q",
+    "start",
+    "--update-graph",
+    "--no-embeddings",
+    "--no-start-stack",
+)
+PERF_EXPORT_ARGS = ("-q", "export", "-o")
+PERF_QUERY_ARGS = ("graph", "tests-reaching")
+PERF_ARG_REPO_PATH = "--repo-path"
+PERF_ARG_PROJECT_NAME = "--project-name"
+PERF_ARG_PROJECT = "--project"
+PERF_EXPORT_FILE = "export.json"
+PERF_LOG_FILE = "command.log"
+PERF_USAGE_FILE = "usage.json"
+PERF_RESULT_SUFFIX = ".json"
+
+PERF_TITLE = "## Performance suite"
+PERF_HEADER = (
+    "| Repository | Graph | Index CPU | Index memory | Repeat sync CPU "
+    "| `tests-reaching` CPU | Graphs |"
+)
+PERF_RULE = "|---|---|---|---|---|---|---|"
+PERF_OVERALL = "All repositories (geometric mean)"
+PERF_WORSE_MARK = "⚠ worse"
+PERF_BETTER_MARK = "✓ better"
+PERF_SAME_GRAPH = "identical"
+PERF_ONE_GRAPH = "one side only"
+PERF_DIFFERENT_GRAPH = "{count} lines differ"
+PERF_NO_VALUE = "-"
+PERF_ARROW = " → "
+PERF_LEGEND = "CPU time is the least of its rounds, memory the most."
+PERF_LEGEND_COMPARED = (
+    "Each cell is `{sides}`: CPU time is the least of its rounds, memory the most; "
+    "below 1.00x is better. "
+    f"Over {PERF_NOISE:.0%} either way is marked "
+    f"({PERF_BETTER_MARK}, {PERF_WORSE_MARK}), or {PERF_NOISE_ONE_ROUND:.0%} on a "
+    "repository with one round; less is within what two runs of the same code "
+    "differ by."
+)
+PERF_PROBLEMS_TITLE = "### Problems"
+PERF_DIFFERENCE_TITLE = "### `{name}`: lines only one graph has"

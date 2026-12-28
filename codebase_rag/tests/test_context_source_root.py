@@ -72,9 +72,7 @@ async def test_mcp_context_reads_no_local_source_for_another_project(
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [LOCAL, OTHER]
-    registry = MCPToolsRegistry(
-        project_root=str(local_root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(local_root), ingestor=ingestor)
 
     foreign = await registry.context(
         target=f"{OTHER}.pkg.mod.f", budget_tokens=500, project=OTHER

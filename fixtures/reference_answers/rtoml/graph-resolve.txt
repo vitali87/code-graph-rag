@@ -1,0 +1,34 @@
+$ cgr -q graph resolve deserialize --project rtoml
+status: 0
+--- stdout
+[
+  {
+    "end_line": 5,
+    "label": "Function",
+    "path": "python/rtoml/_rtoml.pyi",
+    "qualified_name": "rtoml.python.rtoml._rtoml.deserialize",
+    "start_line": 5
+  },
+  {
+    "end_line": 34,
+    "label": "Method",
+    "path": "src/de.rs",
+    "qualified_name": "rtoml.src.de.PyDeserializer.deserialize",
+    "start_line": 29
+  },
+  {
+    "end_line": 156,
+    "label": "Method",
+    "path": "src/de.rs",
+    "qualified_name": "rtoml.src.de.PyKeySeed.deserialize",
+    "start_line": 151
+  },
+  {
+    "end_line": 22,
+    "label": "Function",
+    "path": "src/lib.rs",
+    "qualified_name": "rtoml.src.lib.deserialize",
+    "start_line": 18
+  }
+]
+--- stderr

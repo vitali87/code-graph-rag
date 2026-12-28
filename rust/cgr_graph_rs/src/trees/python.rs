@@ -34,10 +34,14 @@ use tree_sitter::{ffi, Node};
 
 use super::aliases::{local_aliases, AliasRules};
 use super::interface::{
-    callable_parameter_indices, interface_fingerprint, Flavor, InterfaceRules, LanguageRules, ScanRules,
+    callable_parameter_indices, interface_fingerprint, Flavor, InterfaceRules, LanguageRules,
+    ScanRules,
 };
 use super::scopes::{inner_scope_only_names, scope_facts, ScopeRules};
-use super::{anchor_hash, ast_fingerprint, describe, Described, NodeMap, NodeTypes, Rules, Source, DIGEST_SIZE};
+use super::{
+    anchor_hash, ast_fingerprint, describe, Described, NodeMap, NodeTypes, Rules, Source,
+    DIGEST_SIZE,
+};
 
 /// The py-tree-sitter release whose object layout and C runtime this was
 /// checked against; any other turns the bridge off.
@@ -58,7 +62,13 @@ pyo3::create_exception!(
 
 /// `scope_facts` as Python receives it: parameters, plain names,
 /// (name, import paths) pairs, declared names and `nonlocal` names.
-type NativeScopeFacts = (Vec<String>, Vec<String>, Vec<(String, Vec<String>)>, Vec<String>, Vec<String>);
+type NativeScopeFacts = (
+    Vec<String>,
+    Vec<String>,
+    Vec<(String, Vec<String>)>,
+    Vec<String>,
+    Vec<String>,
+);
 
 /// One alias as Python receives it: the local, its candidate leaves and
 /// reflected leaves as descendant indices under the scope, and the dunder.
@@ -89,7 +99,11 @@ unsafe fn field<T: Copy>(base: *const u8, offset: usize) -> T {
 
 impl TreeBridge {
     /// Runs `f` on the tree node `node` holds and its tree's source.
-    fn with_node<R>(&self, node: &Bound<'_, PyAny>, f: impl FnOnce(Node, Source) -> R) -> PyResult<R> {
+    fn with_node<R>(
+        &self,
+        node: &Bound<'_, PyAny>,
+        f: impl FnOnce(Node, Source) -> R,
+    ) -> PyResult<R> {
         let py = node.py();
         if !node.get_type().is(self.node_type.bind(py)) {
             return Err(NotBorrowed::new_err("not a tree_sitter.Node"));
@@ -100,7 +114,10 @@ impl TreeBridge {
         let (raw, tree_ptr) = unsafe {
             (
                 field::<ffi::TSNode>(base, self.header),
-                field::<*mut pyo3::ffi::PyObject>(base, self.header + size_of::<ffi::TSNode>() + POINTER),
+                field::<*mut pyo3::ffi::PyObject>(
+                    base,
+                    self.header + size_of::<ffi::TSNode>() + POINTER,
+                ),
             )
         };
         if raw.id.is_null() || tree_ptr.is_null() {
@@ -144,9 +161,15 @@ impl TreeBridge {
 
     /// Runs `f` on the tree node `node` holds and its tree's source bytes;
     /// a tree without them has no names to read.
-    fn with_source<R>(&self, node: &Bound<'_, PyAny>, f: impl FnOnce(Node, &[u8]) -> R) -> PyResult<R> {
-        self.with_node(node, |node, source| source.bytes.map(|bytes| f(node, bytes)))?
-            .ok_or_else(|| NotBorrowed::new_err("a tree without its source"))
+    fn with_source<R>(
+        &self,
+        node: &Bound<'_, PyAny>,
+        f: impl FnOnce(Node, &[u8]) -> R,
+    ) -> PyResult<R> {
+        self.with_node(node, |node, source| {
+            source.bytes.map(|bytes| f(node, bytes))
+        })?
+        .ok_or_else(|| NotBorrowed::new_err("a tree without its source"))
     }
 }
 
@@ -182,14 +205,19 @@ impl TreeBridge {
         let module = py.import("tree_sitter")?;
         let node_type = module.getattr("Node")?.cast_into::<PyType>()?;
         let tree_type = module.getattr("Tree")?.cast_into::<PyType>()?;
-        let basicsize = |t: &Bound<'_, PyAny>| -> PyResult<usize> { t.getattr("__basicsize__")?.extract() };
+        let basicsize =
+            |t: &Bound<'_, PyAny>| -> PyResult<usize> { t.getattr("__basicsize__")?.extract() };
         let header = basicsize(py.get_type::<pyo3::types::PyAny>().as_any())?;
         let node_size = header + size_of::<ffi::TSNode>() + 2 * POINTER;
         // `busy`, a uint32_t after the three pointers (0.27.0), pads the
         // struct to the pointer size.
         let tree_size = (header + 3 * POINTER + size_of::<u32>()).next_multiple_of(POINTER);
-        if basicsize(node_type.as_any())? != node_size || basicsize(tree_type.as_any())? != tree_size {
-            return Err(PyRuntimeError::new_err("py-tree-sitter objects are not laid out as expected"));
+        if basicsize(node_type.as_any())? != node_size
+            || basicsize(tree_type.as_any())? != tree_size
+        {
+            return Err(PyRuntimeError::new_err(
+                "py-tree-sitter objects are not laid out as expected",
+            ));
         }
         Ok(TreeBridge {
             node_type: node_type.unbind(),
@@ -197,7 +225,9 @@ impl TreeBridge {
             header,
             rules: rules_from(rules)?,
             scope_rules: scope_rules_from(&item(rules, "scopes")?.cast_into::<PyDict>()?)?,
-            interface_rules: interface_rules_from(&item(rules, "interface")?.cast_into::<PyDict>()?)?,
+            interface_rules: interface_rules_from(
+                &item(rules, "interface")?.cast_into::<PyDict>()?,
+            )?,
             alias_rules: match rules.get_item("aliases")? {
                 Some(aliases) => Some(alias_rules_from(&aliases.cast_into::<PyDict>()?)?),
                 None => None,
@@ -206,16 +236,25 @@ impl TreeBridge {
     }
 
     /// `anchor_hash(definition, decorators)`.
-    fn anchor_hash(&self, definition: &Bound<'_, PyAny>, decorators: &Bound<'_, PyAny>) -> PyResult<String> {
+    fn anchor_hash(
+        &self,
+        definition: &Bound<'_, PyAny>,
+        decorators: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
         let decorators: Vec<String> = decorators
             .extract()
             .map_err(|_| NotBorrowed::new_err("decorators that are not a sequence of str"))?;
-        self.with_node(definition, |node, source| anchor_hash(node, &decorators, source, &self.rules))
+        self.with_node(definition, |node, source| {
+            anchor_hash(node, &decorators, source, &self.rules)
+        })
     }
 
     /// `compute_ast_fingerprint(func_node)` as `(fingerprint, node_count,
     /// branch_fingerprints)`, or None for a bodiless node.
-    fn ast_fingerprint(&self, func_node: &Bound<'_, PyAny>) -> PyResult<Option<(String, u64, Vec<String>)>> {
+    fn ast_fingerprint(
+        &self,
+        func_node: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<(String, u64, Vec<String>)>> {
         self.with_node(func_node, |node, _| {
             ast_fingerprint(node, &self.rules)
                 .map(|fp| (fp.fingerprint, fp.node_count, fp.branch_fingerprints))
@@ -227,23 +266,41 @@ impl TreeBridge {
     fn scope_facts(&self, scope: &Bound<'_, PyAny>) -> PyResult<NativeScopeFacts> {
         self.with_source(scope, |node, source| {
             let facts = scope_facts(node, source, &self.scope_rules);
-            (facts.params, facts.plain, facts.conditional, facts.declared, facts.nonlocals)
+            (
+                facts.params,
+                facts.plain,
+                facts.conditional,
+                facts.declared,
+                facts.nonlocals,
+            )
         })
     }
 
     /// `_inner_scope_only_names(caller)`, sorted.
     fn inner_scope_only_names(&self, caller: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
-        self.with_source(caller, |node, source| inner_scope_only_names(node, source, &self.scope_rules))
+        self.with_source(caller, |node, source| {
+            inner_scope_only_names(node, source, &self.scope_rules)
+        })
     }
 
     /// `interface_fingerprint(root_node, language)`, or None for a language
     /// without rules.
-    fn interface_fingerprint(&self, root_node: &Bound<'_, PyAny>, language: &str) -> PyResult<Option<String>> {
+    fn interface_fingerprint(
+        &self,
+        root_node: &Bound<'_, PyAny>,
+        language: &str,
+    ) -> PyResult<Option<String>> {
         let Some(language) = self.interface_rules.languages.get(language) else {
             return Ok(None);
         };
         self.with_source(root_node, |node, source| {
-            Some(interface_fingerprint(node, source, language, &self.interface_rules, &self.scope_rules))
+            Some(interface_fingerprint(
+                node,
+                source,
+                language,
+                &self.interface_rules,
+                &self.scope_rules,
+            ))
         })
     }
 
@@ -261,7 +318,13 @@ impl TreeBridge {
             return Ok(None);
         }
         self.with_source(func_node, |node, source| {
-            callable_parameter_indices(node, source, language, &self.interface_rules, &self.scope_rules)
+            callable_parameter_indices(
+                node,
+                source,
+                language,
+                &self.interface_rules,
+                &self.scope_rules,
+            )
         })
     }
 
@@ -289,7 +352,9 @@ impl TreeBridge {
 // ------------------------------------------------------------------ rules
 
 fn item<'py>(rules: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {
-    rules.get_item(key)?.ok_or_else(|| PyKeyError::new_err(key.to_owned()))
+    rules
+        .get_item(key)?
+        .ok_or_else(|| PyKeyError::new_err(key.to_owned()))
 }
 
 /// A str rule as UTF-8, or a bytes rule as it is.
@@ -305,7 +370,10 @@ fn text(rules: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<u8>> {
 }
 
 fn list(rules: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<Vec<u8>>> {
-    item(rules, key)?.try_iter()?.map(|value| as_bytes(&value?)).collect()
+    item(rules, key)?
+        .try_iter()?
+        .map(|value| as_bytes(&value?))
+        .collect()
 }
 
 fn set(rules: &Bound<'_, PyDict>, key: &str) -> PyResult<NodeTypes> {
@@ -315,7 +383,9 @@ fn set(rules: &Bound<'_, PyDict>, key: &str) -> PyResult<NodeTypes> {
 pub(crate) fn rules_from(rules: &Bound<'_, PyDict>) -> PyResult<Rules> {
     let digest_size: usize = item(rules, "digest_size")?.extract()?;
     if digest_size != DIGEST_SIZE {
-        return Err(PyValueError::new_err(format!("digest_size {digest_size}, not {DIGEST_SIZE}")));
+        return Err(PyValueError::new_err(format!(
+            "digest_size {digest_size}, not {DIGEST_SIZE}"
+        )));
     }
     Ok(Rules {
         anchor_version: item(rules, "anchor_version")?.extract()?,
@@ -340,6 +410,18 @@ pub(crate) fn rules_from(rules: &Bound<'_, PyDict>) -> PyResult<Rules> {
         dart_signature_wrappers: set(rules, "dart_signature_wrappers")?,
         dart_function_body: text(rules, "dart_function_body")?,
     })
+}
+
+/// The interface walk's rules and the scope rules it reads, from the rules
+/// `native_trees.rules()` gives, as the bridge reads them: for the engine,
+/// which computes a module's interface fingerprint where it reads the file.
+pub(crate) fn interface_rules_of(
+    rules: &Bound<'_, PyDict>,
+) -> PyResult<(InterfaceRules, ScopeRules)> {
+    Ok((
+        interface_rules_from(&item(rules, "interface")?.cast_into::<PyDict>()?)?,
+        scope_rules_from(&item(rules, "scopes")?.cast_into::<PyDict>()?)?,
+    ))
 }
 
 fn str_rule(rules: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
@@ -407,7 +489,10 @@ fn alias_rules_from(rules: &Bound<'_, PyDict>) -> PyResult<AliasRules> {
 }
 
 fn strings(rules: &Bound<'_, PyDict>, key: &str) -> PyResult<HashSet<String>> {
-    item(rules, key)?.try_iter()?.map(|value| value?.extract()).collect()
+    item(rules, key)?
+        .try_iter()?
+        .map(|value| value?.extract())
+        .collect()
 }
 
 /// The tokens' length prefix the Rust walk writes: 4 bytes, big-endian.
@@ -455,11 +540,17 @@ fn interface_rules_from(rules: &Bound<'_, PyDict>) -> PyResult<InterfaceRules> {
     }
     let mut languages = HashMap::new();
     for (name, language) in dict(rules, "languages")?.iter() {
-        languages.insert(name.extract()?, language_rules_from(&language.cast_into::<PyDict>()?)?);
+        languages.insert(
+            name.extract()?,
+            language_rules_from(&language.cast_into::<PyDict>()?)?,
+        );
     }
     let mut js_binder_fields = NodeMap::default();
     for (node_type, fields) in dict(rules, "js_binder_fields")?.iter() {
-        let fields = fields.try_iter()?.map(|field| as_bytes(&field?)).collect::<PyResult<Vec<_>>>()?;
+        let fields = fields
+            .try_iter()?
+            .map(|field| as_bytes(&field?))
+            .collect::<PyResult<Vec<_>>>()?;
         js_binder_fields.insert(as_bytes(&node_type)?, fields);
     }
     Ok(InterfaceRules {

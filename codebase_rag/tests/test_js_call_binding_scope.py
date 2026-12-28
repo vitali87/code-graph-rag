@@ -540,3 +540,302 @@ render('again')
         (7, "ui.$", "exact"),
         (10, "dom.$", "exact"),
     }
+
+
+def test_a_local_require_names_its_import(temp_repo: Path) -> None:
+    # `run` and `again` require the same function, `other` another one of the
+    # same name; the import table holds the last require written.
+    sites, _ = _index_sites(
+        temp_repo,
+        {
+            "helpers.js": "exports.helper = function helper() {}\n",
+            "more.js": "exports.helper = function helper() {}\n",
+            "use.js": """function other() {
+  const { helper } = require('./more')
+  helper()
+}
+function run() {
+  const { helper } = require('./helpers')
+  helper()
+}
+function param(helper) { helper() }
+function again() {
+  const { helper } = require('./helpers')
+  helper()
+}
+function wider() {
+  const { helper, unused } = require('./helpers')
+  helper()
+}
+function renamed() {
+  const { unused: helper } = require('./helpers')
+  helper()
+}
+function last() {
+  const { unused, helper } = require('./helpers')
+}
+""",
+        },
+        "js",
+    )
+    assert {
+        (line, target, resolution)
+        for _, line, target, resolution in sites
+        if target.endswith(".helper")
+    } == {
+        (7, "helpers.helper", "exact"),
+        (12, "helpers.helper", "exact"),
+        (16, "helpers.helper", "exact"),
+    }
+
+
+def test_a_nested_helper_leaves_the_modules_class_visible(temp_repo: Path) -> None:
+    sites, _ = _index_sites(
+        temp_repo,
+        {
+            "task.js": """class Task { constructor() {} }
+function outer() { function Task() {} Task() }
+new Task()
+""",
+            "suite.js": """class Task { constructor() {} }
+suite(() => { function Task() {} Task() })
+new Task()
+""",
+        },
+        "js",
+    )
+    assert {(line, target) for _, line, target, _ in sites if "Task" in target} == {
+        (2, "task.outer.Task"),
+        (3, "task.Task.constructor"),
+        (2, "suite.Task"),
+        (3, "suite.Task@1.constructor"),
+    }
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_block_level_helper_is_seen_as_far_as_the_code_allows(
+    temp_repo: Path, strict: bool
+) -> None:
+    # Strict code scopes a function declared in a block to that block; a
+    # sloppy script hoists its name to the enclosing function (Annex B).
+    load = (
+        "import { helper } from './helpers'"
+        if strict
+        else "const { helper } = require('./helpers')"
+    )
+    sites, _ = _index_sites(
+        temp_repo,
+        {
+            "helpers.js": "exports.helper = function helper() {}\n",
+            "use.js": f"""{load}
+suite(() => {{
+  {{
+    function helper() {{}}
+    helper()
+  }}
+  helper()
+}})
+""",
+        },
+        "js",
+    )
+    outside = "helpers.helper" if strict else "use.helper"
+    assert {
+        (line, target, resolution)
+        for _, line, target, resolution in sites
+        if target.endswith(".helper")
+    } == {(5, "use.helper", "exact"), (7, outside, "exact")}
+
+
+def test_a_syntax_error_does_not_cost_the_calls_below_it(temp_repo: Path) -> None:
+    # The JavaScript grammar cannot read the Flow return type, and closes the
+    # callback there: `helper` and the tests end up in different scopes.
+    suite = """describe('x', () => {
+  function helper() {}
+  function tracked(node: Node): [mixed, mixed] {
+    return [1, 2];
+  }
+  it('one', async () => {
+    helper();
+  });
+});
+"""
+    whole = """suite(() => { function helper() {} });
+helper();
+"""
+    sites, _ = _index_sites(temp_repo, {"flow.js": suite, "whole.js": whole}, "js")
+    assert {site[1:] for site in sites if site[2].endswith(".helper")} == {
+        (7, "flow.helper", "heuristic")
+    }
+
+
+def test_a_syntax_error_above_does_not_cost_a_helper_declared_below(
+    temp_repo: Path,
+) -> None:
+    # The grammar cannot read the Flow types above, so the test is not in the
+    # callback that declares `helper`. The name is still the file's own, also
+    # when an object hands it on; `other` is only a namesake elsewhere.
+    broken = """describe('x', () => {
+  it('one', async () => {
+    helper();
+    render({ helper, other });
+  });
+  function tracked(node: Node): [mixed, mixed] {
+    return [1, 2];
+  }
+  suite(() => {
+    function helper() {}
+  });
+});
+"""
+    files = {"flow.js": broken, "far.js": "export function other() {}\n"}
+    calls, references = _index_sites(temp_repo, files, "js")
+    assert {site[1:] for site in calls if site[2].endswith(".helper")} == {
+        (3, "flow.helper", "heuristic")
+    }
+    assert {
+        site[1:] for site in references if site[2] in ("flow.helper", "far.other")
+    } == {(4, "flow.helper", "heuristic")}
+
+
+@pytest.mark.parametrize("suffix", ["js", "tsx"])
+def test_a_class_answers_to_its_name_in_the_block_that_declares_it(
+    temp_repo: Path, suffix: str
+) -> None:
+    # Each test declares its own `View`: one element names one of them, a
+    # class as much as a function, and the import where no test hides it.
+    main = """import { View } from './view';
+it('function', () => {
+  function View() { return null; }
+  render(<View />);
+});
+it('class', () => {
+  class View extends React.Component {}
+  render(<View />);
+  new View();
+});
+it('another', () => {
+  class View extends React.Component {}
+  { render(<View />); }
+});
+it('imported', () => {
+  render(<View />);
+});
+it('passed', () => {
+  each((View) => render(<View />));
+});
+"""
+    view = "export function View() { return null; }\n"
+    _, references = _index_sites(
+        temp_repo, {f"main.{suffix}": main, "view.js": view}, "js"
+    )
+    assert {site[1:] for site in references if "View" in site[2]} == {
+        (4, "main.View", "exact"),
+        (8, "main.View@7", "exact"),
+        (13, "main.View@12", "exact"),
+        (16, "view.View", "exact"),
+    }
+
+
+@pytest.mark.parametrize("suffix", ["js", "ts"])
+def test_a_destructured_default_reads_its_import(temp_repo: Path, suffix: str) -> None:
+    # `{ label = t('x') }` binds `label` and reads `t`.
+    main = """import { t, key } from './text';
+export function Button({ label = t('x'), make = () => t('y') }) {
+  return t(label);
+}
+export function Row({ [key()]: value }) {
+  return key();
+}
+export function Hidden({ named: t }) {
+  return t();
+}
+"""
+    text = "export function t(x) {}\nexport function key() {}\n"
+    sites, _ = _index_sites(
+        temp_repo, {f"main.{suffix}": main, "text.js": text}, suffix
+    )
+    assert {site for site in sites if site[0] != "main"} == {
+        ("main.Button", 2, "text.t", "exact"),
+        ("main.Button", 3, "text.t", "exact"),
+        ("main.Row", 5, "text.key", "exact"),
+        ("main.Row", 6, "text.key", "exact"),
+    }
+
+
+def test_a_component_element_reads_its_name_where_it_stands(temp_repo: Path) -> None:
+    main = """import ViewComponent from './View';
+import { Card } from './Card';
+const View = ViewComponent as unknown as React.FC;
+test('renders', () => {
+  render(<View a={1} />);
+});
+function Shown() {
+  return <Card />;
+}
+function Hidden() {
+  const Card = pick();
+  return <Card />;
+}
+function Passed({ Card }) {
+  return <Card />;
+}
+"""
+    files = {
+        "main.tsx": main,
+        "View.tsx": "export default function View() { return null; }\n",
+        "Card.tsx": "export function Card() { return null; }\n",
+    }
+    _, sites = _index_sites(temp_repo, files, "ts")
+    used = {(line, target, how) for _, line, target, how in sites if line > 3}
+    assert {site for site in used if not site[1].startswith("main.")} == {
+        (5, "View.View", "exact"),
+        (8, "Card.Card", "exact"),
+    }
+
+
+def test_a_constant_that_renames_an_import_is_that_import(temp_repo: Path) -> None:
+    main = """import { run as start } from './run';
+import * as tools from './run';
+const go = start;
+const stop = tools.stop;
+let maybe = start;
+function use(stop) {
+  go();
+  maybe();
+  stop();
+}
+stop();
+"""
+    run = "export function run() {}\nexport function stop() {}\n"
+    sites, _ = _index_sites(temp_repo, {"main.js": main, "run.js": run}, "js")
+    assert {site[1:] for site in sites} == {
+        (7, "run.run", "exact"),
+        (11, "run.stop", "exact"),
+    }
+
+
+@pytest.mark.parametrize("suffix", ["js", "ts"])
+def test_an_object_literal_holds_its_own_functions(
+    temp_repo: Path, suffix: str
+) -> None:
+    # A function on a prototype object is its constructor's, and of three
+    # `onError` each literal holds one.
+    main = """function draw() {}
+function Calendar() {}
+Calendar.prototype = {
+  draw: function () {},
+  unused: function () {},
+};
+go({ onError(e) { log(e); } });
+go({ onError(e) {} });
+go({ onError: (e) => {} });
+"""
+    _, references = _index_sites(temp_repo, {f"main.{suffix}": main}, suffix)
+    held = {site[1:3] for site in references}
+    assert {site for site in held if site[0] in (4, 5)} == {
+        (4, "main.Calendar.draw"),
+        (5, "main.Calendar.unused"),
+    }
+    each = [target for line, target in held if line in (7, 8, 9)]
+    assert len(each) == len(set(each)) == 3

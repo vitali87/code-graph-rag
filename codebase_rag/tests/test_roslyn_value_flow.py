@@ -115,3 +115,53 @@ def test_patterns_and_reordered_outputs_carry_only_selected_values(
     assert {source for source, sink in flows if sink == _STDOUT} == {
         f"resource::ENV::{name}" for name in ("AWAIT", "CASE", "ARM", "FIRST")
     }
+
+
+_EARLY_OUTPUTS = """\
+using System;
+class Outputs {
+    static void Show() {
+        Early(true, out var early);
+        Console.WriteLine(early);
+        Forward(out var forwarded);
+        Console.WriteLine(forwarded);
+        Overwritten(out var clean);
+        Console.WriteLine(clean);
+        Callback(out var outer);
+        Console.WriteLine(outer);
+    }
+    static void Early(bool flag, out string value) {
+        if (flag) {
+            value = Environment.GetEnvironmentVariable("EARLY");
+            return;
+        }
+        value = "";
+    }
+    static bool Forward(out string value) {
+        return Read(out value);
+    }
+    static bool Read(out string value) {
+        value = Environment.GetEnvironmentVariable("FORWARDED");
+        return true;
+    }
+    static void Overwritten(out string value) {
+        value = Environment.GetEnvironmentVariable("OVERWRITTEN");
+        value = "";
+        return;
+    }
+    static void Callback(out string value) {
+        value = Environment.GetEnvironmentVariable("CALLBACK");
+        Func<int> count = () => { return 1; };
+        value = count().ToString();
+    }
+}
+"""
+
+
+def test_an_output_keeps_what_it_held_at_each_return(tmp_path: Path) -> None:
+    # PR #4233 review: the summary read the outputs at the end of the method
+    # only, where an assignment after an early return had replaced them.
+    flows = _flows(tmp_path, _EARLY_OUTPUTS, cs.CSharpFrontend.HYBRID)
+    assert {source for source, sink in flows if sink == _STDOUT} == {
+        f"resource::ENV::{name}" for name in ("EARLY", "FORWARDED")
+    }

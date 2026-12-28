@@ -1,0 +1,21 @@
+$ cgr -q graph definition rtoml.src.lib.deserialize --project rtoml --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [
+    "#[pyfunction]",
+    "#[pyo3(signature = (toml_data, none_value=None))]"
+  ],
+  "docstring": null,
+  "end_line": 22,
+  "found": true,
+  "label": "Function",
+  "name": "deserialize",
+  "name_line": 18,
+  "path": "src/lib.rs",
+  "qualified_name": "rtoml.src.lib.deserialize",
+  "source": "#[pyfunction]\n#[pyo3(signature = (toml_data, none_value=None))]\nfn deserialize(py: Python, toml_data: &str, none_value: Option<&str>) -> PyResult<Py<PyAny>> {\n    let deserializer = Deserializer::parse(toml_data).map_err(|e| parsing_error(e, toml_data))?;\n    let seed = de::PyDeserializer::new(py, none_value);\n    seed.deserialize(deserializer).map_err(|e| parsing_error(e, toml_data))\n}",
+  "start_col": 0,
+  "start_line": 16
+}
+--- stderr

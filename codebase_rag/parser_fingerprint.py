@@ -387,7 +387,28 @@ def _tool_versions(
 
         selection = go_setting(cs.GO_ENV_GOTOOLCHAIN, str(repo_path or os.curdir))
         versions.append(f"{cs.GO_ENV_GOTOOLCHAIN}={selection!a}")
+        versions.extend(_requested_toolchains(repo_path, values["GO_VERSION"]))
     return versions
+
+
+def _requested_toolchains(repo_path: Path | None, installed: str) -> list[str]:
+    """`GO_TOOLCHAIN:module=version` for each module that has Go run a newer
+    toolchain than the `installed` one: its `toolchain` line, or its
+    workspace's, moves the build tags of files the edit does not touch."""
+    from .parsers.go.module_paths import discover_go_module_paths
+    from .parsers.go_frontend.toolchain import requested_toolchain
+
+    if repo_path is None:
+        return []
+    try:
+        anchors = sorted({anchor for *_, anchor in discover_go_module_paths(repo_path)})
+    except OSError:
+        return []
+    return [
+        f"GO_TOOLCHAIN:{anchor.relative_to(repo_path).as_posix()}={version}"
+        for anchor in anchors
+        if (version := requested_toolchain(str(anchor), installed))
+    ]
 
 
 def compute_parser_fingerprint(
@@ -396,6 +417,7 @@ def compute_parser_fingerprint(
     capture: "CaptureSelection | None" = None,
     state_dir: Path | None = None,
     engines: Mapping[cs.SupportedLanguage, cs.IndexEngine] | None = None,
+    python_frontend: cs.PythonFrontend | None = None,
 ) -> str:
     """The parser identity a graph is stamped with, as one hex digest.
 
@@ -414,10 +436,19 @@ def compute_parser_fingerprint(
         hasher.update(source.read_bytes())
     for entry in _grammar_versions():
         hasher.update(entry.encode())
+    from .parsers.dart_frontend import dart_fingerprint
+    from .parsers.lua_frontend import lua_fingerprint
     from .parsers.rust_frontend import rust_fingerprint
+    from .parsers.scala_frontend.frontend import scala_fingerprint
     from .parsers.ts_frontend import ts_fingerprint
 
+    for entry in dart_fingerprint(repo_path):
+        hasher.update(entry.encode())
+    for entry in lua_fingerprint():
+        hasher.update(entry.encode())
     for entry in rust_fingerprint(repo_path):
+        hasher.update(entry.encode())
+    for entry in scala_fingerprint(repo_path):
         hasher.update(entry.encode())
     for entry in ts_fingerprint(repo_path):
         hasher.update(entry.encode())
@@ -427,7 +458,7 @@ def compute_parser_fingerprint(
     # unchanged sources (e.g. the C# Roslyn hybrid rewrites
     # INHERITS/IMPLEMENTS), so it is part of the parser identity and must
     # trip the staleness warning.
-    for entry in _frontend_settings():
+    for entry in _frontend_settings(python_frontend):
         hasher.update(entry.encode())
     # The mode above says WHICH frontend ran; these say what it knew. A
     # compiler upgrade changes the emitted edges with the mode unchanged, so
@@ -488,9 +519,21 @@ def _capture_entries(capture: "CaptureSelection | None") -> list[str]:
     selection = capture if capture is not None else default_capture()
     rels = sorted(rel.value for rel in selection.enabled_rels)
     labels = sorted(label.value for label in selection.enabled_node_labels)
+    shared: list[str] = []
+    if selection.rel_enabled(cs.RelationshipType.SAME_TABLE):
+        from .database_schema.sharing import sharing_groups
+
+        shared = [f"shared-database:{group!r}" for group in sharing_groups()]
+    if selection.topics_enabled and selection.rel_enabled(
+        cs.RelationshipType.RESOLVES_TO
+    ):
+        from .messaging.infrastructure import workspace_rules
+
+        shared.extend(f"topic-routes:{rules!r}" for rules in workspace_rules())
     # Prefixed and counted so a relationship named like a node label cannot
     # move between the two lists without changing the digest.
     return [
+        *shared,
         f"capture-rel:{len(rels)}",
         *rels,
         f"capture-node:{len(labels)}",
@@ -531,7 +574,7 @@ def _repo_frontend_inputs(repo_path: Path | None) -> list[str]:
     ]
 
 
-def _frontend_settings() -> list[str]:
+def _frontend_settings(python_frontend: cs.PythonFrontend | None = None) -> list[str]:
     # The C# and C++ entries record the RESOLVED mode, not the setting:
     # under AUTO/HYBRID a graph built with the toolchain present carries
     # hybrid edges and one without does not, so the two must not share a
@@ -550,7 +593,7 @@ def _frontend_settings() -> list[str]:
         f"CPP_FRONTEND={resolve_cpp_frontend().value}",
         f"CSHARP_FRONTEND={resolve_csharp_frontend().value}",
         f"GO_FRONTEND={resolve_go_frontend().value}",
-        f"PYTHON_FRONTEND={resolve_python_frontend().value}",
+        f"PYTHON_FRONTEND={resolve_python_frontend(python_frontend).value}",
         f"JAVA_FRONTEND={resolve_java_frontend().value}",
         f"PHP_FRONTEND={php_fingerprint()}",
         f"LOMBOK={current_lombok_version() or 'absent'}",

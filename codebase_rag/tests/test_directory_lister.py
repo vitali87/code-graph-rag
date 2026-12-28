@@ -4,13 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from pydantic_ai import Tool
 
 from codebase_rag import tool_errors as te
-from codebase_rag.tools.directory_lister import (
-    DirectoryLister,
-    create_directory_lister_tool,
-)
+from codebase_rag.tools.directory_lister import DirectoryLister
 
 
 def test_init_safe_path_and_outside_root_rejection(tmp_path: Path) -> None:
@@ -75,15 +71,3 @@ def test_list_directory_contents_sorting_nested_hidden_empty_and_errors(
     hidden_out = lister.list_directory_contents("hidden")
     assert ".hidden_file" in hidden_out
     assert "visible_file" in hidden_out
-
-
-def test_create_directory_lister_tool(tmp_path: Path) -> None:
-    (tmp_path / "file1.txt").write_text("c", encoding="utf-8")
-    (tmp_path / "subdir1").mkdir()
-    tool = create_directory_lister_tool(DirectoryLister(str(tmp_path)))
-    assert isinstance(tool, Tool)
-    assert tool.description is not None
-    assert "directory" in tool.description.lower()
-    out = tool.function(".")
-    assert "file1.txt" in out
-    assert "subdir1" in out

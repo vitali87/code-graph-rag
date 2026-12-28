@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import stat
 from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
@@ -205,6 +204,10 @@ def _c_get_name(node: Node) -> str | None:
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         if name_node and name_node.text:
             return decode_node_text(name_node.text)
+
+        from .parsers.cpp import utils as cpp_utils
+
+        return cpp_utils.anonymous_typedef_name(node)
     elif node.type == cs.TS_CPP_FUNCTION_DEFINITION:
         declarator = node.child_by_field_name(cs.FIELD_DECLARATOR)
         declarator = _c_unwrap_declarator(declarator)
@@ -232,13 +235,14 @@ def _cpp_get_name(node: Node) -> str | None:
             return name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         return name
     if node.type in cs.CPP_NAME_NODE_TYPES:
+        from .parsers.cpp import utils as cpp_utils
+
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         if name_node and name_node.text:
             # A specialization's `Box<T, int>` is rendered from its tokens,
             # so it stays one line and free of `.` (issue #2434).
-            from .parsers.cpp import utils as cpp_utils
-
             return cpp_utils.type_name_text(name_node)
+        return cpp_utils.anonymous_typedef_name(node)
     elif node.type == cs.TS_CPP_FUNCTION_DEFINITION:
         declarator = node.child_by_field_name(cs.FIELD_DECLARATOR)
         if declarator and declarator.type == cs.TS_CPP_FUNCTION_DECLARATOR:
@@ -247,15 +251,6 @@ def _cpp_get_name(node: Node) -> str | None:
                 return decode_node_text(name_node.text)
 
     return _generic_get_name(node)
-
-
-_CSHARP_NAMESPACE_SCOPES = frozenset(
-    {
-        cs.TS_CSHARP_COMPILATION_UNIT,
-        cs.TS_CSHARP_NAMESPACE_DECLARATION,
-        cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION,
-    }
-)
 
 
 def module_directory_qn(module_qn: str, file_path: Path | None) -> str:
@@ -282,9 +277,7 @@ def _csharp_fold_scopes(
 ) -> list[str]:
     """Drop the namespace run the module's directory already spells.
 
-    The leading namespace scopes (a file-scoped `namespace N;` arrives as
-    the compilation unit's name, see `_csharp_get_name`) join to one dotted
-    run. When the module's directory qn ends with that run, as in
+    The leading namespace scopes join to one dotted run. When the module's directory qn ends with that run, as in
     `src/Serilog/Capturing/PropertyBinder.cs` under `namespace
     Serilog.Capturing`, the run says nothing the path does not and is left
     out of the qualified name. Otherwise it is kept whole: it is what tells
@@ -295,7 +288,7 @@ def _csharp_fold_scopes(
     names = [name for _node_type, name in parts]
     run = 0
     for node_type, _name in parts:
-        if node_type not in _CSHARP_NAMESPACE_SCOPES:
+        if node_type not in cs.CSHARP_NAMESPACE_DECLARATIONS:
             break
         run += 1
     if not run:
@@ -378,18 +371,6 @@ def _csharp_graph_scope(
 
 
 def _csharp_get_name(node: Node) -> str | None:
-    # A file-scoped `namespace N;` is a SIBLING of the declarations it
-    # governs, not their ancestor, so it never appears in a type's ancestor
-    # walk. compilation_unit IS every top-level type's ancestor, so fold the
-    # file-scoped namespace in here. Block `namespace N { }` is an ordinary
-    # ancestor and needs no shim.
-    if node.type == cs.TS_CSHARP_COMPILATION_UNIT:
-        for child in node.children:
-            if child.type == cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION:
-                name_node = child.child_by_field_name(cs.TS_CSHARP_FIELD_NAME)
-                if name_node and name_node.text:
-                    return decode_node_text(name_node.text)
-        return None
     # Operators expose no `name` field and a destructor's `name` collides
     # with the constructor; delegate to the shared synthesizer so the FQN
     # scope walk and the registered node qn agree. Local import avoids a
@@ -426,13 +407,22 @@ def _php_get_name(node: Node) -> str | None:
     return _generic_get_name(node)
 
 
+def scala_node_name(node: Node) -> str | None:
+    if node.type == cs.TS_SCALA_GIVEN_DEFINITION and not node.child_by_field_name(
+        cs.FIELD_NAME
+    ):
+        row, col = node.start_point
+        return f"{cs.PREFIX_ANONYMOUS}{row}_{col}"
+    return _generic_get_name(node)
+
+
 def scala_scope_name(node: Node) -> str | None:
     """Use the JVM singleton suffix only for an object with a sibling type.
 
     A companion can precede its class or trait, so consult the source scope
     before the registry assigns duplicate names (#3330).
     """
-    name = _generic_get_name(node)
+    name = scala_node_name(node)
     if (
         name
         and node.type == cs.TS_SCALA_OBJECT_DEFINITION
@@ -504,6 +494,31 @@ def _julia_get_name(node: Node) -> str | None:
         return None
     # module_definition (and anything else) names through a `name` field.
     return _generic_get_name(node)
+
+
+def _systemverilog_head(node: Node) -> Node:
+    """The header or routine body, which holds the name. An optional closing
+    identifier after endmodule/endfunction repeats it."""
+    for i in range(node.named_child_count):
+        child = node.named_child(i)
+        if child is None:
+            break
+        if child.type in cs.SV_HEADERS or child.type in cs.SV_ROUTINE_BODIES:
+            return child
+    return node
+
+
+def systemverilog_name(node: Node) -> str | None:
+    if node.type == cs.SV_CONSTRUCTOR:
+        return "new"
+    if node.type in cs.SV_DESIGN_UNITS or node.type in cs.SV_ROUTINES:
+        node = _systemverilog_head(node)
+    name = node.child_by_field_name(cs.FIELD_NAME)
+    # In a computed name the grammar can recover the macro identifier
+    # alone, leaving just the backtick as a preceding error node.
+    if name and (previous := name.prev_named_sibling) and previous.is_error:
+        return None
+    return decode_node_text(name.text) if name and name.text else None
 
 
 def _lean_get_name(node: Node) -> str | None:
@@ -605,7 +620,7 @@ SCALA_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_SCALA_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_SCALA_FUNCTION_TYPES),
     get_scope_name=scala_scope_name,
-    get_name=_generic_get_name,
+    get_name=scala_node_name,
     file_to_module_parts=_generic_file_to_module,
 )
 
@@ -639,6 +654,13 @@ JULIA_FQN_SPEC = FQNSpec(
     file_to_module_parts=_generic_file_to_module,
 )
 
+SYSTEMVERILOG_FQN_SPEC = FQNSpec(
+    scope_node_types=frozenset(cs.SV_CONTAINERS),
+    function_node_types=frozenset(cs.SV_CALLABLES),
+    get_name=systemverilog_name,
+    file_to_module_parts=_generic_file_to_module,
+)
+
 LEAN_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_LEAN_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_LEAN_FUNCTION_TYPES),
@@ -664,6 +686,7 @@ LANGUAGE_FQN_SPECS: dict[cs.SupportedLanguage, FQNSpec] = {
     cs.SupportedLanguage.DART: DART_FQN_SPEC,
     cs.SupportedLanguage.SQL: SQL_FQN_SPEC,
     cs.SupportedLanguage.JULIA: JULIA_FQN_SPEC,
+    cs.SupportedLanguage.SYSTEMVERILOG: SYSTEMVERILOG_FQN_SPEC,
     cs.SupportedLanguage.LEAN: LEAN_FQN_SPEC,
 }
 
@@ -1086,6 +1109,15 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         (broadcast_call_expression) @call
         """,
     ),
+    cs.SupportedLanguage.SYSTEMVERILOG: LanguageSpec(
+        language=cs.SupportedLanguage.SYSTEMVERILOG,
+        file_extensions=cs.SYSTEMVERILOG_EXTENSIONS,
+        function_node_types=cs.SV_CALLABLES,
+        class_node_types=cs.SV_CONTAINERS,
+        module_node_types=(cs.SV_SOURCE,),
+        call_node_types=cs.SV_CALLS,
+        import_node_types=cs.SV_IMPORTS,
+    ),
     cs.SupportedLanguage.LEAN: LanguageSpec(
         language=cs.SupportedLanguage.LEAN,
         file_extensions=cs.LEAN_EXTENSIONS,
@@ -1126,7 +1158,7 @@ for _config in LANGUAGE_SPECS.values():
 
 _SHEBANG_LIMIT = 256
 _SCRIPT_BINARY_SAMPLE = 4096
-_INTERPRETER_VERSIONS = re.compile(rb"[0-9]+(?:\.[0-9]+)*$")
+_INTERPRETER_VERSIONS = b"0123456789."
 _INTERPRETER_EXTENSIONS = {
     b"sh": ".sh",
     b"bash": ".sh",
@@ -1156,7 +1188,7 @@ def _script_extension(line: bytes) -> str | None:
         if len(words) <= index:
             return None
         interpreter = words[index].rsplit(b"/", 1)[-1]
-    return _INTERPRETER_EXTENSIONS.get(_INTERPRETER_VERSIONS.sub(b"", interpreter))
+    return _INTERPRETER_EXTENSIONS.get(interpreter.rstrip(_INTERPRETER_VERSIONS))
 
 
 def _open_script(path: str, flags: int) -> int:

@@ -1,6 +1,7 @@
 # ast-grep pattern config for Nix (issue #1352).
 language: nix
 ast_grep_id: nix
+scoped_names: true
 extensions:
   - ".nix"
 functions:
@@ -9,6 +10,7 @@ functions:
   - kind: binding
     name_child: attrpath
     has_child: function_expression
+    binding_scopes: true
 classes: []
 imports:
   - "import $PATH"

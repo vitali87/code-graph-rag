@@ -11,10 +11,20 @@ call bound nothing, while the same call from a lambda bound exactly (gson:
 
 from __future__ import annotations
 
+import sys
+from collections import defaultdict
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from tree_sitter import Node
 
+from codebase_rag import constants as cs
+from codebase_rag.ast_cache import BoundedASTCache
+from codebase_rag.function_registry import FunctionRegistryTrie
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.import_processor import ImportProcessor
+from codebase_rag.parsers.type_inference import TypeInferenceEngine
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
 
 CODEC = """\
@@ -511,3 +521,92 @@ def test_out_of_scope_loop_and_resource_variables_are_not_captured(
         line = _scoped_line(marker, NEAREST)
         assert nearest_codec.get(line) == "exact", marker
         assert line not in nearest_other, marker
+
+
+def _setup_source(statements: int) -> str:
+    """A method that creates one handler amid blocks of `statements` lines."""
+    filler = "\n".join(f"      Codec own{i} = make({i});" for i in range(statements))
+    return f"""\
+class Setup {{
+  static void setUp(final Codec codec) {{
+    if (on) {{
+{filler}
+    }}
+    final Codec before = new Codec();
+    for (Codec looped : all()) {{
+      try (Codec opened = open(); Codec second = open()) {{
+        use(opened);
+      }} catch (Failure caught) {{
+        var alias = before;
+        register(new Handler() {{
+          public String handle(String in) {{
+            return codec.encode(in);
+          }}
+        }});
+      }}
+    }}
+    Codec after = new Codec();
+    for (Codec done : all()) {{
+{filler}
+    }}
+  }}
+}}
+"""
+
+
+def _handler_types(tmp_path: Path, statements: int) -> tuple[dict[str, str], int]:
+    """The names the handler's method sees, and the calls it took to find them."""
+    parsers, queries = load_parsers()
+    lookup: dict[str, set[str]] = defaultdict(set)
+    registry = FunctionRegistryTrie(simple_name_lookup=lookup)
+    engine = TypeInferenceEngine(
+        import_processor=ImportProcessor(
+            repo_path=tmp_path,
+            project_name="proj",
+            ingestor=MagicMock(),
+            function_registry=registry,
+        ),
+        function_registry=registry,
+        repo_path=tmp_path,
+        project_name="proj",
+        ast_cache=BoundedASTCache(),
+        queries=queries,
+        module_qn_to_file_path={},
+        class_inheritance={},
+        simple_name_lookup=lookup,
+    ).java_type_inference
+    source = _setup_source(statements).encode()
+    tree = parsers[cs.SupportedLanguage.JAVA].parse(source)
+    node: Node | None = tree.root_node.descendant_for_byte_range(
+        at := source.index(b"handle("), at
+    )
+    while node is not None and node.type != cs.TS_METHOD_DECLARATION:
+        node = node.parent
+    assert node is not None
+    calls: list[str] = []
+    previous = sys.getprofile()
+    sys.setprofile(lambda _frame, event, _arg: calls.append(event))
+    try:
+        types = engine.build_variable_type_map(node, "proj.Setup")
+    finally:
+        sys.setprofile(previous)
+    return types, len(calls)
+
+
+def test_only_names_in_scope_at_the_class_are_captured(tmp_path: Path) -> None:
+    types, _ = _handler_types(tmp_path, 2)
+    captured = set(types) - {"in"}
+    assert captured == {"codec", "before", "looped", "caught", "alias"}
+    # `alias` takes the type of a local declared further out.
+    assert types["alias"] == types["before"]
+
+
+def test_work_does_not_grow_with_statements_the_class_is_not_inside(
+    tmp_path: Path,
+) -> None:
+    # A generated `setUp` that registers hundreds of handlers was walked whole,
+    # five times over, for every one of them.
+    _, few = _handler_types(tmp_path, 2)
+    _, many = _handler_types(tmp_path, 300)
+    # Lazily filled caches move either count by a few calls.
+    assert many < 2 * few

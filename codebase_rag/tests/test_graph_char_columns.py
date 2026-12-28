@@ -127,9 +127,7 @@ def _cli(store: _StatefulIngestor, root: Path, *args: str) -> list[dict]:
 
 def _registry(store: _StatefulIngestor, root: Path) -> MCPToolsRegistry:
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        return MCPToolsRegistry(
-            project_root=str(root), ingestor=_ingestor(store), cypher_gen=MagicMock()
-        )
+        return MCPToolsRegistry(project_root=str(root), ingestor=_ingestor(store))
 
 
 def _sites(rows: list[dict]) -> list[tuple[int, int | None, int, int | None]]:

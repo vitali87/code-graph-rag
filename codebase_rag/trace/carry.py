@@ -15,12 +15,22 @@ body. An edge whose endpoint no longer exists is dropped. One whose
 endpoint's `anchor_hash` changed is kept but flagged `dynamic_stale`, since
 the runtime saw the old definition; the flag is sticky across syncs, so a
 later edit back cannot quietly vouch for it, and only a new ingest clears it.
+
+Between the delete and the carry the observations are nowhere in the graph, so
+the sync first saves them to a file in the state directory
+(`save_trace_edges`) and removes it once they are back. A sync killed in
+between leaves the file, and the next one carries what it holds
+(`load_trace_edges`, `unwritten_trace_edges`).
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
+import os
+import tempfile
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from loguru import logger
@@ -33,7 +43,8 @@ from ..cypher_queries import (
     CYPHER_TRACE_EDGES_AT_PATHS,
 )
 from ..services import QueryProtocol
-from ..types_defs import PropertyDict, ResultRow, ResultValue
+from ..types_defs import JsonValue, PropertyDict, ResultRow, ResultValue
+from ..utils.json_io import loads_json
 from .ingest import TraceGraphProtocol, callable_node, write_trace_edge
 from .resolution import CallableNode, ResolvedFrame
 
@@ -84,6 +95,60 @@ def capture_trace_edges(
         if seen is None or (edge.stale and not seen.stale):
             by_pair[(edge.caller, edge.callee)] = edge
     return list(by_pair.values())
+
+
+def save_trace_edges(target: Path, edges: Sequence[CapturedTraceEdge]) -> None:
+    """Replace `target` with `edges`; without any, remove it."""
+    if not edges:
+        if target.exists():
+            target.unlink(missing_ok=True)
+        return
+    handle, name = tempfile.mkstemp(
+        dir=target.parent, prefix=f"{target.name}.", suffix=cs.TMP_EXTENSION
+    )
+    try:
+        with os.fdopen(handle, "w", encoding=cs.ENCODING_UTF8) as out:
+            json.dump([asdict(edge) for edge in edges], out)
+        os.replace(name, target)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+
+
+def load_trace_edges(source: Path) -> list[CapturedTraceEdge]:
+    """The edges a sync that was killed saved to `source`; none without it."""
+    try:
+        saved = loads_json(source.read_text(encoding=cs.ENCODING_UTF8))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except (OSError, ValueError):
+        # `os.replace` never leaves half a file, so text that does not parse
+        # is not ours.
+        logger.warning(ls.TRACE_CARRY_UNREADABLE.format(path=source))
+        return []
+    if not isinstance(saved, list):
+        return []
+    return [edge for item in saved if (edge := _saved_edge(item)) is not None]
+
+
+def unwritten_trace_edges(
+    graph: QueryProtocol, saved: Sequence[CapturedTraceEdge], project_prefix: str
+) -> list[CapturedTraceEdge]:
+    """The `saved` edges the graph does not hold.
+
+    One it does hold was never deleted, was already carried or has been
+    observed again since, and the saved copy is older than any of those.
+    """
+    if not saved:
+        return []
+    paths = {path for edge in saved for path in (edge.caller_path, edge.callee_path)}
+    held = {
+        (edge.caller, edge.callee)
+        for edge in capture_trace_edges(
+            graph, sorted(path for path in paths if path is not None), project_prefix
+        )
+    }
+    return [edge for edge in saved if (edge.caller, edge.callee) not in held]
 
 
 def carry_trace_edges(
@@ -138,6 +203,35 @@ def carry_trace_edges(
     return summary
 
 
+def _saved_edge(item: JsonValue) -> CapturedTraceEdge | None:
+    if not isinstance(item, dict):
+        return None
+    caller = _saved_frame(item.get("caller"))
+    callee = _saved_frame(item.get("callee"))
+    if caller is None or callee is None:
+        return None
+    return CapturedTraceEdge(
+        caller=caller,
+        callee=callee,
+        caller_path=_text(item.get("caller_path")),
+        callee_path=_text(item.get("callee_path")),
+        caller_hash=_text(item.get("caller_hash")),
+        callee_hash=_text(item.get("callee_hash")),
+        observation=_observation(item.get("observation")),
+        stale=item.get("stale") is True,
+    )
+
+
+def _saved_frame(item: JsonValue) -> ResolvedFrame | None:
+    if not isinstance(item, dict):
+        return None
+    label = item.get("label")
+    qualified_name = item.get("qualified_name")
+    if not isinstance(label, str) or not isinstance(qualified_name, str):
+        return None
+    return ResolvedFrame(label=label, qualified_name=qualified_name)
+
+
 def _captured(row: ResultRow) -> CapturedTraceEdge | None:
     from_label = row.get(cs.KEY_FROM_LABEL)
     from_qn = row.get(cs.KEY_FROM_QN)
@@ -163,7 +257,7 @@ def _captured(row: ResultRow) -> CapturedTraceEdge | None:
     )
 
 
-def _observation(props: ResultValue) -> PropertyDict:
+def _observation(props: ResultValue | JsonValue) -> PropertyDict:
     if not isinstance(props, dict):
         return {}
     observation: PropertyDict = {}
@@ -171,12 +265,12 @@ def _observation(props: ResultValue) -> PropertyDict:
         value = props.get(key)
         if isinstance(value, list):
             observation[key] = [item for item in value if isinstance(item, str)]
-        elif value is not None:
+        elif value is not None and not isinstance(value, dict):
             observation[key] = value
     return observation
 
 
-def _text(value: ResultValue) -> str | None:
+def _text(value: ResultValue | JsonValue) -> str | None:
     return value if isinstance(value, str) else None
 
 

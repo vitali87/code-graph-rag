@@ -1,0 +1,22 @@
+# The ast-grep extra supplies the grammar, which ast-grep does not bundle.
+language: perl
+ast_grep_id: perl
+extensions: [".pl", ".pm", ".t", ".psgi"]
+scoped_names: true
+functions:
+  - kind: subroutine_declaration_statement
+    has_child: block
+  - kind: method_declaration_statement
+    has_child: block
+classes:
+  - kind: package_statement
+  - kind: class_statement
+imports:
+  - kind: use_statement
+    name_child: package
+  - kind: require_expression
+    name_child: bareword
+  - kind: require_expression
+    name_child: string_literal
+  - kind: require_expression
+    name_child: interpolated_string_literal

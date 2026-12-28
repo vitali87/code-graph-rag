@@ -18,7 +18,14 @@ from codebase_rag.parsers.frontends.csharp import _adapt_csharp_semantic_facts
 from codebase_rag.services.protobuf_service import ProtobufFileIngestor
 from codebase_rag.tests.conftest import _audit_recorded_graph
 from codebase_rag.tests.test_csharp_semantic_flow import _CSPROJ
+from codebase_rag.tests.test_incremental_deleted_dependents import (
+    _index as _sync,
+)
+from codebase_rag.tests.test_incremental_deleted_dependents import (
+    _snapshot,
+)
 from codec.schema_pb2 import GraphCodeIndex
+from evals.cgr_graph import _StatefulIngestor
 
 _DOTNET = pytest.mark.skipif(
     not csharp_frontend_available(), reason="requires a .NET SDK"
@@ -132,10 +139,7 @@ public class Client {
 """
 
 
-@_DOTNET
-def test_generated_methods_have_an_owner_and_exact_callers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _generated_project(tmp_path: Path) -> Path:
     generator = tmp_path / "generator"
     generator.mkdir()
     (generator / "Sample.cs").write_text(_GENERATOR, encoding="utf-8")
@@ -153,6 +157,123 @@ def test_generated_methods_have_an_owner_and_exact_callers(
         '<ItemGroup><Analyzer Include="../generator/out/gen.dll" /></ItemGroup></Project>',
     )
     (repo / "proj.csproj").write_text(project, encoding="utf-8")
+    return repo
+
+
+@_DOTNET
+def test_a_removed_generator_takes_its_methods_out_of_the_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _generated_project(tmp_path)
+    monkeypatch.setattr(settings, "CSHARP_FRONTEND", cs.CSharpFrontend.HYBRID)
+    (repo / "App.cs").write_text(_USER, encoding="utf-8")
+    other = repo / "Other.cs"
+    other.write_text("namespace App; public class Other {}\n", encoding="utf-8")
+    store = _StatefulIngestor()
+    _sync(store, repo, cs.SupportedLanguage.CSHARP, force=True)
+    generated = {
+        uid for (label, uid), props in store.nodes.items() if props.get("generated")
+    }
+    assert "proj.App.App.Generated.Empty" in generated
+
+    # The owner's file stays as it was, so the sync does not re-parse it.
+    (repo / "proj.csproj").write_text(_CSPROJ, encoding="utf-8")
+    other.write_text(
+        "namespace App; public class Other { public void Run() {} }\n",
+        encoding="utf-8",
+    )
+    _sync(store, repo, cs.SupportedLanguage.CSHARP, force=False)
+    clean = _StatefulIngestor()
+    _sync(clean, repo, cs.SupportedLanguage.CSHARP, force=True)
+    assert _snapshot(store) == _snapshot(clean)
+
+
+def _reported(*methods: str) -> str:
+    return json.dumps(
+        {
+            "types": [],
+            "invisible_constructs": [
+                {
+                    "member": {
+                        "decl": {"file": "App.cs", "line": 1, "col": 0},
+                        "signature": name,
+                    },
+                    "name": name,
+                    "sites": [],
+                }
+                for name in methods
+            ],
+            "implements": [],
+            "overrides": [],
+            "calls": [
+                {
+                    "file": "App.cs",
+                    "line": 1,
+                    "col": 40,
+                    "name": "Run",
+                    "tfile": "App.cs",
+                    "tline": 1,
+                    "tcol": 21,
+                }
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "left"),
+    [
+        pytest.param(_reported("Kept"), {"Kept"}, id="one generator left"),
+        pytest.param(_reported(), set(), id="no generator left"),
+        pytest.param("{}", {"Kept", "Dropped"}, id="failed analysis"),
+    ],
+)
+def test_a_sync_keeps_only_the_generated_methods_still_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: str, left: set[str]
+) -> None:
+    # PR #4233 review: the owner's file did not change, so nothing took the
+    # method a removed generator had written.
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "App.cs").write_text(
+        "public class Owner { public void Run() { Run(); } }\n", encoding="utf-8"
+    )
+    other = repo / "Other.cs"
+    other.write_text("public class Other {}\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "CSHARP_FRONTEND", cs.CSharpFrontend.HYBRID)
+    current = [_reported("Kept", "Dropped")]
+    monkeypatch.setattr(
+        GraphUpdater,
+        "_run_semantic_frontend",
+        lambda _self, language, **_kwargs: (
+            _adapt_csharp_semantic_facts(_parse_payload(current[0]))
+            if language == cs.SupportedLanguage.CSHARP
+            else None
+        ),
+    )
+    store = _StatefulIngestor()
+    _sync(store, repo, cs.SupportedLanguage.CSHARP, force=True)
+    current[0] = payload
+    other.write_text("public class Other { public void Go() {} }\n", encoding="utf-8")
+    _sync(store, repo, cs.SupportedLanguage.CSHARP, force=False)
+    owner = "proj.App.Owner."
+    assert {
+        str(uid).removeprefix(owner)
+        for (_label, uid), props in store.nodes.items()
+        if props.get("generator") == cs.CSharpFrontend.ROSLYN
+    } == left
+    assert {
+        edge[4].removeprefix(owner)
+        for edge in _snapshot(store)[1]
+        if edge[2] == "DEFINES_METHOD" and edge[1] == "proj.App.Owner"
+    } == left | {"Run"}
+
+
+@_DOTNET
+def test_generated_methods_have_an_owner_and_exact_callers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _generated_project(tmp_path)
     sink = _index(repo, _USER, monkeypatch)
     owner = "proj.App.App.Generated"
     text, number = owner + ".Format(string)", owner + ".Format(int)"

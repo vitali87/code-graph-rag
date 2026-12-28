@@ -19,7 +19,7 @@ E	CALLS	Function	"body-parser.lib.types.text.text"	Function	"body-parser.lib.uti
 E	CALLS	Function	"body-parser.lib.types.text.text.textParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":78,"kwarg_names":[],"line":73,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.text.text.textParser"	Function	"body-parser.lib.utils.getCharset"	{"arg_count":1,"col":18,"end_col":33,"end_line":70,"kwarg_names":[],"line":70,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.createQueryParser.queryparse"	Function	"body-parser.lib.types.urlencoded.parameterCount"	{"arg_count":2,"col":21,"end_col":57,"end_line":130,"kwarg_names":[],"line":130,"resolution":"exact"}
-E	CALLS	Function	"body-parser.lib.types.urlencoded.createQueryParser.queryparse"	Function	"body-parser.lib.types.urlencoded.urlencoded.parse"	{"arg_count":2,"col":16,"end_col":8,"end_line":152,"kwarg_names":[],"line":143,"resolution":"heuristic"}
+E	CALLS	Function	"body-parser.lib.types.urlencoded.createQueryParser.queryparse"	Function	"body-parser.lib.types.urlencoded.urlencoded.parse"	{"arg_count":2,"candidates":1,"col":16,"end_col":8,"end_line":152,"heuristic_kind":"unique_name","kwarg_names":[],"line":143,"resolution":"heuristic"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded"	Function	"body-parser.lib.types.urlencoded.createQueryParser"	{"arg_count":1,"col":19,"end_col":45,"end_line":46,"kwarg_names":[],"line":46,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded"	Function	"body-parser.lib.utils.normalizeOptions"	{"arg_count":2,"col":48,"end_col":110,"end_line":38,"kwarg_names":[],"line":38,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded.urlencodedParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":98,"kwarg_names":[],"line":93,"resolution":"exact"}
@@ -974,21 +974,9 @@ E	REFERENCES	Function	"body-parser.test.urlencoded.createServer"	Function	"body-
 E	REFERENCES	Function	"body-parser.test.urlencoded.createServer"	Function	"body-parser.test.urlencoded.createServer.anonymous_949_26"	{"col":26,"end_col":5,"end_line":958,"line":950,"resolution":"exact"}
 E	REFERENCES	Function	"body-parser.test.urlencoded.expectKeyCount"	Function	"body-parser.test.urlencoded.expectKeyCount.anonymous_962_9"	{"col":9,"end_col":3,"end_line":965,"line":963,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.bodyParser"	{"col":27,"end_col":37,"end_line":23,"line":23,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get"	{"col":7,"end_col":39,"end_line":44,"line":44,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get"	{"col":7,"end_col":40,"end_line":33,"line":33,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get"	{"col":7,"end_col":40,"end_line":55,"line":55,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get"	{"col":7,"end_col":46,"end_line":66,"line":66,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@44"	{"col":7,"end_col":39,"end_line":44,"line":44,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@44"	{"col":7,"end_col":40,"end_line":33,"line":33,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@44"	{"col":7,"end_col":40,"end_line":55,"line":55,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@44"	{"col":7,"end_col":46,"end_line":66,"line":66,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@55"	{"col":7,"end_col":39,"end_line":44,"line":44,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@55"	{"col":7,"end_col":40,"end_line":33,"line":33,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@55"	{"col":7,"end_col":40,"end_line":55,"line":55,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@55"	{"col":7,"end_col":46,"end_line":66,"line":66,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@66"	{"col":7,"end_col":39,"end_line":44,"line":44,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@66"	{"col":7,"end_col":40,"end_line":33,"line":33,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@66"	{"col":7,"end_col":40,"end_line":55,"line":55,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.index"	Function	"body-parser.index.get@66"	{"col":7,"end_col":46,"end_line":66,"line":66,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.lib.read"	Function	"body-parser.lib.read.read"	{"col":17,"end_col":21,"end_line":24,"line":24,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.lib.types.json"	Function	"body-parser.lib.types.json.json"	{"col":17,"end_col":21,"end_line":26,"line":26,"resolution":"exact"}
@@ -1105,53 +1093,11 @@ E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.anon
 E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.anonymous_9_30"	{"col":30,"end_col":1,"end_line":724,"line":10,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.createServer"	{"arg_count":2,"col":33,"end_col":62,"end_line":402,"kwarg_names":[],"line":402,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify"	{"col":16,"end_col":9,"end_line":410,"line":408,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify"	{"col":16,"end_col":9,"end_line":427,"line":422,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify"	{"col":16,"end_col":9,"end_line":444,"line":439,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify"	{"col":16,"end_col":9,"end_line":458,"line":456,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify"	{"col":16,"end_col":9,"end_line":473,"line":471,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify"	{"col":16,"end_col":9,"end_line":487,"line":485,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify"	{"col":16,"end_col":9,"end_line":500,"line":498,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@422"	{"col":16,"end_col":9,"end_line":410,"line":408,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@422"	{"col":16,"end_col":9,"end_line":427,"line":422,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@422"	{"col":16,"end_col":9,"end_line":444,"line":439,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@422"	{"col":16,"end_col":9,"end_line":458,"line":456,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@422"	{"col":16,"end_col":9,"end_line":473,"line":471,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@422"	{"col":16,"end_col":9,"end_line":487,"line":485,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@422"	{"col":16,"end_col":9,"end_line":500,"line":498,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@439"	{"col":16,"end_col":9,"end_line":410,"line":408,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@439"	{"col":16,"end_col":9,"end_line":427,"line":422,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@439"	{"col":16,"end_col":9,"end_line":444,"line":439,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@439"	{"col":16,"end_col":9,"end_line":458,"line":456,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@439"	{"col":16,"end_col":9,"end_line":473,"line":471,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@439"	{"col":16,"end_col":9,"end_line":487,"line":485,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@439"	{"col":16,"end_col":9,"end_line":500,"line":498,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@456"	{"col":16,"end_col":9,"end_line":410,"line":408,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@456"	{"col":16,"end_col":9,"end_line":427,"line":422,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@456"	{"col":16,"end_col":9,"end_line":444,"line":439,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@456"	{"col":16,"end_col":9,"end_line":458,"line":456,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@456"	{"col":16,"end_col":9,"end_line":473,"line":471,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@456"	{"col":16,"end_col":9,"end_line":487,"line":485,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@456"	{"col":16,"end_col":9,"end_line":500,"line":498,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@471"	{"col":16,"end_col":9,"end_line":410,"line":408,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@471"	{"col":16,"end_col":9,"end_line":427,"line":422,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@471"	{"col":16,"end_col":9,"end_line":444,"line":439,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@471"	{"col":16,"end_col":9,"end_line":458,"line":456,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@471"	{"col":16,"end_col":9,"end_line":473,"line":471,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@471"	{"col":16,"end_col":9,"end_line":487,"line":485,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@471"	{"col":16,"end_col":9,"end_line":500,"line":498,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@485"	{"col":16,"end_col":9,"end_line":410,"line":408,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@485"	{"col":16,"end_col":9,"end_line":427,"line":422,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@485"	{"col":16,"end_col":9,"end_line":444,"line":439,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@485"	{"col":16,"end_col":9,"end_line":458,"line":456,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@485"	{"col":16,"end_col":9,"end_line":473,"line":471,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@485"	{"col":16,"end_col":9,"end_line":487,"line":485,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@485"	{"col":16,"end_col":9,"end_line":500,"line":498,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@498"	{"col":16,"end_col":9,"end_line":410,"line":408,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@498"	{"col":16,"end_col":9,"end_line":427,"line":422,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@498"	{"col":16,"end_col":9,"end_line":444,"line":439,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@498"	{"col":16,"end_col":9,"end_line":458,"line":456,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@498"	{"col":16,"end_col":9,"end_line":473,"line":471,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@498"	{"col":16,"end_col":9,"end_line":487,"line":485,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.json"	Function	"body-parser.test.json.verify@498"	{"col":16,"end_col":9,"end_line":500,"line":498,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.accept"	{"col":42,"end_col":48,"end_line":241,"line":241,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.accept@256"	{"col":42,"end_col":48,"end_line":254,"line":254,"resolution":"exact"}
@@ -1227,13 +1173,7 @@ E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.anonym
 E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.anonymous_9_29"	{"col":29,"end_col":1,"end_line":477,"line":10,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.createServer"	{"arg_count":2,"col":33,"end_col":62,"end_line":281,"kwarg_names":[],"line":281,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.verify"	{"col":16,"end_col":9,"end_line":289,"line":287,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.verify"	{"col":16,"end_col":9,"end_line":305,"line":300,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.verify"	{"col":16,"end_col":9,"end_line":318,"line":316,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.verify@300"	{"col":16,"end_col":9,"end_line":289,"line":287,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.verify@300"	{"col":16,"end_col":9,"end_line":305,"line":300,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.verify@300"	{"col":16,"end_col":9,"end_line":318,"line":316,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.verify@316"	{"col":16,"end_col":9,"end_line":289,"line":287,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.verify@316"	{"col":16,"end_col":9,"end_line":305,"line":300,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.raw"	Function	"body-parser.test.raw.verify@316"	{"col":16,"end_col":9,"end_line":318,"line":316,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.accept"	{"col":42,"end_col":48,"end_line":265,"line":265,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.accept@281"	{"col":42,"end_col":48,"end_line":279,"line":279,"resolution":"exact"}
@@ -1318,20 +1258,8 @@ E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.anon
 E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.anonymous_9_30"	{"col":30,"end_col":1,"end_line":547,"line":10,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.createServer"	{"arg_count":2,"col":33,"end_col":62,"end_line":306,"kwarg_names":[],"line":306,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify"	{"col":16,"end_col":9,"end_line":314,"line":312,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify"	{"col":16,"end_col":9,"end_line":331,"line":326,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify"	{"col":16,"end_col":9,"end_line":345,"line":343,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify"	{"col":16,"end_col":9,"end_line":359,"line":357,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@326"	{"col":16,"end_col":9,"end_line":314,"line":312,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@326"	{"col":16,"end_col":9,"end_line":331,"line":326,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@326"	{"col":16,"end_col":9,"end_line":345,"line":343,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@326"	{"col":16,"end_col":9,"end_line":359,"line":357,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@343"	{"col":16,"end_col":9,"end_line":314,"line":312,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@343"	{"col":16,"end_col":9,"end_line":331,"line":326,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@343"	{"col":16,"end_col":9,"end_line":345,"line":343,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@343"	{"col":16,"end_col":9,"end_line":359,"line":357,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@357"	{"col":16,"end_col":9,"end_line":314,"line":312,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@357"	{"col":16,"end_col":9,"end_line":331,"line":326,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@357"	{"col":16,"end_col":9,"end_line":345,"line":343,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.text"	Function	"body-parser.test.text.verify@357"	{"col":16,"end_col":9,"end_line":359,"line":357,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.accept"	{"col":42,"end_col":48,"end_line":633,"line":633,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.accept@649"	{"col":42,"end_col":48,"end_line":647,"line":647,"resolution":"exact"}
@@ -1473,29 +1401,9 @@ E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.url
 E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.createServer"	{"arg_count":2,"col":35,"end_col":89,"end_line":527,"kwarg_names":[],"line":527,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.createServer"	{"arg_count":2,"col":35,"end_col":90,"end_line":472,"kwarg_names":[],"line":472,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify"	{"col":16,"end_col":9,"end_line":682,"line":680,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify"	{"col":16,"end_col":9,"end_line":699,"line":694,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify"	{"col":16,"end_col":9,"end_line":716,"line":711,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify"	{"col":16,"end_col":9,"end_line":730,"line":728,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify"	{"col":16,"end_col":9,"end_line":744,"line":742,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@694"	{"col":16,"end_col":9,"end_line":682,"line":680,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@694"	{"col":16,"end_col":9,"end_line":699,"line":694,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@694"	{"col":16,"end_col":9,"end_line":716,"line":711,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@694"	{"col":16,"end_col":9,"end_line":730,"line":728,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@694"	{"col":16,"end_col":9,"end_line":744,"line":742,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@711"	{"col":16,"end_col":9,"end_line":682,"line":680,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@711"	{"col":16,"end_col":9,"end_line":699,"line":694,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@711"	{"col":16,"end_col":9,"end_line":716,"line":711,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@711"	{"col":16,"end_col":9,"end_line":730,"line":728,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@711"	{"col":16,"end_col":9,"end_line":744,"line":742,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@728"	{"col":16,"end_col":9,"end_line":682,"line":680,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@728"	{"col":16,"end_col":9,"end_line":699,"line":694,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@728"	{"col":16,"end_col":9,"end_line":716,"line":711,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@728"	{"col":16,"end_col":9,"end_line":730,"line":728,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@728"	{"col":16,"end_col":9,"end_line":744,"line":742,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@742"	{"col":16,"end_col":9,"end_line":682,"line":680,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@742"	{"col":16,"end_col":9,"end_line":699,"line":694,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@742"	{"col":16,"end_col":9,"end_line":716,"line":711,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@742"	{"col":16,"end_col":9,"end_line":730,"line":728,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.urlencoded"	Function	"body-parser.test.urlencoded.verify@742"	{"col":16,"end_col":9,"end_line":744,"line":742,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.anonymous_105_51"	{"col":51,"end_col":7,"end_line":110,"line":106,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.anonymous_113_26"	{"col":26,"end_col":3,"end_line":146,"line":114,"resolution":"exact"}
@@ -1526,23 +1434,19 @@ E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.an
 E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.type"	{"col":48,"end_col":58,"end_line":107,"line":107,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.typeFunction"	{"col":42,"end_col":54,"end_line":141,"line":141,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.typeFunction"	{"col":45,"end_col":57,"end_line":142,"line":142,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.verify"	{"col":14,"end_col":22,"end_line":22,"line":22,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.verify"	{"col":14,"end_col":22,"end_line":36,"line":36,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.verify"	{"col":42,"end_col":48,"end_line":59,"line":59,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.verify"	{"col":42,"end_col":48,"end_line":60,"line":60,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.verify@22"	{"col":14,"end_col":22,"end_line":22,"line":22,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.verify@22"	{"col":14,"end_col":22,"end_line":36,"line":36,"resolution":"exact"}
-E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.verify@36"	{"col":14,"end_col":22,"end_line":22,"line":22,"resolution":"exact"}
 E	REFERENCES	Module	"body-parser.test.utils"	Function	"body-parser.test.utils.verify@36"	{"col":14,"end_col":22,"end_line":36,"line":36,"resolution":"exact"}
 N	ExternalModule	"bytes"	{"name":"bytes","path":"bytes"}
 N	ExternalModule	"content-type"	{"name":"content-type","path":"content-type"}
 N	ExternalModule	"http-errors"	{"name":"http-errors","path":"http-errors"}
 N	ExternalModule	"iconv-lite"	{"name":"iconv-lite","path":"iconv-lite"}
 N	ExternalModule	"node:assert"	{"name":"node:assert","path":"node:assert"}
-N	ExternalModule	"node:async_hooks"	{"name":"node:async_hooks","path":"node:async_hooks.AsyncLocalStorage"}
+N	ExternalModule	"node:async_hooks"	{"name":"node:async_hooks","path":"node:async_hooks"}
 N	ExternalModule	"node:http"	{"name":"node:http","path":"node:http"}
 N	ExternalModule	"node:zlib"	{"name":"node:zlib","path":"node:zlib"}
-N	ExternalModule	"on-finished"	{"name":"on-finished","path":"on-finished.isFinished"}
+N	ExternalModule	"on-finished"	{"name":"on-finished","path":"on-finished"}
 N	ExternalModule	"qs"	{"name":"qs","path":"qs"}
 N	ExternalModule	"raw-body"	{"name":"raw-body","path":"raw-body"}
 N	ExternalModule	"supertest"	{"name":"supertest","path":"supertest"}

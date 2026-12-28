@@ -1,5 +1,6 @@
 # Dead-code reachability roots: entry points and framework hooks.
 
+from .ast_python import PROPERTY_DECORATORS
 
 # C/C++ program entries the OS runtime invokes with no visible call site:
 # hosted `main`/Windows `wmain`, GUI `WinMain`/`wWinMain`, and a DLL's
@@ -42,15 +43,7 @@ DEFAULT_ROOT_DECORATORS: frozenset[str] = frozenset(
         "model_serializer",
         "computed_field",
         "abstractmethod",
-        # Property-family accessors are invoked by ATTRIBUTE syntax -- a bare
-        # read/write like `obj._output_field_or_none` produces no call node,
-        # so no CALLS edge can ever land on them (django WhereNode.
-        # _output_field_or_none, Expression._constructor_signature). The same
-        # invisible-invocation argument as dunders: roots, not dead code.
-        "property",
-        "cached_property",
-        "classproperty",
-        "hybrid_property",
+        *PROPERTY_DECORATORS,
         "setter",
         "deleter",
         # Registration idioms whose handler the framework or the interpreter

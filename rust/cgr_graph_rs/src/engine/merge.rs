@@ -14,6 +14,8 @@
 //!   with the module extension removed, a compound one (`.d.ts`) whole,
 //!   joined by dots. A package's `__init__.py` and `__init__.pyi`, and a
 //!   Rust `mod.rs`, take their folder's name.
+//! - **A script**, a file without an extension, is `script` below its name,
+//!   so `tool` leaves `proj.tool` to `tool.py`.
 //! - **A notebook** keeps its extension (`proj.analysis.ipynb`, #2480).
 //! - **A same-stem file of another language family on disk** makes both
 //!   keep their extensions (#2586).
@@ -74,6 +76,8 @@ pub use registry::{Held, Label, Registered, Registry};
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`), and before an
 /// extension.
 const DOT: char = '.';
+/// The last part of a script's name (`cs.SCRIPT_MODULE_SEGMENT`).
+const SCRIPT_SEGMENT: &str = "script";
 /// Between the parts of a path from the root.
 const SLASH: &str = "/";
 
@@ -95,11 +99,14 @@ pub struct Definition {
 }
 
 /// A class's parents, in declaration order, by the class's place in the
-/// file's definitions.
+/// file's definitions. `append` marks a TypeScript class or interface that
+/// shares its name with the other (issue #2520): its parents add to what
+/// the name already held, where any other declaration's replace them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parents {
     pub definition: usize,
     pub parents: Vec<String>,
+    pub append: bool,
 }
 
 /// A type a file defines, by its place in the file's definitions, and the
@@ -137,11 +144,12 @@ pub struct FileSummary {
     /// the file defines, in the order pass 2 registers them. The first
     /// registration takes the plain name, later ones `@line`, then
     /// `@line_col`, across files with an `_10000·k` slot; the label is
-    /// last-wins. (TypeScript's type-and-value twins join with TypeScript.)
+    /// last-wins. (TypeScript's type-and-value twins register through
+    /// `Registry::register_js_ts`, in JS/TS's own fold, `js_ts::fold`.)
     pub definitions: Vec<Definition>,
     /// Each class's parents, in declaration order: the last assignment
-    /// wins. (A TypeScript class and interface of one name, whose parents
-    /// append, join with TypeScript.)
+    /// wins, but for a TypeScript class and interface of one name, whose
+    /// parents append (`Parents::append`).
     pub parents: Vec<Parents>,
     /// The file's imports, by local name: last-wins per module and local
     /// name. The Scala and Rust cross-file passes are their languages' own.
@@ -228,7 +236,11 @@ impl ProjectIndex {
         }
         for parents in summary.parents {
             if let Some(class_qn) = names.get(parents.definition) {
-                self.parents.insert(class_qn.clone(), parents.parents);
+                let held = self.parents.entry(class_qn.clone()).or_default();
+                if !parents.append {
+                    held.clear();
+                }
+                held.extend(parents.parents);
             }
         }
         for location in summary.type_locations {
@@ -346,6 +358,11 @@ impl NamingRules {
         for part in file.folders.iter().copied().chain(stem) {
             qn.push(DOT);
             qn.push_str(part);
+        }
+        // A script without an extension leaves the bare name to `tool.py`.
+        if stem.is_some() && suffix(file.name, dot_suffix).is_empty() {
+            qn.push(DOT);
+            qn.push_str(SCRIPT_SEGMENT);
         }
         qn
     }
@@ -489,7 +506,10 @@ impl Engine {
             let qn = match index.modules.get(&candidate) {
                 Some(claimed) if claimed.path != summary.path => {
                     let name = FilePath::new(&summary.path).name;
-                    let last = suffix(name, inputs.dot_suffix).trim_start_matches(DOT);
+                    let last = match suffix(name, inputs.dot_suffix).trim_start_matches(DOT) {
+                        "" => SCRIPT_SEGMENT,
+                        own => own,
+                    };
                     format!("{candidate}{DOT}{last}")
                 }
                 _ => candidate,

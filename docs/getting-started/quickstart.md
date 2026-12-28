@@ -51,41 +51,21 @@ The system automatically detects and processes files for all supported languages
 
 ## Step 2: Query the Codebase
 
-Start the interactive RAG CLI:
+Run deterministic graph queries from the CLI (no LLM required):
 
 ```bash
-cgr start --repo-path /path/to/your/repo
+cgr graph resolve User --repo-path /path/to/your/repo
+cgr graph callers User.rename --repo-path /path/to/your/repo
+cgr context User.rename --repo-path /path/to/your/repo
 ```
 
-**Specify custom models:**
+Or connect an MCP client such as Claude Code to query and edit the codebase over MCP:
 
 ```bash
-cgr start --repo-path /path/to/your/repo \
-  --orchestrator ollama:qwen2.5-coder \
-  --cypher ollama:qwen2.5-coder
+cgr mcp-server
 ```
 
-```bash
-cgr start --repo-path /path/to/your/repo \
-  --orchestrator google:gemini-3.6-flash \
-  --cypher google:gemini-3.5-flash-lite
-```
-
-In this [interactive session](../guide/interactive-querying.md), the question
-names the file to inspect. Press **Ctrl+J** or **Ctrl+E** to submit it.
-
-![A local model reads user.py and identifies User.rename as the method that changes a name](../assets/demos/interactive-querying.gif)
-
-**Example queries:**
-
-- "Show me all classes that contain 'user' in their name"
-- "Find functions related to database operations"
-- "What methods does the User class have?"
-- "Show me functions that handle authentication"
-- "List all TypeScript components"
-- "Find Rust structs and their methods"
-- "Add logging to all database connection functions"
-- "Refactor the User class to use dependency injection"
+See the [MCP Server](../guide/mcp-server.md) guide for client configuration.
 
 ## Step 3: Export Graph Data
 
@@ -125,7 +105,6 @@ for func in functions[:5]:
 ## What Next?
 
 - [CLI Reference](../guide/cli-reference.md) for all available commands
-- [Interactive Querying](../guide/interactive-querying.md) for query examples
-- [Code Optimisation](../guide/code-optimization.md) for AI-powered improvements
-- [MCP Server](../guide/mcp-server.md) for Claude Code integration
+- [MCP Server](../guide/mcp-server.md) for Claude Code and MCP client integration
+- [Dead Code Detection](../guide/dead-code.md) and [Duplicate Code Detection](../guide/duplicates.md)
 - [Python SDK](../sdk/overview.md) for programmatic access

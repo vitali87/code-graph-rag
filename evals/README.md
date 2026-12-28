@@ -235,6 +235,53 @@ benchmark-table row. Measurement mechanics (graph-size accounting, JSON hop,
 row formatting, full-SHA pinning) are pinned by
 `codebase_rag/tests/test_indexing_bench.py`.
 
+## Performance suite — large pinned repositories
+
+Times two cgr installs against each other on large public repositories, pinned
+to exact commits in `evals/performance_repos.json`. Between them they hold
+every language cgr indexes. Each repository goes through what a user waits
+for, run by the `cgr` command itself on the embedded graph, without
+embeddings:
+
+| Stage | What runs |
+|---|---|
+| index | a first sync into an empty graph |
+| sync | a second sync with nothing to do |
+| query | `cgr graph tests-reaching` on the most called function |
+
+The two installs run on the same machine and take turns, and the report
+compares each side's least CPU time and highest memory over two rounds, or one
+when an index takes over ten minutes. A sync or query under ten seconds is timed
+three times a round. It fails when:
+
+- the two graphs are not the same, line for line, so a speedup that loses part
+  of the graph does not pass for one;
+- nothing was indexed of a language a repository is there for, as happens
+  without that language's grammar;
+- a command exits with an error, runs past the limit, or leaves no result.
+
+A slowdown does not fail it. A change over 10% either way is marked in the
+table; less is within what two runs of the same code differ by.
+
+```bash
+# one install, some repositories
+uv run python -m evals.performance run rails tokio
+# main against a change
+uv run python -m evals.performance run rails tokio \
+    --cgr base=../main/.venv/bin/cgr --cgr head=.venv/bin/cgr
+```
+
+Without names, `run` takes a whole tier. `--tier standard`, the default, is
+what every performance pull request runs (`.github/workflows/performance.yml`:
+a `perf` title or the `performance` label). `--tier large` holds the ones that
+take too long for that, the Linux kernel among them; it runs weekly, against
+`main` as it was a week before, and on request. The checkouts are kept in
+`~/.cache/cgr-performance-repos` and take several gigabytes for a tier.
+
+To add a repository, give it its release's commit, the languages it is there
+for and a tier. `codebase_rag/tests/test_performance_suite.py` fails when a
+language has no repository in the `standard` tier.
+
 ## Incremental update — incremental vs clean re-index
 
 Answers a correctness question the other layers cannot: after cgr re-indexes only
@@ -313,48 +360,24 @@ internal/external misclassification (the shape of
 uv run python -m evals.import_resolution --target codebase_rag
 ```
 
-**Language scope: Python only** (issue #1190). The oracle walks `.py` files via
-`_iter_py_files` and parses with the stdlib `ast`; there is no `--language` flag.
-No other language has resolved `IMPORTS` graded against ground truth, so the
-score here says nothing about import classification in any other language.
+The default is Python. Use `--language typescript`, `java`, `csharp` or
+`go` for [compiler-resolved dependencies](#compiler-resolved-edges). The
+language-specific runs share the output filenames. Give each a separate
+`--out-dir` to keep several reports.
 
 The comparison unit is `(importing_file, top_level_package, is_external)`. Both
 sides reduce an import to its top-level package name the same way (`import
 numpy.linalg` and `from numpy import x` both reduce to `numpy`), and both decide
 internal versus external by whether that top level is the project package, so the
-oracle is independent of cgr's own resolver. cgr models an external import as a
-`Module` node flagged `is_external=True` linked by `IMPORTS` (it does not emit
-`ExternalPackage`/`DEPENDS_ON_EXTERNAL` for code-level imports), so the eval reads
-the flag off each `IMPORTS` target. `from __future__ import ...` is a compiler
-directive rather than a dependency and is excluded on both sides (a calibration
-the tests pin). Writes `evals/results/imports_scores.csv` and
-`evals/results/imports_diff.json`; the oracle and the misclassification signal
-are pinned by `codebase_rag/tests/test_import_resolution_eval.py`.
+oracle is independent of cgr's own resolver. CGR links an external import
+to an `ExternalModule`. The eval excludes `from __future__` directives
+and writes `imports_scores.csv` and `imports_diff.json`.
 
-**What the two rows measure, at different granularities.** The reduction reads as
-informative from the external side, where top-level names separate `numpy` from
-`os`, and it does not carry over: an internal import's top level *is* the project
-package, by the same expression that decides externality. So every first-party
-import from one file collapses to a single dep, and `imports/internal` measures
-which files import something internal rather than which module they import. A
-graph resolving `proj.alpha` to the wrong first-party module scores identically.
-That is deliberate, since resolved internal targets are graded by file in the
-structural L1 above and keying them here would fold resolution accuracy back into
-the misclassification signal this eval exists to isolate. It is stated because a
-`1.0` on that row is narrower than the label suggests, and pinned by
-`test_every_internal_import_from_one_file_collapses_to_one_dep`.
-
-The external key is the **first import-path component**, which matters before this
-eval is generalised (issue #1190). That component usually coincides with the
-distribution in this repository's dependencies, which is what makes the external
-row informative here. It is not guaranteed to: under a shared namespace package
-`import google.protobuf` and `import google.cloud.storage` both reduce to
-`google`, so two distributions become one dep, and `azure.*` behaves the same
-way. Java package paths break the same way as a rule rather than as an
-exception, with `com.fasterxml.jackson` and `com.google.common` both reducing to
-`com`. The difference is degree, not kind, so extending this eval to another
-language needs a different external-side unit. The external row, not the
-internal one, is what breaks first.
+All first-party imports in a file collapse to one dependency. This measures
+whether the file imports anything internal. Structural L1 grades resolution
+to the correct internal file. External imports under a shared top-level
+namespace also collapse, so `google.protobuf` and `google.cloud.storage`
+count once per importing file.
 
 ## Inheritance — resolved INHERITS and OVERRIDES
 
@@ -371,9 +394,9 @@ uv run python -m evals.inheritance --target repo --language csharp    # Roslyn
 uv run python -m evals.inheritance --target repo --language typescript  # tsc
 ```
 
-**Language scope, and why the numbers are not comparable across it** (issue
- #1190). Each arm grades a different unit, so each writes its own row label and a
-1.0 in one is not a 1.0 in another:
+Add `--resolved` for [qualified targets and overrides](#compiler-resolved-edges)
+in Java, C# or TypeScript. Use `--language go` for interface satisfaction and
+method implementations. The existing commands above keep their original units.
 
 | `--language` | oracle | row label | unit graded | OVERRIDES |
 |---|---|---|---|---|
@@ -383,21 +406,16 @@ uv run python -m evals.inheritance --target repo --language typescript  # tsc
 | `csharp` | Roslyn | `supertypes(simple-name)` | base class + interfaces, by **simple name** | not adjudicated |
 | `typescript` | tsc | `supertypes(simple-name)` | `extends` + `implements`, by **simple name**; an interface's `extends` counts as inheritance | not adjudicated |
 
-Only the Python arm grades a *resolved qualified name*, which is the strictest
-unit; the compiler-backed arms compare simple names, so they cannot catch a base
-resolved to the wrong same-named class in another module. The four non-Python
-arms adjudicate no `OVERRIDES` at all, and `_prf` omits the row rather than
-scoring a category the oracle cannot decide — so an absent OVERRIDES row means
-"not measured", never "nothing found".
+The simple-name comparisons cannot distinguish same-named bases in
+different files. The resolved mode can. An omitted row has no grade.
 
 Each arm **refuses to run** without its oracle rather than grading nothing: no
 `javac`, no libclang, no `dotnet`, or (for C++) no usable `compile_commands.json`
 exits non-zero. An ungraded target must not report as a clean empty result.
 
-The oracle resolves a base only when it is unambiguous: defined in the same module
-or imported via `from <first-party> import <Base>`. Attribute bases (`pkg.Base`),
-star-imported, and external bases are skipped and counted, never guessed. Two
-deliberate scope limits keep the oracle honest rather than noisy:
+The Python oracle resolves a base defined in the same module or imported
+via `from <first-party> import <Base>`. Attribute bases, star imports and
+external bases are skipped and counted. Two more limits apply in Python.
 
 - **INHERITS** is graded only for top-level classes (the universe the oracle
   enumerates); cgr edges whose subclass is a class nested inside a function are
@@ -408,8 +426,90 @@ deliberate scope limits keep the oracle honest rather than noisy:
   oracle does not model.
 
 Writes `evals/results/inheritance_scores.csv` and
-`evals/results/inheritance_diff.json`; pinned by
-`codebase_rag/tests/test_inheritance_eval.py`.
+`evals/results/inheritance_diff.json`.
+
+## Compiler-resolved edges
+
+Use `evals.resolved_edges` on a compilable source project. Each run writes
+`resolved_<language>_scores.csv` and `resolved_<language>_diff.json`. The
+CSV reports precision, recall and F1. The JSON lists every missing and extra
+edge. An empty comparison has no row. A failed compiler run exits nonzero
+before writing a report. The log gives the selected and covered file counts,
+declarations matched to graph nodes, and number of eligible flow scopes.
+
+```bash
+export TS_FRONTEND=typescript JAVA_FRONTEND=javac
+export CSHARP_FRONTEND=roslyn GO_FRONTEND=gotypes
+for lang in typescript java csharp go; do
+  uv run python -m evals.resolved_edges --language "$lang" \
+    --target "evals/resolved_corpus/$lang" --project-name sample
+done
+```
+
+The compiler readers use their own symbol tables. Only the measured graph
+uses CGR's frontend settings. Set `TS_FRONTEND=treesitter` to compare the
+TypeScript syntax path, for example. Use the same project name across runs.
+A project named `java` can mask `java.*` imports.
+
+| Language | Compiler input | Dependency unit |
+|---|---|---|
+| TypeScript | [TypeScript checker](https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API), Node and npm. Uses the root tsconfig if present. | Local declaration file, including checked-in ambient declarations, or full external specifier. CGR spells slashes as dots, so those spellings coalesce. |
+| Java | [JDK compiler](https://docs.oracle.com/en/java/javase/21/docs/api/java.compiler/javax/tools/JavaCompiler.html) on JDK 17+, JDK and source types, annotation processing disabled. | Imported type's file or the complete external package. Static and nested imports may have a more specific graph target. |
+| C# | .NET 10 SDK and Roslyn. One compilation against runtime assemblies, no project build or generated usings. | Each source file declaring the imported namespace or type, or its full external name. |
+| Go | Go 1.27.2+, one module with a root `go.mod`. Install dependencies first. The reader uses the host build selection, no tests or cgo, and offline module lookup for the target. | Package directory within the module or full external import path. |
+
+All dependencies include the importing file and internal/external flag.
+The TypeScript fixture has both a local ambient declaration and an external
+type root in the sibling `typings` directory. A bare specifier alone cannot
+distinguish the two.
+
+### What gets credit
+
+- A qualified call is a distinct ordered pair of first-party declarations.
+  The compiler supplies each qualified name and declaration location.
+  CGR nodes join by file, line and name. Same-line duplicates also require
+  an exact UTF-8 start column. A wrong overload loses recall and precision.
+  A call to an overloaded TypeScript function is one to its implementation,
+  the only node the graph has for it. A call inside an anonymous function
+  counts for the declaration around it, as in the graph.
+  Repeated calls count once. Edges to targets outside the compiler
+  declaration set are outside the comparison.
+- Direct bases retain the compiler's `INHERITS` or `IMPLEMENTS` relationship.
+  Overrides include declared implementations of interface methods.
+  Go grades interface satisfaction for local concrete named types, including
+  pointer method sets, against local nonempty method-set interfaces.
+  Generic types and empty interfaces are excluded. Struct embedding by
+  itself earns no credit.
+- The `env-stdout` row checks each method independently, including negative
+  examples. It covers constant environment keys passed to standard output.
+  C# uses [Roslyn region analysis](https://learn.microsoft.com/en-us/dotnet/api/microsoft.codeanalysis.csharp.csharpextensions.analyzedataflow)
+  for single-assignment locals in straight-line bodies. Go follows
+  [SSA](https://pkg.go.dev/golang.org/x/tools/go/ssa/ssautil) operands and
+  variadic argument stores in single-block functions. Unmodelled expressions
+  and, in Go, calls other than `os.Getenv`, `fmt.Print`, `fmt.Println` and
+  `fmt.Printf` skip the affected scope. Only resource flows to stdout are graded here.
+
+### Fixture results
+
+Each cell gives precision / recall with the compiler frontends enabled.
+A dash means the metric has no labelled examples for that language.
+These are small calibration projects. They do not estimate performance
+on arbitrary repositories.
+
+| Fixture | Imports | Bases or satisfaction | Overrides | Qualified calls | ENV to stdout |
+|---|---|---|---|---|---|
+| TypeScript | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | — |
+| Java | 1 / 1 | 0 / 0 | 0 / 0 | 1 / 1 | — |
+| C# | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+| Go | 1 / 0.6667 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+
+The Java graph missed `Child`'s base and its override. The Go graph
+missed the package import from `main.go` to `lib`. The TypeScript syntax
+path classified the local ambient import as external, yielding 0.6667
+for both precision and recall. The Python classification and inheritance
+results above retain their separate corpus and units. Run the commands above
+to write raw counts and individual mismatches for each fixture to
+`evals/results/`, or set `--out-dir` to save them elsewhere.
 
 ## Instantiation — file-level INSTANTIATES
 
@@ -1019,6 +1119,25 @@ The remaining tail is documented, not scoped away:
   frontend for parse fidelity but needs its own call-edge recall work before it is a
   drop-in improvement.
 
+## Multi-language retrieval (Dart) — Dart CALLS vs `package:analyzer`
+
+Install Dart SDK 3.11 or later. From the repository root, run
+
+```bash
+uv run python -m evals.dart_retrieval --target /path/to/app --out-dir /tmp/dart-eval
+```
+
+The [Dart analyzer](../docs/architecture/language-frontends.md#dart) provides
+declarations, owners, bases and resolved calls for the oracle. The measured
+graph always uses `DART_FRONTEND=treesitter` to keep this comparison
+independent. Only analyzer-covered files and first-party declarations enter
+the score. It counts distinct pairs of caller file and simple callee name.
+Overloads and repeated calls in the same file can therefore collapse.
+
+On the pinned Equatable reference with Dart 3.14.4, 12 covered files yielded
+55 true positives, two false positives and one missed call (F1 0.9735).
+See `dart_retrieval_scores.csv` in the output directory for the local result.
+
 ## Multi-language retrieval (Scala) — Scala CALLS vs `scalameta`
 
 The same harness applied to Scala: for each first-party Scala `def`, which files
@@ -1257,46 +1376,125 @@ uv run python -m evals.csharp_l1 --target /path/to/csharp/repo --project-name my
 
 Validated on `App-vNext/Polly` (~6,550 nodes): nodes/DEFINES/DEFINES_METHOD 0.9998, INHERITS and IMPLEMENTS exact 1.0 (224 and 147 edges, same-scope arity pairs included per #764), spans 0.9997. The residual is exactly the documented preprocessor-split artifact.
 
-## FLOWS_TO — hand-labelled corpus (ground truth stage 1)
+## Messaging evidence
 
-Nothing graded `FLOWS_TO` before this (issue #1190): the newest and subtlest
-edge type had zero ground truth. Stage 1 is a small per-language corpus in
-`evals/flows_corpus/` where every source->sink flow AND every deliberate
-non-flow was labelled by hand in `expected.json`; each language directory is
-indexed as its own repo and the emitted `(source_resource, sink_resource,
-kind)` triples are scored precision/recall against the labels.
+Run `uv run --extra treesitter-full python -m evals.messaging`. The runner
+checks out the pinned [Spring Kafka services](https://github.com/piomin/sample-spring-kafka-microservices/tree/dd5586f826131b9bf3eedc801cdc15e958dc4f79)
+and [Flask Celery app](https://github.com/miguelgrinberg/flask-celery-example/tree/76f785ebe6a049e873a8c28b4f25686b64c4fa55)
+and indexes production Java and Python sources in temporary SQLite graphs.
+It does not run the applications. Only pass `--cache` a disposable directory.
+The checkout helper resets a dirty pin.
+
+The manual labels in `evals/messaging.py` record topic identities and
+publish and consume sites by project, filename and expression start line.
+Every pair on the same labelled destination is an expected delivery.
+The output lists missing and spurious answers alongside precision and recall.
+The full apps contain five topics and fourteen pairs. Separate views of each
+Spring service give six positive unmatched cases across the three views.
+`dead_false_positive_rate` divides matched destinations reported dead by
+all matched destinations. It is null for a view with no matched destination.
+The samples measure these client patterns and do not estimate coverage for
+other brokers.
+
+## Deployment evidence
+
+Run `uv run --extra treesitter-full python -m evals.deployment` for two
+pinned multi-service examples. The optional `--cache` directory must be
+disposable. The runner indexes the manifests in a fresh SQLite graph, then
+the selected service entry files. It needs the JavaScript grammar and
+does not build containers or install application dependencies.
+
+| Sample | Configuration links | Host mappings | Missing definitions |
+| --- | ---: | ---: | ---: |
+| [Kubernetes_demo](https://github.com/BalaAnbalagan/Kubernetes_demo/tree/21a626cc9694306dc23ded5b67c652c765941924) | 8/8 | 25/25 | 0 |
+| [cicd-microservices-k8s-demo](https://github.com/jackpac2/cicd-microservices-k8s-demo/tree/f0edb2410f9725559e482efe57b1e8216ab53681) | 4/4 | 15/15 | 8/8 |
+
+Compare definition paths, consuming projects and variable names with the
+hand-labelled set in `evals/deployment.py`. Host labels include the Compose
+name, the Kubernetes short name and three DNS spellings per service.
+Unresolved labels use the environment, project and name. No labelled
+definition was flagged as missing in either sample. The JavaScript sample's
+eight missing definitions include code with fallbacks. This measures
+manifest coverage on two small samples. It cannot establish that an
+application will start or that a cluster allows a connection.
+
+## Database column access
+
+```bash
+uv run --extra treesitter-full python -m evals.database_schema --repeats 5
+```
+
+This opt-in evaluation fetches pinned revisions of
+[django/djangoproject.com](https://github.com/django/djangoproject.com/tree/0c26fcc1ca92eca7fa629f97673a214060b7623a/blog)
+and [yildizmy/pet-clinic](https://github.com/yildizmy/pet-clinic/tree/24df86d10743445a745cbed88fe73789a317e189/backend/src/main).
+The inputs are Python sources under `blog/` and Java and Flyway SQL under
+`backend/src/main/`. No application build, database or credentials are needed.
+By default the checkouts are temporary. A dedicated disposable `--cache`
+can be reused. The indexing harness resets these checkouts to their pins.
+
+The labels in `database_schema.py` cover `blog/models.py` and four Java
+services (`Auth`, `Pet`, `Type` and `User`). Each observed read or write in a
+labelled file must match its path, line and physical table and column.
+Occurrences of the same access on one source line count once. The oracle
+counts explicit fields, query filters, sort keys and getters or setters.
+Implicit persistence, DTO properties, join-table collections and repository
+method names are outside the oracle. The JSON includes precision, recall,
+missed sites and extra sites separately for each relationship.
+
+Each timed pair builds a fresh SQLite graph with defaults and with
+`+schema`, alternating the order after an untimed warmup pair. Times
+include parsing, resolution and graph writes. Fetching the sources, loading
+the parsers and querying the result are outside the timer. The delta
+compares medians on the same machine.
+
+## Definition coverage across tiers
+
+```bash
+uv run python -m evals.definition_coverage
+uv run python -m evals.ruby_l1 --target /path/to/ruby/project
+```
+
+The first command indexes [hand-labelled cases](definition_cases/) and
+compares label, name and one-based line for each declaration or heading.
+It writes `definition_scores.csv` and `definition_diff.json`. Two examples
+per catalog entry make coverage easy to inspect. Missing optional parsers
+are reported and omitted. Add a TOML file in that directory for each new language. Each table name
+must match the display name in the catalog.
+
+For Ruby, use the ast-grep extra plus Node and npm. The second command runs
+Prism against a Ruby project, including containment and spans. Its scores
+cover classes, methods and functions, excluding Ruby modules. The Dart call
+evaluation uses the official analyzer and a syntax-only graph as described
+in [Dart retrieval](#multi-language-retrieval-dart--dart-calls-vs-packageanalyzer).
+
+## FLOWS_TO — hand-labelled corpus
 
 ```bash
 uv run python -m evals.flow_ground_truth
 ```
 
-Writes `evals/results/flows.csv`. Guarded by `test_eval_flows.py`
-(precision == recall == 1.0 per language). The corpus is deliberately small so
-the labels stay reviewable; compiler-generated ground truth at scale (Roslyn
-`AnalyzeDataFlow`, `go/ssa` def-use) is the staged follow-up tracked in #1190.
-It caught two real defects on its first run: the Scala descriptor's
-`subscript_type` mis-wiring (zero Scala `FLOWS_TO`) and the Python deep
-walk's `os.environ[...]` subscript-source gap.
-
-Current corpus scope: Python (deep walk), JavaScript, Go, Java, Scala (lean
-walk), Dart (leaf path) — one ENV -> STDOUT flow plus one labelled non-flow
-each.
+The six fixtures in `evals/flows_corpus` each have a positive environment to
+stdout flow and a negative case. The Python relay also checks the callee's
+return edge, argument slot `arg:1` and the resulting resource flow.
+`expected.json` lists the source, sink, kind and optional `via` value.
+`evals/results/flows.csv` records the per-language precision and recall.
+The separate [compiler evaluation](#compiler-resolved-edges) adds a
+method-scoped comparison for Go and C#.
 
 ## Per-metric language scope
 
-A 1.0 in the tables below must never be read wider than it was measured.
-The measurement scope of each metric family:
-
-| Metric family | Languages measured | Ground truth |
+| Metric | Languages | Ground truth |
 |---|---|---|
-| L1 structure (definitions/containment) | Python, Go, Rust, TS, JS, Java, Lua, PHP, C#, C, C++, Scala | native AST oracles (`evals/oracles/`, Python: stdlib `ast`) |
-| Import resolution (internal/external, 1.0/1.0) | Python only | stdlib `ast` |
-| Inheritance / overrides (resolved, 1.0/1.0) | Python only | stdlib `ast` + MRO |
-| Module-call attribution (L2) | Python only | stdlib `ast` import-time model |
-| CALLS retrieval (file-level, simple-name, first-party) | Go, Rust, Java, TS, JS, PHP, Lua, C, C++, Scala, C# | per-language compiler/parser oracles |
-| Instantiation (file-level) | Python only | stdlib `ast` |
-| FLOWS_TO (stage-1 corpus) | Python, JS, Go, Java, Scala, Dart | hand-labelled `flows_corpus` |
-| No oracle yet | Dart (beyond flows corpus), Ruby | tracked in #1190 |
+| Definition examples | All installed catalog entries | Hand-labelled declarations and headings |
+| L1 structure | Python, Go, Rust, TS, JS, Java, Lua, PHP, C#, C, C++, Ruby | Native parser or compiler |
+| Top-level import classification | Python | stdlib `ast` and filesystem |
+| Resolved imports, bases, overrides, qualified calls | TypeScript, Java, C#, Go | TypeScript checker, javac, Roslyn, go/types |
+| Resolved inheritance and overrides on the Python corpus | Python | stdlib `ast`, single inheritance for overrides |
+| Simple-name base comparison | Java, C++, C#, TypeScript | Compiler or parser |
+| Module-call attribution and instantiation | Python | stdlib `ast` |
+| File-level call retrieval | Go, Rust, Java, TS, JS, PHP, Lua, C, C++, Scala, C#, Dart | Per-language compiler or parser |
+| Hand-labelled flows | Python, JS, Go, Java, Scala, Dart | Resource pairs and Python relay labels |
+| Method-scoped environment flows | C#, Go | Roslyn and Go SSA |
 
 ## Latest results (target: `codebase_rag`)
 
@@ -1405,7 +1603,7 @@ implementation in a clean pass), which needs full cross-file type context to
 close (see the methodology note above). Tracked under
 [issue #532](https://github.com/vitali87/code-graph-rag/issues/532).
 
-### Import resolution — internal vs external (`uv run python -m evals.import_resolution`)
+### Python import resolution — internal vs external (`uv run python -m evals.import_resolution`)
 
 | category | label | tp | fp | fn | precision | recall | f1 |
 |---|---|---|---|---|---|---|---|
@@ -1419,7 +1617,7 @@ corpus and stands as a regression guard. (The first run reported 247 missing
 externals; investigation showed they were all `from __future__ import ...`, an
 oracle over-count now corrected rather than a cgr bug.)
 
-### Inheritance — resolved INHERITS and OVERRIDES (`uv run python -m evals.inheritance`)
+### Python inheritance — resolved INHERITS and OVERRIDES (`uv run python -m evals.inheritance`)
 
 | category | label | tp | fp | fn | precision | recall | f1 |
 |---|---|---|---|---|---|---|---|
@@ -1450,53 +1648,3 @@ own design: hold one agent and model fixed and vary only the tools (graph tools
 versus grep), then report SWE-bench-style resolved rate over real issues. That
 needs an LLM, a container harness, and many runs, so it is tracked separately
 rather than run inside this deterministic harness.
-
-## Agentic A/B — graph tools vs grep, one model, one agent loop
-
-The end-to-end comparison the README benchmark table is built around
-([issue #1374](https://github.com/vitali87/code-graph-rag/issues/1374)): the
-same model and agent loop answer the same oracle-derived questions twice —
-once with the grep baseline toolset (`execute_shell` + `read_file` +
-`list_directory`), once with that same baseline **plus** cgr's graph tools
-(`query_graph`, `get_function_source`) — so the measured delta is exactly what
-adding cgr as an MCP server buys. One run reports, per condition: mean
-per-question F1 and exact-match rate (graded against the retrieval oracle, no
-LLM judge), wall-clock seconds per question (mean/p50/p95), and tokens per
-question (the graph condition's hidden Cypher-generation model is metered and
-included, so the token comparison is honest).
-
-```bash
-uv run python -m evals.agentic_qa --corpus django --dry-run     # question set only, no model
-uv run python -m evals.agentic_qa --corpus django --reindex     # full A/B (see prerequisites)
-```
-
-Questions are sampled deterministically (seeded) from callables with 2–8
-oracle-known caller files and distinctive names; property getters are excluded
-as unfair to grep. Prerequisites for a live run: an orchestrator model
-(`ORCHESTRATOR_PROVIDER`/`ORCHESTRATOR_MODEL` + API key) and, for the graph
-condition, a Cypher model plus Memgraph up (`cgr daemon up`) with the corpus
-indexed (`--reindex` on first run). Results land in
-`evals/results/agentic_qa.json`. Question generation, grading, and aggregation
-are pinned by `codebase_rag/tests/test_agentic_qa.py`.
-
-## First tool — does the orchestrator ask the graph first?
-
-Recorded interactive sessions showed the orchestrator answering structural
-questions ("what calls X?", "how big is this codebase?", "which classes
-inherit from Y?") with `rg`, `ls` and `wc` while one graph query held the
-answer ([issue #2359](https://github.com/vitali87/code-graph-rag/issues/2359)).
-This eval asks those questions of the orchestrator exactly as `cgr start`
-builds it: the same system prompt, tool names, descriptions and schemas, and
-the configured orchestrator model. Each run stops at the first tool call,
-before the tool runs, so nothing executes, nothing asks for approval, and a
-run costs one model request per question. A question passes when that first
-call is `query_graph` or `semantic_search`; the command exits 1 if any does
-not.
-
-```bash
-uv run python -m evals.first_tool --repo-path . --project-name code-graph-rag
-```
-
-Prerequisites: the repository indexed into a running Memgraph and an
-orchestrator model configured as for `cgr start`. The probe and grading are
-pinned by `codebase_rag/tests/test_first_tool_eval.py`.

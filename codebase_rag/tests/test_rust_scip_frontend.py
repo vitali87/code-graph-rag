@@ -114,7 +114,8 @@ def test_cache_key_and_corrupt_index_recovery(
         env: dict[str, str],
         capture_output: bool,
     ) -> None:
-        assert cwd == root and args[:3] == ["rust-analyzer", "scip", "."]
+        assert cwd == root
+        assert args[:3] == ["rust-analyzer", "scip", "."]
         assert Path(env["CARGO_TARGET_DIR"]).is_relative_to(cache)
         assert args[-2] == "--output"
         Path(args[-1]).write_bytes(_output())
@@ -591,3 +592,94 @@ pub fn entry()-> u8 { C.go() + Token.ask() + Created.wow() }
         for n in get_nodes(graph, "Class")
         if n.args[1].get("generated")
     } == {"Token", "Created", "First", "Second"}
+
+
+@pytest.mark.parametrize("name", ["config.toml", "config"])
+@pytest.mark.parametrize("place", ["above", "home"])
+def test_a_cargo_config_outside_the_workspace_is_part_of_its_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str, name: str
+) -> None:
+    # PR #4237 review: an old index was read under new build flags.
+    outer = tmp_path / "outer"
+    root = _repo(outer / "group/proj")
+    home = tmp_path / "cargo"
+    monkeypatch.setenv("CARGO_HOME", str(home))
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    monkeypatch.setattr(rust, "_versions", lambda root=None: ("analyzer", "cargo"))
+    folder = outer / ".cargo" if place == "above" else home
+
+    def state() -> tuple[str, list[str]]:
+        return rust._cache_key(root, {}, ()), rust.rust_fingerprint(root)
+
+    first = state()
+    folder.mkdir()
+    (folder / name).write_text('[build]\nrustflags = ["--cfg", "fast"]\n')
+    second = state()
+    (folder / name).write_text("")
+    third = state()
+    for one, other in ((first, second), (second, third), (first, third)):
+        assert one[0] != other[0]
+        assert one[1] != other[1]
+    assert state() == third
+
+
+@pytest.mark.parametrize(
+    ("name", "counts"),
+    [
+        ("RUSTFLAGS", True),
+        ("CARGO_BUILD_TARGET", True),
+        ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", True),
+        ("CARGO_TARGET_DIR", False),
+        ("CARGO_REGISTRY_TOKEN", False),
+    ],
+)
+def test_the_build_settings_of_the_environment_are_part_of_an_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, counts: bool
+) -> None:
+    root = _repo(tmp_path / "proj")
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    monkeypatch.setattr(rust, "_versions", lambda root=None: ("analyzer", "cargo"))
+    monkeypatch.delenv(name, raising=False)
+    key, fingerprint = rust._cache_key(root, {}, ()), rust.rust_fingerprint(root)
+    monkeypatch.setenv(name, "--cfg fast")
+    assert (rust._cache_key(root, {}, ()) != key) is counts
+    assert (rust.rust_fingerprint(root) != fingerprint) is counts
+    assert not any("fast" in entry for entry in rust.rust_fingerprint(root))
+
+
+_TWO_METHODS = """pub mod a { pub trait A { fn run(&self) -> u8; } }
+pub mod b { pub trait B { fn run(&self) -> u8; } }
+#[derive(Clone)]
+pub struct S<T>(T);
+impl<T> a::A for S<T> { fn run(&self) -> u8 { 1 } }
+impl<T> b::B for S<T> { fn run(&self) -> u8 { 2 } }
+impl S<u8> { pub fn clone(&self) -> u8 { 1 } }
+pub fn own(s: &S<u8>) -> u8 { s.clone() }
+pub fn derived(s: &S<u16>) -> S<u16> { s.clone() }
+pub mod user_a { use super::a::A; pub fn go(s: &super::S<u8>) -> u8 { s.run() } }
+pub mod user_b { use super::b::B; pub fn go(s: &super::S<u8>) -> u8 { s.run() } }
+"""
+
+
+def test_real_same_named_methods_stay_apart(analyzer: Path) -> None:
+    # PR #4237 review: the derived `clone` took the name of the type's own, and
+    # a call bound to one trait's method reached the other's.
+    graph = _graph(_repo(analyzer, _TWO_METHODS))
+    lib = "proj.src.lib"
+    calls = _pairs(graph, "CALLS")
+    assert {
+        (source.removeprefix(f"{lib}."), target.removeprefix(f"{lib}."))
+        for source, target in calls
+    } == {
+        ("own", "S.clone"),
+        ("derived", "S.clone@3"),
+        ("user_a.go", "S.run"),
+        ("user_b.go", "S.run@6"),
+    }
+    methods = {
+        node.args[1]["qualified_name"]: node.args[1].get("generated", False)
+        for node in get_nodes(graph, "Method")
+    }
+    assert methods[f"{lib}.S.clone"] is False
+    assert methods[f"{lib}.S.clone@3"] is True
+    assert (f"{lib}.S", f"{lib}.S.clone@3") in _pairs(graph, "DEFINES_METHOD")

@@ -1,0 +1,12 @@
+> tools/call resolve {"target": "hash_nif"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash_nif/2",
+    "path": "lib/bcrypt/base.ex",
+    "start_line": 60,
+    "end_line": 61
+  }
+]

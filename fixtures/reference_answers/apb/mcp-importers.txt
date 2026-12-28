@@ -1,0 +1,53 @@
+> tools/call importers {"module_qualified_name": "apb.include.apb.typedef"}
+isError: false
+--- text
+[
+  {
+    "module": "apb.src.apb_cdc",
+    "path": "src/apb_cdc.sv",
+    "line": 236,
+    "col": 0,
+    "col_char": 0,
+    "end_line": 236,
+    "end_col": 26,
+    "end_col_char": 26,
+    "alias": null,
+    "imported_name": null
+  },
+  {
+    "module": "apb.src.apb_demux",
+    "path": "src/apb_demux.sv",
+    "line": 61,
+    "col": 0,
+    "col_char": 0,
+    "end_line": 61,
+    "end_col": 26,
+    "end_col_char": 26,
+    "alias": null,
+    "imported_name": null
+  },
+  {
+    "module": "apb.src.apb_err_slv",
+    "path": "src/apb_err_slv.sv",
+    "line": 45,
+    "col": 0,
+    "col_char": 0,
+    "end_line": 45,
+    "end_col": 26,
+    "end_col_char": 26,
+    "alias": null,
+    "imported_name": null
+  },
+  {
+    "module": "apb.src.apb_regs",
+    "path": "src/apb_regs.sv",
+    "line": 199,
+    "col": 0,
+    "col_char": 0,
+    "end_line": 199,
+    "end_col": 26,
+    "end_col_char": 26,
+    "alias": null,
+    "imported_name": null
+  }
+]

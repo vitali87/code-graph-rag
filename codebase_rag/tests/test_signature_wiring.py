@@ -167,9 +167,7 @@ def _registry(repo: Indexed, root_path: str | None = None) -> MCPToolsRegistry:
 
     ingestor.fetch_all = fetch_all
     ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     registry._live_updater = updater
     return registry
 
@@ -283,9 +281,7 @@ def _cold_registry(repo: Indexed) -> MCPToolsRegistry:
     root, store, _updater = repo
     store.list_projects = lambda: [PROJECT]  # type: ignore[attr-defined]
     store.ensure_constraints = lambda: None  # type: ignore[attr-defined]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=store, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=store)
     marked: dict[str, bool] = {}
 
     def persist(project_name: str, incomplete: bool, *, writing: bool = True) -> bool:

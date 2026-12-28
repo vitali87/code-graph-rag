@@ -1,14 +1,10 @@
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
 
-from codebase_rag.tools.file_editor import (
-    FileEditor,
-    create_file_editor_tool,
-)
+from codebase_rag.tools.file_editor import FileEditor
 
 pytestmark = [pytest.mark.anyio]
 
@@ -151,51 +147,3 @@ class TestApplyPatchToFile:
         success = file_editor.apply_patch_to_file(str(test_file), patch_text)
         assert success is True
         assert test_file.read_text(encoding="utf-8") == "Hello Universe"
-
-
-class TestCreateFileEditorTool:
-    async def test_tool_function_replaces_code(
-        self, file_editor: FileEditor, temp_project_root: Path
-    ) -> None:
-        test_file = temp_project_root / "tool_test.py"
-        test_file.write_text("old_code = 1", encoding="utf-8")
-        tool = create_file_editor_tool(file_editor)
-        result = await tool.function(
-            file_path="tool_test.py",
-            target_code="old_code = 1",
-            replacement_code="new_code = 2",
-        )
-        assert "success" in result.lower()
-        assert test_file.read_text(encoding="utf-8") == "new_code = 2"
-
-    async def test_tool_function_returns_failure_message(
-        self, file_editor: FileEditor
-    ) -> None:
-        tool = create_file_editor_tool(file_editor)
-        result = await tool.function(
-            file_path="nonexistent.py",
-            target_code="target",
-            replacement_code="replacement",
-        )
-        assert "failed" in result.lower()
-
-    async def test_concurrent_tool_calls_keep_every_edit(
-        self, file_editor: FileEditor, temp_project_root: Path
-    ) -> None:
-        test_file = temp_project_root / "concurrent.py"
-        test_file.write_text("a = 1\nb = 2\n", encoding="utf-8")
-        tool = create_file_editor_tool(file_editor)
-        results = await asyncio.gather(
-            tool.function(
-                file_path="concurrent.py",
-                target_code="a = 1",
-                replacement_code="a = 10",
-            ),
-            tool.function(
-                file_path="concurrent.py",
-                target_code="b = 2",
-                replacement_code="b = 20",
-            ),
-        )
-        assert all("success" in r.lower() for r in results)
-        assert test_file.read_text(encoding="utf-8") == "a = 10\nb = 20\n"

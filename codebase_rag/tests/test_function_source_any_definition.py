@@ -13,9 +13,7 @@ real MCP server through the SDK's in-memory client.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from mcp import Client
@@ -57,7 +55,7 @@ pytestmark = [pytest.mark.anyio]
 @pytest.fixture
 def repo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
-) -> Iterator[Path]:
+) -> Path:
     # The line ending is written as bytes, so a Windows run indexes the same
     # file as any other: `definition` keeps a file's own endings, and text
     # mode would give it CRLF there. A test asks for CRLF by parametrizing
@@ -83,10 +81,7 @@ def repo(
             project_name=PROJECT,
             skip_embeddings=True,
         ).run(force=True)
-    # The tools under test never generate Cypher; the server only needs a
-    # generator object to build its registry.
-    with patch.object(mcp_server, "LazyCypherGenerator", MagicMock()):
-        yield root
+    return root
 
 
 def _node_id(qualified_name: str) -> int:

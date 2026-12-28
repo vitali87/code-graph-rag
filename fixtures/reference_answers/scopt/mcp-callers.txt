@@ -17,7 +17,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note"
+    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   },
   {
     "label": "Method",
@@ -34,7 +36,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note"
+    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   },
   {
     "label": "Method",
@@ -51,7 +55,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note"
+    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   },
   {
     "label": "Module",
@@ -68,7 +74,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note"
+    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   },
   {
     "label": "Method",
@@ -85,7 +93,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note"
+    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   },
   {
     "label": "Method",
@@ -102,7 +112,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note"
+    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   },
   {
     "label": "Method",
@@ -119,7 +131,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note"
+    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   },
   {
     "label": "Method",
@@ -136,6 +150,8 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note"
+    "through": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.note",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   }
 ]

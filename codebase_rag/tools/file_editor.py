@@ -10,7 +10,6 @@ from typing import BinaryIO
 
 import diff_match_patch
 from loguru import logger
-from pydantic_ai import Tool
 from tree_sitter import Node, Parser
 
 from .. import constants as cs
@@ -24,7 +23,7 @@ from ..parser_loader import load_parsers
 from ..schemas import EditResult
 from ..secure_files import ProjectFiles
 from ..sensitive_paths import is_git_internal
-from ..types_defs import AfterWrite, FunctionMatch
+from ..types_defs import FunctionMatch
 from ..utils.source_encoding import (
     SourceEncodingError,
     decode_for_edit,
@@ -34,7 +33,6 @@ from ..utils.source_encoding import (
     legacy_display_span_to_bytes,
     reconstruct_legacy_bytes,
 )
-from . import tool_descriptions as td
 
 _LINE_BREAK = re.compile(r"\r\n?")
 
@@ -520,31 +518,3 @@ class FileEditor:
             handle.seek(0)
             handle.truncate(0)
             handle.write(encoded)
-
-
-def create_file_editor_tool(
-    file_editor: FileEditor, after_write: AfterWrite | None = None
-) -> Tool:
-    async def replace_code_surgically(
-        file_path: str, target_code: str, replacement_code: str
-    ) -> str:
-        result = await file_editor.replace_code_block_async(
-            file_path, target_code, replacement_code
-        )
-        if not result.success:
-            return te.ToolFailure(
-                result.error_message or cs.MSG_SURGICAL_FAILED.format(path=file_path)
-            )
-        message = cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
-        # The chat session re-ingests what it writes, so its next question
-        # reads the edited code (issue #2916).
-        if after_write is not None:
-            message += await after_write([file_path])
-        return message
-
-    return Tool(
-        function=replace_code_surgically,
-        name=td.AgenticToolName.REPLACE_CODE,
-        description=td.FILE_EDITOR,
-        requires_approval=True,
-    )

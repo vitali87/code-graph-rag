@@ -338,3 +338,164 @@ import {save} from "./helper"
     assert not any(
         target.endswith(".save") for _, target, _, _ in _edges(graph, "CALLS")
     )
+
+
+def _parses(source: str, suffix: str) -> bytes:
+    from codebase_rag.utils.component_source import component_source
+
+    parsers, _ = load_parsers()
+    if "tsx" not in parsers:
+        pytest.skip("TSX grammar required")
+    view = component_source(source.encode(), suffix)
+    root = parsers[cs.SupportedLanguage.TSX].parse(view).root_node
+    assert not root.has_error, view.decode()
+    assert len(view) == len(source.encode())
+    return view
+
+
+@pytest.mark.parametrize(
+    ("head", "shown"),
+    [
+        ("#await load() then value", "load()"),
+        ("#await load() then", "load()"),
+        ("#await load() catch { message }", "load()"),
+        ("#await load({ then: 1 })", "load({ then: 1 })"),
+        ("#each rows() as row", "rows()"),
+        ("#each rows() as { id, name }, index", "rows()"),
+        ("#each (rows() as Row[]) as row", "(rows() as Row[])"),
+        ("#if ready(' then ')", "ready(' then ')"),
+    ],
+)
+def test_a_svelte_block_shows_its_expression_without_its_bindings(
+    head: str, shown: str
+) -> None:
+    # PR #4227 review: `load() then value` is no TypeScript, and the rename
+    # tools refuse a file that does not parse.
+    view = _parses(f"<script>let a = 1</script>\n{{{head}}}<p>x</p>", ".svelte")
+    assert view.split(b"\n")[1].decode().strip(" ;") == shown
+
+
+def test_a_svelte_each_block_shows_its_key() -> None:
+    view = _parses("{#each rows() as row, i (keyOf(row))}<p>x</p>{/each}", ".svelte")
+    assert view.replace(b" ", b"") == b";rows();;keyOf(row);"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        """{{ /"/.test(value) }}""",
+        "{{ value.replace(/[/\"'}]+/g, '') }}",
+        "{{ total / count + ' of ' + items.length / 2 }}",
+        # Text that ends no expression still hides no script.
+        "{{ `open }}",
+        "{{ /* open }}",
+        '<p title="open></p>',
+    ],
+)
+def test_a_template_never_hides_the_script_after_it(template: str) -> None:
+    # PR #4227 review: a quote inside a regular expression opened a string
+    # that ran to the end of the file.
+    from codebase_rag.utils.component_source import component_source
+
+    source = f"<template><p>{template}</p></template>\n<script>\nrun(1)\n</script>\n"
+    view = component_source(source.encode(), ".vue")
+    assert b"\nrun(1)\n" in view
+
+
+def test_an_apostrophe_in_nested_markup_ends_no_expression() -> None:
+    view = _parses(
+        "---\nconst ok = true\n---\n{ok && <p>Don't</p>}\n<b>{after()}</b>", ".astro"
+    )
+    assert b"after()" in view
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        ':class="{ active: isActive(), disabled: isDisabled() }"',
+        ':style="{}" :class="{ a: one(), b: two() }"',
+        '@click="function (event) { save(event) }"',
+        '@click="async function () { await save() }"',
+        'v-for="row in { a: one(), b: two() }"',
+        '@click="a = 1; save()"',
+    ],
+)
+def test_a_vue_binding_stays_the_value_it_is(binding: str) -> None:
+    # PR #4227 review: an object at the start of a statement is a block.
+    _parses(f"<template><p {binding}>{{{{ {{ a: 1, b: 2 }} }}}}</p></template>", ".vue")
+
+
+def test_a_vue_slot_binds_names_instead_of_reading_them() -> None:
+    view = _parses(
+        '<template><List v-slot="{ item: save, index }"><b/></List></template>', ".vue"
+    )
+    assert view.replace(b" ", b"").strip(b";") == b"List"
+
+
+def test_a_conditional_vue_handler_references_both_functions(tmp_path: Path) -> None:
+    graph = _graph(
+        tmp_path,
+        {
+            "helper.ts": _HELPERS + "export function cancel() {}\n",
+            "Home.vue": """<script setup>
+import {save, cancel, ignored} from "./helper"
+</script>
+<template><button @click="ignored ? save : cancel">go</button></template>""",
+        },
+    )
+    assert {
+        target for _, target, line, _ in _edges(graph, "REFERENCES") if line == 4
+    } == {"app.helper.save", "app.helper.cancel"}
+
+
+_VITE = """export default {{
+  resolve: {{ alias: {{ {alias}: path.resolve(__dirname, '{target}') }} }},
+}}"""
+
+
+def test_a_vite_alias_can_name_a_single_file(tmp_path: Path) -> None:
+    # PR #4227 review: a `/` was added to every alias.
+    graph = _graph(
+        tmp_path,
+        {
+            "vite.config.ts": _VITE.format(alias="'@helper'", target="./src/helper.ts"),
+            "src/helper.ts": _HELPERS,
+            "src/App.vue": """<script setup>
+import {save} from "@helper"
+save()
+</script>""",
+        },
+    )
+    assert ("app.src.App.vue", "app.src.helper.save", 3, 0) in _edges(graph, "CALLS")
+
+
+def test_the_nearest_vite_config_alone_sets_the_aliases(tmp_path: Path) -> None:
+    # PR #4227 review: the root's `@` came before the project's own.
+    page = """<script setup>
+import {save} from "@/helper"
+save()
+</script>"""
+    graph = _graph(
+        tmp_path,
+        {
+            "vite.config.ts": _VITE.format(alias="'@'", target="./root-src"),
+            "root-src/helper.ts": _HELPERS,
+            "root-src/App.vue": page,
+            "site/vite.config.ts": _VITE.format(alias="'@'", target="./src"),
+            "site/src/helper.ts": _HELPERS,
+            "site/App.vue": page,
+            # Vite reads the first of its names, and this one sets no alias.
+            "plain/vite.config.js": "export default {}",
+            "plain/vite.config.ts": _VITE.format(alias="'@'", target="./src"),
+            "plain/src/helper.ts": _HELPERS,
+            "plain/App.vue": page,
+        },
+    )
+    assert {
+        (caller, target)
+        for caller, target, _, _ in _edges(graph, "CALLS")
+        if target.endswith(".save")
+    } == {
+        ("app.root-src.App.vue", "app.root-src.helper.save"),
+        ("app.site.App.vue", "app.site.src.helper.save"),
+    }

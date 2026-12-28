@@ -17,7 +17,7 @@ from loguru import logger
 
 from .. import constants as root_cs
 from .. import logs as ls
-from ..config import settings
+from ..config import operator_cgr_home, settings
 from ..graph_dialects import DIALECT_MEMGRAPH
 from ..types_defs import JsonValue
 from . import constants as cs
@@ -444,7 +444,7 @@ class StackManager:
         project_name: str = cs.COMPOSE_PROJECT_NAME,
         services: tuple[str, ...] = cs.CORE_SERVICES,
     ) -> None:
-        self.home = (home or settings.CGR_HOME).expanduser()
+        self.home = home.expanduser() if home else operator_cgr_home()
         # The services this manager starts and checks. A graph backend other
         # than Memgraph uses the stack only for its Qdrant, and every Memgraph
         # check needs the driver such an install need not have.
@@ -1037,7 +1037,10 @@ class StackManager:
         )
 
     def down(self, timeout: float = cs.DEFAULT_DOCKER_TIMEOUT_S) -> None:
-        self._stop_containers("down", timeout)
+        if self.compose_file.exists():
+            self._stop_containers("down", timeout)
+        else:
+            self._stop_labelled(timeout)
 
     def stop(
         self, *services: str, timeout: float = cs.DEFAULT_DOCKER_TIMEOUT_S
@@ -1051,8 +1054,32 @@ class StackManager:
         if shutil.which(cs.DOCKER_BIN) is None:
             raise StackError(cs.ERR_DOCKER_NOT_INSTALLED)
         logger.info(cs.MSG_STOPPING_STACK)
+        self._docker_stopping(self._compose_cmd(command, *services), timeout)
+
+    def _stop_labelled(self, timeout: float) -> None:
+        """Stop the project's containers without a compose file.
+
+        They were started from another CGR_HOME, or the file is gone since.
+        Docker lists them by the project's name. The file they came from is
+        not looked for: it may lie in the analysed repository.
+        """
+        if shutil.which(cs.DOCKER_BIN) is None:
+            return
+        label = cs.COMPOSE_PROJECT_LABEL.format(project=self.project_name)
+        containers = self._docker_stopping(
+            [cs.DOCKER_BIN, "ps", "--quiet", "--filter", label], timeout
+        ).split()
+        if containers:
+            logger.info(cs.MSG_STOPPING_STACK)
+            self._docker_stopping(
+                [cs.DOCKER_BIN, cs.COMPOSE_STOP_COMMAND, *containers], timeout
+            )
+
+    @staticmethod
+    def _docker_stopping(command: list[str], timeout: float) -> str:
+        """The output of a Docker command a stop needs, or StackError."""
         result = subprocess.run(
-            self._compose_cmd(command, *services),
+            command,
             capture_output=True,
             text=True,
             encoding=root_cs.ENCODING_UTF8,
@@ -1065,6 +1092,7 @@ class StackManager:
                     detail=result.stderr.strip() or result.stdout.strip()
                 )
             )
+        return result.stdout
 
     def logs(
         self,
@@ -1086,6 +1114,8 @@ class StackManager:
 
     def restart(self) -> None:
         logger.info(cs.MSG_RESTARTING_STACK)
+        # Before the stop: what `up` cannot start again stays running.
+        self.check_docker()
         self.down()
         self.up()
 

@@ -12,10 +12,10 @@ from codebase_rag import tool_errors as te
 from codebase_rag.config import settings
 from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.mcp.tools import MCPToolsRegistry, _plain_function
+from codebase_rag.mcp.tools import MCPToolsRegistry
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
-from codebase_rag.tools.semantic_search import create_semantic_search_tool
+from codebase_rag.tools.semantic_search import semantic_search_functions
 from codebase_rag.workspaces import WorkspaceConfig, WorkspaceRepo
 
 pytestmark = [pytest.mark.anyio]
@@ -80,7 +80,6 @@ class TestGetFunctionSourceAndSemanticNodeId:
                 reg = MCPToolsRegistry(
                     project_root=str(repo),
                     ingestor=ingestor,
-                    cypher_gen=MagicMock(),
                 )
             names = {s.name for s in reg.get_tool_schemas()}
             assert cs.MCPToolName.SEMANTIC_SEARCH not in names
@@ -118,7 +117,6 @@ class TestGetFunctionSourceAndSemanticNodeId:
             ws_reg = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
                 workspace=ws,
             )
             refused = await ws_reg.get_function_source(
@@ -154,12 +152,11 @@ class TestGetFunctionSourceAndSemanticNodeId:
                 "score": 0.912,
             }
         ]
-        tool = create_semantic_search_tool(MagicMock())
         with patch(
             "codebase_rag.tools.semantic_search.semantic_code_search",
             return_value=fake_results,
         ):
-            output = await _plain_function(tool)(query="verify token")
+            output = await semantic_search_functions(MagicMock(), query="verify token")
         assert "proj.mod.verify" in output
         assert "node_id: 42" in output
 
@@ -167,9 +164,7 @@ class TestGetFunctionSourceAndSemanticNodeId:
 class TestWorkspaceCrashAndFlowTools:
     def test_schemas_advertise_optional_project_parameter(self, tmp_path: Path) -> None:
         (tmp_path / "app.py").write_text("def main(): pass\n", encoding="utf-8")
-        reg = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
+        reg = MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
         schemas = {s.name: s for s in reg.get_tool_schemas()}
         for tool_name in (
             cs.MCPToolName.FLOW_VERDICT,
@@ -240,7 +235,6 @@ class TestWorkspaceCrashAndFlowTools:
             reg_in_pytb = MCPToolsRegistry(
                 project_root=str(pytb),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
                 workspace=ws,
             )
             explained = await reg_in_pytb.explain_traceback(billing_tb)
@@ -267,7 +261,6 @@ class TestWorkspaceCrashAndFlowTools:
             reg_outside = MCPToolsRegistry(
                 project_root=str(outside),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
                 workspace=ws,
             )
             explained_outside = await reg_outside.explain_traceback(billing_tb)
@@ -510,7 +503,6 @@ class TestWorkspaceCrashAndFlowTools:
             reg_outside = MCPToolsRegistry(
                 project_root=str(outside),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
                 workspace=ws,
             )
             secret_tb = (
@@ -538,7 +530,6 @@ class TestWorkspaceCrashAndFlowTools:
             reg_in_svc = MCPToolsRegistry(
                 project_root=str(svc_dir),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
                 workspace=ws,
             )
             api_tb = (

@@ -55,16 +55,23 @@ class FrontendEmitResult:
                 else:
                     sink.ensure_relationship_batch(*fact)
                 continue
-            props = fact.properties
-            sink.ensure_node_batch(fact.label, props)
-            if registry is None or fact.definition_language is None:
-                continue
-            qn = props[cs.KEY_QUALIFIED_NAME]
-            if not isinstance(qn, str):
-                continue
-            registry[qn] = NodeType(fact.label)
-            registry.mark_language(qn, fact.definition_language)
-            if isinstance(path := props.get(cs.KEY_PATH), str):
-                registry.register_source(qn, path)
-            if names is not None and isinstance(name := props.get(cs.KEY_NAME), str):
-                names[name].add(qn)
+            sink.ensure_node_batch(fact.label, fact.properties)
+            if registry is not None:
+                _register(fact, registry, names)
+
+
+def _register(
+    fact: NodeFact,
+    registry: FunctionRegistryTrieProtocol,
+    names: SimpleNameLookup | None,
+) -> None:
+    props = fact.properties
+    qn = props.get(cs.KEY_QUALIFIED_NAME)
+    if fact.definition_language is None or not isinstance(qn, str):
+        return
+    registry[qn] = NodeType(fact.label)
+    registry.mark_language(qn, fact.definition_language)
+    if isinstance(path := props.get(cs.KEY_PATH), str):
+        registry.register_source(qn, path)
+    if names is not None and isinstance(name := props.get(cs.KEY_NAME), str):
+        names[name].add(qn)

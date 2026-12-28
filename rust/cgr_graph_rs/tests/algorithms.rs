@@ -12,14 +12,22 @@ fn sample() -> Graph {
 fn column(records: &[Vec<(&'static str, Value)>], name: &str) -> Vec<Value> {
     records
         .iter()
-        .map(|r| r.iter().find(|(k, _)| *k == name).expect("column").1.clone())
+        .map(|r| {
+            r.iter()
+                .find(|(k, _)| *k == name)
+                .expect("column")
+                .1
+                .clone()
+        })
         .collect()
 }
 
 #[test]
 fn strongly_connected_components_group_the_cycle() {
     let records = scc(&sample());
-    let Value::IdLists(comps) = &records[0][0].1 else { panic!("components") };
+    let Value::IdLists(comps) = &records[0][0].1 else {
+        panic!("components")
+    };
     let mut sizes: Vec<usize> = comps.iter().map(Vec::len).collect();
     sizes.sort_unstable();
     assert_eq!(sizes, vec![1, 1, 2]);
@@ -28,15 +36,24 @@ fn strongly_connected_components_group_the_cycle() {
 #[test]
 fn weak_components_number_by_first_member() {
     let ids = column(&wcc(&sample()), "component_id");
-    assert_eq!(ids, vec![Value::Int(0), Value::Int(0), Value::Int(0), Value::Int(1)]);
+    assert_eq!(
+        ids,
+        vec![Value::Int(0), Value::Int(0), Value::Int(0), Value::Int(1)]
+    );
 }
 
 #[test]
 fn degree_counts_both_ends_by_default() {
     let counts = column(&degree(&sample(), &[]), "degree");
-    assert_eq!(counts, vec![Value::Int(2), Value::Int(3), Value::Int(1), Value::Int(0)]);
+    assert_eq!(
+        counts,
+        vec![Value::Int(2), Value::Int(3), Value::Int(1), Value::Int(0)]
+    );
     let out = column(&degree(&sample(), &[Arg::Text("OUT".into())]), "degree");
-    assert_eq!(out, vec![Value::Int(1), Value::Int(2), Value::Int(0), Value::Int(0)]);
+    assert_eq!(
+        out,
+        vec![Value::Int(1), Value::Int(2), Value::Int(0), Value::Int(0)]
+    );
 }
 
 #[test]
@@ -53,7 +70,10 @@ fn reach_excludes_its_start_even_on_a_cycle() {
 fn betweenness_of_the_middle_of_a_path() {
     let path = Graph::from_edges(vec![1, 2, 3], &[(1, 2), (2, 3)]);
     let scores = column(&betweenness(&path), "betweenness_centrality");
-    assert_eq!(scores, vec![Value::Float(0.0), Value::Float(0.5), Value::Float(0.0)]);
+    assert_eq!(
+        scores,
+        vec![Value::Float(0.0), Value::Float(0.5), Value::Float(0.0)]
+    );
 }
 
 #[test]

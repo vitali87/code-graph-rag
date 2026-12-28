@@ -16,6 +16,8 @@ from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag import index_engine
+from codebase_rag.parsers.ast_grep_tier import ast_grep_importable
+from codebase_rag.utils.path_utils import walk_eligible_files
 
 from . import constants as ec
 from . import logs as ls
@@ -26,9 +28,12 @@ from .cgr_graph import (
     extract_cgr_js_graph,
     extract_cgr_lua_graph,
     extract_cgr_php_graph,
+    extract_cgr_ruby_graph,
     extract_cgr_rust_graph,
     extract_cgr_ts_graph,
+    restrict_to_files,
 )
+from .ignore_rules import ignore_rules
 from .oracle_guard import oracle_unavailable_exits, require_oracle
 from .oracles import (
     csharp_oracle_available,
@@ -50,6 +55,11 @@ from .oracles import (
     rust_available,
     typescript_available,
     typescript_skip_reason,
+)
+from .oracles.ruby_oracle import (
+    ruby_oracle_available,
+    ruby_oracle_skip_reason,
+    run_ruby_oracle,
 )
 from .score import score_structure
 from .structure_report import render, write_outputs
@@ -73,6 +83,26 @@ class L1Spec(NamedTuple):
     scores_filename: str
     diff_filename: str
     skip_reason: Callable[[], str | None] | None = None
+
+
+def _ruby_available() -> bool:
+    return ast_grep_importable() and ruby_oracle_available()
+
+
+def _ruby_skip_reason() -> str | None:
+    if not ast_grep_importable():
+        return ls.RUBY_TIER_MISSING
+    return ruby_oracle_skip_reason()
+
+
+def _ruby_oracle_for_eligible_files(target: Path) -> GraphData:
+    # Prism walks the entire directory. Grade only files the structural tier sees.
+    files = {
+        rel
+        for _, name, rel in walk_eligible_files(target, *ignore_rules(target))
+        if name.endswith(ec.RUBY_SUFFIX)
+    }
+    return restrict_to_files(run_ruby_oracle(target), files)
 
 
 L1_SPECS: dict[str, L1Spec] = {
@@ -181,6 +211,24 @@ L1_SPECS: dict[str, L1Spec] = {
         ec.PHP_SCORES_FILENAME,
         ec.PHP_DIFF_FILENAME,
         php_oracle_skip_reason,
+    ),
+    "ruby": L1Spec(
+        "Ruby",
+        "cgr L1 structure eval (Ruby vs Prism)",
+        ec.GO_DEFAULT_TARGET,
+        _ruby_available,
+        ls.RUBY_ORACLE_MISSING,
+        extract_cgr_ruby_graph,
+        _ruby_oracle_for_eligible_files,
+        ec.NODE_BIN,
+        ec.RUBY_SCORED_NODE_KINDS,
+        ls.RUBY_EXTRACTING_CGR,
+        ls.RUBY_CGR_DONE,
+        ls.RUBY_EXTRACTING_ORACLE,
+        ls.RUBY_ORACLE_DONE,
+        "ruby_scores.csv",
+        "ruby_diff.json",
+        _ruby_skip_reason,
     ),
     "rust": L1Spec(
         "Rust",

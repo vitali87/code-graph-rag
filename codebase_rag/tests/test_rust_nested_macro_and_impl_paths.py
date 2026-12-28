@@ -68,8 +68,8 @@ pub fn run(row: (u8, u8), d: u8) {
 @pytest.mark.parametrize(
     ("target", "name"),
     [
-        ("std::sync::mpsc::Sender<T>", "Sender"),
-        ("&std::sync::mpsc::Sender<T>", "Sender"),
+        ("std::sync::mpsc::Sender<T>", "std.sync.mpsc.Sender"),
+        ("&std::sync::mpsc::Sender<T>", "std.sync.mpsc.Sender"),
         ("Vec<std::sync::mpsc::Sender<T>>", "Vec"),
     ],
 )

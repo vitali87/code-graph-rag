@@ -28,18 +28,22 @@ from ..parser_loader import grammar_installed
 from ..parsers import (
     cpp_frontend,
     csharp_frontend,
+    dart_frontend,
     go_frontend,
     java_frontend,
+    lua_frontend,
     php_frontend,
     py_frontend,
     rust_frontend,
     ts_frontend,
 )
 from ..parsers.ast_grep_tier import (
+    grammar_available,
     structural_tier_config_names,
     structural_tier_languages,
 )
 from ..parsers.document_tier import DOCUMENT_EXTENSIONS, document_tier_available
+from ..parsers.legacy.model import NAMES as LEGACY_READERS
 from ..utils.dependencies import has_ast_grep
 
 
@@ -104,7 +108,7 @@ def _ast_grep_entry(
 ) -> LanguageEntry:
     return LanguageEntry(
         # configs spell the name in lower case (`language: ruby`)
-        name=name[:1].upper() + name[1:],
+        name=LEGACY_READERS.get(name, name[:1].upper() + name[1:]),
         extensions=extensions,
         tier=cs.LanguageTier.AST_GREP,
         support=cs.LanguageSupport.STRUCTURAL,
@@ -133,7 +137,7 @@ def ast_grep_languages() -> list[LanguageEntry]:
         return []
     installed = has_ast_grep()
     return [
-        _ast_grep_entry(name, extensions, installed)
+        _ast_grep_entry(name, extensions, installed and grammar_available(name))
         for name, extensions in languages.items()
     ]
 
@@ -176,6 +180,20 @@ def _frontend_entry[Mode: StrEnum](
     # start javac's two JVMs twice for one answer.
     active = resolve() != disabled
     return FrontendEntry(name, names, shown_setting, active, active)
+
+
+def _semanticdb_entry() -> FrontendEntry:
+    # This frontend reads existing files. No compiler is needed on PATH.
+    root = settings.SCALA_SEMANTICDB_ROOT
+    configured = root is not None
+    status = "set" if configured else "unset"
+    return FrontendEntry(
+        cs.FrontendName.SEMANTICDB,
+        (_display_name(cs.SupportedLanguage.SCALA),),
+        f"{cs.SETTING_SCALA_SEMANTICDB_ROOT}={status}",
+        True,
+        configured,
+    )
 
 
 def frontend_catalog() -> list[FrontendEntry]:
@@ -234,6 +252,25 @@ def frontend_catalog() -> list[FrontendEntry]:
             ts_frontend.resolve_ts_frontend,
             ts_frontend.ts_frontend_available,
         ),
+        _frontend_entry(
+            cs.FrontendName.DART,
+            (cs.SupportedLanguage.DART,),
+            cs.SETTING_DART_FRONTEND,
+            settings.DART_FRONTEND,
+            cs.DartFrontend.TREESITTER,
+            dart_frontend.resolve_dart_frontend,
+            dart_frontend.dart_frontend_available,
+        ),
+        _frontend_entry(
+            cs.FrontendName.LUALS,
+            (cs.SupportedLanguage.LUA,),
+            cs.SETTING_LUA_FRONTEND,
+            settings.LUA_FRONTEND,
+            cs.LuaFrontend.HEURISTIC,
+            lua_frontend.resolve_lua_frontend,
+            lua_frontend.lua_frontend_available,
+        ),
+        _semanticdb_entry(),
         _frontend_entry(
             cs.FrontendName.SCIP,
             (cs.SupportedLanguage.RUST,),
@@ -319,7 +356,7 @@ def languages_table(entries: list[LanguageEntry], width: int) -> Table:
 
     table = _new_table(
         "Supported Languages",
-        "full: definitions, calls and types. structural: modules, functions, classes and imports, no call graph. headings: Markdown sections and links.",
+        "full: definitions, calls and types. structural: modules, functions, classes and imports with limited call coverage. headings: Markdown sections and links.",
     )
     table.add_column(
         cs.LANG_TABLE_COL_LANGUAGE,
@@ -401,7 +438,17 @@ def frontends_table(entries: list[FrontendEntry]) -> Table:
         ("Setting", None),
         ("Active", None),
     ):
-        table.add_column(header, style=style, overflow="fold")
+        # Keep setting names and their values together on an 80-column terminal.
+        # A legacy Windows console takes one cell of it, and two when both
+        # COLUMNS and LINES are set.
+        table.add_column(
+            header,
+            style=style,
+            overflow="fold",
+            min_width=min(_widest(entry.setting for entry in entries), 28)
+            if header == "Setting"
+            else None,
+        )
     for entry in entries:
         toolchain = (
             Text("found", style=cs.Color.GREEN)
@@ -410,7 +457,7 @@ def frontends_table(entries: list[FrontendEntry]) -> Table:
         )
         table.add_row(
             entry.name.value,
-            "JS, TS, TSX"
+            "JS/TS/TSX"
             if entry.name == cs.FrontendName.TYPESCRIPT
             else cs.LANG_TABLE_SEPARATOR.join(entry.languages),
             toolchain,

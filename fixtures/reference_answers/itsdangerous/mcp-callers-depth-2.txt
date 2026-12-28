@@ -83,7 +83,7 @@ isError: false
     "end_col_char": 41,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 2,
     "through": "itsdangerous.src.itsdangerous.signer.Signer.sign"
   },
@@ -100,7 +100,7 @@ isError: false
     "end_col_char": 50,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 2,
     "through": "itsdangerous.src.itsdangerous.signer.Signer.sign"
   },
@@ -117,7 +117,7 @@ isError: false
     "end_col_char": 36,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 2,
     "through": "itsdangerous.src.itsdangerous.signer.Signer.sign"
   }

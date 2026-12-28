@@ -58,6 +58,7 @@ SCALA_UNIT_TYPES = frozenset({"Unit", "scala.Unit", "_root_.scala.Unit"})
 # body, `package a { ... }`, scopes only that body. `package object p`
 # declares members of package `p` itself.
 TS_SCALA_PACKAGE_CLAUSE = "package_clause"
+TS_SCALA_PACKAGE_OBJECT = "package_object"
 TS_SCALA_ENUM_DEFINITION = "enum_definition"
 TS_SCALA_TYPE_DEFINITION = "type_definition"
 TS_SCALA_GIVEN_DEFINITION = "given_definition"
@@ -83,6 +84,7 @@ SCALA_QN_SCOPE_TYPES = frozenset(
         TS_SCALA_OBJECT_DEFINITION,
         TS_SCALA_TRAIT_DEFINITION,
         TS_SCALA_FUNCTION_DEFINITION,
+        TS_SCALA_GIVEN_DEFINITION,
         TS_SCALA_FUNCTION_DECLARATION,
     }
 )
@@ -92,10 +94,13 @@ SCALA_BINDING_DEFINITIONS = frozenset(
 
 SCALA_THIS = "this"
 TS_SCALA_CASE_CLAUSE = "case_clause"
+TS_SCALA_ENUMERATOR = "enumerator"
+TS_SCALA_FOR_EXPRESSION = "for_expression"
 # An auxiliary constructor is a `def this(...)`, registered as a method named
 # `this` on its class; `new C(...)` may run any of them.
 SCALA_AUXILIARY_CONSTRUCTOR = SCALA_THIS
 SCALA_COMPANION_SUFFIX = "$"
+SCALA_GIVEN_KIND = "given"
 SCALA_OBJECT_KIND = "object"
 SCALA_APPLY = "apply"
 SCALA_COMPANION_TYPES = frozenset(

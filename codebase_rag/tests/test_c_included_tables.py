@@ -61,10 +61,12 @@ def _sites(store: MagicMock, source: str, kind: str) -> set[tuple[str, int]]:
     }
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_included_and_inline_commands_reach_the_same_dispatcher(
-    temp_repo: Path, mock_ingestor: MagicMock
+    temp_repo: Path, mock_ingestor: MagicMock, newline: str
 ) -> None:
-    _write(temp_repo, TABLE)
+    for name, content in TABLE.items():
+        (temp_repo / name).write_text(content, encoding="utf-8", newline=newline)
     run_updater(temp_repo, mock_ingestor)
     assert _sites(mock_ingestor, "commands", cs.RelationshipType.REFERENCES) == {
         ("handlers.get", 4),
@@ -276,4 +278,81 @@ void dispatch(struct events *p) { p->run(); }
     run_updater(temp_repo, mock_ingestor)
     assert _sites(mock_ingestor, "events.dispatch", cs.RelationshipType.CALLS) == {
         ("events.start", 7)
+    }
+
+
+@pytest.mark.parametrize(
+    ("define", "used"),
+    [
+        ("#define ROW(skipped, run) {run},", {"real"}),
+        ("#define ROW(skipped, run) {.run = run},", {"real"}),
+        ("#define ROW(first, run) {first}, {run},", {"idle", "real"}),
+        ("#define ROW(...) {__VA_ARGS__},", {"idle", "real"}),
+        ("#define ROW(first, run)", set()),
+    ],
+    ids=["dropped", "designated", "both", "variadic", "empty"],
+)
+def test_a_row_references_the_arguments_its_macro_keeps(
+    temp_repo: Path, mock_ingestor: MagicMock, define: str, used: set[str]
+) -> None:
+    _write(
+        temp_repo,
+        {
+            "table.c": f"""struct Row {{ int (*run)(void); }};
+static int idle(void) {{ return 0; }}
+static int real(void) {{ return 1; }}
+{define}
+static struct Row rows[] = {{
+#include "rows.inc"
+}};
+""",
+            "rows.inc": "ROW(idle, real)\n",
+        },
+    )
+    run_updater(temp_repo, mock_ingestor)
+    assert _sites(mock_ingestor, "table", cs.RelationshipType.REFERENCES) == {
+        (f"table.{name}", 6) for name in used
+    }
+
+
+def test_a_table_inside_a_function_is_that_functions(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        {
+            "table.c": """static int handler(void) { return 1; }
+static int unused(void) {
+    int (*rows[])(void) = {
+#include "rows.inc"
+    };
+    return rows[0]();
+}
+""",
+            "rows.inc": "handler,\n",
+        },
+    )
+    run_updater(temp_repo, mock_ingestor)
+    kind = cs.RelationshipType.REFERENCES
+    assert not _sites(mock_ingestor, "table", kind)
+    assert _sites(mock_ingestor, "table.unused", kind) == {("table.handler", 4)}
+
+
+def test_a_namespaced_backend_is_no_alternative(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        {
+            "main.cpp": """#include "a.cpp"
+#include "b.cpp"
+int run() { return backend(); }
+""",
+            "a.cpp": "static int backend() { return 1; }",
+            "b.cpp": "namespace other { static int backend() { return 2; } }",
+        },
+    )
+    run_updater(temp_repo, mock_ingestor)
+    assert _sites(mock_ingestor, "main.run", cs.RelationshipType.CALLS) == {
+        ("a.backend", 3)
     }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import sys
 import threading
 import time
 import uuid
@@ -15,10 +16,11 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol, Required, TypedDict, cast
 from urllib.parse import urlsplit
 
@@ -34,10 +36,12 @@ from .constants import (
     VECTOR_DIM_SETTINGS,
     VectorStoreBackend,
 )
+from .qdrant_points import load_only_points
 from .sqlite_vectors import (
     SqliteVectorClient,
     SqliteVectorPoint,
     SqliteVectorRow,
+    file_may_hold_project,
     open_sqlite_vector_client,
 )
 from .types_defs import EmbeddingPoint, EmbeddingSymbol
@@ -45,6 +49,7 @@ from .utils.dependencies import (
     has_pymilvus,
     has_qdrant_client,
     has_sqlite_vec,
+    has_torch,
     sqlite_vec_loadable,
 )
 
@@ -190,20 +195,53 @@ def _milvus_uri_shown_to_pymilvus_only_if_a_server() -> Generator[None]:
     pymilvus reads as unset. Empty rather than removed, and when it is not
     set too: the import also loads a `.env` of its own, the working
     directory's or one in a folder above pymilvus's install, which would
-    set it again.
+    set it again. Every variable that load adds is taken out again, as the
+    processes cgr starts would inherit it (see `config.merge_dotenv`).
     """
+    before = frozenset(os.environ)
     uri = os.environ.get(cs.ENV_MILVUS_URI)
-    if uri is not None and urlsplit(uri).scheme in cs.MILVUS_SERVER_URI_SCHEMES:
-        yield
-        return
-    os.environ[cs.ENV_MILVUS_URI] = ""
+    if uri is None or urlsplit(uri).scheme not in cs.MILVUS_SERVER_URI_SCHEMES:
+        os.environ[cs.ENV_MILVUS_URI] = ""
     try:
         yield
     finally:
-        if uri is None:
-            os.environ.pop(cs.ENV_MILVUS_URI, None)
-        else:
+        for name in frozenset(os.environ) - before:
+            del os.environ[name]
+        if uri is not None:
             os.environ[cs.ENV_MILVUS_URI] = uri
+
+
+def _milvus_uri_is_a_lite_file() -> bool:
+    return settings.MILVUS_URI.endswith(cs.MILVUS_LITE_URI_SUFFIX)
+
+
+def _import_milvus_lite_without_faiss_beside_torch() -> None:
+    """Keep faiss out of a macOS process that embeds with torch.
+
+    Milvus Lite runs inside cgr's process and imports faiss, whose macOS
+    wheel ships an OpenMP library of its own, as torch's does. The process
+    dies as soon as both are used: with a segmentation fault once torch
+    computes after faiss was imported, or with "OMP: Error #15" once faiss
+    builds an index after torch computed. Milvus Lite looks for faiss only
+    while it is imported, and without it searches with numpy, exactly and
+    over the same files.
+    """
+    if (
+        sys.platform != cs.PLATFORM_MACOS
+        or not _milvus_uri_is_a_lite_file()
+        or settings.EMBEDDING_PROVIDER != cs.EmbeddingProvider.UNIXCODER
+        or not has_torch()
+        or cs.MODULE_FAISS in sys.modules
+    ):
+        return
+    # None makes the import raise ModuleNotFoundError, as if not installed.
+    sys.modules[cs.MODULE_FAISS] = cast(ModuleType, None)
+    try:
+        # Without Milvus Lite, MilvusClient itself says what to install.
+        with suppress(ImportError):
+            import milvus_lite  # noqa: F401
+    finally:
+        del sys.modules[cs.MODULE_FAISS]
 
 
 def _ensure_milvus() -> None:
@@ -279,6 +317,10 @@ class VectorStore(Protocol):
         top_k: int | None = None,
         project: str | None = None,
     ) -> list[tuple[int, float]]: ...
+
+
+class VectorSearchFailed(RuntimeError):
+    """The vector store could not answer a search."""
 
 
 def close_vector_store_client() -> None:
@@ -358,6 +400,7 @@ def get_qdrant_client(validate: bool = True) -> Any:
             )
             client = client_cls(url=bundled, api_key=None)
         else:
+            load_only_points()
             try:
                 client = client_cls(path=settings.QDRANT_DB_PATH)
             except Exception as e:
@@ -487,6 +530,13 @@ def _ensure_milvus_collection(client: Any, validate: bool = True) -> None:
     if client.has_collection(collection_name=settings.MILVUS_COLLECTION_NAME):
         if validate:
             _validate_milvus_collection(client)
+            if _milvus_uri_is_a_lite_file():
+                # Milvus Lite reopens a file with its collections released,
+                # and answers no search or lookup in a released collection:
+                # vectors stored by an earlier process would never be found.
+                # A server keeps its collections loaded, and may let this
+                # user search them without letting it load them.
+                client.load_collection(collection_name=settings.MILVUS_COLLECTION_NAME)
         return
 
     schema = client.create_schema(auto_id=False, enable_dynamic_field=False)
@@ -559,6 +609,8 @@ def get_milvus_client(validate: bool = True) -> Any:
 
     _ensure_client_backend(VectorStoreBackend.MILVUS)
     if _CLIENT is None:
+        with _LAZY_IMPORT_LOCK:
+            _import_milvus_lite_without_faiss_beside_torch()
         client = client_cls(**_milvus_client_kwargs())
         try:
             _ensure_milvus_collection(client, validate)
@@ -915,33 +967,29 @@ class QdrantVectorStore(VectorStore):
         project: str | None = None,
     ) -> list[tuple[int, float]]:
         effective_top_k = top_k if top_k is not None else settings.QDRANT_TOP_K
-        try:
-            client = get_qdrant_client()
+        client = get_qdrant_client()
 
-            def run_query(limit: int) -> list[tuple[int, float, Any]]:
-                result = client.query_points(
-                    collection_name=settings.QDRANT_COLLECTION_NAME,
-                    query=query_embedding,
-                    limit=limit,
+        def run_query(limit: int) -> list[tuple[int, float, Any]]:
+            result = client.query_points(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                query=query_embedding,
+                limit=limit,
+            )
+            return [
+                (
+                    hit.payload[PAYLOAD_NODE_ID],
+                    hit.score,
+                    hit.payload.get(PAYLOAD_QUALIFIED_NAME),
                 )
-                return [
-                    (
-                        hit.payload[PAYLOAD_NODE_ID],
-                        hit.score,
-                        hit.payload.get(PAYLOAD_QUALIFIED_NAME),
-                    )
-                    for hit in result.points
-                    if hit.payload is not None
-                ]
+                for hit in result.points
+                if hit.payload is not None
+            ]
 
-            if project is None:
-                return [
-                    (node_id, score) for node_id, score, _ in run_query(effective_top_k)
-                ]
-            return _search_project_scoped(run_query, effective_top_k, project)
-        except Exception as e:
-            logger.warning(ls.EMBEDDING_SEARCH_FAILED.format(error=e))
-            return []
+        if project is None:
+            return [
+                (node_id, score) for node_id, score, _ in run_query(effective_top_k)
+            ]
+        return _search_project_scoped(run_query, effective_top_k, project)
 
 
 def _milvus_project_scope(project_name: str) -> str:
@@ -1091,39 +1139,35 @@ class MilvusVectorStore(VectorStore):
         output_fields = (
             [PAYLOAD_NODE_ID, PAYLOAD_QUALIFIED_NAME] if project else [PAYLOAD_NODE_ID]
         )
-        try:
-            client = get_milvus_client()
+        client = get_milvus_client()
 
-            def run_query(limit: int) -> list[tuple[int, float, Any]]:
-                result = client.search(
-                    collection_name=settings.MILVUS_COLLECTION_NAME,
-                    data=[query_embedding],
-                    anns_field=_MILVUS_VECTOR_FIELD,
-                    limit=limit,
-                    output_fields=output_fields,
+        def run_query(limit: int) -> list[tuple[int, float, Any]]:
+            result = client.search(
+                collection_name=settings.MILVUS_COLLECTION_NAME,
+                data=[query_embedding],
+                anns_field=_MILVUS_VECTOR_FIELD,
+                limit=limit,
+                output_fields=output_fields,
+            )
+            if not result:
+                return []
+            return [
+                (
+                    node_id,
+                    _normalize_milvus_score(float(hit.get("distance", 0.0))),
+                    _milvus_hit_qualified_name(cast(dict[str, Any], hit)),
                 )
-                if not result:
-                    return []
-                return [
-                    (
-                        node_id,
-                        _normalize_milvus_score(float(hit.get("distance", 0.0))),
-                        _milvus_hit_qualified_name(cast(dict[str, Any], hit)),
-                    )
-                    for hit in result[0]
-                    if isinstance(
-                        node_id := _milvus_hit_node_id(cast(dict[str, Any], hit)), int
-                    )
-                ]
+                for hit in result[0]
+                if isinstance(
+                    node_id := _milvus_hit_node_id(cast(dict[str, Any], hit)), int
+                )
+            ]
 
-            if project is None:
-                return [
-                    (node_id, score) for node_id, score, _ in run_query(effective_top_k)
-                ]
-            return _search_project_scoped(run_query, effective_top_k, project)
-        except Exception as e:
-            logger.warning(ls.EMBEDDING_SEARCH_FAILED.format(error=e))
-            return []
+        if project is None:
+            return [
+                (node_id, score) for node_id, score, _ in run_query(effective_top_k)
+            ]
+        return _search_project_scoped(run_query, effective_top_k, project)
 
 
 def _milvus_hit_qualified_name(hit: dict[str, Any]) -> str | None:
@@ -1281,23 +1325,19 @@ class SqliteVectorStore(VectorStore):
         project: str | None = None,
     ) -> list[tuple[int, float]]:
         effective_top_k = top_k if top_k is not None else settings.SQLITE_VECTOR_TOP_K
-        try:
-            client = get_sqlite_vector_client()
+        client = get_sqlite_vector_client()
 
-            def run_query(limit: int) -> list[tuple[int, float, str]]:
-                return [
-                    (hit.node_id, _cosine_similarity(hit.distance), hit.qualified_name)
-                    for hit in client.search(query_embedding, limit)
-                ]
+        def run_query(limit: int) -> list[tuple[int, float, str]]:
+            return [
+                (hit.node_id, _cosine_similarity(hit.distance), hit.qualified_name)
+                for hit in client.search(query_embedding, limit)
+            ]
 
-            if project is None:
-                return [
-                    (node_id, score) for node_id, score, _ in run_query(effective_top_k)
-                ]
-            return _search_project_scoped(run_query, effective_top_k, project)
-        except Exception as e:
-            logger.warning(ls.EMBEDDING_SEARCH_FAILED.format(error=e))
-            return []
+        if project is None:
+            return [
+                (node_id, score) for node_id, score, _ in run_query(effective_top_k)
+            ]
+        return _search_project_scoped(run_query, effective_top_k, project)
 
 
 def _configured_vector_dim(backend: VectorStoreBackend) -> int:
@@ -1336,17 +1376,28 @@ def store_embedding_batch(project_name: str, points: Sequence[EmbeddingPoint]) -
     return vector_store.store_embedding_batch(project_name, points)
 
 
+def _unopened_store_may_hold(project_name: str) -> bool:
+    """Whether the store this install has no client for may hold the project.
+
+    A run without the client writes no vectors, but one with it may have:
+    two installs can share a CGR_HOME, and an extra can be dropped on an
+    upgrade. The sqlite file, the default, is read without sqlite-vec, so an
+    install that never embedded anything is not told it left vectors behind.
+    A Qdrant or Milvus store cannot be asked, and is only ever in use because
+    a setting names it.
+    """
+    if _selected_backend() == VectorStoreBackend.SQLITE:
+        return file_may_hold_project(settings.vector_db_file, project_name)
+    return True
+
+
 def delete_project_embeddings(
     project_name: str, node_ids: Sequence[int], nested_projects: Sequence[str] = ()
 ) -> bool:
-    """Delete a project's vectors, and say whether they are gone.
-
-    With no vector store there is nothing to delete: a run without one
-    writes no vectors.
-    """
+    """Delete a project's vectors, and say whether they are gone."""
     vector_store = _get_vector_store()
     if vector_store is None:
-        return True
+        return not _unopened_store_may_hold(project_name)
     return vector_store.delete_project_embeddings(
         project_name, node_ids, nested_projects
     )
@@ -1387,8 +1438,28 @@ def search_embeddings(
     top_k: int | None = None,
     project: str | None = None,
 ) -> list[tuple[int, float]]:
+    """`find_embeddings`, with nothing found where the store fails."""
+    try:
+        return find_embeddings(query_embedding, top_k=top_k, project=project)
+    except VectorSearchFailed as e:
+        logger.warning(ls.EMBEDDING_SEARCH_FAILED.format(error=e))
+        return []
+
+
+def find_embeddings(
+    query_embedding: list[float],
+    top_k: int | None = None,
+    project: str | None = None,
+) -> list[tuple[int, float]]:
+    """The nearest stored embeddings, best first; raises `VectorSearchFailed`
+    where the store fails, which an empty answer would hide."""
     vector_store = _get_vector_store()
     if vector_store is None:
         return []
     _check_vector_dims(vector_store.backend, (query_embedding,))
-    return vector_store.search_embeddings(query_embedding, top_k=top_k, project=project)
+    try:
+        return vector_store.search_embeddings(
+            query_embedding, top_k=top_k, project=project
+        )
+    except Exception as e:
+        raise VectorSearchFailed(str(e)) from e

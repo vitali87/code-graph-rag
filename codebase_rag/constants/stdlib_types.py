@@ -216,6 +216,9 @@ PY_MULTIPROCESSING_MOD = "multiprocessing"
 PY_MULTIPROCESSING_CONTEXT_CLASSES = frozenset({"BaseContext", "DefaultContext"})
 GO_ENV_GOTOOLCHAIN = "GOTOOLCHAIN"
 GO_ENV_GOTOOLCHAIN_LOCAL = "local"
+# The GOTOOLCHAIN values, alone or after a version and `+`, that have Go run a
+# newer toolchain a go.mod or go.work asks for.
+GO_TOOLCHAIN_SELECTS = frozenset({"auto", "path"})
 
 # Lua stdlib module names
 LUA_STDLIB_MODULES = frozenset(

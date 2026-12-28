@@ -1,4 +1,6 @@
+import itertools
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -15,10 +17,12 @@ from ..types_defs import (
     SimpleNameLookup,
     SpanBinding,
 )
+from ..utils.qn_markers import strip_dup_marker
 from .cpp import CppTypeInferenceEngine
 from .csharp.type_inference import CSharpTypeInferenceEngine
 from .csharp_frontend import CallSiteKey
 from .dart.type_inference import DartTypeInferenceEngine
+from .dart.utils import dart_member_signature, dart_return_type_name
 from .frontends.protocol import ResolvedCallSite
 from .go import GoTypeInferenceEngine
 from .go import type_inference as go_ti
@@ -26,7 +30,7 @@ from .go import utils as go_utils
 from .go.interfaces import GoMethodSpec
 from .import_processor import ImportProcessor
 from .java import JavaTypeInferenceEngine
-from .js_ts import JsTypeInferenceEngine
+from .js_ts import JsTypeInferenceEngine, prototypes
 from .js_ts import utils as js_ts_utils
 from .lua import LuaTypeInferenceEngine
 from .py import PythonTypeInferenceEngine, resolve_class_name
@@ -51,6 +55,13 @@ _RS_TYPE_NODE_TYPES = frozenset(
 )
 
 
+class _RustBlockUses(NamedTuple):
+    start: int
+    end: int
+    uses: Mapping[str, str]
+    mod_holes: Sequence[tuple[int, int]]
+
+
 class _RustCallScope(NamedTuple):
     """Where a Rust caller looks a helper's name up, innermost first.
 
@@ -58,25 +69,37 @@ class _RustCallScope(NamedTuple):
     its own body first, up to the `mod` it is in: a nested fn sees the
     body it is declared in, but a `mod` sees none of the bodies around it.
     `scopes` are the qns of the `mod` blocks around it, found through any
-    fn body (a fn declared in a body is still in the body's module). `span`
-    is the caller's byte range: a `use` in a block of its own body serves
-    the calls written in that block alone, so those are looked up per call.
+    fn body (a fn declared in a body is still in the body's module).
+    `blocks` holds imports inside the body, each visible only in that block.
     """
 
     uses: tuple[Mapping[str, str], ...]
     scopes: tuple[str, ...]
-    span: tuple[int, int]
+    blocks: tuple[_RustBlockUses, ...]
+
+    def local_uses(self, point: int | None) -> Iterator[Mapping[str, str]]:
+        if point is not None:
+            for block in self.blocks:
+                if block.start <= point < block.end and not any(
+                    start <= point < end for start, end in block.mod_holes
+                ):
+                    yield block.uses
+        yield from self.uses
+
+    def local_use(self, name: str, point: int | None) -> str | None:
+        return next(
+            (uses[name] for uses in self.local_uses(point) if name in uses), None
+        )
 
 
 class _RustPathScope(NamedTuple):
     """Where a Rust caller's paths are read: its file module, the `mod` its
-    `self::`/`super::` count from, its impl target, its own qn, and the
+    `self::`/`super::` count from, its impl target, and the
     `use`s of the bodies, blocks and `mod`s around it."""
 
     module_qn: str
     effective_module: str
     class_context: str | None
-    caller_qn: str
     calls: _RustCallScope
 
 
@@ -229,6 +252,22 @@ def _shared[T](value: T | None, empty: Callable[[], T]) -> T:
     return value if value is not None else empty()
 
 
+def _unwrap_rust_hop(
+    current_type: str, hop: str, guarded: str | None
+) -> tuple[str, str | None] | None:
+    """What a guard accessor or an unwrap takes out of a type, with the type
+    still behind a guard; None when `hop` is neither for this type."""
+    outer, _, payload = current_type.partition(cs.CHAR_ANGLE_OPEN)
+    if payload.endswith(cs.CHAR_ANGLE_CLOSE):
+        if outer in cs.RS_RESULT_WRAPPERS and hop in cs.RS_RESULT_UNWRAP_METHODS:
+            return payload[:-1], guarded
+        if outer in cs.RS_GUARD_WRAPPERS:
+            guarded = payload[:-1]
+    if guarded is not None and hop in cs.RS_GUARD_METHODS.get(outer, ()):
+        return guarded, None
+    return None
+
+
 class TypeInferenceEngine:
     __slots__ = (
         "import_processor",
@@ -284,6 +323,10 @@ class TypeInferenceEngine:
         "_go_type_inference",
         "_go_free_fn_index",
         "_go_free_fn_index_size",
+        "_go_types_named",
+        "_go_one_types",
+        "_go_types_size",
+        "_go_file_aliases",
         "_rust_type_inference",
         "_cpp_type_inference",
         "_dart_type_inference",
@@ -297,7 +340,7 @@ class TypeInferenceEngine:
     )
 
     def __init__(
-        self,
+        self,  # NOSONAR
         import_processor: ImportProcessor,
         function_registry: FunctionRegistryTrieProtocol,
         repo_path: Path,
@@ -330,7 +373,8 @@ class TypeInferenceEngine:
         csharp_bind_flows: dict[CallSiteKey, frozenset[str]] | None = None,
         csharp_out_writes: dict[CallSiteKey, dict[int, str]] | None = None,
         csharp_external_sites: set[CallSiteKey] | None = None,
-        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]] | None = None,
+        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int, tuple[int, int]]]
+        | None = None,
         csharp_generic_methods: set[str] | None = None,
         csharp_call_shapes: dict[str, CSharpCallShape] | None = None,
         csharp_class_generic_arity: dict[str, int] | None = None,
@@ -406,6 +450,12 @@ class TypeInferenceEngine:
         # spelling the same alias may import different packages.
         self._go_free_fn_index: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self._go_free_fn_index_size = -1
+        # {name: {package: types}}, the one type a (package, name, clause)
+        # is, and the size of the registry both were read at.
+        self._go_types_named: dict[str, dict[str, list[str]]] = {}
+        self._go_one_types: dict[tuple[str, str, str | None], str | None] = {}
+        self._go_types_size = -1
+        self._go_file_aliases: dict[str, dict[str, str]] = {}
         # The own-scope types of each enclosing function, for the module
         # whose callers are being walked: every nested caller of a function
         # reads the same map, which would otherwise be rebuilt per caller.
@@ -523,14 +573,20 @@ class TypeInferenceEngine:
             self._cpp_type_inference = CppTypeInferenceEngine()
         return self._cpp_type_inference
 
-    def resolve_java_qualified_type(self, name: str, module_qn: str) -> str | None:
-        # In Java the file module repeats the top-level type's name:
-        # p.Box.Item lives at <root>.p.Box.Box.Item. Use the declared
-        # package check shared with static imports, never a suffix match.
-        path = self.module_qn_to_file_path.get(module_qn)
-        if path is None or path.suffix != cs.EXT_JAVA:
-            return None
-        return self.java_type_inference._static_import_class_qn(name, module_qn)
+    def forget_java_supertypes(self) -> None:
+        if self._java_type_inference is not None:
+            self._java_type_inference.forget_supertypes()
+
+    def reset_java_memos(self) -> None:
+        # Through the private attribute, so that a project with no Java
+        # builds no engine only to clear it.
+        if self._java_type_inference is not None:
+            self._java_type_inference.reset_resolution_memos()
+
+    def resolve_java_annotation_type(
+        self, name: str, module_qn: str, scope_qn: str
+    ) -> str | None:
+        return self.java_type_inference.annotation_type_qn(name, module_qn, scope_qn)
 
     @property
     def java_type_inference(self) -> JavaTypeInferenceEngine:
@@ -619,6 +675,7 @@ class TypeInferenceEngine:
             self._lua_type_inference = LuaTypeInferenceEngine(
                 import_processor=self.import_processor,
                 function_registry=self.function_registry,
+                method_return_types=self.method_return_types,
                 project_name=self.project_name,
             )
         return self._lua_type_inference
@@ -631,7 +688,9 @@ class TypeInferenceEngine:
                 function_registry=self.function_registry,
                 project_name=self.project_name,
                 find_method_ast_node_func=self.python_type_inference._find_method_ast_node,
+                callable_result=self.js_callable_return_type,
                 queries=self.queries,
+                module_qn_to_file_path=self.module_qn_to_file_path,
             )
         return self._js_type_inference
 
@@ -651,6 +710,18 @@ class TypeInferenceEngine:
                 js_type_inference_getter=lambda: self.js_type_inference,
             )
         return self._python_type_inference
+
+    @staticmethod
+    def _type_rust_self(
+        local: dict[str, str], class_context: str, fields: Mapping[str, str]
+    ) -> None:
+        # Rust member calls carry the explicit `self` receiver: type `self`
+        # to the impl target (so `self.accept()` dispatches) and each
+        # `self.<field>` to its field type (`self.shutdown.is_shutdown()`
+        # hops through it). setdefault: a same-named local wins.
+        local.setdefault(cs.KEYWORD_SELF, class_context)
+        for field, ftype in fields.items():
+            local.setdefault(f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", ftype)
 
     def build_local_variable_type_map(
         self,
@@ -686,15 +757,7 @@ class TypeInferenceEngine:
             self._enrich_go_call_locals(caller_node, module_qn, local)
         elif language == cs.SupportedLanguage.RUST:
             if class_context:
-                # Rust member calls carry the explicit `self` receiver: type `self`
-                # to the impl target (so `self.accept()` dispatches) and each
-                # `self.<field>` to its field type (`self.shutdown.is_shutdown()`
-                # hops through it). setdefault: a same-named local wins.
-                local.setdefault(cs.KEYWORD_SELF, class_context)
-                for field, ftype in fields.items():
-                    local.setdefault(
-                        f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", ftype
-                    )
+                self._type_rust_self(local, class_context, fields)
             # Substitute BEFORE enrichment: params, lets, and fields spell
             # generic names from the caller's own scope chain, but an
             # enriched call-return type (`let x = Maker::make()` with
@@ -858,33 +921,56 @@ class TypeInferenceEngine:
         would let an outer declaration of the name answer for it."""
         engine = self.go_type_inference
         bindings = go_utils.local_bindings(caller_node)
+        resolved: dict[str, list[tuple[int, int, str]]] = {}
 
+        @cache
         def value_type(value: ASTNode) -> str | None:
-            if (typed := engine.infer_value_type(value)) is not None:
-                return typed
-            segments = (
-                engine.callee_segments(value)
-                if value.type == cs.TS_GO_CALL_EXPRESSION
-                else None
-            )
-            if not segments:
-                return None
-            receiver_types = dict(var_types or {})
-            # `x := src.Make()` calls the `src` declared where the call is;
-            # the flat map may hold another block's `src`.
-            if len(segments) > 1 and (
-                declared := go_ti.declared_type_at(
-                    bindings, segments[0], value.start_byte, value_type
-                )
-            ):
-                if in_scope := self._go_span_type(declared, module_qn):
-                    receiver_types[segments[0]] = in_scope
-            return self._infer_go_call_return_type(segments, module_qn, receiver_types)
+            return self._go_scoped_value_type(value, module_qn, var_types, resolved)
 
         def span_type(type_name: str) -> str:
             return self._go_span_type(type_name, module_qn)
 
+        for start, end, name, typed in go_ti.typed_redeclarations(bindings, value_type):
+            resolved.setdefault(name, []).append((start, end, typed))
         return engine.collect_local_span_bindings(caller_node, value_type, span_type)
+
+    def _go_scoped_value_type(
+        self,
+        value: ASTNode,
+        module_qn: str,
+        var_types: dict[str, str] | None,
+        resolved: dict[str, list[tuple[int, int, str]]],
+    ) -> str | None:
+        engine = self.go_type_inference
+        if (typed := engine.infer_value_type(value)) is not None:
+            return typed
+        if value.type != cs.TS_GO_CALL_EXPRESSION:
+            return None
+        segments = engine.callee_segments(value)
+        if not segments:
+            return None
+        receiver_types = dict(var_types or {})
+        # `x := src.Make()` calls the `src` declared where the call is;
+        # the flat map may hold another block's `src`.
+        if len(segments) > 1 and (
+            in_scope := self._go_scoped_receiver_type(
+                segments[0], value.start_byte, module_qn, resolved
+            )
+        ):
+            receiver_types[segments[0]] = in_scope
+        return self._infer_go_call_return_type(segments, module_qn, receiver_types)
+
+    def _go_scoped_receiver_type(
+        self,
+        name: str,
+        site: int,
+        module_qn: str,
+        resolved: dict[str, list[tuple[int, int, str]]],
+    ) -> str | None:
+        for start, end, declared in reversed(resolved.get(name, ())):
+            if start <= site < end:
+                return self._go_span_type(declared, module_qn)
+        return None
 
     def _go_span_type(self, type_name: str, module_qn: str) -> str:
         # A qn a call's return type resolved to already is one; a written type
@@ -921,7 +1007,6 @@ class TypeInferenceEngine:
         caller_node: ASTNode,
         module_qn: str,
         class_context: str | None,
-        caller_qn: str,
     ) -> list[tuple[int, int, str, str]]:
         """Span-scoped Rust bindings overlaid at each call's position.
 
@@ -945,7 +1030,6 @@ class TypeInferenceEngine:
                 [module_qn, *rs_utils.build_module_path(caller_node)]
             ),
             class_context,
-            caller_qn,
             self._rust_call_scope(caller_node, module_qn),
         )
         bindings = [
@@ -962,12 +1046,21 @@ class TypeInferenceEngine:
         element_entries = engine.collect_element_entries(caller_node)
         if class_context:
             span = (caller_node.start_byte, caller_node.end_byte)
-            for field, elem in self.class_field_element_types.get(
+            # A nested field (`self.inner.items`) is common for Arc-backed state.
+            owners = {cs.KEYWORD_SELF: class_context}
+            for field, type_name in self.class_field_types.get(
                 class_context, {}
             ).items():
-                element_entries.append(
-                    (f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", elem, *span, 0)
-                )
+                owner = self._resolve_rust_type_qn(type_name, module_qn, exact=True)
+                if owner in self.class_field_element_types:
+                    owners[f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}"] = owner
+            for prefix, owner in owners.items():
+                for field, elem in self.class_field_element_types.get(
+                    owner, {}
+                ).items():
+                    element_entries.append(
+                        (f"{prefix}{cs.SEPARATOR_DOT}{field}", elem, *span, 0)
+                    )
         bindings.extend(
             binding
             for binding in engine.collect_closure_param_bindings(
@@ -975,7 +1068,37 @@ class TypeInferenceEngine:
             )
             if self._rust_binding_type_resolves(binding[3], module_qn)
         )
-        return bindings
+        # A typed Some/Ok payload outranks the same arm's variant-name guess.
+        scoped = engine.collect_pattern_bindings(caller_node, element_entries)
+        for index, (start, end, name, target) in enumerate(scoped):
+            resolved = self._resolve_rust_pattern_target(target, scope, start)
+            if resolved != target:
+                scoped[index] = start, end, name, resolved
+        return scoped + bindings
+
+    def _resolve_rust_pattern_target(
+        self, target: str, scope: _RustPathScope, pos: int
+    ) -> str:
+        if cs.SEPARATOR_DOUBLE_COLON not in target or cs.CHAR_ANGLE_OPEN in target:
+            return target
+        head = target.partition(cs.SEPARATOR_DOUBLE_COLON)[0]
+        if head in _RUST_RELATIVE_PATH_HEADS:
+            candidate = self.import_processor._rewrite_rust_local_use_path(
+                target, scope.effective_module
+            )
+            resolved: str | None = follow_reexports(
+                candidate, self.import_processor.import_mapping, self.function_registry
+            )
+        else:
+            resolved = self._rust_scoped_type_path(target, scope, pos)
+        if (
+            resolved is None
+            or cs.SEPARATOR_DOUBLE_COLON in resolved
+            or resolved not in self.function_registry
+        ):
+            # An external element must not bind to a local namesake.
+            return cs.CHAR_UNDERSCORE
+        return resolved
 
     def _rust_variant_payload_type(
         self, variant_path: str, scope: _RustPathScope, arm_start: int
@@ -988,13 +1111,12 @@ class TypeInferenceEngine:
         # scope. Otherwise, or for a variant without a single payload, the
         # variant name stands, which is the payload type under the newtype
         # idiom (`Command::Get(Get)`).
-        module_qn = scope.module_qn
         enum_path, separator, written = variant_path.rpartition(
             cs.SEPARATOR_DOUBLE_COLON
         )
         head = enum_path.partition(cs.SEPARATOR_DOUBLE_COLON)[0]
         if not separator:
-            target = self._rust_imported_variant(written, module_qn, scope.caller_qn)
+            target = self._rust_imported_variant(written, scope, arm_start)
         elif enum_path == cs.RS_SELF_TYPE and scope.class_context:
             target = f"{scope.class_context}{cs.SEPARATOR_DOT}{written}"
         elif head in _RUST_RELATIVE_PATH_HEADS:
@@ -1031,9 +1153,9 @@ class TypeInferenceEngine:
         # (`crate::facade::Strategy`) is followed to the enum it names.
         head, _, rest = path.partition(cs.SEPARATOR_DOUBLE_COLON)
         tail = rest.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
-        bound = self._rust_local_use(head, scope.module_qn, arm_start, scope.calls)
+        bound = scope.calls.local_use(head, arm_start)
         mapping = self.import_processor.import_mapping
-        for owner in scope.calls.scopes:
+        for owner in (*scope.calls.scopes, scope.module_qn):
             if bound is not None:
                 break
             if (item := f"{owner}{cs.SEPARATOR_DOT}{head}") in self.function_registry:
@@ -1076,24 +1198,22 @@ class TypeInferenceEngine:
         return self._resolve_rust_type_qn(payload, enum_module, exact=True)
 
     def _rust_imported_variant(
-        self, name: str, module_qn: str, caller_qn: str
+        self, name: str, scope: _RustPathScope, arm_start: int
     ) -> str | None:
-        # The `<enum qn>.<variant>` a bare variant names. Only a `use` puts
-        # a variant in scope, so a same-named variant of an enum nothing
-        # imports is not it (PR #3014 review). The function's own uses
-        # shadow its module's; in each, a use of the name itself outranks a
-        # glob of an enum's variants (`use Strategy::*;`), and two globs
-        # supplying it leave it ambiguous.
-        imports = self.import_processor
-        for scope in (
-            imports.rust_fn_scope_imports.get(caller_qn, {}),
-            imports.import_mapping.get(module_qn, {}),
-        ):
-            if (target := scope.get(name)) is not None:
+        # A bare variant needs a `use`. Search the arm's blocks and bodies
+        # before its immediate module: Rust `use` bindings never cross a
+        # `mod` boundary (#3660).
+        local = scope.calls.local_uses(arm_start)
+        owner = scope.calls.scopes[0] if scope.calls.scopes else scope.module_qn
+        module_uses = self.import_processor.import_mapping.get(owner, {})
+        for uses in itertools.chain(local, (module_uses,)):
+            # A direct import wins over globs in the same scope. Ambiguous
+            # globs shadow outer imports too.
+            if (target := uses.get(name)) is not None:
                 return target
             globbed = [
                 f"{base}{cs.SEPARATOR_DOT}{name}"
-                for key, base in scope.items()
+                for key, base in uses.items()
                 if key.startswith(cs.RS_WILDCARD_PREFIX)
                 and name in self._rust_variant_payloads(base)
             ]
@@ -1221,9 +1341,7 @@ class TypeInferenceEngine:
         # with a recorded return type, that type wins (a named constructor or
         # same-class factory keeps Base, a `static String describe()` local becomes
         # a String whose member calls then drop as external). A registered member
-        # parsed without a return type untypes the local. A missing type
-        # on a restored method can mean the graph predates Dart return
-        # facts, so keep the heuristic as for an unregistered member.
+        # without a return type untypes the local.
         bindings = self.dart_type_inference.collect_static_call_bindings(caller_node)
         for name, (base, member) in bindings.items():
             if var_types.get(name) != base:
@@ -1232,10 +1350,28 @@ class TypeInferenceEngine:
             if method_qn is None:
                 continue
             recorded = self.method_return_types.get(method_qn)
+            if recorded is None:
+                recorded = self._dart_unrecorded_return(method_qn, base, member)
             if recorded is not None:
                 var_types[name] = recorded
-            elif method_qn not in self.rehydrated_definition_paths:
+            else:
                 var_types.pop(name, None)
+
+    def _dart_unrecorded_return(
+        self, method_qn: str, base: str, member: str
+    ) -> str | None:
+        """What a method the graph gives no return type for returns.
+
+        A graph written before Dart return types were stored has none for any
+        method, so a restored one is read from its declaration. The heuristic
+        stands only where that cannot be read.
+        """
+        path = self.rehydrated_definition_paths.get(method_qn)
+        if path is None:
+            return None
+        entry = self.ast_cache.load(self.repo_path / path)
+        signature = dart_member_signature(entry[0], base, member) if entry else None
+        return dart_return_type_name(signature) if signature else base
 
     def _dart_unique_class_member(self, base: str, member: str) -> str | None:
         suffix = f"{cs.SEPARATOR_DOT}{base}{cs.SEPARATOR_DOT}{member}"
@@ -1280,10 +1416,35 @@ class TypeInferenceEngine:
                 var_types[name] = return_type
 
     def go_embedded_type(self, owner: str, written: str) -> str | None:
-        module = owner.rpartition(cs.SEPARATOR_DOT)[0]
-        if cs.SEPARATOR_DOT in written:
-            return self._go_written_type(written, module)
-        return self._go_type_in_package(self._go_file_package(module), written)
+        """The type a struct embeds, whatever alias it is written by."""
+        module_qn = owner.rpartition(cs.SEPARATOR_DOT)[0]
+        type_qn = self._go_type_named(module_qn, written)
+        seen: set[str] = set()
+        while (
+            type_qn
+            and type_qn not in seen
+            and self.function_registry.get(type_qn) == NodeType.TYPE
+        ):
+            seen.add(type_qn)
+            module_qn, _, name = type_qn.rpartition(cs.SEPARATOR_DOT)
+            aliased = self._go_aliases_in(module_qn).get(strip_dup_marker(name))
+            if aliased is None:
+                break
+            type_qn = self._go_type_named(module_qn, aliased)
+        return type_qn
+
+    def _go_aliases_in(self, module_qn: str) -> dict[str, str]:
+        """{alias: type written for it} of a Go file's package block."""
+        if (aliases := self._go_file_aliases.get(module_qn)) is None:
+            path = self.module_qn_to_file_path.get(module_qn)
+            entry = self.ast_cache.load(path) if path else None
+            aliases = (
+                go_utils.type_aliases(entry[0])
+                if entry and entry[1] == cs.SupportedLanguage.GO
+                else {}
+            )
+            self._go_file_aliases[module_qn] = aliases
+        return aliases
 
     def go_promoted_method(self, owner: str, name: str) -> str | None:
         # Go selects the unique shallowest path to a field or method.
@@ -1291,32 +1452,51 @@ class TypeInferenceEngine:
         # Collapse each layer to distinct owners so a repeated diamond
         # cannot make the walk exponential. A pointer cycle ends at seen.
         fields = self.class_field_types
-        embeds = self.go_struct_embeds
         if name in fields.get(owner, {}):
             return None
         layer = {owner: 1}
         seen = {owner}
         while layer:
-            following: dict[str, int] = {}
-            for current, paths in layer.items():
-                for written in embeds.get(current, ()):
-                    target = self.go_embedded_type(current, written)
-                    if target and target not in seen:
-                        following[target] = min(2, following.get(target, 0) + paths)
-            found = None
-            for target, paths in following.items():
-                if name in fields.get(target, {}):
-                    return None
-                method = f"{target}{cs.SEPARATOR_DOT}{name}"
-                if self.function_registry.get(method) != NodeType.METHOD:
-                    continue
-                if found is not None or paths > 1:
-                    return None
-                found = method
-            if found is not None:
-                return found
-            seen.update(following)
-            layer = following
+            layer = self._go_embedded_layer(layer, seen)
+            if any(name in fields.get(target, {}) for target in layer):
+                return None
+            found = [
+                (method, paths)
+                for target, paths in layer.items()
+                if (method := self._go_declared_method(target, name))
+            ]
+            if found:
+                method, paths = found[0]
+                return method if len(found) == 1 and paths == 1 else None
+            seen.update(layer)
+        return None
+
+    def _go_embedded_layer(
+        self, layer: dict[str, int], seen: set[str]
+    ) -> dict[str, int]:
+        """The types a layer's structs embed, each with its paths up to two."""
+        following: dict[str, int] = {}
+        for current, paths in layer.items():
+            for written in self.go_struct_embeds.get(current, ()):
+                target = self.go_embedded_type(current, written)
+                if target and target not in seen:
+                    following[target] = min(2, following.get(target, 0) + paths)
+        return following
+
+    def _go_declared_method(self, type_qn: str, name: str) -> str | None:
+        """A type's method, or the one an interface takes from another: its
+        method set holds those of the interfaces it embeds."""
+        pending = [type_qn]
+        seen = {type_qn}
+        for current in pending:
+            method = f"{current}{cs.SEPARATOR_DOT}{name}"
+            if self.function_registry.get(method) == NodeType.METHOD:
+                return method
+            if self.function_registry.get(current) != NodeType.INTERFACE:
+                continue
+            parents = self.class_inheritance.get(current, ())
+            pending.extend(parent for parent in parents if parent not in seen)
+            seen.update(parents)
         return None
 
     def _infer_go_call_return_type(
@@ -1327,61 +1507,91 @@ class TypeInferenceEngine:
         # A plain function (`['f']`) types from the free-fn return map: same-module
         # first, then a same-package sibling file (Go package scope spans the
         # directory, viper's remote.go shape).
-        if len(segments) == 1:
-            return self._go_free_fn_return_type(segments[0], module_qn)
-        if len(segments) < 2:
+        if not segments:
             return None
-        base_type = var_types.get(segments[0])
-        if not base_type:
-            if len(segments) == 2:
-                return self._go_package_call_return_type(
-                    segments[0], segments[1], module_qn
-                )
-            return None
+        base, *hops = segments
+        if not hops:
+            return self._go_free_fn_return_type(base, module_qn)
+        *fields, method = hops
+        if not (base_type := var_types.get(base)):
+            return (
+                None
+                if fields
+                else self._go_package_call_return_type(base, method, module_qn)
+            )
         # A package type outranks an arbitrary namesake, even a method
         # with the same name in a subpackage (Gin's StructValidator.Engine).
-        local = (
-            None
-            if cs.SEPARATOR_DOT in base_type
-            else self._go_type_in_package(self._go_file_package(module_qn), base_type)
-        )
-        class_qn = local or self._resolve_class_name(base_type, module_qn) or base_type
-        for field in segments[1:-1]:
-            field_type = self.class_field_types.get(class_qn, {}).get(field)
-            if not field_type:
+        class_qn: str | None = self._go_class(base_type, module_qn)
+        for field in fields:
+            if not (class_qn := self._go_field_class(class_qn, field, module_qn)):
                 return None
-            if field_type in self.go_struct_embeds.get(class_qn, ()):
-                if not (embedded := self.go_embedded_type(class_qn, field_type)):
-                    return None
-                class_qn = embedded
-            else:
-                class_qn = self._resolve_class_name(field_type, module_qn) or field_type
-        method_qn = f"{class_qn}{cs.SEPARATOR_DOT}{segments[-1]}"
+        method_qn = f"{class_qn}{cs.SEPARATOR_DOT}{method}"
         if (
             class_qn in self.go_struct_embeds
             and method_qn not in self.function_registry
         ):
-            if not (promoted := self.go_promoted_method(class_qn, segments[-1])):
+            if not (promoted := self.go_promoted_method(class_qn, method)):
                 return None
             method_qn = promoted
-            class_qn = method_qn.rpartition(cs.SEPARATOR_DOT)[0]
-        return_type = self.method_return_types.get(method_qn)
-        if return_type and cs.SEPARATOR_DOT in return_type:
-            # Methods are filed under the receiver, which can live in a
-            # different file with entirely different import aliases.
-            declaring = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
-            if spec := self.go_methods.get(method_qn):
-                declaring = (
-                    module_qn_for_rel_file(
-                        spec.file,
-                        self.module_qn_to_file_path,
-                        self.repo_path,
-                        self.go_type_inference._rel_to_module,
-                    )
-                    or declaring
-                )
-            return self._go_declared_result(return_type, declaring)
-        return return_type
+        return self._go_method_result(method_qn)
+
+    def _go_class(self, type_name: str, module_qn: str) -> str:
+        own = (
+            None
+            if cs.SEPARATOR_DOT in type_name
+            else self._go_type_in_scope(module_qn, type_name)
+        )
+        return own or self._resolve_class_name(type_name, module_qn) or type_name
+
+    def _go_field_class(self, class_qn: str, field: str, module_qn: str) -> str | None:
+        field_type = self.class_field_types.get(class_qn, {}).get(field)
+        if not field_type:
+            return None
+        if field_type in self.go_struct_embeds.get(class_qn, ()):
+            return self.go_embedded_type(class_qn, field_type)
+        return self._resolve_class_name(field_type, module_qn) or field_type
+
+    def _go_method_result(self, method_qn: str) -> str | None:
+        """What a Go method returns, read where it is declared.
+
+        Methods are filed under the receiver, which can live in a file with
+        entirely different import aliases, and a build variant's result under
+        the first one's name: each is read with its own file's imports, and
+        no result stands where the builds disagree.
+        """
+        if not (written := self.method_return_types.get(method_qn)):
+            return None
+        owner_module = method_qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
+        builds = [
+            spec
+            for qn in self.function_registry.variants(method_qn)
+            if (spec := self.go_methods.get(qn))
+        ]
+        if len(builds) < 2:
+            declaring = self._go_spec_module(builds[0]) if builds else None
+            return self._go_result_type(written, declaring or owner_module)
+        results = {
+            self._go_result_type(name, self._go_spec_module(spec) or owner_module)
+            if (name := go_utils.single_result_name(spec.signature.results))
+            else None
+            for spec in builds
+        }
+        return results.pop() if len(results) == 1 else None
+
+    def _go_spec_module(self, spec: GoMethodSpec) -> str | None:
+        return module_qn_for_rel_file(
+            spec.file,
+            self.module_qn_to_file_path,
+            self.repo_path,
+            self.go_type_inference._rel_to_module,
+        )
+
+    def _go_result_type(self, written: str, declaring: str) -> str | None:
+        """A method's result: a bare name is its own package's type, which
+        the caller's file can hold another of."""
+        if cs.SEPARATOR_DOT in written:
+            return self._go_declared_result(written, declaring)
+        return self._go_type_in_scope(declaring, written) or written
 
     def _go_external_package(self, package_qn: str) -> bool:
         # Only imports resolved through a local go.mod have a project qn.
@@ -1524,8 +1734,20 @@ class TypeInferenceEngine:
             return False, None
         return self.js_type_inference.static_member(body, member_name)
 
+    def js_keeps_static(self, class_qn: str, member_name: str) -> bool:
+        """Whether a JS/TS class's constructor stores its static
+        `member_name` on the instance (see
+        `JsTypeInferenceEngine.keeps_static`)."""
+        located = self._js_qn_path(class_qn)
+        body = (
+            js_ts_utils.find_class_body_at(located[0], located[3]) if located else None
+        )
+        return body is not None and self.js_type_inference.keeps_static(
+            body, member_name
+        )
+
     def js_member_sides(
-        self, class_qn: str, member_name: str
+        self, class_qn: str, member_name: str, *, runtime: bool = False
     ) -> tuple[bool, bool] | None:
         """Whether a JS/TS class body declares `member_name` for instances
         and statically (see `JsTypeInferenceEngine.member_sides`), or None
@@ -1536,7 +1758,17 @@ class TypeInferenceEngine:
         )
         if body is None:
             return None
-        return self.js_type_inference.member_sides(body, member_name)
+        return self.js_type_inference.member_sides(body, member_name, runtime=runtime)
+
+    def js_prototype_members(self, constructor_qn: str) -> frozenset[str]:
+        """The members the module of a constructor function gives its
+        prototype; empty when it gives none or cannot be read."""
+        located = self._js_qn_path(constructor_qn)
+        if located is None:
+            return frozenset()
+        return prototypes.prototype_members(located[0]).get(
+            strip_dup_marker(located[3][-1]), frozenset()
+        )
 
     def _js_qn_path(
         self, qualified_name: str
@@ -1644,27 +1876,71 @@ class TypeInferenceEngine:
             qualifier
         )
 
+    def _go_type_named(self, module_qn: str, written: str) -> str | None:
+        """The type Go file `module_qn` names by `written`."""
+        if cs.SEPARATOR_DOT in written:
+            return self._go_written_type(written, module_qn)
+        return self._go_type_in_scope(module_qn, written)
+
+    def _go_type_in_scope(self, module_qn: str, name: str) -> str | None:
+        """The one type a bare `name` is in Go file `module_qn`: its own
+        package's, which for an external test file is `p_test`."""
+        return self._go_one_type(
+            self._go_file_package(module_qn), name, self.go_package_names.get(module_qn)
+        )
+
     def _go_type_in_package(self, package_qn: str, name: str) -> str | None:
         # The one type `name` of the package an import binds `package_qn`
         # names: a type whose file sits in its directory and is no external
         # test file, the same test its functions pass.
-        declared = go_utils.package_level_definitions(
-            self.function_registry,
-            name,
-            go_utils.TYPE_DECLARATION_TYPES,
-            lambda qn: self._go_imported_file(
-                qn.rpartition(cs.SEPARATOR_DOT)[0], package_qn
-            ),
-        )
-        return go_utils.one_declaration(declared, self.go_declaration_variants)
+        return self._go_one_type(package_qn, name, None)
 
-    def _go_imported_file(self, module_qn: str, package_qn: str) -> bool:
-        # Whether Go file `module_qn` is a file of the package an import
-        # binding `package_qn` names: in its directory, and not in the
-        # external test package `p_test` that `go test` builds beside it.
-        return self._go_file_package(module_qn) == package_qn and not (
-            self._go_external_test(module_qn)
+    def _go_one_type(
+        self, package_qn: str, name: str, clause: str | None
+    ) -> str | None:
+        """The one type `name` a directory's files under `clause` declare, or
+        with none, its files an import reaches.
+
+        Kept, with every type of a name by its package: a call into N files
+        that each return an N times declared type asked N times about each.
+        """
+        size = len(self.function_registry)
+        if size != self._go_types_size:
+            self._forget_go_types()
+            self._go_types_size = size
+        key = (package_qn, name, clause)
+        if key in self._go_one_types:
+            return self._go_one_types[key]
+        if (packages := self._go_types_named.get(name)) is None:
+            packages = self._go_types_named[name] = {}
+            for qn in self.function_registry.find_ending_with(name):
+                if self.function_registry.get(qn) in go_utils.TYPE_DECLARATION_TYPES:
+                    package = self._go_file_package(qn.rpartition(cs.SEPARATOR_DOT)[0])
+                    packages.setdefault(package, []).append(qn)
+        declared = [
+            qn
+            for qn in packages.get(package_qn, ())
+            if self._go_file_admitted(qn.rpartition(cs.SEPARATOR_DOT)[0], clause)
+        ]
+        found = go_utils.one_declaration(declared, self.go_declaration_variants)
+        self._go_one_types[key] = found
+        return found
+
+    def _go_file_admitted(self, module_qn: str, clause: str | None) -> bool:
+        if clause is None:
+            return not self._go_external_test(module_qn)
+        return go_utils.shares_package_clause(
+            clause, self.go_package_names.get(module_qn)
         )
+
+    def _forget_go_types(self) -> None:
+        self._go_types_named.clear()
+        self._go_one_types.clear()
+
+    def reset_resolution_caches(self) -> None:
+        """Forget what was read off the registry and the parsed files."""
+        self._forget_go_types()
+        self._go_file_aliases.clear()
 
     def _go_external_test(self, module_qn: str) -> bool:
         # Whether Go file `module_qn` is in its directory's external test
@@ -1724,13 +2000,18 @@ class TypeInferenceEngine:
         # them, or the last `use` hides the earlier ones from a nested fn
         # (Greptile, PR #3010). rustc rejects two binding one name (E0252).
         blocks: dict[tuple[int, int], dict[str, str]] = {}
+        inner: dict[tuple[int, int], _RustBlockUses] = {}
         for (
             start,
             end,
             block_uses,
+            mod_holes,
             *_,
         ) in self.import_processor.rust_block_scope_imports.get(module_qn, ()):
-            blocks.setdefault((start, end), {}).update(block_uses)
+            merged = blocks.setdefault((start, end), {})
+            merged.update(block_uses)
+            if caller_node.start_byte <= start and end <= caller_node.end_byte:
+                inner[start, end] = _RustBlockUses(start, end, merged, mod_holes)
         uses: list[Mapping[str, str]] = []
         node: ASTNode | None = caller_node
         while node is not None and node.type not in (
@@ -1746,7 +2027,9 @@ class TypeInferenceEngine:
             for depth in range(len(path), 0, -1)
         )
         return _RustCallScope(
-            tuple(uses), scopes, (caller_node.start_byte, caller_node.end_byte)
+            tuple(uses),
+            scopes,
+            tuple(inner[key] for key in sorted(inner, reverse=True)),
         )
 
     def _rust_body_uses(
@@ -1768,50 +2051,6 @@ class TypeInferenceEngine:
         if node.type == cs.TS_RS_BLOCK:
             return blocks.get((node.start_byte, node.end_byte))
         return None
-
-    def _rust_local_use(
-        self,
-        name: str,
-        module_qn: str,
-        call_point: int | None,
-        scope: _RustCallScope,
-    ) -> str | None:
-        # What a `use` in the blocks and bodies around a call binds `name`
-        # to. Any of them shadows every `mod`-level binding of the name.
-        if (
-            inner := self._rust_inner_block_use(name, module_qn, call_point, scope)
-        ) is not None:
-            return inner
-        return next((uses[name] for uses in scope.uses if name in uses), None)
-
-    def _rust_inner_block_use(
-        self,
-        name: str,
-        module_qn: str,
-        call_point: int | None,
-        scope: _RustCallScope,
-    ) -> str | None:
-        # The `use` of the innermost block of the caller's own body that holds
-        # the call, unless a `mod` written in that block holds it instead.
-        if call_point is None:
-            return None
-        first, last = scope.span
-        best: tuple[int, str] | None = None
-        for (
-            start,
-            end,
-            uses,
-            mod_holes,
-            *_,
-        ) in self.import_processor.rust_block_scope_imports.get(module_qn, ()):
-            if (
-                name in uses
-                and first <= start <= call_point < end <= last
-                and not any(s <= call_point < e for s, e in mod_holes)
-                and (best is None or end - start < best[0])
-            ):
-                best = (end - start, uses[name])
-        return best[1] if best else None
 
     def _infer_rust_call_return_type(
         self,
@@ -1853,40 +2092,61 @@ class TypeInferenceEngine:
             return None
         return self._walk_rust_hops(fn_type, segments[2:], module_qn)
 
+    def _rust_hop_class(
+        self,
+        type_name: str,
+        module_qn: str,
+        scoped: Callable[[str], str | None] | None,
+    ) -> str:
+        local = scoped(type_name) if scoped and type_name.isidentifier() else None
+        return local or self._resolve_rust_type_qn(type_name, module_qn)
+
     def _walk_rust_hops(
-        self, current_type: str | None, hops: list[str], module_qn: str
+        self,
+        current_type: str | None,
+        hops: list[str],
+        module_qn: str,
+        *,
+        calls: list[bool] | None = None,
+        scoped: Callable[[str], str | None] | None = None,
     ) -> str | None:
         # Inner type of the guard-wrapped field just hopped through, pending a guard
         # accessor to unwrap it (None otherwise).
         guard_inner: str | None = None
-        for hop in hops:
+        for i, hop in enumerate(hops):
+            called = calls[i] if calls is not None else None
             if current_type is None:
                 return None
-            if guard_inner is not None and hop in cs.RS_GUARD_ACCESSORS:
-                current_type, guard_inner = guard_inner, None
+            if called is not False and (
+                unwrapped := _unwrap_rust_hop(current_type, hop, guard_inner)
+            ):
+                current_type, guard_inner = unwrapped
                 continue
-            guard_inner = None
-            # A bare guard-wrapper type not immediately guard-accessed can't
-            # continue: its inner is only reachable at runtime, unrecoverable from
-            # the bare name. Bail so the trie fallback resolves the downstream call
-            # (matching a direct wrapper-method call).
-            if current_type in cs.RS_GUARD_WRAPPERS:
+            if current_type.partition(cs.CHAR_ANGLE_OPEN)[0] in cs.RS_GUARD_WRAPPERS:
                 return None
-            class_qn = self._resolve_rust_type_qn(current_type, module_qn)
-            step = self._rust_member_hop(current_type, class_qn, hop)
+            class_qn = self._rust_hop_class(current_type, module_qn, scoped)
+            step = self._rust_member_hop(current_type, class_qn, hop, called=called)
             if step is None:
                 return None
             current_type, guard_inner = step
         return current_type
 
     def _rust_member_hop(
-        self, current_type: str, class_qn: str, hop: str
+        self, current_type: str, class_qn: str, hop: str, *, called: bool | None = None
     ) -> tuple[str, str | None] | None:
         # One field-type -> method-return -> identity hop off `class_qn`: the
         # type it yields, plus the inner type of a guard-wrapped field for a
         # guard accessor to unwrap next. None when the hop names nothing known.
-        if field_type := self.class_field_types.get(class_qn, {}).get(hop):
-            return field_type, self.class_field_guard_inner.get(class_qn, {}).get(hop)
+        if called is not True and (
+            field_type := self.class_field_types.get(class_qn, {}).get(hop)
+        ):
+            inner = self.class_field_guard_inner.get(class_qn, {}).get(hop)
+            return (
+                self.rust_type_beside(field_type, class_qn),
+                self.rust_type_beside(inner, class_qn) if inner else None,
+            )
+        if called is False:
+            return None
         next_type = self.rust_callable_return_type(f"{class_qn}{cs.SEPARATOR_DOT}{hop}")
         if next_type:
             # A method returning its own type (`fn new() -> Get`) keeps the
@@ -1894,10 +2154,32 @@ class TypeInferenceEngine:
             # Fetch;` the caller only has `Fetch` in scope (issue #2542).
             if next_type == class_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]:
                 return current_type, None
-            return next_type, None
+            return self.rust_type_beside(next_type, class_qn), None
         if hop in cs.RS_IDENTITY_METHODS:
             return current_type, None
         return None
+
+    def _rust_constructor_return(
+        self, type_name: str, method: str, module_qn: str
+    ) -> str | None:
+        class_qn = self._resolve_rust_type_qn(type_name, module_qn)
+        declared = self.method_return_types.get(f"{class_qn}{cs.SEPARATOR_DOT}{method}")
+        # Its own type keeps the caller's spelling, as in `_rust_member_hop`.
+        if not declared or declared == class_qn.rpartition(cs.SEPARATOR_DOT)[2]:
+            return declared
+        return self.rust_type_beside(declared, class_qn)
+
+    def rust_type_beside(self, written: str, class_qn: str) -> str:
+        """A type that a field or method of `class_qn` declares, as the qn it
+        has in that class's module; as written when that module has none. Read
+        in the caller's module, `Child` could be a type of its own or one of
+        several of that name. A guard keeps its wrapper: `Mutex<State>`."""
+        outer, angle, payload = written.partition(cs.CHAR_ANGLE_OPEN)
+        if angle and payload.endswith(cs.CHAR_ANGLE_CLOSE):
+            inner = self.rust_type_beside(payload[:-1], class_qn)
+            return f"{outer}{angle}{inner}{cs.CHAR_ANGLE_CLOSE}"
+        owner = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        return self._rust_owner_type_qn(written, owner) or written
 
     def _resolve_rust_type_qn(
         self, type_name: str, module_qn: str, exact: bool = False
@@ -1913,7 +2195,9 @@ class TypeInferenceEngine:
         if cs.SEPARATOR_DOT in type_name and type_name in self.function_registry:
             return type_name
         if cs.SEPARATOR_DOUBLE_COLON in type_name:
-            return self._resolve_rust_import_path(type_name, exact=exact)
+            return self._rust_path_type_qn(
+                type_name, module_qn
+            ) or self._resolve_rust_import_path(type_name, exact=exact)
         import_map = self.import_processor.import_mapping.get(module_qn, {})
         if target := import_map.get(type_name):
             if cs.SEPARATOR_DOUBLE_COLON in target:
@@ -1973,9 +2257,7 @@ class TypeInferenceEngine:
             if shadow_type and self._rust_binding_type_resolves(shadow_type, module_qn):
                 return shadow_type
             return None
-        if (
-            target := self._rust_local_use(name, module_qn, call_point, scope)
-        ) is not None:
+        if (target := scope.local_use(name, call_point)) is not None:
             return self._rust_imported_fn_return_type(target, module_qn)
         # Each enclosing `mod`, innermost first, then the file module: a fn
         # defined in a scope, or a `use` there, shadows every outer one
@@ -2058,6 +2340,27 @@ class TypeInferenceEngine:
             return target
         return None
 
+    def _rust_path_type_qn(self, path: str, module_qn: str) -> str | None:
+        # The first-party type a path names as `module_qn` reads it: from the
+        # crate root, a crate of the workspace (`tokio::runtime::Runtime`) or
+        # a module bound by `use`. Its suffix alone does not tell a crate's
+        # own name, which no qn holds.
+        imports = self.import_processor
+        target = imports._rewrite_rust_local_use_path(path, module_qn)
+        if cs.SEPARATOR_DOUBLE_COLON in target:
+            head, _, rest = path.partition(cs.SEPARATOR_DOUBLE_COLON)
+            bound = imports.import_mapping.get(module_qn, {}).get(head)
+            if bound is None or cs.SEPARATOR_DOUBLE_COLON in bound:
+                return None
+            tail = rest.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+            target = f"{bound}{cs.SEPARATOR_DOT}{tail}"
+        target = follow_reexports(
+            target, imports.import_mapping, self.function_registry
+        )
+        if self.function_registry.get(target) in _RS_TYPE_NODE_TYPES:
+            return target
+        return None
+
     def _rust_module_fn_return_type(
         self,
         path: str,
@@ -2104,9 +2407,7 @@ class TypeInferenceEngine:
         if head in (cs.RUST_CRATE_KEYWORD, cs.KEYWORD_SELF, cs.KEYWORD_SUPER):
             yield from self._rust_prefixed_module(path, head, module_qn, scope.scopes)
             return
-        if (
-            local := self._rust_local_use(head, module_qn, call_point, scope)
-        ) is not None:
+        if (local := scope.local_use(head, call_point)) is not None:
             if cs.SEPARATOR_DOUBLE_COLON not in local:
                 yield cs.SEPARATOR_DOT.join([local, *rest])
             return
@@ -2220,10 +2521,16 @@ class TypeInferenceEngine:
                     caller_node, module_qn
                 )
             case cs.SupportedLanguage.CSHARP:
-                return self.csharp_type_inference.build_variable_type_map(caller_node)
+                return self.csharp_type_inference.build_variable_type_map(
+                    caller_node, class_context
+                )
             case cs.SupportedLanguage.DART:
+                bindings = self.import_processor.dart_analyzer
                 return self.dart_type_inference.build_local_variable_type_map(
-                    caller_node
+                    caller_node,
+                    (lambda node: bindings.expression_type(module_qn, node))
+                    if bindings.facts
+                    else None,
                 )
             case cs.SupportedLanguage.LUA:
                 return self.lua_type_inference.build_local_variable_type_map(
@@ -2233,7 +2540,10 @@ class TypeInferenceEngine:
                 return self.go_type_inference.build_local_variable_type_map(caller_node)
             case cs.SupportedLanguage.RUST:
                 return self.rust_type_inference.build_local_variable_type_map(
-                    caller_node
+                    caller_node,
+                    constructor_return=lambda owner, method: (
+                        self._rust_constructor_return(owner, method, module_qn)
+                    ),
                 )
             case cs.SupportedLanguage.CPP:
                 return self.cpp_type_inference.build_local_variable_type_map(

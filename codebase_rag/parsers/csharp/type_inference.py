@@ -83,6 +83,8 @@ from .overloads import (
 )
 from .utils import (
     _normalize_type_name,
+    access_text,
+    accessed_value,
     annotate_type_ref,
     array_element_text,
     binds_local,
@@ -90,15 +92,23 @@ from .utils import (
     collection_element_text,
     declared_namespace,
     generic_arity_of_type_text,
+    inheritable_members_by_type,
     leaf_type_segment,
     lifts_in_scope,
     local_binder,
+    member_owner,
+    namespace_qualified_name,
     nullable_lifts,
+    primary_parameter_types,
+    primary_parameter_written_type,
     signature_type_name,
+    split_array_type_text,
     split_type_ref,
     strip_generic_arguments,
     type_parameter_constraints,
+    type_parameter_count,
     type_parameter_names,
+    type_ref,
     unique_carrier,
     value_binder_at,
     value_binders_at,
@@ -320,6 +330,20 @@ def _extension_receiver_matches(
     return not ambiguous_unqualified
 
 
+def _passes_its_element(extension_qn: str) -> bool:
+    # Whether an extension's callback, if it takes one, is given what the
+    # receiver holds (`ForEach<T>(this IEnumerable<T> s, Action<T> a)`).
+    receiver, *others = _param_types(extension_qn)
+    if not others:
+        return True
+    callback = others[0].removesuffix(cs.CHAR_QUESTION_MARK)
+    if callback.partition(cs.CHAR_ANGLE_OPEN)[0].endswith(cs.CSHARP_EXPRESSION_TYPE):
+        callback = next(iter(type_arguments(callback)), "")
+    taken = type_arguments(callback)
+    held = (collection_element_text(receiver), *type_arguments(receiver))
+    return not taken or taken[0] in held
+
+
 def _member_type(member_qn: str) -> str:
     # `proj.M.N.Widget.Put(List<N.Item>)` -> `proj.M.N.Widget`.
     return member_qn.split(cs.CHAR_PAREN_OPEN, 1)[0].rpartition(cs.SEPARATOR_DOT)[0]
@@ -332,7 +356,7 @@ def _canonical_argument(
     # its arity, its shape kept (`Widget[]`, a tuple's elements), and each
     # type argument the syntax spells. A value of a type parameter whose
     # `where` clauses the scope knows carries the types they name.
-    if argument is None or argument.name is None:
+    if argument is None or argument.name is None or argument.canonical:
         return argument
     arguments = (
         tuple(_argument_type(a, scope) for a in argument.arguments)
@@ -345,6 +369,7 @@ def _canonical_argument(
         _argument_type(argument.name, scope, argument.arity),
         argument.arity,
         arguments,
+        argument.value,
         bounds=None
         if bounds is None
         else tuple(
@@ -352,6 +377,7 @@ def _canonical_argument(
             for bound in bounds
             if bound not in cs.CSHARP_KIND_CONSTRAINTS
         ),
+        canonical=True,
     )
 
 
@@ -719,8 +745,8 @@ _RECEIVER_PASSING = frozenset({_RECEIVER_VARIABLE, _RECEIVER_VALUE, _RECEIVER_UN
 # What a receiver is, by its expression's syntax.
 _VARIABLE_RECEIVERS = frozenset(
     {
+        *cs.CSHARP_MEMBER_READS,
         cs.TS_CSHARP_IDENTIFIER,
-        cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION,
         cs.TS_CSHARP_ELEMENT_ACCESS_EXPRESSION,
         cs.TS_CSHARP_THIS,
     }
@@ -1141,6 +1167,8 @@ _TYPED_BINDERS = frozenset(
         cs.TS_CSHARP_PROPERTY_DECLARATION,
     }
 )
+# Nodes that list whole members or statements, never a modifier of their own.
+_UNMODIFIED_CONTAINERS = frozenset({cs.TS_CSHARP_DECLARATION_LIST, cs.TS_CSHARP_BLOCK})
 # Callables whose calls resolve with the enclosing method's type map.
 _INLINE_CALLABLES = frozenset(
     {cs.TS_CSHARP_LAMBDA_EXPRESSION, cs.TS_CSHARP_ANONYMOUS_METHOD_EXPRESSION}
@@ -1569,7 +1597,8 @@ class CSharpTypeInferenceEngine:
         | None = None,
         csharp_call_sites: dict[CallSiteKey, ResolvedCallSite] | None = None,
         csharp_external_sites: set[CallSiteKey] | None = None,
-        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]] | None = None,
+        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int, tuple[int, int]]]
+        | None = None,
         csharp_generic_methods: set[str] | None = None,
         csharp_call_shapes: dict[str, CSharpCallShape] | None = None,
         csharp_class_generic_arity: dict[str, int] | None = None,
@@ -1687,14 +1716,87 @@ class CSharpTypeInferenceEngine:
 
     # --- variable/field/parameter type map -------------------------------
 
-    def build_variable_type_map(self, scope_node: Node) -> dict[str, str]:
+    @staticmethod
+    def _is_static_member(scope_node: Node) -> bool:
+        current: Node | None = scope_node
+        while (
+            current is not None and current.type not in cs.CSHARP_TYPE_DECLARATION_NODES
+        ):
+            # A type body and a block hold every sibling member or statement
+            # and never a modifier, so scanning one per member is quadratic.
+            if current.type not in _UNMODIFIED_CONTAINERS and any(
+                child.type == cs.TS_CSHARP_MODIFIER
+                and safe_decode_text(child) == cs.TS_CSHARP_MODIFIER_STATIC
+                for child in current.children
+            ):
+                return True
+            current = current.parent
+        return False
+
+    def _has_accessible_inherited_member(self, base_qn: str, name: str) -> bool:
+        if (
+            name not in self.class_field_types.get(base_qn, ())
+            or self.function_registry.get(base_qn) == NodeType.INTERFACE
+        ):
+            return False
+        namespaced = self.csharp_class_namespaced.get(base_qn)
+        module_qn = self.csharp_class_owner_module.get(base_qn)
+        file_path = self.module_qn_to_file_path.get(module_qn) if module_qn else None
+        if (
+            namespaced
+            and file_path is not None
+            and (cached := self.ast_cache.load(file_path)) is not None
+        ):
+            arity = self.csharp_class_generic_arity.get(base_qn, 0)
+            accessible = inheritable_members_by_type(cached[0]).get((namespaced, arity))
+            if accessible is not None:
+                return name in accessible
+        return True
+
+    def _has_shadowing_member(self, class_qn: str | None, name: str) -> bool:
+        if not class_qn:
+            return False
+        own = self.csharp_partial_groups.get(class_qn) or (class_qn,)
+        if any(name in self.class_field_types.get(part, ()) for part in own):
+            return True
+        seen = set(own)
+        queue = deque(
+            base for part in own for base in self.class_inheritance.get(part, ())
+        )
+        while queue:
+            current = queue.popleft()
+            for part in self.csharp_partial_groups.get(current) or (current,):
+                if part in seen:
+                    continue
+                seen.add(part)
+                if self._has_accessible_inherited_member(part, name):
+                    return True
+                queue.extend(self.class_inheritance.get(part, ()))
+        return False
+
+    def build_variable_type_map(
+        self, scope_node: Node, class_context: str | None = None
+    ) -> dict[str, str]:
         # Parameters and locals only. Field types are looked up at resolve
         # time against class_field_types (keyed by class qn), which also
         # reaches fields inherited from a base class in another file; the
         # enclosing class qn is not known here, only at the call site.
         types: dict[str, str] = {}
         self._collect_parameters(scope_node, types)
-        self._collect_locals(scope_node, types)
+        bound_locals = self._collect_locals(scope_node, types)
+        if (
+            not self._is_static_member(scope_node)
+            and (body := _enclosing_type_body(scope_node))
+            and (owner := body.parent)
+        ):
+            shadowed = bound_locals | set(value_binders_at(scope_node))
+            for name, typ in primary_parameter_types(owner):
+                if (
+                    name not in types
+                    and name not in shadowed
+                    and not self._has_shadowing_member(class_context, name)
+                ):
+                    types[name] = typ
         return types
 
     def _collect_parameters(self, scope_node: Node, types: dict[str, str]) -> None:
@@ -1721,7 +1823,7 @@ class CSharpTypeInferenceEngine:
             if name and type_text:
                 types[name] = annotate_type_ref(type_text)
 
-    def _collect_locals(self, scope_node: Node, types: dict[str, str]) -> None:
+    def _collect_locals(self, scope_node: Node, types: dict[str, str]) -> set[str]:
         # One type map per method (as every language engine here builds), so
         # sibling blocks are not distinguished: two `{ var x = ... }` blocks
         # declaring `x` as DIFFERENT types cannot both be modelled. Rather than
@@ -1730,13 +1832,21 @@ class CSharpTypeInferenceEngine:
         # bare-name resolution. Full block-scoped precision needs the Roslyn
         # semantic model (follow-up).
         conflicted: set[str] = set()
+        bound: set[str] = set()
         for decl in self._local_variable_declarations(scope_node):
             declared = self._declared_type_name(decl)
             for declarator in decl.children:
                 if declarator.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
+                    if name := safe_decode_text(
+                        declarator.child_by_field_name(cs.FIELD_NAME)
+                    ):
+                        bound.add(name)
                     self._record_local(declarator, declared, types, conflicted)
+        return bound
 
-    def site_types(self, site: Node, types: dict[str, str]) -> dict[str, str]:
+    def site_types(
+        self, site: Node, types: dict[str, str], caller_qn: str | None = None
+    ) -> dict[str, str]:
         """The method's type map as seen at `site`.
 
         The map holds the method's parameters and declared locals, one type
@@ -1753,13 +1863,13 @@ class CSharpTypeInferenceEngine:
                 continue
             if view is types:
                 view = dict(types)
-            if text := self._binder_type_text(binder):
+            if text := self._binder_type_text(binder, caller_qn):
                 view[name] = annotate_type_ref(text)
             else:
                 view.pop(name, None)
         return view
 
-    def _binder_type_text(self, binder: Node) -> str | None:
+    def _binder_type_text(self, binder: Node, caller_qn: str | None) -> str | None:
         """The type `binder` gives its name: the written one, or for `var`
         the one its value is read to have (None when neither is read)."""
         owner = binder.parent
@@ -1783,12 +1893,14 @@ class CSharpTypeInferenceEngine:
                 owner,
             )
         if owner.type == cs.TS_CSHARP_FOREACH_STATEMENT:
-            return _written_type_text(owner) or self._foreach_element_text(owner)
+            return _written_type_text(owner) or self._foreach_element_text(
+                owner, caller_qn
+            )
         if owner.type in _TYPED_BINDERS:
             return _written_type_text(owner)
         return None
 
-    def _foreach_element_text(self, loop: Node) -> str | None:
+    def _foreach_element_text(self, loop: Node, caller_qn: str | None) -> str | None:
         # A `var` loop variable takes the element type of its collection's
         # declared type, when the collection is a variable in scope at the
         # loop or a field and that type is an array or a known collection
@@ -1802,28 +1914,73 @@ class CSharpTypeInferenceEngine:
                 return None
             # Any binder of the name in scope hides the field, even one whose
             # type is not read (bot review on PR #2990).
-            binder = value_binder_at(collection, name)
-            declared = (
-                self._field_type_text(loop, name)
-                if binder is None
-                else self._binder_type_text(binder)
-            )
-        elif (
-            collection.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION
-            and (
-                receiver := collection.child_by_field_name(
-                    cs.TS_CSHARP_FIELD_EXPRESSION
-                )
-            )
-            is not None
-            and receiver.type == cs.TS_CSHARP_THIS
-            and (
-                name := safe_decode_text(collection.child_by_field_name(cs.FIELD_NAME))
-            )
-        ):
-            declared = self._field_type_text(loop, name)
-        else:
+            if (binder := value_binder_at(collection, name)) is not None:
+                declared = self._binder_type_text(binder, caller_qn)
+                return self._element_text(declared) if declared else None
+        elif (name := self._foreach_this_field_name(collection)) is None:
             return None
+        return self._foreach_field_element_text(loop, name, caller_qn)
+
+    @staticmethod
+    def _foreach_this_field_name(collection: Node) -> str | None:
+        if collection.type != cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+            return None
+        receiver = collection.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        if receiver is None or receiver.type != cs.TS_CSHARP_THIS:
+            return None
+        return safe_decode_text(collection.child_by_field_name(cs.FIELD_NAME))
+
+    def _qualify_field_element(
+        self, element: str, owner: str, bounds: Mapping[str, tuple[str, ...]]
+    ) -> str | None:
+        # Resolve inherited/partial field element types in the declaring
+        # owner's file while checking type parameters at every nesting level
+        # before resolving project types (Greptile P1, #4062).
+        if (array_parts := split_array_type_text(element)) is not None:
+            inner, rank = array_parts
+            qualified = self._qualify_field_element(inner, owner, bounds)
+            return None if qualified is None else f"{qualified}{rank}"
+        if (inner := collection_element_text(element)) is not None:
+            head = element.partition(cs.CHAR_ANGLE_OPEN)[0].strip()
+            if not self._may_name_project_type(head):
+                qualified = self._qualify_field_element(inner, owner, bounds)
+                return None if qualified is None else f"{head}<{qualified}>"
+        return self._qualify_leaf_field_element(element, owner, bounds)
+
+    def _qualify_leaf_field_element(
+        self, element: str, owner: str, bounds: Mapping[str, tuple[str, ...]]
+    ) -> str | None:
+        annotated = annotate_type_ref(element)
+        if self._names_own_parameter(annotated, owner):
+            core = split_type_ref(annotated)[0].removesuffix(cs.CHAR_QUESTION_MARK)
+            return element if bounds.get(core) else None
+        owner_module = self.csharp_class_owner_module.get(owner)
+        if owner_module is None:
+            return element
+        stripped = strip_generic_arguments(element.removesuffix(cs.CHAR_QUESTION_MARK))
+        arity = generic_arity_of_type_text(element)
+        if resolved := self._resolve_in(owner_module, stripped, arity):
+            return type_ref(resolved, arity)
+        return None if self._may_name_project_type(stripped) else element
+
+    def _foreach_field_element_text(
+        self, loop: Node, name: str, caller_qn: str | None
+    ) -> str | None:
+        if class_qn := self._containing_class_qn(caller_qn):
+            if not (field := self._declared_field(class_qn, name)):
+                return None
+            owner, written = field
+            element = self._element_text(written)
+            if not element:
+                return None
+            bounds = (
+                _type_parameter_bounds_at(loop)
+                if owner in self._partial_roots(class_qn)
+                else {}
+            )
+            return self._qualify_field_element(element, owner, bounds)
+        # A local function may have no registered containing class.
+        declared = self._field_type_text(loop, name)
         return self._element_text(declared) if declared else None
 
     def _lambda_element(self, lam: Node) -> str | None:
@@ -1850,7 +2007,7 @@ class CSharpTypeInferenceEngine:
             if not member or member.type != cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
                 return None
             method = safe_decode_text(member.child_by_field_name(cs.FIELD_NAME))
-            if method not in methods:
+            if method not in methods or self._own_sequence_method(method, call):
                 return None
             source = member.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
             if not source:
@@ -1859,6 +2016,27 @@ class CSharpTypeInferenceEngine:
                 return self._sequence_source_element(source)
             call, methods = source, cs.CSHARP_SEQUENCE_PRESERVING
         return None
+
+    def _own_sequence_method(self, method: str, call: Node) -> bool:
+        """Whether an extension the project declares may take this call and
+        hands its callback something else than the sequence's element:
+        `Select(this List<User> users, Func<Order, string> selector)`."""
+        args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+        count = args.named_child_count if args else 0
+        return any(
+            self._takes_after_receiver(qn, count)
+            and self._may_take_a_sequence(split_type_ref(receiver)[0])
+            and not _passes_its_element(qn)
+            for qn, receiver, _, _ in self.csharp_extension_methods.get(method, ())
+        )
+
+    def _may_take_a_sequence(self, this_type: str) -> bool:
+        # A library sequence is no project type and no predefined one but
+        # `object`.
+        return predefined_keyword(this_type) in (
+            None,
+            cs.CSHARP_OBJECT_KEYWORD,
+        ) and not self._may_name_project_type(this_type)
 
     def _sequence_source_element(self, source: Node) -> str | None:
         if source.type == cs.TS_CSHARP_IDENTIFIER:
@@ -1891,6 +2069,18 @@ class CSharpTypeInferenceEngine:
             return None
         return collection_element_text(declared)
 
+    def _types_named(self, simple_name: str) -> list[str]:
+        """The registered C# types of a simple name. The lookup holds every
+        language's definitions, and a C++ class of the name is none that C#
+        source can write (issue #4316); one of unknown language stays."""
+        registry = self.function_registry
+        return [
+            qn
+            for qn in self.simple_name_lookup.get(simple_name, ())
+            if registry.get(qn) in _TYPE_DECLS
+            and registry.is_nameable_in(qn, cs.SupportedLanguage.CSHARP)
+        ]
+
     def _may_name_project_type(self, written: str) -> bool:
         # A path rooted at `System` (`System.Collections.Generic.List`)
         # names the BCL type unless a project type is declared under that
@@ -1899,22 +2089,14 @@ class CSharpTypeInferenceEngine:
         # any registered type of that simple name.
         path = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         path = path.removeprefix(f"{cs.TS_CSHARP_GLOBAL}{cs.SEPARATOR_DOT}")
-        types = [
-            qn
-            for qn in self.simple_name_lookup.get(
-                path.rsplit(cs.SEPARATOR_DOT, 1)[-1], set()
-            )
-            if self._is_csharp_type(qn)
-        ]
+        types = self._types_named(path.rsplit(cs.SEPARATOR_DOT, 1)[-1])
         if not path.startswith(cs.CSHARP_SYSTEM_PREFIX):
             return bool(types)
         return any(self.csharp_class_namespaced.get(qn) == path for qn in types)
 
     @staticmethod
     def _field_type_text(at: Node, name: str) -> str | None:
-        # A field of the type that declares the member holding `at`, read off
-        # the syntax: the per-class field map is keyed by class qn, unknown
-        # here.
+        # Fall back to the enclosing syntax when there is no class qn.
         body = _enclosing_type_body(at)
         for member in body.named_children if body is not None else ():
             if member.type != cs.TS_CSHARP_FIELD_DECLARATION:
@@ -2030,18 +2212,45 @@ class CSharpTypeInferenceEngine:
         return annotate_type_ref(spelled) if spelled else None
 
     def _field_type(self, class_qn: str, field_name: str) -> str | None:
-        # The declared type of `field_name` on class_qn or any base class,
-        # read from the per-class maps recorded at ingestion (so it reaches a
-        # field inherited from a base in another file). Seed the BFS with every
-        # partial part of the class so a field declared on ANOTHER part
-        # (`helper` on P1, used in a method on P2) is found; a visited guard
-        # stops a malformed inheritance cycle looping.
-        # A field of a type parameter of the type declaring it (`T F` of an
-        # `H<T>`) is of no type its name names: the receiver's closing tells
-        # which, which a name alone does not carry (Greptile review of PR
-        # 2814).
+        if not (field := self._declared_field(class_qn, field_name)):
+            return None
+        owner, written = field
+        declared = annotate_type_ref(written)
+        return None if self._names_own_parameter(declared, owner) else declared
+
+    def _is_inherited_field(
+        self, receiver: Node, name: str, class_qn: str, bound: str | None
+    ) -> bool:
+        # A primary parameter hides a base's private field, and the types in
+        # scope (`bound`) already say so.
+        field = self._declared_field(class_qn, name)
+        return (
+            field is not None
+            and field[0] not in self._partial_roots(class_qn)
+            and bound in (None, self._field_type(class_qn, name))
+            and value_binder_at(receiver, name) is None
+        )
+
+    def _field_type_qn(
+        self, class_qn: str, field_name: str, module_qn: str
+    ) -> str | None:
+        """The project type a field or property holds, its written name read
+        in the file that declares it: the caller may import a namesake."""
+        if not (field := self._declared_field(class_qn, field_name)):
+            return None
+        owner, written = field
+        declared = annotate_type_ref(written)
+        if self._names_own_parameter(declared, owner):
+            return None
+        home = self.csharp_class_owner_module.get(owner, module_qn)
+        return self._type_name_to_qn(declared, home)
+
+    def _declared_field(self, class_qn: str, field_name: str) -> tuple[str, str] | None:
+        # Search every part at each inheritance level before the next base.
+        # Keep the declaring owner so its type parameters never bind to a
+        # project type with the same name, even inside a collection.
         seen: set[str] = set()
-        queue = deque(self.csharp_partial_groups.get(class_qn) or [class_qn])
+        queue = deque(self._partial_roots(class_qn))
         while queue:
             current = queue.popleft()
             if current in seen:
@@ -2049,11 +2258,9 @@ class CSharpTypeInferenceEngine:
             seen.add(current)
             fields = self.class_field_types.get(current)
             if fields and field_name in fields:
-                declared = fields[field_name]
-                return (
-                    None if self._names_own_parameter(declared, current) else declared
-                )
-            queue.extend(self.class_inheritance.get(current, []))
+                return current, fields[field_name]
+            for base in self.class_inheritance.get(current, []):
+                queue.extend(self._partial_roots(base))
         return None
 
     def _names_own_parameter(self, type_name: str, declaring_qn: str) -> bool:
@@ -2144,10 +2351,10 @@ class CSharpTypeInferenceEngine:
         func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if func is None:
             return None
-        if func.type != cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        if func.type not in cs.CSHARP_MEMBER_READS:
             return self._resolve_non_member_call(func, call_node, module_qn, caller_qn)
+        receiver = member_owner(func)
         method_name = safe_decode_text(func.child_by_field_name(cs.FIELD_NAME))
-        receiver = func.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
         if not method_name or receiver is None:
             return None
         # `Policy.Handle<TException>()`: a generic member's NAME field is a
@@ -2167,7 +2374,7 @@ class CSharpTypeInferenceEngine:
 
         # A `foreach`, pattern or lambda variable holds its name only in its
         # own scope, which the method-wide map cannot say (issue #2938).
-        local_var_types = self.site_types(call_node, local_var_types or {})
+        local_var_types = self.site_types(call_node, local_var_types or {}, caller_qn)
         receiver_class_qn = self._resolve_receiver_class_qn(
             receiver, local_var_types or {}, module_qn, caller_qn
         ) or self._named_receiver_class(
@@ -2459,12 +2666,12 @@ class CSharpTypeInferenceEngine:
             return False
         if self._is_untyped_local(unwrapped, local_var_types):
             return True
-        if unwrapped.type not in (
-            cs.TS_CSHARP_IDENTIFIER,
-            cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION,
+        if (
+            unwrapped.type != cs.TS_CSHARP_IDENTIFIER
+            and unwrapped.type not in cs.CSHARP_MEMBER_READS
         ):
             return False
-        text = safe_decode_text(unwrapped)
+        text = access_text(unwrapped)
         if not text:
             return False
         segments = text.split(cs.SEPARATOR_DOT)
@@ -2492,9 +2699,7 @@ class CSharpTypeInferenceEngine:
                 return verdict
         # Any registered type with this simple name means the receiver may
         # be first-party (even when twin ambiguity kept it untyped).
-        if any(
-            self._is_csharp_type(qn) for qn in self.simple_name_lookup.get(head, set())
-        ):
+        if self._types_named(head):
             return False
         return True
 
@@ -2564,7 +2769,7 @@ class CSharpTypeInferenceEngine:
         name = name.split(cs.CHAR_ANGLE_OPEN, 1)[0]
         arg_count = self._count_arguments(call_node)
         if local := self._find_in_scope_local_function(
-            name, arg_count, caller_qn, module_qn
+            name, arg_count, call_node, caller_qn, module_qn
         ):
             return cs.NodeLabel.FUNCTION.value, local
         # Same-arity twins (`M(X) => M<Void>(x)` beside `M<T>(X)` on another
@@ -2705,42 +2910,92 @@ class CSharpTypeInferenceEngine:
         return scope
 
     def _find_in_scope_local_function(
-        self, name: str, arg_count: int, caller_qn: str | None, module_qn: str
+        self,
+        name: str,
+        arg_count: int,
+        call_node: Node,
+        caller_qn: str | None,
+        module_qn: str,
     ) -> str | None:
         # Walk the caller's scope chain probing for a registered local
         # function. Each level is probed both as-is and with the overload
         # signature suffix stripped, because local functions register under the
         # BARE method scope name while the caller_qn carries the host overload's
         # signatured identity (`Handle(System.Func)` hosts `Handle.Handle`). A
-        # hit must match the call's arity AND be declared in a host the caller
-        # sits inside (C# scoping), without which the parameterless sibling
-        # overload would capture the local fn textually nested under its own
-        # bare qn.
+        # hit must match the call's arity, sit inside the declaration's block
+        # span, and be declared in a host the caller sits inside (C# scoping),
+        # without which the parameterless sibling overload or a call outside an
+        # inner block would capture a hidden local function.
         if not caller_qn:
             return None
         scope = caller_qn
         while len(scope) > len(module_qn):
             stripped = scope.split(cs.CHAR_PAREN_OPEN, 1)[0]
-            for probe_scope in dict.fromkeys((scope, stripped)):
-                candidate = f"{probe_scope}{cs.SEPARATOR_DOT}{name}"
-                # Same-name local fns in SIBLING BLOCKS flatten to one scope
-                # qn; later declarations carry an `@line` duplicate suffix,
-                # so probe every registered variant, not just the natural qn
-                # (else an arity-matched later declaration is missed and the
-                # arity-blind fallback's duplicate fan-out fabricates a
-                # phantom edge onto the uncalled sibling).
-                for variant in self.function_registry.variants(candidate):
-                    entry = self.csharp_local_functions.get(variant)
-                    if (
-                        entry is not None
-                        and entry[1] == arg_count
-                        and self._caller_within_host(caller_qn, entry[0])
-                    ):
-                        return variant
+            if match := self._local_function_at_scope(
+                name, arg_count, call_node, caller_qn, scope
+            ):
+                return match
             if cs.SEPARATOR_DOT not in stripped:
                 return None
             scope = stripped.rsplit(cs.SEPARATOR_DOT, 1)[0]
         return None
+
+    def _local_function_in_scope(
+        self,
+        caller_qn: str,
+        call_node: Node,
+        entry: tuple[FunctionSpanKey, int, tuple[int, int]],
+    ) -> bool:
+        start_byte, end_byte = entry[2]
+        return (
+            start_byte <= call_node.start_byte
+            and call_node.end_byte <= end_byte
+            and self._caller_within_host(caller_qn, entry[0])
+        )
+
+    def _local_function_at_scope(
+        self,
+        name: str,
+        arg_count: int,
+        call_node: Node,
+        caller_qn: str,
+        scope: str,
+    ) -> str | None:
+        stripped = scope.split(cs.CHAR_PAREN_OPEN, 1)[0]
+        compatible: str | None = None
+        for probe_scope in dict.fromkeys((scope, stripped)):
+            candidate = f"{probe_scope}{cs.SEPARATOR_DOT}{name}"
+            # Same-name local fns in SIBLING BLOCKS flatten to one scope
+            # qn; later declarations carry an `@line` duplicate suffix,
+            # so probe every registered variant, not just the natural qn
+            # (else an arity-matched later declaration is missed and the
+            # arity-blind fallback's duplicate fan-out fabricates a
+            # phantom edge onto the uncalled sibling).
+            for variant in self.function_registry.variants(candidate):
+                entry = self.csharp_local_functions.get(variant)
+                if entry is None or not self._local_function_in_scope(
+                    caller_qn, call_node, entry
+                ):
+                    continue
+                if entry[1] == arg_count:
+                    return variant
+                if compatible is None and self._local_function_accepts_arity(
+                    variant, entry[1], arg_count
+                ):
+                    compatible = variant
+        return compatible
+
+    def _local_function_accepts_arity(
+        self, variant: str, declared: int, arg_count: int
+    ) -> bool:
+        # Local names carry no signature. Check the parsed bounds
+        # and keep looking for an exact-arity sibling in this scope.
+        shape = self.csharp_call_shapes.get(variant)
+        return (
+            shape is not None
+            and shape.required <= arg_count
+            and (arg_count < declared or shape.variadic)
+        )
 
     def csharp_local_function_group(
         self, name: str, caller_qn: str | None, module_qn: str
@@ -2899,24 +3154,10 @@ class CSharpTypeInferenceEngine:
         func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if func is None:
             return None
-        if func.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        if func.type in cs.CSHARP_MEMBER_READS:
             return func.child_by_field_name(cs.FIELD_NAME)
         if func.type in (cs.TS_CSHARP_IDENTIFIER, cs.TS_CSHARP_GENERIC_NAME):
             return func
-        if func.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
-            # `recv?.Method(...)`: the name lives on the member_binding child
-            # (same token Roslyn keys its MemberBindingExpressionSyntax fact
-            # on).
-            binding = next(
-                (
-                    child
-                    for child in func.children
-                    if child.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION
-                ),
-                None,
-            )
-            if binding is not None:
-                return binding.child_by_field_name(cs.FIELD_NAME)
         return None
 
     def _extension_picks(
@@ -3361,7 +3602,7 @@ class CSharpTypeInferenceEngine:
             return None
         caller = self._scope_at(nodes[0], module_qn)
         arguments = [
-            _canonical_argument(self._operand_argument(node, typed), caller)
+            _canonical_argument(self._operand_argument(node, typed, module_qn), caller)
             for node, typed in zip(nodes, operands, strict=True)
         ]
         found: dict[str, Scored] = {}
@@ -3402,7 +3643,9 @@ class CSharpTypeInferenceEngine:
                 blocked |= hierarchy.ancestors.get(declaring, frozenset())
         return found
 
-    def _operand_argument(self, node: Node, typed: str | None) -> ArgumentType | None:
+    def _operand_argument(
+        self, node: Node, typed: str | None, module_qn: str
+    ) -> ArgumentType | None:
         # An operand as an operator's parameter takes it: a literal or a
         # `const` local as its constant, any other local as its declared
         # type, else the type its typing gave (a keyword, or a user-defined
@@ -3414,7 +3657,7 @@ class CSharpTypeInferenceEngine:
         if node.type == cs.TS_CSHARP_IDENTIFIER and (
             declared := self._written_receiver_type(node)
         ):
-            return self._local_argument(node, declared)
+            return self._local_argument(node, declared, module_qn)
         written = typed or _spelled_type(node)
         return _written_argument(written, lifts_in_scope(node)) if written else None
 
@@ -3518,7 +3761,7 @@ class CSharpTypeInferenceEngine:
             )
         if receiver.type == cs.TS_CSHARP_THIS:
             return self._this_receiver_type(module_qn, caller_qn)
-        if receiver.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        if receiver.type in cs.CSHARP_MEMBER_READS:
             return self._this_field_receiver_type(
                 receiver, caller_qn
             ) or self._member_field_type(
@@ -3540,15 +3783,24 @@ class CSharpTypeInferenceEngine:
     ) -> str | None:
         # The type name an element or a local, parameter or field receiver
         # is declared with, read where it is written (`_named_at`).
+        scope = receiver
         if receiver.type == cs.TS_CSHARP_ELEMENT_ACCESS_EXPRESSION:
             held = self._element_choice(
                 receiver, local_var_types, module_qn, caller_qn
             ).result
+        elif local_result := self._local_result_type(
+            receiver, local_var_types, module_qn, caller_qn
+        ):
+            held = local_result
         else:
-            held = self._local_result_type(
-                receiver, local_var_types, module_qn, caller_qn
-            ) or self._identifier_receiver_type(receiver, local_var_types, caller_qn)
-        return self._named_at(held, receiver, module_qn) if held else None
+            held = self._identifier_receiver_type(receiver, local_var_types, caller_qn)
+            if (
+                held
+                and receiver.type == cs.TS_CSHARP_IDENTIFIER
+                and (name := safe_decode_text(receiver))
+            ):
+                scope = self._type_scope_for_identifier(receiver, name)
+        return self._named_at(held, scope, module_qn) if held else None
 
     def _named_at(self, type_name: str, node: Node, module_qn: str) -> str | None:
         # A type a receiver is of, by the name it is written with where
@@ -3617,7 +3869,7 @@ class CSharpTypeInferenceEngine:
     ) -> str | None:
         # `Holder.F` or `holder.F`: the type the field's declaration records,
         # on the class the expression before the dot is or holds.
-        expr = receiver.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        expr = member_owner(receiver)
         field = safe_decode_text(receiver.child_by_field_name(cs.FIELD_NAME))
         if expr is None or not field:
             return None
@@ -3646,13 +3898,12 @@ class CSharpTypeInferenceEngine:
         elif expr.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
             owner = expr.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
             name = safe_decode_text(expr.child_by_field_name(cs.FIELD_NAME))
+            own = owner is not None and owner.type == cs.TS_CSHARP_THIS and name
+            # The class body names a field as written, `List<Worker>`; a
+            # property, a parent's or another part's is a member like any.
             written = (
-                self._field_type_text(expr, name)
-                if owner and owner.type == cs.TS_CSHARP_THIS and name
-                else self._member_field_type(
-                    expr, local_var_types, module_qn, caller_qn
-                )
-            )
+                self._field_type_text(expr, name) if own else None
+            ) or self._member_field_type(expr, local_var_types, module_qn, caller_qn)
         else:
             return _IndexChoice()
         if not written:
@@ -4003,7 +4254,8 @@ class CSharpTypeInferenceEngine:
         name = safe_decode_text(identifier)
         if not name or name in local_var_types:
             return None
-        initializer = self._var_initializer(identifier, name)
+        written = self._var_initializer(identifier, name)
+        initializer = accessed_value(written) if written is not None else None
         if (
             initializer is None
             or initializer.type != cs.TS_CSHARP_INVOCATION_EXPRESSION
@@ -4245,16 +4497,18 @@ class CSharpTypeInferenceEngine:
 
     def _unwrap_receiver(self, receiver: Node) -> Node | None:
         # Peel interleaved parens and null-forgiving postfix wrappers
-        # (`((Component)s)!` puts the `!` OUTSIDE the parens) to a fixpoint.
-        while receiver.type in (
-            cs.TS_PARENTHESIZED_EXPRESSION,
-            cs.TS_CSHARP_POSTFIX_UNARY_EXPRESSION,
-        ):
-            inner = receiver.named_children[0] if receiver.named_children else None
-            if inner is None:
+        # (`((Component)s)!` puts the `!` OUTSIDE the parens) to a fixpoint;
+        # `(s?.Next())` gives what `.Next()` does.
+        while True:
+            receiver = accessed_value(receiver)
+            if receiver.type not in (
+                cs.TS_PARENTHESIZED_EXPRESSION,
+                cs.TS_CSHARP_POSTFIX_UNARY_EXPRESSION,
+            ):
+                return receiver
+            if not receiver.named_children:
                 return None
-            receiver = inner
-        return receiver
+            receiver = receiver.named_children[0]
 
     def _this_receiver_type(self, module_qn: str, caller_qn: str | None) -> str | None:
         qn = self._containing_class_qn(caller_qn)
@@ -4276,7 +4530,7 @@ class CSharpTypeInferenceEngine:
     def _this_field_receiver_type(
         self, receiver: Node, caller_qn: str | None
     ) -> str | None:
-        expr = receiver.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        expr = member_owner(receiver)
         field = safe_decode_text(receiver.child_by_field_name(cs.FIELD_NAME))
         if expr is not None and expr.type == cs.TS_CSHARP_THIS and field:
             if class_qn := self._containing_class_qn(caller_qn):
@@ -4356,11 +4610,10 @@ class CSharpTypeInferenceEngine:
         # it actually DECLARES the called member somewhere in its
         # parts/bases.
         simple = split_type_ref(type_name)[0].rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        for qn in self.simple_name_lookup.get(simple, set()):
-            if self._is_csharp_type(qn):
-                if self._find_name_across_parts(qn, method_name) is not None:
-                    return True
-        return False
+        return any(
+            self._find_name_across_parts(qn, method_name) is not None
+            for qn in self._types_named(simple)
+        )
 
     def _extension_candidates(
         self, receiver: _ExtendedReceiver, method_name: str, arg_count: int
@@ -4582,7 +4835,7 @@ class CSharpTypeInferenceEngine:
             return self._containing_class_qn(caller_qn)
         # An explicit `this.field` receiver: the field's (possibly inherited)
         # type on the enclosing class.
-        if receiver.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        if receiver.type in cs.CSHARP_MEMBER_READS:
             return self._member_access_receiver_qn(
                 receiver, local_var_types, module_qn, caller_qn
             )
@@ -4650,19 +4903,21 @@ class CSharpTypeInferenceEngine:
         module_qn: str,
         caller_qn: str | None,
     ) -> str | None:
-        expr = receiver.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        expr = member_owner(receiver)
         if expr is not None and expr.type in (
             cs.TS_CSHARP_THIS,
             cs.TS_CSHARP_INVOCATION_EXPRESSION,
             cs.TS_CSHARP_OBJECT_CREATION_EXPRESSION,
             cs.TS_PARENTHESIZED_EXPRESSION,
         ):
-            if field_type := self._member_field_type(
-                receiver, local_var_types, module_qn, caller_qn
-            ):
-                return self._type_name_to_qn(field_type, module_qn)
-            return None
-        raw = safe_decode_text(receiver)
+            field = safe_decode_text(receiver.child_by_field_name(cs.FIELD_NAME))
+            owner = self._resolve_receiver_class_qn(
+                expr, local_var_types, module_qn, caller_qn
+            )
+            if not owner or not field:
+                return None
+            return self._field_type_qn(owner, field, module_qn)
+        raw = access_text(receiver)
         return (
             self._dotted_receiver_qn(raw, local_var_types, module_qn) if raw else None
         )
@@ -4685,11 +4940,7 @@ class CSharpTypeInferenceEngine:
         for field_name in tail.split(cs.SEPARATOR_DOT):
             if current_qn is None:
                 break
-            field_type = self._field_type(current_qn, field_name)
-            if field_type is None:
-                current_qn = None
-                break
-            current_qn = self._type_name_to_qn(field_type, module_qn)
+            current_qn = self._field_type_qn(current_qn, field_name, module_qn)
         return current_qn
 
     def _identifier_receiver_qn(
@@ -4705,9 +4956,14 @@ class CSharpTypeInferenceEngine:
         # A local/parameter of a known type resolves via its type; else a
         # bare (possibly inherited) field of the enclosing class; else the
         # receiver may itself be a type name (a static call `Foo.Bar()`).
+        class_qn = self._containing_class_qn(caller_qn)
         type_name = local_var_types.get(name)
+        if class_qn and self._is_inherited_field(receiver, name, class_qn, type_name):
+            # It is typed where the base declares it.
+            return self._field_type_qn(class_qn, name, module_qn)
         if type_name is not None:
-            return self._type_at(type_name, receiver, module_qn)
+            scope = self._type_scope_for_identifier(receiver, name)
+            return self._type_at(type_name, scope, module_qn)
         # A `var` local a call initializes is of the type the call returns,
         # as a chained call's receiver is (Greptile review of PR 2814).
         if result := self._call_result(
@@ -4727,9 +4983,9 @@ class CSharpTypeInferenceEngine:
         # unresolved, neither a field nor static.
         if value_binder_at(receiver, name) is not None:
             return None
-        if class_qn := self._containing_class_qn(caller_qn):
-            if ftype := self._field_type(class_qn, name):
-                return self._type_at(ftype, receiver, module_qn)
+        if class_qn and (ftype := self._field_type(class_qn, name)):
+            scope = _enclosing_type_body(receiver) or receiver
+            return self._type_at(ftype, scope, module_qn)
         return self._type_name_to_qn(name, module_qn)
 
     def _qualified_type_name_to_qn(
@@ -4774,9 +5030,8 @@ class CSharpTypeInferenceEngine:
         candidates = [
             qn
             for spelled in arity_spellings(leaf, generic_arity)
-            for qn in self.simple_name_lookup.get(spelled, set())
-            if self._is_csharp_type(qn)
-            and self._csharp_qualified_qn_matches(qn, expanded, module_qn)
+            for qn in self._types_named(spelled)
+            if self._csharp_qualified_qn_matches(qn, expanded, module_qn)
         ]
         return self._disambiguate_type_candidates(candidates, generic_arity, module_qn)
 
@@ -4855,8 +5110,7 @@ class CSharpTypeInferenceEngine:
         candidates = [
             qn
             for spelled in arity_spellings(simple, generic_arity)
-            for qn in self.simple_name_lookup.get(spelled, set())
-            if self._is_csharp_type(qn)
+            for qn in self._types_named(spelled)
         ]
         return self._disambiguate_type_candidates(candidates, generic_arity, module_qn)
 
@@ -4931,11 +5185,7 @@ class CSharpTypeInferenceEngine:
         # namespace ambiguity: a compilable call binds the unique matching
         # extension regardless of which twin the receiver is. Only same-arity
         # twins (true `N1.Widget`/`N2.Widget` namespace splits) stay ambiguous.
-        same_name_decls = [
-            qn
-            for qn in self.simple_name_lookup.get(simple_name, set())
-            if self._is_csharp_type(qn)
-        ]
+        same_name_decls = self._types_named(simple_name)
         distinct_arities = {
             self.csharp_class_generic_arity.get(qn, 0) for qn in same_name_decls
         }
@@ -5885,6 +6135,22 @@ class CSharpTypeInferenceEngine:
             types = types[:-1] + [element] * max(arg_count - len(types) + 1, 0)
         return (types + [""] * arg_count)[:arg_count]
 
+    def _receiver_argument_scope(self, call: _MemberCall, caller: Scope) -> Scope:
+        receiver = call.receiver
+        while (
+            receiver.type == cs.TS_PARENTHESIZED_EXPRESSION and receiver.named_children
+        ):
+            receiver = receiver.named_children[0]
+        if receiver.type != cs.TS_CSHARP_IDENTIFIER:
+            return caller
+        name = safe_decode_text(receiver)
+        if not name:
+            return caller
+        scope_node = self._type_scope_for_identifier(receiver, name)
+        if scope_node is receiver:
+            return caller
+        return self._scope_at(scope_node, call.module_qn)
+
     def _receiver_bindings(
         self, call: _MemberCall, class_qn: str, caller: Scope
     ) -> dict[str, str]:
@@ -5896,14 +6162,17 @@ class CSharpTypeInferenceEngine:
         shape = self.csharp_generic_shapes.get(class_qn)
         if shape is None or not shape.parameters:
             return {}
-        written = self._written_receiver_type(call.receiver)
+        written = self._written_receiver_type(
+            call.receiver, self._containing_class_qn(call.caller_qn)
+        )
         if not written:
             return self._own_bindings(call, class_qn, shape.parameters)
         arguments = type_arguments(signature_type_name(written))
         if len(arguments) != len(shape.parameters):
             return {}
+        arg_scope = self._receiver_argument_scope(call, caller)
         return {
-            parameter: canonical_type(argument, caller)
+            parameter: canonical_type(argument, arg_scope)
             for parameter, argument in zip(shape.parameters, arguments, strict=True)
         }
 
@@ -5929,11 +6198,69 @@ class CSharpTypeInferenceEngine:
         tokens = _own_type_tokens(call.node)
         return {p: tokens[p] for p in parameters if p in tokens}
 
-    def _written_receiver_type(self, receiver: Node) -> str | None:
+    def _is_in_static_member(self, node: Node, body: Node) -> bool:
+        current: Node | None = node
+        while current is not None and current.parent is not body:
+            current = current.parent
+        return current is not None and self._is_static_member(current)
+
+    def _owner_class_qn(self, owner: Node) -> str | None:
+        namespaced = namespace_qualified_name(owner)
+        if not namespaced:
+            return None
+        carriers = self.csharp_namespaced_qns.get(namespaced)
+        if not carriers:
+            return None
+        arity = type_parameter_count(owner)
+        matching = [
+            qn for qn in carriers if self.csharp_class_generic_arity.get(qn, 0) == arity
+        ]
+        if not matching:
+            return None
+        roots = {min(self._partial_roots(qn)) for qn in matching}
+        return next(iter(roots)) if len(roots) == 1 else None
+
+    def _primary_parameter_written_type(
+        self, receiver: Node, body: Node, name: str, class_qn: str | None
+    ) -> str | None:
+        owner = body.parent
+        if owner is None or self._is_in_static_member(receiver, body):
+            return None
+        if value_binder_at(receiver, name) is not None:
+            return None
+        resolved_class = (
+            class_qn if class_qn is not None else self._owner_class_qn(owner)
+        )
+        if self._has_shadowing_member(resolved_class, name):
+            return None
+        return primary_parameter_written_type(owner, name)
+
+    def _type_scope_for_identifier(self, receiver: Node, name: str) -> Node:
+        # A primary-constructor parameter is typed in its declaring type's
+        # scope, never reinterpreted by a method's generic type parameters.
+        if value_binder_at(receiver, name) is not None:
+            return receiver
+        current = receiver.parent
+        while current is not None:
+            if current.type == cs.TS_CSHARP_DECLARATION_LIST:
+                return current
+            if current.type == cs.TS_CSHARP_BLOCK and self._block_local_type(
+                current, name
+            ):
+                return receiver
+            if self._parameter_type(current, name) is not None:
+                return receiver
+            current = current.parent
+        return receiver
+
+    def _written_receiver_type(
+        self, receiver: Node, class_qn: str | None = None
+    ) -> str | None:
         # The type a receiver is written with: a construction's own type, or
         # the declared type of the parameter or local it names (a `var`
         # local's construction). Searched outward through the enclosing
-        # blocks and callables, stopping at the type body.
+        # blocks and callables, and to an unshadowed primary parameter on
+        # the enclosing class or struct.
         while (
             receiver.type == cs.TS_PARENTHESIZED_EXPRESSION and receiver.named_children
         ):
@@ -5946,7 +6273,9 @@ class CSharpTypeInferenceEngine:
         current = receiver.parent
         while name and current is not None:
             if current.type == cs.TS_CSHARP_DECLARATION_LIST:
-                return None
+                return self._primary_parameter_written_type(
+                    receiver, current, name, class_qn
+                )
             if current.type == cs.TS_CSHARP_BLOCK and (
                 declared := self._block_local_type(current, name)
             ):
@@ -6123,6 +6452,11 @@ class CSharpTypeInferenceEngine:
         value = argument.named_children[-1] if argument.named_children else None
         if value is None:
             return None
+        if value.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
+            # `a?.Count` is an `int?`, not the `int` its property declares.
+            value = accessed_value(value)
+            if value.type != cs.TS_CSHARP_INVOCATION_EXPRESSION:
+                return None
         if (constant := _literal_constant(value)) is not None:
             return ArgumentType(constant.type, None, 0, None, constant.value)
         if value.type == cs.TS_CSHARP_OBJECT_CREATION_EXPRESSION or (
@@ -6137,9 +6471,11 @@ class CSharpTypeInferenceEngine:
         # A `const` local passes its constant, so C#'s constant conversions
         # take it as they take the literal.
         if value.type == cs.TS_CSHARP_IDENTIFIER and (
-            declared := self._written_receiver_type(value)
+            declared := self._written_receiver_type(
+                value, self._containing_class_qn(caller_qn)
+            )
         ):
-            return self._local_argument(value, declared)
+            return self._local_argument(value, declared, module_qn)
         operated = self._operator_argument(value, module_qn)
         if not isinstance(operated, _Sentinel):
             return operated
@@ -6164,12 +6500,23 @@ class CSharpTypeInferenceEngine:
             return _written_argument(result)
         return _PASSED_OVER
 
-    def _local_argument(self, value: Node, declared: str) -> ArgumentType:
+    def _local_argument(
+        self, value: Node, declared: str, module_qn: str
+    ) -> ArgumentType:
         # A `const` local passes its constant; any other its declared type.
         constant = self._local_constant(value)
         if constant is not None:
             return ArgumentType(constant.type, None, 0, None, constant.value)
-        return _written_argument(declared, lifts_in_scope(value))
+        scope_node = value
+        if value.type == cs.TS_CSHARP_IDENTIFIER and (name := safe_decode_text(value)):
+            scope_node = self._type_scope_for_identifier(value, name)
+        argument = _written_argument(declared, lifts_in_scope(scope_node))
+        if scope_node is not value:
+            return (
+                _canonical_argument(argument, self._scope_at(scope_node, module_qn))
+                or argument
+            )
+        return argument
 
     def _member_argument(
         self,
@@ -6448,11 +6795,10 @@ class CSharpTypeInferenceEngine:
         # an unresolved spelling of it may or may not mean.
         simple = strip_generic_arguments(written).rsplit(cs.SEPARATOR_DOT, 1)[-1]
         return any(
-            self._is_csharp_type(qn)
+            self._types_named(spelled)
             for spelled in arity_spellings(
                 simple, generic_arity_of_type_text(written) or arity
             )
-            for qn in self.simple_name_lookup.get(spelled, ())
         )
 
     def _identical_as_written(
@@ -7793,15 +8139,14 @@ class CSharpTypeInferenceEngine:
         suffix = f"{cs.SEPARATOR_DOT}{written}"
         candidates = [
             qn
-            for qn in self.simple_name_lookup.get(simple, set())
-            if self._is_csharp_type(qn)
+            for qn in self._types_named(simple)
             # A same-file twin carries a duplicate marker (`Helper@12`)
             # after the path; the leaf's arity then picks between them.
             # Matched as `@<digits>`, never a bare `@`: a C# verbatim
             # identifier (`Lib.@Helper`) carries a leading `@` that IS part
             # of the name, and splitting at the first one truncated the
             # candidate to `Lib.`, rejecting the real type (Copilot, #1998).
-            and qn_markers.strip_all_markers(qn).endswith(suffix)
+            if qn_markers.strip_all_markers(qn).endswith(suffix)
         ]
         # The leaf's own arity picks between same-name twins; the leaf is
         # cut at the last dot outside generic arguments, so a qualified type

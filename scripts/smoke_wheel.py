@@ -14,7 +14,6 @@ lock-synced dev checkout.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import sys
 from importlib.metadata import version
 
@@ -50,50 +49,6 @@ def check_cli_entry_point() -> None:
         raise SmokeFailure("codebase_rag.cli.app is not importable")
 
 
-def check_agent_run_result_usage_is_a_property() -> None:
-    """`main.py` reads ``response.usage`` as an attribute, not a call."""
-    from pydantic_ai.agent import AgentRunResult
-
-    usage_attr = inspect.getattr_static(AgentRunResult, "usage")
-    if not isinstance(usage_attr, property):
-        raise SmokeFailure(
-            f"AgentRunResult.usage is {type(usage_attr).__name__}, not a property; "
-            f"codebase_rag/main.py reads it as an attribute "
-            f"(pydantic-ai {version('pydantic-ai')})"
-        )
-
-
-def check_agent_loop_reports_usage() -> None:
-    """Run a real agent turn against a stub model and price its usage.
-
-    This is the exact sequence `_run_agent_turn` performs: read ``.usage`` off
-    the result, pull token counts off it, and hand it to the pricing helper.
-    """
-    from pydantic_ai import Agent
-    from pydantic_ai.models.test import TestModel
-
-    from codebase_rag.services.usage_cost import price_run
-
-    agent = Agent(TestModel())
-    response = asyncio.run(agent.run("smoke"))
-
-    run_usage = response.usage
-    for field in ("input_tokens", "output_tokens"):
-        if not isinstance(getattr(run_usage, field, None), int):
-            raise SmokeFailure(
-                f"RunUsage.{field} is missing or not an int; "
-                f"codebase_rag/main.py accumulates it per turn "
-                f"(pydantic-ai {version('pydantic-ai')})"
-            )
-
-    # Unknown models have no public price, so None is the expected answer here;
-    # a raised exception is not.
-    price_run(run_usage, "test", "test-model")
-
-    if not response.new_messages():
-        raise SmokeFailure("agent run produced no messages to extend the history with")
-
-
 def check_mcp_server_lists_tools() -> None:
     """Build the real MCP server and answer ``initialize`` + ``tools/list``.
 
@@ -105,14 +60,7 @@ def check_mcp_server_lists_tools() -> None:
     in-memory transport. Memgraph is only connected when the server is served,
     so the job needs no database.
     """
-    from codebase_rag.config import settings
     from codebase_rag.mcp.server import create_server
-
-    # A remote provider with a placeholder key builds its model offline; the
-    # default local provider would probe an Ollama endpoint the job lacks.
-    offline_model = ("openai", "gpt-4o-mini")
-    settings.set_orchestrator(*offline_model, api_key="smoke-offline")
-    settings.set_cypher(*offline_model, api_key="smoke-offline")
 
     try:
         server, _ = create_server()
@@ -249,8 +197,6 @@ def check_lean_parses_with_the_crates_grammar() -> None:
 CHECKS = (
     check_package_imports,
     check_cli_entry_point,
-    check_agent_run_result_usage_is_a_property,
-    check_agent_loop_reports_usage,
     check_mcp_server_lists_tools,
     check_c_and_cpp_parse_with_the_crates_grammars,
     check_lean_parses_with_the_crates_grammar,

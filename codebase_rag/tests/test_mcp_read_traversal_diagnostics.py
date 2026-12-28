@@ -56,7 +56,6 @@ def _setup_registry(repo: Path) -> tuple[MemgraphIngestor, MCPToolsRegistry, str
     registry = MCPToolsRegistry(
         project_root=str(repo),
         ingestor=ingestor,
-        cypher_gen=None,
     )
     return ingestor, registry, project
 
@@ -336,8 +335,7 @@ class TestDiagnosticsReviewEdgeCases:
             )
             ws_registry = MCPToolsRegistry(
                 project_root=str(repo),
-                ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                ingestor=ingestor,  # type: ignore[arg-type]
                 workspace=ws,
             )
             ws_registry._graph_incomplete = True
@@ -391,8 +389,7 @@ class TestDiagnosticsReviewEdgeCases:
 
             unindexed_registry = MCPToolsRegistry(
                 project_root=str(unindexed),
-                ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                ingestor=ingestor,  # type: ignore[arg-type]
             )
             empty_stats = await unindexed_registry.graph_stats()
             assert empty_stats == {
@@ -632,8 +629,7 @@ class TestDiagnosticsReviewEdgeCases:
             )
             ws_registry = MCPToolsRegistry(
                 project_root=str(repo),
-                ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                ingestor=ingestor,  # type: ignore[arg-type]
                 workspace=ws,
             )
             ws_refused = await ws_registry.run_cypher(
@@ -686,8 +682,7 @@ class TestDiagnosticsReviewEdgeCases:
             )
             ws_registry = MCPToolsRegistry(
                 project_root=str(repo),
-                ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                ingestor=ingestor,  # type: ignore[arg-type]
                 workspace=ws,
             )
             baseline = await ws_registry.graph_stats()
@@ -968,8 +963,7 @@ class TestDiagnosticsReviewEdgeCases:
             )
             ws_registry = MCPToolsRegistry(
                 project_root=str(alpha),
-                ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                ingestor=ingestor,  # type: ignore[arg-type]
                 workspace=ws,
             )
             res = await ws_registry.check(project=beta_proj)
@@ -1041,8 +1035,7 @@ class TestDiagnosticsReviewEdgeCases:
             # 3. Unindexed default project must refuse instead of returning empty rows.
             unindexed_reg = MCPToolsRegistry(
                 project_root=str(unindexed),
-                ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                ingestor=ingestor,  # type: ignore[arg-type]
             )
             unindexed_res = await unindexed_reg.run_cypher(
                 "MATCH (f:Function) RETURN f.qualified_name AS qn"
@@ -1165,8 +1158,7 @@ class TestDiagnosticsReviewEdgeCases:
             )
             ws_registry = MCPToolsRegistry(
                 project_root=str(alpha),
-                ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                ingestor=ingestor,  # type: ignore[arg-type]
                 workspace=ws,
             )
             missing_stats = await ws_registry.graph_stats(project="unindexed_member")

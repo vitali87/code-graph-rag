@@ -124,7 +124,8 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    fn named(label: &str, qualified_name: &str) -> Endpoint {
+    /// A node by its label and qualified name.
+    pub fn named(label: &str, qualified_name: &str) -> Endpoint {
         Endpoint {
             label: label.to_owned(),
             key: QUALIFIED_NAME,
@@ -177,7 +178,7 @@ pub fn relationships(
             let mut rows =
                 Vec::with_capacity(contained.children.len() + contained.members.len() + 1);
             rows.push(Relationship {
-                start: parents.module_parent(path),
+                start: parents.containers.of(path),
                 rel_type: CONTAINS_MODULE,
                 end: module,
                 properties: None,
@@ -212,31 +213,84 @@ fn member_relationship(member: &Member) -> Relationship {
     }
 }
 
+/// What contains a module (`_ingest_module_node`), by the run's structure
+/// map: the Package it names for the module's folder, the root's included;
+/// else the Folder, by its resolved path; else, at the root, the Project.
+/// Every language's Module is contained so.
+pub struct Containers<'a> {
+    root: &'a Path,
+    project_name: &'a str,
+    case: Option<&'a CaseTable>,
+    packages: HashMap<String, Option<&'a str>>,
+}
+
+impl<'a> Containers<'a> {
+    /// The containers of a run under `root`, its structure map `elements`
+    /// as `(folder from the root, its package's qualified name or None)`
+    /// with `.` for the root, its paths compared without case under
+    /// `case`.
+    pub fn new(
+        root: &'a Path,
+        project_name: &'a str,
+        elements: &'a [(String, Option<String>)],
+        case: Option<&'a CaseTable>,
+    ) -> Containers<'a> {
+        Containers {
+            root,
+            project_name,
+            case,
+            packages: elements
+                .iter()
+                .map(|(key, qn)| (fold(key, case), qn.as_deref()))
+                .collect(),
+        }
+    }
+
+    /// What contains the module of the file at `rel_path`.
+    pub fn of(&self, rel_path: &str) -> Endpoint {
+        let folder = rel_path
+            .rfind(SLASH)
+            .map_or(ROOT_DIR_KEY, |at| &rel_path[..at]);
+        match self.packages.get(&fold(folder, self.case)) {
+            Some(Some(qn)) if !qn.is_empty() => Endpoint::named(PACKAGE, qn),
+            _ if folder != ROOT_DIR_KEY => Endpoint {
+                label: FOLDER.to_owned(),
+                key: ABSOLUTE_PATH,
+                value: posix(&resolve(&self.root.join(folder))),
+            },
+            _ => Endpoint {
+                label: PROJECT.to_owned(),
+                key: NAME,
+                value: OsString::from(self.project_name),
+            },
+        }
+    }
+}
+
 /// The lookups a parent is resolved by: the run's registry, Go's from the
 /// index and the rest from `others`, the stage 6 locations, and the
 /// structure map.
 struct Parents<'a> {
     index: &'a ProjectIndex,
-    inputs: &'a RowInputs<'a>,
     others: HashMap<&'a str, &'a str>,
-    packages: HashMap<String, Option<&'a str>>,
+    containers: Containers<'a>,
 }
 
 impl<'a> Parents<'a> {
     fn new(index: &'a ProjectIndex, inputs: &'a RowInputs<'a>) -> Parents<'a> {
         Parents {
             index,
-            inputs,
             others: inputs
                 .others
                 .iter()
                 .map(|(qn, label)| (qn.as_str(), label.as_str()))
                 .collect(),
-            packages: inputs
-                .elements
-                .iter()
-                .map(|(key, qn)| (fold(key, inputs.case), qn.as_deref()))
-                .collect(),
+            containers: Containers::new(
+                inputs.root,
+                inputs.project_name,
+                inputs.elements,
+                inputs.case,
+            ),
         }
     }
 
@@ -245,27 +299,6 @@ impl<'a> Parents<'a> {
         match self.index.registry.label(qualified_name) {
             Some(label) => Some(label.name()),
             None => self.others.get(qualified_name).copied(),
-        }
-    }
-
-    /// What contains the module of the file at `rel_path`
-    /// (`_ingest_module_node`).
-    fn module_parent(&self, rel_path: &str) -> Endpoint {
-        let folder = rel_path
-            .rfind(SLASH)
-            .map_or(ROOT_DIR_KEY, |at| &rel_path[..at]);
-        match self.packages.get(&fold(folder, self.inputs.case)) {
-            Some(Some(qn)) if !qn.is_empty() => Endpoint::named(PACKAGE, qn),
-            _ if folder != ROOT_DIR_KEY => Endpoint {
-                label: FOLDER.to_owned(),
-                key: ABSOLUTE_PATH,
-                value: posix(&resolve(&self.inputs.root.join(folder))),
-            },
-            _ => Endpoint {
-                label: PROJECT.to_owned(),
-                key: NAME,
-                value: OsString::from(self.inputs.project_name),
-            },
         }
     }
 

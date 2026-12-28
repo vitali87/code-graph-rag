@@ -16,8 +16,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from ... import constants as cs
-from ...config import settings
-from ...utils import tsconfig as tc
+from ...config import operator_cgr_home, settings
 from ...utils.path_utils import (
     is_regular_file,
     is_symlink_entry,
@@ -26,7 +25,7 @@ from ...utils.path_utils import (
 )
 from ..build_lock import build_cached_artifact, toolchain_runs
 from ..frontend_mode import resolve_frontend_mode
-from ..js_ts.module_paths import discover_js_workspace_packages, workspace_config_bases
+from ..js_ts.module_paths import discover_js_workspace_packages
 
 if TYPE_CHECKING:
     from ..frontends.protocol import SemanticFacts
@@ -39,6 +38,8 @@ _VERSION = "6.0.3"
 _BUNDLE = Path("node_modules/typescript/lib/typescript.js")
 _SETUP_TIMEOUT = 90
 _RUN_TIMEOUT = 300
+_MIN_HEAP_MB = 1024
+_MAX_HEAP_MB = 4096
 _BUILD_LOCK = ".build-lock"
 _CACHE_ROOT = "typescript"
 _CONFIG_PREFIXES = ("tsconfig", "jsconfig")
@@ -47,7 +48,7 @@ _TS_SOURCES = (*cs.TS_EXTENSIONS, cs.EXT_TSX)
 
 
 def _cache() -> Path:
-    return (settings.CGR_HOME.expanduser() / _CACHE_ROOT).resolve()
+    return (operator_cgr_home() / _CACHE_ROOT).resolve()
 
 
 def _compiler() -> Path:
@@ -108,32 +109,33 @@ def _install() -> bool:
     return True
 
 
+def _keep_directory(name: str) -> bool:
+    return (
+        name not in cs.IGNORE_PATTERNS
+        and name not in cs.TS_ALIAS_SKIP_DIRS
+        and not name.startswith(cs.PATH_CURRENT_DIR)
+        and is_utf8_name(name)
+    )
+
+
+def _is_own_file(path: Path) -> bool:
+    return not is_symlink_entry(path) and is_regular_file(path)
+
+
 def _project_files(repo: Path) -> tuple[list[Path], list[Path], bool]:
     configs: list[Path] = []
     manifests: list[Path] = []
     has_typescript = False
     for directory, subdirs, names in walk_tree(repo):
-        subdirs[:] = sorted(
-            d
-            for d in subdirs
-            if d not in cs.IGNORE_PATTERNS
-            and d not in cs.TS_ALIAS_SKIP_DIRS
-            and not d.startswith(cs.PATH_CURRENT_DIR)
-            and is_utf8_name(d)
+        subdirs[:] = sorted(d for d in subdirs if _keep_directory(d))
+        named = sorted(filter(is_utf8_name, names))
+        has_typescript = has_typescript or any(
+            name.endswith(_TS_SOURCES) and _is_own_file(Path(directory, name))
+            for name in named
         )
-        for name in sorted(names):
-            if not is_utf8_name(name):
-                continue
-            if (
-                not has_typescript
-                and name.endswith(_TS_SOURCES)
-                and not is_symlink_entry(Path(directory, name))
-            ):
-                has_typescript = is_regular_file(Path(directory, name))
-            if not name.endswith(cs.EXT_JSON):
-                continue
+        for name in named:
             path = Path(directory, name)
-            if is_symlink_entry(path) or not is_regular_file(path):
+            if not name.endswith(cs.EXT_JSON) or not _is_own_file(path):
                 continue
             if name.startswith(_CONFIG_PREFIXES):
                 configs.append(path)
@@ -142,37 +144,36 @@ def _project_files(repo: Path) -> tuple[list[Path], list[Path], bool]:
     return configs, manifests, has_typescript
 
 
+def _heap_limit() -> int:
+    """The megabytes the checker's heap may grow to: a repository can write
+    types that expand without end, and must not take the machine down with it
+    (PR #4236 review). Past it Node stops, and tree-sitter's reading stays."""
+    try:
+        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20
+    except (AttributeError, OSError, ValueError):
+        return _MIN_HEAP_MB
+    return max(_MIN_HEAP_MB, min(memory // 4, _MAX_HEAP_MB))
+
+
 def _config_inputs(repo: Path, configs: list[Path]) -> list[Path]:
     if not configs:
         return []
     # An extends chain can reach an arbitrarily named config via a relative
-    # path or workspace package. Share the JSONC reader and containment rules.
-    package_bases = workspace_config_bases(repo, discover_js_workspace_packages(repo))
-    seen: set[Path] = set()
-    pending = configs.copy()
-    while pending:
-        cfg = pending.pop()
-        if cfg in seen:
-            continue
-        seen.add(cfg)
-        if data := tc.load_jsonc(cfg):
-            pending.extend(tc.tsconfig_extends(data, cfg, repo, package_bases))
-            refs = data.get("references")
-            if isinstance(refs, list):
-                for ref in refs:
-                    if isinstance(ref, dict) and isinstance(
-                        name := ref.get("path"), str
-                    ):
-                        path = Path(os.path.normpath(cfg.parent / name))
-                        if path.suffix != cs.EXT_JSON:
-                            path /= _PROJECT_NAMES[0]
-                        if (
-                            path.is_relative_to(repo)
-                            and is_regular_file(path)
-                            and path.resolve() == path
-                        ):
-                            pending.append(path)
-    return sorted(seen)
+    # path or workspace package.
+    from ..import_processor import tsconfig_inputs
+
+    return tsconfig_inputs(repo, configs)
+
+
+def _aliases(repo: Path) -> list[tuple[str, list[tuple[str, bool]]]]:
+    """Per folder with a config, the names imports there may start with, or
+    be, that the project maps to paths of its own."""
+    from ..import_processor import load_tsconfig_index
+
+    return [
+        (directory, [(name, prefix) for name, _, prefix in rules.aliases])
+        for directory, rules in load_tsconfig_index(repo).governing.items()
+    ]
 
 
 def ts_fingerprint(repo: Path | None) -> list[str]:
@@ -229,6 +230,25 @@ class _Payload(BaseModel):
     failed: list[str]
 
 
+def _add_member_sites(facts: SemanticFacts, rows: Sequence[_File]) -> None:
+    from ..frontends.protocol import ResolvedCallSite
+
+    # A member's functions can be in any file, so they are gathered first.
+    assigned: dict[_Target, set[_Target]] = {}
+    for row in rows:
+        for member, function in row.implementers:
+            assigned.setdefault(member, set()).add(function)
+    for row in rows:
+        for line, col, name, members in row.members:
+            found: set[_Target] = set()
+            for member in members:
+                found.update(assigned.get(member, ()))
+            if found:
+                facts.member_sites[row.file, line, col, name] = tuple(
+                    ResolvedCallSite(*function) for function in sorted(found)
+                )
+
+
 def _facts(output: bytes) -> SemanticFacts:
     from ..frontends.protocol import ResolvedCallSite, SemanticFacts
 
@@ -237,18 +257,8 @@ def _facts(output: bytes) -> SemanticFacts:
         checked_files=frozenset(row.file for row in result.rows),
         degraded_roots=tuple(result.failed),
     )
-    # A member's functions can be in any file, so they are gathered first.
-    assigned: dict[_Target, set[_Target]] = {}
+    _add_member_sites(facts, result.rows)
     for row in result.rows:
-        for member, function in row.implementers:
-            assigned.setdefault(member, set()).add(function)
-    for row in result.rows:
-        for line, col, name, members in row.members:
-            found = set().union(*(assigned.get(member, ()) for member in members))
-            if found:
-                facts.member_sites[row.file, line, col, name] = tuple(
-                    ResolvedCallSite(*function) for function in sorted(found)
-                )
         for line, col, name, target in row.calls:
             site = (row.file, line, col, name)
             if target is None:
@@ -313,7 +323,7 @@ def run_ts_frontend(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:
         cache.mkdir(parents=True, exist_ok=True)
         compiler = build_cached_artifact(
             cache, _compiler(), _compiler().is_file, _install, _BUILD_LOCK, 240, 0.5
-        )
+        ).path
         if not compiler:
             return empty_facts()
         packages = discover_js_workspace_packages(repo)
@@ -321,6 +331,7 @@ def run_ts_frontend(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:
             "root": str(repo),
             "files": selected,
             "workspaces": [(name, str(path)) for name, path in packages],
+            "aliases": _aliases(repo),
             "configs": [
                 str(cfg)
                 for name in _PROJECT_NAMES
@@ -329,7 +340,12 @@ def run_ts_frontend(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:
             ],
         }
         result = subprocess.run(
-            [node, str(_TOOL_SRC / _SCRIPT), str(compiler)],
+            [
+                node,
+                f"--max-old-space-size={_heap_limit()}",
+                str(_TOOL_SRC / _SCRIPT),
+                str(compiler),
+            ],
             input=json.dumps(data).encode(),
             cwd=cache,
             capture_output=True,

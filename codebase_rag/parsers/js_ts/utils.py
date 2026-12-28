@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
@@ -500,7 +501,7 @@ def construction_at(root: Node, start: int, text: str) -> Node | None:
     # under any parentheses, is returned: `(new Box() || other)` can
     # evaluate to something else.
     text = text.rstrip()
-    if not text.lstrip("( \t\r\n").startswith("new"):
+    if not text.lstrip("( \t\r\n").startswith(cs.JS_NEW_KEYWORD):
         return None
     end = start + len(text.encode(cs.ENCODING_UTF8))
     node = root.named_descendant_for_byte_range(start, end)
@@ -560,15 +561,22 @@ def _value_binding_name(node: Node) -> str | None:
     return safe_decode_text(name_node)
 
 
+def _held_value(func_node: Node) -> tuple[Node, Node | None]:
+    """A function expression with the casts and parentheses around it, and
+    the node that holds them."""
+    value, holder = func_node, func_node.parent
+    while holder is not None and holder.type in _BINDING_WRAPPER_TYPES:
+        value, holder = holder, holder.parent
+    return value, holder
+
+
 def named_expression_binding(node: Node) -> str | None:
     """The public name of a named function stored under a local or member."""
     if node.type not in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
         return None
     if node.child_by_field_name(cs.FIELD_NAME) is None:
         return None
-    value, holder = node, node.parent
-    while holder is not None and holder.type in _BINDING_WRAPPER_TYPES:
-        value, holder = holder, holder.parent
+    value, holder = _held_value(node)
     if holder is None or _holds_module_export(holder, value):
         return None
     if holder.type == cs.TS_JS_FIELD_DEFINITION:
@@ -592,9 +600,7 @@ def name_is_body_scoped(func_node: Node) -> bool:
     name_node = func_node.child_by_field_name(cs.FIELD_NAME)
     if name_node is None:
         return False
-    value, holder = func_node, func_node.parent
-    while holder is not None and holder.type in _BINDING_WRAPPER_TYPES:
-        value, holder = holder, holder.parent
+    value, holder = _held_value(func_node)
     if holder is None:
         return True
     # When the definition is registered under its binding, that name is
@@ -718,11 +724,15 @@ _OBJECT_LITERAL_WRAPPERS = frozenset(
 
 class JsBareBinding(NamedTuple):
     """The source range where a declaration binds a bare name. A parameter
-    shadows a function there without naming a known target."""
+    shadows a function there without naming a known target; a local `require`
+    names what the module's import table holds for it. In a file the grammar
+    could not read whole, the range may start too late or end too early."""
 
     start: int
     end: int
     target: str | None
+    imported: bool = False
+    may_be_cut_off: bool = False
 
 
 JsBareBindings = dict[str, list[JsBareBinding]]
@@ -930,9 +940,7 @@ def mark_js_ts_object_binding(
 def analyze_return_expression(expr_node: Node, method_qn: str) -> str | None:
     match expr_node.type:
         case cs.TS_NEW_EXPRESSION:
-            if class_name := extract_constructor_name(expr_node):
-                return _extract_class_qn(method_qn) or class_name
-            return None
+            return extract_constructor_name(expr_node)
 
         case cs.TS_THIS:
             return _extract_class_qn(method_qn)
@@ -1043,6 +1051,47 @@ def js_ts_own_scope_names(func_node: Node) -> frozenset[str]:
         if node.type not in cs.JS_TS_FUNCTION_NODES:
             stack.extend(c for c in node.named_children if c.named_child_count > 0)
     return frozenset(names)
+
+
+_NAME_WRITES = frozenset(
+    {
+        cs.TS_JS_ASSIGNMENT_EXPRESSION,
+        cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
+        cs.TS_JS_UPDATE_EXPRESSION,
+        cs.TS_JS_FOR_IN_STATEMENT,
+    }
+)
+# The functions holding the variables of the file being read, nested ones too.
+_WRITE_INDEX_CACHE_SIZE = 64
+
+
+def _written_target(write: Node) -> Node | None:
+    if write.type == cs.TS_JS_UPDATE_EXPRESSION:
+        return write.child_by_field_name(cs.TS_JS_FIELD_ARGUMENT)
+    if (
+        write.type == cs.TS_JS_FOR_IN_STATEMENT
+        and write.child_by_field_name(cs.FIELD_KIND) is not None
+    ):
+        return None
+    return write.child_by_field_name(cs.FIELD_LEFT)
+
+
+@lru_cache(maxsize=_WRITE_INDEX_CACHE_SIZE)
+def js_ts_writes(owner: Node) -> Mapping[str, tuple[Node, ...]]:
+    """The targets that `owner`, a function or a module, and the functions in
+    it write each name through after its declaration, in source order."""
+    found: defaultdict[str, list[Node]] = defaultdict(list)
+    stack = [owner]
+    while stack:
+        node = stack.pop()
+        if node.type in _NAME_WRITES and (target := _written_target(node)) is not None:
+            for name in js_ts_pattern_names(target):
+                found[name].append(target)
+        stack.extend(node.named_children)
+    return {
+        name: tuple(sorted(targets, key=lambda target: target.start_byte))
+        for name, targets in found.items()
+    }
 
 
 def js_ts_assigned_names(func_node: Node) -> frozenset[str]:

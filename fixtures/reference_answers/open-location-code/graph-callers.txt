@@ -1,0 +1,70 @@
+$ cgr -q graph callers open-location-code.cpp.openlocationcode.openlocationcode.Encode --project open-location-code
+status: 0
+--- stdout
+[
+  {
+    "arg_count": 2,
+    "callee_path": "cpp/openlocationcode.cc",
+    "col": 23,
+    "depth": 1,
+    "end_col": 91,
+    "end_line": 23,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 23,
+    "path": "c/benchmark/bm-cpp.cc",
+    "qualified_name": "open-location-code.c.benchmark.bm-cpp.encode_len",
+    "resolution": "exact",
+    "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
+  },
+  {
+    "arg_count": 2,
+    "callee_path": "cpp/openlocationcode.cc",
+    "candidates": 2,
+    "col": 9,
+    "depth": 1,
+    "end_col": 52,
+    "end_line": 210,
+    "heuristic_kind": "ranked",
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 210,
+    "path": "cpp/openlocationcode.cc",
+    "qualified_name": "open-location-code.cpp.openlocationcode.openlocationcode.Encode@209",
+    "resolution": "heuristic",
+    "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
+  },
+  {
+    "arg_count": 2,
+    "callee_path": "cpp/openlocationcode.cc",
+    "candidates": 2,
+    "col": 9,
+    "depth": 1,
+    "end_col": 71,
+    "end_line": 357,
+    "heuristic_kind": "ranked",
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 357,
+    "path": "cpp/openlocationcode.cc",
+    "qualified_name": "open-location-code.cpp.openlocationcode.openlocationcode.RecoverNearest",
+    "resolution": "heuristic",
+    "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
+  },
+  {
+    "arg_count": 2,
+    "callee_path": "cpp/openlocationcode.cc",
+    "col": 9,
+    "depth": 1,
+    "end_col": 62,
+    "end_line": 13,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 13,
+    "path": "cpp/openlocationcode_example.cc",
+    "qualified_name": "open-location-code.cpp.openlocationcode_example.main",
+    "resolution": "exact",
+    "through": "open-location-code.cpp.openlocationcode.openlocationcode.Encode"
+  }
+]
+--- stderr

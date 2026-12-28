@@ -1,0 +1,40 @@
+> tools/call author_markdown {"action": "review", "target": "README.md"}
+isError: false
+--- text
+{
+  "status": "review",
+  "target": "README.md",
+  "total": 4,
+  "documents": [
+    {
+      "path": ".github/ISSUE_TEMPLATE/bug-report.md",
+      "purpose": "",
+      "declared": false,
+      "scope": "",
+      "title": ""
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/feature-request.md",
+      "purpose": "",
+      "declared": false,
+      "scope": "",
+      "title": ""
+    },
+    {
+      "path": ".github/pull_request_template.md",
+      "purpose": "",
+      "declared": false,
+      "scope": "",
+      "title": ""
+    },
+    {
+      "path": "README.md",
+      "purpose": "",
+      "declared": false,
+      "scope": "",
+      "title": "ItsDangerous"
+    }
+  ],
+  "duplicates": [],
+  "related_plans": []
+}

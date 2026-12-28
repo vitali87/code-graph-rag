@@ -34,7 +34,7 @@ class LanguageFrontend(Protocol):
     def run(self, repo_path: Path, files: Sequence[Path]) -> SemanticFacts: ...
 ```
 
-C#, Go, Java, JavaScript, PHP, Python, Rust and TypeScript are implemented this way.
+C#, Dart, Go, Java, JavaScript, PHP, Python, Rust, Scala and TypeScript are implemented this way.
 
 ### `EmittingFrontend` returns graph facts
 
@@ -241,6 +241,111 @@ A target only some builds hold is `heuristic`, because of its file name's
 GOOS or GOARCH or its `//go:build` line. The tags `go1.1` to `go1.20` don't
 make it one: every supported Go sets them.
 
+## Dart
+
+With `DART_FRONTEND=auto` (the default), CGR uses the Dart analyzer when it
+finds a `pubspec.yaml` and Dart SDK 3.11 or later on `PATH`. To check the SDK
+and index a project, run
+
+```bash
+dart --version
+DART_FRONTEND=auto cgr start --repo-path /path/to/app --update-graph
+```
+
+Use `DART_FRONTEND=analyzer` for standalone files or `treesitter` to disable
+the analyzer. On first use, CGR runs [`dart pub get`](https://dart.dev/tools/pub/cmd/pub-get)
+with `--enforce-lockfile` for the bundled tool (`analyzer` 14.5.0) and
+[compiles a kernel snapshot](https://dart.dev/tools/dart-compile) under
+`$CGR_HOME/dart-analyzer`. This can require network access. The cache key
+includes the SDK version, tool source and dependency files.
+
+The [analyzer](https://pub.dev/documentation/analyzer/latest/dart_analysis_analysis_context_collection/AnalysisContextCollection-class.html)
+reads existing `.dart_tool/package_config.json` files. Where one is missing,
+CGR supplies local package paths in memory. It never runs `pub get` in your
+project. Changes to the SDK, pubspec, lockfile, package configuration or
+analysis options invalidate the index.
+
+Resolved elements connect calls across `part` files, including extension
+methods, mixins and named factories. Present `.g.dart` and `.freezed.dart`
+declarations can link back to a source annotation. CGR never runs generators.
+SDK calls, calls outside the index and calls through missing import prefixes
+cannot become local matches. If the tool fails, a unit is malformed or a
+call has no binding, the syntax resolver still works.
+
+## Scala
+
+The syntax index works without a compiler. It separates companion objects
+from their classes and keeps extension methods, nested definitions and
+`given` instances in their source scopes. A `given` is a `Class` node with
+`kind=given`. An anonymous instance gets an `anonymous_<row>_<column>`
+name using its zero-based source position.
+
+For exact overload, implicit conversion and extension targets, opt in with
+`SCALA_SEMANTICDB_ROOT`. Point it at your build's `META-INF/semanticdb`
+directory, either absolutely or relative to the checkout. Set the compiler's
+source root to the directory being indexed. In a trusted Scala CLI project
+you can produce the files with
+
+```bash
+scala-cli compile . --semanticdb --semanticdb-source-root "$PWD" \
+  --semanticdb-target-root "$PWD/out" -d "$PWD/out"
+SCALA_SEMANTICDB_ROOT=out/META-INF/semanticdb cgr start --repo-path . --update-graph
+```
+
+For other builds see the [SemanticDB guide](https://scalameta.org/docs/semanticdb/guide.html).
+Scala 3 has `-Xsemanticdb`. Scala 2 uses the `semanticdb-scalac` plugin.
+Enable `-P:semanticdb:synthetics:on` with that plugin for implicit calls.
+CGR never invokes the build.
+
+The reader checks [SemanticDB4](https://scalameta.org/docs/semanticdb/specification.html)
+source text or checksums before joining compiler positions to graph nodes.
+An emitted synthetic call is exact. When the compiler omits a `for` tree,
+a simple `yield` with named receivers can get heuristic `map` and `flatMap`
+edges if their types each declare a single matching method. Guards, patterns
+and ambiguous overloads do not qualify.
+
+Recompile after source changes. Missing, stale, corrupt or conflicting
+documents leave syntax resolution in place. Changing or removing the build
+output invalidates the index even if source files are unchanged. Unset
+`SCALA_SEMANTICDB_ROOT` to return to the syntax index.
+
+## Lua
+
+The default `LUA_FRONTEND=heuristic` uses the Lua syntax tree. To resolve
+annotated calls, put [LuaLS](https://luals.github.io/wiki/usage/) on `PATH`
+as `lua-language-server` and opt in for the index run.
+
+```bash
+LUA_FRONTEND=luals cgr start --repo-path . --update-graph
+```
+
+```lua
+---@class Red
+local M = {}
+function M:show() return 1 end
+
+---@param widget Red
+local function draw(widget)
+  return widget:show()
+end
+```
+
+Here LuaLS identifies `M:show` even when a second table declares `show`.
+CGR looks up definitions and receiver types at the call, so `---@type`
+and `---@return` annotations can guide the same lookup. A standard-library
+definition in LuaLS's generated metadata rules out a local namesake.
+
+CGR opens a temporary workspace containing the selected UTF-8 Lua sources.
+It leaves project configuration, plugins and symlinks out. LuaLS receives
+no build or install commands. The server has 90 seconds per run. Missing
+tools, timeouts and unsupported replies leave the syntax graph in place.
+The server starts only for a workspace with annotations. Individual calls
+without a usable answer keep their usual inference.
+
+A Lua class can be visible across files without a `require`. With LuaLS
+enabled, a Lua edit therefore rechecks other Lua callers in the project.
+Set `LUA_FRONTEND=heuristic` to disable the adapter.
+
 ## Rust
 
 Tree-sitter is the default. To resolve generic calls, trait methods and
@@ -304,7 +409,11 @@ indexer joins each name to the declaration in the graph at the written
 name's UTF-8 byte column. A missing tool or syntax error leaves the
 tree-sitter result in place for the affected files.
 
-For receivers inferred from assignments, PHPDoc or flow analysis, add PHPStan.
+Without any tool, the indexer reads a receiver's class from the declared types
+of parameters, properties and return values, from `new` and `clone`, and from a
+local variable whose values all have one class. A chain such as
+`$this->store()->save()` is followed call by call. For receivers known only
+from PHPDoc or flow analysis, add PHPStan.
 
 ```sh
 composer --working-dir="$tools" require --no-plugins --no-scripts 'phpstan/phpstan:^2'

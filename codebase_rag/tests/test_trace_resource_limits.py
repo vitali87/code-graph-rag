@@ -177,7 +177,9 @@ def test_a_trickling_server_is_abandoned_at_the_timeout(in_headers: bool) -> Non
     assert str(raised.value) == ch.ERR_TRACE_PULL_TIMED_OUT.format(
         url=trace_cli._redact_url(url), timeout=1.0
     )
-    assert elapsed < 3.0
+    # The server needs over 200 s to finish. A busy machine took 3.5 s to come
+    # back from the 1 s timeout, so this leaves it room.
+    assert elapsed < 30.0
 
 
 def test_a_fetch_error_is_raised_not_reported_as_a_timeout(

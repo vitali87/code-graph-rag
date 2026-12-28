@@ -87,6 +87,93 @@ func shadow(engine Local) string { return engine.GET("/local") }
 """,
 }
 
+# What a struct embeds is not always a struct of its own package: an interface
+# holds the methods of those it embeds, an alias stands for another type, a
+# test package has types of its own and a result is its declaring package's.
+EMBEDDED_KINDS = {
+    "go.mod": FILES["go.mod"],
+    "b/b.go": """package b
+
+type Result struct{}
+
+func (*Result) Run() {}
+
+type Inner struct{}
+
+func (Inner) Make() *Result { return nil }
+""",
+    "p/p.go": """package p
+
+import "example.com/demo/b"
+
+type Base interface{ Ping() }
+type Mid interface{ Base }
+type Inner struct{}
+
+func (Inner) Ping() {}
+
+type Alias = Inner
+type Twice = Alias
+type Far = b.Inner
+type Knot = Tie
+type Tie = Knot
+type Result struct{}
+
+func (*Result) Run() {}
+
+type OverInterface struct{ Mid }
+type OverAlias struct{ Alias }
+type OverTwice struct{ *Twice }
+type OverBoth struct {
+	Mid
+	Inner
+}
+type OverFar struct{ Far }
+type OverKnot struct{ Knot }
+type Outer struct{ b.Inner }
+""",
+    "p/use.go": """package p
+
+import "example.com/demo/b"
+
+func overInterface(o OverInterface) { o.Ping() }
+func overAlias(o OverAlias)         { o.Ping() }
+func overTwice(o OverTwice)         { o.Ping() }
+func overBoth(o OverBoth)           { o.Ping() }
+func overKnot(o OverKnot)           { o.Ping() }
+
+func promoted(o Outer) {
+	x := o.Make()
+	x.Run()
+}
+
+func far(o OverFar) {
+	x := o.Make()
+	x.Run()
+}
+
+func direct(i b.Inner) {
+	x := i.Make()
+	x.Run()
+}
+""",
+    "p/p_test.go": """package p_test
+
+type Inner struct{}
+
+func (Inner) Ping()        {}
+func (Inner) Self() *Inner { return nil }
+
+type Outer struct{ Inner }
+
+func inTest(o Outer) {
+	o.Ping()
+	x := o.Self()
+	x.Ping()
+}
+""",
+}
+
 
 @pytest.mark.parametrize("frontend", [cs.GoFrontend.TREESITTER, cs.GoFrontend.GOTYPES])
 def test_promoted_method_beats_an_unimported_free_function(
@@ -204,4 +291,28 @@ func unresolved(a Ambiguous, d Diamond, m Masks, n Named, r Loop, x any) {
         5: ("promote.lib.log.Logger.Log", "exact"),
         6: ("promote.app.types.Own.Log", "exact"),
         7: ("promote.lib.log.Logger.Log", "exact"),
+    }
+
+
+def test_what_a_struct_embeds_is_read_where_it_is_declared(
+    tmp_path: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+    root = tmp_path / "kinds"
+    for rel, content in EMBEDDED_KINDS.items():
+        _write(root, rel, content)
+    create_and_run_updater(root, mock_ingestor)
+    seen: dict[str, set[str]] = {}
+    for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS):
+        if edge.kwargs["properties"][cs.KEY_RESOLUTION] == cs.EdgeResolution.EXACT:
+            caller = edge.args[0][2].rpartition(".")[2]
+            seen.setdefault(caller, set()).add(edge.args[2][2])
+    assert seen == {
+        "overInterface": {"kinds.p.p.Base.Ping"},
+        "overAlias": {"kinds.p.p.Inner.Ping"},
+        "overTwice": {"kinds.p.p.Inner.Ping"},
+        "promoted": {"kinds.b.b.Inner.Make", "kinds.b.b.Result.Run"},
+        "far": {"kinds.b.b.Inner.Make", "kinds.b.b.Result.Run"},
+        "direct": {"kinds.b.b.Inner.Make", "kinds.b.b.Result.Run"},
+        "inTest": {"kinds.p.p_test.Inner.Ping", "kinds.p.p_test.Inner.Self"},
     }

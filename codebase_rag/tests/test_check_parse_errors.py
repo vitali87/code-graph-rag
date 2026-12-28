@@ -202,9 +202,7 @@ async def test_an_mcp_write_that_breaks_the_file_leads_with_the_parse_error(
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(temp_repo), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(temp_repo), ingestor=ingestor)
     registry._live_updater = updater
 
     result = await registry.surgical_replace_code(

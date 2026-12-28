@@ -73,6 +73,8 @@ SEPARATOR_DOT = "."
 UNTYPED_SPAN_BINDING = ""
 SEPARATOR_SLASH = "/"
 SEPARATOR_BACKSLASH = "\\"
+# What stands for a resource, key or topic whose name is not a literal.
+DYNAMIC_TARGET = "<dynamic>"
 # `derive_project_name` builds "<name>__<8-hex-digest>", so this marker is
 # what distinguishes a project-qualified name from free text that merely
 # contains dots (a docstring, a file path).
@@ -97,11 +99,17 @@ PATH_CURRENT_DIR = "."
 PATH_PARENT_DIR = ".."
 GLOB_ALL = "*"
 
-TRIE_TYPE_KEY = "__type__"
-TRIE_QN_KEY = "__qn__"
+# A node's own keys sit beside its children, which are the parts of a
+# qualified name between dots. The leading dot keeps the two apart: no source
+# name can spell one, while a Nix binding may be called `__type__`.
+TRIE_TYPE_KEY = ".type"
+TRIE_QN_KEY = ".qn"
 TRIE_INTERNAL_PREFIX = "__"
 
 BYTES_PER_MB = 1024 * 1024
+# What a syntax tree holds for each node `Node.descendant_count` counts. Measured
+# over whole repositories: 80 (Go) to 184 (Dart), and 105 across 15 grammars.
+SYNTAX_TREE_BYTES_PER_NODE = 100
 
 EMPTY_PARENS = "()"
 
@@ -131,6 +139,8 @@ CONTENT_EVENT_TYPES = frozenset(
 # re-reading the rules reads those very files: a watcher that followed reads
 # re-read `.gitignore` forever after one `git status` (issue #3583).
 RULE_INPUT_EVENT_TYPES = CONTENT_EVENT_TYPES | {EventType.MOVED, EventType.CLOSED}
+# The events whose path is gone from where it was.
+REMOVAL_EVENT_TYPES = frozenset({EventType.DELETED, EventType.MOVED})
 
 
 WATCHER_SLEEP_INTERVAL = 1
@@ -146,6 +156,11 @@ LOGURU_DEFAULT_HANDLER_ID = 0
 # Debounce settings for the real-time watcher (`cgr watch`)
 DEFAULT_DEBOUNCE_SECONDS = 5
 DEFAULT_MAX_WAIT_SECONDS = 30
+# A file a re-ingest deferred is queued again after the debounce, at least
+# this long, doubled on each attempt up to the max wait; after this many
+# attempts the next sync takes it, as the hash cache marks it for one.
+WATCHER_DEFERRED_RETRY_SECONDS = 1.0
+WATCHER_DEFERRED_RETRIES = 5
 
 CHAR_HYPHEN = "-"
 CHAR_UNDERSCORE = "_"
@@ -201,6 +216,9 @@ DIRECTORY_MODULE_STEM_BY_EXT: dict[str, str] = {
     ".cts": "index",
 }
 MOD_RS = "mod.rs"
+# The last segment of a script's module, whose file has no extension to add
+# (`bin/tool` is `project.bin.tool.script`).
+SCRIPT_MODULE_SEGMENT = "script"
 LIB_RS = "lib.rs"
 MAIN_RS = "main.rs"
 SEPARATOR_DOUBLE_COLON = "::"
@@ -260,11 +278,46 @@ EMBEDDINGS_PENDING_PROJECT_TEMPLATE = ".cgr-embeddings-pending-{digest}"
 # The vector store backend a project's points were last settled in, one file
 # per project for the same reason; likewise never written into the tree.
 EMBEDDINGS_STORE_PROJECT_TEMPLATE = ".cgr-embeddings-store-{digest}"
+# Digests of inherited JS/TS resolution configs (tsconfig `extends` targets)
+# that live under graph-excluded directories, so edits to them trigger a JS/TS
+# refresh without indexing the excluded config itself.
+JS_CONFIG_STATE_FILENAME = ".cgr-js-config-hashes.json"
+# The runtime observations a sync took off the graph and has not put back yet,
+# one file per project for the same reason; likewise never written into the
+# tree. They have no other copy, so one found here is from a sync that was
+# killed, and the next sync puts them back.
+TRACE_CARRY_PROJECT_TEMPLATE = ".cgr-trace-carry-{digest}.json"
+# Per-project callable-flow closure state (callable-field sites/calls/ctors and
+# Go/C++ call-site fingerprints, issue #3835); one file per project in
+# state_dir, never written into the working tree.
+FLOW_STATE_PROJECT_TEMPLATE = ".cgr-flow-state-{digest}.json"
 # The marker an earlier build shared between every project of a checkout: a
 # JSON list of the projects owing a pass, or an empty file. Read so that each
 # still retries once, then split into the per-project files above.
 EMBEDDINGS_PENDING_FILENAME = ".cgr-embeddings-pending"
 PARSER_FINGERPRINT_FILENAME = ".cgr-parser-fingerprint"
+# The Go modules a run left owed a type check, kept beside the hash cache until
+# a run checks each one and reads its files again (go_types_owed.py). Named
+# apart from the `_FILENAME` state files, as the embeddings files above are,
+# for the same reason: it is only ever written in the state directory, so no
+# checkout holds one to move out.
+GO_TYPES_OWED_STATE = ".cgr-go-types-owed.json"
+# The record's layout; a record of another version reads as owing nothing.
+GO_TYPES_OWED_VERSION = 1
+# The files whose calls a sync could not finish (call_failures.py), named and
+# kept like the record above.
+CALL_FAILURES_STATE = ".cgr-call-failures.json"
+
+
+class GoTypesOwedKey(StrEnum):
+    VERSION = "version"
+    # Modules whose check did not finish: no sync is in sync until one checks them.
+    RETRY = "retry"
+    # Modules a run had no check for at all: the first run that checks them
+    # reads them again.
+    UNCHECKED = "unchecked"
+
+
 # The parser fingerprint asks each active toolchain for its version (`go
 # version`, `javac -version`, `dotnet --version`) on every sync. A probe that
 # misses the first timeout, or whose process the OS could not start for want
@@ -327,6 +380,7 @@ SYNC_LOCK_HOLDER_MAX_BYTES = 4096
 # tree again (issue #2427).
 EDIT_HISTORY_LEDGER_FILENAME = ".cgr-edit-history-ledger.json"
 PLATFORM_WINDOWS = "win32"
+PLATFORM_MACOS = "darwin"
 # Permission bits copied onto a replacement file (rwx for u/g/o, setuid etc.).
 EDIT_MODE_MASK = 0o7777
 # Safe permission bits replayed on edit/undo: strips setuid, setgid, and sticky.
@@ -335,21 +389,35 @@ EDIT_INVALID_MODE = "Invalid file mode {mode!r} in edit history."
 # Mode of the exclusively created temp sibling before the target's mode is
 # copied onto it: owner-only, so nothing reads staged bytes mid-write.
 EDIT_TEMP_FILE_MODE = 0o600
-# Approvals of repositories' .cgr.md files, under CGR_HOME (issue #3456).
-TRUSTED_INSTRUCTIONS_FILENAME = "trusted_instructions.json"
 ENV_CGR_HOME = "CGR_HOME"
-TRUST_STORE_FILE_MODE = 0o600
-TRUST_STORE_DIR_MODE = 0o700
-# Size caps for repository-supplied instruction and ignore files.
-CGR_INSTRUCTIONS_MAX_BYTES = 64 * 1024
+# Size cap for repository-supplied ignore files.
 CGR_IGNORE_FILE_MAX_BYTES = 1024 * 1024
 # Read only from the environment cgr starts with, never from `.env` in the
-# working directory, which usually belongs to the repository being analysed.
+# working directory, which usually belongs to the repository being analysed:
+# the waivers of its safeguards, and every setting that starts a program the
+# file could supply (Roslyn runs the project's build, the jar and the diff
+# command are run as given).
 ENVIRONMENT_ONLY_SETTINGS = frozenset(
     {
-        "CGR_TRUST_PROJECT_INSTRUCTIONS",
         "CGR_ALLOW_SENSITIVE_READS",
         "CGR_ALLOW_SENSITIVE_WRITES",
+        "CGR_DIFF_COMMAND",
+        "CSHARP_FRONTEND",
+        "LOMBOK_JAR",
+        "RUST_FRONTEND",
+    }
+)
+# What cgr reads from the environment besides its settings and the names that
+# start with CGR_ENV_PREFIX; `.env` may set these and no other variable. The
+# Qdrant ports are the bundled compose file's.
+CGR_ENV_PREFIX = "CGR_"
+DOTENV_PLAIN_VARIABLES = frozenset(
+    {
+        "LOGURU_LEVEL",
+        "MCP_WORKSPACE",
+        "OPENAI_API_KEY",
+        "QDRANT_GRPC_PORT",
+        "QDRANT_HTTP_PORT",
     }
 )
 # Every file cgr keeps about one checkout. They live in that checkout's
@@ -360,6 +428,7 @@ ENVIRONMENT_ONLY_SETTINGS = frozenset(
 CGR_STATE_FILENAMES: frozenset[str] = frozenset(
     {
         HASH_CACHE_FILENAME,
+        JS_CONFIG_STATE_FILENAME,
         DIR_MTIMES_FILENAME,
         EXPOSES_CLEANUP_PENDING_FILENAME,
         PRUNE_PENDING_FILENAME,
@@ -388,6 +457,12 @@ CGR_STATE_FILENAMES_FOLDED: frozenset[str] = frozenset(
 CGR_STATE_LOCK_FILENAMES: frozenset[str] = frozenset(
     {EDIT_LOCK_FILENAME, SYNC_LOCK_FILENAME}
 )
+# State files introduced after checkout state moved under CGR_HOME: still in
+# CGR_STATE_FILENAMES so walks and tools ignore them, but never adopted from a
+# repository working tree (prevents untrusted committed files injecting state).
+CGR_STATE_NEVER_ADOPTED_FILENAMES: frozenset[str] = frozenset(
+    {JS_CONFIG_STATE_FILENAME}
+)
 CGR_STATE_DIRNAME = "state"
 # Edit transactions (issue #1528).
 EDIT_HISTORY_LIMIT = 50
@@ -409,15 +484,26 @@ EDIT_KEY_OK = "ok"
 EDIT_KEY_MESSAGE = "message"
 EDIT_KEY_MODE = "mode"
 EDIT_KEY_PROJECT = "project"
+# Set while the entry's files are being replaced, so on an entry read back it
+# says the process stopped part way through them.
+EDIT_KEY_APPLYING = "applying"
+EDIT_KEY_INTERRUPTED = "interrupted"
 
 # Inputs to the parser fingerprint: everything that changes how source files
 # become graph nodes and edges, plus the installed grammar wheels. Paths are
 # relative to the codebase_rag package root.
 # `analyzers` holds the ast-grep finding analyzer: it decides which finding
 # nodes a file gets and how they are keyed, exactly as a parser decides edges.
-PARSER_FINGERPRINT_SOURCE_DIRS: tuple[str, ...] = ("parsers", "constants", "analyzers")
+PARSER_FINGERPRINT_SOURCE_DIRS: tuple[str, ...] = (
+    "parsers",
+    "constants",
+    "analyzers",
+    "database_schema",
+    "messaging",
+)
 PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     "graph_updater.py",
+    "source_symbols.py",
     "function_registry.py",
     "ast_cache.py",
     "language_spec.py",
@@ -444,6 +530,7 @@ PARSER_FINGERPRINT_TOOL_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("parsers/go_frontend/gotypes", ("*.go", "*.mod", "*.sum")),
     ("parsers/java_frontend/javac", ("**/*.java",)),
     ("parsers/php_frontend", ("*.php",)),
+    ("parsers/dart_frontend", ("*.dart", "pubspec.yaml", "pubspec.lock")),
     ("parsers/ts_frontend", ("*.cjs", "*.json")),
     # The ast-grep YAML is data, not code, but it decides what unchanged
     # sources produce: the finding rules which Pattern/CodeSmell/SecurityIssue

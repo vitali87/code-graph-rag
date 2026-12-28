@@ -1,0 +1,84 @@
+> tools/call context {"budget_tokens": 1500, "target": "react-native-localize.src.module.getLocales"}
+isError: false
+--- text
+{
+  "target": "react-native-localize.src.module.getLocales",
+  "resolved": "react-native-localize.src.module.getLocales",
+  "resolved_by": "name",
+  "reason": null,
+  "budget_tokens": 1500,
+  "used_tokens": 531,
+  "pieces": [
+    {
+      "qualified_name": "react-native-localize.src.module.getLocales",
+      "file": "src/module.ts",
+      "span": [
+        171,
+        174
+      ],
+      "why_included": "target",
+      "source": "export const getLocales = (): Locale[] => {\n  const { languages } = navigator;\n  return getLocalesImpl(languages, getCountryImpl(languages));\n};",
+      "tokens": 105
+    },
+    {
+      "qualified_name": "react-native-localize.example.src.App.AppContent",
+      "file": "example/src/App.tsx",
+      "span": [
+        112,
+        112
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "<Line name=\"getLocales()\" value={getLocales()} />",
+      "tokens": 88
+    },
+    {
+      "qualified_name": "react-native-localize.src.module.findBestLanguageTag",
+      "file": "src/module.ts",
+      "span": [
+        230,
+        230
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "findBestLanguageTagImpl(languageTags, getLocales());",
+      "tokens": 84
+    },
+    {
+      "qualified_name": "react-native-localize.src.module.getCountryImpl",
+      "file": "src/module.ts",
+      "span": [
+        49,
+        49
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "const getCountryImpl = (languages: readonly string[]): string => {",
+      "tokens": 84
+    },
+    {
+      "qualified_name": "react-native-localize.src.module.getLocalesImpl",
+      "file": "src/module.ts",
+      "span": [
+        83,
+        83
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "const getLocalesImpl = (\n  languages: readonly string[],\n  country: string,\n): Locale[] => {",
+      "tokens": 98
+    },
+    {
+      "qualified_name": "react-native-localize.src.types.Locale",
+      "file": "src/types.ts",
+      "span": [
+        24,
+        24
+      ],
+      "why_included": "type it returns",
+      "source": "export type Locale = Readonly<{",
+      "tokens": 72
+    }
+  ],
+  "omitted": [],
+  "omitted_count": 0,
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
+}

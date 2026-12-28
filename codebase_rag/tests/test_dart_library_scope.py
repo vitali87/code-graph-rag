@@ -82,6 +82,32 @@ String inferred() { final b = shop.Item(); return b.label(); }
         assert all(not name.startswith("admin.") for name, _ in seen[source])
 
 
+@pytest.mark.parametrize("own", ["barrel", "piece"])
+def test_a_librarys_own_class_hides_the_one_it_exports(
+    temp_repo: Path, mock_ingestor: MagicMock, own: str
+) -> None:
+    in_part = own == "piece"
+    seen = _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "other.dart": _ITEM,
+            "barrel.dart": "export 'other.dart';\n"
+            + ("part 'piece.dart';" if in_part else _ITEM),
+            "piece.dart": f"part of 'barrel.dart';\n{_ITEM}" if in_part else "",
+            "cart.dart": """import 'barrel.dart' as p;
+String typed(p.Item a) => a.label();
+String inferred() { final b = p.Item(); return b.label(); }
+""",
+            "bare.dart": "import 'barrel.dart';\nString typed(Item a) => a.label();\n",
+        },
+    )
+    label = (f"{own}.Item.label", cs.EdgeResolution.EXACT)
+    assert seen["cart.typed"] == {label}
+    assert label in seen["cart.inferred"]
+    assert seen["bare.typed"] == {label}
+
+
 def test_bare_callbacks_shadow_imported_functions(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:

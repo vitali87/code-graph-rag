@@ -32,6 +32,7 @@ from .constants import (
     CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS,
     DEFINITION_NODE_LABELS,
     GLOSS_UNATTACHED_STATES,
+    HTTP_WRITE_VERBS,
     INLINE_MODULE_PATH_PREFIX,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
@@ -95,14 +96,25 @@ CYPHER_LIST_PROJECTS = (
 # read from disk only when that root IS the local repository, never on the
 # strength of a matching project name alone.
 CYPHER_PROJECT_ROOT_PATH = (
-    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path"
+    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path, "
+    "p.call_pass_failures AS call_pass_failures"
 )
 # What the project's last sync captured (issue #2521), with the root the
 # re-index hint names.
 CYPHER_PROJECT_CAPTURE = (
     "MATCH (p:Project {name: $project_name}) "
     "RETURN p.captured_relationships AS captured_relationships, "
+    "p.python_frontend AS python_frontend, "
     "p.root_path AS root_path"
+)
+# Internal linker state. Exported snapshots carry the resulting RESOLVES_TO
+# links. The live index also needs rules for projects indexed later.
+CYPHER_TOPIC_BINDINGS = (
+    "MATCH (p:Project) WHERE p._topic_bindings IS NOT NULL "
+    "RETURN p.name AS project, p._topic_bindings AS bindings"
+)
+CYPHER_DEPLOYMENT_PRESENT = (
+    "MATCH (e:Environment) RETURN e.qualified_name AS qualified_name LIMIT 1"
 )
 # A sync's claim on a project name (issue #2411): one statement, so two syncs
 # of the same unowned name cannot both read "no owner" before either writes.
@@ -293,7 +305,7 @@ CYPHER_STRANDED_RUN_IDS = (
     "WHERE m.run_id IS NOT NULL AND m.run_id <> $run_id "
     "AND coalesce(m.writing, true) "
     "RETURN m.run_id AS run_id, m.owner_host AS owner_host, "
-    "m.owner_pid AS owner_pid"
+    "m.owner_pid AS owner_pid, m.owner_token AS owner_token"
 )
 # Deletes one run `CYPHER_STRANDED_RUN_IDS` returned, once the forced rebuild
 # that supersedes it has committed and cleared its own marker, and only while
@@ -307,11 +319,17 @@ CYPHER_WRITING_RUNS = (
     "MATCH (m:IncompleteRun {project: $project_name}) "
     "WHERE coalesce(m.writing, true) "
     "RETURN m.run_id AS run_id, m.owner_host AS owner_host, "
-    "m.owner_pid AS owner_pid"
+    "m.owner_pid AS owner_pid, m.owner_token AS owner_token"
 )
 CYPHER_RETIRE_STRANDED_RUN = (
     "MATCH (m:IncompleteRun {project: $project_name, run_id: $run_id}) "
-    "WHERE m.owner_host = $owner_host AND m.owner_pid = $owner_pid DELETE m"
+    "WHERE m.owner_host = $owner_host AND m.owner_pid = $owner_pid "
+    "AND m.owner_token IS NULL DELETE m"
+)
+CYPHER_RETIRE_STRANDED_RUN_WITH_TOKEN = (
+    "MATCH (m:IncompleteRun {project: $project_name, run_id: $run_id}) "
+    "WHERE m.owner_host = $owner_host AND m.owner_pid = $owner_pid "
+    "AND m.owner_token = $owner_token DELETE m"
 )
 
 # Every project with an outstanding marker, whichever path wrote it: `cgr
@@ -335,7 +353,8 @@ _CONTAINMENT_REL_LIST = (
 # orphan (issue #2536).
 _DEFINITION_RELS = (
     "DEFINES|DEFINES_METHOD|HAS_PARAMETER|HAS_FIELD|HAS_VARIANT|DEFINES_CONSTANT|"
-    "IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY"
+    "IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY|HAS_TABLE|HAS_COLUMN"
+    "|HAS_SERVICE|HAS_ENVIRONMENT|HAS_CONFIG"
 )
 
 
@@ -403,13 +422,17 @@ WITH p, nested, collect(DISTINCT container) + collect(DISTINCT defined) AS owned
 # into another Memgraph is simply not here. The client-side log `cgr status`
 # read before could reconcile none of that.
 CYPHER_RECORD_PROJECT_SYNC = (
-    "MATCH (p:Project {name: $project_name}) SET p.last_synced_at = $last_synced_at"
+    "MATCH (p:Project {name: $project_name}) SET p.last_synced_at = $last_synced_at, "
+    "p.call_pass_failures = $call_pass_failures, "
+    "p.python_frontend = CASE WHEN $clear_python_frontend THEN null "
+    "ELSE coalesce($python_frontend, p.python_frontend) END"
 )
 # A project synced before the time was recorded reads back null. The root
 # rides along so `cgr status` can mark one that is gone (#2479).
 CYPHER_PROJECT_SYNC_TIMES = (
     "MATCH (p:Project) "
     "RETURN p.name AS name, p.last_synced_at AS last_synced_at, "
+    "p.call_pass_failures AS call_pass_failures, "
     "p.root_path AS root_path ORDER BY p.name"
 )
 
@@ -511,6 +534,17 @@ CYPHER_DELETE_PROJECT_IF_ROOT = _delete_project(
 )
 
 
+# Namespaced identities such as table::api::public.users are outside
+# the dotted code namespace. Their project property is exact.
+_EXPLICIT_PROJECT_LABELS = (
+    NodeLabel.TABLE,
+    NodeLabel.COLUMN,
+    NodeLabel.SERVICE,
+    NodeLabel.ENVIRONMENT,
+    NodeLabel.CONFIG_KEY,
+)
+
+
 # The labels a project owns by name alone: each one's qualified name carries
 # its project's name, as a Module's does (the fact CYPHER_DELETE_MODULE
 # relies on). An ALLOWLIST, because a delete that fails open takes another
@@ -518,6 +552,7 @@ CYPHER_DELETE_PROJECT_IF_ROOT = _delete_project(
 # project owns, a Gloss outlives the rebuild it is meant to survive (issue
 # #1828), and Package and Module are the units the sweep walks from.
 _DETACHABLE_LABELS: tuple[NodeLabel, ...] = (
+    *_EXPLICIT_PROJECT_LABELS,
     NodeLabel.CLASS,
     NodeLabel.CODE_SMELL,
     NodeLabel.CONSTANT,
@@ -552,8 +587,15 @@ def _sweep_detached() -> str:
     # One label at a time, deleting as it goes and carrying only the short
     # `nested` list: grouping on a large list cost seconds per thousand
     # nodes (see CYPHER_DELETE_PROJECT).
+    def belongs(label: NodeLabel) -> str:
+        return (
+            "d.project = $project_name"
+            if label in _EXPLICIT_PROJECT_LABELS
+            else _belongs_to_named("d")
+        )
+
     return "".join(
-        f"OPTIONAL MATCH (d:{label.value}) WHERE {_belongs_to_named('d')}\n"
+        f"OPTIONAL MATCH (d:{label.value}) WHERE {belongs(label)}\n"
         "WITH nested, collect(d) AS detached\n"
         "FOREACH (n IN detached | DETACH DELETE n)\n"
         "WITH nested\n"
@@ -826,15 +868,39 @@ MATCH (a)-[r]->(b)
 RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
 """
 
+# Whole-graph and project exports stream in id-range pages instead of
+# materialising every row in memory (issue #3149): $lo inclusive, $hi
+# exclusive, the page size bounds the rows fetched at once. The queries
+# return exactly the rows the un-paged ones do, in the same shape.
+CYPHER_EXPORT_NODES_PAGE = """
+MATCH (n) WHERE id(n) >= $lo AND id(n) < $hi
+RETURN id(n) as node_id, labels(n) as labels, properties(n) as properties
+"""
+
+CYPHER_EXPORT_RELATIONSHIPS_PAGE = """
+MATCH (a)-[r]->(b) WHERE id(r) >= $lo AND id(r) < $hi
+RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
+"""
+
+CYPHER_MAX_NODE_ID = """
+MATCH (n)
+RETURN max(id(n)) as max_id
+"""
+
+CYPHER_MAX_RELATIONSHIP_ID = """
+MATCH ()-[r]->()
+RETURN max(id(r)) as max_id
+"""
+
 # What a project owns is what deleting it removes: its containment tree and
 # everything the containers define (the walk of CYPHER_DELETE_PROJECT). Walking
 # from the Project node rather than matching a qualified-name prefix keeps
 # `foo.bar`'s nodes out of `foo`, and takes File and Folder nodes, which have
 # no qualified name. `cgr stats -n` (#2391) counts the same set.
-_CYPHER_PROJECT_OWNED_NODES = """
+_CYPHER_PROJECT_OWNED_NODES = f"""
 MATCH (p:Project) WHERE p.name IN $project_names
-OPTIONAL MATCH (p)-[:CONTAINS_PACKAGE|CONTAINS_FOLDER|CONTAINS_FILE|CONTAINS_MODULE|CONTAINS_SECTION*]->(container)
-OPTIONAL MATCH (container)-[:DEFINES|DEFINES_METHOD|HAS_PARAMETER|HAS_FIELD|HAS_VARIANT|DEFINES_CONSTANT|IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY*]->(defined)
+OPTIONAL MATCH (p)-[:{_CONTAINMENT_RELS}*0..]->(container)
+OPTIONAL MATCH (container)-[:{_DEFINITION_RELS}*]->(defined)
 WITH collect(DISTINCT p) + collect(DISTINCT container) + collect(DISTINCT defined) AS owned
 UNWIND owned AS n
 WITH DISTINCT n
@@ -870,6 +936,46 @@ WHERE NOT a:Resource OR b IN exported
 RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
 """
 )
+
+# Each scope query returns a bounded batch of distinct IDs in order.
+# A shared database can have large gaps between the selected project's IDs.
+# Seek past the previous batch so gaps cost no extra ownership walks.
+CYPHER_EXPORT_PROJECT_NODE_IDS = (
+    _CYPHER_PROJECT_OWNED_NODES
+    + """OPTIONAL MATCH (n)-->(reached)
+WITH collect(DISTINCT id(n)) + collect(DISTINCT id(reached)) AS exported_ids
+UNWIND exported_ids AS node_id
+WITH DISTINCT node_id
+WHERE $after_id IS NULL OR node_id > $after_id
+RETURN node_id AS node_id ORDER BY node_id LIMIT $id_limit
+"""
+)
+
+CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS = (
+    _CYPHER_PROJECT_OWNED_NODES
+    + """WITH collect(n) AS owned
+UNWIND owned AS n
+OPTIONAL MATCH (n)-->(reached)
+WITH owned, collect(DISTINCT reached) AS reached
+WITH owned, owned + reached AS exported, [x IN reached WHERE x:Resource] AS resources
+UNWIND owned + resources AS a
+MATCH (a)-[r]->(b)
+WHERE NOT a:Resource OR b IN exported
+WITH DISTINCT id(r) AS rel_id
+WHERE $after_id IS NULL OR rel_id > $after_id
+RETURN rel_id AS rel_id ORDER BY rel_id LIMIT $id_limit
+"""
+)
+
+CYPHER_EXPORT_NODES_BY_IDS = """
+MATCH (n) WHERE id(n) IN $ids
+RETURN id(n) as node_id, labels(n) as labels, properties(n) as properties
+"""
+
+CYPHER_EXPORT_RELATIONSHIPS_BY_IDS = """
+MATCH (a)-[r]->(b) WHERE id(r) IN $ids
+RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
+"""
 
 # Rows written, not edges matched: a MERGE without the per-site keys matches
 # every parallel edge between its endpoints, so `count(r)` let one row count
@@ -979,24 +1085,33 @@ LIMIT 1
 """
 
 
-# Trace-ingestion fetches: every callable (plus Module, for module-level
-# callers) of one project, and the statically discovered CALLS pairs so
-# runtime-only edges can be flagged as static_missed. Edges a previous trace
+# Trace-ingestion fetches: every callable, module and class body of one
+# project (a class frame contributes only its enclosing scope), plus
+# static CALLS pairs to identify static misses. Edges a previous trace
 # ingestion created (static_missed = true) are excluded, otherwise
 # re-ingesting a trace would reclassify its own runtime-only edges as
 # statically confirmed.
 CYPHER_TRACE_CALLABLES = """
 MATCH (n)
-WHERE (n:Function OR n:Method OR n:Module)
-  AND n.qualified_name STARTS WITH $prefix
+WHERE (n:Function OR n:Method OR n:Module OR n:Class)
+  AND (
+    n.qualified_name STARTS WITH $prefix
+    OR (n:Module AND n.qualified_name + '.' = $prefix)
+  )
 RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
        n.path AS path, n.start_line AS start_line, n.end_line AS end_line
 """
 
 CYPHER_TRACE_EXISTING_CALLS = """
 MATCH (a)-[r:CALLS]->(b)
-WHERE a.qualified_name STARTS WITH $prefix
-  AND b.qualified_name STARTS WITH $prefix
+WHERE (
+    a.qualified_name STARTS WITH $prefix
+    OR (a:Module AND a.qualified_name + '.' = $prefix)
+  )
+  AND (
+    b.qualified_name STARTS WITH $prefix
+    OR (b:Module AND b.qualified_name + '.' = $prefix)
+  )
   AND coalesce(r.static_missed, false) = false
 RETURN a.qualified_name AS from_qn, b.qualified_name AS to_qn
 """
@@ -1013,12 +1128,21 @@ RETURN a.qualified_name AS from_qn, b.qualified_name AS to_qn
 CYPHER_TRACE_EDGES_AT_PATHS = """
 MATCH (n)-[r:CALLS]-()
 WHERE n.path IN $paths
-  AND n.qualified_name STARTS WITH $prefix
+  AND (
+    n.qualified_name STARTS WITH $prefix
+    OR (n:Module AND n.qualified_name + '.' = $prefix)
+  )
   AND r.dynamic = true
 WITH DISTINCT r
 WITH r, startNode(r) AS a, endNode(r) AS b
-WHERE a.qualified_name STARTS WITH $prefix
-  AND b.qualified_name STARTS WITH $prefix
+WHERE (
+    a.qualified_name STARTS WITH $prefix
+    OR (a:Module AND a.qualified_name + '.' = $prefix)
+  )
+  AND (
+    b.qualified_name STARTS WITH $prefix
+    OR (b:Module AND b.qualified_name + '.' = $prefix)
+  )
 RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
        a.path AS from_path, a.anchor_hash AS from_hash,
        labels(b)[0] AS to_label, b.qualified_name AS to_qn,
@@ -1146,6 +1270,8 @@ _DEAD_CODE_REL_TYPES = "|".join(
         RelationshipType.DEFINES.value,
         RelationshipType.DEFINES_METHOD.value,
         RelationshipType.OVERRIDES.value,
+        RelationshipType.CONSUMES_FROM.value,
+        RelationshipType.MAPS_TO.value,
         RelationshipType.IMPLEMENTS.value,
     )
 )
@@ -1160,8 +1286,9 @@ LIMIT 1
 """
 
 CYPHER_DEAD_CODE_NODES = f"""MATCH (n)
-WHERE {_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
-RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
+WHERE ({_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix)
+   OR (n:Module AND n.generated = true AND (n.qualified_name + '.') = $project_prefix)
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.generated AS generated,
        n.name AS name, n.path AS path, n.namespace AS namespace,
        n.start_line AS start_line, n.end_line AS end_line,
        n.decorated_start_line AS decorated_start_line,
@@ -1179,7 +1306,8 @@ WHERE {_any_label("a", _DEAD_CODE_NODE_LABELS)}
   AND a.qualified_name STARTS WITH $project_prefix
 RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
        type(r) AS rel_type, labels(b)[0] AS to_label,
-       b.qualified_name AS to_qn, r.resolution AS resolution"""
+       b.qualified_name AS to_qn, r.resolution AS resolution,
+       r.candidates AS candidates, r.heuristic_kind AS heuristic_kind"""
 
 
 # Duplicate-detection fetch. Grouping and overlap scoring run client-side in
@@ -1188,16 +1316,22 @@ RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
 # excluded here; their count is reported separately as "not analyzed".
 _DUPLICATES_NODE_LABELS = "|".join((NodeLabel.FUNCTION.value, NodeLabel.METHOD.value))
 
+# Fingerprint order breaks ties and determines which pairs fit the scan
+# budget. Including generated modules can change the database's scan order.
 CYPHER_DUPLICATE_FINGERPRINTS = f"""MATCH (n)
-WHERE {_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
-  AND n.ast_fingerprint IS NOT NULL
-RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
+WHERE ({_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.ast_fingerprint IS NOT NULL
+       AND n.qualified_name STARTS WITH $project_prefix)
+   OR (n:Module AND n.generated = true
+       AND (n.qualified_name STARTS WITH $project_prefix
+            OR (n.qualified_name + '.') = $project_prefix))
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.generated AS generated,
        n.name AS name, n.path AS path,
        n.start_line AS start_line, n.start_col AS start_col,
        n.end_line AS end_line,
        n.ast_fingerprint AS ast_fingerprint,
        n.ast_fingerprint_nodes AS ast_fingerprint_nodes,
-       n.ast_branch_fingerprints AS ast_branch_fingerprints"""
+       n.ast_branch_fingerprints AS ast_branch_fingerprints
+ORDER BY label, qualified_name"""
 
 CYPHER_DUPLICATE_SKIPPED_COUNT = f"""MATCH (n)
 WHERE {_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
@@ -1207,6 +1341,13 @@ RETURN count(n) AS skipped"""
 
 def wrap_with_unwind(query: str) -> str:
     return f"UNWIND $batch AS row\n{query}"
+
+
+CYPHER_RETRIEVAL_HITS = """MATCH (n)
+WHERE n.qualified_name IN $qns
+RETURN n.qualified_name AS qualified_name, id(n) AS node_id,
+       labels(n)[0] AS label, n.path AS path
+ORDER BY qualified_name, label"""
 
 
 def build_nodes_by_ids_query(node_ids: list[int]) -> str:
@@ -1278,6 +1419,30 @@ def build_merge_relationship_query(
     return query
 
 
+def build_read_sites_query(
+    from_label: str, from_key: str, rel_type: str, to_label: str, to_key: str
+) -> str:
+    return (
+        f"MATCH (a:{from_label} {{{from_key}: row.from_val}})"
+        f"-[r:{rel_type}]->(b:{to_label} {{{to_key}: row.to_val}})\n"
+        "WHERE r.line IS NOT NULL AND r.col IS NOT NULL\n"
+        "RETURN r.line AS line, r.col AS col, id(r) AS id"
+    )
+
+
+def build_update_sites_query(
+    from_label: str, from_key: str, rel_type: str, to_label: str, to_key: str
+) -> str:
+    # Memgraph can seek by id. Recheck the pair and site before changing it.
+    return (
+        f"MATCH (a:{from_label})-[r:{rel_type}]->(b:{to_label})\n"
+        "WHERE id(r) = row.edge_id "
+        f"AND a.{from_key} = row.from_val AND b.{to_key} = row.to_val "
+        "AND r.line = row.props.line AND r.col = row.props.col\n"
+        f"{CYPHER_SET_PROPS_RETURN_COUNT}"
+    )
+
+
 def build_update_site_less_relationship_query(
     from_label: str,
     from_key: str,
@@ -1299,12 +1464,14 @@ def build_update_site_less_relationship_query(
     )
 
 
-def build_create_site_less_relationship_query(
+def build_create_relationships_returning_rows_query(
     from_label: str,
     from_key: str,
     rel_type: str,
     to_label: str,
     to_key: str,
+    *,
+    return_id: bool = False,
 ) -> str:
     # Returns each written row's ordinal, so a caller that folded several
     # rows into one edge can count every row it stands for.
@@ -1314,6 +1481,7 @@ def build_create_site_less_relationship_query(
         f"CREATE (a)-[r:{rel_type}]->(b)\n"
         "SET r += row.props\n"
         f"RETURN row.{KEY_ROW_INDEX} AS {KEY_ROW_INDEX}"
+        + (", id(r) AS id" if return_id else "")
     )
 
 
@@ -1495,11 +1663,17 @@ _GLOSS_OF_SYNCING_PROJECT = """(g.project = $project_name
        OR (g.project IS NULL AND g.target_qn STARTS WITH $project_prefix
            AND ALL(longer_project IN $longer_project_prefixes
                    WHERE NOT g.target_qn STARTS WITH (longer_project + '.'))))"""
+# A note `gloss_upgrade` left AMBIGUOUS has neither a hash nor a quote, so its
+# name alone would attach it, and that name may now mean another definition.
+_RENAMED_AMBIGUOUS = (
+    f"(coalesce(g.anchor_state, '') = '{GlossAnchorState.AMBIGUOUS.value}' "
+    "AND g.target_hash IS NULL AND g.anchor_quote IS NULL)"
+)
 CYPHER_REANCHOR_GLOSSES = f"""MATCH (g:{_GLOSS})
 WHERE {_GLOSS_OF_SYNCING_PROJECT}
 OPTIONAL MATCH (g)-[:{_ANNOTATES}]->(subject)
 WITH g, count(subject) AS subjects
-WHERE subjects = 0
+WHERE subjects = 0 AND NOT {_RENAMED_AMBIGUOUS}
 MATCH (t {{qualified_name: g.target_qn}})
 WHERE {_any_label("t", _GRAPH_DEFINITION_LABELS)}
 MERGE (g)-[:{_ANNOTATES}]->(t)
@@ -1599,6 +1773,55 @@ SET g.anchor_state = CASE WHEN origin = t.qualified_name
 MERGE (g)-[:{_ANNOTATES}]->(t)"""
 CYPHER_GLOSS_MARK = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
 SET g.anchor_state = $anchor_state, g.candidate_qns = $candidate_qns"""
+# A parser upgrade can rename a definition in a file nobody edited (PR #4115:
+# Nix's `check` nested in `str` went from `lib_nix.check` to
+# `lib_nix.str.check`). A subject with no hash cannot be told from whatever
+# holds the old name now, so `gloss_upgrade` reads where each such note sat
+# before the old definitions go, and places it from that afterwards.
+_OF_SYNCING_PROJECT = """t.qualified_name STARTS WITH $project_prefix
+  AND ALL(longer_project IN $longer_project_prefixes
+          WHERE NOT t.qualified_name STARTS WITH (longer_project + '.'))"""
+CYPHER_NOTES_ON_UNHASHED = f"""MATCH (g:{_GLOSS})-[held:{_ANNOTATES}|{_MENTIONS}]->(t)
+WHERE {_GLOSS_OF_SYNCING_PROJECT}
+  AND {_any_label("t", _GRAPH_DEFINITION_LABELS)} AND {_OF_SYNCING_PROJECT}
+  AND t.anchor_hash IS NULL
+  AND t.path IS NOT NULL AND t.start_line IS NOT NULL AND t.end_line IS NOT NULL
+RETURN g.qualified_name AS note, g.write_id AS write_id, type(held) AS rel,
+       t.qualified_name AS qualified_name, t.name AS name, t.path AS path,
+       t.start_line AS start_line, t.end_line AS end_line"""
+CYPHER_UNHASHED_DEFINITIONS_AT = f"""MATCH (t)
+WHERE {_any_label("t", _GRAPH_DEFINITION_LABELS)} AND {_OF_SYNCING_PROJECT}
+  AND t.path IN $paths AND t.anchor_hash IS NULL
+  AND t.start_line IS NOT NULL AND t.end_line IS NOT NULL
+RETURN t.qualified_name AS qualified_name, t.name AS name, t.path AS path,
+       t.start_line AS start_line, t.end_line AS end_line"""
+# The note must still be the one read before the re-parse (`write_id`): one
+# written since names a definition of the new graph. The edge to whatever
+# took the old name, put back with the file's other inbound edges, goes.
+CYPHER_GLOSS_FOLLOW_RENAME = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
+WHERE coalesce(g.write_id, '') = $write_id
+MATCH (t)
+WHERE {_any_label("t", _GRAPH_DEFINITION_LABELS)} AND t.qualified_name = $target_qn
+  AND t.path = $path AND t.start_line = $start_line AND t.end_line = $end_line
+WITH g, collect(t) AS targets
+WHERE size(targets) = 1
+WITH g, targets[0] AS t, coalesce(g.moved_from, g.target_qn) AS origin
+OPTIONAL MATCH (g)-[old:{_ANNOTATES}]->(prev)
+WHERE prev <> t
+WITH g, t, origin, collect(old) AS stale_subjects
+FOREACH (edge IN stale_subjects | DELETE edge)
+SET g.anchor_state = CASE WHEN origin = t.qualified_name
+    THEN '{_STATE_EXACT}' ELSE '{_STATE_MOVED}' END,
+    g.moved_from = CASE WHEN origin = t.qualified_name THEN null ELSE origin END,
+    g.target_qn = t.qualified_name, g.candidate_qns = null
+MERGE (g)-[:{_ANNOTATES}]->(t)"""
+CYPHER_GLOSS_DETACH_RENAMED = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
+WHERE coalesce(g.write_id, '') = $write_id
+SET g.anchor_state = '{GlossAnchorState.AMBIGUOUS.value}',
+    g.candidate_qns = $candidate_qns
+WITH g
+MATCH (g)-[old:{_ANNOTATES}]->()
+DELETE old"""
 # A note's mentions are placed after its subject (issue #3230), by
 # `gloss_repair.repair_mentions`: the attached notes that mention anything,
 # with each mention's recorded anchors and the edges it has now; the
@@ -1736,7 +1959,9 @@ RETURN {_GLOSS_ROW}"""
 _CALL_SITE_FIELDS = """caller.path AS path, callee.path AS callee_path,
        r.line AS line, r.col AS col, r.end_line AS end_line, r.end_col AS end_col,
        r.arg_count AS arg_count, r.kwarg_names AS kwarg_names,
-       r.resolution AS resolution"""
+       r.resolution AS resolution, r.candidates AS candidates,
+       r.heuristic_kind AS heuristic_kind, r.via AS via,
+       r.requested_as AS requested_as"""
 _CALLER_ROW = (
     "labels(caller)[0] AS label, caller.qualified_name AS qualified_name,\n       "
     + _CALL_SITE_FIELDS
@@ -1780,9 +2005,19 @@ RETURN caller.qualified_name AS from_qn, {_CALLEE_ROW}"""
 # handler, the callers may live anywhere in the shared graph.
 # "Is called" is asked with OPTIONAL MATCH plus a count, not a pattern
 # predicate in WHERE (Memgraph 3).
-CYPHER_GRAPH_ENDPOINTS = """MATCH (h)-[:EXPOSES]->(e:Resource)
+# RESOLVES_TO belongs to a URL shared by all its callers. Test each
+# access edge against the candidate route. Older edges and calls without
+# a known method carry only the read/write direction (#2674).
+_HTTP_ROUTE_MATCH = f"""(head(split(e.name, ' ')) = 'ANY'
+  OR r.method = head(split(e.name, ' '))
+  OR (r.method IS NULL AND type(r) = CASE
+      WHEN head(split(e.name, ' ')) IN {sorted(HTTP_WRITE_VERBS)} THEN 'WRITES_TO'
+      ELSE 'READS_FROM' END))"""
+
+CYPHER_GRAPH_ENDPOINTS = f"""MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name STARTS WITH $project_prefix
-OPTIONAL MATCH (c)-[:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+OPTIONAL MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+WHERE {_HTTP_ROUTE_MATCH}
 WITH h, e, count(DISTINCT c) AS resolved
 OPTIONAL MATCH (d)-[:READS_FROM|WRITES_TO]->(e)
 WITH h, e, resolved, count(DISTINCT d) AS direct
@@ -1797,10 +2032,11 @@ WHERE h.qualified_name STARTS WITH $project_prefix
 RETURN DISTINCT e.name AS endpoint, h.qualified_name AS handler
 ORDER BY endpoint, handler"""
 # `$qn` names the handler or the endpoint identity as stored (`GET /users/:id`).
-CYPHER_GRAPH_ENDPOINT_CALLERS = """MATCH (h)-[:EXPOSES]->(e:Resource)
+CYPHER_GRAPH_ENDPOINT_CALLERS = f"""MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name STARTS WITH $project_prefix
   AND (h.qualified_name = $qn OR e.name = $qn)
 MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+WHERE {_HTTP_ROUTE_MATCH}
 RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
        n.name AS url, type(r) AS direction, e.name AS endpoint,
        h.qualified_name AS handler"""
@@ -1814,21 +2050,29 @@ RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path
 # Every NETWORK access a project makes, with the handler it resolves to when
 # one does; an unresolved row (null endpoint) is a dependency the graph
 # cannot place, which is itself the answer to "what does this depend on".
-CYPHER_GRAPH_REMOTE_DEPENDENCIES = """MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource {kind: 'NETWORK'})
+CYPHER_GRAPH_REMOTE_DEPENDENCIES = f"""MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource {{kind: 'NETWORK'}})
 WHERE c.qualified_name STARTS WITH $project_prefix
 OPTIONAL MATCH (n)-[:RESOLVES_TO]->(e:Resource)<-[:EXPOSES]-(h)
+WHERE {_HTTP_ROUTE_MATCH}
 RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
        n.name AS url, type(r) AS direction, e.name AS endpoint,
        h.qualified_name AS handler, e.project AS handler_project
+UNION ALL
+MATCH (c)-[r:PUBLISHES_TO]->(n:Resource)
+WHERE r.project + '.' = $project_prefix
+RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
+       n.name AS url, type(r) AS direction, NULL AS endpoint,
+       NULL AS handler, NULL AS handler_project
 ORDER BY qualified_name, url, handler"""
 # The dead-code walk's view of the same joins: per exposing handler, how many
 # call sites reach its resource (through RESOLVES_TO, or directly). Each
 # count is finished in its own WITH: `resolved + count(DISTINCT d)` in one
 # RETURN mixes a variable with an aggregate, which Neo4j 5 rejects as an
 # ambiguous aggregation (Memgraph accepts it).
-CYPHER_DEAD_CODE_ENDPOINT_LINKS = """MATCH (h)-[:EXPOSES]->(e:Resource)
+CYPHER_DEAD_CODE_ENDPOINT_LINKS = f"""MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name STARTS WITH $project_prefix
-OPTIONAL MATCH (c)-[:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+OPTIONAL MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource)-[:RESOLVES_TO]->(e)
+WHERE {_HTTP_ROUTE_MATCH}
 WITH h, e, count(DISTINCT c) AS resolved
 OPTIONAL MATCH (d)-[:READS_FROM|WRITES_TO]->(e)
 WITH h, e, resolved, count(DISTINCT d) AS direct
@@ -1983,24 +2227,30 @@ WHERE a.qualified_name STARTS WITH $project_prefix
   AND (a.path IN $paths OR b.path IN $paths)
 RETURN a.qualified_name AS from_qn, a.path AS from_path, type(r) AS rel_type,
        r.resolution AS resolution, r.spread_args AS spread_args,
+       r.candidates AS candidates, r.heuristic_kind AS heuristic_kind,
        r.call_qualifier AS call_qualifier,
        b.qualified_name AS to_qn, b.path AS to_path, r.line AS line, r.col AS col,
        r.arg_count AS arg_count, r.kwarg_names AS kwarg_names,
        r.star_args AS star_args, r.star_kwargs AS star_kwargs"""
 # One hop of the backward test-reach walk: the callers of a frontier of
 # qualified names, with the properties the test classifier reads.
+# The local routes that survive a check, including handlers with no callers.
+CYPHER_DELTA_HTTP_ROUTES = """MATCH (h)-[:EXPOSES]->(e:Resource {kind: 'ENDPOINT'})
+WHERE h.qualified_name STARTS WITH $project_prefix
+RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint"""
 # The blast radius of a signature change crosses services (issue #1603): a
 # changed handler's endpoint is reached by call sites in OTHER projects,
 # through a NETWORK resource that RESOLVES_TO it, or directly for the RPC and
 # dispatch kinds. A caller inside the handler's own project is a local
 # site, whatever route it takes, and is excluded (bot review on PR #1978).
-CYPHER_DELTA_REMOTE_CALLERS_OF = """MATCH (h)-[:EXPOSES]->(e:Resource)
+CYPHER_DELTA_REMOTE_CALLERS_OF = f"""MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name IN $qns
-MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource {kind: 'NETWORK'})-[:RESOLVES_TO]->(e)
+MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource {{kind: 'NETWORK'}})-[:RESOLVES_TO]->(e)
 WHERE NOT c.qualified_name STARTS WITH $project_prefix
+  AND {_HTTP_ROUTE_MATCH}
 RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
        labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
-       n.name AS url"""
+       n.name AS url, coalesce(r.method, type(r)) AS direction"""
 CYPHER_DELTA_REMOTE_DIRECT_CALLERS_OF = """MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name IN $qns AND e.kind IN ['RPC', 'DISPATCH']
 MATCH (c)-[r:READS_FROM|WRITES_TO]->(e)
@@ -2014,7 +2264,7 @@ RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
 CYPHER_DELTA_CALLERS_OF = f"""UNWIND $qns AS qn
 MATCH (b {{qualified_name: qn}})
 WHERE {_any_label("b", _GRAPH_DEFINITION_LABELS)}
-MATCH (a)-[:CALLS|REFERENCES|INSTANTIATES]->(b)
+MATCH (a)-[r:CALLS|REFERENCES|INSTANTIATES]->(b)
 WHERE a.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE a.qualified_name <> longer_project
@@ -2023,7 +2273,9 @@ RETURN DISTINCT labels(a)[0] AS label, a.qualified_name AS qualified_name,
        a.name AS name, a.path AS path, a.start_line AS start_line,
        a.end_line AS end_line, a.decorated_start_line AS decorated_start_line,
        a.decorators AS decorators,
-       a.is_exported AS is_exported, b.qualified_name AS to_qn"""
+       a.is_exported AS is_exported, b.qualified_name AS to_qn,
+       r.resolution AS resolution, r.candidates AS candidates,
+       r.heuristic_kind AS heuristic_kind, r.via AS via"""
 # Rust test classification inputs, fetched only when the walk reaches Rust.
 # An inline `mod checks { ... }` has a synthesised path, not its file's.
 CYPHER_DELTA_RUST_MODULES = f"""MATCH (m:Module)
@@ -2276,7 +2528,7 @@ DETACH DELETE n"""
 # Both endpoints are labelled, so each confirmation is two label + property
 # index lookups: unlabelled, every one scanned every node of the whole shared
 # graph (issue #3187). A label cannot be a parameter, so only the labels a
-# trace frame resolves to (CYPHER_TRACE_CALLABLES) are formatted in.
+# trace frame resolves to are formatted in. Classes supply scope only.
 _TRACE_CALLABLE_LABELS = frozenset(
     {NodeLabel.FUNCTION.value, NodeLabel.METHOD.value, NodeLabel.MODULE.value}
 )
@@ -2295,7 +2547,7 @@ def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
         f"MATCH (a:{from_label} {{qualified_name: $from_qn}})"
         f"-[r:CALLS]->(b:{to_label} {{qualified_name: $to_qn}})\n"
         "WHERE coalesce(r.static_missed, false) = false\n"
-        f"SET {_TRACE_CONFIRM_ASSIGNMENTS}"
+        f"SET {_TRACE_CONFIRM_ASSIGNMENTS}, r.candidates = null, r.heuristic_kind = null"
     )
 
 
@@ -2321,6 +2573,7 @@ WHERE target.qualified_name = $qn AND $label IN labels(target)
 RETURN labels(src)[0] AS label, src.qualified_name AS qualified_name,
        src.path AS path, type(r) AS rel_type, r.line AS line, r.col AS col,
        r.end_line AS end_line, r.end_col AS end_col, r.resolution AS resolution,
+       r.candidates AS candidates, r.heuristic_kind AS heuristic_kind,
        r.via_param AS via_param"""
 # The CALLS sites where a function runs `$qn` after receiving it as an
 # argument (issue #2459). Each spells the parameter, not `$qn`'s name, so a

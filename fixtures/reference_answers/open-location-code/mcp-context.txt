@@ -1,0 +1,109 @@
+> tools/call context {"budget_tokens": 1500, "target": "open-location-code.rust.src.interface.encode"}
+isError: false
+--- text
+{
+  "target": "open-location-code.rust.src.interface.encode",
+  "resolved": "open-location-code.rust.src.interface.encode",
+  "resolved_by": "name",
+  "reason": null,
+  "budget_tokens": 1500,
+  "used_tokens": 1260,
+  "pieces": [
+    {
+      "qualified_name": "open-location-code.rust.src.interface.encode",
+      "file": "rust/src/interface.rs",
+      "span": [
+        132,
+        136
+      ],
+      "why_included": "target",
+      "source": "pub fn encode(pt: Point<f64>, code_length: usize) -> String {\n    let (lat_val, lng_val) = point_to_integers(pt);\n\n    encode_integers(lat_val, lng_val, code_length)\n}",
+      "tokens": 116
+    },
+    {
+      "qualified_name": "open-location-code.rust.src.interface.encode_integers",
+      "file": "rust/src/interface.rs",
+      "span": [
+        141,
+        141
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "pub fn encode_integers(mut lat_val: i64, mut lng_val: i64, code_length_raw: usize) -> String {",
+      "tokens": 100
+    },
+    {
+      "qualified_name": "open-location-code.rust.src.interface.point_to_integers",
+      "file": "rust/src/interface.rs",
+      "span": [
+        102,
+        102
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "pub fn point_to_integers(pt: Point<f64>) -> (i64, i64) {",
+      "tokens": 94
+    },
+    {
+      "qualified_name": "open-location-code.rust.src.interface.recover_nearest",
+      "file": "rust/src/interface.rs",
+      "span": [
+        357,
+        357
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "Ok(encode(",
+      "tokens": 78
+    },
+    {
+      "qualified_name": "open-location-code.rust.src.private.prefix_by_reference",
+      "file": "rust/src/private.rs",
+      "span": [
+        45,
+        45
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "let mut code = encode(",
+      "tokens": 79
+    },
+    {
+      "qualified_name": "open-location-code.rust.tests.all_test.benchmark_test",
+      "file": "rust/tests/all_test.rs",
+      "span": [
+        221,
+        221
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "codes.push(encode(Point::new(b.lng, b.lat), b.len));",
+      "tokens": 91
+    },
+    {
+      "qualified_name": "open-location-code.rust.tests.all_test.encode_test",
+      "file": "rust/tests/all_test.rs",
+      "span": [
+        78,
+        78
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "let got = encode(Point::new(lng, lat), len);",
+      "tokens": 88
+    },
+    {
+      "qualified_name": "open-location-code.rust.tests.all_test.benchmark_test",
+      "file": "rust/tests/all_test.rs",
+      "span": [
+        189,
+        245
+      ],
+      "why_included": "test reaching it at depth 1 through open-location-code.rust.src.interface.encode",
+      "source": "#[test]\nfn benchmark_test() {\n    struct BenchmarkData {\n        lat: f64,\n        lng: f64,\n        len: usize,\n    }\n\n    // Create the benchmark data - coordinates and lengths for encoding, codes for decoding.\n    let loops = 100000;\n    let mut bd: Vec<BenchmarkData> = Vec::new();\n    for _i in 0..loops {\n        let lat = random_range(-90.0..90.0);\n        let lng = random_range(-180.0..180.0);\n        let mut len = random_range(2..15);\n        // Make sure the length is even if it's less than 10.\n        if len < 10 && len % 2 == 1 {\n            len += 1;\n        }\n        let b = BenchmarkData {\n            lat: lat,\n            lng: lng,\n            len: len,\n        };\n        bd.push(b);\n    }\n\n    // Do the encode benchmark.\n    // Get the current time, loop through the benchmark data, print the time.\n    let mut codes: Vec<String> = Vec::new();\n    let mut now = Instant::now();\n    for b in &bd {\n        codes.push(encode(Point::new(b.lng, b.lat), b.len));\n    }\n    let enc_duration = now.elapsed().as_secs() * 1000000 + now.elapsed().subsec_micros() as u64;\n\n    // Do the encode benchmark.\n    // Get the current time, loop through the benchmark data, print the time.\n    now = Instant::now();\n    for c in codes {\n        let _c = decode(&c);\n    }\n    let dec_duration = now.elapsed().as_secs() * 1000000 + now.elapsed().subsec_micros() as u64;\n    // Output.\n    println!(\n        \"Encoding benchmark: {} loops, total time {} usec, {} usec per encode\",\n        loops,\n        enc_duration,\n        enc_duration as f64 / loops as f64\n    );\n    println!(\n        \"Decoding benchmark: {} loops, total time {} usec, {} usec per decode\",\n        loops,\n        dec_duration,\n        dec_duration as f64 / loops as f64\n    );\n}",
+      "tokens": 614
+    }
+  ],
+  "omitted": [
+    "open-location-code.rust.tests.all_test.encode_test (test reaching it at depth 1 through open-location-code.rust.src.interface.encode)",
+    "open-location-code.rust.tests.all_test.shorten_recovery_test (test reaching it at depth 2 through open-location-code.rust.src.interface.recover_nearest)"
+  ],
+  "omitted_count": 2,
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
+}

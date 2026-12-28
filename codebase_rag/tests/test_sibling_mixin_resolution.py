@@ -6,6 +6,7 @@
 # the concrete subclass's MRO to land on the real sibling method.
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -252,3 +253,81 @@ def test_c3_depth_limit_includes_the_longer_path_to_a_shared_base() -> None:
 def test_c3_cycle_is_rejected_without_recursing() -> None:
     bases = {"B": ["C"], "C": ["B"]}
     assert c3_linearize("B", bases.__getitem__) is None
+
+
+def test_c3_gives_up_on_a_hierarchy_no_person_writes() -> None:
+    # Each class adds a base, so the orders together hold N * N / 2 names.
+    ladder = {f"C{i}": [f"C{i + 1}", f"M{i}"] for i in range(5000)}
+    started = time.process_time()
+    assert c3_linearize("C0", lambda cls: ladder.get(cls, [])) is None
+    # One class with every other as a base compares each with each.
+    wide = {"Root": [f"B{i}" for i in range(5000)]}
+    assert c3_linearize("Root", lambda cls: wide.get(cls, [])) is None
+    assert time.process_time() - started < 5
+
+
+def test_a_long_chain_under_two_bases_costs_its_length() -> None:
+    chain = {f"D{i}": [f"D{i + 1}"] for i in range(20_000)}
+    chain["Top"] = ["Other", "D0"]
+    read: list[str] = []
+
+    def bases_of(cls: str) -> list[str]:
+        read.append(cls)
+        return chain.get(cls, [])
+
+    order = c3_linearize("Top", bases_of)
+    assert len(order or ()) == 20_003
+    assert len(read) == 20_003
+
+
+def test_a_class_order_is_read_once_until_the_caches_are_reset() -> None:
+    registry = FunctionRegistryTrie()
+    registry["proj.m.A"] = registry["proj.m.B"] = NodeType.CLASS
+    inherits = {"proj.m.A": ["proj.m.B"]}
+    resolver = CallResolver(
+        function_registry=registry,
+        import_processor=MagicMock(import_mapping={}),
+        type_inference=MagicMock(),
+        class_inheritance=inherits,
+    )
+    assert resolver.python_class_mro("proj.m.A") == ["proj.m.A", "proj.m.B"]
+    inherits["proj.m.A"] = []
+    assert resolver.python_class_mro("proj.m.A") == ["proj.m.A", "proj.m.B"]
+    resolver.reset_resolution_caches()
+    assert resolver.python_class_mro("proj.m.A") == ["proj.m.A"]
+
+
+def test_super_with_an_unknown_receiver_takes_what_every_one_reaches(
+    tmp_path: Path,
+) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/m.py": (
+                "class A:\n"
+                "    def act(self): pass\n"
+                "    def only(self): pass\n"
+                "class M(A): pass\n"
+                "class B(A):\n"
+                "    def act(self): pass\n"
+                "class D(M, B): pass\n"
+                "def unknown(obj): return super(M, obj).act()\n"
+                "def agreed(obj): return super(M, obj).only()\n"
+                "def known(obj: D): return super(M, obj).act()\n"
+                "class N(M):\n"
+                "    def inside(self, obj): return super(M, obj).act()\n"
+                "    def own(self): return super(M, self).act()\n"
+            ),
+        },
+    )
+    reached = {
+        (str(src).removeprefix("proj.pkg.m."), str(dst).removeprefix("proj.pkg.m."))
+        for src, dst in calls
+    }
+    assert reached >= {
+        ("agreed", "A.only"),
+        ("known", "B.act"),
+        ("N.own", "A.act"),
+    }
+    assert not {src for src, _ in reached} & {"unknown", "N.inside"}

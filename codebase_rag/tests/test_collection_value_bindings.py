@@ -108,3 +108,21 @@ export function values(xs) { for (const run of xs) { consume({run}); } return {r
     assert not targets.get("use.inside")
     assert targets["use.values"] == {"api.run"}
     assert targets["cjs.handlers"] == {"api.run"}
+
+
+def test_an_import_inside_a_function_supplies_its_handler(tmp_path: Path) -> None:
+    targets = _targets(
+        tmp_path,
+        {
+            "api.js": "exports.run = function run() {};",
+            "use.js": """
+function short() { const {run} = require('./api'); return {run}; }
+function listed() { const {run} = require('./api'); return [run]; }
+function named() { const {run} = require('./api'); return {go: run}; }
+function masked(run) { return {run}; }
+""",
+        },
+    )
+    for name in ("short", "listed", "named"):
+        assert targets[f"use.{name}"] == {"api.run"}
+    assert not targets.get("use.masked")

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import random
+import time
 import tracemalloc
 from pathlib import Path
 from typing import NamedTuple
@@ -51,6 +52,72 @@ def _follow(
     )
     paths = {module: Path(f"{module}.ts") for module in modules}
     return follow_js_reexports(qn, imports, exports or {}, paths, registry)
+
+
+def test_star_export_keeps_resolved_local_alias_terminal() -> None:
+    registry = FunctionRegistryTrie()
+    registry["p.a.Item"] = NodeType.CLASS
+    registry["p.b.Other"] = NodeType.CLASS
+    paths = {qn: Path(f"{qn}.ts") for qn in ("p.index", "p.a", "p.b")}
+    imports = {"p.index": _stars("p.a")}
+    exports = {
+        "p.a": {
+            "Alias": JsExport("p.a.Item", local=True),
+            "Item": JsExport("p.b.Other", local=False),
+        }
+    }
+    args = ("p.index.Alias", imports, exports, paths, registry)
+    assert follow_js_reexports(*args) == "p.a.Item"
+    assert follow_js_reexports(*args, require_exported=True) == "p.a.Item"
+
+
+def test_a_barrel_of_missing_files_is_walked_once() -> None:
+    # `export * from "./generated/a"` of files that are not checked in: each
+    # was looked up as a namespace of the barrel, which asked every other.
+    missing = [f"p.src.m{i}" for i in range(8)]
+    barrel = _stars(*missing, "p.src.real")
+    started = time.process_time()
+    imports = {"p.src": barrel}
+    assert _follow("p.src.Found", imports, ("p.src.real.Found",)) == (
+        "p.src.real.Found"
+    )
+    assert _follow("p.src.Other", imports, ("p.src.real.Found",)) == "p.src.Other"
+    assert time.process_time() - started < 2
+
+
+def test_a_starred_name_that_is_no_file_is_no_namespace() -> None:
+    # `export * from "./ops"` without such a file reads nothing, whatever
+    # namespace the barrel exports as `ops`.
+    imports = {"p.lib": _stars("p.lib.ops")}
+    exports = {"p.lib": {"ops": JsNamespaceExport("p.math", local=False)}}
+    args = (imports, ("p.math.add",), exports)
+    assert _follow("p.lib.ops.add", *args) == "p.math.add"
+    assert _follow("p.lib.add", *args) == "p.lib.add"
+
+
+def test_require_exported_rejects_script_globals_while_non_strict_keeps_them() -> None:
+    registry = FunctionRegistryTrie()
+    registry["p.script.Secret"] = NodeType.CLASS
+    paths = {qn: Path(f"{qn}.js") for qn in ("p.index", "p.script")}
+    imports = {"p.index": _stars("p.script")}
+    assert follow_js_reexports("p.script.Secret", imports, {}, paths, registry) == (
+        "p.script.Secret"
+    )
+    assert follow_js_reexports("p.index.Secret", imports, {}, paths, registry) == (
+        "p.script.Secret"
+    )
+    assert (
+        follow_js_reexports(
+            "p.script.Secret", imports, {}, paths, registry, require_exported=True
+        )
+        == ""
+    )
+    assert (
+        follow_js_reexports(
+            "p.index.Secret", imports, {}, paths, registry, require_exported=True
+        )
+        == ""
+    )
 
 
 class TestCutWalkStorage:
@@ -101,6 +168,16 @@ class TestCutWalkStorage:
             tracemalloc.stop()
         assert found == _oracle(graph, "a0.X")
         assert peak < 32 * 2**20
+
+
+def test_namespace_member_and_named_export_enter_the_same_cycle() -> None:
+    exports: dict[str, dict[str, JsExport]] = {
+        "p.index": {"ns": JsNamespaceExport("p.a", local=False)},
+        "p.a": {"X": JsExport("p.b.X", local=False)},
+        "p.b": {"X": JsExport("p.a.X", local=False)},
+    }
+    assert _follow("p.index.ns.X", {}, (), exports) == "p.a.X"
+    assert _follow("p.a.X", {}, (), exports) == "p.a.X"
 
 
 class TestCutWalkReuse:
@@ -266,7 +343,8 @@ class _OracleWalk:
         star, cut = self._star_source(barrel, name)
         if star is None:
             return None, cut
-        return _OracleStep(star, local=False, module=star in self._modules), cut
+        is_module = star in self._modules
+        return _OracleStep(star, local=not is_module, module=is_module), cut
 
     def _binding(self, qn: str) -> _OracleStep | None:
         module_qn, _separator, name = qn.rpartition(cs.SEPARATOR_DOT)

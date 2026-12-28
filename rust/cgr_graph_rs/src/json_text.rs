@@ -6,15 +6,37 @@
 //! lowercase hex and surrogate pairs above the BMP, as CPython's
 //! `_json.c` (`ascii_escape_unichar`) spells them.
 
-/// `s` as a JSON string literal with `json.dumps`' default `ensure_ascii`.
-pub fn push_string(out: &mut String, s: &str) {
-    fn push_unit(out: &mut String, unit: u32) {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        out.push_str("\\u");
-        for shift in [12, 8, 4, 0] {
-            out.push(HEX[((unit >> shift) & 0xf) as usize] as char);
+fn push_unit(out: &mut String, unit: u32) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push_str("\\u");
+    for shift in [12, 8, 4, 0] {
+        out.push(HEX[((unit >> shift) & 0xf) as usize] as char);
+    }
+}
+
+/// `s` as a JSON string literal with `json.dumps(..., ensure_ascii=False)`,
+/// as the hand-offs write it (`canonical_json`): only the quote, the
+/// backslash and the control characters below U+0020 are escaped.
+pub fn push_utf8_string(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\u{0}'..='\u{1f}' => push_unit(out, c as u32),
+            _ => out.push(c),
         }
     }
+    out.push('"');
+}
+
+/// `s` as a JSON string literal with `json.dumps`' default `ensure_ascii`.
+pub fn push_string(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
         match c {
@@ -43,7 +65,20 @@ pub fn push_string(out: &mut String, s: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::push_string;
+    use super::{push_string, push_utf8_string};
+
+    #[test]
+    fn writes_unicode_as_python_does_without_ensure_ascii() {
+        let mut out = String::new();
+        push_utf8_string(
+            &mut out,
+            "a\"b\\\n\r\t\u{8}\u{c}\u{1}\u{1f}\u{7f}\u{e9}\u{2028}\u{1f600}",
+        );
+        assert_eq!(
+            out,
+            "\"a\\\"b\\\\\\n\\r\\t\\b\\f\\u0001\\u001f\u{7f}\u{e9}\u{2028}\u{1f600}\""
+        );
+    }
 
     fn text(s: &str) -> String {
         let mut out = String::new();

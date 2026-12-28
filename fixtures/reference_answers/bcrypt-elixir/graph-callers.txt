@@ -1,0 +1,51 @@
+$ cgr -q graph callers bcrypt-elixir.c_src.bcrypt_nif.encode_base64 --project bcrypt-elixir
+status: 0
+--- stdout
+[
+  {
+    "arg_count": 3,
+    "callee_path": "c_src/bcrypt_nif.c",
+    "col": 1,
+    "depth": 1,
+    "end_col": 52,
+    "end_line": 217,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 217,
+    "path": "c_src/bcrypt_nif.c",
+    "qualified_name": "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hashpass",
+    "resolution": "exact",
+    "through": "bcrypt-elixir.c_src.bcrypt_nif.encode_base64"
+  },
+  {
+    "arg_count": 3,
+    "callee_path": "c_src/bcrypt_nif.c",
+    "col": 1,
+    "depth": 1,
+    "end_col": 68,
+    "end_line": 218,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 218,
+    "path": "c_src/bcrypt_nif.c",
+    "qualified_name": "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hashpass",
+    "resolution": "exact",
+    "through": "bcrypt-elixir.c_src.bcrypt_nif.encode_base64"
+  },
+  {
+    "arg_count": 3,
+    "callee_path": "c_src/bcrypt_nif.c",
+    "col": 1,
+    "depth": 1,
+    "end_col": 47,
+    "end_line": 113,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 113,
+    "path": "c_src/bcrypt_nif.c",
+    "qualified_name": "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_initsalt",
+    "resolution": "exact",
+    "through": "bcrypt-elixir.c_src.bcrypt_nif.encode_base64"
+  }
+]
+--- stderr

@@ -25,7 +25,7 @@ INDEXED: dict[str, str | None] = {
 }
 NOT_SERVED = (OUTSIDE, TWIN, OTHER)
 WS = "ws"
-TOOLS = ("resolve", "callers", "query_code_graph", "semantic_search")
+TOOLS = ("resolve", "callers", "semantic_search")
 
 
 def _workspace(root: Path, *projects: str) -> WorkspaceConfig:
@@ -51,20 +51,13 @@ def _registry(
         reg = MCPToolsRegistry(
             project_root=str(root),
             ingestor=ingestor,
-            cypher_gen=MagicMock(),
             workspace=workspace,
         )
-    reg._semantic_search_tool = MagicMock()
+    reg._semantic_search_available = True
     return reg
 
 
 async def _refusal(registry: MCPToolsRegistry, tool: str, project: str) -> str:
-    if tool == "query_code_graph":
-        return str(
-            (await registry.query_code_graph("what calls total", project=project)).get(
-                cs.DICT_KEY_ERROR
-            )
-        )
     if tool == "semantic_search":
         return await registry.semantic_search("totals", project=project)
     res = await getattr(registry, tool)(f"{project}.app.total", project=project)
@@ -104,10 +97,8 @@ async def test_workspace_refusals_never_leak_outside_projects(tmp_path: Path) ->
             project=SERVED, workspace=WS
         )
 
-    assert str(
-        _registry(tmp_path, _workspace(tmp_path, SERVED))
-        ._agent_query_tool()
-        .function("x")
+    assert await _refusal(
+        _registry(tmp_path, _workspace(tmp_path, SERVED)), "resolve", SERVED
     ) == (
         cs.MCP_UNKNOWN_WORKSPACE_PROJECT_NONE_INDEXED.format(
             project=SERVED, workspace=WS

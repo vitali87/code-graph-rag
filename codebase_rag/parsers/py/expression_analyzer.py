@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -10,9 +11,17 @@ from ... import constants as cs
 from ...decorators import recursion_guard
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType, SimpleNameLookup
 from ...utils import qn_markers
+from ..enum_variants import declared_variants, is_python_enum
 from ..import_processor import ImportProcessor
-from ..utils import follow_reexports, safe_decode_text
-from .utils import resolve_class_name, resolve_dotted_class
+from ..utils import follow_reexports, module_qn_for_entity, safe_decode_text
+from .utils import (
+    AssignmentScope,
+    assignment_scope,
+    class_object_target,
+    module_assigns_name,
+    resolve_class_name,
+    resolve_dotted_class,
+)
 
 # An inline receiver is handed to the expression rules only when its text can
 # be one: an operator, `or`/`and`, or a conditional. Everything else keeps the
@@ -58,6 +67,10 @@ if TYPE_CHECKING:
             self, caller_node: Node, module_qn: str, class_context: str | None = None
         ) -> dict[str, str]: ...
 
+        def _parameter_call_type(
+            self, call: Node, callee: str, module_qn: str
+        ) -> str | None: ...
+
         def _find_method_ast_node(self, method_qn: str) -> Node | None: ...
 
         def _inherited_return_type(self, requested: str) -> str | None: ...
@@ -80,6 +93,18 @@ if TYPE_CHECKING:
             self, method_node: Node, method_qn: str, module_qn: str | None = None
         ) -> str | None: ...
 
+        def locally_bound_names(
+            self, caller: Node, module_qn: str
+        ) -> frozenset[str]: ...
+
+        def is_name_shadowed_at(
+            self, node: Node, name: str, module_qn: str
+        ) -> bool: ...
+
+        def _get_mro(self, class_qn: str) -> list[str]: ...
+
+        def _find_class_node(self, class_qn: str) -> Node | None: ...
+
         def _get_assignment_alias(self, right: Node) -> _Alias | None: ...
 
         def _get_alias_type(
@@ -99,14 +124,76 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
     module_qn_to_file_path: dict[str, Path]
     ast_cache: ASTCacheProtocol
 
+    _enum_members: dict[str, frozenset[str]]
     _method_return_type_cache: dict[str, str | None]
-    _self_assignment_cache: dict[tuple[Node, str], dict[str, str] | None]
+    _self_assignment_cache: dict[AssignmentScope, dict[str, str] | None]
+
+    def enum_class(self, owner: Node, module_qn: str) -> str | None:
+        name = safe_decode_text(owner)
+        if not name:
+            return None
+        if cs.SEPARATOR_DOT in name:
+            qn = resolve_dotted_class(
+                name, module_qn, self.import_processor, self.function_registry
+            )
+        else:
+            if (
+                name not in self.import_processor.import_mapping.get(module_qn, {})
+                and self.function_registry.get(module_qn + cs.SEPARATOR_DOT + name)
+                != NodeType.CLASS
+            ):
+                return None
+            qn = self._resolve_class_name(name, module_qn)
+        if not qn or not is_python_enum(self._get_mro(qn)):
+            return None
+        head = name.partition(cs.SEPARATOR_DOT)[0]
+        if self.is_name_shadowed_at(owner, head, module_qn):
+            return None
+        return qn
+
+    def enum_member(self, node: Node, module_qn: str) -> tuple[str, bool] | None:
+        """The enum and whether this is a member. A known enum with an
+        unknown member must not fall through to a project-wide method guess.
+        """
+        if node.type == cs.TS_PY_ATTRIBUTE:
+            owner = node.child_by_field_name(cs.FIELD_OBJECT)
+        elif node.type == cs.TS_PY_SUBSCRIPT:
+            owner = node.child_by_field_name(cs.FIELD_VALUE)
+        else:
+            return None
+        if owner is None or owner.type not in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE):
+            return None
+        if not (qn := self.enum_class(owner, module_qn)):
+            return None
+        if node.type == cs.TS_PY_SUBSCRIPT:
+            return qn, True
+        member = node.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
+        if member is None:
+            return qn, False
+        if (members := self._enum_members.get(qn)) is None:
+            if (definition := self._find_class_node(qn)) is None:
+                return qn, False
+            origin = (
+                module_qn_for_entity(qn, self.module_qn_to_file_path)
+                or qn.rpartition(cs.SEPARATOR_DOT)[0]
+            )
+            members = self._enum_members[qn] = frozenset(
+                v.name
+                for v in declared_variants(
+                    definition,
+                    cs.SupportedLanguage.PYTHON,
+                    self.import_processor.import_mapping.get(origin),
+                )
+            )
+        return qn, safe_decode_text(member) in members
 
     def _infer_type_from_expression(
         self, node: Node, module_qn: str, scope: Node | None = None
     ) -> str | None:
         # `scope`: where the expression is read, whose enclosing defs decide
         # which names are locals rather than the module's imports.
+        if enum := self.enum_member(node, module_qn):
+            return enum[0] if enum[1] else None
         if node.type == cs.TS_PY_CALL:
             return self._infer_call_expression_type(node, module_qn, scope)
         if node.type == cs.TS_PY_CONDITIONAL_EXPRESSION:
@@ -162,9 +249,16 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         return None
 
     def imported_call_type(
-        self, receiver: Node, module_qn: str, local_var_types: dict[str, str]
+        self,
+        receiver: Node,
+        module_qn: str,
+        local_var_types: dict[str, str],
+        import_at: Callable[[str], str | None],
     ) -> str | None:
-        """Type the intermediate value in pkg.Request(...).prepare()."""
+        """Type the intermediate value in pkg.Request(...).prepare().
+
+        `import_at`: what an import binds a name to where the call stands.
+        """
         callee = receiver.child_by_field_name(cs.FIELD_FUNCTION)
         if callee is None or callee.type != cs.TS_PY_ATTRIBUTE:
             return None
@@ -182,22 +276,25 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         if (
             head.type != cs.TS_PY_IDENTIFIER
             or not (name := safe_decode_text(head))
-            or name not in self.import_processor.import_mapping.get(module_qn, {})
             or name in local_var_types
             or name in self.shadowed_import_names(receiver, module_qn)
+            or self.own_class_rebinds_import(module_qn, name, receiver)
+            or (imported := import_at(name)) is None
         ):
             return None
-        path = cs.SEPARATOR_DOT.join((name, *reversed(parts)))
-        if owner := resolve_dotted_class(
-            path,
-            module_qn,
-            self.import_processor,
+        owner = follow_reexports(
+            cs.SEPARATOR_DOT.join((imported, *reversed(parts))),
+            self.import_processor.import_mapping,
             self.function_registry,
-            self.own_class_rebinds_import(module_qn, name, receiver),
-        ):
+            self.import_processor.python_star_rules,
+        )
+        if self.function_registry.get(owner) == NodeType.CLASS:
             return owner
+        if imported != self.import_processor.import_mapping[module_qn].get(name):
+            return None
         # An imported function can also return an instance. Keep its
         # return type in the defining module's namespace.
+        path = cs.SEPARATOR_DOT.join((name, *reversed(parts)))
         inferred = self._infer_method_call_return_type(
             path, module_qn, local_var_types, receiver
         )
@@ -247,6 +344,8 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
     def _infer_type_from_expression_simple(
         self, node: Node, module_qn: str
     ) -> str | None:
+        if enum := self.enum_member(node, module_qn):
+            return enum[0] if enum[1] else None
         if node.type == cs.TS_PY_CALL:
             func_node = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
             if (
@@ -288,6 +387,10 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                 and func_node.text is not None
                 and (callee := safe_decode_text(func_node))
             ):
+                if callee in local_var_types and (
+                    result := self._parameter_call_type(node, callee, module_qn)
+                ):
+                    return result
                 # `r = make_widget()`: type the local from the free-function
                 # factory's return so the later `r.run()` does not fall back to
                 # the bare-name trie.
@@ -334,35 +437,40 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                 return self._infer_free_function_return_type(callee, module_qn)
             return None
 
-        # An imported module's free function is declared in that module,
-        # where its return annotation must also be read (#3136).
-        head, dot, member = method_call.partition(cs.SEPARATOR_DOT)
-        if (
-            dot
-            and member.isidentifier()
-            and not (local_var_types and head in local_var_types)
+        head = method_call.partition(cs.SEPARATOR_DOT)[0]
+        if head not in (local_var_types or {}) and (
+            function := self._imported_module_function(method_call, module_qn, scope)
         ):
-            imports = self.import_processor.import_mapping
-            owner = imports.get(module_qn, {}).get(head)
-            if (
-                owner
-                and owner in self.module_qn_to_file_path
-                and not self.own_class_rebinds_import(module_qn, head, scope)
-                and (
-                    scope is None
-                    or head not in self.shadowed_import_names(scope, module_qn)
-                )
-            ):
-                qn = follow_reexports(
-                    f"{owner}{cs.SEPARATOR_DOT}{member}",
-                    imports,
-                    self.function_registry,
-                    self.import_processor.python_star_rules,
-                )
-                if self.function_registry.get(qn) == NodeType.FUNCTION:
-                    return self._get_function_return_type_from_ast(qn)
+            return self._get_function_return_type_from_ast(function)
 
         return self._infer_method_return_type(method_call, module_qn, local_var_types)
+
+    def _imported_module_function(
+        self, call: str, module_qn: str, scope: Node | None
+    ) -> str | None:
+        # An imported module's free function is declared in that module,
+        # where its return annotation must also be read (#3136).
+        head, _, member = call.partition(cs.SEPARATOR_DOT)
+        imports = self.import_processor.import_mapping
+        owner = imports.get(module_qn, {}).get(head)
+        if (
+            not owner
+            or not member.isidentifier()
+            or owner not in self.module_qn_to_file_path
+            or self.own_class_rebinds_import(module_qn, head, scope)
+            or (
+                scope is not None
+                and head in self.shadowed_import_names(scope, module_qn)
+            )
+        ):
+            return None
+        qn = follow_reexports(
+            f"{owner}{cs.SEPARATOR_DOT}{member}",
+            imports,
+            self.function_registry,
+            self.import_processor.python_star_rules,
+        )
+        return qn if self.function_registry.get(qn) == NodeType.FUNCTION else None
 
     def _infer_free_function_return_type(
         self, callee: str, module_qn: str
@@ -693,16 +801,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             obj, _, method = method_call.rpartition(cs.SEPARATOR_DOT)
             if obj.isidentifier():
                 receiver = (local_var_types or {}).get(obj, obj)
-                owner = (
-                    receiver
-                    if cs.SEPARATOR_DOT in receiver
-                    else (
-                        self.import_processor.import_mapping.get(module_qn, {}).get(
-                            receiver
-                        )
-                        or f"{module_qn}{cs.SEPARATOR_DOT}{receiver}"
-                    )
-                )
+                owner = self._class_called(receiver, module_qn)
                 if self.function_registry.get(owner) == NodeType.CLASS:
                     leaf = method.partition(cs.CHAR_PAREN_OPEN)[0]
                     return self._get_method_return_type_from_ast(
@@ -721,6 +820,16 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                 error=e,
             )
             return None
+
+    def _class_called(self, name: str, module_qn: str) -> str:
+        """The qualified name of the class `name` is in this module, whose own
+        `class Query(Query)` replaces the `Query` it imported."""
+        if cs.SEPARATOR_DOT in name:
+            return name
+        local = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        if self.function_registry.get(local) == NodeType.CLASS:
+            return local
+        return self.import_processor.import_mapping.get(module_qn, {}).get(name, local)
 
     def _resolve_method_qualified_name(
         self,
@@ -762,9 +871,28 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         method_name = parts[-1]
         return self._resolve_class_method(potential_class, method_name, module_qn)
 
+    def _is_defined_in_module(self, name: str, module_qn: str) -> bool:
+        if f"{module_qn}{cs.SEPARATOR_DOT}{name}" in self.function_registry:
+            return True
+        file_path = self.module_qn_to_file_path.get(module_qn)
+        if not file_path or not (entry := self.ast_cache.load(file_path)):
+            return False
+        root_node, language = entry
+        return language == cs.SupportedLanguage.PYTHON and module_assigns_name(
+            root_node, name
+        )
+
     def _resolve_class_method(
         self, class_name: str, method_name: str, module_qn: str
     ) -> str | None:
+        if "[" in class_name:
+            imports = self.import_processor.import_mapping.get(module_qn, {})
+            if target := class_object_target(
+                class_name,
+                imports,
+                is_defined=lambda name: self._is_defined_in_module(name, module_qn),
+            ):
+                class_name = target
         # A receiver typed with a full class qn (`self`, seeded from the
         # enclosing class, issue #1901) is looked up as it is; a bare name
         # goes through the module, the imports and the simple-name index.
@@ -827,7 +955,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             if language != cs.SupportedLanguage.PYTHON:
                 return None
 
-            cache_key = (root_node, module_qn)
+            cache_key = assignment_scope(root_node, module_qn)
             if cache_key in self._self_assignment_cache:
                 instance_vars = self._self_assignment_cache[cache_key]
             else:

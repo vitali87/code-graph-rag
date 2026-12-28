@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from codebase_rag import prompts
 from codebase_rag.cli import _syncs_graph
 from codebase_rag.config import AppConfig, load_settings, settings
 from codebase_rag.exceptions import ReadOnlyQueryError
@@ -48,10 +47,6 @@ def test_arcadedb_is_explicit_and_uses_its_own_pool_settings(
     assert _syncs_graph("unused") == ("ArcadeDB", _URI)
     assert _backend_engine_name() == "ArcadeDB"
     assert _backend_endpoint() == _URI
-    rules = prompts.build_graph_schema_and_rules()
-    assert "ArcadeDB" in rules
-    assert "Neo4j" not in rules
-    assert "nxalg." not in rules
     with patch("codebase_rag.services.neo4j_driver.Neo4jDriver") as driver:
         with MemgraphIngestor(host="unused", port=0, username="old") as ingestor:
             assert ingestor._executor is None

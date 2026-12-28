@@ -98,9 +98,31 @@ See the [Python SDK](../sdk/overview.md) for more programmatic access patterns.
 `cgr index` writes a canonical artifact: nodes and relationships are sorted
 (node id; then source id, relationship type, target id) and serialized with
 deterministic protobuf encoding, and every File/Folder identity is
-repo-relative. Two exports of the same source state with the same analyzer
-version and capture configuration are byte-identical, wherever the repo is
-checked out.
+repo-relative. To reproduce a snapshot, use the same source state, analyzer
+version, capture configuration and project name.
+
+At the repository root, `cgr index` uses the repository name from the Git
+`origin` URL. For example, two clones of `org/catalog.git` called `main`
+and `review` both use `catalog`. The release image includes Git. On other
+installations, make sure `git` is on `PATH` so the indexer can read the origin.
+If Git is unavailable, the origin is unreadable or you export a subdirectory,
+the directory name becomes the default. In these defaults, a run of dots
+between words becomes an underscore. The manifest records the project name
+and omits the remote URL.
+
+Use `--project-name` to compare forks with different names, local copies,
+or a snapshot with the namespace of an existing live project.
+
+```bash
+cgr index --repo-path ./main --project-name catalog -o ./snapshot-a
+cgr index --repo-path ./review --project-name catalog -o ./snapshot-b
+```
+
+With `--capture io`, the index links client URLs to matching endpoints and
+anchors HTTP and RPC implementations to operations in indexed contract
+files. These `RESOLVES_TO` edges use the same matching rules as the live
+graph. Only resources in this snapshot can participate, so links across
+separate repositories require a shared graph.
 
 Alongside the artifacts, `manifest.json` records the provenance: the source
 commit and a dirty-tree flag (null when the target is not a git repository),
@@ -162,3 +184,22 @@ changes, so a diff can also say the analyzer sees less than it used to.
 Renames report as remove plus add in this first cut. Artifacts recorded
 under different codec schemas refuse to diff (exit 2): field semantics may
 differ between schema versions, so the comparison would be meaningless.
+
+If the project names differ, `diff-index` exits 2 and shows both names.
+Re-export with the same `--project-name` to compare the underlying changes.
+For older manifests the graph's Project node supplies the name.
+
+The manifests must also record the same effective capture selection. If
+they differ, `diff-index` exits 2 and lists the labels and relationships
+unique to each snapshot. To compare only the shared categories, run
+
+```bash
+cgr diff-index --old ./snapshot-a --new ./snapshot-b --allow-capture-mismatch
+```
+
+The JSON delta lists excluded labels and relationships in
+`capture.old_only` and `capture.new_only`. If only one index captured
+`FLOWS_TO`, the diff omits the flow coverage fields and still compares
+module counts. An empty structural delta then means the **shared** facts
+are unchanged. The flag still requires matching schemas and valid capture
+metadata in both manifests.

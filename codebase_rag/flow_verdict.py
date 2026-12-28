@@ -5,10 +5,12 @@
 # the same discipline as dead_code.py: a *BFS expansion inside memgraph is
 # what hit the 600s timeout there.
 from collections import deque
+from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol
 
 from . import constants as cs
 from .cypher_queries import CYPHER_LIST_PROJECTS
+from .messaging.constants import TOPIC_PREFIX, MessageVia, message_via
 from .types_defs import PropertyParams, ResultRow
 
 FLOW_VERDICT_FOUND = "FOUND"
@@ -29,20 +31,23 @@ FLOW_VERDICT_UNKNOWN = "UNKNOWN"
 # resource-to-resource row by its scope, a function's link to a resource by
 # the function (bot review on PR #2762). A code-to-code row is kept as main
 # kept it: a function's qn names it wherever the row loads.
-CYPHER_FLOW_EDGES = f"""MATCH (a)-[:{cs.RelationshipType.FLOWS_TO.value}]->(b)
+CYPHER_FLOW_EDGES = f"""MATCH (a)-[r:{cs.RelationshipType.FLOWS_TO.value}]->(b)
 WHERE a.qualified_name STARTS WITH $project_prefix
    OR b.qualified_name STARTS WITH $project_prefix
    OR a.qualified_name = $project_name
    OR b.qualified_name = $project_name
-RETURN a.qualified_name AS source, b.qualified_name AS target, NULL AS scope
+RETURN a.qualified_name AS source, b.qualified_name AS target, NULL AS scope, r.kind AS kind, r.via AS via,
+       r.{cs.KEY_HTTP_METHOD} AS method, r.{cs.KEY_SENDS_BODY} AS sends_body
 UNION
 MATCH (a:{cs.NodeLabel.RESOURCE.value})-[r:{cs.RelationshipType.FLOWS_TO.value}]->(b:{cs.NodeLabel.RESOURCE.value})
 WHERE r.scope STARTS WITH $project_prefix OR r.scope = $project_name
-RETURN a.qualified_name AS source, b.qualified_name AS target, r.scope AS scope
+RETURN a.qualified_name AS source, b.qualified_name AS target, r.scope AS scope, r.kind AS kind, r.via AS via,
+       r.{cs.KEY_HTTP_METHOD} AS method, r.{cs.KEY_SENDS_BODY} AS sends_body
 UNION
 MATCH (:{cs.NodeLabel.RESOURCE.value})-[r:{cs.RelationshipType.FLOWS_TO.value}]->(b:{cs.NodeLabel.RESOURCE.value})
 WHERE r.scope STARTS WITH $project_prefix OR r.scope = $project_name
-RETURN r.scope AS source, b.qualified_name AS target, NULL AS scope
+RETURN r.scope AS source, b.qualified_name AS target, NULL AS scope, r.kind AS kind, r.via AS via,
+       r.{cs.KEY_HTTP_METHOD} AS method, r.{cs.KEY_SENDS_BODY} AS sends_body
 """
 
 # A function also reaches every resource its own body writes. A resource
@@ -54,13 +59,19 @@ RETURN r.scope AS source, b.qualified_name AS target, NULL AS scope
 # CYPHER_FLOW_EDGES, which explain_traceback reads too: a write is no
 # FLOWS_TO evidence there, and a project with writes but no flows must keep
 # reporting `flow_used` false.
-CYPHER_FLOW_WRITE_EDGES = f"""MATCH (f)-[:{cs.RelationshipType.WRITES_TO.value}]->(b:{cs.NodeLabel.RESOURCE.value})
+CYPHER_FLOW_WRITE_EDGES = f"""MATCH (f)-[w:{cs.RelationshipType.WRITES_TO.value}]->(b:{cs.NodeLabel.RESOURCE.value})
 WHERE f.qualified_name STARTS WITH $project_prefix
    OR f.qualified_name = $project_name
-RETURN DISTINCT f.qualified_name AS source, b.qualified_name AS target
+RETURN DISTINCT f.qualified_name AS source, b.qualified_name AS target,
+       w.method AS method, w.sends_body AS sends_body
 """
 
 _RESOURCE_QN_PREFIX = cs.RESOURCE_QN_FORMAT.partition("{")[0]
+_NETWORK_QN_PREFIX = cs.RESOURCE_QN_FORMAT.format(kind="NETWORK", identity="")
+_SLOTS = ("arg:", "kw:")
+# The verb of a request whose flow names none: only a route that takes every
+# verb is sure to take it.
+_UNNAMED_VERB = "?"
 
 # Inline `mod` blocks mint Module nodes with synthetic inline paths and no
 # coverage property of their own; their coverage IS their file module's, so
@@ -85,23 +96,48 @@ ORDER BY path
 # name (only ENDPOINT resources carry a `project` property; RPC and dispatch
 # ones do not, local review), so its own FLOWS_TO edges can be loaded.
 CYPHER_FLOW_REMOTE_EDGES = f"""MATCH (n:{cs.NodeLabel.RESOURCE.value} {{kind: 'NETWORK'}})-[:{cs.RelationshipType.RESOLVES_TO.value}]->(e:{cs.NodeLabel.RESOURCE.value})<-[:{cs.RelationshipType.EXPOSES.value}]-(h)
-RETURN n.qualified_name AS source, h.qualified_name AS target
+RETURN n.qualified_name AS source, h.qualified_name AS target, e.name AS endpoint
 UNION
 MATCH (e:{cs.NodeLabel.RESOURCE.value})<-[:{cs.RelationshipType.EXPOSES.value}]-(h)
 WHERE e.kind IN ['RPC', 'DISPATCH']
-RETURN e.qualified_name AS source, h.qualified_name AS target
+RETURN e.qualified_name AS source, h.qualified_name AS target, NULL AS endpoint
 """
 
 
-class _FlowGraph(NamedTuple):
+class _Step(NamedTuple):
+    qn: str
+    project: str
+    # A request body and an arbitrary write to the same URL are distinct
+    # visits. Only the former can continue through a handler parameter.
+    in_body: bool = False
+    # The verb the value is sent with, where the flow says. It enters only
+    # the handlers of that verb.
+    method: str = ""
+    # The argument of a task the value is sent in (`arg:1`, `kw:name`), where
+    # the flow says. It enters only the parameter that takes the argument.
+    slot: str = ""
+    # The function that took the value from a topic and passed it on to `qn`.
+    handler: str = ""
+
+
+class _Delivery(NamedTuple):
+    """A message's way to a resource, as the function that takes it proves."""
+
+    target: str
+    via: MessageVia
+    handler: str
+
+
+@dataclass(slots=True)
+class _FlowGraph:
     # Edges any walk may take: code flows, and the hops from a resource into
     # the handler exposing it.
-    shared: dict[str, list[str]]
+    shared: dict[str, list[str]] = field(default_factory=dict)
     # Resource-to-resource flows, by the project whose code produced them.
     # Resource names carry no project (`resource::ENV::TOKEN` of one service
     # and of another are one node), so the walk takes such an edge only
     # inside the project it is in (bot review on PR #2762).
-    owned: dict[tuple[str, str], list[str]]
+    owned: dict[tuple[str, str], list[_Step]] = field(default_factory=dict)
     # A function's links to the resources it wrote: its own writes, and the
     # sinks of the resource flows it produced. Neither records which value
     # was written. A question with a resource at either end takes them only
@@ -110,7 +146,11 @@ class _FlowGraph(NamedTuple):
     # PR #2762). A question between two functions keeps main's walk, which
     # goes on from every function it reaches, through a NETWORK resource it
     # writes into the handler behind it (Greptile review on PR #2762).
-    writes: dict[str, list[str]]
+    writes: dict[str, list[_Step]] = field(default_factory=dict)
+    routes: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    request_sinks: dict[str, list[_Step]] = field(default_factory=dict)
+    # Where the messages of a topic go on to, in whatever project.
+    deliveries: dict[str, list[_Delivery]] = field(default_factory=dict)
 
 
 class QueryFn(Protocol):
@@ -142,6 +182,237 @@ class FlowVerdict(NamedTuple):
     # (issue #1603). Empty for a path inside one service.
     remote_hops: tuple[tuple[str, str], ...] = ()
 
+    @property
+    def async_hops(self) -> tuple[tuple[str, str], ...]:
+        return tuple(
+            (source, target)
+            for source, target in zip(self.path, self.path[1:], strict=False)
+            if source.startswith(TOPIC_PREFIX) and not _is_resource(target)
+        )
+
+
+_DELIVERIES = """
+MATCH (t:Resource {kind:'TOPIC'})-[flow:FLOWS_TO]->(d)
+OPTIONAL MATCH (t)-[:RESOLVES_TO]->(p:Resource {kind:'TOPIC'})
+RETURN t.qualified_name AS topic, p.qualified_name AS publisher,
+       d.qualified_name AS target, flow.via AS via, flow.scope AS scope
+ORDER BY topic, target, scope
+"""
+
+
+def _add_remote_edges(graph: _FlowGraph, rows: list[ResultRow]) -> dict[str, set[str]]:
+    """The handlers each request resource reaches."""
+    remote: dict[str, set[str]] = {}
+    for row in rows:
+        source, target = row.get("source"), row.get("target")
+        if not isinstance(source, str) or not isinstance(target, str):
+            continue
+        if target not in remote.setdefault(source, set()):
+            graph.shared.setdefault(source, []).append(target)
+            remote[source].add(target)
+        if isinstance(endpoint := row.get(cs.KEY_ENDPOINT), str):
+            method = endpoint.partition(" ")[0]
+            graph.routes.setdefault((source, target), set()).add(method)
+    return remote
+
+
+_COLUMN_WRITERS = """
+MATCH (f)-[w:WRITES_COLUMN]->(c:Column {qualified_name:$column})
+WHERE c.project = $project_name
+RETURN f.qualified_name AS source,c.qualified_name AS target,w.bind_site AS bind_site
+"""
+_COLUMN_BINDINGS = """
+MATCH (a:Resource)-[r:FLOWS_TO]->(:Resource {kind:'DATABASE'})
+WHERE r.scope IN $writers AND r.via IS NOT NULL
+RETURN a.qualified_name AS source,r.scope AS scope,r.via AS bind_site
+"""
+
+
+def _column_edges(fetch: QueryFn, project: str, column: str) -> list[ResultRow]:
+    """A writer reaches the column. An origin needs a matching single-value bind.
+
+    Matching just the writer's name or database would taint unrelated
+    writes, even two literal INSERTs next to each other in one function.
+    """
+    rows = fetch(_COLUMN_WRITERS, {cs.KEY_PROJECT_NAME: project, "column": column})
+    sites = {
+        (row["source"], row["bind_site"])
+        for row in rows
+        if isinstance(row.get("source"), str) and isinstance(row.get("bind_site"), str)
+    }
+    if sites:
+        writers = sorted({str(writer) for writer, _ in sites})
+        for row in fetch(_COLUMN_BINDINGS, {"writers": writers}):
+            if (row["scope"], row["bind_site"]) in sites:
+                rows.append(
+                    {"source": row["source"], "target": column, "scope": row["scope"]}
+                )
+    return rows
+
+
+def _topics(row: ResultRow) -> list[str]:
+    """The topic of a delivery, and the one it was linked to its queue from."""
+    names = (row.get("topic"), row.get("publisher"))
+    return [name for name in names if isinstance(name, str)]
+
+
+def _add_deliveries(
+    graph: _FlowGraph, remote: dict[str, set[str]], rows: list[ResultRow]
+) -> None:
+    """Lead each topic to its handlers, and on to what they pass its messages
+    to.
+
+    Message summaries are scoped to the consumer, whereas the walk reaches the
+    topic in the publisher's project. Only a proven message-parameter sink is
+    followed, never arbitrary writes made by that handler.
+    """
+    for row in rows:
+        target, handler = row.get("target"), row.get("scope")
+        if not isinstance(target, str):
+            continue
+        for source in _topics(row):
+            if not _is_resource(target):
+                if target not in remote.setdefault(source, set()):
+                    remote[source].add(target)
+                    graph.shared.setdefault(source, []).append(target)
+            elif isinstance(handler, str):
+                via = message_via(row.get(cs.KEY_VIA)) or MessageVia(
+                    sends=_slot(row, target)
+                )
+                graph.deliveries.setdefault(source, []).append(
+                    _Delivery(target, via, handler)
+                )
+
+
+class _Walk:
+    """One question, and the part of the graph its walk has read."""
+
+    def __init__(
+        self, fetch_all: QueryFn, project_name: str, source_qn: str, sink_qn: str
+    ) -> None:
+        self.fetch_all = fetch_all
+        self.project = project_name
+        self.source = source_qn
+        self.sink = sink_qn
+        self.projects = _registered_projects(fetch_all, project_name)
+        self.graph = _FlowGraph()
+        self.loaded: set[str] = set()
+        self._load(project_name)
+        # Resource-to-handler hops join the graph up front (one read of edges
+        # only); a handler project's own flow edges load when the walk reaches
+        # a hop into it, and not before, so a local verdict never reads an
+        # unrelated project (issue #1603; bot review on PR #1978).
+        self.remote = _add_remote_edges(
+            self.graph, fetch_all(CYPHER_FLOW_REMOTE_EDGES, None)
+        )
+        self.reached = self._explore()
+
+    def _load(self, project: str) -> None:
+        every_write = _between_functions(self.source, self.sink)
+        _load_project(self.graph, self.fetch_all, project, self.projects, every_write)
+        self.loaded.add(project)
+
+    def _reachable(self) -> set[str]:
+        return _reachable(
+            self.graph, self.source, self.sink, self.project, self.projects
+        )
+
+    def _entered(self, reached: set[str]) -> set[str]:
+        """The projects the walk is in once it has reached these nodes."""
+        functions = {
+            target for resource in reached for target in self.remote.get(resource, ())
+        }
+        functions.update(
+            delivery.handler
+            for resource in reached
+            for delivery in self.graph.deliveries.get(resource, ())
+        )
+        return {_project_of(function, self.projects) for function in functions}
+
+    def _explore(self) -> set[str]:
+        connected = False
+        while True:
+            reached = self._reachable()
+            if not connected and any(qn.startswith(TOPIC_PREFIX) for qn in reached):
+                _add_deliveries(
+                    self.graph, self.remote, self.fetch_all(_DELIVERIES, None)
+                )
+                connected = True
+                continue
+            entered = self._entered(reached) - self.loaded
+            if not entered:
+                return reached
+            for other in sorted(entered):
+                self._load(other)
+
+    def _add_columns(self) -> None:
+        # Columns are terminal. Attach them once we know which services the
+        # walk entered, without expanding the scan for non-schema questions.
+        every_write = _between_functions(self.source, self.sink)
+        for project in sorted(self.loaded):
+            rows = _column_edges(self.fetch_all, project, self.sink)
+            _add_edges(self.graph, rows, project, self.projects, every_write)
+
+    def path(self) -> list[_Step] | None:
+        if self.sink.startswith(cs.TABLE_QN_PREFIX):
+            self._add_columns()
+        return _bfs_path(
+            self.graph, self.source, self.sink, self.project, self.projects
+        )
+
+    def found(self, path: list[_Step]) -> FlowVerdict:
+        """The answer a path gives.
+
+        A hop is remote when the handler's project differs from the one the
+        walk was in before the resource: an HTTP call a service makes to
+        itself is not a service boundary. A message's way to a resource is one
+        edge on disk: the path shows the handler that proved it, so that the
+        answer names the actual asynchronous boundary.
+        """
+        names = [path[0].qn]
+        hops: list[tuple[str, str]] = []
+        for before, step in zip(path, path[1:], strict=False):
+            entered = step.handler or (
+                step.qn if step.qn in self.remote.get(before.qn, ()) else ""
+            )
+            if entered and step.project != before.project:
+                hops.append((before.qn, entered))
+            if step.handler:
+                names.append(step.handler)
+            names.append(step.qn)
+        return FlowVerdict(FLOW_VERDICT_FOUND, tuple(names), (), tuple(hops))
+
+    def gaps(self) -> set[str]:
+        """What keeps an absent path from ruling a flow out."""
+        # Coverage of every project the walk entered: an uncovered module on
+        # the far side of a boundary can hold the continuation just as one on
+        # this side can.
+        gaps: set[str] = set()
+        for project in sorted(self.loaded):
+            rows = self.fetch_all(
+                CYPHER_FLOW_COVERAGE_GAPS,
+                {
+                    cs.KEY_PROJECT_PREFIX: f"{project}{cs.SEPARATOR_DOT}",
+                    cs.KEY_PROJECT_NAME: project,
+                },
+            )
+            gaps.update(
+                path for row in rows if isinstance(path := row.get(cs.KEY_PATH), str)
+            )
+        # Unresolved dynamic SQL, bulk binds and ORM summaries preclude
+        # certifying the absence of a column flow.
+        ends = (self.sink, self.source)
+        columns = [qn for qn in ends if qn.startswith(cs.TABLE_QN_PREFIX)]
+        gaps.update(columns[:1])
+        return gaps | _unfollowed(
+            self.graph,
+            self.reached,
+            self.remote,
+            self.source,
+            self.sink,
+            self.projects,
+        )
+
 
 def flow_reachability_verdict(
     fetch_all: QueryFn,
@@ -149,64 +420,10 @@ def flow_reachability_verdict(
     source_qn: str,
     sink_qn: str,
 ) -> FlowVerdict:
-    projects = _registered_projects(fetch_all, project_name)
-    graph = _FlowGraph({}, {}, {})
-    every_write = _between_functions(source_qn, sink_qn)
-    _load_project(graph, fetch_all, project_name, projects, every_write)
-    # Resource-to-handler hops join the graph up front (one read of edges
-    # only); a handler project's own flow edges load when the walk reaches
-    # a hop into it, and not before, so a local verdict never reads an
-    # unrelated project (issue #1603; bot review on PR #1978).
-    remote: dict[str, set[str]] = {}
-    for row in fetch_all(CYPHER_FLOW_REMOTE_EDGES, None):
-        source, target = row.get("source"), row.get("target")
-        if isinstance(source, str) and isinstance(target, str):
-            graph.shared.setdefault(source, []).append(target)
-            remote.setdefault(source, set()).add(target)
-    loaded = {project_name}
-    while True:
-        reached = _reachable(graph, source_qn, sink_qn, project_name, projects)
-        entered = {
-            _project_of(target, projects)
-            for resource in reached
-            for target in remote.get(resource, ())
-        } - loaded
-        if not entered:
-            break
-        for other in sorted(entered):
-            _load_project(graph, fetch_all, other, projects, every_write)
-        loaded |= entered
-
-    if path := _bfs_path(graph, source_qn, sink_qn, project_name, projects):
-        # A hop is remote when the handler's project differs from the one
-        # the walk was in before the resource: an HTTP call a service makes
-        # to itself is not a service boundary.
-        hops = tuple(
-            (resource, handler)
-            for i, (resource, handler) in enumerate(zip(path, path[1:], strict=False))
-            if handler in remote.get(resource, ())
-            and _project_of(handler, projects)
-            != (_project_of(path[i - 1], projects) if i else project_name)
-        )
-        return FlowVerdict(FLOW_VERDICT_FOUND, tuple(path), (), hops)
-
-    # Coverage of every project the walk entered: an uncovered module on
-    # the far side of a boundary can hold the continuation just as one on
-    # this side can.
-    gaps: set[str] = set()
-    for project in sorted(loaded):
-        gap_rows = fetch_all(
-            CYPHER_FLOW_COVERAGE_GAPS,
-            {
-                cs.KEY_PROJECT_PREFIX: f"{project}{cs.SEPARATOR_DOT}",
-                cs.KEY_PROJECT_NAME: project,
-            },
-        )
-        gaps.update(
-            path for row in gap_rows if isinstance(path := row.get(cs.KEY_PATH), str)
-        )
-    gaps |= _unfollowed(graph, reached, remote, source_qn, sink_qn, projects)
-    if gaps:
+    walk = _Walk(fetch_all, project_name, source_qn, sink_qn)
+    if path := walk.path():
+        return walk.found(path)
+    if gaps := walk.gaps():
         return FlowVerdict(FLOW_VERDICT_UNKNOWN, (), tuple(sorted(gaps)))
     return FlowVerdict(FLOW_VERDICT_NO_FLOW, (), ())
 
@@ -237,7 +454,7 @@ def _project_of(qn: str, projects: tuple[str, ...]) -> str:
 
 
 def _is_resource(qn: str) -> bool:
-    return qn.startswith(_RESOURCE_QN_PREFIX)
+    return qn.startswith((_RESOURCE_QN_PREFIX, cs.TABLE_QN_PREFIX))
 
 
 def _between_functions(source_qn: str, sink_qn: str) -> bool:
@@ -259,15 +476,15 @@ def _unfollowed(
     it keeps the function-level walk it always had."""
     if _between_functions(source_qn, sink_qn):
         return set()
-    # A handler takes the value as its request, and no edge records where a
-    # request goes on to.
+    # Only proven request-to-sink flows continue past handlers. A missing
+    # proof is still a gap: the handler may bind or forward other inputs.
     unfollowed = {handler for qn in reached for handler in remote.get(qn, ())}
     if _is_resource(sink_qn):
         # A function other than the source may write the value or something
         # else, and no edge says which. It is named when what it writes can
         # go on to the sink: the sink itself, a resource whose own flows lead
         # there, or a handler (Greptile review on PR #2762).
-        onward: dict[tuple[str, str], bool] = {}
+        onward: dict[_Step, bool] = {}
         unfollowed |= {
             qn
             for qn in reached
@@ -275,7 +492,7 @@ def _unfollowed(
             and any(
                 _goes_on(
                     graph,
-                    (target, _project_of(qn, projects)),
+                    _Step(target.qn, target.project, slot=target.slot),
                     sink_qn,
                     projects,
                     onward,
@@ -293,14 +510,13 @@ def _unfollowed(
 
 def _goes_on(
     graph: _FlowGraph,
-    start: tuple[str, str],
+    start: _Step,
     sink_qn: str,
     projects: tuple[str, ...],
-    memo: dict[tuple[str, str], bool],
+    memo: dict[_Step, bool],
 ) -> bool:
     # Whether a value written to a resource can reach the sink along
-    # resource flows, or enter code (a handler), past which no edge says
-    # where it goes.
+    # resource flows, or enter a handler that might forward the value.
     if start not in memo:
         memo[start] = _resource_walk_reaches(graph, start, sink_qn, projects)
     return memo[start]
@@ -308,17 +524,17 @@ def _goes_on(
 
 def _resource_walk_reaches(
     graph: _FlowGraph,
-    start: tuple[str, str],
+    start: _Step,
     sink_qn: str,
     projects: tuple[str, ...],
 ) -> bool:
-    if start[0] == sink_qn:
+    if start.qn == sink_qn:
         return True
     seen = {start}
-    queue: deque[tuple[str, str]] = deque([start])
+    queue = deque([start])
     while queue:
-        for state in _resource_successors(graph, *queue.popleft(), projects):
-            if state[0] == sink_qn or not _is_resource(state[0]):
+        for state in _resource_successors(graph, queue.popleft(), projects):
+            if state.qn == sink_qn or not _is_resource(state.qn):
                 return True
             if state not in seen:
                 seen.add(state)
@@ -327,41 +543,58 @@ def _resource_walk_reaches(
 
 
 def _resource_successors(
-    graph: _FlowGraph, qn: str, project: str, projects: tuple[str, ...]
-) -> list[tuple[str, str]]:
-    # A resource stays in the project of the code that reached it, or of
-    # the walk when another resource did.
-    out = [
-        (target, project if _is_resource(target) else _project_of(target, projects))
-        for target in graph.shared.get(qn, ())
-    ]
-    return out + [(target, project) for target in graph.owned.get((project, qn), ())]
+    graph: _FlowGraph, current: _Step, projects: tuple[str, ...]
+) -> list[_Step]:
+    out: list[_Step] = []
+    for target in graph.shared.get(current.qn, ()):
+        project = (
+            current.project if _is_resource(target) else _project_of(target, projects)
+        )
+        method = current.method
+        if method:
+            routes = graph.routes.get((current.qn, target), ())
+            if method not in routes and cs.ENDPOINT_METHOD_ANY not in routes:
+                continue
+        out.append(_Step(target, project, current.in_body, method))
+    out.extend(graph.owned.get((current.project, current.qn), ()))
+    out.extend(
+        _Step(
+            delivery.target,
+            _project_of(delivery.handler, projects),
+            slot=delivery.via.sends,
+            handler=delivery.handler,
+        )
+        for delivery in graph.deliveries.get(current.qn, ())
+        if not current.slot
+        or not delivery.via.takes
+        or current.slot in delivery.via.takes
+    )
+    return out
 
 
 def _successors(
     graph: _FlowGraph,
-    qn: str,
-    project: str,
+    current: _Step,
     projects: tuple[str, ...],
     source_qn: str,
     sink_qn: str,
-) -> list[tuple[str, str]]:
-    # (next node, the project the walk is in there): a code node is in its
-    # own project.
+) -> list[_Step]:
+    qn = current.qn
     if _is_resource(qn):
-        return _resource_successors(graph, qn, project, projects)
-    # A walk from a resource follows that resource's value, and once the
-    # value is in code (the handler it was sent to) no edge says where it
-    # goes: the handler's own flows and writes carry other values.
+        return _resource_successors(graph, current, projects)
+    # Only a body carried through a matching HTTP route can enter the
+    # handler's request-parameter flows. Other writes may be unrelated.
+    out: list[_Step] = []
+    if current.in_body:
+        out.extend(graph.request_sinks.get(qn, ()))
     if _is_resource(source_qn):
-        return []
-    here = _project_of(qn, projects)
-    out = [
-        (target, here if _is_resource(target) else _project_of(target, projects))
+        return out
+    out.extend(
+        _Step(target, _project_of(target, projects))
         for target in graph.shared.get(qn, ())
-    ]
+    )
     if qn == source_qn or _between_functions(source_qn, sink_qn):
-        out += [(target, here) for target in graph.writes.get(qn, ())]
+        out.extend(graph.writes.get(qn, ()))
     return out
 
 
@@ -372,16 +605,16 @@ def _reachable(
     project: str,
     projects: tuple[str, ...],
 ) -> set[str]:
-    start = (source_qn, project)
+    start = _Step(source_qn, project)
     seen = {start}
-    queue: deque[tuple[str, str]] = deque([start])
+    queue = deque([start])
     while queue:
         current = queue.popleft()
-        for state in _successors(graph, *current, projects, source_qn, sink_qn):
+        for state in _successors(graph, current, projects, source_qn, sink_qn):
             if state not in seen:
                 seen.add(state)
                 queue.append(state)
-    return {qn for qn, _project in seen}
+    return {step.qn for step in seen}
 
 
 def _load_project(
@@ -397,6 +630,40 @@ def _load_project(
     }
     for query in (CYPHER_FLOW_EDGES, CYPHER_FLOW_WRITE_EDGES):
         _add_edges(graph, fetch_all(query, params), project, projects, every_write)
+
+
+def _sent(row: ResultRow, target: str) -> tuple[bool, str]:
+    """Whether the row's value is in a request body, and the request's verb."""
+    # A function can post a literal. A resource value can continue only
+    # when its own flow (not just the surrounding call) carries the body.
+    method = row.get(cs.KEY_HTTP_METHOD)
+    if row.get(cs.KEY_SENDS_BODY) is True and isinstance(method, str):
+        return True, method
+    via = row.get(cs.KEY_VIA)
+    if isinstance(via, str) and via.startswith(cs.HTTP_BODY_VIA_PREFIX):
+        return True, via.removeprefix(cs.HTTP_BODY_VIA_PREFIX)
+    if row.get(cs.KEY_KIND) == cs.FLOW_KIND_REQUEST and target.startswith(
+        _NETWORK_QN_PREFIX
+    ):
+        # A value sent on beside the body still goes with one verb.
+        return False, method if isinstance(method, str) else _UNNAMED_VERB
+    return False, ""
+
+
+def _slot(row: ResultRow, target: str) -> str:
+    """The argument of a task the row's value is sent in."""
+    via = row.get(cs.KEY_VIA)
+    if not isinstance(via, str) or not target.startswith(TOPIC_PREFIX):
+        return ""
+    if message := message_via(via):
+        return message.sends
+    return via if via.startswith(_SLOTS) else ""
+
+
+def _add_write(graph: _FlowGraph, row: ResultRow, source: str, step: _Step) -> None:
+    graph.writes.setdefault(source, []).append(step)
+    if row.get(cs.KEY_KIND) == cs.FLOW_KIND_REQUEST:
+        graph.request_sinks.setdefault(source, []).append(step)
 
 
 def _add_edges(
@@ -416,13 +683,21 @@ def _add_edges(
         if not isinstance(source, str) or not isinstance(target, str):
             continue
         scope = row.get("scope")
+        sent = (*_sent(row, target), _slot(row, target))
         if isinstance(scope, str):
-            if _project_of(scope, projects) == project:
-                graph.owned.setdefault((project, source), []).append(target)
+            # A message's way through its handler is one of the deliveries.
+            if _project_of(scope, projects) == project and not (
+                source.startswith(TOPIC_PREFIX) and message_via(row.get(cs.KEY_VIA))
+            ):
+                graph.owned.setdefault((project, source), []).append(
+                    _Step(target, project, *sent)
+                )
         elif not _is_resource(target) or _is_resource(source):
             graph.shared.setdefault(source, []).append(target)
         elif every_write or _project_of(source, projects) == project:
-            graph.writes.setdefault(source, []).append(target)
+            _add_write(
+                graph, row, source, _Step(target, _project_of(source, projects), *sent)
+            )
 
 
 def _bfs_path(
@@ -431,23 +706,23 @@ def _bfs_path(
     sink_qn: str,
     project: str,
     projects: tuple[str, ...],
-) -> list[str] | None:
+) -> list[_Step] | None:
     # The sink test precedes the seen check so a path is always at least one
     # real edge: equal source and sink report FOUND only through a genuine
     # cycle, never by name equality alone.
-    start = (source_qn, project)
-    parent: dict[tuple[str, str], tuple[str, str]] = {}
-    queue: deque[tuple[str, str]] = deque([start])
+    start = _Step(source_qn, project)
+    parent: dict[_Step, _Step] = {}
+    queue = deque([start])
     seen = {start}
     while queue:
         current = queue.popleft()
-        for state in _successors(graph, *current, projects, source_qn, sink_qn):
-            if state[0] == sink_qn:
+        for state in _successors(graph, current, projects, source_qn, sink_qn):
+            if state.qn == sink_qn:
                 chain = [current]
                 while chain[-1] != start:
                     chain.append(parent[chain[-1]])
                 chain.reverse()
-                return [qn for qn, _project in chain] + [sink_qn]
+                return [*chain, state]
             if state in seen:
                 continue
             parent[state] = current

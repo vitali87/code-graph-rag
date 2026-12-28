@@ -161,3 +161,59 @@ def test_reingest_follows_a_change_of_package_without_any_renames(
         updater.reingest([helper])
         assert _snapshot(store) == _clean_index(tmp_path)
     assert _snapshot(store) == original
+
+
+def test_reingest_follows_a_class_out_of_and_into_the_default_package(
+    tmp_path: Path,
+) -> None:
+    helper = "main/Helper.java"
+    source = "public class Helper {public static void work() {}}"
+    _write(tmp_path, helper, f"package other; {source}")
+    _write(
+        tmp_path,
+        "tests/Client.java",
+        "class Client {void test() {Helper.work();}}",
+    )
+    store = _StatefulIngestor()
+    updater = _updater(store, tmp_path)
+    updater.run(force=True)
+    apart = _snapshot(store)
+    for package, bound in (("", True), ("package other; ", False)):
+        _write(tmp_path, helper, package + source)
+        updater.reingest([helper])
+        assert _snapshot(store) == _clean_index(tmp_path)
+        assert (_snapshot(store) != apart) is bound
+
+
+def test_another_languages_namesake_is_no_package_member(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(temp_repo, "App.java", "class App {void use() {Helper.work();}}")
+    _write(temp_repo, "Helper.java", "class Helper {static void work() {}}")
+    _write(temp_repo, "tools/helper.py", "class Helper:\n    def work(self): pass\n")
+    assert _calls(temp_repo, mock_ingestor) == {
+        ("use()", "Helper.Helper.work()", cs.EdgeResolution.EXACT)
+    }
+
+
+def test_a_package_two_libraries_share_binds_to_the_callers_own(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Thrift keeps `org.apache.thrift` for Java SE and for Java ME.
+    for library in ("java/src/main/java", "javame/src"):
+        _write(
+            temp_repo,
+            f"{library}/o/Base.java",
+            "package o; public class Base { public int left() { return 1; } }\n",
+        )
+    for folder, name in (("java/src/test/java", "se"), ("javame/src", "me")):
+        _write(
+            temp_repo,
+            f"{folder}/o/{name.title()}.java",
+            f"package o; class {name.title()} {{ int {name}(Base b) {{ return b.left(); }} }}\n",
+        )
+    exact = cs.EdgeResolution.EXACT
+    assert _calls(temp_repo, mock_ingestor) == {
+        ("se(Base)", "java.src.main.java.o.Base.Base.left()", exact),
+        ("me(Base)", "javame.src.o.Base.Base.left()", exact),
+    }

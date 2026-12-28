@@ -12,9 +12,11 @@ from ...types_defs import FunctionRegistryTrieProtocol, NodeType
 from ..import_processor import ImportProcessor
 from ..utils import follow_reexports, safe_decode_text
 from .utils import (
+    annotated_name_qn,
     annotation_text,
     call_head,
     dotted_head_bases,
+    first_parameter,
     resolve_class_name,
     resolve_dotted_class,
     split_top_level,
@@ -136,8 +138,7 @@ def _enclosing_class_qn(node: Node, module_qn: str) -> str | None:
 
 def _receiver_parameter(method: Node) -> tuple[str | None, str | None]:
     """(name, annotation text) of a method's first parameter, the receiver."""
-    params = method.child_by_field_name(cs.FIELD_PARAMETERS)
-    first = params.named_children[0] if params and params.named_children else None
+    first = first_parameter(method)
     if first is None:
         return None, None
     if first.type == cs.TS_PY_IDENTIFIER:
@@ -454,10 +455,8 @@ class PythonWithBindingMixin(_WithBase):
         self, parts: Sequence[str], module_qn: str
     ) -> tuple[Node, str] | None:
         """The function a dotted `pkg.contexts.opened()` calls through an
-        import. `import pkg.contexts` records `pkg` as
-        `<project>.pkg.contexts`, so the path is looked up under the
-        package as well as under the recorded target, the way a dotted
-        class path is (Codex review on #3585)."""
+        import, followed through re-exports the way a dotted class path is
+        (Codex review on #3585)."""
         import_map = self.import_processor.import_mapping.get(module_qn, {})
         if len(parts) < 2 or parts[0] not in import_map:
             return None
@@ -561,19 +560,10 @@ class PythonWithBindingMixin(_WithBase):
         not extended with them again: `import collections.abc` maps
         `collections` to `collections.abc`, so `collections.abc.Iterator`
         resolves to `collections.abc.Iterator`, not `collections.abc.abc.Iterator`."""
-        parts = base.split(cs.SEPARATOR_DOT)
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        if parts[0] in import_map:
-            resolved = import_map[parts[0]]
-            rest = parts[1:]
-            while rest and resolved.endswith(f"{cs.SEPARATOR_DOT}{rest[0]}"):
-                rest = rest[1:]
-            if rest:
-                resolved = f"{resolved}{cs.SEPARATOR_DOT}{cs.SEPARATOR_DOT.join(rest)}"
-            return resolved in cs.PY_GENERATOR_ANNOTATION_QNS
-        if len(parts) == 1:
-            return parts[0] in cs.PY_GENERATOR_ANNOTATIONS
-        return base in cs.PY_GENERATOR_ANNOTATION_QNS
+        if base in cs.PY_GENERATOR_ANNOTATIONS and base not in import_map:
+            return True
+        return annotated_name_qn(base, import_map) in cs.PY_GENERATOR_ANNOTATION_QNS
 
     def _factory_local_types(
         self,
@@ -672,7 +662,7 @@ class PythonWithBindingMixin(_WithBase):
         value the census does not read, so it makes the name unknown
         rather than leaving the earlier type in place (CodeRabbit review
         on #3585). A `case ... as t` alias is kept out of
-        `_binding_targets`, so it is read here."""
+        `binding_targets`, so it is read here."""
         for name in self.binder_names(node):
             census.bind(name, None, node)
         if node.type == cs.TS_PY_AS_PATTERN and node.named_children:

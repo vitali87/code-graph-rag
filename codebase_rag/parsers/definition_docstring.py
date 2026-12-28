@@ -26,11 +26,13 @@ from ..types_defs import ASTNode
 from .module_docstring import (
     MODULE_DOC_SPECS,
     ModuleDocSpec,
+    Sibling,
     _clean_block,
     _is_directive,
     _is_marked,
     _is_separator,
     _strip_line,
+    comment_siblings,
 )
 from .utils import safe_decode_with_fallback
 
@@ -141,11 +143,11 @@ class _SiblingIndex(NamedTuple):
     children share the key and the place is therefore not known.
     """
 
-    children: tuple[ASTNode, ...]
+    children: tuple[Sibling, ...]
     positions: Mapping[_PositionKey, int | None]
 
 
-def _position_key(node: ASTNode) -> _PositionKey:
+def _position_key(node: Sibling) -> _PositionKey:
     return (node.start_point, node.end_point, node.type)
 
 
@@ -172,7 +174,7 @@ def _sibling_index(parent: ASTNode) -> _SiblingIndex:
     if two siblings ever shared both. The key is (start, end, type), and a
     key held by two children maps to None rather than to either.
     """
-    children = tuple(parent.children)
+    children = tuple(comment_siblings(parent))
     positions: dict[_PositionKey, int | None] = {}
     for index, child in enumerate(children):
         key = _position_key(child)
@@ -247,7 +249,7 @@ def _definition_spec(language: SupportedLanguage) -> ModuleDocSpec | None:
 
 
 def _doc_block_start(
-    siblings: Sequence[ASTNode],
+    siblings: Sequence[Sibling],
     target_index: int,
     spec: ModuleDocSpec,
     interleaved: frozenset[str],
@@ -299,7 +301,7 @@ def _doc_block_start(
 
 
 def _line_block_opener(
-    siblings: Sequence[ASTNode], index: int, spec: ModuleDocSpec
+    siblings: Sequence[Sibling], index: int, spec: ModuleDocSpec
 ) -> int:
     """Walk up from the marked line comment at `index` to where its block opens.
 
@@ -315,7 +317,7 @@ def _line_block_opener(
 
 
 def _continues_block(
-    siblings: Sequence[ASTNode], index: int, spec: ModuleDocSpec
+    siblings: Sequence[Sibling], index: int, spec: ModuleDocSpec
 ) -> bool:
     above = siblings[index - 1]
     if above.type not in spec.line_types:
@@ -328,7 +330,7 @@ def _continues_block(
     return not _is_trailing(siblings, index - 1)
 
 
-def _is_trailing(siblings: Sequence[ASTNode], index: int) -> bool:
+def _is_trailing(siblings: Sequence[Sibling], index: int) -> bool:
     """Whether `siblings[index]` starts on the row its previous sibling ends on.
 
     `_last_row` rather than `end_point`, because a line comment's extent
@@ -340,7 +342,7 @@ def _is_trailing(siblings: Sequence[ASTNode], index: int) -> bool:
     return _last_row(siblings[index - 1]) == siblings[index].start_point[0]
 
 
-def _last_row(node: ASTNode) -> int:
+def _last_row(node: Sibling) -> int:
     """The node's last row, ignoring a trailing newline in its extent.
 
     A block comment's `end_point` sits on the closing `*/`; a line comment's
@@ -443,7 +445,7 @@ def _documented_at(
 
 
 def _line_doc_for(
-    siblings: Sequence[ASTNode], start: int, target: int, spec: ModuleDocSpec
+    siblings: Sequence[Sibling], start: int, target: int, spec: ModuleDocSpec
 ) -> str | None:
     """The content of the line-comment block from `start` up to `target`."""
     lines: list[str] = []

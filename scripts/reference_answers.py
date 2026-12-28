@@ -71,6 +71,7 @@ from scripts.reference_graphs import (
 
 ANSWERS_DIR = PROJECT_ROOT / cs.REFERENCE_ANSWERS_DIR
 _CASE_NAME = re.compile(cs.REFERENCE_ANSWERS_CASE_NAME)
+_SEARCH_HIT = re.compile(cs.REFERENCE_ANSWERS_SEARCH_HIT)
 _NODE_ID_ARGUMENT = re.compile(cs.REFERENCE_ANSWERS_NODE_ID_ARGUMENT)
 
 type JsonObject = dict[str, JsonValue]
@@ -235,6 +236,17 @@ class _Arguments:
             self.used_ids.append(ids[0])
             return ids[0]
         return value.replace(cs.REFERENCE_ROOT_PLACEHOLDER, self._root)
+
+    def search_hits(self, answer: str) -> str:
+        """Mask a returned row number only when the export confirms its identity."""
+
+        def replace(match: re.Match[str]) -> str:
+            ids = self._ids.get(match[cs.KEY_QUALIFIED_NAME])
+            if ids != [int(match[cs.KEY_NODE_ID])]:
+                return match[0]
+            return match["prefix"] + cs.REFERENCE_ANSWERS_NODE_ID_PLACEHOLDER
+
+        return _SEARCH_HIT.sub(replace, answer)
 
     def json(self, value: JsonValue) -> JsonValue:
         if isinstance(value, str):
@@ -540,12 +552,15 @@ def ask(
                 cs.REFERENCE_ANSWERS_TOOLS_CALL,
                 {"name": tool, "arguments": concrete},
             )
-            answers[case["name"]] = call_answer(
+            answer = call_answer(
                 tool,
                 given,
                 response,
                 Placeholders.build(root, done.work, arguments.used_ids),
             )
+            if tool == cs.MCPToolName.INTELLIGENT_CODE_SEARCH:
+                answer = arguments.search_hits(answer)
+            answers[case["name"]] = answer
     return answers
 
 

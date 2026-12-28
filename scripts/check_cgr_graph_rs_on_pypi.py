@@ -40,7 +40,8 @@ WHEEL_TAGS = {
     "aarch64-unknown-linux-gnu": "manylinux2014_aarch64",
     "x86_64-unknown-linux-musl": "musllinux_1_2_x86_64",
     "aarch64-unknown-linux-musl": "musllinux_1_2_aarch64",
-    "universal2-apple-darwin": "universal2",
+    "aarch64-apple-darwin": "macosx_11_0_arm64",
+    "x86_64-apple-darwin": "macosx_10_13_x86_64",
     "x86_64-pc-windows-msvc": "win_amd64",
 }
 MISSING_RELEASE = (

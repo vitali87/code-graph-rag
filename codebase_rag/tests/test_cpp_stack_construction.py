@@ -276,3 +276,95 @@ struct Table {
     run_updater(temp_repo, mock_ingestor)
     calls = _rels(mock_ingestor, cs.RelationshipType.CALLS.value)
     assert _has(calls, ".Table.Table", ".Table.Key.Key")
+
+
+def _edges_of(mock_ingestor: MagicMock, caller: str) -> set[str]:
+    found: set[str] = set()
+    for kind in (cs.RelationshipType.CALLS, cs.RelationshipType.INSTANTIATES):
+        found |= {
+            d.split(".main.", 1)[1]
+            for s, d in _rels(mock_ingestor, kind.value)
+            if s.endswith(f".main.{caller}")
+        }
+    return found
+
+
+def test_a_nested_type_hides_the_outer_one(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    (temp_repo / "main.cpp").write_text(
+        """
+struct Key { Key(int) {} };
+struct Table { struct Key { Key(int) {} }; Table() : key_(1) {} Key key_; };
+struct Wider : Table { Wider() : other_(2) {} Key other_; };
+struct Plain { Plain() : key_(1) {} Key key_; };
+""",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+    nested = {"Table.Key", "Table.Key.Key"}
+    assert _edges_of(mock_ingestor, "Table.Table") == nested
+    assert _edges_of(mock_ingestor, "Wider.Wider") == nested | {"Table.Table"}
+    assert _edges_of(mock_ingestor, "Plain.Plain") == {"Key", "Key.Key"}
+
+
+def test_a_pointer_alias_builds_nothing(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    (temp_repo / "main.cpp").write_text(
+        """
+struct Log { Log() {} ~Log() {} void write() {} };
+using LogPtr = Log*;
+using LogRef = Log&;
+using LogType = Log;
+void declare() { LogPtr ptr; }
+void convert(void *raw) { auto log = LogPtr(raw); }
+struct Holder { Holder() : log_(nullptr) {} LogPtr log_; };
+void build() { LogType log; }
+void through(LogPtr log) { log->write(); }
+void by_reference(LogRef log) { log.write(); }
+""",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+    for caller in ("declare", "convert", "Holder.Holder"):
+        assert not _edges_of(mock_ingestor, caller), caller
+    assert _edges_of(mock_ingestor, "build") == {"Log", "Log.Log", "Log.~Log"}
+    assert _edges_of(mock_ingestor, "through") == {"Log.write"}
+    assert _edges_of(mock_ingestor, "by_reference") == {"Log.write"}
+
+
+def test_each_function_builds_its_own_local_type(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    (temp_repo / "main.cpp").write_text(
+        """
+struct Version { void get(); void sample(); };
+void Version::get() { struct State { State() {} }; State state; }
+void Version::sample() { struct State { State() {} }; State state; }
+""",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+    for method in ("get", "sample"):
+        own = f"Version.{method}.State"
+        assert _edges_of(mock_ingestor, f"Version.{method}") == {own, f"{own}.State"}
+
+
+def test_a_macro_test_body_constructs_from_its_module(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    (temp_repo / "main.cpp").write_text(
+        "struct Scanner { explicit Scanner(int) {} };\n"
+        "BOOST_AUTO_TEST_CASE(simple)\n{\n  Scanner scanner(1);\n}\n"
+        "void real() { Scanner scanner(2); }\n",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+    calls = _rels(mock_ingestor, cs.RelationshipType.CALLS.value)
+    callers = {
+        source.rsplit(".", 1)[-1]
+        for source, target in calls
+        if target.endswith(".Scanner.Scanner")
+    }
+    assert callers == {"main", "real"}

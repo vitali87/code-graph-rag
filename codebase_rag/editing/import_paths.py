@@ -37,10 +37,7 @@ from typing import NamedTuple
 
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
-from ..parsers.js_ts.module_paths import (
-    discover_js_workspace_packages,
-    workspace_tsconfig_index,
-)
+from ..parsers.import_processor import TsconfigIndex, load_tsconfig_index
 from ..types_defs import TsconfigRules
 from ..utils import tsconfig as tc
 from ..utils.path_utils import module_stem
@@ -263,20 +260,18 @@ def _table(manifest: dict[str, object], key: str) -> dict[str, object]:
 
 
 class ScriptConfigs:
-    """Read the same configs as the indexer, once per rename."""
+    """The project's TypeScript and JavaScript configs as the indexer reads
+    them, read on first use."""
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
 
     @cached_property
-    def _index(self) -> tc.TsconfigIndex:
-        return workspace_tsconfig_index(
-            self.repo_root,
-            tc.find_tsconfig_files(self.repo_root),
-            discover_js_workspace_packages(self.repo_root),
-        )
+    def _index(self) -> TsconfigIndex:
+        return load_tsconfig_index(self.repo_root)
 
     def nearest(self, directory: tuple[str, ...]) -> TsconfigRules | None:
+        """The config TypeScript reads for the files of `directory`."""
         return self._index.nearest(directory)
 
     @cached_property

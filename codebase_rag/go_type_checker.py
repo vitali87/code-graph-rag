@@ -26,7 +26,7 @@ from loguru import logger
 from . import constants as cs
 from . import engine_frame
 from . import logs as ls
-from .config import settings
+from .config import operator_cgr_home
 from .engine_frame import RawGoTypeEvent, RawGoTypeFacts
 from .parsers.go.module_paths import discover_go_module_paths
 from .parsers.go_frontend import GoCallSite, GoImplements, GoSemanticFacts
@@ -92,7 +92,7 @@ def engine_go_run(
     go = shutil.which(cs.GO_TOOLCHAIN_COMMAND)
     if go is None:
         return GoSemanticFacts({}, set(), []), []
-    home = cgr_home if cgr_home is not None else settings.CGR_HOME.expanduser()
+    home = cgr_home if cgr_home is not None else operator_cgr_home()
     raw, events = _driver(engine).go_type_facts(
         repo_path,
         discover_go_module_paths(repo_path),

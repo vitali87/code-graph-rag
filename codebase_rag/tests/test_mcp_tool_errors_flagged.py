@@ -13,9 +13,8 @@ flag is checked where a client reads it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from mcp import Client
@@ -38,14 +37,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "outside.txt").write_text("secret\n", encoding="utf-8")
     monkeypatch.setenv(cs.MCPEnvVar.TARGET_REPO_PATH, str(root))
     return root
-
-
-@pytest.fixture
-def no_llm() -> Iterator[None]:
-    # The tools under test never generate Cypher; the server only needs a
-    # generator object to build its registry.
-    with patch.object(mcp_server, "LazyCypherGenerator", MagicMock()):
-        yield
 
 
 async def _call(name: str, arguments: dict[str, object]) -> CallToolResult:
@@ -104,7 +95,7 @@ FAILURES = [
 
 @pytest.mark.parametrize(("tool", "arguments", "named"), FAILURES)
 async def test_a_failed_call_is_flagged_as_an_error(
-    repo: Path, no_llm: None, tool: str, arguments: dict[str, object], named: str
+    repo: Path, tool: str, arguments: dict[str, object], named: str
 ) -> None:
     result = await _call(tool, arguments)
 
@@ -112,9 +103,7 @@ async def test_a_failed_call_is_flagged_as_an_error(
     assert named in _text(result)
 
 
-async def test_a_failed_edit_leaves_the_file_as_it_was(
-    repo: Path, no_llm: None
-) -> None:
+async def test_a_failed_edit_leaves_the_file_as_it_was(repo: Path) -> None:
     await _call(
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         {
@@ -128,9 +117,7 @@ async def test_a_failed_edit_leaves_the_file_as_it_was(
     assert not (repo.parent / "escape.py").exists()
 
 
-async def test_a_handler_that_raises_is_flagged_as_an_error(
-    repo: Path, no_llm: None
-) -> None:
+async def test_a_handler_that_raises_is_flagged_as_an_error(repo: Path) -> None:
     boom = AsyncMock(side_effect=RuntimeError("boom"))
     with patch.object(MCPToolsRegistry, "list_directory", boom):
         result = await _call(cs.MCPToolName.LIST_DIRECTORY, {})
@@ -148,7 +135,7 @@ async def test_a_handler_that_raises_is_flagged_as_an_error(
     ],
 )
 async def test_arguments_outside_the_schema_never_reach_the_handler(
-    repo: Path, no_llm: None, arguments: dict[str, object]
+    repo: Path, arguments: dict[str, object]
 ) -> None:
     # mcp 1.x checked arguments against the listed schema before calling the
     # server's handler; 2.x does not, so the server has to.
@@ -164,14 +151,14 @@ async def test_arguments_outside_the_schema_never_reach_the_handler(
 # Negative: what must not change.
 
 
-async def test_reading_a_file_is_no_error(repo: Path, no_llm: None) -> None:
+async def test_reading_a_file_is_no_error(repo: Path) -> None:
     result = await _call(cs.MCPToolName.READ_FILE, {"file_path": "lib.py"})
 
     assert result.is_error is False
     assert _text(result) == LIB
 
 
-async def test_listing_the_root_is_no_error(repo: Path, no_llm: None) -> None:
+async def test_listing_the_root_is_no_error(repo: Path) -> None:
     result = await _call(cs.MCPToolName.LIST_DIRECTORY, {})
 
     assert result.is_error is False

@@ -1,0 +1,15 @@
+[
+  {"name": "stats", "cli": ["stats", "--project", "react-native-localize"]},
+  {"name": "graph-resolve", "cli": ["graph", "resolve", "getLocales", "--project", "react-native-localize"]},
+  {"name": "graph-callers", "cli": ["graph", "callers", "react-native-localize.src.module.getCountryImpl", "--project", "react-native-localize"]},
+  {"name": "graph-definition", "cli": ["graph", "definition", "react-native-localize.src.module.getLocales", "--project", "react-native-localize", "--repo-path", "<root>"]},
+  {"name": "graph-definition-other-language", "cli": ["graph", "definition", "react-native-localize.example.src.App.App", "--project", "react-native-localize", "--repo-path", "<root>"]},
+  {"name": "graph-callers-unknown-target", "cli": ["graph", "callers", "react-native-localize.no_such_function", "--project", "react-native-localize"]},
+  {"name": "dead-code", "cli": ["dead-code", "--project", "react-native-localize"]},
+  {"name": "mcp-resolve", "tool": "resolve", "arguments": {"target": "getLocales"}},
+  {"name": "mcp-callees", "tool": "callees", "arguments": {"qualified_name": "react-native-localize.src.module.getLocales"}},
+  {"name": "mcp-context", "tool": "context", "arguments": {"target": "react-native-localize.src.module.getLocales", "budget_tokens": 1500}},
+  {"name": "mcp-find-duplicate-code", "tool": "find_duplicate_code"},
+  {"name": "mcp-structural-search", "tool": "structural_search", "arguments": {"pattern": "getLocales($$$ARGS)", "language": "typescript"}},
+  {"name": "mcp-list-directory", "tool": "list_directory", "arguments": {"directory_path": "src"}}
+]

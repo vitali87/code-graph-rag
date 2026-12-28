@@ -227,3 +227,19 @@ namespace other {
             ("bind.other.bind", "bind.other.handler"): 1,
         }
     )
+
+
+def test_cpp_stored_method_can_belong_to_a_function_local_class(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    refs = _references(
+        temp_repo,
+        mock_ingestor,
+        "wrap.cpp",
+        """void install() {
+    struct Wrapper { static void DoNothing() {} };
+    auto handler = &Wrapper::DoNothing;
+}
+""",
+    )
+    assert refs == Counter({("wrap.install", "wrap.install.Wrapper.DoNothing"): 1})

@@ -7,7 +7,7 @@ import asyncio
 
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
-from codebase_rag.tools.duplicate_detection import create_find_duplicates_tool
+from codebase_rag.tools.duplicate_detection import find_duplicate_code
 from codebase_rag.types_defs import ResultRow
 
 
@@ -42,8 +42,7 @@ def _row(qn: str, path: str) -> ResultRow:
 
 
 def _run(ingestor: FakeIngestor, **kwargs: object) -> str:
-    tool = create_find_duplicates_tool(ingestor)
-    return asyncio.run(tool.function(**kwargs))
+    return asyncio.run(find_duplicate_code(ingestor, **kwargs))
 
 
 class TestInputValidation:

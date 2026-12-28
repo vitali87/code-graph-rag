@@ -167,9 +167,7 @@ def _registry(graph: Graph, root: Path) -> MCPToolsRegistry:
     ingestor.fetch_all = MagicMock(side_effect=graph.fetch_all)
     ingestor.list_projects.return_value = [P, EXTRA, OTHER]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        return MCPToolsRegistry(
-            project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        return MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
 
 
 # --- the path spellings the issue lists ------------------------------------------

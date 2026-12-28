@@ -60,6 +60,10 @@ EXT_DART = ".dart"
 EXT_SQL = ".sql"
 EXT_JL = ".jl"
 EXT_LEAN = ".lean"
+EXT_SV = ".sv"
+EXT_SVH = ".svh"
+EXT_V = ".v"
+EXT_VH = ".vh"
 # Data file extensions
 EXT_JSON = ".json"
 
@@ -113,6 +117,7 @@ DART_EXTENSIONS = (EXT_DART,)
 SQL_EXTENSIONS = (EXT_SQL,)
 JULIA_EXTENSIONS = (EXT_JL,)
 LEAN_EXTENSIONS = (EXT_LEAN,)
+SYSTEMVERILOG_EXTENSIONS = (EXT_SV, EXT_SVH, EXT_V, EXT_VH)
 
 # Package indicator files
 PKG_INIT_PY = "__init__.py"
@@ -130,7 +135,7 @@ class CppFrontend(StrEnum):
 
 
 class CSharpFrontend(StrEnum):
-    # AUTO resolves at run time: HYBRID where a dotnet toolchain is on PATH,
+    # AUTO resolves at run time: HYBRID where a .NET SDK is installed,
     # TREESITTER otherwise (resolve_csharp_frontend). The parser fingerprint
     # records the RESOLVED mode, so dotnet and non-dotnet graphs never share
     # an identity.
@@ -173,6 +178,17 @@ class PythonFrontend(StrEnum):
     # records the RESOLVED mode.
     HEURISTIC = "heuristic"
     JEDI = "jedi"
+
+
+class LuaFrontend(StrEnum):
+    HEURISTIC = "heuristic"
+    LUALS = "luals"
+
+
+class DartFrontend(StrEnum):
+    AUTO = "auto"
+    TREESITTER = "treesitter"
+    ANALYZER = "analyzer"
 
 
 class RustFrontend(StrEnum):
@@ -220,6 +236,7 @@ GO_WORK_EDIT_JSON_ARGS = ("work", "edit", "-json")
 GO_ENV_GOWORK_ARGS = ("env", "GOWORK")
 GO_QUERY_TIMEOUT_S = 30
 GO_ENV_GOWORK = "GOWORK"
+GO_WORK_FILENAME = "go.work"
 GO_WORK_OFF = "off"
 # The GOWORK values that have Go look for a go.work in the folders above.
 GO_WORK_SEARCH = frozenset({"", "auto"})
@@ -282,6 +299,10 @@ TSCONFIG_FILENAMES: tuple[str, ...] = (
     "tsconfig.base.json",
     "jsconfig.json",
 )
+# How many configs one `extends` walk reads at most. Folder links can spell
+# the files of a chain in ever more ways without a cycle, doubling the walk at
+# each level (`_ConfigReader.chain`); a real chain is a handful of files.
+TSCONFIG_EXTENDS_VISIT_BUDGET = 10_000
 # When searching subdirectories for tsconfig files (monorepo `frontend/`,
 # `packages/*`), skip dependency/build/VCS trees: their tsconfigs carry
 # unrelated aliases and node_modules holds thousands of them.
@@ -305,6 +326,7 @@ CONTRACT_OPERATION_METHODS: frozenset[str] = frozenset(
 CONTRACT_MAX_FILE_BYTES = 8 * 1024 * 1024
 
 JS_INDEX_STEM = "index"
+JS_PACKAGE_NAME_KEY = "name"
 JS_PACKAGE_EXPORTS_KEY = "exports"
 JS_PACKAGE_ENTRY_KEYS: tuple[str, ...] = ("main", "module", "types")
 JS_EXPORTS_WILDCARD = "*"
@@ -327,10 +349,20 @@ JS_SOURCE_DIR = "src"
 SVELTE_LIB_PREFIX = "$lib/"
 SVELTE_LIB_DIRECTORY = "lib/"
 TS_COMPILER_OPTIONS_KEY = "compilerOptions"
-TS_EXTENDS_KEY = "extends"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
+TS_EXTENDS_KEY = "extends"
+TS_REFERENCES_KEY = "references"
+TS_REFERENCE_PATH_KEY = "path"
+# TypeScript 5 conditions a tsconfig adds to the `exports` keys it selects
+# (issue #2935).
+TS_CUSTOM_CONDITIONS_KEY = "customConditions"
 TSCONFIG_EXTENSION = EXT_JSON
+# What TypeScript resolves an `extends` naming a package with: the `exports`
+# conditions beside those of a `require`, and the manifest field naming the
+# package's own config.
+TSCONFIG_EXTENDS_CONDITIONS: frozenset[str] = frozenset({"node", "types"})
+JS_PACKAGE_TSCONFIG_KEY = "tsconfig"
 
 
 class SupportedLanguage(StrEnum):
@@ -351,6 +383,7 @@ class SupportedLanguage(StrEnum):
     SQL = "sql"
     JULIA = "julia"
     LEAN = "lean"
+    SYSTEMVERILOG = "systemverilog"
 
 
 # The languages the C/C++ frontends cover (issue #1524 re-runs them per file).
@@ -365,6 +398,11 @@ C_FAMILY_LANGUAGES = frozenset({SupportedLanguage.C, SupportedLanguage.CPP})
 CRATE_GRAMMAR_LANGUAGES = frozenset(
     {SupportedLanguage.C, SupportedLanguage.CPP, SupportedLanguage.LEAN}
 )
+
+# The languages whose modifiers come from cgr's own query alone
+# (queries/highlights). tree-sitter-c-sharp packages one since 0.25 that also
+# names a property's `get` and `set`, and an attribute without its arguments.
+OWN_HIGHLIGHTS_LANGUAGES = frozenset({SupportedLanguage.CSHARP})
 
 # The languages py-tree-sitter parses with the extension's copy of the Python
 # package's grammar whose external scanner cannot write past the runtime's
@@ -530,6 +568,11 @@ LANGUAGE_METADATA: dict[SupportedLanguage, LanguageMetadata] = {
         "Modules, struct/abstract/primitive types with single-supertype <: inheritance (the grammar error-recovers a comma supertype list), concise methods, inner constructors, macros (separate @ namespace), arrow functions, using/import, broadcast calls",
         "Julia",
     ),
+    SupportedLanguage.SYSTEMVERILOG: LanguageMetadata(
+        LanguageStatus.DEV,
+        "Design units, packages, classes, functions, tasks, instances, static calls, package imports and includes",
+        "SystemVerilog",
+    ),
     SupportedLanguage.LEAN: LanguageMetadata(
         LanguageStatus.FULL,
         "def/theorem/lemma/abbrev/instance/opaque/axiom declarations, structures, type classes and inductive types with their fields and constructors, extends inheritance, instances as implementations, namespaces, sections and open, attributes, modifiers and doc comments, imports resolved to modules, Lake packages, every use of a declaration as a call (applications, proof terms, tactic arguments, dot notation on typed locals). The grammar reads a subset of Lean's extensible syntax: a command it cannot parse keeps its declaration and loses only what could not be read",
@@ -582,6 +625,7 @@ class TreeSitterModule(StrEnum):
     DART = "tree_sitter_dart"
     SQL = "tree_sitter_sql"
     JULIA = "tree_sitter_julia"
+    SYSTEMVERILOG = "tree_sitter_systemverilog"
 
 
 # Directory names with a context-dependent ignore: `bin` is build output
@@ -732,8 +776,10 @@ GITIGNORE_DIRS_INSIDE_SUFFIX = "/**/"
 JAVAC_BIN = "javac"
 JAVA_BIN = "java"
 
+# In the order Vite looks for them: it reads the first one there.
 VITE_CONFIG_FILENAMES = tuple(
-    f"vite.config{suffix}" for suffix in (*TS_EXTENSIONS, EXT_JS, EXT_MJS, EXT_CJS)
+    f"vite.config{suffix}"
+    for suffix in (EXT_JS, EXT_MJS, EXT_TS, EXT_CJS, EXT_MTS, EXT_CTS)
 )
 JS_RESOLUTION_CONFIGS = (*TSCONFIG_FILENAMES, *VITE_CONFIG_FILENAMES)
 VITE_DEFINE_CONFIG = "defineConfig"

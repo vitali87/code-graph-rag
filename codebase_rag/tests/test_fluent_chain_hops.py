@@ -599,10 +599,19 @@ export function viaShadowedFirstHop() { return S.self().other(); }
         assert f"{mod}.C.instMethod" not in _callees(edges, f"{mod}.objectLiteral")
 
     for mod in ("clsval.sh", "clsval.sh_js"):
-        for fn in ("viaField", "viaAccessor", "viaShadowedFirstHop"):
+        for fn in ("viaAccessor", "viaShadowedFirstHop"):
             assert not {
                 c for c in _callees(edges, f"{mod}.{fn}") if c.endswith(".other")
             }, (mod, fn)
+        # `static other = two` holds a value; `static other = () => 2` is D's
+        # own method. The base's `other` runs through neither.
+        via_field = {
+            c: kind
+            for c, kind in _callees(edges, f"{mod}.viaField").items()
+            if c.endswith(".other")
+        }
+        own_method = {f"{mod}.D.other": _EXACT} if mod == "clsval.sh_js" else {}
+        assert via_field == own_method, mod
         for fn, exp in (
             ("viaInherited", f"{mod}.C.other"),
             ("viaOwn", f"{mod}.K.other"),

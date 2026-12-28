@@ -15,6 +15,7 @@ from ...types_defs import (
     JavaMethodInfo,
     JavaMethodReferenceParts,
 )
+from ..type_bounds import scoped_extends_bound
 from ..utils import safe_decode_text
 
 if TYPE_CHECKING:
@@ -62,6 +63,13 @@ def declared_package(root: ASTNode) -> str:
 
 def package_member(package: str, name: str) -> str:
     return f"{package}{cs.SEPARATOR_DOT}{name}" if package else name
+
+
+def package_member_key(package: str, name: str) -> str:
+    """What a file waiting for a type of its package waits on. The default
+    package's key starts with a dot, so it is no simple name: a file that
+    already declared `Helper` still offers it when its package goes."""
+    return f"{package}{cs.SEPARATOR_DOT}{name}"
 
 
 def _extract_superclass(class_node: ASTNode) -> str | None:
@@ -272,6 +280,12 @@ _JAVA_NOT_ELEMENT_TYPES = frozenset(
 )
 
 
+def formal_parameter_type(parameter: ASTNode) -> tuple[str | None, ASTNode]:
+    """The type used for instance lookup, leaving the declared signature intact."""
+    name = safe_decode_text(parameter.child_by_field_name(cs.FIELD_TYPE))
+    return scoped_extends_bound(parameter, name) if name else (None, parameter)
+
+
 def spread_element_type_node(spread_node: ASTNode) -> ASTNode | None:
     """The element-type node of a `spread_parameter`, whatever its shape."""
     # `children`, not `named_children`: the lightweight node doubles the Java
@@ -378,6 +392,14 @@ def _main_candidate_arity(node: ASTNode) -> int | None:
     return 1 if len(params) == 1 and _is_string_array_param(params[0]) else None
 
 
+def java_signature_nodes_accept(method: ASTNode, arg_count: int) -> bool:
+    """Whether a method declaration takes `arg_count` arguments."""
+    params = _formal_params(method)
+    if params and params[-1].type == cs.TS_SPREAD_PARAMETER:
+        return arg_count >= len(params) - 1
+    return arg_count == len(params)
+
+
 def _formal_params(node: ASTNode) -> list[ASTNode]:
     params_node = node.child_by_field_name(cs.TS_FIELD_PARAMETERS)
     if params_node is None:
@@ -444,11 +466,9 @@ def _is_string_array_param(param: ASTNode) -> bool:
         element = spread_element_type_node(param)
         return element is not None and _is_main_element_type(element)
     param_type = param.child_by_field_name(cs.TS_FIELD_TYPE)
-    dimensions = _dimension_count(
-        param.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS)
-    )
+    dimensions = dimension_count(param.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS))
     if param_type is not None and param_type.type == cs.TS_JAVA_ARRAY_TYPE:
-        dimensions += _dimension_count(
+        dimensions += dimension_count(
             param_type.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS)
         )
         param_type = param_type.child_by_field_name(cs.TS_JAVA_FIELD_ELEMENT)
@@ -457,7 +477,7 @@ def _is_string_array_param(param: ASTNode) -> bool:
     )
 
 
-def _dimension_count(dimensions: ASTNode | None) -> int:
+def dimension_count(dimensions: ASTNode | None) -> int:
     # Each `[` opens one dimension; annotations may sit between them
     # (`String @NonNull [] a`).
     if dimensions is None:
@@ -493,94 +513,6 @@ def extract_method_info(method_node: ASTNode) -> JavaMethodInfo:
         type_parameters=_extract_type_parameters(method_node),
         annotations=mods_and_annots.annotations,
     )
-
-
-def collection_declaration(receiver: ASTNode) -> ASTNode | None:
-    """Find the un-erased declaration in the nearest enclosing scope."""
-    field = receiver.type == cs.TS_FIELD_ACCESS
-    method = receiver.type == cs.TS_METHOD_INVOCATION
-    obj = receiver.child_by_field_name(cs.FIELD_OBJECT)
-    if field and obj and obj.type == cs.TS_THIS:
-        name = safe_decode_text(receiver.child_by_field_name(cs.FIELD_FIELD))
-    elif method and not obj:
-        name = safe_decode_text(receiver.child_by_field_name(cs.FIELD_NAME))
-    elif receiver.type == cs.TS_IDENTIFIER:
-        name = safe_decode_text(receiver)
-    else:
-        return None
-    if not name:
-        return None
-    scope = receiver.parent
-    while scope:
-        if scope.type == cs.TS_CLASS_BODY or (
-            not field and scope.type == cs.TS_JAVA_BLOCK
-        ):
-            for decl in reversed(scope.named_children):
-                if method:
-                    if (
-                        decl.type == cs.TS_METHOD_DECLARATION
-                        and safe_decode_text(decl.child_by_field_name(cs.FIELD_NAME))
-                        == name
-                    ):
-                        return decl.child_by_field_name(cs.FIELD_TYPE)
-                    continue
-                if decl.type != cs.TS_FIELD_DECLARATION and not (
-                    decl.type == cs.TS_LOCAL_VARIABLE_DECLARATION
-                    and decl.start_byte < receiver.start_byte
-                ):
-                    continue
-                if any(
-                    safe_decode_text(var.child_by_field_name(cs.FIELD_NAME)) == name
-                    for var in decl.children_by_field_name(cs.FIELD_DECLARATOR)
-                ):
-                    return decl.child_by_field_name(cs.FIELD_TYPE)
-        elif (
-            not field
-            and not method
-            and (params := scope.child_by_field_name(cs.FIELD_PARAMETERS))
-        ):
-            for param in params.named_children:
-                if safe_decode_text(param.child_by_field_name(cs.FIELD_NAME)) == name:
-                    return param.child_by_field_name(cs.FIELD_TYPE)
-        scope = scope.parent
-    return None
-
-
-def collection_arguments(
-    declared: ASTNode, containers: frozenset[str]
-) -> list[ASTNode]:
-    if declared.type != cs.TS_GENERIC_TYPE or not declared.named_children:
-        return []
-    outer = safe_decode_text(declared.named_children[0])
-    if not outer or outer.rpartition(cs.SEPARATOR_DOT)[2] not in containers:
-        return []
-    for child in declared.named_children:
-        if child.type == cs.TS_TYPE_ARGUMENTS:
-            return child.named_children
-    return []
-
-
-def indexed_element(call: ASTNode) -> str | None:
-    """The result of List.get(i), Map.get(key) or Optional.get()."""
-    if (
-        safe_decode_text(call.child_by_field_name(cs.FIELD_NAME))
-        != cs.JAVA_GETTER_PATTERN
-    ):
-        return None
-    obj = call.child_by_field_name(cs.FIELD_OBJECT)
-    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
-    if not obj or not args or args.named_child_count > 1:
-        return None
-    declared = collection_declaration(obj)
-    if not declared:
-        return None
-    if args.named_child_count:
-        mapping = collection_arguments(declared, cs.JAVA_MAP_TYPES)
-        if len(mapping) == 2:
-            return safe_decode_text(mapping[1])
-    owners = cs.JAVA_LISTS if args.named_child_count else cs.JAVA_OPTIONAL_TYPES
-    parts = collection_arguments(declared, owners)
-    return safe_decode_text(parts[0]) if len(parts) == 1 else None
 
 
 def extract_field_info(field_node: ASTNode) -> JavaFieldInfo:
@@ -702,13 +634,9 @@ def extract_method_call_info(call_node: ASTNode) -> JavaMethodCallInfo | None:
     if object_node := call_node.child_by_field_name(cs.TS_FIELD_OBJECT):
         obj = _receiver_text(object_node)
 
-    arguments = 0
-    if args_node := call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS):
-        arguments = sum(
-            1 for child in args_node.children if child.type not in cs.DELIMITER_TOKENS
-        )
-
-    return JavaMethodCallInfo(name=name, object=obj, arguments=arguments)
+    return JavaMethodCallInfo(
+        name=name, object=obj, arguments=argument_count(call_node)
+    )
 
 
 def enum_constants(enum_node: ASTNode) -> list[ASTNode]:
@@ -776,16 +704,21 @@ def this_constructor_invocation(ctor_node: ASTNode) -> ASTNode | None:
     return first if keyword is not None and keyword.type == cs.TS_THIS else None
 
 
-def argument_count(node: ASTNode) -> int:
+def argument_nodes(node: ASTNode) -> list[ASTNode]:
+    """The arguments a call or creation writes, in order."""
     # A comment between arguments is a named child of the list, not an argument.
     args_node = node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
     if args_node is None:
-        return 0
-    return sum(
-        1
+        return []
+    return [
+        child
         for child in args_node.named_children
         if child.type not in (cs.TS_LINE_COMMENT, cs.TS_BLOCK_COMMENT)
-    )
+    ]
+
+
+def argument_count(node: ASTNode) -> int:
+    return len(argument_nodes(node))
 
 
 def accepts_argument_count(callable_node: ASTNode, arg_count: int) -> bool:

@@ -10,18 +10,14 @@ error querying the database", and so did context pruning and slicing.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 import tiktoken
-from rich.console import Console
 
-from codebase_rag.mcp.tools import _plain_function
-from codebase_rag.tools.codebase_query import create_query_tool
-from codebase_rag.types_defs import ResultRow
 from codebase_rag.utils import token_utils
-from codebase_rag.utils.token_utils import count_tokens, truncate_results_by_tokens
+from codebase_rag.utils.token_utils import count_tokens
 
 OFFLINE = requests.exceptions.ProxyError(
     "HTTPSConnectionPool(host='openaipublic.blob.core.windows.net', port=443)"
@@ -71,34 +67,6 @@ def test_the_encoding_is_tried_once_and_the_miss_is_warned_once(
     assert offline.call_count == 1
     assert warning.call_count == 1
     assert "TIKTOKEN_CACHE_DIR" in str(warning.call_args)
-
-
-def test_results_are_still_truncated_by_the_estimate(offline: MagicMock) -> None:
-    rows: list[ResultRow] = [{"name": "x" * 40}, {"name": "y" * 40}]
-
-    kept, tokens, truncated = truncate_results_by_tokens(rows, max_tokens=15)
-
-    assert kept == rows[:1]
-    assert tokens == count_tokens('{"name": "' + "x" * 40 + '"}')
-    assert truncated is True
-
-
-@pytest.mark.anyio
-async def test_a_graph_query_answers_offline(offline: MagicMock) -> None:
-    ingestor = MagicMock()
-    ingestor.fetch_read_only.return_value = [
-        {"name": "func1", "type": "Function"},
-        {"name": "func2", "type": "Method"},
-    ]
-    cypher_gen = MagicMock()
-    cypher_gen.generate = AsyncMock(return_value="MATCH (n) RETURN n")
-    console = Console(force_terminal=False, no_color=True, width=80)
-
-    tool = create_query_tool(ingestor, cypher_gen, console=console)
-    result = await _plain_function(tool)(natural_language_query="Find all functions")
-
-    assert [row["name"] for row in result.results] == ["func1", "func2"]
-    assert "error querying the database" not in result.summary
 
 
 # Negative: what must not change.

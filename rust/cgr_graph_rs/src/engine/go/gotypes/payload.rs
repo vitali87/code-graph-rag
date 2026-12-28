@@ -348,12 +348,7 @@ fn names_target(site: &[(Text, Node)]) -> bool {
 /// Whether one side of a pair is declared by a module, named under `module`
 /// and `dir`, that is not the repository's. The analysed module's own types
 /// name none.
-fn outside(
-    pair: &[(Text, Node)],
-    module: &str,
-    dir: &str,
-    in_repo: &InRepoModules,
-) -> Read<bool> {
+fn outside(pair: &[(Text, Node)], module: &str, dir: &str, in_repo: &InRepoModules) -> Read<bool> {
     match member(pair, module) {
         None | Some(Node::Null) => Ok(false),
         named => Ok(!in_repo_module(named, member(pair, dir), in_repo)?),

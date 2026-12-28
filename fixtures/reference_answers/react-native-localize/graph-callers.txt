@@ -1,0 +1,81 @@
+$ cgr -q graph callers react-native-localize.src.module.getCountryImpl --project react-native-localize
+status: 0
+--- stdout
+[
+  {
+    "arg_count": 1,
+    "callee_path": "src/module.ts",
+    "col": 40,
+    "depth": 1,
+    "end_col": 75,
+    "end_line": 158,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 158,
+    "path": "src/module.ts",
+    "qualified_name": "react-native-localize.src.module.getCountry",
+    "resolution": "exact",
+    "through": "react-native-localize.src.module.getCountryImpl"
+  },
+  {
+    "arg_count": 1,
+    "callee_path": "src/module.ts",
+    "col": 35,
+    "depth": 1,
+    "end_col": 60,
+    "end_line": 173,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 173,
+    "path": "src/module.ts",
+    "qualified_name": "react-native-localize.src.module.getLocales",
+    "resolution": "exact",
+    "through": "react-native-localize.src.module.getCountryImpl"
+  },
+  {
+    "arg_count": 1,
+    "callee_path": "src/module.ts",
+    "col": 25,
+    "depth": 1,
+    "end_col": 60,
+    "end_line": 188,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 188,
+    "path": "src/module.ts",
+    "qualified_name": "react-native-localize.src.module.getTemperatureUnit",
+    "resolution": "exact",
+    "through": "react-native-localize.src.module.getCountryImpl"
+  },
+  {
+    "arg_count": 1,
+    "callee_path": "src/module.ts",
+    "col": 20,
+    "depth": 1,
+    "end_col": 45,
+    "end_line": 296,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 296,
+    "path": "src/module.ts",
+    "qualified_name": "react-native-localize.src.module.useLocalize",
+    "resolution": "exact",
+    "through": "react-native-localize.src.module.getCountryImpl"
+  },
+  {
+    "arg_count": 1,
+    "callee_path": "src/module.ts",
+    "col": 23,
+    "depth": 1,
+    "end_col": 58,
+    "end_line": 208,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 208,
+    "path": "src/module.ts",
+    "qualified_name": "react-native-localize.src.module.usesMetricSystem",
+    "resolution": "exact",
+    "through": "react-native-localize.src.module.getCountryImpl"
+  }
+]
+--- stderr

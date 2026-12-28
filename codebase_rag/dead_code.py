@@ -15,6 +15,7 @@ from fnmatch import fnmatch
 
 from . import constants as cs
 from . import cypher_queries as cq
+from . import edge_resolution
 from . import exceptions as ex
 from .path_filters import matches_test_path
 from .types_defs import (
@@ -27,6 +28,14 @@ from .types_defs import (
 )
 from .utils import qn_markers
 
+# Preserve the public helper at its original import path.
+resolution_at_least = edge_resolution.resolution_at_least
+
+_SUBSCRIBER = "subscriber_has_publisher"
+_BROKER_DECORATORS = frozenset(
+    {"task", "shared_task", "agent", "kafkalistener", "rabbitlistener", "sqslistener"}
+)
+_LIVE_MODEL = "live_model"
 _MODULE = cs.NodeLabel.MODULE.value
 _FUNCTION = cs.NodeLabel.FUNCTION.value
 _METHOD = cs.NodeLabel.METHOD.value
@@ -48,38 +57,17 @@ _RelTuple = tuple[str, PropertyValue, str, str, PropertyValue]
 # IMPLEMENTS, OVERRIDES, DEFINES, DEFINES_METHOD) never do and must survive any
 # confidence floor, or the walk loses the paths that keep overrides, protocol
 # stubs and nested registered definitions alive (issue #1526).
-_RESOLUTION_LABELLED_RELS = frozenset(
-    {
-        cs.RelationshipType.CALLS.value,
-        cs.RelationshipType.REFERENCES.value,
-        cs.RelationshipType.INSTANTIATES.value,
-    }
-)
-
-
 def _passes_floor(row: ResultRow, minimum: str | None) -> bool:
-    if str(row.get(cs.KEY_REL_TYPE) or "") not in _RESOLUTION_LABELLED_RELS:
+    if str(row.get(cs.KEY_REL_TYPE) or "") not in cs.RESOLUTION_RELATIONSHIPS:
         return True
-    return resolution_at_least(row.get(cs.KEY_RESOLUTION), minimum)
-
-
-def resolution_at_least(resolution: ResultValue | None, minimum: str | None) -> bool:
-    """Whether an edge's confidence meets `--min-resolution` (issue #1526).
-
-    An edge without the label predates the label (or was emitted by a pass
-    that binds exactly) and ranks as exact; an unknown label never passes.
-    """
-    if minimum is None:
-        return True
-    floor = cs.RESOLUTION_RANK.get(minimum, 0)
-    label = str(resolution) if isinstance(resolution, str) else cs.EdgeResolution.EXACT
-    return cs.RESOLUTION_RANK.get(label, 0) >= floor
+    return edge_resolution.passes_resolution(row, minimum)
 
 
 def default_dead_code_config(
     include_tests: bool,
     include_classes: bool,
     exclude_patterns: tuple[str, ...] = (),
+    include_generated: bool = False,
 ) -> DeadCodeConfig:
     return DeadCodeConfig(
         include_tests=include_tests,
@@ -87,6 +75,7 @@ def default_dead_code_config(
         root_decorators=frozenset(d.lower() for d in cs.DEFAULT_ROOT_DECORATORS),
         entry_points=(),
         exclude_patterns=exclude_patterns,
+        include_generated=include_generated,
     )
 
 
@@ -759,6 +748,15 @@ def _walk(
                 stack.append(nxt)
 
 
+def _without_broker_decorators(props: PropertyDict) -> PropertyDict:
+    decorators = [
+        decorator
+        for decorator in _str_items(props.get(cs.KEY_DECORATORS))
+        if _norm_decorator(decorator) not in _BROKER_DECORATORS
+    ]
+    return {**props, cs.KEY_DECORATORS: decorators}
+
+
 def _is_root(
     qn: str,
     props: PropertyDict,
@@ -791,6 +789,14 @@ def _is_root(
     path = str(props.get(cs.KEY_PATH, ""))
     is_method = qn in method_qns
     bare_leaf = leaf.split(cs.CHAR_PAREN_OPEN, 1)[0]
+    # Exporting a handler and registering it with the broker are not evidence
+    # of a publisher. Without one, only what makes any other function a root
+    # counts: a Go `main` that subscribes still runs.
+    if props.get(_SUBSCRIBER) is True:
+        return True
+    subscriber = _SUBSCRIBER in props
+    if subscriber:
+        props = _without_broker_decorators(props)
     # With endpoint roots off, a handler that EXPOSES an endpoint is live only
     # if an indexed call site reaches the endpoint (issue #1603). That verdict
     # must come before the rules below: every framework registers a handler
@@ -815,6 +821,7 @@ def _is_root(
         lambda: _has_root_decorator(props, config.root_decorators),
         lambda: (
             props.get(cs.KEY_IS_EXPORTED) is True
+            and not subscriber
             and (config.public_roots or _in_structural_tier(path))
         ),
         # A method overriding an EXTERNAL stdlib base's method (click's
@@ -822,6 +829,7 @@ def _is_root(
         # never by a first-party call, so it is a root.
         lambda: props.get(cs.KEY_OVERRIDES_EXTERNAL) is True,
         lambda: qn in declaration_roots,
+        lambda: props.get(_LIVE_MODEL) is True,
         # A `.pyi` definition declares an API whose body lives elsewhere,
         # usually in a compiled extension that is not source; no first-party
         # call is needed for it to be used, and deleting it from the stub
@@ -924,9 +932,8 @@ def _is_rooted_test_symbol(
 
 
 def _in_structural_tier(path: str) -> bool:
-    # The ast-grep tier emits no CALLS edges, so nothing can reach its
-    # symbols: they stay roots without public roots too, or every one of them
-    # would be reported.
+    # Incomplete call coverage would leave structural symbols unreachable
+    # even when the project uses them. They stay roots in both modes.
     from .parsers.ast_grep_tier import structural_tier_extensions
 
     return path.endswith(tuple(structural_tier_extensions()))
@@ -1365,6 +1372,7 @@ def dead_code_from_graph(
     project_prefix: str,
     config: DeadCodeConfig,
     endpoint_links: dict[str, int] | None = None,
+    generated_skips: set[str] | None = None,
 ) -> set[str]:
     """`endpoint_links` maps each exposing handler to the number of call
     sites reaching its endpoint; consulted only with `endpoint_roots` off."""
@@ -1481,7 +1489,28 @@ def dead_code_from_graph(
     # newly flagged; excluding earlier would drop those live edges.
     if config.exclude_patterns:
         dead = _drop_excluded_paths(dead, scan.props_by_qn, config.exclude_patterns)
+    if not config.include_generated:
+        dead = _drop_generated_paths(dead, nodes, scan.props_by_qn, generated_skips)
     return dead
+
+
+def _drop_generated_paths(
+    dead: set[str],
+    nodes: dict[_NodeId, PropertyDict],
+    props_by_qn: dict[str, PropertyDict],
+    generated_skips: set[str] | None,
+) -> set[str]:
+    paths = {
+        str(props[cs.KEY_PATH])
+        for (label, _), props in nodes.items()
+        if label == _MODULE and props.get(cs.KEY_GENERATED) and props.get(cs.KEY_PATH)
+    }
+    if not paths:
+        return dead
+    skipped = {qn for qn in dead if str(props_by_qn[qn].get(cs.KEY_PATH)) in paths}
+    if generated_skips is not None:
+        generated_skips.update(skipped)
+    return dead - skipped
 
 
 def _as_str_list(value: ResultValue | None) -> list[str]:
@@ -1496,6 +1525,7 @@ def _node_props(row: ResultRow) -> PropertyDict:
     # reads are kept; the report is built from the raw rows.
     return {
         cs.KEY_PATH: str(row.get(cs.KEY_PATH) or ""),
+        cs.KEY_GENERATED: bool(row.get(cs.KEY_GENERATED)),
         # The registered member NAME survives here because a computed
         # well-known-symbol name (`[Symbol.toStringTag]`) contains a dot and
         # cannot be recovered from the qn's last dotted segment.
@@ -1537,7 +1567,7 @@ def _row_qn(row: ResultRow) -> str:
 def count_structural_tier_symbols(node_rows: list[ResultRow]) -> int:
     """Count symbols the reachability walk could never have reported.
 
-    The ast-grep tier emits no CALLS edges and marks its symbols exported, so
+    The structural tier has partial call coverage and exports its symbols, so
     they are unconditional roots. Reporting this count keeps a "no dead code"
     result honest about the languages that were never analyzed.
     """
@@ -1603,12 +1633,92 @@ def _in_nested_project(qn: str, nested_projects: tuple[str, ...]) -> bool:
     )
 
 
+def _dead_code_rels(
+    rows: list[ResultRow], config: DeadCodeConfig, nested_projects: tuple[str, ...]
+) -> list[_RelTuple]:
+    rels: list[_RelTuple] = []
+    for row in rows:
+        from_qn = str(row.get(cs.KEY_FROM_QN) or "")
+        to_qn = str(row.get(cs.KEY_TO_QN) or "")
+        if (
+            _passes_floor(row, config.min_resolution)
+            and not _in_nested_project(from_qn, nested_projects)
+            and not _in_nested_project(to_qn, nested_projects)
+        ):
+            rels.append(
+                (
+                    str(row.get(cs.KEY_FROM_LABEL) or ""),
+                    from_qn,
+                    str(row.get(cs.KEY_REL_TYPE) or ""),
+                    str(row.get(cs.KEY_TO_LABEL) or ""),
+                    to_qn,
+                )
+            )
+    return rels
+
+
+def _mark_live_models(
+    ingestor: GraphQueryClient, project_name: str, nodes: dict[_NodeId, PropertyDict]
+) -> None:
+    """Root the classes that map a table some query uses."""
+    from .database_schema.queries import Schema
+
+    schema = Schema(ingestor.fetch_all, project_name, shared=True)
+    for model in schema.live_models():
+        if (props := nodes.get((_CLASS, model))) is not None:
+            props[_LIVE_MODEL] = True
+
+
+def _mark_subscribers(
+    ingestor: GraphQueryClient, project_name: str, nodes: dict[_NodeId, PropertyDict]
+) -> set[str]:
+    """Note which functions take messages, and return those of them whose
+    topics nothing indexed publishes to."""
+    from .messaging.queries import Topics
+
+    roots = Topics(ingestor.fetch_all).roots(project_name)
+    waiting: set[str] = set()
+    for qn, published in roots.items():
+        for label in (_FUNCTION, _METHOD):
+            if (props := nodes.get((label, qn))) is not None:
+                props[_SUBSCRIBER] = published
+                if not published:
+                    waiting.add(qn)
+    return waiting
+
+
+def _collected_endpoint_links(
+    ingestor: GraphQueryClient,
+    project_name: str,
+    config: DeadCodeConfig,
+    params: dict[str, PropertyValue],
+    nested_projects: tuple[str, ...],
+    nodes: dict[_NodeId, PropertyDict],
+) -> dict[str, int] | None:
+    """How many call sites reach each handler, or None where every handler is
+    a root."""
+    if config.endpoint_roots:
+        return None
+    links = {
+        handler: count
+        for handler, count in _endpoint_links(ingestor, params).items()
+        if not _in_nested_project(handler, nested_projects)
+    }
+    # No endpoint at all is what a project indexed without the io group
+    # holds; the route decorator would then root every handler as if the
+    # switch were on (issue #2896).
+    if not links and (handlers := _route_handler_count(nodes)):
+        raise ex.EndpointDataMissingError(project_name, handlers)
+    return links
+
+
 def collect_dead_code_with_coverage(
     ingestor: GraphQueryClient,
     project_name: str,
     config: DeadCodeConfig,
     *,
     nested_projects: tuple[str, ...] = (),
+    generated_skips: set[str] | None = None,
 ) -> tuple[list[ResultRow], int]:
     """Dead-code rows plus the count of symbols no analysis could cover.
 
@@ -1628,39 +1738,28 @@ def collect_dead_code_with_coverage(
         for row in node_rows
     }
 
-    rels: list[_RelTuple] = [
-        (
-            str(row.get(cs.KEY_FROM_LABEL) or ""),
-            from_qn,
-            str(row.get(cs.KEY_REL_TYPE) or ""),
-            str(row.get(cs.KEY_TO_LABEL) or ""),
-            to_qn,
-        )
-        for row in ingestor.fetch_all(cq.CYPHER_DEAD_CODE_RELS, params)
-        if _passes_floor(row, config.min_resolution)
-        and not _in_nested_project(
-            from_qn := str(row.get(cs.KEY_FROM_QN) or ""), nested_projects
-        )
-        and not _in_nested_project(
-            to_qn := str(row.get(cs.KEY_TO_QN) or ""), nested_projects
-        )
-    ]
-
-    endpoint_links = (
-        None
-        if config.endpoint_roots
-        else {
-            handler: count
-            for handler, count in _endpoint_links(ingestor, params).items()
-            if not _in_nested_project(handler, nested_projects)
-        }
+    rels = _dead_code_rels(
+        ingestor.fetch_all(cq.CYPHER_DEAD_CODE_RELS, params), config, nested_projects
     )
-    # No endpoint at all is what a project indexed without the io group
-    # holds; the route decorator would then root every handler as if the
-    # switch were on (issue #2896).
-    if endpoint_links == {} and (handlers := _route_handler_count(nodes)):
-        raise ex.EndpointDataMissingError(project_name, handlers)
-    dead = dead_code_from_graph(nodes, rels, prefix, config, endpoint_links)
+    kinds = {rel[2] for rel in rels}
+    if config.include_classes and cs.RelationshipType.MAPS_TO in kinds:
+        _mark_live_models(ingestor, project_name, nodes)
+    waiting: set[str] = set()
+    if cs.RelationshipType.CONSUMES_FROM in kinds:
+        waiting = _mark_subscribers(ingestor, project_name, nodes)
+
+    endpoint_links = _collected_endpoint_links(
+        ingestor, project_name, config, params, nested_projects, nodes
+    )
+    dead = dead_code_from_graph(
+        nodes, rels, prefix, config, endpoint_links, generated_skips
+    )
     rows = [row for row in node_rows if _row_qn(row) in dead]
+    if waiting:
+        from .messaging.queries import NO_PUBLISHERS
+
+        for row in rows:
+            if _row_qn(row) in waiting:
+                row["reason"] = NO_PUBLISHERS
     rows.sort(key=_row_qn)
     return rows, count_structural_tier_symbols(node_rows)

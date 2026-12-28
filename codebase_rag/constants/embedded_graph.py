@@ -453,6 +453,7 @@ class EgProcCol(StrEnum):
 EG_DEGREE_UNDIRECTED = "undirected"
 # The optional Rust extension and the one function the engine calls in it.
 EG_RUST_MODULE = "cgr_graph_rs"
+PYO3_PANIC_TYPE = ("pyo3_runtime", "PanicException")
 # Its parts native.py uses: the long-lived reader and writer of a graph file,
 # and the result-row decoder.
 EG_RUST_READER = "Reader"
@@ -503,6 +504,14 @@ EG_RUST_GO_READ_DIGESTS = "go_read_digests"
 # stopped reading Go lacks (go_engine.py).
 EG_RUST_GO_READ = "go_read"
 EG_RUST_GO_RECORDS = "go_records"
+# The JS/TS engine's read and extraction (js_ts_engine.py), which an
+# extension from before phase 4's step 4a lacks.
+EG_RUST_JS_TS_READ = "js_ts_read"
+# The fold of what it reads into the project index, in walk order.
+EG_RUST_JS_TS_INDEX = "js_ts_index"
+# Its module resolution alone, which an extension from before phase 4's step
+# 5 lacks.
+EG_RUST_JS_TS_RESOLVE = "js_ts_resolve"
 # What the callable-flow closure of a sync reads of each Go file, which an
 # extension from before the closure read Go on the engine lacks
 # (go_engine.py).

@@ -2,22 +2,21 @@
 
 `cgr mcp-server` caught every `ValueError` as a configuration error and always
 added "Hint: Make sure TARGET_REPO_PATH environment variable is set." So the
-refusal to bind HTTP to 0.0.0.0 without a token, an unknown workspace or a
-missing API key all sent the user to a variable that was set.
+refusal to bind HTTP to 0.0.0.0 without a token or an unknown workspace both
+sent the user to a variable that was set.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import patch
 
 import pytest
 import typer
 
 from codebase_rag import cli
 from codebase_rag import constants as cs
-from codebase_rag.config import AppConfig
 from codebase_rag.mcp import server as srv
 
 HINT = "TARGET_REPO_PATH environment variable"
@@ -69,25 +68,6 @@ def test_an_unknown_workspace_has_no_repo_path_hint(
     _out, err = capsys.readouterr()
     assert code == 1
     assert "no-such-workspace-2881" in err
-    assert HINT not in err
-
-
-def test_a_missing_api_key_has_no_repo_path_hint(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    config = MagicMock()
-    config.validate_api_key.side_effect = ValueError("provider requires api_key")
-    with patch.object(
-        AppConfig,
-        "active_orchestrator_config",
-        new_callable=PropertyMock,
-        return_value=config,
-    ):
-        code = _serve()
-
-    _out, err = capsys.readouterr()
-    assert code == 1
-    assert "provider requires api_key" in err
     assert HINT not in err
 
 

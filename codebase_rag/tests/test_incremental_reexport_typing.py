@@ -772,6 +772,67 @@ def test_dart_legacy_method_without_return_fact_keeps_receiver(tmp_path: Path) -
     store = _StatefulIngestor()
     _index_then_edit(store, root, files, "lib/main.dart", "\n// edit\n", "dart")
     # Older graphs have the method but no persisted Dart return type.
-    store.nodes[(cs.NodeLabel.METHOD, "proj.lib.box.Box.make")].pop(cs.KEY_RETURN_TYPE)
+    make = store.nodes[(cs.NodeLabel.METHOD, "proj.lib.box.Box.make")]
+    make.pop(cs.KEY_RETURN_TYPE)
+    make.pop(cs.KEY_CHAIN_RETURN_TYPE)
     _updater(store, root, "dart").run()
     assert _calls_from(store, "proj.lib.main.run")["proj.lib.box.Box.size"] == _EXACT
+
+
+@pytest.mark.parametrize(
+    "signature",
+    ["static make() => Product();", "static T make<T>() => Product() as T;"],
+)
+def test_dart_method_without_a_known_return_stays_so_after_a_caller_edit(
+    tmp_path: Path, signature: str
+) -> None:
+    root = tmp_path / "inferred"
+    files = {
+        "lib/maker.dart": (
+            "class Product { void run() {} }\nclass T { void run() {} }\n"
+            f"class Maker {{ void run() {{}} {signature} }}\n"
+        ),
+        "lib/main.dart": (
+            "import 'maker.dart';\nvoid go() { final p = Maker.make(); p.run(); }\n"
+        ),
+    }
+    store = _StatefulIngestor()
+    _index_then_edit(store, root, files, "lib/main.dart", "\n// edit\n", "dart")
+    _updater(store, root, "dart").run()
+    called = _calls_from(store, "proj.lib.main.go")
+    assert "proj.lib.maker.Maker.make" in called
+    assert "proj.lib.maker.Maker.run" not in called
+    assert "proj.lib.maker.T.run" not in called
+    clean = _StatefulIngestor()
+    _updater(clean, root, "dart").run(force=True)
+    assert called == _calls_from(clean, "proj.lib.main.go")
+
+
+def test_dart_type_parameter_is_no_class_of_its_name(tmp_path: Path) -> None:
+    root = tmp_path / "generic"
+    files = {
+        "lib/box.dart": (
+            "class T {}\nclass K {}\nT identity<T>(T value) => value;\n"
+            "T make() => T();\n"
+            "class Box<K> { K key; Box(this.key); K read() => key; T own() => T(); }\n"
+        ),
+        "lib/main.dart": "import 'box.dart';\nvoid go() { identity(1); }\n",
+    }
+    store = _StatefulIngestor()
+    _index_then_edit(store, root, files, "lib/main.dart", "\n// edit\n", "dart")
+    returned = {
+        (str(edge[1]).removeprefix("proj.lib.box."), str(edge[4]))
+        for edge in store.edges
+        if edge[2] == cs.RelationshipType.RETURNS
+    }
+    assert returned == {
+        ("make", "proj.lib.box.T"),
+        ("Box.own", "proj.lib.box.T"),
+        ("Box.Box", "proj.lib.box.Box"),
+    }
+    assert (
+        store.nodes[(cs.NodeLabel.FUNCTION, "proj.lib.box.identity")][
+            cs.KEY_RETURN_TYPE
+        ]
+        == "T"
+    )

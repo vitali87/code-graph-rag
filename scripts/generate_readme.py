@@ -14,7 +14,6 @@ TARGET_FILES = (
     "docs/architecture/language-support.md",
     "docs/architecture/graph-schema.md",
     "docs/guide/mcp-server.md",
-    "docs/guide/interactive-querying.md",
     "docs/guide/cli-reference.md",
     "docs/guide/realtime-updates.md",
     "docs/getting-started/installation.md",

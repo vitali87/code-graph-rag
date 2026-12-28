@@ -10,12 +10,19 @@ from codebase_rag import graph_updater as gu
 from codebase_rag.tests.test_rename_op import _index, _write
 
 
-def _renders(root: Path) -> set[tuple[int, str, str]]:
-    graph = _index(root, MagicMock())
+def _calls(root: Path) -> set[tuple[int, str, str]]:
     return {
-        (p["line"], dst.split(".")[-2], p["resolution"])
-        for _, rel, dst, p in graph.edges
-        if rel == "CALLS" and dst.split(".")[-1].split("(")[0].lower() == "render"
+        (p["line"], dst, p["resolution"])
+        for _, rel, dst, p in _index(root, MagicMock()).edges
+        if rel == "CALLS"
+    }
+
+
+def _renders(root: Path) -> set[tuple[int, str, str]]:
+    return {
+        (line, dst.split(".")[-2], kind)
+        for line, dst, kind in _calls(root)
+        if dst.split(".")[-1].split("(")[0].lower() == "render"
     }
 
 
@@ -155,3 +162,113 @@ class View {
 """,
     )
     assert not _renders(root)
+
+
+_DART_API = """class Widget { void render() {} }
+class Other { void render() {} }
+class Routes { List<Widget> load() => []; List<Other> get rest => []; }
+"""
+
+
+def test_dart_loop_variables_give_way_to_a_nearer_declaration(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    _write(root, "lib/api.dart", _DART_API)
+    _write(
+        root,
+        "lib/app.dart",
+        """import 'api.dart';
+void run(List<Widget> widgets, List<List<Other>> groups) {
+    for (final w in widgets) { { final w = Other(); w.render(); } w.render(); }
+    for (final w in widgets) { final w = Other(); w.render(); }
+    for (final w in widgets) { groups.forEach((w) => w.render()); }
+    for (List<Other> widgets in groups) for (final w in widgets) w.render();
+    for (final w in widgets) w.render();
+    final all = (List<Other> widgets) { for (final w in widgets) w.render(); };
+    final drawn = [for (final w in widgets) w.render()];
+}
+""",
+    )
+    assert _renders(root) >= {
+        (3, "Other", "exact"),
+        (3, "Widget", "exact"),
+        (4, "Other", "exact"),
+        (6, "Other", "exact"),
+        (7, "Widget", "exact"),
+        (8, "Other", "exact"),
+        (9, "Widget", "exact"),
+    }
+    exact = [(line, owner) for line, owner, kind in _renders(root) if kind == "exact"]
+    assert (4, "Widget") not in exact
+    assert not [line for line, _ in exact if line == 5]
+
+
+def test_dart_loop_reads_only_chains_that_end_at_the_typed_member(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    _write(root, "lib/api.dart", _DART_API)
+    _write(
+        root,
+        "lib/app.dart",
+        """import 'api.dart';
+class View {
+    final Routes routes = Routes();
+    final List<Widget> entries = [];
+    void run({required dynamic entries}) {
+        for (var w in routes.load()) w.render();
+        for (var w in routes.load().map((x) => Other())) w.render();
+        for (var w in routes.rest) w.render();
+        for (var w in this.entries) w.render();
+        for (var w in entries) w.render();
+    }
+}
+class T { void render() {} }
+class Box<T extends Widget> {
+    final List<T> held = [];
+    void run() { for (var w in held) w.render(); }
+}
+class Bag<T> {
+    final List<T> held = [];
+    void run() { for (var w in held) w.render(); }
+}
+""",
+    )
+    exact = {(line, owner) for line, owner, kind in _renders(root) if kind == "exact"}
+    assert exact == {(6, "Widget"), (8, "Other"), (9, "Widget"), (16, "Widget")}
+
+
+def test_java_var_loops_follow_scopes_overloads_and_dimensions(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    _write(
+        root,
+        "p/Loops.java",
+        """package p;
+import java.util.*;
+class Widget { void render(){} }
+class Other { void render(){} }
+class Loops {
+    List<Widget> items;
+    List<Widget> load() { return items; }
+    List<Other> load(int n) { return null; }
+    void use(int one) {}
+    void use(int[] row) {}
+    void run(List<List<Other>> groups, int[][] rows, List<Widget> arrays[]) {
+        for (var w : load()) w.render();
+        for (var w : load(1)) w.render();
+        for (List<Other> items : groups) { for (var x : items) x.render(); }
+        for (var x : this.items) x.render();
+        for (var row : rows) use(row);
+        for (var w : arrays) w.render();
+    }
+}
+""",
+    )
+    calls = _calls(root)
+    assert {
+        (line, dst.split(".")[-2])
+        for line, dst, kind in calls
+        if ".render" in dst and kind == "exact"
+    } == {(12, "Widget"), (13, "Other"), (14, "Other"), (15, "Widget")}
+    assert [dst.rpartition(".")[2] for line, dst, _ in calls if line == 16] == [
+        "use(int[])"
+    ]

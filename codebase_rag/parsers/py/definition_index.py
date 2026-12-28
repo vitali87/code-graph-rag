@@ -17,6 +17,7 @@ a function nested in a method or a nested class's method is found too.
 """
 
 from collections import OrderedDict
+from collections.abc import Sequence
 
 from tree_sitter import Node, Query, QueryCursor
 
@@ -44,6 +45,19 @@ def _is_top_level(node: Node) -> bool:
     return True
 
 
+def _enclosing_definition_path(node: Node) -> list[str]:
+    names: list[str] = []
+    current: Node | None = node
+    while current is not None:
+        if current.type in (cs.TS_PY_CLASS_DEFINITION, cs.TS_PY_FUNCTION_DEFINITION):
+            if (name := definition_name(current)) is None:
+                return []
+            names.append(name)
+        current = current.parent
+    names.reverse()
+    return names
+
+
 def _by_name(scope: Node, query: Query, capture: str) -> dict[str, list[Node]]:
     """Every definition `query` captures under `scope`, by name, in source order."""
     found: dict[str, list[Node]] = {}
@@ -61,16 +75,83 @@ class PythonDefinitionIndex:
     later one. Parts a tree is never asked about are never computed.
     """
 
-    __slots__ = ("_classes", "_functions", "_methods", "_root", "_top_level")
+    __slots__ = (
+        "_aliases",
+        "_classes",
+        "_functions",
+        "_methods",
+        "_root",
+        "_top_level",
+    )
 
     def __init__(self, root: Node) -> None:
         self._root = root
+        self._aliases: dict[str, Node | None] | None = None
         self._classes: dict[str, list[Node]] | None = None
         self._functions: dict[str, list[Node]] | None = None
         self._top_level: dict[str, Node | None] = {}
         # Per class name: each method name's first definition across every
         # class of that name, in source order.
         self._methods: dict[str, dict[str, Node]] = {}
+
+    def annotation_alias(self, name: str) -> str | None:
+        """A single module-level assignment such as `Build = Callable[..., T]`."""
+        value = self.assigned_value(name)
+        return (
+            safe_decode_text(value)
+            if value is not None and value.type == cs.TS_PY_SUBSCRIPT
+            else None
+        )
+
+    def assigned_value(self, name: str) -> Node | None:
+        """The right side of a unique assignment in this module."""
+        return self._module_bindings().get(name)
+
+    def redefines_import(self, name: str) -> bool:
+        return name in self._module_bindings()
+
+    def _module_bindings(self) -> dict[str, Node | None]:
+        if self._aliases is not None:
+            return self._aliases
+        # Only unconditional, single assignments give an alias. Walk
+        # module-level control flow, stopping at nested scopes.
+        aliases: dict[str, Node | None] = {}
+        pending = list(self._root.named_children)
+        while pending:
+            statement = pending.pop()
+            if statement.type in (
+                cs.TS_PY_FUNCTION_DEFINITION,
+                cs.TS_PY_CLASS_DEFINITION,
+            ):
+                if declared := definition_name(statement):
+                    aliases[declared] = None
+            elif statement.type in cs.PY_STATEMENT_CONTAINERS:
+                pending.extend(statement.named_children)
+            elif statement.type == cs.TS_PY_EXPRESSION_STATEMENT:
+                self._bind_assignment(statement, aliases)
+        self._aliases = aliases
+        return aliases
+
+    def _bind_assignment(
+        self, statement: Node, aliases: dict[str, Node | None]
+    ) -> None:
+        assignment = statement.named_child(0)
+        if assignment is None or assignment.type not in (
+            cs.TS_PY_ASSIGNMENT,
+            cs.TS_PY_AUGMENTED_ASSIGNMENT,
+        ):
+            return
+        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_PY_IDENTIFIER:
+            return
+        if target := safe_decode_text(left):
+            aliases[target] = (
+                assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+                if target not in aliases
+                and statement.parent == self._root
+                and assignment.type == cs.TS_PY_ASSIGNMENT
+                else None
+            )
 
     def _classes_named(self, name: str, class_query: Query) -> list[Node]:
         if self._classes is None:
@@ -81,6 +162,18 @@ class PythonDefinitionIndex:
         """The first class named `name`, at any depth."""
         classes = self._classes_named(name, class_query)
         return classes[0] if classes else None
+
+    def qualified_class_node(
+        self, parts: Sequence[str], class_query: Query
+    ) -> Node | None:
+        """The first class matching the nested definition path `parts`."""
+        if not parts:
+            return None
+        target = list(parts)
+        for node in self._classes_named(parts[-1], class_query):
+            if _enclosing_definition_path(node) == target:
+                return node
+        return None
 
     def top_level_function(self, name: str, function_query: Query) -> Node | None:
         """The first function named `name` with no class or function around it."""

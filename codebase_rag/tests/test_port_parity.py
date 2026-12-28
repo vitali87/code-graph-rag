@@ -90,6 +90,7 @@ def _index(parent: Path, project: str, files: dict[str, str]) -> Path:
             repo_path=root,
             parsers=parsers,
             queries=queries,
+            skip_embeddings=True,
             project_name=project,
         ).run(force=True)
     return root

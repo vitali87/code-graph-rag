@@ -1,0 +1,18 @@
+$ cgr -q graph definition rtoml.python.rtoml._rtoml.deserialize --project rtoml --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": null,
+  "end_line": 5,
+  "found": true,
+  "label": "Function",
+  "name": "deserialize",
+  "name_line": 5,
+  "path": "python/rtoml/_rtoml.pyi",
+  "qualified_name": "rtoml.python.rtoml._rtoml.deserialize",
+  "source": "def deserialize(toml: str, none_value: str | None = None) -> Any: ...",
+  "start_col": 0,
+  "start_line": 5
+}
+--- stderr

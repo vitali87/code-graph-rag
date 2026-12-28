@@ -1,9 +1,20 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+
 from tree_sitter import Node
 
 from ... import constants as cs
+from ..type_bounds import extends_bound
+from ..utils import safe_decode_text
 from .utils import _selector_member_name, dart_body_node
+
+_MODULE_VARIABLE_LISTS = (
+    cs.TS_DART_INITIALIZED_IDENTIFIER_LIST,
+    cs.TS_DART_STATIC_FINAL_DECLARATION_LIST,
+)
+
+type _ResolvedType = Callable[[Node], str | None]
 
 
 class DartTypeInferenceEngine:
@@ -12,7 +23,9 @@ class DartTypeInferenceEngine:
     # bind `g.greet()` to the receiver's class method instead of leaving
     # it to the suffix trie's arbitrary pick among same-named candidates.
 
-    def build_local_variable_type_map(self, caller_node: Node) -> dict[str, str]:
+    def build_local_variable_type_map(
+        self, caller_node: Node, resolve: _ResolvedType | None = None
+    ) -> dict[str, str]:
         # caller_node is the SIGNATURE (the grammar splits the body off as
         # a sibling): parameters come from the signature's parameter list,
         # locals from the sibling body. Conflicting redefinitions of one
@@ -21,9 +34,14 @@ class DartTypeInferenceEngine:
         types: dict[str, str] = {}
         conflicts: set[str] = set()
         self._collect_parameters(caller_node, types, conflicts)
+        for name, declared in tuple(types.items()):
+            if bound := extends_bound(caller_node, declared):
+                types[name] = bound
+            else:
+                del types[name]
         body = dart_body_node(caller_node)
         if body is not None:
-            self._collect_locals(body, types, conflicts)
+            self._collect_locals(body, types, conflicts, resolve)
         return types
 
     def collect_static_call_bindings(
@@ -83,6 +101,31 @@ class DartTypeInferenceEngine:
                 self._record_field(member, fields)
         return fields
 
+    def module_variable_types(self, root: Node) -> dict[str, str]:
+        # Unlike a local declaration, the annotation and declarator list
+        # are siblings in the program, separated from the next declaration
+        # by an unnamed semicolon.
+        types: dict[str, str] = {}
+        conflicts: set[str] = set()
+        returns = {
+            name: type_name
+            for node in root.named_children
+            if node.type == cs.TS_DART_FUNCTION_SIGNATURE
+            for name, type_name in _declared_types(node)
+        }
+        annotation: str | None = None
+        for node in root.children:
+            if node.type == cs.CHAR_SEMICOLON:
+                annotation = None
+            elif node.type == cs.TS_DART_TYPE_IDENTIFIER:
+                annotation = safe_decode_text(node)
+            elif node.type in _MODULE_VARIABLE_LISTS:
+                _record_module_list(node, annotation, returns, types, conflicts)
+            elif node.type == cs.TS_DART_GETTER_SIGNATURE:
+                for name, type_name in _declared_types(node):
+                    _record(name, type_name, types, conflicts)
+        return types
+
     @staticmethod
     def _record_field(member: Node, fields: dict[str, str]) -> None:
         type_name = _declared_type_name(member)
@@ -113,7 +156,11 @@ class DartTypeInferenceEngine:
                 _record(part.text.decode(cs.ENCODING_UTF8), type_name, types, conflicts)
 
     def _collect_locals(
-        self, body: Node, types: dict[str, str], conflicts: set[str]
+        self,
+        body: Node,
+        types: dict[str, str],
+        conflicts: set[str],
+        resolve: _ResolvedType | None,
     ) -> None:
         # Two passes with precedence (PR #806 review): the caller's OWN
         # scope first, with full conflict semantics; then nested
@@ -131,7 +178,7 @@ class DartTypeInferenceEngine:
                 nested.append(node)
                 continue
             if node.type == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION:
-                self._record_local(node, types, conflicts)
+                self._record_local(node, types, conflicts, resolve)
                 continue
             stack.extend(node.named_children)
         fill_in: dict[str, str] = {}
@@ -140,7 +187,7 @@ class DartTypeInferenceEngine:
         while stack:
             node = stack.pop()
             if node.type == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION:
-                self._record_local(node, fill_in, fill_conflicts)
+                self._record_local(node, fill_in, fill_conflicts, resolve)
                 continue
             stack.extend(node.named_children)
         for name, type_name in fill_in.items():
@@ -148,7 +195,12 @@ class DartTypeInferenceEngine:
                 types[name] = type_name
 
     @staticmethod
-    def _record_local(node: Node, types: dict[str, str], conflicts: set[str]) -> None:
+    def _record_local(
+        node: Node,
+        types: dict[str, str],
+        conflicts: set[str],
+        resolve: _ResolvedType | None,
+    ) -> None:
         # Use a declared type first. Otherwise a literal gives its SDK
         # type, and a CONSTRUCTION initializer gives the constructed type
         # (`var b = Greeter('x')` / `final n = Greeter.named('y')`: the
@@ -160,10 +212,12 @@ class DartTypeInferenceEngine:
         # initialized_identifier of the same shape, with any declared type
         # shared by every binding.
         declared_type = _declared_type_name(node)
-        _record_binding(node.named_children, declared_type, types, conflicts)
+        _record_binding(node.named_children, declared_type, types, conflicts, resolve)
         for part in node.named_children:
             if part.type == cs.TS_DART_INITIALIZED_IDENTIFIER:
-                _record_binding(part.named_children, declared_type, types, conflicts)
+                _record_binding(
+                    part.named_children, declared_type, types, conflicts, resolve
+                )
 
 
 def _declared_type_name(node: Node) -> str | None:
@@ -193,48 +247,108 @@ def _record_binding(
     declared_type: str | None,
     types: dict[str, str],
     conflicts: set[str],
+    resolve: _ResolvedType | None = None,
 ) -> None:
     # One name-plus-initializer run: the first identifier is the variable,
     # a second identifier followed by an argument selector is a
     # construction base typing the variable when no declared type applies.
-    var_name: str | None = None
-    init_base: str | None = None
-    has_argument_selector = False
-    for part in parts:
-        if part.type == cs.TS_DART_IDENTIFIER and part.text:
-            if var_name is None:
-                var_name = part.text.decode(cs.ENCODING_UTF8)
-            elif init_base is None:
-                init_base = part.text.decode(cs.ENCODING_UTF8)
-        elif part.type == cs.TS_DART_SELECTOR:
-            if any(
-                inner.type == cs.TS_DART_ARGUMENT_PART for inner in part.named_children
-            ):
-                has_argument_selector = True
-            elif (
-                init_base
-                and not has_argument_selector
-                and cs.SEPARATOR_DOT not in init_base
-                and (member := _selector_member_name(part))
-                and member[:1].isupper()
-            ):
-                init_base = f"{init_base}{cs.SEPARATOR_DOT}{member}"
-    if var_name is None:
+    names = [
+        i
+        for i, part in enumerate(parts)
+        if part.type == cs.TS_DART_IDENTIFIER and part.text
+    ]
+    if not names:
         return
-    if declared_type is not None:
+    var_name = safe_decode_text(parts[names[0]]) or ""
+    if resolve and (target := resolve(parts[names[0]])):
+        _record(var_name, target, types, conflicts)
+    elif declared_type is not None:
         _record(var_name, declared_type, types, conflicts)
-        return
     # Only a literal that ends its initializer. A selector after the
     # literal can change the type, as in `var i = "abc".length`.
-    if literal := cs.DART_LITERAL_TYPES.get(parts[-1].type):
-        _record(var_name, literal, types, conflicts)
-        return
-    if (
-        init_base is not None
-        and has_argument_selector
-        and init_base.rsplit(cs.SEPARATOR_DOT, 1)[-1][:1].isupper()
+    elif literal := cs.DART_LITERAL_TYPES.get(parts[-1].type):
+        # Its type is the SDK's, never a project class of that name.
+        _record(var_name, f"{cs.DART_LITERAL_PREFIX}{literal}", types, conflicts)
+    elif len(names) > 1 and (built := _constructed_class(parts[names[1] :])):
+        _record(var_name, built, types, conflicts)
+
+
+def _constructed_class(parts: list[Node]) -> str | None:
+    """`Box(1)` and `p.Box(1)`: the class an initializer constructs."""
+    base = safe_decode_text(parts[0]) or ""
+    for part in parts[1:]:
+        if part.type != cs.TS_DART_SELECTOR:
+            continue
+        if any(i.type == cs.TS_DART_ARGUMENT_PART for i in part.named_children):
+            named_like_a_class = base.rpartition(cs.SEPARATOR_DOT)[2][:1].isupper()
+            return base if named_like_a_class else None
+        member = _selector_member_name(part) or ""
+        if cs.SEPARATOR_DOT not in base and member[:1].isupper():
+            base = f"{base}{cs.SEPARATOR_DOT}{member}"
+    return None
+
+
+def _declared_types(signature: Node) -> Iterator[tuple[str, str]]:
+    """The name and written type of a function or a getter that has both."""
+    name = safe_decode_text(signature.child_by_field_name(cs.FIELD_NAME))
+    type_name = _declared_type_name(signature)
+    if name and type_name:
+        yield name, type_name
+
+
+def _record_module_list(
+    variables: Node,
+    annotation: str | None,
+    returns: dict[str, str],
+    types: dict[str, str],
+    conflicts: set[str],
+) -> None:
+    for binding in variables.named_children:
+        found = _module_binding(binding, annotation, returns)
+        if found is not None:
+            name, type_name = found
+            _record(name, type_name, types, conflicts)
+
+
+def _module_binding(
+    binding: Node, annotation: str | None, returns: dict[str, str]
+) -> tuple[str, str] | None:
+    parts = binding.named_children
+    name = safe_decode_text(parts[0])
+    held = annotation or _module_initializer(parts[1:], returns)
+    return (name, held) if name and held else None
+
+
+def _module_initializer(parts: list[Node], returns: dict[str, str]) -> str | None:
+    """What a top-level variable starts as: the type `Logic()` or a function of
+    the file (`make()`) gives, or `Factory.create` for a call of a member,
+    which only the member's own declaration can type. None for anything else,
+    a longer chain (`Logic().next()`) included."""
+    parts = [part for part in parts if part.type != cs.TS_DART_CASCADE_SECTION]
+    if len(parts) == 1 and parts[0].type in (
+        cs.TS_DART_NEW_EXPRESSION,
+        cs.TS_DART_CONST_OBJECT_EXPRESSION,
     ):
-        _record(var_name, init_base, types, conflicts)
+        return next(
+            (
+                safe_decode_text(child)
+                for child in parts[0].named_children
+                if child.type == cs.TS_DART_TYPE_IDENTIFIER
+            ),
+            None,
+        )
+    if (
+        len(parts) not in (2, 3)
+        or parts[0].type != cs.TS_DART_IDENTIFIER
+        or parts[-1].type != cs.TS_DART_SELECTOR
+        or not any(c.type == cs.TS_DART_ARGUMENT_PART for c in parts[-1].named_children)
+    ):
+        return None
+    base = safe_decode_text(parts[0]) or ""
+    if len(parts) == 2:
+        return returns.get(base) or (base if base[:1].isupper() else None)
+    member = _selector_member_name(parts[1])
+    return f"{base}{cs.SEPARATOR_DOT}{member}" if member else None
 
 
 def _record_static_call(
@@ -274,7 +388,13 @@ def _record(
 ) -> None:
     if name in conflicts:
         return
-    if name in types and types[name] != type_name:
+    known = types.get(name)
+    if known is not None and known != type_name:
+        written = type_name.removeprefix(cs.DART_LITERAL_PREFIX)
+        if known.removeprefix(cs.DART_LITERAL_PREFIX) == written:
+            # `var s = 'a'` beside a `String s` is one type, as written.
+            types[name] = written
+            return
         conflicts.add(name)
         del types[name]
         return

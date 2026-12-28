@@ -158,3 +158,21 @@ void use(Storage::Table::Cursor &cursor) { cursor.move(); }
         "container.Container.Cursor.move",
     }
     assert _calls(mock_ingestor, ".access.use") == {"container.Container.Cursor.move"}
+
+
+def test_an_alias_named_with_its_namespace(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    (temp_repo / "main.cpp").write_text(
+        """
+namespace lib { struct Worker { void run() {} }; using Alias = Worker; }
+namespace app { struct Worker { void run() {} }; struct Other { void run() {} };
+using Alias = Other; }
+void in_lib(lib::Alias &value) { value.run(); }
+void in_app(app::Alias &value) { value.run(); }
+""",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+    assert _calls(mock_ingestor, ".main.in_lib") == {"main.lib.Worker.run"}
+    assert _calls(mock_ingestor, ".main.in_app") == {"main.app.Other.run"}

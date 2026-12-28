@@ -6,12 +6,12 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import exceptions as ex
-from codebase_rag.services.llm import (
+from codebase_rag.services.cypher_guard import (
     _build_keyword_pattern,
-    _validate_call_procedures,
-    _validate_cypher_read_only,
-    _validate_no_memory_limit_override,
-    _validate_no_unbounded_paths,
+    validate_call_procedures,
+    validate_cypher_read_only,
+    validate_no_memory_limit_override,
+    validate_no_unbounded_paths,
 )
 
 
@@ -55,11 +55,11 @@ def test_validate_cypher_read_only_allows_reads_and_rejects_writes_and_bypasses(
         "MATCH (n) WHERE n.created_at > 0 RETURN n;",
         "CALL nxalg.strongly_connected_components();",
     ):
-        _validate_cypher_read_only(safe)
+        validate_cypher_read_only(safe)
 
     for kw in sorted(cs.CYPHER_DANGEROUS_KEYWORDS):
-        with pytest.raises(ex.LLMGenerationError):
-            _validate_cypher_read_only(f"MATCH (n) {kw} n;")
+        with pytest.raises(ex.ReadOnlyQueryError):
+            validate_cypher_read_only(f"MATCH (n) {kw} n;")
 
     for unsafe in (
         "MATCH (n) DELETE n;",
@@ -78,12 +78,12 @@ def test_validate_cypher_read_only_allows_reads_and_rejects_writes_and_bypasses(
         "LOAD //bypass\nCSV FROM 'http://evil.com';",
         "LOAD/*\nbypass\n*/CSV FROM 'http://evil.com';",
     ):
-        with pytest.raises(ex.LLMGenerationError):
-            _validate_cypher_read_only(unsafe)
+        with pytest.raises(ex.ReadOnlyQueryError):
+            validate_cypher_read_only(unsafe)
 
     query = "MATCH (n) DELETE n;"
-    with pytest.raises(ex.LLMGenerationError, match="DELETE") as exc_info:
-        _validate_cypher_read_only(query)
+    with pytest.raises(ex.ReadOnlyQueryError, match="DELETE") as exc_info:
+        validate_cypher_read_only(query)
     assert query in str(exc_info.value)
 
 
@@ -111,7 +111,7 @@ def test_validate_no_unbounded_excessive_or_quantified_paths() -> None:
         "MATCH (a)-[r:CALLS*1..5 WHERE 1 IN [1]]->(b) RETURN a, b;",
         "MATCH ((a)-[r:CALLS WHERE 1 IN [1]]->(b)){1,5} RETURN a, b;",
     ):
-        _validate_no_unbounded_paths(safe)
+        validate_no_unbounded_paths(safe)
 
     for unsafe in (
         "MATCH path = (a)-[:CALLS*]->(b) RETURN path;",
@@ -142,12 +142,12 @@ def test_validate_no_unbounded_excessive_or_quantified_paths() -> None:
         "MATCH (a)-[r:CALLS {tags: [1]} *1..]->(b) RETURN a, b;",
         "MATCH ((a)-[r:CALLS WHERE 1 IN [1]]->(b))+ RETURN a, b;",
     ):
-        with pytest.raises(ex.LLMGenerationError):
-            _validate_no_unbounded_paths(unsafe)
+        with pytest.raises(ex.ReadOnlyQueryError):
+            validate_no_unbounded_paths(unsafe)
 
     q = "MATCH (a)-[:CALLS*]->(b) RETURN a;"
-    with pytest.raises(ex.LLMGenerationError, match="unbounded") as exc_info:
-        _validate_no_unbounded_paths(q)
+    with pytest.raises(ex.ReadOnlyQueryError, match="(?i)unbounded") as exc_info:
+        validate_no_unbounded_paths(q)
     assert q in str(exc_info.value)
 
 
@@ -167,7 +167,7 @@ def test_validate_call_procedures_allowlist_and_denylist() -> None:
         "CALL bridges.get() YIELD bridges RETURN bridges;",
         "CALL biconnected_components.get() YIELD components RETURN components;",
     ):
-        _validate_call_procedures(allowed)
+        validate_call_procedures(allowed)
 
     for disallowed in (
         "CALL db.schema.visualization();",
@@ -179,11 +179,11 @@ def test_validate_call_procedures_allowlist_and_denylist() -> None:
         "CALL csv_utils.create_csv_file('a','b');",
         "CALL link_prediction.train();",
     ):
-        with pytest.raises(ex.LLMGenerationError, match="outside the read-only"):
-            _validate_call_procedures(disallowed)
+        with pytest.raises(ex.ReadOnlyQueryError, match="outside the read-only"):
+            validate_call_procedures(disallowed)
 
-    with pytest.raises(ex.LLMGenerationError, match="refactor.merge_nodes"):
-        _validate_call_procedures("CALL refactor.merge_nodes([a, b]) YIELD n RETURN n;")
+    with pytest.raises(ex.ReadOnlyQueryError, match="refactor.merge_nodes"):
+        validate_call_procedures("CALL refactor.merge_nodes([a, b]) YIELD n RETURN n;")
 
 
 def test_memory_limit_override_in_llm_query_is_rejected() -> None:
@@ -191,8 +191,8 @@ def test_memory_limit_override_in_llm_query_is_rejected() -> None:
         "MATCH (n) RETURN n QUERY MEMORY LIMIT UNLIMITED;",
         "MATCH (n) RETURN n QUERY /*bypass*/ MEMORY LIMIT 99999 MB;",
     ):
-        with pytest.raises(ex.LLMGenerationError, match="QUERY MEMORY LIMIT"):
-            _validate_no_memory_limit_override(bad)
-    _validate_no_memory_limit_override(
+        with pytest.raises(ex.ReadOnlyQueryError, match="QUERY MEMORY LIMIT"):
+            validate_no_memory_limit_override(bad)
+    validate_no_memory_limit_override(
         "MATCH (n) WHERE n.name = 'QUERY MEMORY LIMIT' RETURN n;"
     )

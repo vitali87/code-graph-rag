@@ -37,17 +37,20 @@ from .config import (
     GITIGNORE_FILENAME,
     git_exclude_path,
     git_index_path,
-    load_ignore_patterns,
+    load_ignore_rules,
 )
 from .constants import (
     CONTENT_EVENT_TYPES,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_MAX_WAIT_SECONDS,
+    REMOVAL_EVENT_TYPES,
     RULE_INPUT_EVENT_TYPES,
+    WATCHER_DEFERRED_RETRIES,
+    WATCHER_DEFERRED_RETRY_SECONDS,
     WATCHER_SLEEP_INTERVAL,
     EventType,
 )
-from .graph_updater import GraphUpdater, ReingestAborted
+from .graph_updater import CaptureChangedError, GraphUpdater, ReingestAborted
 from .parser_loader import load_parsers
 from .services import IngestorProtocol, QueryProtocol
 from .services.graph_service import MemgraphIngestor
@@ -200,7 +203,7 @@ def _marked_run(
 class IgnoreRules:
     """The ignore rules the watcher applies, and the files they derive from.
 
-    `load_ignore_patterns` reads the root `.cgrignore`, nested Git rules and local excludes, and
+    `load_ignore_rules` reads the root `.cgrignore`, nested Git rules and local excludes, and
     asks git which files it tracks. Read once at start-up, a tracked file
     renamed within `out/` was refused as untracked and an edited ignore file
     left later events filtered by the old rules (review of PR 2490), so the
@@ -211,7 +214,7 @@ class IgnoreRules:
     def __init__(self, repo_path: Path, updater_factory: UpdaterFactory) -> None:
         self.repo_path = repo_path
         self._updater_factory = updater_factory
-        self.patterns = load_ignore_patterns(repo_path)
+        self.patterns, self._nested_folders = self._read()
         inputs = {repo_path / CGRIGNORE_FILENAME, repo_path / GITIGNORE_FILENAME}
         if (index := git_index_path(repo_path)) is not None:
             inputs.add(index)
@@ -230,9 +233,33 @@ class IgnoreRules:
     def build_updater(self) -> GraphUpdater:
         return self._updater_factory(self.patterns)
 
+    def _read(self) -> tuple[CgrignorePatterns, frozenset[Path]]:
+        """The rules, and every folder with a nested ignore file in or below it."""
+        loaded = load_ignore_rules(self.repo_path)
+        folders = {
+            folder
+            for nested in loaded.nested_files
+            for folder in nested.parents
+            if folder != self.repo_path and folder.is_relative_to(self.repo_path)
+        }
+        return loaded.patterns, frozenset(folders)
+
+    def changed_by(self, event: FileSystemEvent, paths: list[Path]) -> bool:
+        """Whether the event can change the rules. A folder that goes takes its
+        nested ignore files with it, and a backend may report the folder alone."""
+        if event.event_type not in RULE_INPUT_EVENT_TYPES:
+            return False
+        if event.event_type in REMOVAL_EVENT_TYPES and paths[0] in self._nested_folders:
+            return True
+        return any(
+            path in self.inputs
+            or (path.name == GITIGNORE_FILENAME and path.is_relative_to(self.repo_path))
+            for path in paths
+        )
+
     def reload(self) -> bool:
         """Re-read the rules; True when they changed."""
-        patterns = load_ignore_patterns(self.repo_path)
+        patterns, self._nested_folders = self._read()
         changed = patterns != self.patterns
         self.patterns = patterns
         return changed
@@ -276,6 +303,11 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         # next change re-indexes the whole repository before touching it
         # (issue #1681).
         self._needs_full_rebuild = False
+        # How many times in a row each file, by its path from the root, was
+        # queued again after a re-ingest deferred it (`_requeue_deferred`),
+        # and the change each retry waits with, by the debounce's key.
+        self._deferred_attempts: dict[str, int] = {}
+        self._retries: dict[str, FileSystemEvent] = {}
 
         self.debounce_seconds = debounce_seconds
         self.max_wait_seconds = max_wait_seconds
@@ -336,10 +368,18 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         an owed rebuild would wait for some unrelated edit (review of PR
         2512). It waits instead, as the watcher's initial scan and its scoped
         reingests do; `run` then re-enters the lock this thread holds.
+
+        The run is a new updater's, built under that lock. A full run saves
+        the settings its updater holds, and those of the last one may be older
+        than the ones a sync saved since, whichever change or failure this run
+        is for. Building one reads them, which can fail: the last updater then
+        stays, and the callers note that a full run is still owed.
         """
-        updater = self.updater
-        with repo_sync_lock(updater.repo_path, updater.project_name, wait=True):
-            _marked_run(updater, self._marker, force=force)
+        last = self.updater
+        with repo_sync_lock(last.repo_path, last.project_name, wait=True):
+            if self._ignore_rules is not None:
+                self.updater = self._ignore_rules.build_updater()
+            _marked_run(self.updater, self._marker, force=force)
 
     def _is_relevant(self, path_str: str) -> bool:
         # The same predicate as the repository walk, not a restatement of it:
@@ -443,13 +483,7 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         paths = [Path(_event_path(event.src_path))]
         if event.event_type == EventType.MOVED:
             paths.append(Path(_event_path(event.dest_path)))
-        if event.event_type in RULE_INPUT_EVENT_TYPES and any(
-            path in rules.inputs
-            or (
-                path.name == GITIGNORE_FILENAME and path.is_relative_to(rules.repo_path)
-            )
-            for path in paths
-        ):
+        if rules.changed_by(event, paths):
             self._apply_ignore_rules(rules)
         return any(path.is_relative_to(rules.repo_path) for path in paths)
 
@@ -474,19 +508,33 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             logger.info(
                 "Ignore rules changed (.cgrignore, .gitignore or the files git tracks); re-syncing the graph under the new rules."
             )
-            self.updater = rules.build_updater()
             if self._needs_full_rebuild:
                 self._rebuild_after_failure()
                 return
-            try:
-                self._full_run()
-            except Exception as exc:  # noqa: BLE001
-                # Must not escape the watchdog callback; the next change
-                # re-indexes everything first, as after a failed re-ingest.
-                logger.error(
-                    f"Re-sync under the new ignore rules FAILED: {exc}. The next change triggers a full re-index first."
-                )
-                self._needs_full_rebuild = True
+            self._resync("ignore rules")
+
+    def _sync_under_new_capture(self) -> None:
+        """Sync a change with an updater for the capture another sync saved.
+
+        That sync read every file under its selection, so an incremental run
+        by a new updater, which takes the saved one, has only this change left.
+        """
+        logger.info(
+            "Another sync changed which relationships the project captures; applying this change under the new selection."
+        )
+        self._resync("capture selection")
+
+    def _resync(self, changed: str) -> None:
+        """Run a new updater over the checkout after a setting changed."""
+        try:
+            self._full_run()
+        except Exception as exc:  # noqa: BLE001
+            # Must not escape the watchdog callback; the next change
+            # re-indexes everything first, as after a failed re-ingest.
+            logger.error(
+                f"Re-sync under the new {changed} FAILED: {exc}. The next change triggers a full re-index first."
+            )
+            self._needs_full_rebuild = True
 
     def _file_events(self, event: FileSystemEvent) -> list[FileSystemEvent]:
         """Restate an event as the per-file deletions and creations it implies.
@@ -569,6 +617,7 @@ class CodeChangeEventHandler(FileSystemEventHandler):
                 # extended and a read never logs as a change.
                 return
             self.pending_events[relative_path_str] = change
+            self._retries.pop(relative_path_str, None)
 
             # Track the first event time for the max-wait calculation
             if relative_path_str not in self.first_event_time:
@@ -622,8 +671,11 @@ class CodeChangeEventHandler(FileSystemEventHandler):
     def _process_debounced_change(self, relative_path_str: str) -> None:
         """Process a debounced file change after the timer fires."""
         with self.lock:
-            # Retrieve and clear pending state for this file
+            # Retrieve and clear pending state for this file. Keep a retry
+            # entry registered in `_retries` until `_update_lock` is held so
+            # an earlier sibling retry can cancel this callback via `_drop_retry`.
             event = self.pending_events.pop(relative_path_str, None)
+            retry = self._retries.get(relative_path_str)
             self.first_event_time.pop(relative_path_str, None)
             self.timers.pop(relative_path_str, None)
 
@@ -632,14 +684,32 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             return
 
         logger.info(f"Processing debounced change: {relative_path_str}")
-        self._process_change(event)
+        is_retry = event is retry
+        self._process_change(
+            event,
+            is_retry=is_retry,
+            retry_key=relative_path_str if is_retry else None,
+        )
 
-    def _process_change(self, event: FileSystemEvent) -> None:
+    def _process_change(
+        self,
+        event: FileSystemEvent,
+        *,
+        is_retry: bool = False,
+        retry_key: str | None = None,
+    ) -> None:
         """Execute the actual graph update for a file change."""
         with self._update_lock:
-            self._process_change_locked(event)
+            if retry_key is not None:
+                with self.lock:
+                    if self._retries.get(retry_key) is not event:
+                        return
+                    del self._retries[retry_key]
+            self._process_change_locked(event, is_retry=is_retry)
 
-    def _process_change_locked(self, event: FileSystemEvent) -> None:
+    def _process_change_locked(
+        self, event: FileSystemEvent, *, is_retry: bool = False
+    ) -> None:
         """Re-ingest one changed file, holding the updater lock.
 
         The whole recipe (delete what the file contributed, re-parse it and
@@ -655,6 +725,14 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             return
 
         path = Path(src_path)
+        deleted = event.event_type == EventType.DELETED
+        if is_retry and not deleted and is_symlink_entry(src_path):
+            # A deferred file replaced by a symlink before its synthetic retry
+            # ran must follow the same policy as a real event: never follow the
+            # link to re-ingest its target; remove the old indexed entry only.
+            if not self.updater.has_indexed(path):
+                return
+            deleted = True
         logger.warning(
             f"Change detected: {event.event_type} on {path}. Updating graph."
         )
@@ -668,7 +746,7 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             # stays set and the next change tries again.
             return
         try:
-            self._reingest(path, deleted=event.event_type == EventType.DELETED)
+            report = self._reingest(path, deleted=deleted)
         except (ValueError, ReingestAborted) as exc:
             # A refusal (a symlink resolving outside the repo, a directory where
             # a file was expected) is raised while the paths are split, and an
@@ -676,6 +754,9 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             # anything, so the updater is still valid and later events run.
             if isinstance(exc.__cause__, UnfinishedSyncError):
                 self._rebuild_unfinished_sync()
+                return
+            if isinstance(exc, CaptureChangedError) and self._ignore_rules is not None:
+                self._sync_under_new_capture()
                 return
             logger.warning(f"Re-ingest refused for {path}: {exc}")
             return
@@ -691,9 +772,96 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             )
             self._needs_full_rebuild = True
             return
+        if self._requeue_deferred(path, report, is_retry=is_retry):
+            return
         logger.success(f"Graph updated successfully for change in: {path.name}")
 
-    def _reingest(self, path: Path, *, deleted: bool) -> None:
+    def _requeue_deferred(
+        self, path: Path, report: ReingestReport, *, is_retry: bool = False
+    ) -> bool:
+        """Queue each file the re-ingest of `path` deferred again, as a change
+        the debounce applies (`ReingestReport.deferred`): the re-ingest left
+        it as the graph held it, as the Rust engine read other bytes of its
+        Go package than the re-ingest did, and no later event need come for
+        a file saved once. Each attempt waits twice as long as the one before
+        it, up to the max wait; after `WATCHER_DEFERRED_RETRIES` the next
+        sync takes the file, which the hash cache marks for one. True when
+        the re-ingest deferred any file."""
+        # An updater a caller stands in for the real one reports nothing.
+        if not isinstance(report, ReingestReport):
+            return False
+        # Re-parsed by name, as a dependent, or removed: no longer owed.
+        for key in {*report.reparsed, *report.affected, *report.removed} - {
+            *report.deferred
+        }:
+            self._deferred_attempts.pop(key, None)
+            self._drop_retry(key)
+        base = max(self.debounce_seconds, WATCHER_DEFERRED_RETRY_SECONDS)
+        for key in report.deferred:
+            if not is_retry:
+                self._deferred_attempts.pop(key, None)
+            previous = self._deferred_attempts.get(key, 0)
+            if previous >= WATCHER_DEFERRED_RETRIES:
+                self._drop_retry(key)
+                if previous == WATCHER_DEFERRED_RETRIES:
+                    self._deferred_attempts[key] = WATCHER_DEFERRED_RETRIES + 1
+                    logger.warning(
+                        f"{key} still reads apart after {WATCHER_DEFERRED_RETRIES} re-ingests; "
+                        "the graph keeps its last version until the next sync, which re-parses it"
+                    )
+                continue
+            attempt = previous + 1
+            self._deferred_attempts[key] = attempt
+            delay = min(base * 2 ** (attempt - 1), self.max_wait_seconds)
+            logger.warning(
+                f"Re-ingest of {path.name} left {key} as the graph held it, its source read "
+                f"apart; re-ingesting it in {delay:.1f}s (attempt {attempt} of {WATCHER_DEFERRED_RETRIES})"
+            )
+            self._schedule_retry(key, delay)
+        return bool(report.deferred)
+
+    def _schedule_retry(self, key: str, delay: float) -> None:
+        """Re-ingest the file at `key`, its path from the root, after `delay`,
+        as a debounced change to it: a change to it meanwhile takes the
+        retry's place, and one waiting already re-ingests it."""
+        relative = str(Path(key))
+        with self.lock:
+            if relative in self.pending_events:
+                return
+            retry = FileModifiedEvent(str(self.updater.repo_path / relative))
+            self.pending_events[relative] = retry
+            self._retries[relative] = retry
+            timer = self._timer_factory(
+                delay, self._process_debounced_change, args=[relative]
+            )
+            timer.daemon = True
+            self.timers[relative] = timer
+            try:
+                timer.start()
+            except RuntimeError as exc:
+                # No thread to be had. Raised here it would end the thread that
+                # hands every later change to this handler; the next sync
+                # still takes the file.
+                del self.pending_events[relative]
+                del self._retries[relative]
+                del self.timers[relative]
+                logger.error(f"Could not schedule the re-ingest of {key}: {exc}")
+
+    def _drop_retry(self, key: str) -> None:
+        """Cancel the retry still waiting for the file at `key`, which a
+        re-ingest has just re-parsed: a package whose files were all deferred
+        is re-parsed whole by the retry of any one of them. A change that
+        took the retry's place stays."""
+        relative = str(Path(key))
+        with self.lock:
+            retry = self._retries.pop(relative, None)
+            if retry is None or self.pending_events.get(relative) is not retry:
+                return
+            del self.pending_events[relative]
+            if (timer := self.timers.pop(relative, None)) is not None:
+                timer.cancel()
+
+    def _reingest(self, path: Path, *, deleted: bool) -> ReingestReport:
         """Re-ingest one path, under the marker when the watcher carries one.
 
         Every mutating path marks, as the MCP `reingest` does (#1705). The
@@ -705,21 +873,21 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         """
         marker = self._marker
         if marker is None:
-            _reingest_path(self.updater.reingest, path, deleted)
-            return
+            return _reingest_path(self.updater.reingest, path, deleted)
         updater = self.updater
         # Held from before the first write until the marker is off, and
         # re-entered by the re-ingest itself: let go in between, a sync of
         # the checkout could mark for this clear to take off (review of PR
         # 3365).
         with repo_sync_lock(updater.repo_path, updater.project_name, wait=True):
-            _reingest_path(
+            report = _reingest_path(
                 partial(updater.reingest, before_write=marker.mark_scoped),
                 path,
                 deleted,
             )
             if updater.reingest_mutated:
                 marker.clear()
+        return report
 
     def _rebuild_unfinished_sync(self) -> None:
         """Re-index the whole checkout over a graph an unfinished sync left.
@@ -735,11 +903,10 @@ class CodeChangeEventHandler(FileSystemEventHandler):
 
 def _reingest_path(
     reingest: Callable[..., ReingestReport], path: Path, deleted: bool
-) -> None:
+) -> ReingestReport:
     if deleted:
-        reingest((), deleted=(path,))
-    else:
-        reingest((path,))
+        return reingest((), deleted=(path,))
+    return reingest((path,))
 
 
 def _coalesce(
@@ -876,21 +1043,29 @@ def script_args(argv: Sequence[str]) -> list[str]:
 
 
 def _initial_scan(
-    updater: GraphUpdater,
+    build_updater: Callable[[], GraphUpdater],
+    repo_path: Path,
+    project_name: str,
     marker: WriteMarker | None = None,
     prepare_graph: Callable[[], None] | None = None,
-) -> None:
+) -> GraphUpdater:
     """Build the context for real-time updates with a full scan.
 
     A watcher started while a sync of the checkout is running waits for it
     and then scans the graph it finished, as its later reingests do, rather
     than refusing to start (issue #2441). `prepare_graph` runs under the
     scan's marker before it writes, as `cgr start` ensures its constraints.
+
+    The updater is built under the lock too: it reads the project's saved
+    settings and the scan writes them back, so one built before the wait
+    would undo what the running sync saves.
     """
     logger.info("Performing initial full codebase scan...")
-    with repo_sync_lock(updater.repo_path, updater.project_name, wait=True):
+    with repo_sync_lock(repo_path, project_name, wait=True):
+        updater = build_updater()
         _marked_run(updater, marker, before_run=prepare_graph)
     logger.success("Initial scan complete. Starting real-time watcher.")
+    return updater
 
 
 def _run_watcher_loop(
@@ -917,8 +1092,9 @@ def _run_watcher_loop(
             project_named,
         ),
     )
-    updater = ignore_rules.build_updater()
-    _initial_scan(updater, marker, prepare_graph)
+    updater = _initial_scan(
+        ignore_rules.build_updater, repo_path_obj, project_name, marker, prepare_graph
+    )
 
     event_handler = CodeChangeEventHandler(
         updater,

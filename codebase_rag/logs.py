@@ -26,7 +26,7 @@ FRONTEND_BUILD_ARTIFACT_STALE = (
     "its sources; using tree-sitter"
 )
 CSHARP_FRONTEND_BUILD_FAILED = (
-    "C# Roslyn frontend tool failed to build; using tree-sitter"
+    "C# Roslyn frontend tool failed to build; using tree-sitter.\noutput: {output}"
 )
 CSHARP_FRONTEND_PARSE_FAILED = (
     "C# Roslyn frontend produced no parseable JSON; using tree-sitter.\n"
@@ -71,6 +71,22 @@ GO_FRONTEND_DEGRADED_RETRY = (
     "Go type check did not finish for module(s) {modules}: their IMPLEMENTS, "
     "OVERRIDES and calls are matched by name this run, and their {count} Go "
     "file(s) are marked in the cache, so the next update reads them again"
+)
+GO_TYPES_OWED_CHECKED = (
+    "Go type check covers module(s) {modules} that an earlier run linked by "
+    "name: their {count} Go file(s) are read again"
+)
+GO_TYPES_OWED_UNREADABLE = (
+    "The record of Go modules owed a type check at {path} cannot be used "
+    "({error}); read as owing none"
+)
+GO_TYPES_OWED_SAVE_FAILED = (
+    "Could not save the record of Go modules owed a type check at {path}: "
+    "{error}; their files are read again only while the hash cache marks them"
+)
+CALL_FAILURES_SAVE_FAILED = (
+    "Could not save the record of files whose calls are missing at {path}: "
+    "{error}; only the graph still names them"
 )
 GO_FRONTEND_NO_FACTS = (
     "Go frontend produced no facts; every join falls back to tree-sitter. "
@@ -118,7 +134,6 @@ BUILD_SUCCESS = "Successfully built {lang} bindings"
 SUBMODULE_LOAD_FAILED = "Failed to load {lang} from submodule bindings: {error}"
 
 
-CGR_INSTRUCTIONS_LOADED = "Loaded project instructions from {path} ({chars} chars)"
 CGR_FILE_SKIPPED_SYMLINK = "Skipping symlink {path}: symlinks are not allowed here"
 CGR_FILE_SKIPPED_NON_REGULAR = "Skipping non-regular file {path}"
 CGR_FILE_SKIPPED_TOO_LARGE = "Skipping {path}: exceeds the {limit}-byte safety limit"
@@ -130,7 +145,6 @@ TRUNCATED_SYMBOL_NAME = (
     "indexed under a truncated name and its callers will not resolve to it "
     "(issue #1810)"
 )
-
 # Build logs
 BUILD_BINARY = "Building binary: {name}"
 # Not the grammar-bindings BUILD_SUCCESS / BUILD_FAILED above: those name a
@@ -188,8 +202,6 @@ MG_NO_CONN_RELS = (
 )
 MG_FETCH_QUERY = "Executing fetch query: {query} with params: {params}"
 
-CYPHER_ERROR = "  [CypherGenerator] Error: {error}"
-
 TOOL_FILE_BINARY = "[FileReader] {message}"
 TOOL_FILE_EDIT_SURGICAL_SUCCESS = (
     "[FileEditor] Successfully applied surgical block replacement in: {path}"
@@ -215,6 +227,9 @@ EXPORT_ERROR = "Export error: {error}"
 DUPLICATES_SCANNING = "Scanning project '{project_name}' for duplicated code"
 FILE_OUTSIDE_ROOT = "Security risk: Attempted to {action} file outside of project root."
 
+POINTER_TARGETS_SKIPPED = (
+    "{count} function pointers have too many targets and call sites to link"
+)
 CALL_PROCESSING_FAILED = "Failed to process calls in {path}: {error}"
 # One caller's failure is contained to that caller (issue #3173): a pathological
 # function no longer costs the rest of its file every call edge. Both keep a
@@ -293,9 +308,6 @@ MCP_DELETING_PROJECT = "[MCP] Deleting project: {project_name}"
 MCP_ERROR_DELETE_PROJECT = "[MCP] Error deleting project: {error}"
 MCP_WIPING_DATABASE = "[MCP] Wiping entire database!"
 MCP_ERROR_WIPE = "[MCP] Error wiping database: {error}"
-MCP_QUERY_CODE_GRAPH = "[MCP] query_code_graph: {query}"
-MCP_QUERY_RESULTS = "[MCP] Query returned {count} results"
-MCP_ERROR_QUERY = "[MCP] Error querying code graph: {error}"
 MCP_GET_CODE_SNIPPET = "[MCP] get_code_snippet: {name}"
 MCP_ERROR_CODE_SNIPPET = "[MCP] Error retrieving code snippet: {error}"
 MCP_SURGICAL_REPLACE = "[MCP] surgical_replace_code in {path}"
@@ -316,8 +328,6 @@ MCP_DELTA_FAILED = "[MCP] Structural delta failed: {error}"
 MCP_ERROR_REINGEST = "[MCP] Error re-ingesting files: {error}"
 MCP_GRAPH_QUERY_ERROR = "[MCP] Error running {tool}: {error}"
 MCP_SEMANTIC_SEARCH = "[MCP] semantic_search: {query}"
-MCP_ASK_AGENT = "[MCP] ask_agent: {question}"
-MCP_ASK_AGENT_ERROR = "[MCP] Error running ask_agent: {error}"
 
 # MCP server logs
 MCP_SERVER_INFERRED_ROOT = "[GraphCode MCP] Using inferred project root: {path}"
@@ -420,9 +430,19 @@ HASH_CACHE_SAVE_FAILED = (
     "Failed to save hash cache to {path}: {error} "
     "(errno={errno} strerror={strerror} failing_path={failing_path})"
 )
+HASH_CACHE_CHECKPOINT_FAILED = (
+    "Could not mark in the hash cache {path} the unchanged files this sync "
+    "rebuilds ({error}); it stops before deleting them, so the next sync "
+    "finds them as this one did"
+)
 REINGEST_MODULE_PATHS_UNKNOWN = (
     "Re-ingest aborted: the graph's module paths could not be read, so the "
     "module qns already taken are unknown"
+)
+REINGEST_CAPTURE_CHANGED = (
+    "Re-ingest aborted: another sync changed which relationships project "
+    "{project} captures. Nothing was written; the next re-ingest uses the new "
+    "selection"
 )
 INCREMENTAL_FRONTEND_RERUN_FAILED = (
     "Frontend re-run failed; its files are rebuilt with tree-sitter and the "
@@ -488,6 +508,16 @@ TRACE_EDGES_OUTDATED = (
     "{dropped} dropped (an endpoint no longer exists). Re-run the trace and "
     "`cgr trace ingest` it to refresh them."
 )
+TRACE_CARRY_UNREADABLE = (
+    "Ignoring {path}: no saved trace-derived CALLS edges could be read from it"
+)
+TRACE_CARRY_NOT_SAVED = (
+    "Could not save {count} trace-derived CALLS edge(s) before the re-parse: "
+    "{error}. If this sync is killed, re-ingest the trace to restore them."
+)
+TRACE_CARRY_RESUMED = (
+    "Putting back {count} trace-derived CALLS edge(s) an interrupted sync left out"
+)
 TRACE_CARRY_CAPTURE_FAILED = (
     "Could not read trace-derived CALLS edges before the re-parse; this full "
     "rebuild continues without them. Re-ingest the trace to restore them."
@@ -498,6 +528,9 @@ TRACE_CARRY_FAILED = (
 )
 
 PRUNE_PENDING_NOT_UPDATED = "Orphan-prune pending marker not updated"
+DISPATCH_CALLER_FALLBACK = (
+    "Fast dispatch caller lookup failed; retrying the original query."
+)
 PRUNE_QUERY_FAILED = "Could not read {label} paths from the graph; skipping its prune."
 PRUNE_DELETING = "Pruning orphan {label}: {path}"
 INCREMENTAL_UNREADABLE_RETRY = (
@@ -527,14 +560,44 @@ GO_ENGINE_READ_APART = (
     "(changed or unreadable in between): their definition rows are the "
     "engine's read, and the next update reads them again"
 )
+# The JS/TS preview's fold only compares beside pass 2 (js_ts_engine.py), so
+# an extension without it, or a fold that raises, leaves the update Python's.
+JS_TS_PREVIEW_FOLD_MISSING = (
+    "A preview puts JavaScript, TypeScript and TSX on the Rust engine, but this "
+    "cgr-graph-rs holds no JS/TS fold: the update goes on without the engine's "
+    "comparison. Rebuild the extension from this checkout."
+)
+JS_TS_PREVIEW_FOLD_FAILED = (
+    "The Rust engine's JS/TS fold failed ({error}): the update goes on without "
+    "the engine's comparison"
+)
+JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
+    "The Rust engine's JS/TS definition rows replaced Python's: {files} files, "
+    "{nodes} definitions, {relationships} relationships"
+)
+JS_TS_ENGINE_EXPORTS_HANDED_BACK = (
+    "The Rust engine's JS/TS export tables replaced Python's: {modules} modules"
+)
+JS_TS_RESOLUTION_READ_CHANGED = (
+    "{count} manifest(s) or tsconfig(s) JS/TS module resolution read changed "
+    "since the walk hashed them (first: {path}): the run's JS/TS files are "
+    "read again by the next run"
+)
+JS_TS_ENGINE_ROWS_KEPT = (
+    "The Rust engine did not read {count} JS/TS file(s) as the run did "
+    "(changed or unreadable in between, or read otherwise): every JS/TS "
+    "file keeps pass 2's definition rows and facts"
+)
+JS_TS_ENGINE_IMPORTS_KEPT = (
+    "The Rust engine resolved the imports of {count} JS/TS file(s) otherwise "
+    "than pass 2 did (a file they import moved in between): they keep pass "
+    "2's IMPORTS entries"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"
 )
 
-WEB_SEARCH_HTTP_ERROR = "Web search returned HTTP {status} for query {digest}"
-WEB_SEARCH_ERROR = "Web search failed for query {digest}: {error}"
-RESEARCH_FAILED = "Research sub-agent failed for query {digest}: {error}"
 DELOMBOK_RUN_FAILED = "delombok run failed ({error}); parsing raw source"
 JAVA_FRONTEND_BUILD_FAILED = (
     "javac frontend tool build failed ({stderr}); using tree-sitter"
@@ -543,7 +606,26 @@ JAVA_FRONTEND_RUN_FAILED = "javac frontend did not finish ({error}); using tree-
 JAVA_FRONTEND_PARSE_FAILED = (
     "javac frontend emitted unreadable output (stdout={stdout}, stderr={stderr})"
 )
+TSCONFIG_UNPARSEABLE = (
+    "Could not read {path} as JSONC; its `paths` and `baseUrl` are ignored, "
+    "so its alias imports resolve as packages"
+)
+TSCONFIG_EXTENDS_CUT = (
+    "The `extends` chain of {path} reaches more than {budget} configs through "
+    "links; the rest are not read, and every JSON file counts as one of the "
+    "configs a change to which reads the rules again"
+)
+TSCONFIG_EXTENDS_UNPROVEN = (
+    "The `extends` chain of {path} names a config again through a folder link "
+    "back into a folder above it, and names a base above the repository root, "
+    "which that longer spelling may reach inside it; the configs it would name "
+    "are not read, and every JSON file counts as one of the configs a change "
+    "to which reads the rules again"
+)
 
+SCALA_SEMANTICDB_FAILED = (
+    "Cannot read Scala SemanticDB input {path}. Skipping it ({error})."
+)
 RUST_SCIP_FAILED = "Rust SCIP failed for {path}, using tree-sitter: {error}"
 PHP_FRONTEND_FAILED = "PHP {mode} returned no usable facts: {error}"
 
@@ -576,3 +658,7 @@ PASS_2_FILES = (
 PASS_3_CALLS = "--- Pass 3: Processing Function Calls from AST Cache ---"
 CLASS_PASS_4 = "--- Pass 4: Processing Method Override Relationships ---"
 PASS_5_EMBEDDINGS = "--- Pass 5: Generating semantic embeddings ---"
+
+DEPLOYED_CLIENT_URLS = (
+    "Resolved {} client request URLs to endpoints ({} exact hosts, {} heuristic)"
+)

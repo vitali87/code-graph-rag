@@ -1,5 +1,6 @@
 from .module_paths import (
     discover_go_module_paths,
+    module_folder_kept,
     read_package_clause,
     resolve_go_import_path,
 )
@@ -19,6 +20,7 @@ __all__ = [
     "extract_receiver_type_name",
     "extract_return_type_name",
     "is_receiver_method",
+    "module_folder_kept",
     "package_level_definitions",
     "read_package_clause",
     "resolve_go_import_path",

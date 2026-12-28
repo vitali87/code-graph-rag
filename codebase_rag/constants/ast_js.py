@@ -30,12 +30,17 @@ TS_LOCALS_PATTERN = """
 # `module.exports.x()`, prototype-pattern `this`): only these bind a dotted call
 # to a same-module free function; `view.render()` is an instance call.
 JS_MODULE_RECEIVERS = frozenset({"exports", "module", "this"})
+JS_NEW_KEYWORD = "new"
 # `this.` receiver prefix of a call name; a prototype-assigned function
 # (`Date.prototype.strftime`) dispatches such calls to a sibling method of
 # the same prototype target before the module-receiver fallback applies.
 JS_THIS_CALL_PREFIX = "this."
 
 JS_TS_PARENT_REF_TYPES = (TS_IDENTIFIER, TS_MEMBER_EXPRESSION)
+# TypeScript's CommonJS export (`export = value`) is an export_statement whose
+# token after `export` is `=`.
+TS_EXPORT_ASSIGNMENT_TOKEN = "="
+IMPORT_EXPORT_ASSIGNMENT_SUFFIX = ".="
 # A type-only export (`export type { T }`, `export interface I`) is erased at
 # runtime, so it says nothing about the module's value exports.
 TS_TYPE_ONLY_TOKEN = "type"
@@ -187,7 +192,6 @@ JS_PROTOTYPE_INHERITANCE_QUERY = """
 ] @prototype_link
 """
 
-
 # JS/TS control-flow node types + fields for the path-sensitive taint walk
 # (issue #714 follow-up). Each if/else, loop, and try branch is evaluated against
 # a COPY of the incoming taint state and unioned at the merge, so taint surviving
@@ -212,9 +216,13 @@ JS_AWAIT_IDENTIFIER = "await"
 TS_JS_AWAIT_EXPRESSION = "await_expression"
 TS_JS_UNARY_EXPRESSION = "unary_expression"
 TS_JS_PREFIXED_CALLEES = frozenset({TS_JS_AWAIT_EXPRESSION, TS_JS_UNARY_EXPRESSION})
+JS_OPERATOR_LOGICAL_AND = "&&"
+JS_OPERATOR_LOGICAL_OR = "||"
 # Short-circuit operators whose result IS one of the operands, so a
 # bind through them unions both operands' taints.
-JS_SHORT_CIRCUIT_OPERATORS: frozenset[str] = frozenset({"||", "??", "&&"})
+JS_SHORT_CIRCUIT_OPERATORS: frozenset[str] = frozenset(
+    {JS_OPERATOR_LOGICAL_OR, "??", JS_OPERATOR_LOGICAL_AND}
+)
 # The computed-name leaf prefix of a well-known-symbol class member
 # (`[Symbol.iterator]`, `[Symbol.toStringTag]`) as the definition pass
 # registers it; user symbol keys register without the `Symbol.` path.
@@ -417,4 +425,4 @@ JS_INERT_VALUE_TYPES = JS_LITERAL_VALUE_TYPES | {
     TS_JS_UPDATE_EXPRESSION,
 }
 # The binary operators that yield one of their operands, not a primitive.
-JS_OPERAND_OPERATORS = frozenset({"&&", "||", "??"})
+JS_OPERAND_OPERATORS = JS_SHORT_CIRCUIT_OPERATORS

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 from tree_sitter import Node
 
 from ... import constants as cs
 from ..utils import safe_decode_text as _text
-from .flow_bindings import BindingKind, FlowBindings
-from .utils import reduce_optional_annotation
-from .variable_analyzer import _container_element_type, _split_top_level
+from .flow_bindings import ENTRY, Binding, BindingKind, FlowBindings
+from .module_vars import Holds, ModuleName
+from .utils import binds_around_call, reduce_optional_annotation
+from .variable_analyzer import _split_top_level
+
+# How many plain copies (`rows = items`) a container is followed through.
+_MAX_COPIES = 8
 
 
 def _type_name(text: str | None) -> str | None:
@@ -30,17 +34,8 @@ def _arguments(call: Node) -> list[Node]:
     return node.named_children if node else []
 
 
-def _mapping(annotation: str) -> tuple[str, str] | None:
-    base, _, args = annotation.partition(cs.PY_ANNOTATION_ARGS_OPEN)
-    name = base.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-    if name not in cs.PY_MAPPING_ANNOTATIONS or not args.endswith("]"):
-        return None
-    parts = _split_top_level(args[:-1], cs.CHAR_COMMA)
-    return (parts[0].strip(), parts[1].strip()) if len(parts) == 2 else None
-
-
-def _annotation(expr: Node | None, types: Mapping[str, str]) -> str:
-    return types.get(_text(expr) or "", "")
+def _root_name(expr: Node) -> str:
+    return (_text(expr) or "").partition(cs.SEPARATOR_DOT)[0]
 
 
 def _target_index(target: Node, name: str) -> int | None:
@@ -56,48 +51,165 @@ def _target_index(target: Node, name: str) -> int | None:
     return None
 
 
+def _written_annotation(value: Node) -> str:
+    """The annotation of the assignment that gives a name this value."""
+    parent = value.parent
+    if parent is None or parent.type != cs.TS_PY_ASSIGNMENT:
+        return ""
+    return (_text(parent.child_by_field_name(cs.TS_FIELD_TYPE)) or "").strip()
+
+
+def needs_flow(caller: Node, imports: Mapping[str, str]) -> bool:
+    """Whether a caller's text holds anything that can type a local receiver.
+
+    Avoids a flow walk for ordinary attribute calls. An alias can hide the
+    spelling of cast but always has an import entry.
+    """
+    source = _text(caller) or ""
+    return any(
+        marker in source
+        for marker in (
+            cs.PY_ANNOTATION_ARGS_OPEN,
+            cs.PY_BUILTIN_ISINSTANCE,
+            cs.PY_BUILTIN_ENUMERATE,
+            cs.PY_BUILTIN_ZIP,
+            cs.PY_BUILTIN_NEXT,
+            cs.PY_MAPPING_ITEMS,
+            cs.PY_MAPPING_VALUES,
+        )
+    ) or any(
+        value in cs.PY_CAST_FUNCTIONS
+        or (value in cs.PY_CAST_MODULES and cs.PY_CAST_NAME in source)
+        for value in imports.values()
+    )
+
+
+class _Site(NamedTuple):
+    """Where an expression is read: the locals' types, and the comprehension
+    clauses and lambdas around it."""
+
+    types: Mapping[str, str]
+    binders: tuple[Node, ...]
+
+    def rebinds(self, name: str) -> bool:
+        return any(binds_around_call(binder, name) for binder in self.binders)
+
+
 class ReceiverTypes(NamedTuple):
     imports: Mapping[str, str]
+    # The names the caller binds itself, its parameters included.
     shadowed: frozenset[str]
+    params: frozenset[str]
+    # What each name the module binds holds, and the functions and classes
+    # the module defines under a builtin's name.
+    module_names: Mapping[str, ModuleName]
     needs_flow: bool
-
-    @classmethod
-    def for_caller(
-        cls, caller: Node, imports: Mapping[str, str], shadowed: frozenset[str]
-    ) -> ReceiverTypes:
-        # Avoid a flow walk just for ordinary attribute calls. An alias can
-        # hide the spelling of cast but always has an import entry.
-        source = _text(caller) or ""
-        needs_flow = any(
-            marker in source
-            for marker in (
-                cs.PY_ANNOTATION_ARGS_OPEN,
-                cs.PY_BUILTIN_ISINSTANCE,
-                cs.PY_BUILTIN_ENUMERATE,
-                cs.PY_BUILTIN_ZIP,
-                cs.PY_BUILTIN_NEXT,
-                cs.PY_MAPPING_ITEMS,
-                cs.PY_MAPPING_VALUES,
-            )
-        ) or any(
-            value in cs.PY_CAST_FUNCTIONS
-            or (value in cs.PY_CAST_MODULES and cs.PY_CAST_NAME in source)
-            for value in imports.values()
-        )
-        return cls(imports, shadowed, needs_flow)
+    flow: Callable[[], FlowBindings]
+    # The type one binding of a local gives it.
+    binding_type: Callable[[Binding, str, Mapping[str, str]], str | None]
+    # What a standard container's annotation says it iterates, and whether
+    # an annotation's head names a standard container at all.
+    element_type: Callable[[str], str | None]
+    is_standard: Callable[[str], bool]
 
     def _builtin(self, name: str) -> bool:
-        return name not in self.shadowed and name not in self.imports
+        return not (
+            name in self.shadowed or name in self.imports or name in self.module_names
+        )
 
-    def _element(self, expr: Node, types: Mapping[str, str]) -> str | None:
-        annotation = _annotation(expr, types)
-        if pair := _mapping(annotation):
+    def _imported(self, name: str) -> str | None:
+        """What an import binds `name` to, unless the caller or the module
+        gives the name another value."""
+        if name in self.shadowed:
+            return None
+        held = self.module_names.get(name)
+        if held is not None and held.holds is not Holds.IMPORT:
+            return None
+        return self.imports.get(name)
+
+    def _class_name(self, expr: Node) -> str | None:
+        """The class a test or cast names, if the name still means it here."""
+        name = _type_name(_text(expr))
+        if not name:
+            return None
+        head = name.partition(cs.SEPARATOR_DOT)[0]
+        held = self.module_names.get(head)
+        if head in self.shadowed or (held and held.holds is Holds.UNKNOWN):
+            return None
+        return name
+
+    def replaced(self, written: str, binders: tuple[Node, ...]) -> bool:
+        """Whether the container `written` starts with a name that holds
+        another value on some path, so its one type for the whole caller may
+        not be the one a read sees."""
+        root = written.partition(cs.SEPARATOR_DOT)[0]
+        if _Site({}, binders).rebinds(root):
+            return True
+        flow = self.flow()
+        return root in flow.rebound or (root in self.params and root in flow.tracked)
+
+    # Containers -----------------------------------------------------------
+
+    def _container(self, expr: Node | None, site: _Site, copies: int = 0) -> str:
+        """The annotation a container has where `expr` reads it."""
+        if expr is None or not (name := _text(expr)):
+            return ""
+        if site.rebinds(_root_name(expr)):
+            return ""
+        if expr.type != cs.TS_PY_IDENTIFIER:
+            rebound = _root_name(expr) in self.flow().rebound
+            return "" if rebound else site.types.get(name, "")
+        if name not in self.flow().tracked:
+            return site.types.get(name, "")
+        bindings = self.flow().reads(expr)
+        if bindings and name not in self.params and len(bindings) > 1:
+            # A local read before it is bound raises: no value reaches it.
+            bindings -= {ENTRY}
+        held = {
+            self._bound_container(binding, name, site, copies)
+            for binding in bindings or ()
+        }
+        return held.pop() if len(held) == 1 else ""
+
+    def _bound_container(
+        self, binding: Binding, name: str, site: _Site, copies: int
+    ) -> str:
+        value = binding.value if binding.kind == BindingKind.ASSIGN else None
+        if value is not None:
+            if annotation := _written_annotation(value):
+                return annotation
+            if value.type == cs.TS_PY_IDENTIFIER:
+                if copies >= _MAX_COPIES:
+                    return ""
+                return self._container(value, site, copies + 1)
+        if name not in self.flow().rebound and name not in self.params:
+            # One binding: the map's passes typed the local from it.
+            return site.types.get(name, "")
+        return self.binding_type(binding, name, site.types) or ""
+
+    def _mapping(self, expr: Node | None, site: _Site) -> tuple[str, str] | None:
+        """The key and value types of a standard mapping."""
+        annotation = self._container(expr, site)
+        base, _, args = annotation.partition(cs.PY_ANNOTATION_ARGS_OPEN)
+        name = base.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        if (
+            name not in cs.PY_MAPPING_ANNOTATIONS
+            or not args.endswith(cs.PY_ANNOTATION_ARGS_CLOSE)
+            or not self.is_standard(base)
+        ):
+            return None
+        parts = _split_top_level(args[:-1], cs.CHAR_COMMA)
+        return (parts[0].strip(), parts[1].strip()) if len(parts) == 2 else None
+
+    def _element(self, expr: Node, site: _Site) -> str | None:
+        if pair := self._mapping(expr, site):
             return _type_name(pair[0])
-        return _container_element_type(annotation)
+        return self.element_type(self._container(expr, site))
 
-    def _iteration(
-        self, clause: Node, name: str, types: Mapping[str, str]
-    ) -> str | None:
+    # Loops ----------------------------------------------------------------
+
+    def _iteration(self, clause: Node, name: str, site: _Site) -> str | None:
+        """What a `for` clause over a call gives the target `name`."""
         target = clause.child_by_field_name(cs.TS_FIELD_LEFT)
         source = clause.child_by_field_name(cs.TS_FIELD_RIGHT)
         if target is None or source is None or source.type != cs.TS_PY_CALL:
@@ -106,20 +218,28 @@ class ReceiverTypes(NamedTuple):
         func = source.child_by_field_name(cs.FIELD_FUNCTION)
         if index is None or func is None:
             return None
-        args = _arguments(source)
         if func.type == cs.TS_PY_ATTRIBUTE:
-            if args or not (
-                pair := _mapping(
-                    _annotation(func.child_by_field_name(cs.FIELD_OBJECT), types)
-                )
-            ):
-                return None
-            method = _text(func.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE))
-            if method == cs.PY_MAPPING_VALUES and target.type == cs.TS_PY_IDENTIFIER:
-                return _type_name(pair[1])
-            if method == cs.PY_MAPPING_ITEMS and target.named_child_count == 2:
-                return _type_name(pair[index])
+            return self._mapping_view(func, target, index, _arguments(source), site)
+        return self._builtin_view(func, target, index, _arguments(source), site)
+
+    def _mapping_view(
+        self, func: Node, target: Node, index: int, args: list[Node], site: _Site
+    ) -> str | None:
+        """`for value in m.values()`, `for key, value in m.items()`."""
+        method = _text(func.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE))
+        if method == cs.PY_MAPPING_VALUES:
+            index, fits = 1, target.type == cs.TS_PY_IDENTIFIER
+        else:
+            fits = method == cs.PY_MAPPING_ITEMS and target.named_child_count == 2
+        if args or not fits:
             return None
+        pair = self._mapping(func.child_by_field_name(cs.FIELD_OBJECT), site)
+        return _type_name(pair[index]) if pair else None
+
+    def _builtin_view(
+        self, func: Node, target: Node, index: int, args: list[Node], site: _Site
+    ) -> str | None:
+        """`for i, item in enumerate(items)`, `for a, b in zip(xs, ys)`."""
         callee = _text(func)
         if (
             not callee
@@ -128,53 +248,85 @@ class ReceiverTypes(NamedTuple):
         ):
             return None
         if callee == cs.PY_BUILTIN_ENUMERATE and args and target.named_child_count == 2:
-            return cs.PY_TYPE_INT if index == 0 else self._element(args[0], types)
+            return cs.PY_TYPE_INT if index == 0 else self._element(args[0], site)
         if callee == cs.PY_BUILTIN_ZIP:
             values = [arg for arg in args if arg.type != cs.TS_PY_KEYWORD_ARGUMENT]
             if len(values) == target.named_child_count:
-                return self._element(values[index], types)
+                return self._element(values[index], site)
         return None
 
-    def _expression(self, value: Node, types: Mapping[str, str]) -> str | None:
+    # Values ---------------------------------------------------------------
+
+    def _expression(self, value: Node, site: _Site) -> str | None:
         if value.type == cs.TS_PY_SUBSCRIPT:
-            if value.named_child_count != 2 or any(
-                child.type == cs.TS_PY_SLICE for child in value.named_children
-            ):
-                return None
-            annotation = _annotation(value.child_by_field_name(cs.FIELD_VALUE), types)
-            if pair := _mapping(annotation):
-                return _type_name(pair[1])
-            base = annotation.partition(cs.PY_ANNOTATION_ARGS_OPEN)[0]
-            if base.rsplit(cs.SEPARATOR_DOT, 1)[-1] in cs.PY_INDEXABLE_ANNOTATIONS:
-                return _container_element_type(annotation)
-            return None
+            return self._item(value, site)
         if value.type != cs.TS_PY_CALL:
             return None
-        name = _text(value.child_by_field_name(cs.FIELD_FUNCTION))
-        if not name:
+        return self._cast(value) or self._next_element(value, site)
+
+    def _item(self, subscript: Node, site: _Site) -> str | None:
+        """`items[0]`, `by_name[key]`."""
+        if subscript.named_child_count != 2 or any(
+            child.type == cs.TS_PY_SLICE for child in subscript.named_children
+        ):
             return None
+        container = subscript.child_by_field_name(cs.FIELD_VALUE)
+        if pair := self._mapping(container, site):
+            return _type_name(pair[1])
+        annotation = self._container(container, site)
+        base = annotation.partition(cs.PY_ANNOTATION_ARGS_OPEN)[0]
+        if base.rsplit(cs.SEPARATOR_DOT, 1)[-1] in cs.PY_INDEXABLE_ANNOTATIONS:
+            return self.element_type(annotation)
+        return None
+
+    def _cast(self, call: Node) -> str | None:
+        """`cast(Store, value)`, under whatever name the module imports it."""
+        name = _text(call.child_by_field_name(cs.FIELD_FUNCTION)) or ""
         head, dot, tail = name.partition(cs.SEPARATOR_DOT)
-        args = _arguments(value)
-        if head in self.shadowed or not args:
+        imported = self._imported(head)
+        args = _arguments(call)
+        if (
+            not imported
+            or f"{imported}{dot}{tail}" not in cs.PY_CAST_FUNCTIONS
+            or len(args) != 2
+        ):
             return None
-        imported = self.imports.get(head)
+        return self._class_name(args[0])
+
+    def _next_element(self, call: Node, site: _Site) -> str | None:
+        """`next(iter(items))`."""
+        for builtin in (cs.PY_BUILTIN_NEXT, cs.PY_BUILTIN_ITER):
+            if (
+                call.type != cs.TS_PY_CALL
+                or _text(call.child_by_field_name(cs.FIELD_FUNCTION)) != builtin
+                or not self._builtin(builtin)
+                or len(args := _arguments(call)) != 1
+            ):
+                return None
+            call = args[0]
+        return self._element(call, site)
+
+    def _bound(
+        self, bindings: frozenset[Binding], name: str, site: _Site
+    ) -> str | None:
+        """What the bindings that reach a call through a local make it."""
+        guards = {binding.narrowed for binding in bindings}
         if (
-            imported
-            and imported + dot + tail in cs.PY_CAST_FUNCTIONS
-            and len(args) == 2
+            len(guards) == 1
+            and (guard := next(iter(guards))) is not None
+            and self._builtin(cs.PY_BUILTIN_ISINSTANCE)
+            and (tested := self._class_name(guard))
         ):
-            return _type_name(_text(args[0]))
-        if (
-            name == cs.PY_BUILTIN_NEXT
-            and self._builtin(name)
-            and len(args) == 1
-            and args[0].type == cs.TS_PY_CALL
-            and _text(args[0].child_by_field_name(cs.FIELD_FUNCTION))
-            == cs.PY_BUILTIN_ITER
-            and self._builtin(cs.PY_BUILTIN_ITER)
-            and len(inner := _arguments(args[0])) == 1
-        ):
-            return self._element(inner[0], types)
+            return tested
+        if len(bindings) != 1:
+            return None
+        binding = next(iter(bindings))
+        if binding.value is None:
+            return None
+        if binding.kind == BindingKind.OPAQUE:
+            return self._iteration(binding.value, name, site)
+        if binding.kind == BindingKind.ASSIGN:
+            return self._expression(binding.value, site)
         return None
 
     def at(
@@ -182,37 +334,21 @@ class ReceiverTypes(NamedTuple):
         call: Node,
         receiver: Node,
         types: Mapping[str, str],
-        flow: FlowBindings | None,
+        binders: tuple[Node, ...],
     ) -> str | None:
+        """The type of `receiver` at `call`, None when nothing here gives it
+        one. `binders`: the comprehension clauses and lambdas around the call,
+        outermost first."""
         if receiver.type != cs.TS_PY_IDENTIFIER:
-            return self._expression(receiver, types)
-        if not flow or not (name := _text(receiver)):
+            return self._expression(receiver, _Site(types, binders))
+        if not self.needs_flow or not (name := _text(receiver)):
             return None
-        bindings = flow.at(call)
-        if not bindings:
-            parent = call.parent
-            while parent is not None and parent.type not in cs.PY_NESTED_SCOPE_TYPES:
-                if parent.type in cs.PY_COMPREHENSION_TYPES:
-                    for clause in parent.named_children:
-                        if clause.type == cs.TS_PY_FOR_IN_CLAUSE:
-                            if item := self._iteration(clause, name, types):
-                                return item
-                parent = parent.parent
-            return None
-        guards = {binding.narrowed for binding in bindings}
-        if (
-            len(guards) == 1
-            and (guard := next(iter(guards))) is not None
-            and self._builtin(cs.PY_BUILTIN_ISINSTANCE)
-        ):
-            return _type_name(_text(guard))
-        if len(bindings) != 1:
-            return None
-        binding = next(iter(bindings))
-        if binding.value is None:
-            return None
-        if binding.kind == BindingKind.OPAQUE:
-            return self._iteration(binding.value, name, types)
-        if binding.kind == BindingKind.ASSIGN:
-            return self._expression(binding.value, types)
+        for position in range(len(binders) - 1, -1, -1):
+            # The innermost clause or lambda that binds the name decides it.
+            if binds_around_call(binder := binders[position], name):
+                if binder.type == cs.TS_PY_LAMBDA:
+                    return None
+                return self._iteration(binder, name, _Site(types, binders[:position]))
+        if bindings := self.flow().at(call):
+            return self._bound(bindings, name, _Site(types, binders))
         return None

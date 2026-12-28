@@ -54,8 +54,6 @@ def _temp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def sync() -> Generator[MagicMock, None, None]:
     with (
         patch("codebase_rag.cli.connect_memgraph") as connect,
-        patch("codebase_rag.cli._update_and_validate_models"),
-        patch("codebase_rag.cli.main_single_query"),
         patch("codebase_rag.cli._run_graph_sync") as run_graph_sync,
     ):
         connect.return_value.__enter__ = MagicMock(return_value=MagicMock())
@@ -81,14 +79,12 @@ def test_project_name_validation_and_cli_refusal(
     for ok in ("acme", "acme_web", "my-repo__4bd9a922"):
         assert project_name_error(ok) is None
 
-    for extra in (
-        ("--update-graph", "--project-name", "acme.web"),
-        ("--project-name", "acme.web", "--ask-agent", "hi"),
-    ):
-        res = runner.invoke(app, _start(tmp_path, *extra))
-        assert res.exit_code == 2, res.output
-        assert "acme_web" in res.output, res.output
-        sync.assert_not_called()
+    res = runner.invoke(
+        app, _start(tmp_path, "--update-graph", "--project-name", "acme.web")
+    )
+    assert res.exit_code == 2, res.output
+    assert "acme_web" in res.output, res.output
+    sync.assert_not_called()
 
     for name in ("acme", "acme_web", "acme-web", "Acme2"):
         res = runner.invoke(
@@ -132,7 +128,7 @@ def test_workspace_refuses_dotted_project_names_and_syncs_plain(
         ],
     )
     legacy_res = runner.invoke(
-        app, _start(plain, "--workspace", "legacy", "--ask-agent", "hi")
+        app, _start(plain, "--workspace", "legacy", "--update-graph")
     )
     assert legacy_res.exit_code == 1
     assert "acme.web" in legacy_res.output
@@ -142,9 +138,7 @@ def test_workspace_refuses_dotted_project_names_and_syncs_plain(
     create_workspace("clean")
     add_repo("clean", str(plain), project_name="acme")
     add_repo("clean", str(dotted), project_name="acme_web")
-    ok_res = runner.invoke(
-        app, _start(plain, "--workspace", "clean", "--ask-agent", "hi")
-    )
+    ok_res = runner.invoke(app, _start(plain, "--workspace", "clean", "--update-graph"))
     assert ok_res.exit_code == 0, ok_res.output
     assert sync.call_count == 2
 

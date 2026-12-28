@@ -134,13 +134,15 @@ class NamePartners:
     def to_probe(self, keys: Iterable[str], reparsed: Collection[str]) -> list[str]:
         """The files at `keys` with a stored name of a walked file outside
         `reparsed` under their module: only there can a name one of theirs
-        takes be held."""
+        takes be held. A Rust file is probed whatever its module holds: its
+        `impl other::Type` blocks name methods under that type's module."""
         by_natural = self._index()
         skip = frozenset(reparsed)
         return [
             key
             for key in keys
-            if any(
+            if key.endswith(cs.EXT_RS)
+            or any(
                 by_natural[natural] - skip
                 for natural in _under(
                     self._naturals,
@@ -172,6 +174,25 @@ class NamePartners:
         for natural in taken:
             self._pair(set(probed), by_natural.get(natural, set()) - skip, found)
         return found
+
+    def among(self, keys: Collection[str]) -> set[str]:
+        """The files at `keys` with a stored definition sharing its natural
+        name with a stored definition of another file at `keys`.
+
+        Both sides of such a pair re-parse, whichever rule brought each in:
+        a waiter or a dependent is not `touched`, so `partners` never pairs
+        it, yet the one parsed first must not meet the other's old name.
+        """
+        by_natural = self._index()
+        within = frozenset(keys)
+        return {
+            key
+            for key in within
+            if any(
+                len(by_natural.get(natural, set()) & within) > 1
+                for natural in self._naturals_by_path.get(key, ())
+            )
+        }
 
     def _pair(self, sources: set[str], partners: set[str], found: set[str]) -> None:
         if partners:

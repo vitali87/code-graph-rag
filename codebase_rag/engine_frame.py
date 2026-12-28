@@ -336,7 +336,7 @@ type RawGoCaller = tuple[
 # One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
 # fields in order, its callers raw, then the md5 of the bytes it read.
 type RawGoFileCalls = tuple[
-    str, str, list[GoCallRow], list[str], list[RawGoCaller], str | None
+    str, str, Sequence[GoCallRow], list[str], list[RawGoCaller], str | None
 ]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
@@ -363,7 +363,7 @@ type RawGoDefinitionLink = tuple[
 # A Go file's rows: its path from the root, its node rows, then its
 # relationship rows.
 type RawGoDefinitionRows = tuple[
-    str, list[RawGoDefinitionRow], list[RawGoDefinitionLink]
+    str, Sequence[RawGoDefinitionRow], Sequence[RawGoDefinitionLink]
 ]
 # An annotation's span as a `GoIndexHandle` hands it back: its masked text,
 # its row from 0 and its byte column (`AnnotationSpan`).
@@ -426,6 +426,105 @@ type RawGoLink = tuple[
     list[tuple[str, list[str]]],
     list[tuple[str, list[tuple[str, list[str]]]]],
     list[tuple[str, list[str]]],
+]
+
+
+# `Engine.js_ts_read`: for each file it read, its path from the root, the md5
+# of the bytes read, its rows `(label, qualified name, properties)`, the
+# module extras' tables `(direct export, load calls, default export)` and
+# each class's parents `(name, label, append, extends, implements)`, each
+# parent `(as written, site, what the module's imports bind it to)`.
+type RawSite = tuple[int, int, int, int]
+type RawJsTsExtras = tuple[str | None, list[tuple[str, str]], str | None]
+type RawJsTsParent = tuple[str, RawSite, str | None]
+type RawJsTsClass = tuple[str, str, bool, list[RawJsTsParent], list[RawJsTsParent]]
+# A module's import tables: the map, each binding's site `(local, site,
+# alias, imported)`, the bare and package imports, the locals destructured
+# from a module's object, the imports that bind no local name `(target, site,
+# alias, imported)`, the unresolved specifiers and the missing patterns'
+# edges.
+type RawJsTsImports = tuple[
+    list[tuple[str, str]],
+    list[tuple[str, RawSite, str | None, str | None]],
+    list[str],
+    list[str],
+    list[str],
+    list[tuple[str, RawSite, str | None, str | None]],
+    list[str],
+    list[str],
+]
+type RawJsTsFile = tuple[
+    str,
+    str,
+    list[RawGoDefinitionRow],
+    RawJsTsExtras,
+    list[RawJsTsClass],
+    RawJsTsImports | None,
+]
+# `Engine.js_ts_index`: each JS/TS file the fold registered `(module, file
+# as js_ts_read gives it, [(extends, implements)], [(name, binding, kind)],
+# [Symbol constant], folded overload starts or None, read again)`; each
+# registration `(qn, natural, label, name, line, column, entry's label)`,
+# the label None for a name another language holds; a name another language
+# holds under a JS/TS module's `(name, natural, line, column, origin,
+# label)`; another language's definition a base may name
+# `(name, label, walk index of its file, [simple names])`.
+type RawJsTsFolded = tuple[
+    str,
+    RawJsTsFile,
+    list[tuple[list[str], list[str]]],
+    list[tuple[str, str, str]],
+    list[str],
+    list[int] | None,
+    bool,
+]
+type RawJsTsDefinition = tuple[str, str, str, str, int, int, str | None]
+type RawJsTsHeldName = tuple[str, str, int, int, str | None, str | None]
+type RawJsTsOther = tuple[str, str, int, list[str]]
+# An IMPORTS entry a JS/TS file's pass 2 queues: its target, and the site of
+# the binding or side-effect import that wrote it, `(span, alias, imported
+# name)`, or None for one that records none.
+type RawJsTsImport = tuple[str, tuple[RawSite, str | None, str | None] | None]
+# What a JS/TS file's pass 2 queues for after stage 6: its language and
+# module, its type facts, its parameters' and fields' types, and its IMPORTS
+# entries, each as a Go file's are.
+type RawJsTsPending = tuple[
+    str,
+    str,
+    list[RawGoTypeFact],
+    list[RawGoMemberType],
+    list[RawGoMemberType],
+    list[RawJsTsImport],
+]
+# A JS/TS file's rows: its path from the root, its node rows, the nodes
+# pass 2 writes again, then its relationship rows, and what its pass 2
+# queues for after stage 6.
+type RawJsTsDefinitionRows = tuple[
+    str,
+    list[RawGoDefinitionRow],
+    list[RawGoDefinitionRow],
+    list[RawGoDefinitionLink],
+    RawJsTsPending,
+]
+type RawJsTsIndex = tuple[
+    list[tuple[str, str, str]],
+    list[RawJsTsFolded],
+    list[RawJsTsDefinition],
+    list[tuple[str, list[str]]],
+    list[tuple[str, list[str]]],
+    str | None,
+    list[str],
+    list[RawJsTsDefinitionRows] | None,
+    list[tuple[str, str | None]],
+]
+# `Engine.js_ts_resolve`: each request's `(module or external name, is a
+# package, names no file, names a folder holding only an index)`, the
+# resolution's `js_package` and `js_tsconfig` lines, and each manifest and
+# tsconfig read `(path from the root, md5 or None)`.
+type RawJsTsResolution = tuple[
+    list[tuple[str, bool, bool, bool]],
+    list[str],
+    list[tuple[str, str | None]],
 ]
 
 
@@ -669,6 +768,69 @@ class Engine(Protocol):
         constant_limit: int | None = None,
     ) -> GoReadHandle: ...
 
+    # JavaScript, TypeScript and TSX (phase 4, step 4a; js_ts_engine.py):
+    # each file `(path from the root, language, module name)` read under
+    # `root` and summarised as pass 2 registers it; None for one it could
+    # not read or parse. `JS_TS_DEFINITION_NAMES` holds the graph's names
+    # its rows carry beyond Go's and each language's highlights query.
+    JS_TS_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[tuple[str, str]]]
+    JS_TS_QUERIES: list[tuple[str, str]]
+    JS_TS_NODE_KINDS: list[str]
+    JS_TS_TOKENS: list[str]
+    JS_TS_FIELDS: list[str]
+    # The constants module resolution holds a copy of (js_ts_engine.py).
+    JS_TS_RESOLUTION_NAMES: list[tuple[str, list[str]]]
+
+    def js_ts_read(
+        self,
+        root: Path,
+        claims: Sequence[tuple[str, str, str]],
+        rules: TreeRules,
+        project_name: str | None = None,
+    ) -> list[RawJsTsFile | None]: ...
+
+    # The fold (js_ts_engine.py): every file of a run `(walk index, path,
+    # language)` named as `module_plan` names it, each JS/TS one read, its
+    # specifiers resolved by the engine's module resolution, registered in
+    # walk order around `held`, its bases searched with `others`' answers,
+    # and the project index hand-off's JS/TS sections; with `rows_paths`,
+    # those files' definition rows, their Modules contained by the
+    # structure map `elements`, their members those of the capture groups
+    # `parameters`, `fields` and `variants` name, and what their pass 2
+    # queues for after stage 6; without `index`, stage 6 names no deferred
+    # base, and no parents or index text come back.
+    # Protocol stub mirroring Engine::js_ts_index in rust/cgr_graph_rs (python:S107 accepted).
+    def js_ts_index(
+        self,  # NOSONAR
+        root: Path,
+        project_name: str,
+        naming: ModuleNaming,
+        claims: Sequence[ModuleClaim],
+        dot_suffix: bool,
+        exclude: Iterable[str] | None,
+        unignore: Iterable[str] | None,
+        held: Sequence[RawJsTsHeldName],
+        rules: TreeRules,
+        others: Callable[[list[str]], list[RawJsTsOther]],
+        rows_paths: Sequence[str] | None = None,
+        elements: Sequence[tuple[str, str | None]] | None = None,
+        case_table: Sequence[tuple[str, str]] | None = None,
+        parameters: bool = False,
+        fields: bool = False,
+        variants: bool = False,
+        index: bool = True,
+    ) -> RawJsTsIndex: ...
+
+    # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
+    # specifier, require)` resolved against the manifests and tsconfigs
+    # under `root`.
+    def js_ts_resolve(
+        self,
+        root: Path,
+        project_name: str,
+        requests: Sequence[tuple[str, str, bool]],
+    ) -> RawJsTsResolution: ...
+
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,
     # given each Go module's imports and every definition directly under a
@@ -700,7 +862,7 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
-    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str], list[str]]: ...
+    ) -> tuple[list[RawGoFileCalls], Sequence[GoCallRow], list[str], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
     # files a sync re-parses beside its changed Go files and the method
@@ -1046,9 +1208,9 @@ def _frame_failed(error: BaseException) -> bool:
     a name no module exports. An interrupt, an exit or a cancelled task
     stops the run as before."""
     kind = type(error)
-    return isinstance(error, Exception) or (kind.__module__, kind.__qualname__) == (
-        "pyo3_runtime",
-        "PanicException",
+    return (
+        isinstance(error, Exception)
+        or (kind.__module__, kind.__qualname__) == cs.PYO3_PANIC_TYPE
     )
 
 

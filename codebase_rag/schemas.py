@@ -1,43 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
-
-from .types_defs import ResultRow
-
-
-class QueryGraphData(BaseModel):
-    query_used: str
-    results: list[ResultRow]
-    summary: str
-    # Set only when the request could not be served at all -- the requested
-    # scope could not be honoured, or no Cypher model is available -- so a
-    # caller can tell a refusal from a genuine empty result. Execution
-    # failures (translation, timeout, database) stay in `summary`, as they
-    # always did.
-    error: str | None = None
-
-    @field_validator("results", mode="before")
-    @classmethod
-    def _format_results(cls, v: list[ResultRow] | None) -> list[ResultRow]:
-        if not isinstance(v, list):
-            return []
-
-        clean_results: list[ResultRow] = []
-        for row in v:
-            clean_row: ResultRow = {
-                k: (
-                    val
-                    if isinstance(
-                        val, str | int | float | bool | list | dict | type(None)
-                    )
-                    else str(val)
-                )
-                for k, val in row.items()
-            }
-            clean_results.append(clean_row)
-        return clean_results
-
-    model_config = ConfigDict(extra="forbid")
+from pydantic import BaseModel, model_validator
 
 
 class CodeSnippet(BaseModel):
@@ -49,12 +12,6 @@ class CodeSnippet(BaseModel):
     docstring: str | None = None
     found: bool = True
     error_message: str | None = None
-
-
-class ShellCommandResult(BaseModel):
-    return_code: int
-    stdout: str
-    stderr: str
 
 
 class EditResult(BaseModel):

@@ -30,6 +30,7 @@ TS_RS_CLOSURE_EXPRESSION = "closure_expression"
 TS_RS_UNION_ITEM = "union_item"
 TS_RS_TYPE_PARAMETERS = "type_parameters"
 TS_RS_TYPE_PARAMETER = "type_parameter"
+TS_RS_LIFETIME_PARAMETER = "lifetime_parameter"
 # Items whose generic parameter lists and where clauses put trait bounds in
 # scope for the calls beneath them.
 RS_GENERIC_SCOPE_ITEMS = (TS_RS_FUNCTION_ITEM, TS_RS_IMPL_ITEM, TS_RS_TRAIT_ITEM)
@@ -101,6 +102,7 @@ RS_FIELD_FIELD = "field"
 TS_RS_LET_DECLARATION = "let_declaration"
 TS_RS_PARAMETER = "parameter"
 TS_RS_SELF_PARAMETER = "self_parameter"
+TS_RS_TUPLE_STRUCT_PATTERN = "tuple_struct_pattern"
 TS_RS_REFERENCE_PATTERN = "reference_pattern"
 TS_RS_REF_PATTERN = "ref_pattern"
 TS_RS_MUT_PATTERN = "mut_pattern"
@@ -127,6 +129,9 @@ TS_RS_LET_CHAIN = "let_chain"
 # `&s` / `&mut s`: a borrow is value-preserving, unwrapped by the lean flow
 # walk so the referent's taint carries through (issue #714).
 TS_RS_REFERENCE_EXPRESSION = "reference_expression"
+TS_RS_FOR_EXPRESSION = "for_expression"
+TS_RS_LET_CONDITION = "let_condition"
+TS_RS_TYPE_BINDING = "type_binding"
 # A Rust call node whose callee is descended for chain flattening: a plain call
 # or a turbofish generic_function (`f::<T>()`).
 RS_CALL_OR_GENERIC_FN = (TS_RS_CALL_EXPRESSION, TS_GENERIC_FUNCTION)
@@ -190,12 +195,11 @@ RS_SELF_TYPE = "Self"
 # on the pointer dispatches to the inner type's method, so strip them from any
 # type name (receiver OR return) to reach the real type.
 RS_DEREF_WRAPPERS = frozenset({"Arc", "Rc", "Box", "Pin"})
-# Guard containers that do NOT deref-coerce: the inner value is only reachable
-# through a lock/borrow guard accessor. Stripped to the inner type ONLY in field
-# extraction (the field is nearly always via a lock chain, e.g.
-# `self.shared.state.lock().unwrap()`); a bare local/param/return guard type is
-# preserved so a direct wrapper call (`m.is_poisoned()`) is not mis-resolved.
+# Keep the guard container and its argument together until an accessor
+# exposes the payload. A method on the container is not a method on T.
 RS_GUARD_WRAPPERS = frozenset({"Mutex", "RwLock", "RefCell", "Cell"})
+RS_NEW_METHOD = "new"
+RS_DEFAULT_METHOD = "default"
 # Result<T>/Option<T>: stripped to their inner T only for a RETURN type (the
 # value a `?`/`.unwrap()` yields). NOT stripped for a receiver type, where a
 # method call `opt.map(..)` dispatches to Option itself.
@@ -247,14 +251,14 @@ RS_IDENTITY_METHODS = frozenset(
         "as_deref_mut",
     }
 )
-# Guard accessors: called on a guard container (Mutex/RwLock/RefCell) to obtain a
-# guard that derefs to the inner type. In a receiver chain, one immediately after
-# a guard-wrapped field unwraps the wrapper to its inner type (recorded in
-# class_field_guard_inner), the only sound unwrap point, since guard containers
-# do not deref-coerce.
-RS_GUARD_ACCESSORS = frozenset(
-    {"lock", "read", "write", "try_lock", "borrow", "borrow_mut"}
-)
+# A guard yields its payload only through an accessor it supplies. For
+# example, Borrow::borrow on a Mutex returns the mutex itself.
+RS_GUARD_METHODS = {
+    "Mutex": frozenset({"lock", "try_lock"}),
+    "RwLock": frozenset({"read", "write", "try_read", "try_write"}),
+    "RefCell": frozenset({"borrow", "borrow_mut", "try_borrow", "try_borrow_mut"}),
+}
+RS_GUARD_ACCESSORS = frozenset().union(*RS_GUARD_METHODS.values())
 
 RS_IDENTIFIER_TYPES = (TS_IDENTIFIER, TS_TYPE_IDENTIFIER)
 RS_SCOPED_TYPES = (TS_SCOPED_IDENTIFIER, TS_RS_SCOPED_TYPE_IDENTIFIER)
@@ -440,6 +444,11 @@ RS_ITER_NEUTRAL_HOPS = frozenset(
 )
 # Sequence containers whose FIRST generic argument is the element type.
 RS_ELEMENT_CONTAINERS = frozenset({"Vec", "VecDeque"})
+RS_ITER_TYPES = frozenset({"Iter", "IterMut", "IntoIter"})
+RS_ITER_TRAIT = "Iterator"
+RS_ITER_ITEM = "Item"
+RS_ITER_NEXT = "next"
+RS_PAYLOAD_VARIANTS = {"Option": "Some", "Result": "Ok"}
 TS_RS_ARRAY_TYPE = "array_type"
 
 # `self: Box<Self>`: the receiver spelt as a typed `parameter` whose pattern

@@ -399,7 +399,9 @@ fn units_and_unknown_absorb_as_pythons_do() {
         assert!(!holds_wherever(negate(tag(old)), tag(old)), "{old}");
         assert!(!holds_wherever(Expr::always(), negate(tag(old))), "{old}");
     }
-    for other in ["go1.21", "go1.0", "go1.016", "go1.+9", "go1.", "go1", "go2.1", "mine"] {
+    for other in [
+        "go1.21", "go1.0", "go1.016", "go1.+9", "go1.", "go1", "go2.1", "mine",
+    ] {
         assert!(!holds_wherever(Expr::always(), tag(other)), "{other}");
     }
     assert!(possible([tag("android"), tag("linux")]));
@@ -517,8 +519,14 @@ fn variants_are_the_files_no_build_compiles_together() {
         builds.variants(vec![(&b, "b.go"), (&a, "a.go")], "c.go"),
         Some(vec![&a, &b])
     );
-    assert_eq!(builds.variants(vec![(&a, "a.go")], "x_windows.go"), Some(vec![]));
-    assert_eq!(builds.variants(vec![(&a, "a.go"), (&c, "c.go")], "c.go"), None);
+    assert_eq!(
+        builds.variants(vec![(&a, "a.go")], "x_windows.go"),
+        Some(vec![])
+    );
+    assert_eq!(
+        builds.variants(vec![(&a, "a.go"), (&c, "c.go")], "c.go"),
+        None
+    );
     // Every build compiling c.go compiles a.go or b.go, not a.go alone.
     assert!(builds.covered("c.go", &["a.go", "b.go"]));
     assert!(!builds.covered("c.go", &["a.go"]));

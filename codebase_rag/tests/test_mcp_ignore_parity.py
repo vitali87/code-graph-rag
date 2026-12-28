@@ -38,7 +38,6 @@ def registry(repo: Path) -> MCPToolsRegistry:
     return MCPToolsRegistry(
         project_root=str(repo),
         ingestor=MagicMock(),
-        cypher_gen=MagicMock(),
     )
 
 
@@ -88,9 +87,7 @@ def test_mcp_passes_none_when_the_repo_has_no_ignore_files(
     bare = tmp_path / "bare"
     bare.mkdir()
     (bare / "app.py").write_text("def main(): pass\n", encoding="utf-8")
-    registry = MCPToolsRegistry(
-        project_root=str(bare), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(bare), ingestor=MagicMock())
     assert not load_ignore_patterns(bare).exclude
 
     with patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls:

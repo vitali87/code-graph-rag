@@ -283,6 +283,8 @@ def test_signature_change_lists_the_remote_callers_of_its_endpoint(
         FIXTURE["pkg/util.py"].replace("def helper(a):", "def helper(a, b):"),
     )
 
+    _link_remote_callers(store)
+
     def apply() -> None:
         # Re-ingesting the file rebuilds the handler, and the route
         # extractor would re-emit its EXPOSES edges with it; the fixture
@@ -459,9 +461,7 @@ def registry(
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     registry._live_updater = updater
     return root, store, registry
 
@@ -507,9 +507,7 @@ def test_a_failed_write_reingest_invalidates_the_live_graph(
 
     from codebase_rag.mcp.tools import MCPToolsRegistry
 
-    registry = MCPToolsRegistry(
-        project_root=str(temp_repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(temp_repo), ingestor=MagicMock())
     updater = MagicMock()
     updater.project_name = "proj"
     updater.reingest.side_effect = error
@@ -728,3 +726,21 @@ def test_delta_tests_reaching_walks_embedded_graph_multi_hop() -> None:
             "through": "app.pkg.svc.Svc",
         }
     ]
+
+
+def test_signature_change_keeps_callers_when_the_route_disappears(
+    indexed: tuple[Path, _StatefulIngestor, GraphUpdater],
+) -> None:
+    root, store, updater = indexed
+    _link_remote_callers(store)
+    _write(
+        root,
+        "pkg/util.py",
+        FIXTURE["pkg/util.py"].replace("def helper(a):", "def helper(a, b):"),
+    )
+    delta = _observe(root, store, updater, ["pkg/util.py"])
+    (change,) = delta["signature_changes"]
+    assert {caller["qualified_name"] for caller in change["remote_callers"]} == {
+        "client.app.call",
+        "client.rpc.hello",
+    }

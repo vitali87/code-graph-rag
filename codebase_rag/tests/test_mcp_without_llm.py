@@ -1,7 +1,8 @@
-"""`cgr mcp-server` must start without a reachable Cypher model (issue #2518)."""
+"""`cgr mcp-server` starts and serves deterministic tools with zero LLM config or SDKs (issues #2518, #3860)."""
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,23 +10,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import typer
-from pydantic_ai.exceptions import ModelAPIError
 
 from codebase_rag import cli
 from codebase_rag import constants as cs
-from codebase_rag import exceptions as ex
-from codebase_rag.config import ModelConfig
 from codebase_rag.mcp import server as srv
 from codebase_rag.mcp.tools import MCPToolsRegistry
-from codebase_rag.services import llm
 from codebase_rag.services.graph_service import MemgraphIngestor
-from codebase_rag.services.llm import CypherQueryGenerator
-from codebase_rag.tools.codebase_query import create_query_tool
 from codebase_rag.workspaces import WorkspaceConfig
 
-OLLAMA_DOWN = "Ollama server not responding"
-GENERATED_QUERY = "MATCH (f:Function) RETURN f.qualified_name AS qualified_name;"
-ROW = {"qualified_name": "proj.calc.add"}
 NO_LLM_TOOLS = (
     cs.MCPToolName.INDEX_REPOSITORY,
     cs.MCPToolName.RESOLVE,
@@ -35,17 +27,14 @@ NO_LLM_TOOLS = (
     cs.MCPToolName.TESTS_REACHING,
     cs.MCPToolName.LIST_PROJECTS,
     cs.MCPToolName.READ_FILE,
+    cs.MCPToolName.RUN_CYPHER,
 )
 
 
-def _ollama() -> ModelConfig:
-    return ModelConfig(provider="ollama", model_id="llama3.2", api_key=None)
-
-
 @contextmanager
-def _server_without_cypher_model(
+def _server_without_llm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[tuple[MCPToolsRegistry, MagicMock, MagicMock]]:
+) -> Iterator[tuple[MCPToolsRegistry, MagicMock]]:
     (tmp_path / "calc.py").write_text("def add(a, b):\n    return a + b\n")
     monkeypatch.setenv(cs.MCPEnvVar.TARGET_REPO_PATH, str(tmp_path))
     built: list[MCPToolsRegistry] = []
@@ -54,13 +43,11 @@ def _server_without_cypher_model(
     def capture(
         project_root: str,
         ingestor: MemgraphIngestor,
-        cypher_gen: CypherQueryGenerator,
         workspace: WorkspaceConfig | None = None,
     ) -> MCPToolsRegistry:
         reg = real_registry(
             project_root=project_root,
             ingestor=ingestor,
-            cypher_gen=cypher_gen,
             workspace=workspace,
         )
         built.append(reg)
@@ -68,119 +55,40 @@ def _server_without_cypher_model(
 
     ingestor = MagicMock()
     ingestor.fetch_all.return_value = []
-    ingestor.fetch_read_only.return_value = [ROW]
+    ingestor.list_projects.return_value = ["proj"]
     with (
         patch.object(srv, "setup_logging"),
-        patch.object(
-            type(srv.settings),
-            "active_orchestrator_config",
-            property(lambda _: _ollama()),
-        ),
-        patch.object(
-            type(srv.settings), "active_cypher_config", property(lambda _: _ollama())
-        ),
-        patch(
-            "codebase_rag.providers.base.check_ollama_running", return_value=False
-        ) as ollama_up,
-        patch("codebase_rag.services.llm.Agent") as agent_cls,
         patch.object(srv, "MemgraphIngestor", return_value=ingestor),
         patch.object(srv, "create_mcp_tools_registry", side_effect=capture),
     ):
-        agent_cls.return_value.run = AsyncMock(
-            return_value=MagicMock(output=GENERATED_QUERY)
-        )
         server, _ = srv.create_server()
         assert server is not None
-        yield built[0], ingestor, ollama_up
+        yield built[0], ingestor
 
 
-async def test_server_starts_serves_deterministic_tools_and_recovers_when_model_returns(
+async def test_server_starts_and_serves_deterministic_tools_without_llm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with _server_without_cypher_model(tmp_path, monkeypatch) as (
-        registry,
-        ingestor,
-        ollama_up,
-    ):
+    with _server_without_llm(tmp_path, monkeypatch) as (registry, _ingestor):
         served = {s.name for s in registry.get_tool_schemas()}
         for tool in NO_LLM_TOOLS:
             assert tool in served
             assert registry.get_tool_handler(tool) is not None
 
+        for removed in ("query_code_graph", "ask_agent"):
+            assert removed not in served
+            assert registry.get_tool_handler(removed) is None
+
         handler, _ = registry.get_tool_handler(cs.MCPToolName.READ_FILE) or (None, None)
         assert handler is not None
         assert "def add" in str(await handler(file_path="calc.py"))
 
-        # Natural language query & ask_agent fail cleanly while unreachable.
-        first = await registry.query_code_graph("Which functions call add?")
-        assert OLLAMA_DOWN in first.get("error", "")
-        assert "CYPHER_PROVIDER" in first["error"]
-        assert first["results"] == []
-        assert first["query_used"] == cs.QUERY_NOT_AVAILABLE
-        ingestor.fetch_read_only.assert_not_called()
-        assert OLLAMA_DOWN in (await registry.ask_agent("What does add do?")).get(
-            "error", ""
-        )
+        projects = await registry.list_projects()
+        assert projects["projects"] == ["proj"]
+        assert projects["count"] == 1
 
-        # Once provider comes up, queries succeed without server restart.
-        ollama_up.return_value = True
-        second = await registry.query_code_graph("Which functions call add?")
-        assert "error" not in second
-        assert second["query_used"] == GENERATED_QUERY
-        assert second["results"] == [ROW]
-
-
-async def test_query_tool_failure_shapes_and_lazy_cypher_generator() -> None:
-    # Bad translation is reported in summary without error key; ModelAPIError sets error key.
-    cypher_gen = MagicMock()
-    cypher_gen.generate = AsyncMock(
-        side_effect=ex.LLMGenerationError("model returned prose")
-    )
-    ing = MagicMock()
-    bad_trans = await create_query_tool(ingestor=ing, cypher_gen=cypher_gen).function(
-        natural_language_query="Which functions call add?"
-    )
-    assert bad_trans.error is None
-    assert "model returned prose" in bad_trans.summary
-    ing.fetch_read_only.assert_not_called()
-
-    with (
-        patch.object(llm, "_create_provider_model"),
-        patch.object(llm, "Agent") as agent_cls,
-    ):
-        agent_cls.return_value.run = AsyncMock(
-            side_effect=ModelAPIError("llama3.2", "Connection error.")
-        )
-        api_err = await create_query_tool(
-            ingestor=ing, cypher_gen=llm.CypherGenerator()
-        ).function(natural_language_query="Which functions call add?")
-    assert "Connection error." in (api_err.error or "")
-    assert "CYPHER_PROVIDER" in (api_err.error or "")
-    assert api_err.query_used == cs.QUERY_NOT_AVAILABLE
-
-    # LazyCypherGenerator defers build, reuses across calls, handles repair, and wraps init failures.
-    with patch.object(llm, "CypherGenerator") as gen_cls:
-        gen_cls.return_value.generate = AsyncMock(return_value="MATCH (n)")
-        lazy = llm.LazyCypherGenerator(active_projects=["proj"])
-        gen_cls.assert_not_called()
-        assert await lazy.generate("q1") == "MATCH (n)"
-        assert await lazy.generate("q2") == "MATCH (n)"
-        assert await lazy.repair("q", "MATCH (", "syntax error") == "MATCH (n)"
-        gen_cls.assert_called_once_with(active_projects=["proj"])
-        sent = gen_cls.return_value.generate.await_args.args[0]
-        assert "MATCH (" in sent
-        assert "syntax error" in sent
-
-    with patch.object(
-        llm,
-        "CypherGenerator",
-        side_effect=ex.LLMGenerationError(ex.LLM_INIT_CYPHER.format(error="down")),
-    ):
-        lazy_err = llm.LazyCypherGenerator()
-        with pytest.raises(ex.CypherModelUnavailableError, match="down"):
-            await lazy_err.generate("q")
-        with pytest.raises(ex.CypherModelUnavailableError, match="down"):
-            await lazy_err.repair("q", "MATCH (", "syntax error")
+    for sdk in ("pydantic_ai", "openai", "anthropic", "google.genai"):
+        assert sdk not in sys.modules
 
 
 def test_cli_keeps_stdout_clean_for_protocol_across_outcomes(

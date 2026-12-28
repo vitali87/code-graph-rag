@@ -27,6 +27,16 @@ function inside(base, name) {
   return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
 }
 
+// The names the project's own rules map into it, those of a Vite config
+// among them, which the compiler never reads. The nearest folder's apply.
+const aliases = input.aliases.map(([dir, names]) => [absolute(dir), names])
+  .sort(([a], [b]) => b.length - a.length);
+function aliased(specifier, file) {
+  const owner = aliases.find(([dir]) => inside(dir, file));
+  return !!owner && owner[1].some(([name, prefix]) =>
+    prefix ? specifier.startsWith(name) : specifier === name);
+}
+
 // The existing workspace discovery supplies the same package names as a
 // package manager's symlinks, including on a checkout without node_modules.
 const resolved = new Map();
@@ -136,8 +146,8 @@ const rows = [];
 const columns = new WeakMap();
 function point(source, offset) {
   const { line, character } = source.getLineAndCharacterOfPosition(offset);
-  let table = columns.get(source);
-  if (!table) columns.set(source, table = new Map());
+  const table = columns.get(source) ?? new Map();
+  columns.set(source, table);
   const start = offset - character;
   if (!table.has(start)) {
     const end = source.getLineStarts()[line + 1] ?? source.text.length;
@@ -158,9 +168,16 @@ function point(source, offset) {
   return [line + 1, bytes ? bytes[character] : character];
 }
 
+// Long enough for real chains of names, and the end of a circular one.
+const MAX_HOPS = 16;
+function bare(expr) {
+  while (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isAsExpression(expr) ||
+         ts.isTypeAssertionExpression(expr) || ts.isSatisfiesExpression(expr)) expr = expr.expression;
+  return expr;
+}
+
 function token(expr) {
-  while (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) ||
-         ts.isAsExpression(expr) || ts.isTypeAssertionExpression(expr)) expr = expr.expression;
+  expr = bare(expr);
   if (ts.isPropertyAccessExpression(expr)) return expr.name;
   if (ts.isElementAccessExpression(expr)) return expr.argumentExpression;
   return expr;
@@ -180,20 +197,24 @@ function declarationPoint(decl) {
   return [name, relative(absolute(sf.fileName)), ...point(sf, offset)];
 }
 
+// The modules that a module re-exports whole, with a gap for one not found.
+function starModules(checker, module) {
+  return (module.declarations || []).filter(ts.isSourceFile)
+    .flatMap(file => file.statements.filter(n =>
+      ts.isExportDeclaration(n) && !n.isTypeOnly && !n.exportClause && n.moduleSpecifier))
+    .map(star => checker.getSymbolAtLocation(star.moduleSpecifier));
+}
+
 // A checker can recover from conflicting star exports by selecting the first
 // candidate. Do not promote that recovery to a unique reference.
 function conflictingExports(checker, cache, module) {
   if (cache.has(module)) return cache.get(module);
   const result = new Set();
   cache.set(module, result);
-  const stars = (module.declarations || []).filter(ts.isSourceFile)
-    .flatMap(file => file.statements.filter(n =>
-      ts.isExportDeclaration(n) && !n.isTypeOnly && !n.exportClause && n.moduleSpecifier));
+  const stars = starModules(checker, module);
   if (stars.length < 2) return result;
   const names = new Map();
-  for (const star of stars) {
-    const from = checker.getSymbolAtLocation(star.moduleSpecifier);
-    if (!from) continue;
+  for (const from of stars.filter(Boolean)) {
     for (const entry of checker.getExportsOfModule(from)) {
       const key = entry.escapedName;
       if (key === "default" || module.exports?.has(key)) continue;
@@ -203,6 +224,60 @@ function conflictingExports(checker, cache, module) {
     }
   }
   return result;
+}
+
+function local(node) {
+  return selected.has(absolute(node.getSourceFile().fileName));
+}
+
+function named(expr) {
+  return ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr);
+}
+
+// The value of a function's only `return`, null where it has several or none.
+function onlyResult(maker) {
+  if (ts.isVariableDeclaration(maker) && maker.initializer) maker = bare(maker.initializer);
+  if (!ts.isFunctionLike(maker) || !maker.body) return null;
+  if (!ts.isBlock(maker.body)) return maker.body;
+  const results = [];
+  (function collect(node) {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+    if (ts.isReturnStatement(node)) results.push(node.expression);
+    ts.forEachChild(node, collect);
+  })(maker.body);
+  return results.length === 1 ? results[0] : null;
+}
+
+// What a declaration is set to, where nothing can set it to something else.
+function valueOf(decl) {
+  if (ts.isVariableDeclaration(decl)) return decl.parent.flags & ts.NodeFlags.Const ? decl.initializer : null;
+  if (ts.isPropertyAssignment(decl)) return decl.initializer;
+  if (ts.isPropertyDeclaration(decl)) {
+    return ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Readonly ? decl.initializer : null;
+  }
+  if (ts.isExportAssignment(decl)) return decl.expression;
+  if (ts.isGetAccessorDeclaration(decl)) return onlyResult(decl);
+  const assignment = ts.isBinaryExpression(decl) ? decl : decl.parent;
+  return assignment && ts.isBinaryExpression(assignment) && (assignment === decl || assignment.left === decl) &&
+    assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken ? assignment.right : null;
+}
+
+// A member a type only declares has no body to bind a call to. Its key is
+// where it is declared; a call through it can run each function the checker
+// sees assigned to it.
+function memberKeys(declarations) {
+  return (declarations || []).filter(d =>
+    (ts.isPropertySignature(d) || ts.isMethodSignature(d)) && local(d)).map(declarationPoint);
+}
+
+function structured(type) {
+  return Boolean(type.flags & ts.TypeFlags.StructuredType);
+}
+
+// Whether an expression can be a value whose own members are known.
+function canSupply(node) {
+  return ts.isObjectLiteralExpression(node) || ts.isNewExpression(node) || ts.isCallExpression(node) ||
+    (ts.isIdentifier(node) && ts.isExpressionNode(node));
 }
 
 function inspect(program, source, ambiguous) {
@@ -217,8 +292,13 @@ function inspect(program, source, ambiguous) {
   function symbol(node) {
     return actual(checker.getSymbolAtLocation(node));
   }
-  function local(node) {
-    return selected.has(absolute(node.getSourceFile().fileName));
+  // An absent build product is not evidence against a source-level workspace
+  // mapping, nor a failed lookup against an alias. Defer these and incomplete
+  // configs to the indexer.
+  function undecided(specifier) {
+    const pkg = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+    return aliased(specifier, source.fileName) || workspaces.has(pkg) ||
+      [...incomplete].some(dir => inside(dir, source.fileName));
   }
   function moduleOf(literal, requireMode) {
     const specifier = literal.text;
@@ -231,12 +311,7 @@ function inspect(program, source, ambiguous) {
     if (!target && !hit && declarations.length === 1 && local(declarations[0])) {
       target = relative(declarations[0].getSourceFile().fileName);
     }
-    // An absent build product is not evidence against a source-level
-    // workspace mapping. Defer these and incomplete configs to the indexer.
-    if (!target && !hit) {
-      const pkg = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-      if (workspaces.has(pkg) || [...incomplete].some(dir => inside(dir, source.fileName))) return;
-    }
+    if (!target && !hit && undecided(specifier)) return;
     if (!target && /\.(vue|astro|svelte)(\?|$)/.test(specifier)) return;
     imports.push([specifier, requireMode, target]);
     if (!target) externalImports.add(literal.parent);
@@ -263,6 +338,79 @@ function inspect(program, source, ambiguous) {
     }
     return false;
   }
+  function memberOf(decl) {
+    const pattern = decl.parent;
+    if (decl.initializer || !ts.isObjectBindingPattern(pattern) || !ts.isVariableDeclaration(pattern.parent) ||
+        !(pattern.parent.parent.flags & ts.NodeFlags.Const)) return null;
+    const key = decl.propertyName || decl.name;
+    return ts.isIdentifier(key) ? checker.getPropertyOfType(checker.getTypeAtLocation(pattern), key.text) : null;
+  }
+  // A call's signature comes from the callee's type, and a type can be that of
+  // another function: `const f: typeof a = b` has the signature of `a` and
+  // runs `b`. So follow what the name holds, and trust the signature only when
+  // that is the function it was declared by.
+  function holds(sym, fn, hops = 0) {
+    return hops < MAX_HOPS && (actual(sym)?.declarations || []).some(decl => {
+      if (decl === fn) return true;
+      if (ts.isShorthandPropertyAssignment(decl)) {
+        return holds(checker.getShorthandAssignmentValueSymbol(decl), fn, hops + 1);
+      }
+      if (ts.isBindingElement(decl)) return holds(memberOf(decl), fn, hops + 1);
+      const value = valueOf(decl);
+      return Boolean(value) && yields(value, fn, hops + 1);
+    });
+  }
+  // The function a constant stands for, whatever type it is declared to have.
+  function constant(sym, hops = 0) {
+    const decl = actual(sym)?.valueDeclaration;
+    if (!decl || hops === MAX_HOPS || ts.isFunctionLike(decl)) return decl;
+    const value = valueOf(decl) && bare(valueOf(decl));
+    return value && named(value) ? constant(symbol(token(value)), hops + 1) : decl;
+  }
+  function yields(value, fn, hops) {
+    value = bare(value);
+    if (value === fn) return true;
+    if (!ts.isCallExpression(value)) return named(value) && holds(symbol(token(value)), fn, hops);
+    // `useCallback(() => ...)` hands back the one function it is given.
+    const given = value.arguments.filter(arg => checker.getTypeAtLocation(arg).getCallSignatures().length);
+    if (given.length === 1 && yields(given[0], fn, hops + 1)) return true;
+    const maker = named(value.expression) && symbol(token(value.expression))?.valueDeclaration;
+    const made = maker && onlyResult(maker);
+    return Boolean(made) && yields(made, fn, hops + 1);
+  }
+  // The declaration a call runs, null or undefined where the checker has none.
+  function calledBy(node, sym) {
+    const declared = sym?.valueDeclaration;
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) ||
+        (ts.isNewExpression(node) && declared)) return declared;
+    const signature = checker.getResolvedSignature(node)?.getDeclaration();
+    const trusted = !signature?.body || !sym?.declarations?.length || holds(sym, signature);
+    return (trusted ? signature : constant(sym)) ?? declared;
+  }
+  // A union signature can synthesize one signature from unrelated methods.
+  // Only narrowing to a single symbol proves a unique runtime target.
+  function unrelatedMethods(expr, declarations) {
+    return ts.isPropertyAccessExpression(expr) && checker.getTypeAtLocation(expr.expression).isUnion() &&
+      new Set(declarations.map(d => d.parent)).size > 1;
+  }
+  // The function or class a declaration stands for, null where that can change.
+  function definitionOf(target) {
+    if (ts.isObjectLiteralExpression(target.parent)) {
+      const binding = target.parent.parent;
+      if (ts.isVariableDeclaration(binding) && !(binding.parent.flags & ts.NodeFlags.Const)) return null;
+    }
+    if (ts.isConstructorDeclaration(target)) return target.parent;
+    if (ts.isVariableDeclaration(target) || ts.isPropertyAssignment(target) || ts.isPropertyDeclaration(target)) {
+      target = target.initializer;
+    }
+    if (!target || ts.isClassLike(target)) return target;
+    if (!ts.isFunctionLike(target)) return null;
+    if (target.body) return target;
+    // The graph folds overload signatures onto the concrete body.
+    const group = target.name && symbol(target.name)?.declarations;
+    const implementation = group?.find(d => ts.isFunctionLike(d) && d.body);
+    return implementation && local(implementation) ? implementation : target;
+  }
   function recordCall(node, expr) {
     const id = token(expr);
     if (!id || !(ts.isIdentifier(id) || ts.isPrivateIdentifier(id) || ts.isStringLiteralLike(id) ||
@@ -279,74 +427,33 @@ function inspect(program, source, ambiguous) {
       return;
     }
     if (declarations.filter(d => ts.isFunctionLike(d) && d.body).length > 1) return;
-    let target;
-    if (ts.isNewExpression(node) || ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      target = sym?.valueDeclaration;
-    }
-    if (!target && !ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) {
-      target = checker.getResolvedSignature(node)?.getDeclaration();
-    }
-    target ??= sym?.valueDeclaration;
-    if (!target) {
-      if (declarations.length && declarations.every(d => !local(d))) calls.push([...site, null]);
-      return;
-    }
-    // A union signature can synthesize one signature from unrelated methods.
-    // Only narrowing to a single symbol proves a unique runtime target.
-    if (ts.isPropertyAccessExpression(expr) && checker.getTypeAtLocation(expr.expression).isUnion() &&
-        declarations.length > 1 && new Set(declarations.map(d => d.parent)).size > 1) return;
-    if (!local(target)) {
-      if (!declarations.some(local)) calls.push([...site, null]);
-      return;
-    }
-    if (ts.isObjectLiteralExpression(target.parent)) {
-      const binding = target.parent.parent;
-      if (ts.isVariableDeclaration(binding) && !(binding.parent.flags & ts.NodeFlags.Const)) return;
-    }
-    if (ts.isConstructorDeclaration(target)) target = target.parent;
-    if (ts.isVariableDeclaration(target) || ts.isPropertyAssignment(target) || ts.isPropertyDeclaration(target)) {
-      target = target.initializer;
-    }
-    if (!target) return;
-    if (ts.isFunctionLike(target) && !target.body) {
-      // The graph folds overload signatures onto the concrete body.
-      const group = target.name && symbol(target.name)?.declarations;
-      const implementation = group?.find(d => ts.isFunctionLike(d) && d.body);
-      if (implementation && local(implementation)) target = implementation;
-    }
-    if (ts.isFunctionLike(target) || ts.isClassLike(target)) {
-      calls.push([...site, declarationPoint(target)]);
+    const target = calledBy(node, sym);
+    // Reading a getter gives what it returns, not the getter.
+    if (target && (ts.isAccessor(target) || unrelatedMethods(expr, declarations))) return;
+    if (target && local(target)) {
+      const definition = definitionOf(target);
+      if (definition) calls.push([...site, declarationPoint(definition)]);
+    } else if ((target || declarations.length) && !declarations.some(local)) {
+      calls.push([...site, null]);
     }
   }
-  // A member a type only declares has no body to bind a call to. Its key is
-  // where it is declared; a call through it can run each function the
-  // checker sees assigned to it.
-  function memberKeys(declarations) {
-    return (declarations || []).filter(d =>
-      (ts.isPropertySignature(d) || ts.isMethodSignature(d)) && local(d)).map(declarationPoint);
-  }
-  function plain(expr) {
-    while (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isTypeAssertionExpression(expr) ||
-           ts.isNonNullExpression(expr) || ts.isSatisfiesExpression(expr)) expr = expr.expression;
-    return expr;
-  }
-  // A function, or the constant or declaration a name stands for. A name
+  // The declaration a name stands for, or what a constant is set to. A name
   // that can be assigned again may hold another function by then.
+  function standsFor(id) {
+    const shorthand = ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id;
+    const sym = shorthand ? actual(checker.getShorthandAssignmentValueSymbol(id.parent)) : symbol(id);
+    const decl = sym?.valueDeclaration;
+    if (!decl || !ts.isVariableDeclaration(decl)) return decl;
+    const value = valueOf(decl);
+    return value && bare(value);
+  }
   function functionOf(expr) {
-    let value = plain(expr);
-    if (ts.isIdentifier(value)) {
-      const shorthand = ts.isShorthandPropertyAssignment(value.parent) && value.parent.name === value;
-      const named = shorthand ? actual(checker.getShorthandAssignmentValueSymbol(value.parent)) : symbol(value);
-      value = named?.valueDeclaration;
-      if (value && ts.isVariableDeclaration(value)) {
-        value = value.parent.flags & ts.NodeFlags.Const && value.initializer && plain(value.initializer);
-      }
-    }
-    return value && ts.isFunctionLike(value) && value.body && local(value) ? value : null;
+    const value = bare(expr);
+    const found = ts.isIdentifier(value) ? standsFor(value) : value;
+    return found && ts.isFunctionLike(found) && found.body && local(found) ? found : null;
   }
   // What a property's declaration holds when it is called.
   function held(decl) {
-    if (!decl) return null;
     if (ts.isPropertyAssignment(decl) || ts.isPropertyDeclaration(decl)) {
       return decl.initializer ? functionOf(decl.initializer) : null;
     }
@@ -358,26 +465,31 @@ function inspect(program, source, ambiguous) {
       implementers.push([key, declarationPoint(target)]);
     }
   }
-  function recordImplementers(node) {
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      const left = plain(node.left);
-      if (ts.isPropertyAccessExpression(left)) implement(symbol(left.name), functionOf(node.right));
-    }
-    // A value given where a type is expected supplies that type's members.
-    if (!ts.isObjectLiteralExpression(node) && !ts.isIdentifier(node) && !ts.isNewExpression(node) &&
-        !ts.isCallExpression(node)) return;
-    if (ts.isIdentifier(node) && !ts.isExpressionNode(node)) return;
+  // Whether this pair of types has not been compared yet.
+  function newFlow(given, target) {
+    if (!flows.has(given)) flows.set(given, new Set());
+    const seen = flows.get(given);
+    return !seen.has(target) && Boolean(seen.add(target));
+  }
+  // A value given where a type is expected supplies that type's members.
+  function supply(node) {
     const expected = checker.getContextualType(node);
     if (!expected) return;
     const target = checker.getNonNullableType(expected), given = checker.getTypeAtLocation(node);
-    if (target === given || !((target.flags & ts.TypeFlags.StructuredType) && (given.flags & ts.TypeFlags.StructuredType))) return;
-    if (!flows.has(given)) flows.set(given, new Set());
-    if (flows.get(given).has(target)) return;
-    flows.get(given).add(target);
+    if (target === given || !structured(target) || !structured(given)) return;
+    if (!newFlow(given, target)) return;
     for (const member of checker.getPropertiesOfType(target)) {
       if (!memberKeys(member.declarations).length) continue;
       const own = checker.getPropertyOfType(given, member.name);
       for (const decl of own?.declarations || []) implement(member, held(decl));
+    }
+  }
+  function recordImplementers(node) {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const left = bare(node.left);
+      if (ts.isPropertyAccessExpression(left)) implement(symbol(left.name), functionOf(node.right));
+    } else if (canSupply(node)) {
+      supply(node);
     }
   }
   function recordMember(node) {
@@ -408,13 +520,21 @@ function inspect(program, source, ambiguous) {
       }
     }
   }
+  // Node's loader, not a function of the project that is named like it.
+  function isLoader(id) {
+    const declarations = checker.getSymbolAtLocation(id)?.declarations || [];
+    return declarations.every(d => !local(d) || (ts.isVariableDeclaration(d) &&
+      d.initializer && ts.isCallExpression(d.initializer) &&
+      token(d.initializer.expression).text === "createRequire"));
+  }
   function modules(node) {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
         node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
       moduleOf(node.moduleSpecifier, false);
     } else if (ts.isCallExpression(node) && node.arguments.length && ts.isStringLiteralLike(node.arguments[0])) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) moduleOf(node.arguments[0], false);
-      else if (ts.isIdentifier(node.expression) && node.expression.text === "require") moduleOf(node.arguments[0], true);
+      else if (ts.isIdentifier(node.expression) && node.expression.text === "require" &&
+               isLoader(node.expression)) moduleOf(node.arguments[0], true);
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       moduleOf(node.moduleReference.expression, true);
     }

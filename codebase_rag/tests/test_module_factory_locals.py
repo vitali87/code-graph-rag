@@ -171,3 +171,92 @@ def test_local_from_module_factory(
                 continue
             actual.add((caller, target_name.split(".")[-2], props[cs.KEY_RESOLUTION]))
     assert actual == {(name, "Builder", cs.EdgeResolution.EXACT) for name in expected}
+
+
+def _added(root: Path, mock: MagicMock, files: dict[str, str]) -> dict[str, set[str]]:
+    """The classes whose `add` each caller calls exactly."""
+    for name, source in files.items():
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source, encoding="utf-8")
+    run_updater(root, mock)
+    added: dict[str, set[str]] = {}
+    for edge in get_relationships(mock, cs.RelationshipType.CALLS):
+        props = edge.kwargs.get("properties") or edge.args[3]
+        target_qn = edge.args[2][2].split("(")[0]
+        if (
+            target_qn.endswith(".add")
+            and props[cs.KEY_RESOLUTION] == cs.EdgeResolution.EXACT
+        ):
+            caller = edge.args[0][2].split(".")[-1]
+            added.setdefault(caller, set()).add(target_qn.split(".")[-2])
+    return added
+
+
+def test_what_a_dart_factory_is_read_as_where_it_is_called(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    added = _added(
+        temp_repo,
+        mock_ingestor,
+        {
+            "pubspec.yaml": "name: held\nenvironment:\n  sdk: '>=3.0.0 <4.0.0'\n",
+            "lib/a.dart": """class Builder { void add(String s) {} }
+Builder make() => Builder();
+""",
+            "lib/b.dart": """class Renderer { void add(String s) {} }
+Renderer make() => Renderer();
+""",
+            "lib/use.dart": """import 'a.dart' as p show make;
+import 'b.dart' as p hide make;
+import 'a.dart';
+import 'b.dart' show Renderer;
+void inner() { final b = make(); { final Renderer b = Renderer(); b.add('x'); } }
+void outer() { final b = make(); { final Renderer b = Renderer(); } b.add('x'); }
+void shown() { final b = p.make(); b.add('x'); }
+class Base { Renderer make() => Renderer(); }
+class Own { Renderer make() => Renderer(); void own() { final b = make(); b.add('x'); } }
+class Sub extends Base { void inherited() { final b = make(); b.add('x'); } }
+class Other { void other() { final b = make(); b.add('x'); } }
+""",
+        },
+    )
+    assert added["inner"] == {"Renderer"}
+    assert added["outer"] == {"Builder"}
+    assert added["shown"] == {"Builder"}
+    assert added["other"] == {"Builder"}
+    assert added.get("own", set()) <= {"Renderer"}
+    assert added.get("inherited", set()) <= {"Renderer"}
+
+
+def test_a_returned_call_reads_its_own_functions_names(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    assert _added(
+        temp_repo,
+        mock_ingestor,
+        {
+            "strutil.py": """class Builder:
+    def add(self, s): ...
+def make() -> Builder: return Builder()
+class Renderer:
+    def add(self, s): ...
+""",
+            "app.py": """import strutil as su
+def wrap(su): return su.make()
+def assigned():
+    su = pick()
+    return su.make()
+def plain(): return su.make()
+def hidden():
+    b = wrap(provider)
+    b.add("x")
+def rebound():
+    b = assigned()
+    b.add("x")
+def seen():
+    b = plain()
+    b.add("x")
+""",
+        },
+    ) == {"seen": {"Builder"}}

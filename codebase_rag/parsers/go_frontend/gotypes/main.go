@@ -45,6 +45,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -505,19 +506,8 @@ func (c *collector) typeEntryAt(
 // two production types was already proven by the plain pass.
 func (c *collector) collectImplements() {
 	emitted := map[string]bool{}
-	for _, t := range c.namedTypes {
-		for _, i := range c.interfaces {
-			c.pairImplements(t, i, emitted)
-		}
-		for _, i := range c.siblings.interfaces {
-			c.pairImplements(t, i, emitted)
-		}
-	}
-	for _, t := range c.siblings.namedTypes {
-		for _, i := range c.interfaces {
-			c.pairImplements(t, i, emitted)
-		}
-	}
+	c.pairAll(c.namedTypes, slices.Concat(c.interfaces, c.siblings.interfaces), false, emitted)
+	c.pairAll(c.siblings.namedTypes, c.interfaces, false, emitted)
 	universes := make([]string, 0, len(c.variants))
 	for universe := range c.variants {
 		universes = append(universes, universe)
@@ -525,14 +515,50 @@ func (c *collector) collectImplements() {
 	sort.Strings(universes)
 	for _, universe := range universes {
 		v := c.variants[universe]
-		for _, t := range v.namedTypes {
-			for _, i := range v.interfaces {
-				if t.testOnly || i.testOnly {
-					c.pairImplements(t, i, emitted)
-				}
+		c.pairAll(v.namedTypes, v.interfaces, true, emitted)
+	}
+}
+
+// pairAll pairs each type with each interface, or only the pairs that a
+// test-only declaration is part of.
+func (c *collector) pairAll(
+	namedTypes, interfaces []typeEntry, testOnly bool, emitted map[string]bool,
+) {
+	asking := byMethod(interfaces)
+	for _, t := range namedTypes {
+		for _, n := range asking.candidates(t.named) {
+			if i := interfaces[n]; !testOnly || t.testOnly || i.testOnly {
+				c.pairImplements(t, i, emitted)
 			}
 		}
 	}
+}
+
+// methodIndex groups interfaces, by their place in a list, under one method
+// each asks for. A type without that method satisfies none of the group, and
+// a repository of many modules has too many pairs to compare them all.
+type methodIndex map[string][]int
+
+func byMethod(interfaces []typeEntry) methodIndex {
+	asking := methodIndex{}
+	for n, entry := range interfaces {
+		if iface, ok := entry.named.Underlying().(*types.Interface); ok && iface.NumMethods() > 0 {
+			id := iface.Method(0).Id()
+			asking[id] = append(asking[id], n)
+		}
+	}
+	return asking
+}
+
+// candidates is the interfaces that ask for a method of t's, or of *t's, in
+// the order of the list.
+func (asking methodIndex) candidates(t *types.Named) []int {
+	var found []int
+	for method := range types.NewMethodSet(types.NewPointer(t)).Methods() {
+		found = append(found, asking[method.Obj().Id()]...)
+	}
+	sort.Ints(found)
+	return found
 }
 
 // pairImplements emits t IMPLEMENTS i once per declaration pair when the
@@ -615,19 +641,8 @@ func (c *collector) collectCall(call *ast.CallExpr, pkg *packages.Package, fset 
 		return
 	}
 	if fn.Pkg() == nil || !c.mainPaths[fn.Pkg().Path()] {
-		var module moduleRef
-		if fn.Pkg() != nil {
-			module = c.modules[fn.Pkg().Path()]
-		}
-		external := externalFact{
-			File: rel, Line: line, Col: col, Name: name.Name,
-			Module: module.path, Dir: module.dir,
-		}
-		if module.local {
-			if tfile, tline, tcol, ok := c.siblingPosition(fset, fn.Pos()); ok {
-				external.TFile, external.TLine, external.TCol = tfile, tline, tcol
-			}
-		}
+		external := externalFact{File: rel, Line: line, Col: col, Name: name.Name}
+		c.nameModule(&external, fn, fset)
 		c.out.Externals = append(c.out.Externals, external)
 		return
 	}
@@ -639,6 +654,22 @@ func (c *collector) collectCall(call *ast.CallExpr, pkg *packages.Package, fset 
 		File: rel, Line: line, Col: col, Name: name.Name,
 		TFile: trel, TLine: tline, TCol: tcol,
 	})
+}
+
+// nameModule records the module fn is from, and where a sibling module of the
+// repository declares it.
+func (c *collector) nameModule(external *externalFact, fn *types.Func, fset *token.FileSet) {
+	if fn.Pkg() == nil {
+		return
+	}
+	module := c.modules[fn.Pkg().Path()]
+	external.Module, external.Dir = module.path, module.dir
+	if !module.local {
+		return
+	}
+	if file, line, col, ok := c.siblingPosition(fset, fn.Pos()); ok {
+		external.TFile, external.TLine, external.TCol = file, line, col
+	}
 }
 
 // calleeName is the call's name token: the bare identifier for f(), or the

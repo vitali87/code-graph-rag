@@ -1,0 +1,6 @@
+> tools/call list_directory {"directory_path": "c_src"}
+isError: false
+--- text
+bcrypt_nif.c
+blf.h
+blowfish.c

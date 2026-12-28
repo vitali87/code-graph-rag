@@ -60,6 +60,7 @@ class FunctionRegistryTrie:
         "_overloads",
         "_declared_overloads",
         "_type_twins",
+        "_twin_languages",
         "_properties",
         "_property_names",
         "_python_accessors",
@@ -113,6 +114,10 @@ class FunctionRegistryTrie:
         # call fans out onto it, and out of `_entries`, so a call binds the
         # value; only a type position asks for it, through `type_kind`.
         self._type_twins: dict[QualifiedName, NodeType] = {}
+        # The languages of both holders of such a name, None for one whose
+        # file did not say. `_languages` keeps one, and a TypeScript interface
+        # sharing a Python class's name can be named from both.
+        self._twin_languages: dict[QualifiedName, set[cs.SupportedLanguage | None]] = {}
         self._properties: set[QualifiedName] = set()
         self._property_names: set[str] = set()
         self._python_accessors: dict[QualifiedName, str] = {}
@@ -203,6 +208,30 @@ class FunctionRegistryTrie:
         with self.in_language(language):
             yield
 
+    def language_of(self, qualified_name: QualifiedName) -> cs.SupportedLanguage | None:
+        """The language `qualified_name` was registered in, None when its
+        file did not say: what tells one engine's definitions from another
+        language's under the same module name."""
+        return self._languages.get(qualified_name)
+
+    def is_nameable(self, qualified_name: QualifiedName) -> bool:
+        """Whether source of the family `in_language` resolves for can name
+        `qualified_name`. A definition of unknown language stays, as in
+        `variants`, and outside `in_language` everything does."""
+        return self._family is None or self._held_in(qualified_name, self._family)
+
+    def is_nameable_in(
+        self, qualified_name: QualifiedName, language: cs.SupportedLanguage
+    ) -> bool:
+        """`is_nameable` for source in `language`, whatever is resolving."""
+        return self._held_in(qualified_name, language_family(language))
+
+    def _held_in(self, qualified_name: QualifiedName, family: LanguageFamily) -> bool:
+        languages = self._twin_languages.get(qualified_name) or (
+            self._languages.get(qualified_name),
+        )
+        return any(language is None or language in family for language in languages)
+
     def register_source(self, qualified_name: QualifiedName, path: str) -> None:
         self._sources.setdefault(qualified_name, set()).add(path)
         self._by_source.setdefault(path, set()).add(qualified_name)
@@ -235,6 +264,8 @@ class FunctionRegistryTrie:
         """Record the language of a definition registered outside
         `in_language`: one read back from the graph, or another engine's."""
         self._languages[qualified_name] = language
+        if (twins := self._twin_languages.get(qualified_name)) is not None:
+            twins.add(language)
 
     def mark_callable_params(
         self, qualified_name: QualifiedName, params: dict[str, int]
@@ -311,19 +342,20 @@ class FunctionRegistryTrie:
     def python_property_target(
         self, qualified_name: QualifiedName, role: str
     ) -> QualifiedName | None:
-        # @x.getter replaces the getter but leaves its setter intact.
-        # Definitions can arrive out of source order during rehydration.
-        targets = [
-            variant
-            for variant in self.variants(qualified_name)
-            if self.is_property(variant)
-            and self._python_accessors.get(variant, cs.PY_PROPERTY_GETTER) == role
-        ]
-        if not targets:
-            return None
-        if len(targets) == 1:
-            return targets[0]
-        return max(targets, key=lambda name: qn_markers.marker_position(name) or (0, 0))
+        # In source order, as definitions can arrive in another one during
+        # rehydration. @x.getter replaces the getter but leaves its setter
+        # intact, while a new @property, or a plain def, starts again.
+        roles: dict[str, QualifiedName] = {}
+        for variant in sorted(
+            self.variants(qualified_name),
+            key=lambda name: qn_markers.marker_position(name) or (0, 0),
+        ):
+            accessor = self._python_accessors.get(variant)
+            if accessor is None:
+                roles.clear()
+            if accessor is not None or self.is_property(variant):
+                roles[accessor or cs.PY_PROPERTY_GETTER] = variant
+        return roles.get(role)
 
     def mark_setter(self, qualified_name: QualifiedName) -> None:
         self._setters.add(qualified_name)
@@ -650,6 +682,10 @@ class FunctionRegistryTrie:
         if incoming_is_type == (held in TYPE_SPACE_KINDS):
             return False
         self._type_twins[natural_qn] = kind if incoming_is_type else held
+        languages = {self._languages.get(natural_qn)}
+        if self._language is not None:
+            languages.add(self._language)
+        self._twin_languages[natural_qn] = languages
         return True
 
     def type_kind(self, qualified_name: QualifiedName) -> NodeType | None:
@@ -872,6 +908,20 @@ class FunctionRegistryTrie:
         if not any(self._natural_leaf(m) == natural_simple for m in marks):
             names.discard(natural_simple)
 
+    def _forget_duplicate(self, qualified_name: QualifiedName) -> None:
+        for natural, bucket in list(self._duplicates.items()):
+            if qualified_name in bucket:
+                bucket.remove(qualified_name)
+                if len(bucket) <= 1:
+                    self._duplicates.pop(natural, None)
+
+    def _forget_sources(self, qualified_name: QualifiedName) -> None:
+        for path in self._sources.pop(qualified_name, ()):
+            names = self._by_source[path]
+            names.discard(qualified_name)
+            if not names:
+                del self._by_source[path]
+
     def __delitem__(self, qualified_name: QualifiedName) -> None:
         if qualified_name not in self._entries:
             return
@@ -880,6 +930,7 @@ class FunctionRegistryTrie:
         self._invalidate_lua_modules(qualified_name)
         self._duplicates.pop(qualified_name, None)
         self._type_twins.pop(qualified_name, None)
+        self._twin_languages.pop(qualified_name, None)
         # The line this variant claimed is free again, so the next definition
         # written there takes the plain `@line` rather than inheriting a column
         # from something the graph no longer holds. Without this the name a
@@ -888,11 +939,7 @@ class FunctionRegistryTrie:
         self._variant_origins.pop(qualified_name, None)
         self._overloads.pop(qualified_name, None)
         self._declared_overloads.discard(qualified_name)
-        for natural, bucket in list(self._duplicates.items()):
-            if qualified_name in bucket:
-                bucket.remove(qualified_name)
-                if len(bucket) <= 1:
-                    self._duplicates.pop(natural, None)
+        self._forget_duplicate(qualified_name)
         simple_name = qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
 
         natural_simple = self._natural_leaf(qualified_name)
@@ -913,12 +960,7 @@ class FunctionRegistryTrie:
         self._internal_linkage.pop(qualified_name, None)
         self._callable_params.pop(qualified_name, None)
         self._languages.pop(qualified_name, None)
-        if paths := self._sources.pop(qualified_name, None):
-            for path in paths:
-                names = self._by_source[path]
-                names.discard(qualified_name)
-                if not names:
-                    del self._by_source[path]
+        self._forget_sources(qualified_name)
         self._forget_same_definition(qualified_name)
 
         self._invalidate_ending_with_cache(simple_name)
@@ -1003,8 +1045,9 @@ class FunctionRegistryTrie:
                     results.append((qn, func_type))
 
             for key, child in n.items():
-                if not key.startswith(cs.TRIE_INTERNAL_PREFIX):
-                    assert isinstance(child, dict)
+                if isinstance(child, dict) and not key.startswith(
+                    cs.TRIE_INTERNAL_PREFIX
+                ):
                     dfs(child)
 
         dfs(node)
@@ -1169,10 +1212,12 @@ class FunctionRegistryTrie:
         if cs.TRIE_QN_KEY in node:
             return True
         for key, child in node.items():
-            if not key.startswith(cs.TRIE_INTERNAL_PREFIX):
-                assert isinstance(child, dict)
-                if self._subtree_has_entry(child):
-                    return True
+            if (
+                isinstance(child, dict)
+                and not key.startswith(cs.TRIE_INTERNAL_PREFIX)
+                and self._subtree_has_entry(child)
+            ):
+                return True
         return False
 
     def add_member_alias(

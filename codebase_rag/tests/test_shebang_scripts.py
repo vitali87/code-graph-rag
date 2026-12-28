@@ -52,14 +52,14 @@ def test_script_definitions_and_calls(tmp_path: Path) -> None:
         c.args[1][cs.KEY_QUALIFIED_NAME] for c in get_nodes(mock, cs.NodeLabel.FUNCTION)
     }
     for fn in (
-        "report.render",
-        "deploy.deploy_release",
-        "load.load_data",
-        "worker.notify",
+        "report.script.render",
+        "deploy.script.deploy_release",
+        "load.script.load_data",
+        "worker.script.notify",
         "foo.run.job",
-        "run.greet",
-        "check.verify",
-        "render.show",
+        "run.script.greet",
+        "check.script.verify",
+        "render.script.show",
         "known.python_wins",
     ):
         assert f"project.scripts.{fn}" in names
@@ -67,7 +67,10 @@ def test_script_definitions_and_calls(tmp_path: Path) -> None:
         (c.args[0][2], c.args[2][2])
         for c in get_relationships(mock, cs.RelationshipType.CALLS)
     }
-    assert ("project.scripts.report.render", "project.ops.metrics.collect") in edges
+    assert (
+        "project.scripts.report.script.render",
+        "project.ops.metrics.collect",
+    ) in edges
     assert not any(
         c.args[1].get(cs.KEY_PATH) == "scripts/other"
         for c in get_nodes(mock, cs.NodeLabel.MODULE)
@@ -119,10 +122,10 @@ def test_reingest_switches_and_removes_a_script(tmp_path: Path) -> None:
             ]
 
         updater().run()
-        assert names() == ["project.tool.build"]
+        assert names() == ["project.tool.script.build"]
         script.write_text("#!/usr/bin/python3\ndef run(): pass\n", encoding="utf-8")
         updater().reingest(["tool"])
-        assert names() == ["project.tool.run"]
+        assert names() == ["project.tool.script.run"]
         script.write_text("#!/usr/bin/awk\n", encoding="utf-8")
         updater().reingest(["tool"])
         assert names() == []
@@ -169,3 +172,77 @@ def test_executable_archive_is_not_source(tmp_path: Path) -> None:
         + b"__HALT_COMPILER(); ?>\r\n\x01\x00\x00\x00"
     )
     assert parser_extension(tool) == ""
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "#!/bin/sh\nbuild() { echo hi; }\n",
+        "#!/usr/bin/env python3\ndef build(): pass\n",
+    ],
+)
+@pytest.mark.parametrize("script_first", [True, False])
+def test_a_script_beside_a_module_of_its_name_keeps_its_own(
+    tmp_path: Path, line: str, script_first: bool
+) -> None:
+    # `tool` and `tool.py` were one Module, `project.tool`, with one path.
+    pytest.importorskip("ast_grep_py")
+    root = tmp_path / "project"
+    root.mkdir()
+    files = {"tool": line, "tool.py": "def build(): pass\n"}
+    order = sorted(files, reverse=not script_first)
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "db.sqlite"),
+    ) as graph:
+        graph.ensure_constraints()
+        for name in order:
+            (root / name).write_text(files[name], encoding="utf-8")
+            GraphUpdater(
+                ingestor=graph, repo_path=root, parsers=parsers, queries=queries
+            ).run()
+        graph.flush_all()
+
+        def rows(label: str) -> dict[str, str]:
+            return {
+                str(row["qn"]): str(row["path"])
+                for row in graph.fetch_all(
+                    f"MATCH (n:{label}) RETURN n.qualified_name AS qn, n.path AS path"
+                )
+            }
+
+        assert rows("Module") == {
+            "project.tool": "tool.py",
+            "project.tool.script": "tool",
+        }
+        assert rows("Function") == {
+            "project.tool.build": "tool.py",
+            "project.tool.script.build": "tool",
+        }
+        (root / "tool.py").unlink()
+        GraphUpdater(
+            ingestor=graph, repo_path=root, parsers=parsers, queries=queries
+        ).run()
+        graph.flush_all()
+        assert rows("Function") == {"project.tool.script.build": "tool"}
+
+
+def test_a_scripts_relative_imports_start_from_its_folder(tmp_path: Path) -> None:
+    repo = tmp_path / "project"
+    for name, source in {
+        "tools/cli": '#!/usr/bin/env node\nconst near = require("./near");\nconst far = require("../lib/far");\nfunction go() { near.a(); far.b(); }\n',
+        "tools/near.js": "exports.a = function a() {};\n",
+        "lib/far.js": "exports.b = function b() {};\n",
+    }.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(source, encoding="utf-8")
+    mock = MagicMock()
+    create_and_run_updater(repo, mock)
+    assert {
+        c.args[2][2]
+        for c in get_relationships(mock, cs.RelationshipType.CALLS)
+        if c.args[0][2] == "project.tools.cli.script.go"
+    } == {"project.tools.near.a", "project.lib.far.b"}

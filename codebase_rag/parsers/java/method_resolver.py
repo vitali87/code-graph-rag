@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Iterable, Sequence
-from functools import cached_property
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import cached_property, lru_cache
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -20,20 +20,23 @@ from ...types_defs import (
 from ..utils import (
     method_signature_arity,
     module_qn_for_entity,
+    nearest_qns,
     safe_decode_text,
     strip_angle_type_arguments,
 )
+from .element_types import indexed_element
 from .type_resolver import JAVA_TYPE_DECL_NODE_TYPES, JavaCallScope
 from .utils import (
+    argument_nodes,
     declared_package,
     enum_constants,
     extract_class_info,
     extract_method_call_info,
     extract_method_info,
-    indexed_element,
     java_written_supertype_count,
     method_reference_receiver_text,
     package_member,
+    package_member_key,
     unwrap_receiver,
 )
 from .variable_types import entry_component
@@ -57,6 +60,9 @@ _JAVA_FULLY_DECLARED_TYPES = frozenset(
     {cs.TS_CLASS_DECLARATION, cs.TS_INTERFACE_DECLARATION}
 )
 _NO_SUPERTYPES = JavaSupertypes({}, frozenset())
+# A call weighs every overload of its name, so the same signatures are taken
+# apart again and again.
+_TYPE_TEXT_CACHE_SIZE = 1 << 14
 
 
 def java_signature_accepts(qn: str, arg_count: int) -> bool:
@@ -75,23 +81,25 @@ def java_signature_accepts(qn: str, arg_count: int) -> bool:
     return arg_count == arity
 
 
-def _java_param_type_names(qn: str) -> list[str]:
+@lru_cache(maxsize=_TYPE_TEXT_CACHE_SIZE)
+def _java_param_type_names(qn: str) -> tuple[str, ...]:
     # Simple parameter type names from a signatured method qn
     # (`isX(Class<?>,String)` -> ['Class', 'String']): generics and package/scope
     # stripped so they compare with inferred argument-type simple names.
-    return [_simple_type_name(p) for p in _java_param_type_texts(qn)]
+    return tuple(_simple_type_name(p) for p in _java_param_type_texts(qn))
 
 
-def _java_param_type_texts(qn: str) -> list[str]:
+@lru_cache(maxsize=_TYPE_TEXT_CACHE_SIZE)
+def _java_param_type_texts(qn: str) -> tuple[str, ...]:
     # The parameter types of a signatured method qn as written; only depth-0
     # commas separate them (`m(Map<K, V>,int)` -> ['Map<K, V>', 'int']).
     open_idx = qn.find(cs.CHAR_PAREN_OPEN)
     close_idx = qn.rfind(cs.CHAR_PAREN_CLOSE)
     if open_idx < 0 or close_idx <= open_idx:
-        return []
+        return ()
     inner = qn[open_idx + 1 : close_idx]
     if not inner.strip():
-        return []
+        return ()
     parts: list[str] = []
     depth = 0
     cur = ""
@@ -108,9 +116,10 @@ def _java_param_type_texts(qn: str) -> list[str]:
         else:
             cur += ch
     parts.append(cur)
-    return [p.strip() for p in parts]
+    return tuple(p.strip() for p in parts)
 
 
+@lru_cache(maxsize=_TYPE_TEXT_CACHE_SIZE)
 def _simple_type_name(type_text: str) -> str:
     # Type arguments go and array dimensions stay: `List<String>[]` is an
     # array, which no `List` parameter takes. A varargs `pkg.T...` reads
@@ -128,6 +137,7 @@ def _erase_type_arguments(type_text: str) -> str:
     return strip_angle_type_arguments(type_text, strip_whitespace=True)
 
 
+@lru_cache(maxsize=_TYPE_TEXT_CACHE_SIZE)
 def _element_type_text(type_text: str) -> str:
     # What an array or varargs type holds (`pkg.Shape[][]` -> `pkg.Shape`).
     text = _erase_type_arguments(type_text).removesuffix(cs.JAVA_VARARGS_SUFFIX)
@@ -156,29 +166,43 @@ def _pick_declared_overload(
     return declarations[0]
 
 
-def _call_parameters(qn: str, arg_types: tuple[str | None, ...]) -> list[str]:
+def _call_parameters(
+    qn: str,
+    arg_types: tuple[str | None, ...],
+    lookups: JavaCandidateLookups | None = None,
+) -> list[str]:
     # A spread parameter occupies zero or more argument positions. With
     # one array (or null) it can instead take the array directly.
-    params = _java_param_type_names(qn)
+    params = list(_java_param_type_names(qn))
     if not params or not params[-1].endswith(cs.JAVA_VARARGS_SUFFIX):
         return params
     count = len(arg_types) - len(params) + 1
     if count < 0:
         return params
+    expanded = _is_variable_arity_call(qn, arg_types, lookups)
     element = params.pop().removesuffix(cs.JAVA_VARARGS_SUFFIX)
-    if count == 1 and _passes_array(element, arg_types[-1]):
+    if expanded is False:
         return [*params, f"{element}{cs.JAVA_ARRAY_SUFFIX}"]
     return params + [element] * count
 
 
-def _passes_array(element: str, last: str | None) -> bool:
+def _passes_array(
+    qn: str, element: str, last: str | None, lookups: JavaCandidateLookups | None
+) -> bool | None:
+    # Whether the last argument is the spread parameter's array itself; None
+    # when its type is not known.
     if last is None:
+        return None
+    if last == cs.JAVA_TYPE_NULL:
         return True
-    arg = _simple_type_name(last)
-    return (
-        arg.endswith(cs.JAVA_ARRAY_SUFFIX)
-        and _argument_rank(arg, f"{element}{cs.JAVA_ARRAY_SUFFIX}") is not None
-    )
+    arg, array = _simple_type_name(last), f"{element}{cs.JAVA_ARRAY_SUFFIX}"
+    if not arg.endswith(cs.JAVA_ARRAY_SUFFIX):
+        return False
+    if _argument_rank(arg, array) is not None:
+        return True
+    # A `T...` takes a `String[]` as it is: T stands for its element.
+    variables = lookups.type_variables(qn) if lookups else frozenset()
+    return _type_variable_rank(arg, array, variables) is not None
 
 
 def _overload_rank(
@@ -197,17 +221,24 @@ def _overload_rank(
     # read: it is unproven, never ruled out. A parameter whose simple name
     # matches the argument's but names another type (`java.awt.List` for a
     # `java.util.List`) is no exact match; it may still be a supertype.
-    params = _call_parameters(qn, arg_types)
+    params = _call_parameters(qn, arg_types, lookups)
     if len(params) != len(arg_types):
         return None
     declaration = _CandidateDeclaration(qn, lookups)
-    unproven = conversions = distance = 0
+    # Whether a spread candidate competes as a fixed one is itself unproven
+    # while the argument at its tail has no known type.
+    unproven = int(_is_variable_arity_call(qn, arg_types, lookups) is None)
+    conversions = distance = 0
     for index, (at, pt) in enumerate(zip(arg_types, params, strict=True)):
         if at is None:
             continue
         known = supertypes[index] if index < len(supertypes) else _NO_SUPERTYPES
-        rank = _candidate_argument_rank(
-            _simple_type_name(at), pt, index, known, declaration
+        rank = (
+            _null_rank(pt)
+            if at == cs.JAVA_TYPE_NULL
+            else _candidate_argument_rank(
+                _simple_type_name(at), pt, index, known, declaration
+            )
         )
         if rank is None:
             return None
@@ -218,6 +249,13 @@ def _overload_rank(
             conversions += conversion
             distance += depth
     return JavaOverloadRank(unproven, conversions, distance)
+
+
+def _null_rank(param_type: str) -> tuple[int, int] | None:
+    # `null` is a value of every reference type and of no primitive one.
+    if param_type in cs.JAVA_BOXED_TYPES:
+        return None
+    return cs.JAVA_RANK_EXACT, 0
 
 
 class _CandidateDeclaration:
@@ -483,7 +521,7 @@ def _ranked(
     fixed = [
         (rank, match)
         for rank, match in ranked
-        if not _is_variable_arity_call(match[1], arg_types)
+        if not _is_variable_arity_call(match[1], arg_types, lookups)
     ]
     return fixed if any(not rank.unproven for rank, _ in fixed) else ranked
 
@@ -500,7 +538,9 @@ def _ranked_best(
     if not ranked:
         return []
     best = min(rank for rank, _ in ranked)
-    return [match for rank, match in ranked if rank == best]
+    return _without_wider_tails(
+        [match for rank, match in ranked if rank == best], len(arg_types), lookups
+    )
 
 
 def _best_overloads(
@@ -525,13 +565,17 @@ def _best_overloads(
     # Even with no types, emit(String, Object...) cannot win at one
     # argument beside emit(String). Every applicable prefix is already
     # covered by the earlier fixed-arity phase.
-    signatures = {m: tuple(_java_param_type_texts(m[1])) for m in candidates}
+    signatures = {m: _java_param_type_texts(m[1]) for m in candidates}
     fixed = {s for s in signatures.values() if len(s) == arg_count}
-    return [
-        m
-        for m, params in signatures.items()
-        if len(params) != arg_count + 1 or params[:-1] not in fixed
-    ]
+    return _without_wider_tails(
+        [
+            m
+            for m, params in signatures.items()
+            if len(params) != arg_count + 1 or params[:-1] not in fixed
+        ],
+        arg_count,
+        lookups,
+    )
 
 
 def _overload_contenders(
@@ -547,19 +591,20 @@ def _overload_contenders(
     if len(matches) > 1 and any(at is not None for at in arg_types):
         if ranked := _ranked(matches, arg_types, supertypes, lookups):
             best = min(rank for rank, _ in ranked)
-            return [
+            contenders = [
                 match
                 for rank, match in ranked
                 if rank == best
                 or _may_outrank(
-                    rank, best, _is_variable_arity_call(match[1], arg_types)
+                    rank, best, _is_variable_arity_call(match[1], arg_types, lookups)
                 )
             ]
-    return _best_overloads(matches, arg_count, ())
+            return _without_wider_tails(contenders, len(arg_types), lookups)
+    return _best_overloads(matches, arg_count, (), lookups=lookups)
 
 
 def _may_outrank(
-    rank: JavaOverloadRank, best: JavaOverloadRank, variable_arity: bool
+    rank: JavaOverloadRank, best: JavaOverloadRank, variable_arity: bool | None
 ) -> bool:
     # An unproven conversion may hold, and then be as specific as a widening
     # one step up the hierarchy. A candidate that, so counted, ranks no worse
@@ -573,21 +618,87 @@ def _may_outrank(
         return True
     if variable_arity:
         return False
+    # An argument that turns out to be the spread array costs no conversion.
+    converted = rank.unproven - (variable_arity is None)
     best_case = JavaOverloadRank(
         0,
-        rank.conversions + rank.unproven * cs.JAVA_RANK_SUPERTYPE,
-        rank.distance + rank.unproven,
+        rank.conversions + converted * cs.JAVA_RANK_SUPERTYPE,
+        rank.distance + converted,
     )
     return best_case <= best
 
 
-def _is_variable_arity_call(qn: str, arg_types: tuple[str | None, ...]) -> bool:
+def _is_variable_arity_call(
+    qn: str,
+    arg_types: tuple[str | None, ...],
+    lookups: JavaCandidateLookups | None = None,
+) -> bool | None:
+    # Whether the call spreads its arguments over a trailing `T...`; None when
+    # the one argument there may be the array, which its type does not say.
     params = _java_param_type_names(qn)
     if not params or not params[-1].endswith(cs.JAVA_VARARGS_SUFFIX):
         return False
-    return len(params) != len(arg_types) or not _passes_array(
-        params[-1].removesuffix(cs.JAVA_VARARGS_SUFFIX), arg_types[-1]
-    )
+    if len(params) != len(arg_types):
+        return True
+    element = params[-1].removesuffix(cs.JAVA_VARARGS_SUFFIX)
+    passes = _passes_array(qn, element, arg_types[-1], lookups)
+    return None if passes is None else not passes
+
+
+def _without_wider_tails(
+    tied: list[tuple[str, str]],
+    arg_count: int,
+    lookups: JavaCandidateLookups | None,
+) -> list[tuple[str, str]]:
+    # `f(1)` leaves the tail of both `f(int, String...)` and
+    # `f(int, Object...)` empty. The type each tail would hold decides then:
+    # the more specific one wins (JLS 15.12.2.5).
+    if len(tied) < 2 or lookups is None:
+        return tied
+    tails = {
+        qn: (prefix, element)
+        for _, qn in tied
+        if (tail := _open_tail(qn, arg_count))
+        for prefix, element in (tail,)
+    }
+    return [
+        match
+        for match in tied
+        if match[1] not in tails
+        or not any(
+            other != match[1]
+            and tails[other][0] == tails[match[1]][0]
+            and _tail_is_narrower(other, match[1], tails, lookups)
+            for other in tails
+        )
+    ]
+
+
+def _open_tail(qn: str, arg_count: int) -> tuple[tuple[str, ...], str] | None:
+    # The parameter types a variable-arity call's arguments meet, and what
+    # the tail holds after them; None where the tail takes an argument.
+    params = _java_param_type_names(qn)
+    if len(params) != arg_count + 1 or not params[-1].endswith(cs.JAVA_VARARGS_SUFFIX):
+        return None
+    return tuple(params[:-1]), params[-1].removesuffix(cs.JAVA_VARARGS_SUFFIX)
+
+
+def _tail_is_narrower(
+    qn: str,
+    other_qn: str,
+    tails: Mapping[str, tuple[tuple[str, ...], str]],
+    lookups: JavaCandidateLookups,
+) -> bool:
+    # Subtyping alone counts here: `int` is a `long` and no `Object`.
+    element, other = tails[qn][1], tails[other_qn][1]
+    if element in cs.JAVA_BOXED_TYPES or other in cs.JAVA_BOXED_TYPES:
+        return other in cs.JAVA_WIDENING_PRIMITIVES.get(element, ())
+    known = lookups.tail_supertypes(qn)
+    declared = (lookups.parameter_types(other_qn) or (None,))[-1]
+    if element == other or declared in known.project:
+        return element != other
+    rank = _argument_rank(element, other, known)
+    return rank is not None and rank[0] != cs.JAVA_RANK_UNPROVEN
 
 
 def _pick_overload(
@@ -661,12 +772,20 @@ class JavaMethodResolverMixin:
     # The overload family each pick of the call being resolved was weighed
     # in, by the picked method: the call's ties come from the same family.
     _family_picks: dict[str, list[tuple[str, str]]]
+    _return_types: dict[tuple[str, str, tuple[str, ...]], str | None]
+    # What ranking an overload reads from its declaration, by its qn.
+    _candidate_parameters: dict[str, tuple[str | None, ...]]
+    _spread_supertypes: dict[str, JavaSupertypes]
+    _type_variables: dict[str, frozenset[str]]
     _class_methods: dict[str, dict[str, list[tuple[str, str]]]]
 
     @abstractmethod
     def _resolve_java_type_name(
         self, type_name: str, module_qn: str, scope: ASTNode | None = None
     ) -> str: ...
+
+    @abstractmethod
+    def _is_library_type(self, written: ASTNode, module_qn: str) -> bool: ...
 
     @abstractmethod
     def _infer_java_type_from_expression(
@@ -1182,6 +1301,21 @@ class JavaMethodResolverMixin:
         self._declared_fqns[module_qn] = fqn
         return fqn
 
+    def declared_type_path(self, type_qn: str) -> str | None:
+        """A registered type's full name as another file writes it: the
+        package its file declares, then the types around it."""
+        owner = module_qn_for_entity(type_qn, self.module_qn_to_file_path)
+        if owner is None:
+            return None
+        return package_member(
+            self._declared_java_package(owner),
+            type_qn[len(owner) + len(cs.SEPARATOR_DOT) :],
+        )
+
+    def declared_methods(self, class_qn: str, method_name: str) -> list[str]:
+        """The overloads of `method_name` that `class_qn` itself declares."""
+        return [qn for _type, qn in self._methods_named(class_qn, method_name)]
+
     def _module_root(self, module_qn: str) -> ASTNode | None:
         # A repo file's parsed tree; the cache re-parses one it evicted.
         if (path := self.module_qn_to_file_path.get(module_qn)) is None or not (
@@ -1392,7 +1526,7 @@ class JavaMethodResolverMixin:
         while current and current not in seen:
             seen.add(current)
             declared = [
-                (entry, tuple(_java_param_type_names(entry[1])))
+                (entry, _java_param_type_names(entry[1]))
                 for entry in self._methods_named(current, method_name)
             ]
             family.extend(
@@ -1514,10 +1648,12 @@ class JavaMethodResolverMixin:
         # parameter could need them: one equal to the argument's own type, or
         # Object, never does, and a primitive, boxed or String argument has no
         # supertypes beyond the fixed ones. An array walks its element type.
-        params = [_call_parameters(qn, arg_types) for _, qn in family]
+        params = [
+            _call_parameters(qn, arg_types, self._candidate_lookups) for _, qn in family
+        ]
         supertypes: list[JavaSupertypes] = []
         for index, arg_type in enumerate(arg_types):
-            if arg_type is None:
+            if arg_type is None or arg_type == cs.JAVA_TYPE_NULL:
                 supertypes.append(_NO_SUPERTYPES)
                 continue
             simple = _simple_type_name(arg_type)
@@ -1553,7 +1689,35 @@ class JavaMethodResolverMixin:
     @property
     def _candidate_lookups(self) -> JavaCandidateLookups:
         return JavaCandidateLookups(
-            self._java_type_variables, self._qualified_parameter_types
+            self._java_type_variables,
+            self._memoized(self._candidate_parameters, self._qualified_parameter_types),
+            self._memoized(self._spread_supertypes, self._tail_supertypes),
+        )
+
+    @staticmethod
+    def _memoized[T](
+        known: dict[str, T], read: Callable[[str], T]
+    ) -> Callable[[str], T]:
+        # An overload is a candidate of every call of its name, and each read
+        # walks the declaring class: commons-lang's `assertEquals` calls spent
+        # most of its index time there.
+        def lookup(method_qn: str) -> T:
+            if method_qn not in known:
+                known[method_qn] = read(method_qn)
+            return known[method_qn]
+
+        return lookup
+
+    def _tail_supertypes(self, method_qn: str) -> JavaSupertypes:
+        class_qn = method_qn.split(cs.CHAR_PAREN_OPEN, 1)[0].rpartition(
+            cs.SEPARATOR_DOT
+        )[0]
+        module_qn = module_qn_for_entity(class_qn, self.module_qn_to_file_path)
+        params = _java_param_type_texts(method_qn)
+        if not module_qn or not params:
+            return _NO_SUPERTYPES
+        return self._java_supertypes(
+            _element_type_text(params[-1]), module_qn, frozenset()
         )
 
     def _qualified_parameter_types(self, method_qn: str) -> tuple[str | None, ...]:
@@ -1691,7 +1855,14 @@ class JavaMethodResolverMixin:
 
     def _java_type_variables(self, method_qn: str) -> frozenset[str]:
         # The type variables a method's parameters may name: its own and
-        # those of the classes around its declaration.
+        # those of the classes around its declaration. Every call weighs each
+        # overload of the name, so a method's are read once.
+        if (known := self._type_variables.get(method_qn)) is None:
+            known = self._read_java_type_variables(method_qn)
+            self._type_variables[method_qn] = known
+        return known
+
+    def _read_java_type_variables(self, method_qn: str) -> frozenset[str]:
         class_qn = method_qn.split(cs.CHAR_PAREN_OPEN, 1)[0].rpartition(
             cs.SEPARATOR_DOT
         )[0]
@@ -1727,12 +1898,10 @@ class JavaMethodResolverMixin:
         for member in members:
             if member.type not in cs.JAVA_METHOD_NODE_TYPES:
                 continue
-            info = extract_method_info(member)
-            if (
-                info[cs.KEY_NAME] == name
-                and [_simple_type_name(text) for text in info[cs.KEY_PARAMETERS]]
-                == params
-            ):
+            if safe_decode_text(member.child_by_field_name(cs.FIELD_NAME)) != name:
+                continue
+            written = extract_method_info(member)[cs.KEY_PARAMETERS]
+            if tuple(map(_simple_type_name, written)) == params:
                 return member
         return None
 
@@ -1748,30 +1917,33 @@ class JavaMethodResolverMixin:
         # Nested types are not package members, even with a unique name.
         if module_qn not in self.module_qn_to_file_path:
             return None
-        found: str | None = None
+        package = self._declared_java_package(module_qn)
+        found: set[str] = set()
         other_package = False
         for qn in self.simple_name_lookup.get(type_name, ()):
             if self.function_registry.get(qn) not in _JAVA_TYPE_NODE_TYPES:
                 continue
             owner = module_qn_for_entity(qn, self.module_qn_to_file_path)
-            if not owner or qn != f"{owner}{cs.SEPARATOR_DOT}{type_name}":
-                continue
-            if self._declared_java_package(owner) != self._declared_java_package(
-                module_qn
+            if (
+                not owner
+                or qn != f"{owner}{cs.SEPARATOR_DOT}{type_name}"
+                or self.module_qn_to_file_path[owner].suffix != cs.EXT_JAVA
             ):
-                other_package = True
                 continue
-            if found is not None and found != qn:
-                return None
-            found = qn
-        if found is None and other_package:
+            if self._declared_java_package(owner) == package:
+                found.add(qn)
+            else:
+                other_package = True
+        if not found and other_package:
             # The type can move into this package without gaining a single
             # simple name. Wait for that declaration as well as the callee.
             self.import_processor.note_unresolved(
-                module_qn,
-                package_member(self._declared_java_package(module_qn), type_name),
+                module_qn, package_member_key(package, type_name)
             )
-        return found
+        # A repository can hold the package twice, as two libraries. A file
+        # sees the type of its own one.
+        nearest = nearest_qns(found, module_qn)
+        return nearest.pop() if len(nearest) == 1 else None
 
     def _java_type_declaration(self, type_qn: str, owner: str) -> ASTNode | None:
         # A registered type's declaration, top-level or nested
@@ -1923,6 +2095,16 @@ class JavaMethodResolverMixin:
         if not class_qn or not method_name:
             return None
 
+        key = (class_qn, method_name, param_types)
+        if key not in self._return_types:
+            self._return_types[key] = self._declared_return_type(
+                class_qn, method_name, param_types
+            )
+        return self._return_types[key]
+
+    def _declared_return_type(
+        self, class_qn: str, method_name: str, param_types: tuple[str, ...]
+    ) -> str | None:
         # A nested class's immediate parent is another class. Find the
         # owning file and follow the full declaration path (#3043).
         owner = module_qn_for_entity(class_qn, self.module_qn_to_file_path)
@@ -1955,7 +2137,9 @@ class JavaMethodResolverMixin:
         if (type_node := chosen.child_by_field_name(cs.KEY_TYPE)) and (
             return_type := safe_decode_text(type_node)
         ):
-            return self._resolve_java_type_name(return_type, module_qn)
+            # A member type of the classes around the declaration comes ahead
+            # of an import of the same name.
+            return self._resolve_java_type_name(return_type, module_qn, type_node)
         return None
 
     def _heuristic_method_return_type(self, method_call: str) -> str | None:
@@ -1982,12 +2166,10 @@ class JavaMethodResolverMixin:
         # apart (isX(String) vs isX(Class)). An argument whose type cannot be
         # inferred is None (unknown), which _overload_rank treats as
         # a wildcard.
-        args_node = call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-        if not args_node:
-            return ()
         arg_types: list[str | None] = []
-        for child in args_node.children:
-            if child.type in cs.DELIMITER_TOKENS:
+        for child in argument_nodes(call_node):
+            if child.type == cs.TS_JAVA_NULL_LITERAL:
+                arg_types.append(cs.JAVA_TYPE_NULL)
                 continue
             if child.type != cs.TS_IDENTIFIER:
                 # A literal carries its type in its node type, and a `new T()`
@@ -2012,17 +2194,29 @@ class JavaMethodResolverMixin:
         local_var_types: dict[str, str],
         module_qn: str,
     ) -> str | None:
-        if component := entry_component(receiver, local_var_types):
-            return self._resolve_java_type_name(component, module_qn)
+        component = entry_component(
+            receiver,
+            local_var_types,
+            lambda written: self._is_library_type(written, module_qn),
+        )
+        if component is not None:
+            return self._resolve_java_type_name(
+                safe_decode_text(component) or "", module_qn, component
+            )
         # Recursion walks the chain leftwards; the leftmost receiver is an
         # identifier or field access, which the existing paths already type.
         resolved = self._do_resolve_java_method_call(
             receiver, local_var_types, module_qn
         )
         if not resolved:
-            if element := indexed_element(receiver):
-                return self._resolve_java_type_name(element, module_qn)
-            return None
+            element = indexed_element(
+                receiver, lambda written: self._is_library_type(written, module_qn)
+            )
+            if element is None:
+                return None
+            return self._resolve_java_type_name(
+                safe_decode_text(element) or "", module_qn, element
+            )
         return self._declared_return_type_of(resolved[1])
 
     def _value_field_type(
@@ -2151,8 +2345,34 @@ class JavaMethodResolverMixin:
         # may declare different return types, and a name-only lookup would type
         # the chain from whichever one is declared first.
         return self._find_method_return_type(
-            class_qn, method_name, tuple(_java_param_type_names(method_qn))
+            class_qn, method_name, _java_param_type_names(method_qn)
         )
+
+    def _value_receiver_type(
+        self,
+        receiver: ASTNode | None,
+        local_var_types: dict[str, str],
+        module_qn: str,
+    ) -> tuple[bool, str | None]:
+        """Whether a call is made on a value written in place, and its type:
+        `new Box(3).value()` or a field of a call's result, `make().box.value()`.
+
+        An unregistered type is a third-party one, and the call is never
+        `this.value()` (issue #2700).
+        """
+        if receiver is None:
+            return False, None
+        if receiver.type == cs.TS_OBJECT_CREATION_EXPRESSION:
+            return True, self._created_type_qn(receiver, module_qn, local_var_types)
+        if receiver.type == cs.TS_JAVA_ARRAY_ACCESS:
+            # `nodes[0].value()`: the element's type is the caller's to read.
+            return True, None
+        if receiver.type != cs.TS_FIELD_ACCESS or cs.CHAR_PAREN_OPEN not in (
+            safe_decode_text(receiver) or ""
+        ):
+            return False, None
+        field_type = self._value_field_type(receiver, local_var_types, module_qn)
+        return True, field_type or None
 
     @depth_guard(
         max_depth=cs.JAVA_MAX_INFERENCE_DEPTH,
@@ -2208,30 +2428,15 @@ class JavaMethodResolverMixin:
             logger.debug(ls.JAVA_OBJ_TYPE_UNKNOWN, object=method_name)
             return None
 
-        if receiver is not None and receiver.type == cs.TS_OBJECT_CREATION_EXPRESSION:
-            # `new Box(3).value()`: the receiver's type is the class it
-            # creates (issue #2700). An unregistered type is a third-party
-            # one, and the call is never `this.value()`.
-            created_type = self._created_type_qn(receiver, module_qn, local_var_types)
-            if created_type is None:
+        is_value, value_type = self._value_receiver_type(
+            receiver, local_var_types, module_qn
+        )
+        if is_value:
+            if value_type is None:
                 return None
             return self._resolve_instance_method(
-                created_type, str(method_name), module_qn, arg_count, arg_types
+                value_type, str(method_name), module_qn, arg_count, arg_types
             )
-
-        if (
-            object_ref
-            and cs.CHAR_PAREN_OPEN in str(object_ref)
-            and receiver is not None
-            and receiver.type == cs.TS_FIELD_ACCESS
-        ):
-            if field_type := self._value_field_type(
-                receiver, local_var_types, module_qn
-            ):
-                return self._resolve_instance_method(
-                    field_type, str(method_name), module_qn, arg_count, arg_types
-                )
-            return None
 
         if not object_ref:
             # A literal or another expression without a lookup name still
@@ -2255,12 +2460,10 @@ class JavaMethodResolverMixin:
         result = self._resolve_instance_method(
             object_type, str(method_name), module_qn, arg_count, arg_types
         )
-        if result:
-            logger.debug("Found instance method: {result}", result=result)
-        else:
-            logger.debug(
-                "Instance method not found: {type}.{method}",
-                type=object_type,
-                method=method_name,
-            )
+        logger.debug(
+            "Instance method {type}.{method}: {result}",
+            type=object_type,
+            method=method_name,
+            result=result,
+        )
         return result

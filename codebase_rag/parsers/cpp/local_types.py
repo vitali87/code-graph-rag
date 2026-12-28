@@ -70,7 +70,15 @@ def _is_callable(node: Node) -> bool:
     return (
         node.type in _CALLABLE_TYPES
         and node.child_by_field_name(cs.FIELD_BODY) is not None
+        and not _is_namespace_read_as_c(node)
     )
+
+
+def _is_namespace_read_as_c(node: Node) -> bool:
+    # A C file's `#ifdef __cplusplus` / `namespace x {` block, which the C
+    # grammar reads as a function `x` of type `namespace` around the file.
+    written = node.child_by_field_name(cs.FIELD_TYPE)
+    return written is not None and safe_decode_text(written) == cs.CPP_KEYWORD_NAMESPACE
 
 
 def positional_name(node: Node) -> str:
@@ -83,7 +91,9 @@ def is_positional_name(name: str) -> bool:
 
 def _written_name(type_node: Node) -> str | None:
     name_node = type_node.child_by_field_name(cs.FIELD_NAME)
-    return safe_decode_text(name_node) if name_node is not None else None
+    if name_node is not None:
+        return safe_decode_text(name_node)
+    return cpp_utils.anonymous_typedef_name(type_node)
 
 
 def _has_member_function(type_node: Node) -> bool:
@@ -319,6 +329,37 @@ def _class_bodies(root: Node) -> dict[str, Node]:
     return bodies
 
 
+def _using_declaration_bases(member: Node, name: str) -> list[str]:
+    bases: list[str] = []
+    for child in member.named_children:
+        if child.type != cs.TS_CPP_QUALIFIED_IDENTIFIER:
+            continue
+        text = safe_decode_text(child) or ""
+        base, _, imported = text.rpartition(cs.SEPARATOR_DOUBLE_COLON)
+        if base and imported.strip() == name:
+            parts = base.split(cs.SEPARATOR_DOUBLE_COLON)
+            bases.append(cs.SEPARATOR_DOT.join(part.strip() for part in parts if part))
+    return bases
+
+
+def using_base(root: Node, class_path: str, name: str) -> str | None:
+    """The one base whose `name` the class imports with `using Base::name`."""
+    body = _class_bodies(root).get(class_path)
+    if body is None:
+        return None
+    selected: set[str] = set()
+    stack = list(reversed(body.named_children))
+    while stack:
+        member = stack.pop()
+        if member.type == cs.TS_CPP_USING_DECLARATION:
+            if member.has_error:
+                return None
+            selected.update(_using_declaration_bases(member, name))
+        elif member.type in cs.CPP_PREPROC_CONDITIONAL_TYPES:
+            stack.extend(reversed(member.named_children))
+    return next(iter(selected)) if len(selected) == 1 else None
+
+
 def _class_path(type_node: Node) -> str | None:
     # `Outer.Inner` for `Inner` written in `Outer`'s body; None when it or a
     # class around it has no name.
@@ -446,19 +487,26 @@ def local_type_qn(
 
 def local_type_parent(type_node: Node) -> Node | None:
     """The node a local type is defined by: its callable when written straight
-    in the body, else the local type it is nested in."""
+    in the body, else the local type it is nested in. A Union defines no
+    types in the graph, so one written in it goes to what defines the union."""
     if (scope := _local_scope(type_node)) is None:
         return None
     callable_node, scopes = scope
-    return scopes[-1] if scopes else callable_node
+    return next(
+        (outer for outer in reversed(scopes) if outer.type != cs.TS_UNION_SPECIFIER),
+        callable_node,
+    )
 
 
-def in_local_type_member(node: Node, owner: Node) -> bool:
-    """True when `node` sits in a member function of a type written inside
-    `owner`: that member is its own caller, so the call is not `owner`'s."""
+def in_nested_callable(node: Node, owner: Node) -> bool:
+    """A nested lambda body or local class method owns its calls."""
     in_function = False
     current = node.parent
     while current is not None and current != owner:
+        if current.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            body = current.child_by_field_name(cs.FIELD_BODY)
+            if body is not None and body.start_byte <= node.start_byte < body.end_byte:
+                return True
         if current.type == cs.CppNodeType.FUNCTION_DEFINITION:
             in_function = True
         elif current.type == cs.TS_CPP_FIELD_DECLARATION_LIST and in_function:

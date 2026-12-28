@@ -117,6 +117,9 @@ TS_PY_IF_STATEMENT = "if_statement"
 PY_TYPE_CHECKING = "TYPE_CHECKING"
 TS_PY_TRY_STATEMENT = "try_statement"
 TS_PY_GLOBAL_STATEMENT = "global_statement"
+# What a source holds when it can hold one: cheaper than a walk to find none.
+PY_GLOBAL_BYTES = b"global"
+PY_WALRUS_BYTES = b":="
 # `del x` and `type X = ...`: both bind (or unbind) the name they hold.
 TS_PY_DELETE_STATEMENT = "delete_statement"
 TS_PY_TYPE_ALIAS_STATEMENT = "type_alias_statement"
@@ -187,6 +190,7 @@ PY_MODULE_LEVEL_BLOCKS = frozenset(
 # folded into the implementation that follows (issue #2590).
 PY_OVERLOAD = "overload"
 PY_OVERLOAD_MODULES = frozenset({"typing", "typing_extensions"})
+PY_ABC_MODULE = "collections.abc"
 TS_PY_CONDITIONAL_EXPRESSION = "conditional_expression"
 TS_PY_BOOLEAN_OPERATOR = "boolean_operator"
 TS_PY_BINARY_OPERATOR = "binary_operator"
@@ -208,6 +212,7 @@ TS_PY_ASSERT_STATEMENT = "assert_statement"
 TS_PY_IF_CLAUSE = "if_clause"
 TS_PY_RAISE_STATEMENT = "raise_statement"
 TS_PY_YIELD = "yield"
+TS_PY_FROM = "from"
 TS_PY_WITH_ITEM = "with_item"
 TS_PY_TYPE = "type"
 TS_PY_AWAIT = "await"
@@ -329,6 +334,10 @@ PY_STR_RESULT_METHODS = frozenset(
 )
 
 PY_OP_AND = "and"
+PY_OP_IN = "in"
+PY_OP_ADD = "+"
+PY_OP_MUL = "*"
+PY_EQUALITY_OPERATORS = frozenset({"==", "!="})
 # `left <op> right` dispatches to `left.__dunder__`, so the expression's type is
 # whatever that method returns -- which an overloaded operator can make a
 # different class from either operand (`Factory / Config -> Product`).
@@ -434,6 +443,13 @@ _PY_CONTAINER_ARGUMENTS = (
 )
 PY_GENERIC_CONTAINER_PATTERN = r"^(?:typing\.)?" + _PY_CONTAINER_ARGUMENTS
 PY_ITERATION_CONTAINER_PATTERN = r"^(?:\w+\.)*" + _PY_CONTAINER_ARGUMENTS
+# Where a container named in an annotation has to come from: a project's own
+# `Sequence[Widget]` says nothing of what it iterates.
+PY_STANDARD_CONTAINER_MODULES = frozenset(
+    {"builtins", "collections", PY_ABC_MODULE, "typing", "typing_extensions"}
+)
+# The operators whose result holds the elements of both operands.
+PY_JOINING_DUNDERS = frozenset({"__add__", "__or__", "__xor__"})
 PY_TUPLE_CONTAINERS = frozenset({"tuple", "Tuple"})
 # Yield type first; Generator[Y, S, R] takes up to three parameters while
 # AsyncGenerator[Y, S] takes up to two.
@@ -441,10 +457,30 @@ PY_GENERATOR_ARG_LIMITS = {"Generator": 3, "AsyncGenerator": 2}
 PY_ELLIPSIS = "..."
 PY_OPTIONAL_PATTERN = r"^(?:typing\.)?Optional\[(?P<inner>.+)\]$"
 PY_ANNOTATION_ARGS_OPEN = "["
+PY_ANNOTATION_ARGS_CLOSE = "]"
 # A forward reference is the annotation as a string literal (`"Repo"`).
 PY_ANNOTATION_QUOTES = "\"'"
 # `type[A]` and `typing.Type[A]` annotate the class `A` itself.
 PY_CLASS_OBJECT_TYPES = frozenset({"type", "Type"})
+PY_CLASS_OBJECT_QNS = PY_CLASS_OBJECT_TYPES | {
+    "builtins.type",
+    "typing.Type",
+    "typing_extensions.Type",
+}
+PY_FACTORY_STAR_MODULES = {
+    "Type": PY_OVERLOAD_MODULES,
+    "Callable": PY_OVERLOAD_MODULES | {PY_ABC_MODULE},
+}
+PY_TYPEVAR_QNS = frozenset({"typing.TypeVar", "typing_extensions.TypeVar"})
+PY_TYPEVAR_BOUND = "bound"
+PY_CALLABLE_QNS = frozenset(
+    {
+        "Callable",
+        "typing.Callable",
+        "typing_extensions.Callable",
+        "collections.abc.Callable",
+    }
+)
 PY_LIST_TYPE_PREFIX = "list["
 PY_LIST_TYPE_FORMAT = "list[{element}]"
 
@@ -465,6 +501,12 @@ PY_ENUM_BASE_QNS: frozenset[str] = frozenset(
         "enum.Flag",
         "enum.IntFlag",
         "enum.ReprEnum",
+        "django.db.models.Choices",
+        "django.db.models.TextChoices",
+        "django.db.models.IntegerChoices",
+        "django.db.models.enums.Choices",
+        "django.db.models.enums.TextChoices",
+        "django.db.models.enums.IntegerChoices",
     }
 )
 # Callables whose result is a descriptor or an explicit non-member, so an
@@ -490,7 +532,23 @@ PY_BUILTINS_MODULE = "builtins"
 PY_PROTOCOL = "Protocol"
 PY_METHOD_INIT = "__init__"
 DECORATOR_AT = "@"
-PROPERTY_DECORATORS: frozenset[str] = frozenset({"property", "cached_property"})
+PY_DUNDER_GET = "__get__"
+PROPERTY_DECORATORS: frozenset[str] = frozenset(
+    {
+        "property",
+        "cached_property",
+        "DynamicClassAttribute",
+        "reify",
+        "classproperty",
+        "hybrid_property",
+        "lazy_property",
+        "memoized_property",
+        "memoized_attribute",
+        "non_memoized_property",
+        "ro_memoized_property",
+        "ro_non_memoized_property",
+    }
+)
 ABSTRACT_DECORATORS: frozenset[str] = frozenset({"abstractmethod", "abstractproperty"})
 # A static method takes no receiver: a first parameter named `self` is explicit.
 STATIC_DECORATORS: frozenset[str] = frozenset({"staticmethod"})
@@ -507,7 +565,7 @@ PY_CONTEXTLIB_MODULE = "contextlib"
 # Where generator annotations live: an aliased annotation base counts only
 # when the import map resolves it here (#3340).
 PY_GENERATOR_ANNOTATION_MODULES: frozenset[str] = frozenset(
-    {"typing", "typing_extensions", "collections.abc"}
+    {"typing", "typing_extensions", PY_ABC_MODULE}
 )
 CONTEXTMANAGER_DECORATORS: frozenset[str] = frozenset(
     {"contextmanager", "asynccontextmanager"}
@@ -549,6 +607,20 @@ PY_TYPE_FLOAT = "float"
 TS_PY_INTEGER = "integer"
 TS_PY_FLOAT = "float"
 TS_PY_NONE = "none"
+PY_HARMLESS_SCALAR_TYPES = frozenset(
+    {
+        TS_PY_INTEGER,
+        TS_PY_FLOAT,
+        TS_PY_TRUE,
+        TS_PY_FALSE,
+        TS_PY_NONE,
+        TS_PY_STRING,
+        TS_PY_CONCATENATED_STRING,
+    }
+)
+PY_HARMLESS_CONTAINER_TYPES = frozenset(
+    {TS_PY_LIST, TS_PY_TUPLE, TS_PY_SET, TS_PY_DICTIONARY}
+)
 PY_LITERAL_BUILTIN_TYPES: dict[str, str] = {
     TS_PY_STRING: PY_TYPE_STR,
     TS_PY_CONCATENATED_STRING: PY_TYPE_STR,
@@ -595,6 +667,28 @@ PY_DUNDER_ALL_ENTRY_PATTERN = r"""(['"])(?P<name>[A-Za-z_]\w*)\1"""
 PY_DUNDER_ALL = "__all__"
 PY_LIST_EXTEND = "extend"
 PY_LIST_APPEND = "append"
+PY_BUILTIN_LIST = "list"
+PY_AUG_ASSIGN_ADD = "+="
+# Builtins that inspect or copy a sequence without mutating it or returning
+# the same mutable list, so calling one on `__all__` keeps it readable (#3580).
+PY_READONLY_SEQUENCE_BUILTINS: frozenset[str] = frozenset(
+    {
+        PY_BUILTIN_LIST,
+        PY_TYPE_TUPLE,
+        PY_TYPE_SET,
+        "frozenset",
+        "len",
+        "sorted",
+        "reversed",
+        "iter",
+        "enumerate",
+        "bool",
+        "repr",
+        PY_TYPE_STR,
+        "any",
+        "all",
+    }
+)
 # The list methods that add to a module's declared API, `__all__`, so a name
 # they list is exported (issue #2855).
 PY_DUNDER_ALL_MUTATORS = frozenset({PY_LIST_APPEND, PY_LIST_EXTEND})
@@ -621,6 +715,8 @@ PY_RECEIVER_BUILTINS = frozenset(
     }
 )
 PY_CAST_MODULES = frozenset({"typing", "typing_extensions"})
+PY_TYPEVAR_FUNCTIONS = frozenset({"typing.TypeVar", "typing_extensions.TypeVar"})
+PY_TYPEVAR_BOUND = "bound"
 PY_CAST_NAME = "cast"
 PY_CAST_FUNCTIONS = frozenset(f"{module}.{PY_CAST_NAME}" for module in PY_CAST_MODULES)
 
@@ -687,6 +783,10 @@ PY_MAYBE_SKIPPED_TYPES = (
 # tree stays alive outside the AST cache's memory cap, so the cache holds a
 # few trees, all of whose scopes it keeps, rather than a number of scopes.
 PY_SCOPE_CACHE_TREES = 8
+# Modules whose `ast` trees stay for call resolution
+# (`CallResolver._python_module_ast`), which reads them mostly one file's calls
+# at a time. Django's 1,879 held 572 MB together.
+PY_MODULE_TREES_KEPT = 64
 # Trees whose definition indexes stay cached (`PythonDefinitionIndexes`), for
 # the same reason. Lookups cluster by file: indexing code-graph-rag's own tree
 # made 12,944 lookups into 1,375 files, and keeping 8 trees answered 83% of
@@ -714,12 +814,24 @@ PY_DECORATED_DEFINITION_TYPES = frozenset(
     {TS_PY_FUNCTION_DEFINITION, TS_PY_CLASS_DEFINITION}
 )
 
-PYTEST_FIXTURE_NAMES = frozenset(
-    {"fixture", "pytest.fixture", "pytest_asyncio.fixture"}
-)
+PYTEST_MODULE = "pytest"
+# What a fixture decorator's name resolves to through the module's imports.
+PYTEST_FIXTURE_NAMES = frozenset({"pytest.fixture", "pytest_asyncio.fixture"})
+# The same on a node's `decorators`, which hold them as they are written.
+PYTEST_FIXTURE_DECORATORS = PYTEST_FIXTURE_NAMES | {"fixture"}
 PYTEST_CONFTEST = "conftest.py"
 PYTEST_AUTOUSE = "autouse"
 PYTEST_TEST_PREFIX = "test"
+# The `via` of a CALLS edge pytest makes by injecting a fixture, and the
+# prefix of a requested fixture's name among a module's unresolved
+# references: `fixture:store` waits for a conftest.py, not for any `store`.
 PYTEST_INJECTION = "fixture"
+PYTEST_WAITING_PREFIX = f"{PYTEST_INJECTION}:"
+PYTEST_USEFIXTURES = "pytest.mark.usefixtures"
+PYTEST_MODULE_MARKS = "pytestmark"
 PYTEST_PARAMETRIZE = "pytest.mark.parametrize"
+PYTEST_ARGNAMES = "argnames"
 PYTEST_INDIRECT = "indirect"
+# `parametrize(argnames, argvalues, indirect)` by position.
+PYTEST_ARGNAMES_INDEX = 0
+PYTEST_INDIRECT_INDEX = 2

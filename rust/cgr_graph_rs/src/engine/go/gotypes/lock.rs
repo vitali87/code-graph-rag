@@ -12,6 +12,11 @@
 //! every retry, so it is warned of at once and the build falls back (#3794).
 //! A build that succeeded but left no fresh artifact is warned of too, since
 //! neither it nor the lock has said why there is none (PR #3800 review).
+//!
+//! A wait that runs out, and a build that does, are told apart from every
+//! other way there is no artifact: time running out says nothing of the
+//! next run's, which reads again what this one could only link by name
+//! (#1462).
 
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
@@ -39,8 +44,42 @@ pub struct Held(#[allow(dead_code)] File);
 /// `_build_tool` warns of (#3792).
 pub type Raised = String;
 
-/// `acquire_build_lock(lock, fresh, tries, poll)`: the lock, polled for up
-/// to `tries` times `poll` apart; `None` once `fresh` says another build
+/// How a wait for the lock ended (`LockWait`).
+pub struct Waited {
+    /// The lock, held, or `None`: another build produced the artifact
+    /// meanwhile, or, after one warning, the lock cannot be created or the
+    /// tries ran out.
+    pub held: Option<Held>,
+    /// Whether the tries ran out, another holder keeping the lock
+    /// throughout: its build may well be done by the next run, where a lock
+    /// that cannot be created stays so.
+    pub timed_out: bool,
+}
+
+impl Waited {
+    fn none() -> Waited {
+        Waited {
+            held: None,
+            timed_out: false,
+        }
+    }
+}
+
+/// How a build ended (`compile_tool`'s answer), or what
+/// `build_cached_artifact` found (`CachedArtifact`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Built {
+    /// Built, or fresh.
+    Yes,
+    /// Not, for a reason the next run meets again.
+    Failed,
+    /// Not, as time ran out, the build's or the wait for its lock's, which
+    /// says nothing of whether it builds: the next run tries again.
+    TimedOut,
+}
+
+/// `wait_for_build_lock(lock, fresh, tries, poll)`: the lock, polled for up
+/// to `tries` times `poll` apart; none once `fresh` says another build
 /// produced the artifact meanwhile, and, after one warning, when the lock
 /// cannot be created or the tries ran out. An error `fresh` raises ends the
 /// wait.
@@ -50,7 +89,7 @@ pub fn acquire(
     tries: usize,
     poll: Duration,
     events: &mut Events,
-) -> Result<Option<Held>, Raised> {
+) -> Result<Waited, Raised> {
     let mut file: Option<File> = None;
     for _ in 0..tries {
         if file.is_none() {
@@ -59,18 +98,21 @@ pub fn acquire(
                 Ok(opened) => file = opened,
                 Err(error) => {
                     events.warn(events::BUILD_LOCK_UNUSABLE, vec![("error", text(error))]);
-                    return Ok(None);
+                    return Ok(Waited::none());
                 }
             }
         }
         if let Some(open) = &file {
             if open.try_lock().is_ok() {
-                return Ok(file.map(Held));
+                return Ok(Waited {
+                    held: file.map(Held),
+                    timed_out: false,
+                });
             }
         }
         thread::sleep(poll);
         if fresh()? {
-            return Ok(None);
+            return Ok(Waited::none());
         }
     }
     events.warn(
@@ -80,7 +122,10 @@ pub fn acquire(
             ("seconds", Field::Float(tries as f64 * poll.as_secs_f64())),
         ],
     );
-    Ok(None)
+    Ok(Waited {
+        held: None,
+        timed_out: true,
+    })
 }
 
 /// `os.open(lock, O_RDWR | O_CREAT, 0o644)`.
@@ -202,7 +247,7 @@ fn clear_stale_legacy_lock_dir(lock: &Path) {
 
 /// `build_cached_artifact(cache, artifact, fresh, compile, lock_name, tries,
 /// poll)`: whether `artifact` is fresh afterwards, built at most once
-/// across every cgr sharing `cache`, after one warning when it is not;
+/// across every cgr sharing `cache`, and, after one warning, why it is not;
 /// `Err` for an error `fresh` or `compile` raised. The lock makes the
 /// cache's folder.
 #[allow(clippy::too_many_arguments)]
@@ -211,24 +256,35 @@ pub fn build_cached_artifact(
     artifact: &Path,
     lock_name: &str,
     fresh: &dyn Fn() -> Result<bool, Raised>,
-    compile: &mut dyn FnMut(&mut Events) -> Result<bool, Raised>,
+    compile: &mut dyn FnMut(&mut Events) -> Result<Built, Raised>,
     tries: usize,
     poll: Duration,
     events: &mut Events,
-) -> Result<bool, Raised> {
+) -> Result<Built, Raised> {
     if fresh()? {
-        return Ok(true);
+        return Ok(Built::Yes);
     }
-    let Some(held) = acquire(&cache.join(lock_name), fresh, tries, poll, events)? else {
-        return fresh();
+    let waited = acquire(&cache.join(lock_name), fresh, tries, poll, events)?;
+    let Some(held) = waited.held else {
+        return Ok(if fresh()? {
+            Built::Yes
+        } else if waited.timed_out {
+            Built::TimedOut
+        } else {
+            Built::Failed
+        });
     };
-    let built = fresh()? || compile(events)?;
+    let built = if fresh()? {
+        Built::Yes
+    } else {
+        compile(events)?
+    };
     drop(held);
-    if !built {
-        return Ok(false);
+    if built != Built::Yes {
+        return Ok(built);
     }
     if fresh()? {
-        return Ok(true);
+        return Ok(Built::Yes);
     }
     // The build reported success: one that wrote elsewhere, or clocks that
     // make what it wrote older than its sources.
@@ -236,5 +292,5 @@ pub fn build_cached_artifact(
         events::BUILD_ARTIFACT_STALE,
         vec![("artifact", Field::Path(artifact.to_path_buf()))],
     );
-    Ok(false)
+    Ok(Built::Failed)
 }

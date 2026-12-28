@@ -16,7 +16,11 @@ from .utils import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from ...types_defs import ASTCacheProtocol, FunctionRegistryTrieProtocol
+    from ...types_defs import (
+        ASTCacheProtocol,
+        FunctionRegistryTrieProtocol,
+        SimpleNameLookup,
+    )
     from ..import_processor import ImportProcessor
 
 # Node types an imported Java name can declare (records and annotation types
@@ -29,6 +33,17 @@ _JAVA_HEADER_DECL_TYPES = (
     cs.TS_CLASS_DECLARATION,
     cs.TS_INTERFACE_DECLARATION,
     cs.TS_ENUM_DECLARATION,
+)
+
+# Where a type declaration is a member or a file's own, not a method body's.
+_JAVA_MEMBER_TYPE_PARENTS = frozenset(
+    {
+        cs.TS_PROGRAM,
+        cs.TS_CLASS_BODY,
+        cs.TS_INTERFACE_BODY,
+        cs.TS_JAVA_ENUM_BODY_DECLARATIONS,
+        cs.TS_JAVA_ANNOTATION_TYPE_BODY,
+    }
 )
 
 # The declarations that open a member-type scope: a simple type name read
@@ -85,6 +100,18 @@ class JavaCallScope(NamedTuple):
         return self
 
 
+class JavaLocalType(NamedTuple):
+    """A type declared in a method body, which its name means from its own
+    declaration to the end of the block around it (JLS 6.3)."""
+
+    start: int
+    line: int
+    block_end: int
+    # The enclosing types and methods, then the type itself, as its
+    # qualified name spells them below the module.
+    path: str
+
+
 class JavaClassHeaders(NamedTuple):
     """What one file's type declarations name in their headers.
 
@@ -99,6 +126,19 @@ class JavaClassHeaders(NamedTuple):
     interfaces: dict[str, tuple[str, ...]]
     starts: list[int]
     scopes: list[JavaCallScope]
+    local_types: dict[str, list[JavaLocalType]]
+
+    def local_type_at(self, name: str, offset: int) -> JavaLocalType | None:
+        """The local type `name` means at `offset`: the last one declared
+        before it whose block is still open is the innermost."""
+        return next(
+            (
+                local
+                for local in reversed(self.local_types.get(name, ()))
+                if local.start <= offset < local.block_end
+            ),
+            None,
+        )
 
     def scope_at(self, offset: int) -> JavaCallScope:
         return self.scopes[bisect_right(self.starts, offset) - 1]
@@ -162,6 +202,41 @@ def _record_interfaces(
     return cut | {name}
 
 
+def _local_type_path(declaration: ASTNode) -> str | None:
+    """The names of the types and methods around a local type, then its own."""
+    names: list[str] = []
+    current: ASTNode | None = declaration
+    while current is not None:
+        if (
+            current.type in cs.JAVA_CLASS_NODE_TYPES
+            or current.type in cs.JAVA_METHOD_NODE_TYPES
+        ):
+            if not (name := _declared_name(current)):
+                return None
+            names.append(name)
+        current = current.parent
+    return cs.SEPARATOR_DOT.join(reversed(names))
+
+
+def _record_local_type(
+    node: ASTNode,
+    parent: ASTNode | None,
+    local_types: dict[str, list[JavaLocalType]],
+) -> None:
+    if (
+        node.type not in cs.JAVA_CLASS_NODE_TYPES
+        or parent is None
+        or parent.type in _JAVA_MEMBER_TYPE_PARENTS
+    ):
+        return
+    if (name := _declared_name(node)) and (path := _local_type_path(node)):
+        local_types.setdefault(name, []).append(
+            JavaLocalType(
+                node.start_byte, node.start_point[0] + 1, parent.end_byte, path
+            )
+        )
+
+
 def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
     """Every class header of the file, read off one pre-order walk."""
     type_names: list[str] = []
@@ -171,6 +246,7 @@ def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
     # parent's scope, so leaving a nested class restores the previous one.
     starts = [0]
     scopes = [JavaCallScope()]
+    local_types: dict[str, list[JavaLocalType]] = {}
     stack: list[tuple[ASTNode, ASTNode | None, frozenset[str], JavaCallScope]] = [
         (root, None, frozenset(), scopes[0])
     ]
@@ -180,19 +256,23 @@ def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
         if scope is not scopes[-1]:
             starts.append(node.start_byte)
             scopes.append(scope)
+        _record_local_type(node, parent, local_types)
         if node.type in _JAVA_HEADER_DECL_TYPES and (name := _declared_name(node)):
             type_names.append(name)
             if node.type == cs.TS_CLASS_DECLARATION:
                 _record_superclass(node, name, superclasses)
                 cut = _record_interfaces(node, name, interfaces, cut)
         stack.extend((child, node, cut, scope) for child in reversed(node.children))
-    return JavaClassHeaders(tuple(type_names), superclasses, interfaces, starts, scopes)
+    return JavaClassHeaders(
+        tuple(type_names), superclasses, interfaces, starts, scopes, local_types
+    )
 
 
 class JavaTypeResolverMixin:
     __slots__ = ()
     import_processor: ImportProcessor
     function_registry: FunctionRegistryTrieProtocol
+    simple_name_lookup: SimpleNameLookup
     module_qn_to_file_path: dict[str, Path]
     ast_cache: ASTCacheProtocol
     _fqn_to_module_qn: dict[str, list[str]]
@@ -292,21 +372,28 @@ class JavaTypeResolverMixin:
 
     def _enclosing_type_qns(self, scope: ASTNode, module_qn: str) -> list[str]:
         """The qualified names of the named types enclosing `scope`,
-        innermost first: `module.Outer.Inner`, then `module.Outer`."""
-        names: list[str] = []
+        innermost first: `module.Outer.Inner`, then `module.Outer`. A local
+        type's holds the method around it, `module.Outer.run.Local`."""
+        # Each type's name, after the methods between it and the next type out.
+        names: list[list[str]] = []
         current = scope.parent
         while current is not None:
             if current.type in _JAVA_TYPE_DECL_AST_TYPES:
-                name_node = current.child_by_field_name(cs.FIELD_NAME)
-                if name_node is None or not (name := safe_decode_text(name_node)):
+                if not (name := _declared_name(current)):
                     return []
-                names.append(name)
+                names.append([name])
+            elif names and current.type in cs.JAVA_METHOD_NODE_TYPES:
+                if not (name := _declared_name(current)):
+                    return []
+                names[-1].insert(0, name)
             current = current.parent
-        names.reverse()
-        return [
-            cs.SEPARATOR_DOT.join([module_qn, *names[:depth]])
-            for depth in range(len(names), 0, -1)
-        ]
+        qns: list[str] = []
+        enclosing = module_qn
+        for path in reversed(names):
+            enclosing = cs.SEPARATOR_DOT.join([enclosing, *path])
+            qns.append(enclosing)
+        qns.reverse()
+        return qns
 
     def _scoped_member_type(
         self, type_name: str, module_qn: str, scope: ASTNode
@@ -315,11 +402,75 @@ class JavaTypeResolverMixin:
         # enclosing type that declares one, ahead of the file's other types
         # and its imports, so a same-named type elsewhere in the file does
         # not make it ambiguous (Greptile, PR #2973). None hands the name
-        # back to the import and same-file lookups, as before scoping.
+        # back to the import and same-file lookups, as before scoping. A class
+        # declared in the method body around the name comes ahead of both.
+        if local := self._local_type(type_name, module_qn, scope):
+            return local
         for owner, enclosing in self._scoped_member_owners(type_name, module_qn, scope):
             if member := self._member_type(owner, enclosing, type_name):
                 return member
         return None
+
+    def _local_type(self, type_name: str, module_qn: str, scope: ASTNode) -> str | None:
+        headers = self._java_class_headers(module_qn)
+        if headers is None or not headers.local_types:
+            return None
+        if (local := headers.local_type_at(type_name, scope.start_byte)) is None:
+            return None
+        qn = f"{module_qn}{cs.SEPARATOR_DOT}{local.path}"
+        # Two blocks of one method may each declare the name: a later
+        # declaration is filed under its line.
+        for spelled in (f"{qn}{cs.DUP_QN_MARKER}{local.line}", qn):
+            if self.function_registry.get(spelled) in JAVA_TYPE_DECL_NODE_TYPES:
+                return spelled
+        return None
+
+    def annotation_type_qn(
+        self, name: str, module_qn: str, scope_qn: str
+    ) -> str | None:
+        """The project type an annotation's `name` means in the declaration
+        `scope_qn`, a type or the method a local type stands in."""
+        head, _, path = name.partition(cs.SEPARATOR_DOT)
+        found = self._visible_type(head, module_qn, scope_qn)
+        if not path:
+            return found
+        # A class in scope hides a package of its name (JLS 6.4.2).
+        for member in path.split(cs.SEPARATOR_DOT):
+            if found is None:
+                break
+            found = self._own_or_inherited_type(found, member)
+        return found or self._static_import_class_qn(name, module_qn)
+
+    def _visible_type(self, name: str, module_qn: str, scope_qn: str) -> str | None:
+        # Most annotations name a JDK type, which no walk below can find.
+        if not any(
+            self.function_registry.get(qn) in JAVA_TYPE_DECL_NODE_TYPES
+            for qn in self.simple_name_lookup.get(name, ())
+        ):
+            return None
+        scope = scope_qn
+        while len(scope) > len(module_qn):
+            if member := self._own_or_inherited_type(scope, name):
+                return member
+            scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
+        resolved = self._instance_type_ref(name, module_qn)
+        if self.function_registry.get(resolved) in JAVA_TYPE_DECL_NODE_TYPES:
+            return resolved
+        return None
+
+    def _own_or_inherited_type(self, owner_qn: str, name: str) -> str | None:
+        if own := self._member_type(owner_qn, owner_qn, name):
+            return own
+        if self.function_registry.get(owner_qn) not in JAVA_TYPE_DECL_NODE_TYPES:
+            return None
+        return next(
+            (
+                member
+                for supertype in self._type_and_supertypes(owner_qn)[1:]
+                if (member := self._member_type(supertype, owner_qn, name))
+            ),
+            None,
+        )
 
     def _scoped_member_owners(
         self, type_name: str, module_qn: str, scope: ASTNode
@@ -401,16 +552,7 @@ class JavaTypeResolverMixin:
             return "Object"
 
         if cs.SEPARATOR_DOT in type_name:
-            # A receiver can be read in another file (holder.token). Bind
-            # the enclosing type where the declaration's imports are visible.
-            if self.function_registry.get(type_name) in JAVA_TYPE_DECL_NODE_TYPES:
-                return type_name
-            outer, _, member = type_name.partition(cs.SEPARATOR_DOT)
-            owner = self._instance_type_ref(outer, module_qn)
-            nested = f"{owner}{cs.SEPARATOR_DOT}{member}"
-            if self.function_registry.get(nested) in JAVA_TYPE_DECL_NODE_TYPES:
-                return nested
-            return type_name
+            return self._qualified_type_name(type_name, module_qn, scope)
 
         if type_name in cs.JAVA_PRIMITIVE_TYPES:
             return type_name
@@ -443,6 +585,29 @@ class JavaTypeResolverMixin:
             or type_name
         )
 
+    def _qualified_type_name(
+        self, type_name: str, module_qn: str, scope: ASTNode | None
+    ) -> str:
+        # A receiver can be read in another file (holder.token). Bind
+        # the enclosing type where the declaration's imports are visible.
+        if self.function_registry.get(type_name) in JAVA_TYPE_DECL_NODE_TYPES:
+            return type_name
+        outer, _, member = type_name.partition(cs.SEPARATOR_DOT)
+        owner = (
+            scope is not None and self._scoped_member_type(outer, module_qn, scope)
+        ) or self._instance_type_ref(outer, module_qn)
+        nested = f"{owner}{cs.SEPARATOR_DOT}{member}"
+        if self.function_registry.get(nested) in JAVA_TYPE_DECL_NODE_TYPES:
+            return nested
+        return type_name
+
+    def _is_library_type(self, written: ASTNode, module_qn: str) -> bool:
+        """Whether a written type is none the project declares."""
+        resolved = self._resolve_java_type_name(
+            safe_decode_text(written) or "", module_qn, written
+        )
+        return self.function_registry.get(resolved) not in JAVA_TYPE_DECL_NODE_TYPES
+
     def _module_local_type(self, type_name: str, module_qn: str) -> str | None:
         # An enum is a type declaration like a class or an interface: a
         # receiver of a nested enum's type was left untyped (issue #2922).
@@ -456,16 +621,16 @@ class JavaTypeResolverMixin:
         # A nested class referenced by its simple name from within the same file
         # (`RECORD_HELPER` typed by the nested `RecordHelper`): the qn is
         # `module.Outer.Nested`, not `module.Nested`, so the direct check above
-        # misses it. Search only this module's trie subtree (bounded, not a
-        # whole-registry scan) for a type declaration whose last segment is the simple
-        # name, used only when unambiguous so a same-named nested type elsewhere
-        # cannot mis-resolve. The trie indexes by dot segment, so find_with_prefix
-        # already excludes character-level prefix collisions.
-        suffix = f"{cs.SEPARATOR_DOT}{type_name}"
+        # misses it. Ask for this module's definitions of the simple name (by name,
+        # as listing the module for each type name cost a large file O(N^2)), used
+        # only when unambiguous so a same-named nested type elsewhere cannot
+        # mis-resolve.
         nested = [
             qn
-            for qn, entity_type in self.function_registry.find_with_prefix(module_qn)
-            if qn.endswith(suffix) and entity_type in JAVA_TYPE_DECL_NODE_TYPES
+            for qn in self.function_registry.find_with_prefix_and_suffix(
+                module_qn, type_name
+            )
+            if self.function_registry[qn] in JAVA_TYPE_DECL_NODE_TYPES
         ]
         if len(nested) == 1:
             return nested[0]

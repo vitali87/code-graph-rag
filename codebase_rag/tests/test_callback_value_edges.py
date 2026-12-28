@@ -158,3 +158,44 @@ class Suite:
         if call.args[1] == cs.RelationshipType.REFERENCES
         and call.args[2][2].endswith(".Serializer.__init__")
     ] == [(cs.NodeLabel.MODULE, 4)]
+
+
+def test_a_collection_in_a_class_body_references_its_callbacks_once(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "app.py").write_text(
+        """def one(): pass
+def two(): pass
+def three(): pass
+def four(): pass
+@wraps([one])
+class Decorated:
+    handlers = register([two])
+    table = {"three": three}
+def build():
+    class Local:
+        handlers = register([four])
+    return Local
+@wraps([one])
+def plain(): return register([two])
+""",
+        encoding="utf-8",
+    )
+    store = MagicMock()
+    create_and_run_updater(tmp_path, store)
+    assert sorted(
+        (
+            call.kwargs["properties"]["line"],
+            str(call.args[0][2]).partition(".")[2],
+            str(call.args[2][2]).rpartition(".")[2],
+        )
+        for call in store.ensure_relationship_batch.call_args_list
+        if call.args[1] == cs.RelationshipType.REFERENCES
+    ) == [
+        (5, "app", "one"),
+        (7, "app", "two"),
+        (8, "app", "three"),
+        (11, "app.build", "four"),
+        (13, "app", "one"),
+        (14, "app.plain", "two"),
+    ]

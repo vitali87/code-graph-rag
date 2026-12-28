@@ -143,7 +143,7 @@ print(f"Embedding dimension: {len(embedding)}")
 
 ### Search by Description
 
-In the interactive CLI, you can search semantically:
+Through the MCP `semantic_search` tool (or `cgr context` with a free-text query), you can search semantically:
 
 - "error handling functions"
 - "authentication code"

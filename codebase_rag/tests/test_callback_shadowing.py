@@ -150,3 +150,126 @@ def test_cpp_local_prototype_still_calls_the_declared_function(
         c.args[0][2].endswith(".run") and c.args[2][2].endswith(".each")
         for c in get_relationships(mock_ingestor, "CALLS")
     )
+
+
+def _callees(
+    temp_repo: Path,
+    mock_ingestor: MagicMock,
+    language: str,
+    files: dict[str, str],
+) -> dict[str, set[str]]:
+    """{caller's own name: its callees below the project}."""
+    for name, source in files.items():
+        (temp_repo / name).write_text(source, encoding="utf-8")
+    run_updater(temp_repo, mock_ingestor, skip_if_missing=language)
+    found: dict[str, set[str]] = {}
+    for call in get_relationships(mock_ingestor, "CALLS"):
+        callee = str(call.args[2][2]).partition(".")[2]
+        found.setdefault(str(call.args[0][2]).rpartition(".")[2], set()).add(callee)
+    return found
+
+
+def test_csharp_locals_end_with_their_statement(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _callees(
+        temp_repo,
+        mock_ingestor,
+        "c_sharp",
+        {
+            "M.cs": """
+using System;
+class M {
+    static int Each() => 1;
+    static int Loop() { for (Func<int> Each = () => 2; Each() > 2;) { } return 0; }
+    static int AfterLoop() {
+        for (Func<int> Each = () => 2; Each() > 2;) { }
+        return Each();
+    }
+    static int Items(Func<int>[] all) {
+        foreach (var Each in all) { Each(); }
+        return 0;
+    }
+    static int AfterItems(Func<int>[] all) {
+        foreach (var Each in all) { }
+        return Each();
+    }
+    static int Pattern(object o) { if (o is Func<int> Each) return Each(); return 0; }
+}
+"""
+        },
+    )
+    assert calls == {"AfterLoop": {"M.M.Each"}, "AfterItems(Func<int>[])": {"M.M.Each"}}
+
+
+def test_a_csharp_field_reads_no_other_members_locals(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _callees(
+        temp_repo,
+        mock_ingestor,
+        "c_sharp",
+        {
+            "Helpers.cs": "static class Helpers { public static int Create() => 1; }\n",
+            "A.cs": """
+using System;
+using static Helpers;
+class A {
+    static int value = Create();
+    static Func<int> own = () => { Func<int> Create = () => 2; return Create(); };
+}
+class B { int Create; void Run(Func<int> Create) { } }
+""",
+        },
+    )
+    assert calls == {"A": {"Helpers.Helpers.Create"}}
+
+
+def test_a_nearer_rust_item_or_pattern_decides(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _callees(
+        temp_repo,
+        mock_ingestor,
+        "rust",
+        {
+            "other.rs": "pub fn parse() {}\n",
+            "lib.rs": """
+mod other;
+fn each() {}
+fn item(parse: fn()) { { fn parse() {} parse(); } }
+fn used(parse: fn()) { { use crate::other::parse; parse(); } }
+fn local(parse: fn()) { { fn parse() {} { let parse = || {}; parse(); } } }
+fn some(x: Option<fn()>) { if let Some(each) = x { each(); } }
+fn after(x: Option<fn()>) { if let Some(each) = x { } each(); }
+fn arm(x: Option<fn()>) { match x { Some(each) if ready() => each(), None => each() } }
+fn many(all: Vec<fn()>) { for each in all { each(); } }
+fn ready() -> bool { true }
+""",
+        },
+    )
+    assert calls["item"] == {"lib.parse"}
+    assert calls["used"] == {"other.parse"}
+    assert calls["after"] == {"lib.each"}
+    assert calls["arm"] == {"lib.each", "lib.ready"}
+    assert not calls.keys() & {"local", "some", "many"}
+
+
+def test_a_nearer_cpp_prototype_or_using_decides(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _callees(
+        temp_repo,
+        mock_ingestor,
+        "cpp",
+        {
+            "app.cpp": """
+namespace tools { int pick(int n) { return n; } }
+int each(int n) { return n; }
+int run(int (*each)(int)) { { int each(int); return each(1); } }
+int after(int (*each)(int)) { { int each(int); } return each(1); }
+int use(int (*pick)(int)) { { using tools::pick; return pick(1); } }
+"""
+        },
+    )
+    assert calls == {"run": {"app.each"}, "use": {"app.tools.pick"}}

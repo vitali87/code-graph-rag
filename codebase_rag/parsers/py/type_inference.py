@@ -14,10 +14,17 @@ from ...types_defs import (
     SimpleNameLookup,
 )
 from ..import_processor import ImportProcessor
-from .ast_analyzer import PythonAstAnalyzerMixin
+from .ast_analyzer import PythonAstAnalyzerMixin, pattern_rebinds, scope_facts
 from .definition_index import PythonDefinitionIndexes
 from .dependency_injection import PytestFixtures
 from .expression_analyzer import PythonExpressionAnalyzerMixin
+from .type_bounds import inline_bounds, typevar_bound
+from .utils import (
+    AssignmentScope,
+    external_class_may_bind,
+    factory_result,
+    first_parameter,
+)
 from .variable_analyzer import PythonVariableAnalyzerMixin
 from .with_analyzer import PythonWithBindingMixin
 
@@ -75,7 +82,7 @@ class PythonTypeInferenceEngine(
         "_method_return_type_cache",
         "_type_inference_in_progress",
         "_available_classes_cache",
-        "_return_stmt_cache",
+        "_enum_members",
         "_self_assignment_cache",
         "_class_member_type_cache",
         "_definition_indexes",
@@ -108,21 +115,22 @@ class PythonTypeInferenceEngine(
 
         self._method_return_type_cache: dict[str, str | None] = {}
         self._type_inference_in_progress: set[str] = set()
+        # Each enum's members by its qualified name. A Node as the key, or in
+        # the value, would keep the enum's whole tree alive for the run.
+        self._enum_members: dict[str, frozenset[str]] = {}
         self._available_classes_cache: dict[str, list[str]] = {}
-        # Keyed by the Node itself, never id(node): Node hashes by its tree-sitter
-        # identity, while a freed wrapper's id() is reused by unrelated nodes,
-        # producing stale hits that vary with memory layout (nondeterministic graphs,
-        # caught by the determinism test). Keys hold the node, so entries never collide.
-        self._return_stmt_cache: dict[Node, list] = {}
-        self._self_assignment_cache: dict[tuple[Node, str], dict[str, str] | None] = {}
+        # Keyed by place: a Node in the key keeps its tree alive, as above, and
+        # a freed wrapper's id() is reused by unrelated nodes, whose stale hits
+        # varied with memory layout. An edit can leave every place as it was, so
+        # each run and reingest starts with none.
+        self._self_assignment_cache: dict[AssignmentScope, dict[str, str] | None] = {}
         self._class_member_type_cache: dict[str, dict[str, str]] = {}
         self._definition_indexes = PythonDefinitionIndexes()
         self.fixtures = PytestFixtures(self)
 
     @staticmethod
     def _first_parameter_name(def_node: Node) -> str | None:
-        params = def_node.child_by_field_name(cs.FIELD_PARAMETERS)
-        first = params.named_children[0] if params and params.named_children else None
+        first = first_parameter(def_node)
         if first is not None and first.type != cs.TS_PY_IDENTIFIER:
             first = next(
                 (c for c in first.named_children if c.type == cs.TS_PY_IDENTIFIER), None
@@ -381,7 +389,9 @@ class PythonTypeInferenceEngine(
         if registry.get(receiver) != cs.NodeLabel.CLASS:
             return None
         for owner in self._get_mro(receiver):
-            if registry.binds_non_method(owner, method):
+            if registry.binds_non_method(owner, method) or (
+                registry.get(owner) is None and external_class_may_bind(owner, method)
+            ):
                 return None
             declared = f"{owner}{cs.SEPARATOR_DOT}{method}"
             if declared not in registry:
@@ -391,20 +401,31 @@ class PythonTypeInferenceEngine(
             node = self._find_method_ast_node(declared)
             if not node or node.type != cs.TS_PY_FUNCTION_DEFINITION:
                 return None
-            if not self._is_static_method(node) and not any(
-                child.type == cs.TS_PY_ASYNC for child in node.children
-            ):
-                module = owner.rpartition(cs.SEPARATOR_DOT)[0]
-                if node.child_by_field_name(cs.FIELD_RETURN_TYPE) is not None:
-                    if self._annotated_return_type(node, requested, module) == receiver:
-                        return receiver
-                elif (
-                    names := self._receiver_parameter_names(node)
-                ) and self._returns_receiver(
-                    node, names[0], self.receiver_is_the_class(node)
-                ):
-                    return receiver
-            return self._get_method_return_type_from_ast(declared)
+            return self._return_type_through(
+                node, owner, requested
+            ) or self._get_method_return_type_from_ast(declared)
+        return None
+
+    def _return_type_through(
+        self, method: Node, owner: str, requested: str
+    ) -> str | None:
+        """What `owner`'s inherited `method` returns when that is the class it was
+        looked up on, or a container of it."""
+        if self._is_static_method(method) or any(
+            child.type == cs.TS_PY_ASYNC for child in method.children
+        ):
+            return None
+        receiver = requested.rpartition(cs.SEPARATOR_DOT)[0]
+        if method.child_by_field_name(cs.FIELD_RETURN_TYPE) is not None:
+            module = owner.rpartition(cs.SEPARATOR_DOT)[0]
+            written = self._annotated_return_type(method, requested, module)
+            container = cs.PY_LIST_TYPE_FORMAT.format(element=receiver)
+            return written if written in (receiver, container) else None
+        names = self._receiver_parameter_names(method)
+        if names and self._returns_receiver(
+            method, names[0], self.receiver_is_the_class(method)
+        ):
+            return receiver
         return None
 
     def name_typed_parameters(
@@ -439,6 +460,17 @@ class PythonTypeInferenceEngine(
                 guessed.pop(name, None)
         return guessed
 
+    def _seed_fixture_types(
+        self, caller_node: Node, local_var_types: dict[str, str], module_qn: str
+    ) -> None:
+        """Type the parameters pytest passes a fixture's value to. One the
+        body binds again is left out: the walk keeps a type it finds, so
+        `store = opaque()` would leave the fixture's on the new value."""
+        injected = self.fixtures.parameter_types(caller_node, module_qn)
+        for name, inferred in injected.items():
+            if name not in local_var_types and not self._rebinds(caller_node, name):
+                local_var_types[name] = inferred
+
     def build_local_variable_type_map(
         self, caller_node: Node, module_qn: str, class_context: str | None = None
     ) -> dict[str, str]:
@@ -446,10 +478,7 @@ class PythonTypeInferenceEngine(
 
         try:
             self._infer_parameter_types(caller_node, local_var_types, module_qn)
-            for name, use in self.fixtures.injections(caller_node, module_qn).items():
-                if use.parameter is not None and name not in local_var_types:
-                    if inferred := self.fixtures.result_type(use.fixture):
-                        local_var_types[name] = inferred
+            self._seed_fixture_types(caller_node, local_var_types, module_qn)
             # A method's `self` (a classmethod's `cls`) IS the enclosing
             # class. Seeded HERE, before the assignment walk, because that
             # walk types `w = self.parse()` through the receiver's entry:
@@ -518,6 +547,135 @@ class PythonTypeInferenceEngine(
             logger.debug(lg.PY_BUILD_VAR_MAP_FAILED, error=e)
 
         return local_var_types
+
+    @staticmethod
+    def _shadows_module_name(caller: Node, annotation: str) -> bool:
+        scope = caller.parent
+        while scope is not None:
+            if scope.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_CLASS_DEFINITION):
+                facts = scope_facts(scope)
+                if annotation in facts.bound or annotation in facts.params:
+                    return True
+            scope = scope.parent
+        return False
+
+    def _apply_parameter_bounds(
+        self, caller: Node, module_qn: str, types: dict[str, str]
+    ) -> None:
+        if not types:
+            return
+        root, inline = inline_bounds(caller)
+        for name, annotation in tuple(types.items()):
+            if not annotation.isidentifier():
+                continue
+            if annotation in inline:
+                bound, owner = inline[annotation], module_qn
+            elif declared := self._typevar_bound(caller, annotation, module_qn, root):
+                bound, owner = declared
+            else:
+                continue
+            if target := self._bound_class_qn(bound, owner):
+                types[name] = target
+            else:
+                del types[name]
+
+    def _typevar_bound(
+        self, caller: Node, annotation: str, module_qn: str, root: Node
+    ) -> tuple[str, str] | None:
+        """The bound of the TypeVar an annotation names, and the module that
+        declares it; None when the annotation names no TypeVar."""
+        if self._shadows_module_name(caller, annotation):
+            return None
+        imports = self.import_processor.import_mapping
+        owner = module_qn
+        if mapped := imports.get(module_qn, {}).get(annotation):
+            if mapped in self.function_registry:
+                return None
+            owner, _, annotation = mapped.rpartition(cs.SEPARATOR_DOT)
+            path = self.module_qn_to_file_path.get(owner)
+            if not path or not (entry := self.ast_cache.load(path)):
+                return None
+            root = entry[0]
+        definitions = self._definition_indexes(root)
+        value = definitions.assigned_value(annotation)
+        if not value or value.type != cs.TS_PY_CALL:
+            return None
+        bound = typevar_bound(value, imports.get(owner, {}), definitions)
+        return None if bound is None else (bound, owner)
+
+    def _bound_class_qn(self, bound: str | None, owner: str) -> str | None:
+        # Resolve the bound where the TypeVar was declared, even for a
+        # caller that has another class with the same name.
+        # A generic on the left of a union does not make that
+        # alternative the single class of the receiver.
+        if not bound or "|" in bound:
+            return None
+        bound = bound.strip(cs.PY_ANNOTATION_QUOTES).partition(
+            cs.PY_ANNOTATION_ARGS_OPEN
+        )[0]
+        if bound.isidentifier():
+            imports = self.import_processor.import_mapping.get(owner, {})
+            bound = imports.get(bound, f"{owner}{cs.SEPARATOR_DOT}{bound}")
+        return self._indexed_class_qn(bound, owner) if bound else None
+
+    def _parameter_annotation(self, call: Node, callee: str) -> tuple[Node, str] | None:
+        """The function whose parameter `callee` is, and its annotation."""
+        scope = call.parent
+        while scope is not None and scope.type not in cs.PY_NESTED_SCOPE_TYPES:
+            scope = scope.parent
+        if scope is None or scope.type != cs.TS_PY_FUNCTION_DEFINITION:
+            return None
+        facts = scope_facts(scope)
+        if callee not in facts.params or callee in facts.bound:
+            return None
+        # The declared annotation distinguishes a factory from an instance.
+        annotation = self.annotated_parameter_types(scope).get(callee)
+        if not annotation or pattern_rebinds(scope, callee):
+            return None
+        return scope, annotation
+
+    def _aliased_annotation(
+        self, scope: Node, name: str, module_qn: str
+    ) -> tuple[str, str] | None:
+        """What the alias `name` stands for, and the module that defines it."""
+        if self._shadows_module_name(scope, name):
+            return None
+        # A result name in an alias belongs to the file defining the
+        # alias, even when the caller has a different class of that name.
+        mapped = self.import_processor.import_mapping.get(module_qn, {}).get(name)
+        if mapped:
+            module_qn, _, name = mapped.rpartition(cs.SEPARATOR_DOT)
+        path = self.module_qn_to_file_path.get(module_qn)
+        if not path or not (entry := self.ast_cache.load(path)):
+            return None
+        alias = self._definition_indexes(entry[0]).annotation_alias(name)
+        return (alias, module_qn) if alias else None
+
+    def _parameter_call_type(
+        self, call: Node, callee: str, module_qn: str
+    ) -> str | None:
+        declared = self._parameter_annotation(call, callee)
+        if declared is None:
+            return None
+        scope, annotation = declared
+        if annotation.isidentifier():
+            aliased = self._aliased_annotation(scope, annotation, module_qn)
+            if aliased is None:
+                return None
+            annotation, module_qn = aliased
+        bindings = self.import_processor.import_mapping.get(module_qn, {})
+        result = factory_result(
+            annotation,
+            bindings,
+            is_defined=lambda name: self._is_defined_in_module(name, module_qn),
+        )
+        if not result:
+            return None
+        # An unresolved return name is not evidence for an unrelated
+        # same-named class elsewhere in the project.
+        if result.isidentifier():
+            result = bindings.get(result, f"{module_qn}{cs.SEPARATOR_DOT}{result}")
+        return self._indexed_class_qn(result, module_qn)
 
     def expression_type(
         self, value: Node, module_qn: str, local_var_types: dict[str, str]

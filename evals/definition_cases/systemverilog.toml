@@ -1,0 +1,8 @@
+[SystemVerilog]
+file = "numbers.sv"
+source = """
+package numbers;
+  function automatic int square(input int x); return x*x; endfunction
+endpackage
+"""
+expected = [["Class", "numbers", 1], ["Method", "square", 2]]

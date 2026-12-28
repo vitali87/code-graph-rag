@@ -1,0 +1,73 @@
+> tools/call callees {"qualified_name": "rtoml.src.lib.deserialize"}
+isError: false
+--- text
+[
+  {
+    "label": "Method",
+    "qualified_name": "rtoml.src.de.PyDeserializer.deserialize",
+    "path": "src/lib.rs",
+    "callee_path": "src/de.rs",
+    "line": 21,
+    "col": 9,
+    "col_char": 9,
+    "end_line": 21,
+    "end_col": 34,
+    "end_col_char": 34,
+    "arg_count": 1,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "rtoml.src.lib.deserialize"
+  },
+  {
+    "label": "Method",
+    "qualified_name": "rtoml.src.de.PyDeserializer.new",
+    "path": "src/lib.rs",
+    "callee_path": "src/de.rs",
+    "line": 20,
+    "col": 15,
+    "col_char": 15,
+    "end_line": 20,
+    "end_col": 54,
+    "end_col_char": 54,
+    "arg_count": 2,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "rtoml.src.lib.deserialize"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "rtoml.src.lib.parsing_error",
+    "path": "src/lib.rs",
+    "callee_path": "src/lib.rs",
+    "line": 19,
+    "col": 66,
+    "col_char": 66,
+    "end_line": 19,
+    "end_col": 93,
+    "end_col_char": 93,
+    "arg_count": 2,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "rtoml.src.lib.deserialize"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "rtoml.src.lib.parsing_error",
+    "path": "src/lib.rs",
+    "callee_path": "src/lib.rs",
+    "line": 21,
+    "col": 47,
+    "col_char": 47,
+    "end_line": 21,
+    "end_col": 74,
+    "end_col_char": 74,
+    "arg_count": 2,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "rtoml.src.lib.deserialize"
+  }
+]

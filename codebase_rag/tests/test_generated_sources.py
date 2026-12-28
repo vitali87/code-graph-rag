@@ -383,3 +383,103 @@ def test_module_gitignore_keeps_generated_sources_and_prunes_other_output(
 
     assert any(name.endswith(".Widget") for name in modules)
     assert not any(name.endswith(".Other") for name in modules)
+
+
+_GENERATED = "target/generated-sources"
+
+
+@pytest.mark.parametrize(
+    "gitignore",
+    [
+        "target/\n{hidden}\n",
+        "{hidden}\ntarget/\n",
+        # A `!` line makes the file one ordered list, the last match deciding.
+        "target/\n{hidden}\ntmp/\n!tmp/keep.txt\n",
+        "{hidden}\ntmp/\n!tmp/keep.txt\ntarget/\n",
+        "!*/\n{hidden}\ntmp/\n!tmp/keep.txt\n**/target/**\n",
+    ],
+)
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        f"{_GENERATED}/annotations/com/acme/Private.java",
+        f"/{_GENERATED}/annotations/com/acme/Private.java",
+        f"{_GENERATED}/annotations/com/acme/",
+        "**/generated-sources/*/com/acme/",
+        "Private.java",
+        "acme/",
+    ],
+)
+def test_an_exclude_inside_generated_sources_still_holds(
+    tmp_path: Path, gitignore: str, hidden: str
+) -> None:
+    # PR #4155 review: only the rule about the build folder gives way. A file
+    # the user names inside it stays out of the graph, whatever the order.
+    repo = tmp_path / "proj"
+    _write_maven_repo(repo)
+    acme = repo / _GENERATED / "annotations/com/acme"
+    acme.mkdir()
+    (acme / "Private.java").write_text(
+        "package com.acme;\npublic class Private {}\n", encoding="utf-8"
+    )
+    (repo / "target/classes").mkdir()
+    (repo / "target/classes/Out.java").write_text("class Out {}", encoding="utf-8")
+    (repo / ".gitignore").write_text(gitignore.format(hidden=hidden), encoding="utf-8")
+
+    modules = _modules(_run(repo))
+
+    assert any(name.endswith(".gen.Widget") for name in modules)
+    assert not any(name.endswith((".Private", ".Out")) for name in modules)
+
+
+def test_a_module_s_own_order_of_rules_holds_outside_its_generated_sources(
+    tmp_path: Path,
+) -> None:
+    # The lines repeated for the generated folder must not reach past it.
+    repo = tmp_path / "proj"
+    module = repo / "backend"
+    _write_maven_repo(module)
+    (module / ".gitignore").write_text(
+        "Kept.java\n!src/Kept.java\ntarget/\n", encoding="utf-8"
+    )
+    kept = "class Kept {}"
+    (module / "src/Kept.java").write_text(kept, encoding="utf-8")
+    (module / _GENERATED / "annotations/com/Kept.java").write_text(
+        f"package com;\n{kept}", encoding="utf-8"
+    )
+
+    modules = _modules(_run(repo))
+
+    assert [name for name in modules if name.endswith(".Kept")] == [
+        "proj.backend.src.Kept"
+    ]
+    assert any(name.endswith(".gen.Widget") for name in modules)
+
+
+def test_generated_default_package_files_stay_beside_a_package_root(
+    tmp_path: Path,
+) -> None:
+    # PR #4155 review: the package root of one source set left the other's
+    # files under the built-in `target` prune.
+    repo = tmp_path / "proj"
+    base = repo / _GENERATED / "protobuf"
+    (base / "java/p").mkdir(parents=True)
+    (base / "grpc-java").mkdir()
+    (repo / "pom.xml").write_text("<project/>", encoding="utf-8")
+    (base / "java/p/Message.java").write_text(
+        "package p;\npublic class Message {}\n", encoding="utf-8"
+    )
+    (base / "grpc-java/ServiceGrpc.java").write_text(
+        "public class ServiceGrpc {}\n", encoding="utf-8"
+    )
+
+    assert discover_generated_source_roots(repo) == [
+        ("target", "generated-sources", "protobuf", "grpc-java"),
+        ("target", "generated-sources", "protobuf", "java"),
+    ]
+    modules = _modules(_run(repo))
+    assert {
+        name.rsplit(".", 1)[-1]: props["generator"]
+        for name, props in modules.items()
+        if props.get("generated")
+    } == {"Message": "protobuf", "ServiceGrpc": "protobuf"}

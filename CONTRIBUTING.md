@@ -88,6 +88,10 @@ A pull request that changes something a user can see must show it working, in th
 - **How to attach it:** embed it inline as a GitHub attachment, never committed. Reference the file in the body and let `gh` upload it: `gh pr create --attach ./after.png` or `gh pr edit <n> --attach ./after.png` (GitHub CLI 2.99 or later). A body line such as `![after](./after.png)` is rewritten to the uploaded `github.com/user-attachments` URL; without one the image is appended. By hand, drag or paste the file into the description.
 - **When nothing is visible:** an internal refactor, a test-only or CI-only change says so in one line instead, for example `No user-visible change: refactors the call resolver's cache key.`
 
+### Performance changes
+
+A pull request that makes cgr faster or smaller starts its title with `perf` or carries the `performance` label. Either one runs the **Performance** workflow, which indexes large pinned repositories, covering every language, with `main` and with the change, and checks that both build the same graph. Its summary page holds the table: put it in the description, slower rows included. One repository chosen for the change is not enough. A repository's run fails when the graphs differ; if the difference is intended, the change is not only a performance change, so say why each kind of line moved. [evals/README.md](evals/README.md#performance-suite--large-pinned-repositories) says how to run it by hand.
+
 ### Breaking changes
 
 A change that breaks existing setups (a new default, a removed option, a renamed setting) is announced in its release under "⚠️ Breaking changes". The text comes from the pull request:
@@ -133,7 +137,7 @@ All pull requests are automatically validated by our CI workflow, which runs in 
 
 6. **Greptile 5/5 Gate** - Greptile reviews every push, and the check fails when it scores the PR's latest commit below 5/5. If Greptile doesn't score that commit (out of credits, paused), the check passes with a warning
 
-7. **Reference Graphs** - The graphs of pinned public repositories, one or more per language, listed in `fixtures/reference_graphs/repos.json`. The job indexes each with `cgr`, exports it, and compares it line by line with the recorded `.graph` file; it indexes each twice more, at another path under another `PYTHONHASHSEED`, and fails if any run differs. A pull request that changes what the indexer records changes these files too: run `uv run --extra treesitter-full --extra ast-grep python scripts/reference_graphs.py record` (or name the repositories it touches) and commit the result, so the difference shows in the review. The graphs are recorded and checked with every language tier installed, as the job installs them; `environment.txt` beside them says what the recording could parse, and the job stops first, naming what is missing, on a machine that parses something else. No cgr setting of your shell reaches the index; `--index-engine SPEC` indexes every run on that `CGR_INDEX_ENGINE` selection, and the graphs must not change. The Rust rewrite ([RUST_REWRITE_PLAN.md](docs/reports/RUST_REWRITE_PLAN.md)) is held to these graphs.
+7. **Reference Graphs** - The graphs of pinned public repositories, one or more per language and some that mix several, listed in `fixtures/reference_graphs/repos.json`. The job indexes each with `cgr`, exports it, and compares it line by line with the recorded `.graph` file; it indexes each twice more, at another path under another `PYTHONHASHSEED`, and fails if any run differs. A pull request that changes what the indexer records changes these files too: run `uv run --extra treesitter-full --extra ast-grep python scripts/reference_graphs.py record` (or name the repositories it touches) and commit the result, so the difference shows in the review. The graphs are recorded and checked with every language tier installed, as the job installs them; `environment.txt` beside them says what the recording could parse, and the job stops first, naming what is missing, on a machine that parses something else. No cgr setting of your shell reaches the index; `--index-engine SPEC` indexes every run on that `CGR_INDEX_ENGINE` selection, and the graphs must not change. The Rust rewrite ([RUST_REWRITE_PLAN.md](docs/reports/RUST_REWRITE_PLAN.md)) is held to these graphs.
 
 8. **Reference Answers** - In the same job, what commands and MCP tools answer on those repositories. `fixtures/reference_answers/<repo>/cases.json` lists the questions: `cgr graph` queries, `stats`, `dead-code`, `duplicates`, `context` and their refusals on the command line, and the read-only MCP tools, called over stdio as a client calls them. Each answer, the exit status and output or the tool's `isError` and content, is kept beside the list as `<case>.txt`, with the checkout written as `<root>`, the scratch directory as `<tmp>` and a node's row number as `<node_id>`. The job asks each repository twice, the second time at another path under another `PYTHONHASHSEED`, and fails on any difference. A pull request that changes an answer changes the file: run `uv run --extra treesitter-full --extra ast-grep python -m scripts.reference_answers record` (or name the repositories) and commit the result. A wrong answer is recorded as it is, with an issue, and changes when the bug is fixed. The Rust rewrite is held to these answers too.
 
@@ -252,14 +256,13 @@ even when nothing crashed, so an alert closes on the first night its crash
 is gone. A PR job whose fuzzing found nothing still passes when that upload
 fails, as it does when another workflow has used up the API's rate limit.
 
-There are five targets:
+There are four targets:
 
 | Harness | What it drives | What it asserts |
 | --- | --- | --- |
 | `fuzz_parse_source.py` | a tree-sitter parse for a fuzzer-chosen language (through preprocessor recovery for C, C++ and C#, as indexing does), then every query and the name extraction over the tree | no pass raises, and no extracted name is silently truncated by an invalid byte beside it |
 | `fuzz_incremental_update.py` | `GraphUpdater.reingest` over a fuzzer-chosen edit plan: truncate, splice, rewrite, delete, recreate, new file, rename, move | the resulting graph equals a clean full index of the same tree |
-| `fuzz_shell_command.py` | the production `EXECUTE_SHELL` gates: the pre-spawn screen in default and YOLO mode, the approval gate and the non-interactive confinement gate | no gate raises; an allowed command spawns only segments allowed on their own; no prefix launders a structurally refused suffix; `xargs` never makes a refused command allowed; re-quoting never changes a verdict; non-interactive runs stay read-only and inside the project root |
-| `fuzz_cypher_guard.py` | the read-only guard on generated Cypher: masking, validation and both plan parsers | write keywords, disallowed procedures and unbounded paths are refused wherever they hide, and a plan holding a write operator is refused |
+| `fuzz_cypher_guard.py` | the read-only guard on Cypher queries: masking, validation and both plan parsers | write keywords, disallowed procedures and unbounded paths are refused wherever they hide, and a plan holding a write operator is refused |
 | `fuzz_dependency_manifest.py` | `parse_dependencies` over every manifest format | exactly the declared dependencies are reported, all as strings, and none is invented from a decoy or a wrong-typed section |
 
 To run one locally:
@@ -333,6 +336,9 @@ drives and checks:
 | `go_build_constraint` | the Go build-constraint reader, `decide` and the package clause (`engine::go`) on any file name and head |
 | `gotypes_payload` | the reader of the Go type checker's answer (`engine::go::gotypes::payload`) on any bytes as the helper's output: facts or a refusal, never a part of them |
 | `go_extract` | the Go engine's extraction, fold, interface link and call pass (`engine::go`), with the callers the I/O group's walks read, on any bytes as a Go file: no panic, and the same index, rows and callers on one thread and on four |
+| `js_ts_extract` | the JS/TS engine's read and extraction (`engine::js_ts`) on any bytes as a `.js`, `.ts` and `.tsx` file: no panic, and the same summaries on one thread and on four |
+| `js_module_resolution` | JS/TS module resolution (`engine::js_ts::resolve`) on any `package.json` and tsconfig bytes and a specifier: no panic, an end on an `extends` cycle, the same answers when the same files are read again, and the md5 of each file read |
+| `jsonc` | the JSONC reader of a tsconfig (`engine::js_ts::resolve::jsonc`) on any bytes: no panic, and JSON stripped to itself and read as the same document |
 
 To run one locally, with a nightly toolchain and `cargo install cargo-fuzz`:
 

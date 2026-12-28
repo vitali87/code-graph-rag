@@ -17,7 +17,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "lume.lume.lume.color"
+    "through": "lume.lume.lume.color",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Function",
@@ -34,7 +36,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "lume.lume.lume.color"
+    "through": "lume.lume.lume.color",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Function",
@@ -51,7 +55,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "lume.lume.lume.color"
+    "through": "lume.lume.lume.color",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Function",
@@ -68,6 +74,8 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "lume.lume.lume.color"
+    "through": "lume.lume.lume.color",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   }
 ]

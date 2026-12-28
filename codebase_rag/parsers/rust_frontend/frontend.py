@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from ... import constants as cs
 from ... import logs as ls
-from ...config import settings
+from ...config import operator_cgr_home, settings
 from ...utils.path_utils import (
     is_regular_file,
     is_symlink_entry,
@@ -37,6 +37,21 @@ _TOOLCHAINS = frozenset({"rust-toolchain", "rust-toolchain.toml"})
 _INPUTS = frozenset({cs.PKG_CARGO_TOML, "Cargo.lock"}) | _TOOLCHAINS
 _CONFIGS = frozenset({"config", "config.toml"})
 _CARGO_DIR = ".cargo"
+_CARGO_HOME = "CARGO_HOME"
+# What selects the code Cargo and rustc compile, from outside the repository.
+# `CARGO_TARGET_DIR` is set for the run itself.
+_BUILD_SETTINGS = frozenset(
+    {
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "RUSTC_BOOTSTRAP",
+        "RUSTUP_TOOLCHAIN",
+    }
+)
+_BUILD_PREFIXES = ("CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_", "CARGO_UNSTABLE_")
 _CACHE = "rust-scip"
 _SUFFIX = ".scip"
 _LOCK = ".build-lock"
@@ -96,26 +111,24 @@ def resolve_rust_frontend() -> cs.RustFrontend:
     )
 
 
+def _keep_directory(name: str) -> bool:
+    if name == _CARGO_DIR:
+        return True
+    return (
+        is_utf8_name(name)
+        and name not in cs.IGNORE_PATTERNS
+        and not name.startswith(cs.PATH_CURRENT_DIR)
+    )
+
+
 def _inputs(root: Path) -> Iterator[Path]:
     for directory, dirs, files in walk_tree(root):
-        dirs[:] = sorted(
-            d
-            for d in dirs
-            if is_utf8_name(d)
-            and (
-                d == _CARGO_DIR
-                or (
-                    d not in cs.IGNORE_PATTERNS
-                    and not d.startswith(cs.PATH_CURRENT_DIR)
-                )
-            )
-        )
+        dirs[:] = sorted(d for d in dirs if _keep_directory(d))
         folder = Path(directory)
-        for name in sorted(files):
-            if name in _INPUTS or (folder.name == _CARGO_DIR and name in _CONFIGS):
-                path = folder / name
-                if not is_symlink_entry(path) and is_regular_file(path):
-                    yield path
+        wanted = _INPUTS | _CONFIGS if folder.name == _CARGO_DIR else _INPUTS
+        for path in (folder / name for name in sorted(wanted.intersection(files))):
+            if not is_symlink_entry(path) and is_regular_file(path):
+                yield path
 
 
 def applies(root: Path) -> bool:
@@ -132,6 +145,27 @@ def _config_hashes(root: Path) -> Iterator[str]:
         yield f"{path.relative_to(root).as_posix()}={digest}"
 
 
+def _build_settings(root: Path) -> Iterator[str]:
+    """What a build in `root` takes from outside it: Cargo reads a config from
+    every folder above, and one from its home, and settings from the
+    environment. A change of one can select other declarations with no file
+    of the repository changed (PR #4237 review)."""
+    folders = [parent / _CARGO_DIR for parent in root.resolve().parents]
+    home = os.environ.get(_CARGO_HOME)
+    folders.append(Path(home) if home else Path.home() / _CARGO_DIR)
+    for path in (folder / name for folder in folders for name in sorted(_CONFIGS)):
+        try:
+            if is_regular_file(path):
+                yield f"{path}={hashlib.sha256(path.read_bytes()).hexdigest()}"
+        except OSError:
+            continue
+    for name, value in sorted(os.environ.items()):
+        if name != _TARGET and (
+            name in _BUILD_SETTINGS or name.startswith(_BUILD_PREFIXES)
+        ):
+            yield f"{name}={hashlib.sha256(os.fsencode(value)).hexdigest()}"
+
+
 def rust_fingerprint(repo: Path | None) -> list[str]:
     disabled = [f"{cs.SETTING_RUST_FRONTEND}={cs.RustFrontend.TREESITTER}"]
     if settings.RUST_FRONTEND == cs.RustFrontend.TREESITTER:
@@ -141,7 +175,7 @@ def rust_fingerprint(repo: Path | None) -> list[str]:
     versions = _repository_versions(repo) if repo is not None else _versions()
     if not versions:
         return disabled
-    inputs = _config_hashes(repo) if repo is not None else ()
+    inputs = (*_config_hashes(repo), *_build_settings(repo)) if repo is not None else ()
     return [f"{cs.SETTING_RUST_FRONTEND}={cs.RustFrontend.SCIP}", *versions, *inputs]
 
 
@@ -231,11 +265,20 @@ def _cache_key(
     workspace: Path, sources: Mapping[str, bytes], versions: tuple[str, ...]
 ) -> str:
     digest = hashlib.sha256()
-    for entry in (*versions, *_FLAGS, *_config_hashes(workspace)):
+    for entry in (
+        *versions,
+        *_FLAGS,
+        *_config_hashes(workspace),
+        *_build_settings(workspace),
+    ):
         digest.update(entry.encode() + b"\0")
     for name, source in sorted(sources.items()):
         digest.update(name.encode() + b"\0" + hashlib.sha256(source).digest())
     return digest.hexdigest()
+
+
+def _cache() -> Path:
+    return (operator_cgr_home() / _CACHE).resolve()
 
 
 def _workspace_facts(
@@ -248,7 +291,7 @@ def _workspace_facts(
         raise FileNotFoundError(_ANALYZER)
     prefix = workspace.relative_to(repo).as_posix()
     directory = hashlib.sha256(str(workspace).encode()).hexdigest()
-    cache = (settings.CGR_HOME.expanduser() / _CACHE / directory).resolve()
+    cache = _cache() / directory
     if cache.is_relative_to(repo):
         raise ValueError(cache)
     cache.mkdir(parents=True, exist_ok=True)

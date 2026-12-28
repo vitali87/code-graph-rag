@@ -600,6 +600,7 @@ def _embedded_index(root: Path, graph: Path, force: bool) -> set[str]:
             repo_path=root,
             parsers=parsers,
             queries=queries,
+            skip_embeddings=True,
             project_name=PROJECT,
         )
         updater.run(force=force)

@@ -175,3 +175,89 @@ export function diffLines(a,b) { return lineDiff.diff(a,b); }
         ("proto.line.diffLines", "proto.base.Diff.diff", "exact"),
         ("proto.base.Diff.diff", "proto.base.Diff.eq", "exact"),
     }
+
+
+def _edges(graph, kind: str) -> set[tuple[str, str]]:
+    prefix = f"{graph.project}."
+    return {
+        (src.removeprefix(prefix), dst.removeprefix(prefix))
+        for src, rel, dst, _ in graph.edges
+        if rel == kind and dst.startswith(prefix)
+    }
+
+
+def test_a_literal_belongs_to_the_constructor_its_scope_names(tmp_path: Path) -> None:
+    root = tmp_path / "scope"
+    _write(
+        root,
+        "make.js",
+        """function Widget() {}
+function make() {
+  function Widget() {}
+  Widget.prototype = { run() {}, stop: function () { this.run(); } };
+  return Widget;
+}
+function extend(Widget) { Widget.prototype = { late() {} }; }
+""",
+    )
+    graph = _index(root, MagicMock())
+    defines = _edges(graph, "DEFINES")
+    assert {
+        ("make.make.Widget", "make.make.Widget.run"),
+        ("make.make.Widget", "make.make.Widget.stop"),
+    } <= defines
+    assert not any(src == "make.Widget" for src, _ in defines)
+    assert ("make.make.Widget.stop", "make.make.Widget.run") in _edges(graph, "CALLS")
+
+
+def test_an_inherited_call_skips_a_constructors_private_helper(tmp_path: Path) -> None:
+    root = tmp_path / "chain"
+    _write(
+        root,
+        "chain.js",
+        """function Grand() {}
+Grand.prototype.run = function () {};
+function Base() { function run() {} run(); }
+Base.prototype = Object.create(Grand.prototype);
+function Child() {}
+Child.prototype = Object.create(Base.prototype);
+Child.prototype.go = function () { return this.run(); };
+""",
+    )
+    calls = _edges(_index(root, MagicMock()), "CALLS")
+    assert {dst for src, dst in calls if src == "chain.Child.go"} == {"chain.Grand.run"}
+
+
+def test_an_arrow_in_a_prototype_literal_reads_the_outer_this(tmp_path: Path) -> None:
+    root = tmp_path / "arrow"
+    _write(
+        root,
+        "arrow.js",
+        """exports.run = function () {};
+function C() {}
+C.prototype = { run() {}, go: () => this.run(), stop() { return [1].map(() => this.run()); } };
+""",
+    )
+    calls = _edges(_index(root, MagicMock()), "CALLS")
+    assert {dst for src, dst in calls if src == "arrow.C.go"} == {"arrow.run"}
+
+
+def test_a_constructor_inside_a_function_is_a_base_beside_it(tmp_path: Path) -> None:
+    # No module exports either, and the base's name holds the function's
+    # between its module's and its own.
+    root = tmp_path / "nested"
+    _write(
+        root,
+        "a.js",
+        """function outer() {
+  function Near() {}
+  class Kid extends Near {}
+  return new Kid();
+}
+""",
+    )
+    graph = _index(root, MagicMock())
+
+    assert [(src, dst) for src, rel, dst, _ in graph.edges if rel == "INHERITS"] == [
+        ("nested.a.outer.Kid", "nested.a.outer.Near")
+    ]

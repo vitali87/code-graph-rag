@@ -55,6 +55,8 @@ def stub(calls: _Calls) -> Iterator[MemgraphIngestor]:
         _self: MemgraphIngestor, query: str, params: PropertyParams | None = None
     ) -> list[ResultRow]:
         calls.fetched.append(query)
+        if query in (cq.CYPHER_DEPLOYMENT_PRESENT, cq.CYPHER_TOPIC_BINDINGS):
+            return []
         return calls.reads.pop(0) if calls.reads else []
 
     def _execute(
@@ -75,9 +77,10 @@ def stub(calls: _Calls) -> Iterator[MemgraphIngestor]:
             "codebase_rag.services.graph_service.prune_unanchored_resources",
             side_effect=_prune_resources,
         ),
-        patch.object(MemgraphIngestor, "__init__", return_value=None),
     ):
-        yield MemgraphIngestor()
+        # Construction sets up the ingestor's caches. No connection is
+        # opened until the context manager is entered.
+        yield MemgraphIngestor(host="unused", port=0)
 
 
 def test_cypher_templates_and_sweep_label_partition() -> None:
@@ -151,7 +154,7 @@ def test_stub_delete_project_routing_conditional_and_unconditional(
     # Unconditional delete ignores root and runs plain delete + sweep.
     _reset()
     assert stub.delete_project("proj__1") is True
-    assert calls.fetched == []
+    assert calls.fetched == [cq.CYPHER_TOPIC_BINDINGS, cq.CYPHER_DEPLOYMENT_PRESENT]
     assert calls.executed[0] == (
         cq.CYPHER_DELETE_PROJECT,
         {cs.KEY_PROJECT_NAME: "proj__1"},

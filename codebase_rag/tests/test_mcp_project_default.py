@@ -34,19 +34,20 @@ SERVER_DEFAULT_TOOLS = (
     cs.MCPToolName.MOVE,
     cs.MCPToolName.CHANGE_SIGNATURE,
 )
-# query_code_graph binds no project when none is given, so it does read every
+# semantic_search binds no project when none is given, so it does read every
 # project.
-EVERY_PROJECT_TOOLS = (cs.MCPToolName.QUERY_CODE_GRAPH,)
+EVERY_PROJECT_TOOLS = (cs.MCPToolName.SEMANTIC_SEARCH,)
 
 
 @pytest.fixture
 def registry(tmp_path: Path) -> MCPToolsRegistry:
     root = tmp_path / "client"
     root.mkdir()
-    with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        return MCPToolsRegistry(
-            project_root=str(root), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
+    with (
+        patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})),
+        patch("codebase_rag.mcp.tools.has_semantic_dependencies", return_value=True),
+    ):
+        return MCPToolsRegistry(project_root=str(root), ingestor=MagicMock())
 
 
 def _project_description(registry: MCPToolsRegistry, tool: str) -> str:
@@ -75,16 +76,19 @@ def test_a_server_scoped_tool_names_the_project_it_defaults_to(
 async def test_find_duplicate_code_without_a_project_scans_the_servers(
     registry: MCPToolsRegistry,
 ) -> None:
-    registry._find_duplicates_tool = MagicMock()
-    registry._find_duplicates_tool.function = AsyncMock(return_value="ok")
+    with patch(
+        "codebase_rag.mcp.tools.run_find_duplicate_code",
+        AsyncMock(return_value="ok"),
+    ) as mock_dup:
+        await registry.find_duplicate_code()
 
-    await registry.find_duplicate_code()
-
-    registry._find_duplicates_tool.function.assert_awaited_once_with(
+    mock_dup.assert_awaited_once_with(
+        registry.ingestor,
         project=derive_project_name(Path(registry.project_root)),
         threshold=cs.DUPLICATES_DEFAULT_THRESHOLD,
         min_size=cs.DUPLICATES_DEFAULT_MIN_NODES,
         limit=cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
+        include_generated=False,
     )
 
 
@@ -101,14 +105,17 @@ def test_a_tool_that_reads_every_project_still_says_so(
 async def test_a_named_project_is_still_passed_through(
     registry: MCPToolsRegistry,
 ) -> None:
-    registry._find_duplicates_tool = MagicMock()
-    registry._find_duplicates_tool.function = AsyncMock(return_value="ok")
+    with patch(
+        "codebase_rag.mcp.tools.run_find_duplicate_code",
+        AsyncMock(return_value="ok"),
+    ) as mock_dup:
+        await registry.find_duplicate_code(project="other")
 
-    await registry.find_duplicate_code(project="other")
-
-    registry._find_duplicates_tool.function.assert_awaited_once_with(
+    mock_dup.assert_awaited_once_with(
+        registry.ingestor,
         project="other",
         threshold=cs.DUPLICATES_DEFAULT_THRESHOLD,
         min_size=cs.DUPLICATES_DEFAULT_MIN_NODES,
         limit=cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
+        include_generated=False,
     )

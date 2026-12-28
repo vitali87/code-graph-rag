@@ -56,6 +56,7 @@ class TestGraphUpdaterSkipEmbeddings:
         self, _deps: MagicMock, temp_repo: Path, query_ingestor: MagicMock
     ) -> None:
         updater = _make_updater(temp_repo, query_ingestor, skip_embeddings=True)
+        query_ingestor.fetch_all.reset_mock()  # Discard the project settings lookup.
         updater._generate_semantic_embeddings()
         query_ingestor.fetch_all.assert_not_called()
 
@@ -70,6 +71,7 @@ class TestGraphUpdaterSkipEmbeddings:
         monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
         updater = _make_updater(temp_repo, query_ingestor)
         assert updater.skip_embeddings is True
+        query_ingestor.fetch_all.reset_mock()  # Discard the project settings lookup.
         updater._generate_semantic_embeddings()
         query_ingestor.fetch_all.assert_not_called()
 
@@ -80,7 +82,6 @@ class TestCliNoEmbeddingsFlag:
             patch("codebase_rag.graph_updater.GraphUpdater") as mock_updater_cls,
             patch("codebase_rag.cli.connect_memgraph") as mock_connect,
             patch("codebase_rag.cli.load_parsers", return_value=({}, {})),
-            patch("codebase_rag.cli._update_and_validate_models"),
         ):
             mock_connect.return_value.__enter__ = MagicMock(return_value=MagicMock())
             mock_connect.return_value.__exit__ = MagicMock(return_value=False)
@@ -119,9 +120,9 @@ class TestEmbeddingDeviceOverride:
     def test_unavailable_override_falls_back_to_auto(
         self, monkeypatch: pytest.MonkeyPatch, override: cs.EmbeddingDevice
     ) -> None:
-        import torch
-
-        from codebase_rag.embedder import _select_device
+        # Resolve the embedder's lazy imports before mocking MPS. Torch
+        # Dynamo inspects the original availability function during import.
+        from codebase_rag.embedder import _select_device, torch
 
         monkeypatch.setattr(settings, "EMBEDDING_DEVICE", override)
         with (

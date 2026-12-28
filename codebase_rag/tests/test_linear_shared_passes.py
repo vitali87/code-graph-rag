@@ -18,7 +18,7 @@ from codebase_rag import constants as cs
 from codebase_rag.ast_cache import BoundedASTCache
 from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import type_facts
+from codebase_rag.parsers import call_resolver, type_facts
 from codebase_rag.parsers import utils as parser_utils
 from codebase_rag.parsers.call_resolver import CallResolver
 from codebase_rag.parsers.go import interfaces as go_ifaces
@@ -353,10 +353,13 @@ def test_emit_type_edges_memoization_and_revalidation(
         path: str | None = None,
         resolved_targets: frozenset[str] = frozenset(),
         requeued: bool = False,
+        scope_qn: str | None = None,
     ) -> list[str]:
         nonlocal calls
         calls += 1
-        return orig_resolve(annotation, module_qn, path, resolved_targets, requeued)
+        return orig_resolve(
+            annotation, module_qn, path, resolved_targets, requeued, scope_qn
+        )
 
     monkeypatch.setattr(res1, "resolve_annotation", counted_resolve)
     assert type_facts.emit_type_edges(pending1, res1, MagicMock()) == 200
@@ -499,3 +502,68 @@ def test_lua_module_members_share_a_walk_until_a_relevant_edit(
     assert lookup("run") is None
     registry.insert("proj.util.M:missing", NodeType.METHOD)
     assert lookup("missing") == (NodeType.METHOD, "proj.util.M:missing")
+
+
+def _php_resolver(
+    tmp_path: Path, namespaces: dict[str, str]
+) -> tuple[CallResolver, FunctionRegistryTrie]:
+    engine, registry = _make_type_inference(tmp_path)
+    engine.import_processor.php_module_namespaces.update(namespaces)
+    resolver = CallResolver(
+        function_registry=registry,
+        import_processor=engine.import_processor,
+        type_inference=engine,
+        class_inheritance={},
+    )
+    return resolver, registry
+
+
+def test_php_namespace_imports_fold_each_module_namespace_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    modules = 200
+    resolver, registry = _php_resolver(
+        tmp_path, {f"proj.file_{i}": f"App.Ns{i}" for i in range(modules)}
+    )
+    for i in range(modules):
+        registry.insert(f"proj.file_{i}.Box", NodeType.CLASS)
+    folds = 0
+    fold = call_resolver._php_fold
+
+    def counted_fold(name: str) -> str:
+        nonlocal folds
+        folds += 1
+        return fold(name)
+
+    monkeypatch.setattr(call_resolver, "_php_fold", counted_fold)
+
+    # Each reference names its class in another case, as PHP allows.
+    resolved = [
+        resolver._php_target_for_namespace_import(f"app.NS{i}.Box", NodeType.CLASS)
+        for i in range(modules)
+    ]
+
+    assert resolved == [f"proj.file_{i}.Box" for i in range(modules)]
+    # One fold per module and one per reference, not one per pair of them.
+    assert folds <= 3 * modules
+
+
+def test_php_namespace_a_file_left_no_longer_resolves(tmp_path: Path) -> None:
+    resolver, registry = _php_resolver(tmp_path, {"proj.box": "App.Old"})
+    registry.insert("proj.box.Box", NodeType.CLASS)
+    assert (
+        resolver._php_target_for_namespace_import("App.Old.Box", NodeType.CLASS)
+        == "proj.box.Box"
+    )
+
+    # The file is parsed again with another `namespace` line.
+    resolver.import_processor.php_module_namespaces["proj.box"] = "App.New"
+    resolver.reset_resolution_caches()
+
+    assert (
+        resolver._php_target_for_namespace_import("App.Old.Box", NodeType.CLASS) is None
+    )
+    assert (
+        resolver._php_target_for_namespace_import("App.New.Box", NodeType.CLASS)
+        == "proj.box.Box"
+    )

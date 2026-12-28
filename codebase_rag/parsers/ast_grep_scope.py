@@ -25,8 +25,10 @@ extension itself emits no node, so it can no longer overwrite T's location.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Iterable
 from enum import StrEnum
+from operator import itemgetter
 from typing import NamedTuple
 
 from .. import constants as cs
@@ -60,6 +62,20 @@ class Declaration(NamedTuple):
     start_col: int
     # The type a top-level receiver function adds itself to.
     receiver: str | None = None
+    binding_path: tuple[str, ...] = ()
+    arity: int | None = None
+    implementation: tuple[str, str] | None = None
+    absolute: bool = False
+    function_only: bool = False
+    package_sub: bool = False
+    # Each clause of a function written in several, in source order. The
+    # function's own span runs from the first to the last, over whatever
+    # stands between them, and that is not nested in it.
+    clauses: tuple[tuple[int, int], ...] = ()
+
+    @property
+    def local_name(self) -> str:
+        return self.name if self.arity is None else f"{self.name}/{self.arity}"
 
 
 class PlacedDefinition(NamedTuple):
@@ -71,6 +87,8 @@ class PlacedDefinition(NamedTuple):
     parent_label: cs.NodeLabel
     parent_qn: str
     relationship: cs.RelationshipType
+    start_index: int = 0
+    endpoints: tuple[str, ...] = ()
 
 
 class _Scope(NamedTuple):
@@ -102,19 +120,32 @@ def _join(scope_qn: str, name: str) -> str:
 
 
 def _contains(outer: Declaration, inner: Declaration) -> bool:
+    start, end = outer.start, outer.end
+    if outer.clauses:
+        index = bisect_right(outer.clauses, inner.start, key=itemgetter(0)) - 1
+        if index < 0:
+            return False
+        start, end = outer.clauses[index]
     # Two rules matching one span are one declaration, not a nesting.
     return (
-        outer.start <= inner.start
-        and inner.end <= outer.end
-        and (outer.start, outer.end) != (inner.start, inner.end)
+        start <= inner.start
+        and inner.end <= end
+        and (start, end) != (inner.start, inner.end)
     )
 
 
 def _owner(
     decl: Declaration, open_scopes: list[tuple[Declaration, _Scope]], module_qn: str
 ) -> _Scope | None:
-    if open_scopes:
-        return open_scopes[-1][1]
+    if decl.package_sub:
+        return _perl_package(decl, open_scopes, module_qn)
+    if open_scopes and not decl.absolute:
+        enclosing, scope = open_scopes[-1]
+        # Ruby can open a named singleton inside a namespace. The
+        # receiver belongs to that namespace, e.g. Jobs.Worker.self.run.
+        if decl.receiver and decl.binding_path and decl.receiver != enclosing.name:
+            return _named_singleton(decl.receiver, open_scopes)
+        return scope
     # Only a top-level receiver counts: a Kotlin member extension is callable
     # only inside its class, so it stays that class's member.
     if decl.kind == DeclKind.FUNCTION and decl.receiver:
@@ -122,9 +153,38 @@ def _owner(
     return None
 
 
+def _perl_package(
+    decl: Declaration, open_scopes: list[tuple[Declaration, _Scope]], module_qn: str
+) -> _Scope:
+    # Ordinary Perl subs install into the active package, even when
+    # their declaration is inside another function.
+    packages = (
+        scope
+        for enclosing, scope in reversed(open_scopes)
+        if enclosing.kind == DeclKind.TYPE and not decl.absolute
+    )
+    return next(packages, _Scope(module_qn, cs.NodeLabel.MODULE))
+
+
+def _named_singleton(
+    receiver: str, open_scopes: list[tuple[Declaration, _Scope]]
+) -> _Scope:
+    root = receiver.partition(cs.SEPARATOR_DOT)[0]
+    for ancestor, parent in reversed(open_scopes):
+        if ancestor.name == root:
+            suffix = receiver[len(root) :]
+            return _Scope(
+                parent.qualified_name + suffix, None if suffix else parent.label
+            )
+    return _Scope(_join(open_scopes[-1][1].qualified_name, receiver), None)
+
+
 def _label(decl: Declaration, owner: _Scope | None) -> cs.NodeLabel:
     if decl.kind == DeclKind.TYPE:
         return cs.NodeLabel.CLASS
+    # Elixir definitions and Perl subs remain functions in a namespace.
+    if decl.arity is not None or decl.function_only:
+        return cs.NodeLabel.FUNCTION
     if owner is not None and owner.label in _TYPE_SCOPES:
         return cs.NodeLabel.METHOD
     return cs.NodeLabel.FUNCTION
@@ -175,26 +235,45 @@ def place_flat(
     ]
 
 
+def _is_finished(scope: Declaration, decl: Declaration) -> bool:
+    # A function between two of its clauses is unfinished without
+    # holding `decl`: a later clause can still hold others.
+    between = bool(scope.clauses) and decl.start < scope.end
+    return not between and not _contains(scope, decl)
+
+
+def _natural_name(decl: Declaration, owner: _Scope | None, module_qn: str) -> str:
+    base = owner.qualified_name if owner else module_qn
+    return cs.SEPARATOR_DOT.join((base, *decl.binding_path, decl.local_name))
+
+
 def place_declarations(
-    declarations: Iterable[Declaration], module_qn: str
+    declarations: Iterable[Declaration], module_qn: str, *, ruby: bool = False
 ) -> list[PlacedDefinition]:
     """Name and parent every declaration of one file, in document order."""
     registry = FunctionRegistryTrie()
-    open_scopes: list[tuple[Declaration, _Scope]] = []
+    unfinished: list[tuple[Declaration, _Scope]] = []
     placed: list[PlacedDefinition] = []
     unsettled: list[tuple[int, str]] = []
     for decl in sorted(declarations, key=lambda d: (d.start, -d.end)):
-        while open_scopes and not _contains(open_scopes[-1][0], decl):
-            open_scopes.pop()
+        while unfinished and _is_finished(unfinished[-1][0], decl):
+            unfinished.pop()
+        open_scopes = [scope for scope in unfinished if _contains(scope[0], decl)]
         if decl.kind == DeclKind.EXTENSION:
             # Swift allows an extension only at file scope, so its type is
             # named from the module.
-            open_scopes.append((decl, _Scope(_join(module_qn, decl.name), None)))
+            unfinished.append((decl, _Scope(_join(module_qn, decl.name), None)))
             continue
         owner = _owner(decl, open_scopes, module_qn)
         label = _label(decl, owner)
+        natural = _natural_name(decl, owner, module_qn)
+        is_type = decl.kind == DeclKind.TYPE
+        # A later Ruby class body adds methods to the original class.
+        if ruby and is_type and registry.get(natural) == NodeType.CLASS:
+            unfinished.append((decl, _Scope(natural, cs.NodeLabel.CLASS)))
+            continue
         qualified_name = registry.register_unique_qn(
-            _join(owner.qualified_name if owner else module_qn, decl.name),
+            natural,
             decl.start_line,
             decl.start_col,
         )
@@ -215,9 +294,12 @@ def place_declarations(
                 parent_label,
                 parent_qn,
                 relationship,
+                decl.start,
             )
         )
-        open_scopes.append((decl, _Scope(qualified_name, label)))
+        # A def inside a Ruby method still defines a method of the class.
+        if is_type or not ruby:
+            unfinished.append((decl, _Scope(qualified_name, label)))
     return _settle_extension_members(placed, unsettled, module_qn)
 
 

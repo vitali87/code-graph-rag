@@ -33,9 +33,7 @@ def root(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def registry(root: Path) -> MCPToolsRegistry:
-    return MCPToolsRegistry(
-        project_root=str(root), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    return MCPToolsRegistry(project_root=str(root), ingestor=MagicMock())
 
 
 def _env(root: Path) -> str:

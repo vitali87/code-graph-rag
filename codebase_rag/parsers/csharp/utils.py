@@ -18,41 +18,6 @@ from ..param_slots import csharp_param_slots
 from ..utils import safe_decode_text, strip_angle_type_arguments
 
 
-def _first_attribute_list(node: Node) -> Node | None:
-    # First attribute_list in document order anywhere under `node` (pre-order
-    # DFS), so an attribute nested in an inner `#if` (a conditional block
-    # inside another) is still found, not only an immediate grandchild.
-    if node.type == "attribute_list":
-        return node
-    for child in node.children:
-        if (found := _first_attribute_list(child)) is not None:
-            return found
-    return None
-
-
-def definition_start_point(node: Node) -> tuple[int, int]:
-    """The 1-based line and 0-based column a declaration truly starts at.
-
-    When its attributes are wrapped in a conditional-compilation block
-    (`#if SYMBOL [Attr] #endif`), tree-sitter nests a leading
-    preproc_if_in_attribute_list child, so the declaration's own start_point
-    is the `#if` directive line. Roslyn treats the directives as trivia and
-    starts the span at the conditional attribute, so that attribute's point
-    is returned (else the first non-directive child's).
-
-    The line alone is not enough for a caller that pairs the two: taking the
-    line from a nested attribute and the column from the outer node names a
-    point that is nowhere in the source (issue #1071).
-    """
-    for child in node.children:
-        if child.type == "preproc_if_in_attribute_list":
-            if (attr_list := _first_attribute_list(child)) is not None:
-                return attr_list.start_point[0] + 1, attr_list.start_point[1]
-            continue
-        return child.start_point[0] + 1, child.start_point[1]
-    return node.start_point[0] + 1, node.start_point[1]
-
-
 def _normalize_type_name(text: str) -> str:
     # Strip generic arguments (`List<int>` -> `List`), a nullable suffix
     # (`Widget?`/`int?` -> the underlying type, so a nullable receiver still
@@ -159,16 +124,25 @@ def annotate_type_ref(text: str) -> str:
     return type_ref(_normalize_type_name(text), generic_arity_of_type_text(text))
 
 
-def array_element_text(type_text: str) -> str | None:
-    """The element type of an array type: `T[]` and `T[,]` give `T`, a
-    jagged `T[][]` gives `T[]`; a type that is no array gives None."""
+def split_array_type_text(type_text: str) -> tuple[str, str] | None:
+    """Split an array type into `(element, rank)`: `T[]` -> `('T', '[]')`,
+    `T[,]` -> `('T', '[,]')`, jagged `T[][]` -> `('T[]', '[]')`; non-arrays
+    give None."""
     text = type_text.strip().removesuffix(cs.CHAR_QUESTION_MARK)
     if not text.endswith(cs.CSHARP_ARRAY_RANK_CLOSE):
         return None
-    element, rank, _ = text.rpartition(cs.CSHARP_ARRAY_RANK_OPEN)
-    if not rank:
+    element, open_bracket, tail = text.rpartition(cs.CSHARP_ARRAY_RANK_OPEN)
+    element = element.strip()
+    if not open_bracket or not element:
         return None
-    return element.strip() or None
+    return element, f"{open_bracket}{''.join(tail.split())}"
+
+
+def array_element_text(type_text: str) -> str | None:
+    """The element type of an array type: `T[]` and `T[,]` give `T`, a
+    jagged `T[][]` gives `T[]`; a type that is no array gives None."""
+    split = split_array_type_text(type_text)
+    return split[0] if split is not None else None
 
 
 def collection_element_text(type_text: str) -> str | None:
@@ -726,33 +700,69 @@ def _declared_name(node: Node) -> str | None:
     return safe_decode_text(name_node)
 
 
-def _file_scoped_namespace(unit: Node) -> str | None:
-    # A file-scoped `namespace N;` is a SIBLING of the declarations it
-    # governs under the compilation unit, not their ancestor.
-    for child in unit.children:
-        if child.type == cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION:
-            return _declared_name(child)
-    return None
-
-
 def _scope_of(node: Node) -> tuple[bool, str] | None:
     # (is namespace, name) when `node` is a scope the qualified name walks.
-    if node.type == cs.TS_CSHARP_NAMESPACE_DECLARATION:
-        name = _declared_name(node)
-        return (True, name) if name else None
-    if node.type in _CSHARP_TYPE_DECLARATIONS:
-        name = _declared_name(node)
-        return (False, name) if name else None
-    if node.type == cs.TS_CSHARP_COMPILATION_UNIT:
-        name = _file_scoped_namespace(node)
-        return (True, name) if name else None
+    is_namespace = node.type in cs.CSHARP_NAMESPACE_DECLARATIONS
+    if not is_namespace and node.type not in _CSHARP_TYPE_DECLARATIONS:
+        return None
+    name = _declared_name(node)
+    return (is_namespace, name) if name else None
+
+
+def member_owner(member: Node) -> Node | None:
+    """What a member is read from: `s` in `s.Name` and in `s?.Name`."""
+    if member.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION:
+        return conditional_receiver(member)
+    return member.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+
+
+def accessed_value(node: Node) -> Node:
+    """What `a?.b` gives: the `.b`; any other node itself."""
+    while node.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
+        condition = node.child_by_field_name(cs.TS_FIELD_CONDITION)
+        accessed = next(
+            (child for child in reversed(node.named_children) if not child.is_extra),
+            None,
+        )
+        if accessed is None or accessed == condition:
+            break
+        node = accessed
+    return node
+
+
+def access_text(node: Node) -> str | None:
+    """A member access as it is written, a `?.` in it read as `.`.
+
+    The `.b` of `a?.b.C()` stands without its receiver in the tree, so its
+    own text would name nothing.
+    """
+    text = safe_decode_text(node)
+    if not text or text[0] not in cs.CSHARP_BINDING_STARTS:
+        return text
+    first = node
+    while first.type not in cs.CSHARP_BINDINGS:
+        if not first.children:
+            return text
+        first = first.children[0]
+    receiver = conditional_receiver(first)
+    before = access_text(receiver) if receiver is not None else None
+    return f"{before}{text}" if before else text
+
+
+def conditional_receiver(binding: Node) -> Node | None:
+    """What the `?.` or `?[` before a binding reads from: `s` in `s?.Next()`."""
+    child, parent = binding, binding.parent
+    while parent is not None:
+        if parent.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
+            condition = parent.child_by_field_name(cs.TS_FIELD_CONDITION)
+            if condition != child:
+                return condition
+        child, parent = parent, parent.parent
     return None
 
 
 def _enclosing_scopes(node: Node) -> tuple[list[str], list[str]]:
     # (namespace segments, enclosing type names) of `node`, outermost first.
-    # Block namespaces are ancestors and nest; the file-scoped one is read
-    # from the compilation unit.
     namespaces: list[str] = []
     types: list[str] = []
     current = node.parent
@@ -864,9 +874,7 @@ def _arity_twin_ids(root: Node) -> frozenset[int]:
     # its CLR name, so two blocks of one namespace are one scope exactly when
     # their types' qualified names would collide.
     by_name: dict[tuple[tuple[str, ...], str], dict[int, list[int]]] = {}
-    file_namespace = _file_scoped_namespace(root)
-    top = tuple(file_namespace.split(cs.SEPARATOR_DOT)) if file_namespace else ()
-    stack: list[tuple[Node, tuple[str, ...]]] = [(root, top)]
+    stack: list[tuple[Node, tuple[str, ...]]] = [(root, ())]
     while stack:
         node, scope = stack.pop()
         for child in node.children:
@@ -898,12 +906,10 @@ def _declaration_scope(
         arity = type_parameter_count(child)
         by_name.setdefault((scope, name), {}).setdefault(arity, []).append(child.id)
         return (*scope, type_ref(name, arity))
-    if child.type == cs.TS_CSHARP_NAMESPACE_DECLARATION:
+    if child.type in cs.CSHARP_NAMESPACE_DECLARATIONS:
         name = _declared_name(child)
         return (*scope, *name.split(cs.SEPARATOR_DOT)) if name else None
-    if child.type in cs.CSHARP_TYPE_DECLARATION_HOLDERS:
-        return scope
-    return None
+    return scope if child.type == cs.TS_CSHARP_DECLARATION_LIST else None
 
 
 def unique_carrier(
@@ -1028,17 +1034,26 @@ def extension_method_facts(method_node: Node) -> tuple[str, str, int] | None:
     return receiver_type, ext_namespace, receiver_arity
 
 
+def _stored_member_type(text: str) -> str:
+    # The rehydrated field map must still know what a foreach enumerates
+    # (#3581). Preserve the arguments of collections and generic arrays,
+    # canonicalising whitespace so a tab cannot split a stored field entry.
+    if cs.CHAR_ANGLE_OPEN in text and collection_element_text(text) is not None:
+        return signature_type_name(text)
+    return annotate_type_ref(text)
+
+
 def _property_field(member: Node) -> tuple[str, str] | None:
-    """(name, annotated type) for a property declaration, or None if either is absent."""
+    """(name, stored type) for a property declaration, or None if either is absent."""
     name = safe_decode_text(member.child_by_field_name(cs.FIELD_NAME))
     type_text = safe_decode_text(member.child_by_field_name(cs.FIELD_TYPE))
     if not name or not type_text:
         return None
-    return name, annotate_type_ref(type_text)
+    return name, _stored_member_type(type_text)
 
 
 def _declared_fields(member: Node) -> list[tuple[str, str]]:
-    """(name, annotated type) for every declarator of one field declaration.
+    """(name, stored type) for every declarator of one field declaration.
 
     `private Widget _a, _b;` declares two names sharing one type.
     """
@@ -1051,14 +1066,14 @@ def _declared_fields(member: Node) -> list[tuple[str, str]]:
     type_text = safe_decode_text(var_decl.child_by_field_name(cs.FIELD_TYPE))
     if not type_text:
         return []
-    annotated = annotate_type_ref(type_text)
+    stored = _stored_member_type(type_text)
     declared: list[tuple[str, str]] = []
     for declarator in var_decl.children:
         if declarator.type != cs.TS_CSHARP_VARIABLE_DECLARATOR:
             continue
         name = safe_decode_text(declarator.child_by_field_name(cs.FIELD_NAME))
         if name:
-            declared.append((name, annotated))
+            declared.append((name, stored))
     return declared
 
 
@@ -1073,10 +1088,8 @@ def member_type_map(type_node: Node) -> dict[str, str]:
 
 
 def _record_parameter_types(member_node: Node, field_types: dict[str, str]) -> None:
-    # A record's positional parameters ARE public properties of
-    # the record type; record them as members so receiver typing
-    # and the delegate-invoke gate see them (`Callback();` on a
-    # record param is Action.Invoke, not a first-party call).
+    # Records expose these as properties. A class or struct needs only
+    # local bindings for receiver and delegate-invocation resolution.
     for pl in member_node.children:
         if pl.type != cs.TS_CSHARP_PARAMETER_LIST:
             continue
@@ -1086,7 +1099,67 @@ def _record_parameter_types(member_node: Node, field_types: dict[str, str]) -> N
             pname = safe_decode_text(prm.child_by_field_name(cs.FIELD_NAME))
             ptype = safe_decode_text(prm.child_by_field_name(cs.FIELD_TYPE))
             if pname and ptype:
-                field_types.setdefault(pname, annotate_type_ref(ptype))
+                field_types.setdefault(pname, _stored_member_type(ptype))
+
+
+_INHERITABLE_MODIFIERS = frozenset(
+    {
+        cs.TS_CSHARP_MODIFIER_PUBLIC,
+        cs.TS_CSHARP_MODIFIER_PROTECTED,
+        cs.TS_CSHARP_MODIFIER_INTERNAL,
+    }
+)
+_INHERITABLE_TYPE_NODES = frozenset(
+    {cs.TS_CSHARP_CLASS_DECLARATION, cs.TS_CSHARP_RECORD_DECLARATION}
+)
+
+
+def _is_inheritable_member(member: Node) -> bool:
+    return any(
+        child.type == cs.TS_CSHARP_MODIFIER
+        and safe_decode_text(child) in _INHERITABLE_MODIFIERS
+        for child in member.children
+    )
+
+
+def _member_names(member: Node) -> list[str]:
+    if member.type == cs.TS_CSHARP_PROPERTY_DECLARATION:
+        prop = _property_field(member)
+        return [prop[0]] if prop is not None else []
+    if member.type == cs.TS_CSHARP_FIELD_DECLARATION:
+        return [name for name, _ in _declared_fields(member)]
+    return []
+
+
+def _inheritable_member_names(type_node: Node) -> set[str]:
+    names: set[str] = set()
+    body = type_node.child_by_field_name(cs.FIELD_BODY)
+    for member in body.children if body is not None else ():
+        if _is_inheritable_member(member):
+            names.update(_member_names(member))
+    if type_node.type == cs.TS_CSHARP_RECORD_DECLARATION:
+        record_params: dict[str, str] = {}
+        _record_parameter_types(type_node, record_params)
+        names.update(record_params)
+    return names
+
+
+@lru_cache(maxsize=64)
+def inheritable_members_by_type(
+    root_node: Node,
+) -> Mapping[tuple[str, int], frozenset[str]]:
+    """{(namespace-qualified name, generic arity): accessible inherited member names}."""
+    members: dict[tuple[str, int], set[str]] = {}
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.type in _INHERITABLE_TYPE_NODES and (
+            namespaced := namespace_qualified_name(node)
+        ):
+            key = (namespaced, type_parameter_count(node))
+            members.setdefault(key, set()).update(_inheritable_member_names(node))
+        stack.extend(node.named_children)
+    return MappingProxyType({k: frozenset(v) for k, v in members.items()})
 
 
 def build_field_type_map(class_node: Node) -> dict[str, str]:
@@ -1210,7 +1283,7 @@ _NAME_BINDERS = frozenset(
         cs.TS_CSHARP_CATCH_DECLARATION,
         cs.TS_CSHARP_PROPERTY_DECLARATION,
         cs.TS_CSHARP_FROM_CLAUSE,
-        cs.TS_CSHARP_TUPLE_PATTERN,
+        cs.TS_CSHARP_VARIABLE_DESIGNATION,
         # A `params T[] xs` tail sits in the list itself, not in a `parameter`.
         cs.TS_CSHARP_PARAMETER_LIST,
     }
@@ -1479,6 +1552,45 @@ def _primary_parameters(type_node: Node) -> Node | None:
     if params is None:
         params = _first_named_child(type_node, cs.TS_CSHARP_PARAMETER_LIST)
     return params
+
+
+@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
+def primary_parameter_types(type_node: Node) -> tuple[tuple[str, str], ...]:
+    """Class and struct primary parameters are lexical, not properties.
+
+    A declared member of the same name wins in method bodies. Keep these
+    bindings out of the field map used by callers and derived types.
+    """
+    if type_node.type not in (
+        cs.TS_CSHARP_CLASS_DECLARATION,
+        cs.TS_CSHARP_STRUCT_DECLARATION,
+    ):
+        return ()
+    parameters: dict[str, str] = {}
+    _record_parameter_types(type_node, parameters)
+    if not parameters:
+        return ()
+    members = build_field_type_map(type_node)
+    return tuple((name, typ) for name, typ in parameters.items() if name not in members)
+
+
+def primary_parameter_written_type(type_node: Node, name: str) -> str | None:
+    """Written type text of an unshadowed class or struct primary parameter."""
+    if type_node.type not in (
+        cs.TS_CSHARP_CLASS_DECLARATION,
+        cs.TS_CSHARP_STRUCT_DECLARATION,
+    ):
+        return None
+    param_list = _primary_parameters(type_node)
+    if param_list is None or name in build_field_type_map(type_node):
+        return None
+    for child in param_list.named_children:
+        if (
+            child.type == cs.TS_CSHARP_PARAMETER
+            and _text(child.child_by_field_name(cs.FIELD_NAME)) == name
+        ):
+            return _text(child.child_by_field_name(cs.FIELD_TYPE))
+    return None
 
 
 def _declarator_names(field: Node) -> Iterator[str | None]:

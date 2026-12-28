@@ -16,6 +16,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.config import settings
+from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
@@ -693,3 +694,67 @@ func Use(f Renderer) {
         and dst == "proj.app.app.Renderer.Close"
     ]
     assert sites == [7]
+
+
+# Each build's `Make` spells its result by its own file's imports.
+VARIANT_RESULTS = {
+    "go.mod": "module proj\n\ngo 1.22\n",
+    "a/a.go": "package a\ntype Item struct{}\nfunc (*Item) Add() {}\n",
+    "b/b.go": "package b\ntype Item struct{}\nfunc (*Item) Add() {}\n",
+    "f/f.go": """package f
+type Factory struct{}
+func same(f Factory) { v := f.Make(); v.Add() }
+func split(f Factory) { v := f.Split(); v.Add() }
+""",
+    "f/make_linux.go": """package f
+import model "proj/a"
+func (Factory) Make() *model.Item { return nil }
+func (Factory) Split() *model.Item { return nil }
+""",
+    "f/make_windows.go": """package f
+import (
+    other "proj/a"
+    model "proj/b"
+)
+func (Factory) Make() *other.Item { return nil }
+func (Factory) Split() *model.Item { return nil }
+""",
+}
+
+
+def test_each_build_reads_its_methods_result_with_its_own_imports(
+    tmp_path: Path,
+) -> None:
+    store = _project(tmp_path, VARIANT_RESULTS)
+    same = _calls(store, "proj.f.f.same")
+    assert same.get("proj.a.a.Item.Add") == EXACT, same
+    assert "proj.b.b.Item.Add" not in same, same
+    split = _calls(store, "proj.f.f.split")
+    assert EXACT not in {
+        split.get("proj.a.a.Item.Add"),
+        split.get("proj.b.b.Item.Add"),
+    }, split
+
+
+def test_a_result_declared_many_times_is_looked_up_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # N files that each declare `New() q.X`, N that each declare `X` and N
+    # callers of `New` made N * N * N checks of a declaration.
+    files = {}
+    for n in range(12):
+        files[f"a/new{n}.go"] = (
+            f'package a\nimport q "proj/b"\nfunc New() q.X {{ return q.X{{}} }}\n'
+            f"func use{n}() {{ v := New(); v.Add() }}\n"
+        )
+        files[f"b/x{n}.go"] = "package b\ntype X struct{}\n"
+    asked: list[str] = []
+    find = FunctionRegistryTrie.find_ending_with
+
+    def counted(self: FunctionRegistryTrie, suffix: str) -> list[str]:
+        asked.append(suffix)
+        return find(self, suffix)
+
+    monkeypatch.setattr(FunctionRegistryTrie, "find_ending_with", counted)
+    _project(tmp_path, files)
+    assert asked.count("X") <= 2, asked.count("X")

@@ -91,9 +91,17 @@ TS_DART_FOR_LOOP_PARTS = "for_loop_parts"
 TS_DART_TRY_STATEMENT = "try_statement"
 TS_DART_CATCH_PARAMETERS = "catch_parameters"
 TS_DART_PATTERN_VARIABLE_DECLARATION = "pattern_variable_declaration"
+TS_DART_STATIC_FINAL_DECLARATION_LIST = "static_final_declaration_list"
+TS_DART_STATIC_FINAL_DECLARATION = "static_final_declaration"
+TS_DART_ENUM_CONSTANT = "enum_constant"
+TS_DART_ENUM_BODY = "enum_body"
+TS_DART_EXTENSION_BODY = "extension_body"
+TS_DART_NEW_EXPRESSION = "new_expression"
+TS_DART_CONST_OBJECT_EXPRESSION = "const_object_expression"
 DART_PATTERN_NODE_SUFFIX = "_pattern"
 TS_DART_FUNCTION_EXPRESSION = "function_expression"
 TS_DART_LOCAL_FUNCTION_DECLARATION = "local_function_declaration"
+TS_DART_LAMBDA_EXPRESSION = "lambda_expression"
 
 # Nodes opening their OWN variable scope: the local-type walk must not descend,
 # or a nested function's same-named local conflict-drops the outer binding.
@@ -104,6 +112,11 @@ DART_NESTED_SCOPE_NODE_TYPES = frozenset(
     }
 )
 TS_DART_INITIALIZED_IDENTIFIER_LIST = "initialized_identifier_list"
+DART_FIELD_LIST_TYPES = frozenset(
+    {TS_DART_INITIALIZED_IDENTIFIER_LIST, TS_DART_STATIC_FINAL_DECLARATION_LIST}
+)
+TS_DART_FIELD_INITIALIZER = "field_initializer"
+TS_DART_SUPER_FORMAL_PARAMETER = "super_formal_parameter"
 TS_DART_INITIALIZED_IDENTIFIER = "initialized_identifier"
 TS_DART_INITIALIZED_VARIABLE_DEFINITION = "initialized_variable_definition"
 TS_DART_FORMAL_PARAMETER = "formal_parameter"
@@ -180,6 +193,7 @@ TS_DART_PART_OF_DIRECTIVE = "part_of_directive"
 # Inheritance clause nodes: `extends A`, `with M`, `implements I`, `on T`.
 TS_DART_SUPERCLASS = "superclass"
 TS_DART_TYPE_IDENTIFIER = "type_identifier"
+TS_DART_TYPE_PARAMETERS = "type_parameters"
 
 
 DART_SCHEME_PACKAGE = "package:"
@@ -246,8 +260,8 @@ DART_LITERAL_TYPES = {
 # from static calls on a same-named class and from a shadowing local.
 DART_LITERAL_PREFIX = "literal "
 
-# dart:core instance members take precedence over an extension on a
-# scalar, even though the SDK itself has no nodes in the project.
+# The SDK's own instance members take precedence over an extension on their
+# type, even though the SDK itself has no nodes in the project.
 _DART_OBJECT_MEMBERS = frozenset(
     {"hashCode", "noSuchMethod", "runtimeType", "toString"}
 )
@@ -259,7 +273,16 @@ _DART_NUMBER_MEMBERS = _DART_OBJECT_MEMBERS | frozenset(
         "truncate truncateToDouble"
     ).split()
 )
+_DART_ITERABLE_MEMBERS = _DART_OBJECT_MEMBERS | frozenset(
+    (
+        "any cast contains elementAt every expand first firstWhere fold "
+        "followedBy forEach isEmpty isNotEmpty iterator join last lastWhere "
+        "length map reduce single singleWhere skip skipWhile take takeWhile "
+        "toList toSet where whereType"
+    ).split()
+)
 DART_CORE_MEMBERS = {
+    "Object": _DART_OBJECT_MEMBERS,
     "bool": _DART_OBJECT_MEMBERS,
     "double": _DART_NUMBER_MEMBERS,
     "int": _DART_NUMBER_MEMBERS
@@ -277,6 +300,77 @@ DART_CORE_MEMBERS = {
             "trim trimLeft trimRight"
         ).split()
     ),
+    "Iterable": _DART_ITERABLE_MEMBERS,
+    "List": _DART_ITERABLE_MEMBERS
+    | frozenset(
+        (
+            "add addAll asMap clear fillRange getRange indexOf indexWhere insert "
+            "insertAll lastIndexOf lastIndexWhere remove removeAt removeLast "
+            "removeRange removeWhere replaceRange retainWhere reversed setAll "
+            "setRange shuffle sort sublist"
+        ).split()
+    ),
+    "Set": _DART_ITERABLE_MEMBERS
+    | frozenset(
+        (
+            "add addAll clear containsAll difference intersection lookup remove "
+            "removeAll removeWhere retainAll retainWhere union"
+        ).split()
+    ),
+    "Map": _DART_OBJECT_MEMBERS
+    | frozenset(
+        (
+            "addAll addEntries cast clear containsKey containsValue entries "
+            "forEach isEmpty isNotEmpty keys length map putIfAbsent remove "
+            "removeWhere update updateAll values"
+        ).split()
+    ),
+    "Future": _DART_OBJECT_MEMBERS
+    | frozenset("asStream catchError then timeout whenComplete".split()),
+    "Stream": _DART_OBJECT_MEMBERS
+    | frozenset(
+        (
+            "any asBroadcastStream asyncExpand asyncMap cast contains distinct "
+            "drain elementAt every expand first firstWhere fold forEach "
+            "handleError isBroadcast isEmpty join last lastWhere length listen "
+            "map pipe reduce single singleWhere skip skipWhile take takeWhile "
+            "timeout toList toSet transform where"
+        ).split()
+    ),
+    "DateTime": _DART_OBJECT_MEMBERS
+    | frozenset(
+        (
+            "add compareTo day difference hour isAfter isAtSameMomentAs isBefore "
+            "isUtc microsecond microsecondsSinceEpoch millisecond "
+            "millisecondsSinceEpoch minute month second subtract timeZoneName "
+            "timeZoneOffset toIso8601String toLocal toUtc weekday year"
+        ).split()
+    ),
+    "Duration": _DART_OBJECT_MEMBERS
+    | frozenset(
+        (
+            "abs compareTo inDays inHours inMicroseconds inMilliseconds "
+            "inMinutes inSeconds isNegative"
+        ).split()
+    ),
+    "Uri": _DART_OBJECT_MEMBERS
+    | frozenset(
+        (
+            "authority data fragment hasAbsolutePath hasAuthority hasEmptyPath "
+            "hasFragment hasPort hasQuery hasScheme host isAbsolute isScheme "
+            "normalizePath origin path pathSegments port query queryParameters "
+            "queryParametersAll removeFragment replace resolve resolveUri scheme "
+            "toFilePath userInfo"
+        ).split()
+    ),
+}
+# What these types extend or implement between themselves and `Object`,
+# which an extension can be `on` too.
+DART_CORE_SUPERTYPES = {
+    "int": "num",
+    "double": "num",
+    "List": "Iterable",
+    "Set": "Iterable",
 }
 
 # The static type that opts out of typing: a `dynamic p` has no type a

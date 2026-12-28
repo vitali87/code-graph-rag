@@ -31,17 +31,62 @@ _Edge = tuple[str, str, str | None]
 class FlowReads:
     """The closure's graph reads for one plan."""
 
-    __slots__ = ("_fetch", "_params", "_into", "_out_of", "_definitions", "_callables")
+    __slots__ = (
+        "_fetch",
+        "_params",
+        "_flow_pair_params",
+        "_into",
+        "_out_of",
+        "_flow_peers",
+        "_definitions",
+        "_callables",
+    )
 
-    def __init__(self, fetch: Fetch, project_prefix: str) -> None:
+    def __init__(
+        self,
+        fetch: Fetch,
+        project_prefix: str,
+        longer_project_prefixes: Collection[str] = (),
+    ) -> None:
         self._fetch = fetch
         self._params: PropertyDict = {cs.KEY_PROJECT_PREFIX: project_prefix}
+        self._flow_pair_params: PropertyDict = {
+            cs.KEY_PROJECT_PREFIX: project_prefix,
+            cs.KEY_LONGER_PROJECT_PREFIXES: list(longer_project_prefixes),
+        }
         # The edges by the target's path, and by the caller's.
+        self._flow_peers: dict[str, set[str]] | None = None
         self._into: dict[str, list[_Edge]] | None = None
         self._out_of: dict[str, list[_Edge]] | None = None
         # Each function or method name with the paths defining one.
         self._definitions: dict[str, set[str]] | None = None
         self._callables: frozenset[str] | None = None
+
+    def flow_peers(self, paths: Collection[str]) -> set[str]:
+        """Other files connected by existing cross-file FLOWS_TO edges.
+
+        Deleting either endpoint drops the edge. Computing it again needs
+        both the callee's summary and the caller's use of the value, including
+        on every further edge a file brought in this way would lose.
+        """
+        if not paths:
+            return set()
+        if self._flow_peers is None:
+            peers: dict[str, set[str]] = {}
+            for row in self._fetch(cs.CYPHER_FLOW_FILE_PAIRS, self._flow_pair_params):
+                source, target = row.get(cs.KEY_PATH), row.get(cs.KEY_TARGET_PATH)
+                if isinstance(source, str) and isinstance(target, str):
+                    peers.setdefault(source, set()).add(target)
+                    peers.setdefault(target, set()).add(source)
+            self._flow_peers = peers
+        reached = set(paths)
+        pending = list(reached)
+        while pending:
+            for peer in self._flow_peers.get(pending.pop(), ()):
+                if peer not in reached:
+                    reached.add(peer)
+                    pending.append(peer)
+        return reached.difference(paths)
 
     def caller_rows(self, holders: Collection[str]) -> list[ResultRow]:
         """The edges into the files at `holders` from a file outside them,

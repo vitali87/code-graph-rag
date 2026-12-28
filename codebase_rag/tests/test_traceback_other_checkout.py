@@ -580,9 +580,7 @@ async def test_mcp_traceback_tools_schema_and_foreign_roots(tmp_path: Path) -> N
     ingestor = MagicMock()
     ingestor.fetch_all = _fetch_all_for(project)
     ingestor.list_projects.return_value = [project]
-    registry = MCPToolsRegistry(
-        project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(tmp_path), ingestor=ingestor)
 
     for name in (cs.MCPToolName.EXPLAIN_TRACEBACK, cs.MCPToolName.RANK_ROOT_CAUSES):
         schema = registry._tools[name].input_schema

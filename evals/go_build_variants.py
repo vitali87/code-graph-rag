@@ -531,7 +531,7 @@ def ground_truth(root: Path, builds: tuple[Build, ...]) -> dict[str, BuildFacts]
     go = shutil.which("go")
     if go is None:
         raise RuntimeError("go toolchain not available")
-    binary = frontend._build_tool(go)
+    binary = frontend._build_tool(go).path
     if binary is None:
         raise RuntimeError("go/types helper did not build")
     truth: dict[str, BuildFacts] = {}

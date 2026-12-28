@@ -20,8 +20,15 @@ class PhpFunctions:
             if not targets:
                 del self._names[key]
 
-    def candidates(self, name: str) -> tuple[str, ...]:
-        return tuple(self._names.get(ascii_fold(name), ()))
+    def candidates(self, name: str, module: str) -> tuple[str, ...]:
+        """The functions of the name, only `module`'s own when it has any.
+
+        Separate scripts can each declare a function of one name, and a call
+        in one of them runs its own.
+        """
+        targets = self._names.get(ascii_fold(name), {})
+        own = tuple(qn for qn, owner in targets.items() if owner == module)
+        return own or tuple(targets)
 
     def module(self, path: str) -> str | None:
         targets = self._names.get(ascii_fold(path))

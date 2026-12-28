@@ -1,0 +1,36 @@
+$ cgr -q graph callers bcrypt-ruby.ext.mri.crypt_blowfish.BF_crypt --project bcrypt-ruby
+status: 0
+--- stdout
+[
+  {
+    "arg_count": 5,
+    "callee_path": "ext/mri/crypt_blowfish.c",
+    "col": 10,
+    "depth": 1,
+    "end_col": 50,
+    "end_line": 831,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 831,
+    "path": "ext/mri/crypt_blowfish.c",
+    "qualified_name": "bcrypt-ruby.ext.mri.crypt_blowfish._crypt_blowfish_rn",
+    "resolution": "exact",
+    "through": "bcrypt-ruby.ext.mri.crypt_blowfish.BF_crypt"
+  },
+  {
+    "arg_count": 5,
+    "callee_path": "ext/mri/crypt_blowfish.c",
+    "col": 5,
+    "depth": 1,
+    "end_col": 65,
+    "end_line": 850,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 850,
+    "path": "ext/mri/crypt_blowfish.c",
+    "qualified_name": "bcrypt-ruby.ext.mri.crypt_blowfish._crypt_blowfish_rn",
+    "resolution": "exact",
+    "through": "bcrypt-ruby.ext.mri.crypt_blowfish.BF_crypt"
+  }
+]
+--- stderr

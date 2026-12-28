@@ -26,6 +26,6 @@ This page describes what the project intends to do, and deliberately not do, ove
 
 **New first-class language frontends without demonstrated demand.** A new hand-written extractor is a large permanent maintenance cost. Requests for new languages start as issues; a language graduates to a first-class frontend only when multiple users ask for it. Until then, the ast-grep YAML tier is the supported route.
 
-**A hosted service.** code-graph-rag stays a local-first CLI and SDK. Your code and your graph remain on your machine unless you configure a cloud LLM provider yourself.
+**A hosted service.** code-graph-rag stays a local-first CLI, MCP server, and SDK. Your code and your graph remain on your machine unless you explicitly configure a remote embedding endpoint or database yourself.
 
 **API stability guarantees before 1.0.** The project releases continuously (a patch release on every merge), so while it is pre-1.0, interfaces may change in any release. Breaking changes are called out in release notes.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -52,9 +51,7 @@ def test_rename_follows_a_reexported_decorator_into_nested_definitions(
             dialect=get_dialect(DIALECT_SQLITE),
             sqlite_path=str(tmp_path / "graph.sqlite"),
         ) as ingestor:
-            registry = MCPToolsRegistry(
-                project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-            )
+            registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
             assert "Successfully indexed" in await registry.index_repository()
             names = await registry.resolve("decorate")
             assert isinstance(names, list), names
@@ -104,9 +101,7 @@ def _run_mcp_rename(root: Path, db_path: Path, old_name: str, new_name: str) -> 
             dialect=get_dialect(DIALECT_SQLITE),
             sqlite_path=str(db_path),
         ) as ingestor:
-            registry = MCPToolsRegistry(
-                project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-            )
+            registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
             assert "Successfully indexed" in await registry.index_repository()
             names = await registry.resolve(old_name)
             assert isinstance(names, list), names
@@ -252,9 +247,7 @@ def test_staging_refuses_when_decorator_proof_input_changes_after_planning(
         dialect=get_dialect(DIALECT_SQLITE),
         sqlite_path=str(tmp_path / "graph.sqlite"),
     ) as ingestor:
-        registry = MCPToolsRegistry(
-            project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
         assert "Successfully indexed" in asyncio.run(registry.index_repository())
         names = asyncio.run(registry.resolve("decorate"))
         assert isinstance(names, list), names

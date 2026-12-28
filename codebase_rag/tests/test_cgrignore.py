@@ -19,14 +19,14 @@ from codebase_rag.config import (
     load_cgrignore_patterns,
     load_ignore_patterns,
 )
-from codebase_rag.main import prompt_for_unignored_directories
+from codebase_rag.ignore_setup import prompt_for_unignored_directories
 from codebase_rag.tests.test_gitignore_patterns import _indexed_files
 from codebase_rag.types_defs import CgrignorePatterns
 
 
 @pytest.fixture(autouse=True)
 def _decline_saving_keeps() -> Iterator[None]:
-    with patch("codebase_rag.main.Confirm.ask", return_value=False):
+    with patch("codebase_rag.ignore_setup.Confirm.ask", return_value=False):
         yield
 
 
@@ -162,8 +162,8 @@ def test_cgrignore_errors_symlinks_size_and_fifo_safety(
         assert load_cgrignore_patterns(fifo_repo) == EMPTY_CGRIGNORE
 
 
-@patch("codebase_rag.main.Prompt.ask")
-@patch("codebase_rag.main.app_context")
+@patch("codebase_rag.ignore_setup.Prompt.ask")
+@patch("codebase_rag.ignore_setup.app_context")
 def test_prompt_for_unignored_directories_excludes_and_negations(
     mock_context: MagicMock, mock_ask: MagicMock, tmp_path: Path
 ) -> None:

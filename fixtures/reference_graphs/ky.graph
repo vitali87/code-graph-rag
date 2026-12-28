@@ -27,8 +27,8 @@ E	ACCEPTS	Method	"ky.source.core.Ky.Ky.create"	Interface	"ky.source.types.option
 E	ACCEPTS	Method	"ky.source.core.Ky.Ky.create"	Type	"ky.source.types.options.Input"	{"col":22,"end_col":27,"end_line":28,"line":28}
 E	ACCEPTS	Method	"ky.source.errors.HTTPError.HTTPError.constructor"	Interface	"ky.source.types.options.NormalizedOptions"	{"col":60,"end_col":77,"end_line":10,"line":10}
 E	CALLS	Function	"ky.source.core.Ky.Ky._stream.start"	Function	"ky.source.core.Ky.Ky._stream.start.read"	{"arg_count":0,"col":11,"end_col":17,"end_line":360,"kwarg_names":[],"line":360,"resolution":"exact"}
+E	CALLS	Function	"ky.source.core.Ky.Ky._stream.start.read"	Function	"ky.source.core.Ky.Ky._stream.start.read"	{"arg_count":0,"candidates":1,"col":41,"end_col":47,"end_line":344,"heuristic_kind":"unique_name","kwarg_names":[],"line":344,"resolution":"heuristic"}
 E	CALLS	Function	"ky.source.core.Ky.Ky._stream.start.read"	Function	"ky.source.core.Ky.Ky._stream.start.read"	{"arg_count":0,"col":12,"end_col":18,"end_line":357,"kwarg_names":[],"line":357,"resolution":"exact"}
-E	CALLS	Function	"ky.source.core.Ky.Ky._stream.start.read"	Function	"ky.source.core.Ky.Ky._stream.start.read"	{"arg_count":0,"col":41,"end_col":47,"end_line":344,"kwarg_names":[],"line":344,"resolution":"heuristic"}
 E	CALLS	Function	"ky.source.core.Ky.Ky.create.function_"	Method	"ky.source.core.Ky.Ky._decorateResponse"	{"arg_count":1,"col":6,"end_col":33,"end_line":53,"kwarg_names":[],"line":53,"resolution":"exact"}
 E	CALLS	Function	"ky.source.core.Ky.Ky.create.function_"	Method	"ky.source.core.Ky.Ky._decorateResponse"	{"arg_count":1,"col":8,"end_col":43,"end_line":45,"kwarg_names":[],"line":45,"resolution":"exact"}
 E	CALLS	Function	"ky.source.core.Ky.Ky.create.function_"	Method	"ky.source.core.Ky.Ky._fetch"	{"arg_count":0,"col":27,"end_col":35,"end_line":38,"kwarg_names":[],"line":38,"resolution":"exact"}
@@ -124,6 +124,7 @@ E	CALLS	Module	"ky.test.fetch"	Function	"ky.source.index.createInstance.ky"	{"ar
 E	CALLS	Module	"ky.test.fetch"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":8,"end_col":4,"end_line":29,"kwarg_names":[],"line":26,"resolution":"exact"}
 E	CALLS	Module	"ky.test.fetch"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":8,"end_col":4,"end_line":36,"kwarg_names":[],"line":33,"resolution":"exact"}
 E	CALLS	Module	"ky.test.fetch"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":8,"end_col":4,"end_line":43,"kwarg_names":[],"line":40,"resolution":"exact"}
+E	CALLS	Module	"ky.test.fetch"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":23,"end_col":76,"end_line":64,"kwarg_names":[],"line":64,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":23,"end_col":3,"end_line":124,"kwarg_names":[],"line":120,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":109,"kwarg_names":[],"line":109,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":117,"kwarg_names":[],"line":117,"resolution":"exact"}
@@ -149,11 +150,39 @@ E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-serv
 E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":59,"kwarg_names":[],"line":59,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":73,"kwarg_names":[],"line":73,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":91,"kwarg_names":[],"line":91,"resolution":"exact"}
-E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":358,"kwarg_names":[],"line":358,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":36,"kwarg_names":[],"line":36,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":384,"kwarg_names":[],"line":384,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":409,"kwarg_names":[],"line":409,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":435,"kwarg_names":[],"line":435,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":358,"heuristic_kind":"unique_name","kwarg_names":[],"line":358,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":36,"heuristic_kind":"unique_name","kwarg_names":[],"line":36,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":384,"heuristic_kind":"unique_name","kwarg_names":[],"line":384,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":409,"heuristic_kind":"unique_name","kwarg_names":[],"line":409,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.headers"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":435,"heuristic_kind":"unique_name","kwarg_names":[],"line":435,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":21,"end_col":3,"end_line":345,"kwarg_names":[],"line":340,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":21,"end_col":3,"end_line":370,"kwarg_names":[],"line":365,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":21,"end_col":3,"end_line":396,"kwarg_names":[],"line":391,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":21,"end_col":3,"end_line":421,"kwarg_names":[],"line":416,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":23,"end_col":38,"end_line":312,"kwarg_names":[],"line":312,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":24,"end_col":39,"end_line":94,"kwarg_names":[],"line":94,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":26,"end_col":41,"end_line":112,"kwarg_names":[],"line":112,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":26,"end_col":41,"end_line":45,"kwarg_names":[],"line":45,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":26,"end_col":41,"end_line":53,"kwarg_names":[],"line":53,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":27,"end_col":42,"end_line":31,"kwarg_names":[],"line":31,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":23,"end_col":67,"end_line":327,"kwarg_names":[],"line":327,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":23,"end_col":68,"end_line":332,"kwarg_names":[],"line":332,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":23,"end_col":70,"end_line":317,"kwarg_names":[],"line":317,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":23,"end_col":72,"end_line":322,"kwarg_names":[],"line":322,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":102,"kwarg_names":[],"line":98,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":284,"kwarg_names":[],"line":279,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":301,"kwarg_names":[],"line":296,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":67,"kwarg_names":[],"line":63,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":81,"kwarg_names":[],"line":77,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":26,"end_col":56,"end_line":255,"kwarg_names":[],"line":255,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":138,"kwarg_names":[],"line":133,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":167,"kwarg_names":[],"line":160,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":186,"kwarg_names":[],"line":180,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":202,"kwarg_names":[],"line":199,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":223,"kwarg_names":[],"line":216,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":240,"kwarg_names":[],"line":236,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":268,"kwarg_names":[],"line":266,"resolution":"exact"}
+E	CALLS	Module	"ky.test.headers"	Method	"ky.source.types.ky.KyInstance.put"	{"arg_count":1,"col":26,"end_col":41,"end_line":150,"kwarg_names":[],"line":150,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Method	"ky.test.headers.Headers.constructor"	{"arg_count":1,"col":11,"end_col":4,"end_line":369,"kwarg_names":[],"line":366,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Method	"ky.test.headers.Headers.constructor"	{"arg_count":1,"col":11,"end_col":4,"end_line":376,"kwarg_names":[],"line":374,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Method	"ky.test.headers.Headers.constructor"	{"arg_count":1,"col":11,"end_col":4,"end_line":395,"kwarg_names":[],"line":392,"resolution":"exact"}
@@ -179,24 +208,46 @@ E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server
 E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":643,"kwarg_names":[],"line":643,"resolution":"exact"}
 E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
 E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":84,"kwarg_names":[],"line":84,"resolution":"exact"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":109,"kwarg_names":[],"line":109,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":138,"kwarg_names":[],"line":138,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":177,"kwarg_names":[],"line":177,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":224,"kwarg_names":[],"line":224,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":249,"kwarg_names":[],"line":249,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":298,"kwarg_names":[],"line":298,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":328,"kwarg_names":[],"line":328,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":35,"kwarg_names":[],"line":35,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":353,"kwarg_names":[],"line":353,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":386,"kwarg_names":[],"line":386,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":414,"kwarg_names":[],"line":414,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":456,"kwarg_names":[],"line":456,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":499,"kwarg_names":[],"line":499,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":50,"kwarg_names":[],"line":50,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":531,"kwarg_names":[],"line":531,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":639,"kwarg_names":[],"line":639,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":673,"kwarg_names":[],"line":673,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":80,"kwarg_names":[],"line":80,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":109,"heuristic_kind":"unique_name","kwarg_names":[],"line":109,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":138,"heuristic_kind":"unique_name","kwarg_names":[],"line":138,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":177,"heuristic_kind":"unique_name","kwarg_names":[],"line":177,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":224,"heuristic_kind":"unique_name","kwarg_names":[],"line":224,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":249,"heuristic_kind":"unique_name","kwarg_names":[],"line":249,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":298,"heuristic_kind":"unique_name","kwarg_names":[],"line":298,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":328,"heuristic_kind":"unique_name","kwarg_names":[],"line":328,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":35,"heuristic_kind":"unique_name","kwarg_names":[],"line":35,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":353,"heuristic_kind":"unique_name","kwarg_names":[],"line":353,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":386,"heuristic_kind":"unique_name","kwarg_names":[],"line":386,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":414,"heuristic_kind":"unique_name","kwarg_names":[],"line":414,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":456,"heuristic_kind":"unique_name","kwarg_names":[],"line":456,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":499,"heuristic_kind":"unique_name","kwarg_names":[],"line":499,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":50,"heuristic_kind":"unique_name","kwarg_names":[],"line":50,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":531,"heuristic_kind":"unique_name","kwarg_names":[],"line":531,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":639,"heuristic_kind":"unique_name","kwarg_names":[],"line":639,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":673,"heuristic_kind":"unique_name","kwarg_names":[],"line":673,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":80,"heuristic_kind":"unique_name","kwarg_names":[],"line":80,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":10,"end_col":3,"end_line":412,"kwarg_names":[],"line":403,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":10,"end_col":3,"end_line":527,"kwarg_names":[],"line":516,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":27,"end_col":55,"end_line":46,"kwarg_names":[],"line":46,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":244,"kwarg_names":[],"line":235,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":323,"kwarg_names":[],"line":310,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":450,"kwarg_names":[],"line":429,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":493,"kwarg_names":[],"line":475,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":604,"kwarg_names":[],"line":600,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":4,"end_col":5,"end_line":199,"kwarg_names":[],"line":191,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":4,"end_col":5,"end_line":217,"kwarg_names":[],"line":209,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":4,"end_col":5,"end_line":348,"kwarg_names":[],"line":340,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":4,"end_col":5,"end_line":381,"kwarg_names":[],"line":373,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":5,"end_col":4,"end_line":560,"kwarg_names":[],"line":552,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":5,"end_col":4,"end_line":591,"kwarg_names":[],"line":583,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":30,"kwarg_names":[],"line":18,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":75,"kwarg_names":[],"line":64,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":4,"end_col":5,"end_line":105,"kwarg_names":[],"line":95,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":4,"end_col":5,"end_line":134,"kwarg_names":[],"line":124,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":4,"end_col":5,"end_line":171,"kwarg_names":[],"line":154,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":4,"end_col":5,"end_line":290,"kwarg_names":[],"line":270,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":5,"end_col":4,"end_line":632,"kwarg_names":[],"line":617,"resolution":"exact"}
+E	CALLS	Module	"ky.test.hooks"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":5,"end_col":4,"end_line":666,"kwarg_names":[],"line":650,"resolution":"exact"}
 E	CALLS	Module	"ky.test.http-error"	Function	"ky.test.http-error.createFakeResponse"	{"arg_count":1,"col":2,"end_col":53,"end_line":23,"kwarg_names":[],"line":23,"resolution":"exact"}
 E	CALLS	Module	"ky.test.http-error"	Function	"ky.test.http-error.createFakeResponse"	{"arg_count":1,"col":2,"end_col":56,"end_line":46,"kwarg_names":[],"line":46,"resolution":"exact"}
 E	CALLS	Module	"ky.test.http-error"	Function	"ky.test.http-error.createFakeResponse"	{"arg_count":1,"col":2,"end_col":64,"end_line":35,"kwarg_names":[],"line":35,"resolution":"exact"}
@@ -266,54 +317,85 @@ E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.
 E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":1,"col":22,"end_col":63,"end_line":792,"kwarg_names":[],"line":792,"resolution":"exact"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":1,"col":22,"end_col":63,"end_line":826,"kwarg_names":[],"line":826,"resolution":"exact"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":1,"col":22,"end_col":63,"end_line":892,"kwarg_names":[],"line":892,"resolution":"exact"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":109,"kwarg_names":[],"line":109,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":174,"kwarg_names":[],"line":174,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":192,"kwarg_names":[],"line":192,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":20,"kwarg_names":[],"line":20,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":218,"kwarg_names":[],"line":218,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":236,"kwarg_names":[],"line":236,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":254,"kwarg_names":[],"line":254,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":268,"kwarg_names":[],"line":268,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":284,"kwarg_names":[],"line":284,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":300,"kwarg_names":[],"line":300,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":31,"kwarg_names":[],"line":31,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":320,"kwarg_names":[],"line":320,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":337,"kwarg_names":[],"line":337,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":358,"kwarg_names":[],"line":358,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":376,"kwarg_names":[],"line":376,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":406,"kwarg_names":[],"line":406,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":417,"kwarg_names":[],"line":417,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":42,"kwarg_names":[],"line":42,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":428,"kwarg_names":[],"line":428,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":448,"kwarg_names":[],"line":448,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":476,"kwarg_names":[],"line":476,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":53,"kwarg_names":[],"line":53,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":539,"kwarg_names":[],"line":539,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":551,"kwarg_names":[],"line":551,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":601,"kwarg_names":[],"line":601,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":630,"kwarg_names":[],"line":630,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":64,"kwarg_names":[],"line":64,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":655,"kwarg_names":[],"line":655,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":697,"kwarg_names":[],"line":697,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":763,"kwarg_names":[],"line":763,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":78,"kwarg_names":[],"line":78,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":788,"kwarg_names":[],"line":788,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":821,"kwarg_names":[],"line":821,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":836,"kwarg_names":[],"line":836,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":863,"kwarg_names":[],"line":863,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":888,"kwarg_names":[],"line":888,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":89,"kwarg_names":[],"line":89,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":908,"kwarg_names":[],"line":908,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":109,"heuristic_kind":"unique_name","kwarg_names":[],"line":109,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":174,"heuristic_kind":"unique_name","kwarg_names":[],"line":174,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":192,"heuristic_kind":"unique_name","kwarg_names":[],"line":192,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":20,"heuristic_kind":"unique_name","kwarg_names":[],"line":20,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":218,"heuristic_kind":"unique_name","kwarg_names":[],"line":218,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":236,"heuristic_kind":"unique_name","kwarg_names":[],"line":236,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":254,"heuristic_kind":"unique_name","kwarg_names":[],"line":254,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":268,"heuristic_kind":"unique_name","kwarg_names":[],"line":268,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":284,"heuristic_kind":"unique_name","kwarg_names":[],"line":284,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":300,"heuristic_kind":"unique_name","kwarg_names":[],"line":300,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":31,"heuristic_kind":"unique_name","kwarg_names":[],"line":31,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":320,"heuristic_kind":"unique_name","kwarg_names":[],"line":320,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":337,"heuristic_kind":"unique_name","kwarg_names":[],"line":337,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":358,"heuristic_kind":"unique_name","kwarg_names":[],"line":358,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":376,"heuristic_kind":"unique_name","kwarg_names":[],"line":376,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":406,"heuristic_kind":"unique_name","kwarg_names":[],"line":406,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":417,"heuristic_kind":"unique_name","kwarg_names":[],"line":417,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":42,"heuristic_kind":"unique_name","kwarg_names":[],"line":42,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":428,"heuristic_kind":"unique_name","kwarg_names":[],"line":428,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":448,"heuristic_kind":"unique_name","kwarg_names":[],"line":448,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":476,"heuristic_kind":"unique_name","kwarg_names":[],"line":476,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":53,"heuristic_kind":"unique_name","kwarg_names":[],"line":53,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":539,"heuristic_kind":"unique_name","kwarg_names":[],"line":539,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":551,"heuristic_kind":"unique_name","kwarg_names":[],"line":551,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":601,"heuristic_kind":"unique_name","kwarg_names":[],"line":601,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":630,"heuristic_kind":"unique_name","kwarg_names":[],"line":630,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":64,"heuristic_kind":"unique_name","kwarg_names":[],"line":64,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":655,"heuristic_kind":"unique_name","kwarg_names":[],"line":655,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":697,"heuristic_kind":"unique_name","kwarg_names":[],"line":697,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":763,"heuristic_kind":"unique_name","kwarg_names":[],"line":763,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":78,"heuristic_kind":"unique_name","kwarg_names":[],"line":78,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":788,"heuristic_kind":"unique_name","kwarg_names":[],"line":788,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":821,"heuristic_kind":"unique_name","kwarg_names":[],"line":821,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":836,"heuristic_kind":"unique_name","kwarg_names":[],"line":836,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":863,"heuristic_kind":"unique_name","kwarg_names":[],"line":863,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":888,"heuristic_kind":"unique_name","kwarg_names":[],"line":888,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":89,"heuristic_kind":"unique_name","kwarg_names":[],"line":89,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":908,"heuristic_kind":"unique_name","kwarg_names":[],"line":908,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.parse-body.parseRawBody"	{"arg_count":1,"col":21,"end_col":42,"end_line":898,"kwarg_names":[],"line":898,"resolution":"exact"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.test.helpers.parse-body.parseRawBody"	{"arg_count":1,"col":22,"end_col":43,"end_line":828,"kwarg_names":[],"line":828,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":16,"end_col":56,"end_line":614,"kwarg_names":[],"line":614,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":16,"end_col":56,"end_line":639,"kwarg_names":[],"line":639,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":21,"end_col":3,"end_line":462,"kwarg_names":[],"line":458,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":21,"end_col":3,"end_line":515,"kwarg_names":[],"line":507,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":21,"end_col":47,"end_line":548,"kwarg_names":[],"line":548,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.create"	{"arg_count":1,"col":7,"end_col":20,"end_line":487,"kwarg_names":[],"line":487,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.delete"	{"arg_count":1,"col":15,"end_col":33,"end_line":87,"kwarg_names":[],"line":87,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.extend"	{"arg_count":1,"col":3,"end_col":4,"end_line":681,"kwarg_names":[],"line":668,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.extend"	{"arg_count":1,"col":3,"end_col":72,"end_line":589,"kwarg_names":[],"line":589,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":11,"end_col":17,"end_line":770,"kwarg_names":[],"line":770,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":22,"end_col":62,"end_line":248,"kwarg_names":[],"line":248,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":24,"end_col":39,"end_line":264,"kwarg_names":[],"line":264,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":31,"end_col":46,"end_line":280,"kwarg_names":[],"line":280,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":11,"end_col":49,"end_line":135,"kwarg_names":[],"line":135,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":11,"end_col":55,"end_line":115,"kwarg_names":[],"line":115,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":27,"end_col":3,"end_line":852,"kwarg_names":[],"line":847,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":27,"end_col":68,"end_line":415,"kwarg_names":[],"line":415,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":2,"col":3,"end_col":4,"end_line":880,"kwarg_names":[],"line":875,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.head"	{"arg_count":1,"col":15,"end_col":31,"end_line":76,"kwarg_names":[],"line":76,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.head"	{"arg_count":2,"col":11,"end_col":50,"end_line":144,"kwarg_names":[],"line":144,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.head"	{"arg_count":2,"col":11,"end_col":56,"end_line":124,"kwarg_names":[],"line":124,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.patch"	{"arg_count":1,"col":15,"end_col":32,"end_line":62,"kwarg_names":[],"line":62,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":1,"col":15,"end_col":31,"end_line":40,"kwarg_names":[],"line":40,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":10,"end_col":3,"end_line":906,"kwarg_names":[],"line":903,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":27,"end_col":69,"end_line":426,"kwarg_names":[],"line":426,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":169,"kwarg_names":[],"line":166,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":3,"end_col":4,"end_line":213,"kwarg_names":[],"line":210,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":31,"end_col":55,"end_line":105,"kwarg_names":[],"line":105,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":2,"col":31,"end_col":55,"end_line":832,"kwarg_names":[],"line":832,"resolution":"exact"}
+E	CALLS	Module	"ky.test.main"	Method	"ky.source.types.ky.KyInstance.put"	{"arg_count":1,"col":15,"end_col":30,"end_line":51,"kwarg_names":[],"line":51,"resolution":"exact"}
 E	CALLS	Module	"ky.test.methods"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":2,"end_col":4,"end_line":21,"kwarg_names":[],"line":12,"resolution":"exact"}
 E	CALLS	Module	"ky.test.methods"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":2,"end_col":4,"end_line":46,"kwarg_names":[],"line":37,"resolution":"exact"}
 E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
 E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":53,"kwarg_names":[],"line":53,"resolution":"exact"}
 E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
-E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":24,"kwarg_names":[],"line":24,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":49,"kwarg_names":[],"line":49,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":61,"kwarg_names":[],"line":61,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":24,"heuristic_kind":"unique_name","kwarg_names":[],"line":24,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":49,"heuristic_kind":"unique_name","kwarg_names":[],"line":49,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":61,"heuristic_kind":"unique_name","kwarg_names":[],"line":61,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.methods"	Method	"ky.source.types.ky.KyInstance.get"	{"arg_count":1,"col":10,"end_col":25,"end_line":59,"kwarg_names":[],"line":59,"resolution":"exact"}
 E	CALLS	Module	"ky.test.prefix-url"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":12,"end_col":43,"end_line":26,"kwarg_names":[],"line":26,"resolution":"exact"}
 E	CALLS	Module	"ky.test.prefix-url"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":12,"end_col":49,"end_line":27,"kwarg_names":[],"line":27,"resolution":"exact"}
 E	CALLS	Module	"ky.test.prefix-url"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":12,"end_col":52,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
@@ -327,7 +409,7 @@ E	CALLS	Module	"ky.test.prefix-url"	Function	"ky.source.index.createInstance.ky"
 E	CALLS	Module	"ky.test.prefix-url"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":8,"end_col":56,"end_line":32,"kwarg_names":[],"line":32,"resolution":"exact"}
 E	CALLS	Module	"ky.test.prefix-url"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":8,"end_col":59,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
 E	CALLS	Module	"ky.test.prefix-url"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
-E	CALLS	Module	"ky.test.prefix-url"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":39,"kwarg_names":[],"line":39,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.prefix-url"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":39,"heuristic_kind":"unique_name","kwarg_names":[],"line":39,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.source.index.createInstance.ky"	{"arg_count":1,"col":12,"end_col":26,"end_line":25,"kwarg_names":[],"line":25,"resolution":"exact"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.source.index.createInstance.ky"	{"arg_count":1,"col":12,"end_col":26,"end_line":45,"kwarg_names":[],"line":45,"resolution":"exact"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.source.index.createInstance.ky"	{"arg_count":1,"col":21,"end_col":35,"end_line":252,"kwarg_names":[],"line":252,"resolution":"exact"}
@@ -371,30 +453,30 @@ E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server
 E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":74,"kwarg_names":[],"line":74,"resolution":"exact"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":97,"kwarg_names":[],"line":97,"resolution":"exact"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":1,"col":22,"end_col":63,"end_line":221,"kwarg_names":[],"line":221,"resolution":"exact"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":124,"kwarg_names":[],"line":124,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":156,"kwarg_names":[],"line":156,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":189,"kwarg_names":[],"line":189,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":214,"kwarg_names":[],"line":214,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":240,"kwarg_names":[],"line":240,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":257,"kwarg_names":[],"line":257,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":28,"kwarg_names":[],"line":28,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":282,"kwarg_names":[],"line":282,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":306,"kwarg_names":[],"line":306,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":351,"kwarg_names":[],"line":351,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":405,"kwarg_names":[],"line":405,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":422,"kwarg_names":[],"line":422,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":450,"kwarg_names":[],"line":450,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":476,"kwarg_names":[],"line":476,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":48,"kwarg_names":[],"line":48,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":502,"kwarg_names":[],"line":502,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":528,"kwarg_names":[],"line":528,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":553,"kwarg_names":[],"line":553,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":568,"kwarg_names":[],"line":568,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":583,"kwarg_names":[],"line":583,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":630,"kwarg_names":[],"line":630,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":663,"kwarg_names":[],"line":663,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":68,"kwarg_names":[],"line":68,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"col":14,"end_col":21,"end_line":90,"kwarg_names":[],"line":90,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":124,"heuristic_kind":"unique_name","kwarg_names":[],"line":124,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":156,"heuristic_kind":"unique_name","kwarg_names":[],"line":156,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":189,"heuristic_kind":"unique_name","kwarg_names":[],"line":189,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":214,"heuristic_kind":"unique_name","kwarg_names":[],"line":214,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":240,"heuristic_kind":"unique_name","kwarg_names":[],"line":240,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":257,"heuristic_kind":"unique_name","kwarg_names":[],"line":257,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":28,"heuristic_kind":"unique_name","kwarg_names":[],"line":28,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":282,"heuristic_kind":"unique_name","kwarg_names":[],"line":282,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":306,"heuristic_kind":"unique_name","kwarg_names":[],"line":306,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":351,"heuristic_kind":"unique_name","kwarg_names":[],"line":351,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":405,"heuristic_kind":"unique_name","kwarg_names":[],"line":405,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":422,"heuristic_kind":"unique_name","kwarg_names":[],"line":422,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":450,"heuristic_kind":"unique_name","kwarg_names":[],"line":450,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":476,"heuristic_kind":"unique_name","kwarg_names":[],"line":476,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":48,"heuristic_kind":"unique_name","kwarg_names":[],"line":48,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":502,"heuristic_kind":"unique_name","kwarg_names":[],"line":502,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":528,"heuristic_kind":"unique_name","kwarg_names":[],"line":528,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":553,"heuristic_kind":"unique_name","kwarg_names":[],"line":553,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":568,"heuristic_kind":"unique_name","kwarg_names":[],"line":568,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":583,"heuristic_kind":"unique_name","kwarg_names":[],"line":583,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":630,"heuristic_kind":"unique_name","kwarg_names":[],"line":630,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":663,"heuristic_kind":"unique_name","kwarg_names":[],"line":663,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":68,"heuristic_kind":"unique_name","kwarg_names":[],"line":68,"resolution":"heuristic"}
+E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer.close"	{"arg_count":0,"candidates":1,"col":14,"end_col":21,"end_line":90,"heuristic_kind":"unique_name","kwarg_names":[],"line":90,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.with-performance.withPerformance"	{"arg_count":1,"col":7,"end_col":3,"end_line":120,"kwarg_names":[],"line":112,"resolution":"exact"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.with-performance.withPerformance"	{"arg_count":1,"col":7,"end_col":3,"end_line":152,"kwarg_names":[],"line":146,"resolution":"exact"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.with-performance.withPerformance"	{"arg_count":1,"col":7,"end_col":3,"end_line":185,"kwarg_names":[],"line":179,"resolution":"exact"}
@@ -403,6 +485,7 @@ E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.with-performance.withPe
 E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.with-performance.withPerformance"	{"arg_count":1,"col":7,"end_col":3,"end_line":609,"kwarg_names":[],"line":601,"resolution":"exact"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.with-performance.withPerformance"	{"arg_count":1,"col":7,"end_col":3,"end_line":626,"kwarg_names":[],"line":615,"resolution":"exact"}
 E	CALLS	Module	"ky.test.retry"	Function	"ky.test.helpers.with-performance.withPerformance"	{"arg_count":1,"col":7,"end_col":3,"end_line":659,"kwarg_names":[],"line":648,"resolution":"exact"}
+E	CALLS	Module	"ky.test.retry"	Method	"ky.source.types.ky.KyInstance.post"	{"arg_count":1,"col":24,"end_col":40,"end_line":85,"kwarg_names":[],"line":85,"resolution":"exact"}
 E	CONTAINS_FILE	Folder	"<root>/.github"	File	"<root>/.github/funding.yml"	{}
 E	CONTAINS_FILE	Folder	"<root>/.github"	File	"<root>/.github/security.md"	{}
 E	CONTAINS_FILE	Folder	"<root>/.github/workflows"	File	"<root>/.github/workflows/main.yml"	{}
@@ -1332,31 +1415,11 @@ E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.anonymous_82_21"
 E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.anonymous_83_13"	{"col":13,"end_col":3,"end_line":86,"line":84,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.anonymous_91_39"	{"col":39,"end_col":2,"end_line":97,"line":92,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.anonymous_95_23"	{"col":23,"end_col":44,"end_line":96,"line":96,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress"	{"col":3,"end_col":4,"end_line":158,"line":156,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress"	{"col":34,"end_col":57,"end_line":317,"line":317,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress"	{"col":4,"end_col":5,"end_line":275,"line":271,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress"	{"col":48,"end_col":71,"end_line":120,"line":120,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress"	{"col":71,"end_col":94,"end_line":208,"line":208,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@156"	{"col":3,"end_col":4,"end_line":158,"line":156,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@156"	{"col":34,"end_col":57,"end_line":317,"line":317,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@156"	{"col":4,"end_col":5,"end_line":275,"line":271,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@156"	{"col":48,"end_col":71,"end_line":120,"line":120,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@156"	{"col":71,"end_col":94,"end_line":208,"line":208,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@208"	{"col":3,"end_col":4,"end_line":158,"line":156,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@208"	{"col":34,"end_col":57,"end_line":317,"line":317,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@208"	{"col":4,"end_col":5,"end_line":275,"line":271,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@208"	{"col":48,"end_col":71,"end_line":120,"line":120,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@208"	{"col":71,"end_col":94,"end_line":208,"line":208,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@271"	{"col":3,"end_col":4,"end_line":158,"line":156,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@271"	{"col":34,"end_col":57,"end_line":317,"line":317,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@271"	{"col":4,"end_col":5,"end_line":275,"line":271,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@271"	{"col":48,"end_col":71,"end_line":120,"line":120,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@271"	{"col":71,"end_col":94,"end_line":208,"line":208,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@317"	{"col":3,"end_col":4,"end_line":158,"line":156,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@317"	{"col":34,"end_col":57,"end_line":317,"line":317,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@317"	{"col":4,"end_col":5,"end_line":275,"line":271,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@317"	{"col":48,"end_col":71,"end_line":120,"line":120,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.browser"	Function	"ky.test.browser.onDownloadProgress@317"	{"col":71,"end_col":94,"end_line":208,"line":208,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_48_49"	{"col":49,"end_col":1,"end_line":60,"line":49,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_5_51"	{"col":51,"end_col":1,"end_line":47,"line":6,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_61_49"	{"col":49,"end_col":1,"end_line":66,"line":62,"resolution":"exact"}
@@ -1487,8 +1550,6 @@ E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.anonymous_8_18"	{"co
 E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.anonymous_98_6"	{"col":6,"end_col":7,"end_line":102,"line":99,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.fetch"	{"col":3,"end_col":4,"end_line":438,"line":431,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.parseJson"	{"col":3,"end_col":4,"end_line":314,"line":311,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.parseJson"	{"col":3,"end_col":4,"end_line":480,"line":477,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.parseJson@477"	{"col":3,"end_col":4,"end_line":314,"line":311,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.parseJson@477"	{"col":3,"end_col":4,"end_line":480,"line":477,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.http-error"	Function	"ky.test.http-error.anonymous_15_56"	{"col":56,"end_col":1,"end_line":28,"line":16,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.http-error"	Function	"ky.test.http-error.anonymous_29_52"	{"col":52,"end_col":1,"end_line":40,"line":30,"resolution":"exact"}
@@ -1602,8 +1663,6 @@ E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.anonymous_896_18"	{"co
 E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.anonymous_91_18"	{"col":18,"end_col":1,"end_line":110,"line":92,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.anonymous_95_18"	{"col":18,"end_col":2,"end_line":99,"line":96,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.parseJson"	{"col":13,"end_col":4,"end_line":851,"line":848,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.parseJson"	{"col":14,"end_col":5,"end_line":879,"line":876,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.parseJson@876"	{"col":13,"end_col":4,"end_line":851,"line":848,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.parseJson@876"	{"col":14,"end_col":5,"end_line":879,"line":876,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.stringifyJson"	{"col":17,"end_col":54,"end_line":904,"line":904,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.methods"	Function	"ky.test.methods.anonymous_15_5"	{"col":5,"end_col":6,"end_line":18,"line":16,"resolution":"exact"}
@@ -1668,68 +1727,12 @@ E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.anonymous_74_18"	{"c
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.anonymous_92_53"	{"col":53,"end_col":1,"end_line":125,"line":93,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.anonymous_97_17"	{"col":17,"end_col":2,"end_line":110,"line":98,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test"	{"col":2,"end_col":3,"end_line":119,"line":115,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test"	{"col":2,"end_col":3,"end_line":151,"line":149,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test"	{"col":2,"end_col":3,"end_line":184,"line":182,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test"	{"col":2,"end_col":3,"end_line":383,"line":376,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test"	{"col":2,"end_col":3,"end_line":400,"line":393,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test"	{"col":2,"end_col":3,"end_line":608,"line":604,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test"	{"col":2,"end_col":3,"end_line":625,"line":618,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test"	{"col":2,"end_col":3,"end_line":658,"line":651,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@149"	{"col":2,"end_col":3,"end_line":119,"line":115,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@149"	{"col":2,"end_col":3,"end_line":151,"line":149,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@149"	{"col":2,"end_col":3,"end_line":184,"line":182,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@149"	{"col":2,"end_col":3,"end_line":383,"line":376,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@149"	{"col":2,"end_col":3,"end_line":400,"line":393,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@149"	{"col":2,"end_col":3,"end_line":608,"line":604,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@149"	{"col":2,"end_col":3,"end_line":625,"line":618,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@149"	{"col":2,"end_col":3,"end_line":658,"line":651,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@182"	{"col":2,"end_col":3,"end_line":119,"line":115,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@182"	{"col":2,"end_col":3,"end_line":151,"line":149,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@182"	{"col":2,"end_col":3,"end_line":184,"line":182,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@182"	{"col":2,"end_col":3,"end_line":383,"line":376,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@182"	{"col":2,"end_col":3,"end_line":400,"line":393,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@182"	{"col":2,"end_col":3,"end_line":608,"line":604,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@182"	{"col":2,"end_col":3,"end_line":625,"line":618,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@182"	{"col":2,"end_col":3,"end_line":658,"line":651,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@376"	{"col":2,"end_col":3,"end_line":119,"line":115,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@376"	{"col":2,"end_col":3,"end_line":151,"line":149,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@376"	{"col":2,"end_col":3,"end_line":184,"line":182,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@376"	{"col":2,"end_col":3,"end_line":383,"line":376,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@376"	{"col":2,"end_col":3,"end_line":400,"line":393,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@376"	{"col":2,"end_col":3,"end_line":608,"line":604,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@376"	{"col":2,"end_col":3,"end_line":625,"line":618,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@376"	{"col":2,"end_col":3,"end_line":658,"line":651,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@393"	{"col":2,"end_col":3,"end_line":119,"line":115,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@393"	{"col":2,"end_col":3,"end_line":151,"line":149,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@393"	{"col":2,"end_col":3,"end_line":184,"line":182,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@393"	{"col":2,"end_col":3,"end_line":383,"line":376,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@393"	{"col":2,"end_col":3,"end_line":400,"line":393,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@393"	{"col":2,"end_col":3,"end_line":608,"line":604,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@393"	{"col":2,"end_col":3,"end_line":625,"line":618,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@393"	{"col":2,"end_col":3,"end_line":658,"line":651,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@604"	{"col":2,"end_col":3,"end_line":119,"line":115,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@604"	{"col":2,"end_col":3,"end_line":151,"line":149,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@604"	{"col":2,"end_col":3,"end_line":184,"line":182,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@604"	{"col":2,"end_col":3,"end_line":383,"line":376,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@604"	{"col":2,"end_col":3,"end_line":400,"line":393,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@604"	{"col":2,"end_col":3,"end_line":608,"line":604,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@604"	{"col":2,"end_col":3,"end_line":625,"line":618,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@604"	{"col":2,"end_col":3,"end_line":658,"line":651,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@618"	{"col":2,"end_col":3,"end_line":119,"line":115,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@618"	{"col":2,"end_col":3,"end_line":151,"line":149,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@618"	{"col":2,"end_col":3,"end_line":184,"line":182,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@618"	{"col":2,"end_col":3,"end_line":383,"line":376,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@618"	{"col":2,"end_col":3,"end_line":400,"line":393,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@618"	{"col":2,"end_col":3,"end_line":608,"line":604,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@618"	{"col":2,"end_col":3,"end_line":625,"line":618,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@618"	{"col":2,"end_col":3,"end_line":658,"line":651,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@651"	{"col":2,"end_col":3,"end_line":119,"line":115,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@651"	{"col":2,"end_col":3,"end_line":151,"line":149,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@651"	{"col":2,"end_col":3,"end_line":184,"line":182,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@651"	{"col":2,"end_col":3,"end_line":383,"line":376,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@651"	{"col":2,"end_col":3,"end_line":400,"line":393,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@651"	{"col":2,"end_col":3,"end_line":608,"line":604,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@651"	{"col":2,"end_col":3,"end_line":625,"line":618,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.retry"	Function	"ky.test.retry.test@651"	{"col":2,"end_col":3,"end_line":658,"line":651,"resolution":"exact"}
 E	RETURNS	Function	"ky.source.index.createInstance"	Type	"ky.source.types.ky.KyInstance"	{"col":54,"end_col":64,"end_line":10,"line":10}
 E	RETURNS	Function	"ky.source.utils.merge.mergeHooks"	Type	"ky.source.types.common.Required"	{"col":72,"end_col":80,"end_line":37,"line":37}
@@ -1745,25 +1748,25 @@ N	Class	"ky.source.core.Ky.Ky"	{"absolute_path":"<root>/source/core/Ky.ts","anch
 N	Class	"ky.source.errors.HTTPError.HTTPError"	{"absolute_path":"<root>/source/errors/HTTPError.ts","anchor_hash":"ah1:c7ce0e9d950d891c4d7e52e48656a436702494c6b9b76ccc318566b2b31adab9","decorators":[],"end_line":23,"is_exported":true,"modifiers":["export"],"name":"HTTPError","path":"source/errors/HTTPError.ts","start_col":7,"start_line":5}
 N	Class	"ky.source.errors.TimeoutError.TimeoutError"	{"absolute_path":"<root>/source/errors/TimeoutError.ts","anchor_hash":"ah1:bec5d414dc028348f1256f2730621eb35ed4004fb9d566e32e0303fddbfd5111","decorators":[],"end_line":11,"is_exported":true,"modifiers":["export"],"name":"TimeoutError","path":"source/errors/TimeoutError.ts","start_col":7,"start_line":3}
 N	Class	"ky.test.headers.Headers"	{"absolute_path":"<root>/test/headers.ts","anchor_hash":"ah1:eecb43074dec32e396e3c08284a1287ccc2ffa46e392c838b0ddfb407ebd4c3c","decorators":[],"end_line":30,"is_exported":false,"modifiers":[],"name":"Headers","path":"test/headers.ts","start_col":22,"start_line":25}
-N	ExternalModule	"@type-challenges.utils"	{"name":"utils","path":"@type-challenges.utils.Equal"}
+N	ExternalModule	"@type-challenges.utils"	{"name":"utils","path":"@type-challenges.utils"}
 N	ExternalModule	"Omit"	{"name":"Omit","path":"Omit"}
 N	ExternalModule	"OriginalHeaders"	{"name":"OriginalHeaders","path":"OriginalHeaders"}
 N	ExternalModule	"RequestInit"	{"name":"RequestInit","path":"RequestInit"}
-N	ExternalModule	"ava"	{"name":"ava","path":"ava.ExecutionContext"}
-N	ExternalModule	"body-parser"	{"name":"body-parser","path":"body-parser.default"}
+N	ExternalModule	"ava"	{"name":"ava","path":"ava"}
+N	ExternalModule	"body-parser"	{"name":"body-parser","path":"body-parser"}
 N	ExternalModule	"builtin.Error"	{"name":"Error","path":"builtin.Error"}
-N	ExternalModule	"busboy"	{"name":"busboy","path":"busboy.default"}
-N	ExternalModule	"delay"	{"name":"delay","path":"delay.default"}
-N	ExternalModule	"expect-type"	{"name":"expect-type","path":"expect-type.expectTypeOf"}
-N	ExternalModule	"express"	{"name":"express","path":"express.Request"}
-N	ExternalModule	"node:buffer"	{"name":"node:buffer","path":"node:buffer.Buffer"}
-N	ExternalModule	"node:http"	{"name":"node:http","path":"node:http.default"}
-N	ExternalModule	"node:net"	{"name":"node:net","path":"node:net.default"}
-N	ExternalModule	"node:perf_hooks"	{"name":"node:perf_hooks","path":"node:perf_hooks.performance"}
-N	ExternalModule	"node:process"	{"name":"node:process","path":"node:process.default"}
-N	ExternalModule	"pify"	{"name":"pify","path":"pify.default"}
-N	ExternalModule	"playwright"	{"name":"playwright","path":"playwright.Page"}
-N	ExternalModule	"raw-body"	{"name":"raw-body","path":"raw-body.default"}
+N	ExternalModule	"busboy"	{"name":"busboy","path":"busboy"}
+N	ExternalModule	"delay"	{"name":"delay","path":"delay"}
+N	ExternalModule	"expect-type"	{"name":"expect-type","path":"expect-type"}
+N	ExternalModule	"express"	{"name":"express","path":"express"}
+N	ExternalModule	"node:buffer"	{"name":"node:buffer","path":"node:buffer"}
+N	ExternalModule	"node:http"	{"name":"node:http","path":"node:http"}
+N	ExternalModule	"node:net"	{"name":"node:net","path":"node:net"}
+N	ExternalModule	"node:perf_hooks"	{"name":"node:perf_hooks","path":"node:perf_hooks"}
+N	ExternalModule	"node:process"	{"name":"node:process","path":"node:process"}
+N	ExternalModule	"pify"	{"name":"pify","path":"pify"}
+N	ExternalModule	"playwright"	{"name":"playwright","path":"playwright"}
+N	ExternalModule	"raw-body"	{"name":"raw-body","path":"raw-body"}
 N	ExternalPackage	"@sindresorhus/tsconfig"	{}
 N	ExternalPackage	"@type-challenges/utils"	{}
 N	ExternalPackage	"@types/body-parser"	{}

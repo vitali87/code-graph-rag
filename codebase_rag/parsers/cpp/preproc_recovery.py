@@ -16,8 +16,10 @@ import re
 from tree_sitter import Node, Parser, Tree
 
 from ... import constants as cs
+from ..csharp.conditional_branches import with_every_branch
 from ..lean.recovery import parse_lean
 from ..sql_recovery import parse_sql
+from ..utils import syntax_faults
 from .class_macro import retry_without_class_name_macros
 from .trailing_annotation import retry_without_trailing_annotations
 
@@ -37,7 +39,7 @@ _PAYLOAD_NODE_TYPES = frozenset(
         "string_content",
         "char_literal",
         "concatenated_string",
-        "system_lib_string",
+        cs.TS_SYSTEM_LIB_STRING,
     )
 )
 _CHAR_OPEN_BRACE = b"{"
@@ -287,20 +289,6 @@ def _directive_misparsed(root: Node, start: int, line: bytes) -> bool:
     return node.has_error or (node.parent is not None and node.parent.has_error)
 
 
-def _syntax_faults(root: Node) -> list[tuple[int, int]]:
-    # the row span of every ERROR and MISSING node: the count ranks retries,
-    # the rows tie a leftover fault to the conditional that caused it
-    faults: list[tuple[int, int]] = []
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == cs.TS_ERROR or node.is_missing:
-            faults.append((node.start_point[0], node.end_point[0]))
-        if node.has_error:
-            stack.extend(node.children)
-    return faults
-
-
 def _touches(group: _Conditional, faults: list[tuple[int, int]]) -> bool:
     # A fault starting or ending within one line of the group's span; a
     # whole-file ERROR enclosing it from afar implicates every group alike
@@ -348,7 +336,7 @@ def _retry_without_list_directives(
     ranges = [span for group_directives, _ in groups for span in group_directives]
     source = _blank(lines, ranges)
     retry = parser.parse(source)
-    faults = _syntax_faults(retry.root_node)
+    faults = syntax_faults(retry.root_node)
     for group in groups:
         alternatives = group[1][1:]
         if not faults:
@@ -358,7 +346,7 @@ def _retry_without_list_directives(
         trial_ranges = ranges + alternatives
         trial_source = _blank(lines, trial_ranges)
         trial = parser.parse(trial_source)
-        trial_faults = _syntax_faults(trial.root_node)
+        trial_faults = syntax_faults(trial.root_node)
         if len(trial_faults) < len(faults):
             ranges, source, retry, faults = (
                 trial_ranges,
@@ -366,7 +354,7 @@ def _retry_without_list_directives(
                 trial,
                 trial_faults,
             )
-    if len(faults) < len(_syntax_faults(tree.root_node)):
+    if len(faults) < len(syntax_faults(tree.root_node)):
         return retry, source
     return tree, source_bytes
 
@@ -442,6 +430,7 @@ def parse_with_preproc_recovery(
         # the shatter often yields SINGLE-LINE inner ERROR nodes inside a
         # plausibly-shaped wrong declaration (a property named after the
         # directive condition), which a span measure scores as zero.
+        tree, source_bytes = with_every_branch(parser, tree, source_bytes)
         return _retry_without_csharp_directives(parser, tree, source_bytes)
     if language not in (cs.SupportedLanguage.CPP, cs.SupportedLanguage.C):
         return tree

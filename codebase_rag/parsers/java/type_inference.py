@@ -10,6 +10,7 @@ from ...types_defs import (
     FunctionLocation,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
+    JavaSupertypes,
     LanguageQueries,
     SimpleNameLookup,
     SpanBinding,
@@ -20,7 +21,11 @@ from ..semantic_call_join import call_site_key, resolve_call_site
 from ..utils import safe_decode_text
 from .lambda_parameters import inferred_lambda_parameters
 from .method_resolver import JavaMethodResolverMixin
-from .type_resolver import JavaClassHeaders, JavaTypeResolverMixin
+from .type_resolver import (
+    JAVA_TYPE_DECL_NODE_TYPES,
+    JavaClassHeaders,
+    JavaTypeResolverMixin,
+)
 from .utils import find_package_start_index
 from .variable_analyzer import JavaVariableAnalyzerMixin
 
@@ -103,14 +108,39 @@ def _encloses(container: ASTNode, node: ASTNode) -> bool:
     )
 
 
-def _nodes_of_type(root: ASTNode, node_type: str) -> list[ASTNode]:
+def _nodes_around(enclosing: ASTNode, site: ASTNode) -> list[ASTNode]:
+    """Every node of `enclosing` that `site` is inside, outermost first.
+
+    What `enclosing` declares in scope at `site` is one of these or directly in
+    one, so nothing else is read: a generated method can create hundreds of
+    anonymous classes, each with methods that look here.
+    """
+    around: list[ASTNode] = []
+    current = site.parent
+    while current is not None and current.id != enclosing.id:
+        around.append(current)
+        current = current.parent
+    around.reverse()
+    return around
+
+
+def _children_of_type(parents: list[ASTNode], node_type: str) -> list[ASTNode]:
+    return [
+        child
+        for parent in parents
+        for child in parent.children
+        if child.type == node_type
+    ]
+
+
+def _lambdas_in(root: ASTNode) -> list[ASTNode]:
     found: list[ASTNode] = []
     pending = [root]
     while pending:
         current = pending.pop()
-        if current.type == node_type:
+        if current.type == cs.TS_JAVA_LAMBDA_EXPRESSION:
             found.append(current)
-        pending.extend(reversed(current.children))
+        pending.extend(reversed(current.named_children))
     return found
 
 
@@ -132,6 +162,7 @@ class JavaTypeInferenceEngine(
         "_lookup_cache",
         "_lookup_in_progress",
         "_fqn_to_module_qn",
+        "_fqn_modules",
         "class_owner_module",
         "rehydrated_definition_paths",
         "java_call_sites",
@@ -142,7 +173,11 @@ class JavaTypeInferenceEngine(
         "_class_headers",
         "_class_methods",
         "_supertype_walks",
+        "_return_types",
+        "_candidate_parameters",
+        "_spread_supertypes",
         "_declared_fqns",
+        "_type_variables",
     )
 
     def __init__(
@@ -208,16 +243,37 @@ class JavaTypeInferenceEngine(
         self._class_headers: dict[Path, JavaClassHeaders] = {}
         self._class_methods: dict[str, dict[str, list[tuple[str, str]]]] = {}
         self._supertype_walks: dict[str, tuple[str, ...]] = {}
+        # {(class qn, method, parameter types): its return type, or None}.
+        # Kafka's client module asks for 4,352 of them 144,687 times.
+        self._return_types: dict[tuple[str, str, tuple[str, ...]], str | None] = {}
+        self._candidate_parameters: dict[str, tuple[str | None, ...]] = {}
+        self._spread_supertypes: dict[str, JavaSupertypes] = {}
+        self._type_variables: dict[str, frozenset[str]] = {}
 
+        self._fqn_modules = frozenset(self.module_qn_to_file_path)
         self._fqn_to_module_qn: dict[str, list[str]] = self._build_fqn_lookup_map()
 
+    def forget_supertypes(self) -> None:
+        # Those of a type read before its file's imports were loaded.
+        self._supertype_walks.clear()
+        self._spread_supertypes.clear()
+
     def reset_resolution_memos(self) -> None:
+        # A run may have added or dropped a file since the map was built.
+        if self._fqn_modules != self.module_qn_to_file_path.keys():
+            self._fqn_modules = frozenset(self.module_qn_to_file_path)
+            self._fqn_to_module_qn = self._build_fqn_lookup_map()
+        self._lookup_cache.clear()
         # A file re-parsed since the last call pass has a new tree to read
         # its package, class headers and implemented interfaces from.
         self._declared_fqns.clear()
         self._class_headers.clear()
         self._class_methods.clear()
         self._supertype_walks.clear()
+        self._return_types.clear()
+        self._candidate_parameters.clear()
+        self._spread_supertypes.clear()
+        self._type_variables.clear()
 
     def construction_type_qn(
         self, creation: ASTNode, name: str, module_qn: str
@@ -227,6 +283,10 @@ class JavaTypeInferenceEngine(
         if self._creation_instance(creation) is not None:
             return None
         if cs.SEPARATOR_DOT in name:
+            # A class in scope hides a package of its name (JLS 6.4.2).
+            nested = self._qualified_type_name(name, module_qn, creation)
+            if self.function_registry.get(nested) in JAVA_TYPE_DECL_NODE_TYPES:
+                return nested
             return self._static_import_class_qn(name, module_qn)
         if member := self._scoped_member_type(name, module_qn, creation):
             return member
@@ -371,50 +431,58 @@ class JavaTypeInferenceEngine(
         types: dict[str, str] = {}
         self._seed_captures(enclosing, types, module_qn)
         self._analyze_java_parameters(enclosing, types, module_qn)
-        for decl in _nodes_of_type(enclosing, cs.TS_LOCAL_VARIABLE_DECLARATION):
-            if (
-                decl.parent is not None
-                and decl.start_byte < site.start_byte
-                and _encloses(decl.parent, site)
-            ):
+        around = _nodes_around(enclosing, site)
+        for decl in _children_of_type(around, cs.TS_LOCAL_VARIABLE_DECLARATION):
+            if decl.start_byte < site.start_byte:
                 self._process_java_variable_declaration(decl, types, module_qn)
         self._analyze_java_class_fields(enclosing, types, module_qn)
-        self._bind_clause_names_around(enclosing, site, types, module_qn)
+        self._bind_clause_names_around(around, site, types, module_qn)
         return types
 
     def _bind_clause_names_around(
-        self, enclosing: ASTNode, site: ASTNode, types: dict[str, str], module_qn: str
+        self,
+        around: list[ASTNode],
+        site: ASTNode,
+        types: dict[str, str],
+        module_qn: str,
     ) -> None:
-        # The names a statement or clause of `enclosing` around `site` binds,
-        # each nearer than the fields and the method's own names.
+        # The names a statement or clause around `site` binds, each nearer than
+        # the fields and the method's own names.
         # A for-each variable is in scope in the loop's body only, never in
         # its iterable (Greptile on PR #2991).
-        for loop in _nodes_of_type(enclosing, cs.TS_ENHANCED_FOR_STATEMENT):
+        for loop in around:
+            if loop.type != cs.TS_ENHANCED_FOR_STATEMENT:
+                continue
             body = loop.child_by_field_name(cs.FIELD_BODY)
             if body is not None and _encloses(body, site):
                 self._process_enhanced_for_statement(loop, types, module_qn)
         # A catch parameter and a try-with-resources variable are in scope in
         # their clause and statement, nearer than the fields (bot review on
         # PR #2991).
-        for param in _nodes_of_type(enclosing, cs.TS_CATCH_FORMAL_PARAMETER):
-            if param.parent is not None and _encloses(param.parent, site):
-                self._process_catch_formal_parameter(param, types, module_qn)
-        for resource in _nodes_of_type(enclosing, cs.TS_JAVA_RESOURCE):
+        for param in _children_of_type(around, cs.TS_CATCH_FORMAL_PARAMETER):
+            self._process_catch_formal_parameter(param, types, module_qn)
+        headers = _children_of_type(around, cs.TS_JAVA_RESOURCE_SPECIFICATION)
+        for resource in _children_of_type(headers, cs.TS_JAVA_RESOURCE):
             if _resource_in_scope_at(resource, site):
                 self._process_java_resource(resource, types, module_qn)
         # A lambda around `site` binds its parameters nearer than the fields
         # and the method's own names, outermost first so the innermost wins
         # (bot review on PR #2991).
-        for lam in _nodes_of_type(enclosing, cs.TS_JAVA_LAMBDA_EXPRESSION):
-            if _encloses(lam, site):
+        for lam in around:
+            if lam.type == cs.TS_JAVA_LAMBDA_EXPRESSION:
                 self._bind_lambda_parameters(lam, types, module_qn)
 
     def _lambda_declarations(self, lam: ASTNode, module_qn: str) -> dict[str, str]:
         types: dict[str, str] = {}
         self._analyze_java_parameters(lam, types, module_qn)
-        for name, element in inferred_lambda_parameters(lam).items():
+        inferred = inferred_lambda_parameters(
+            lam, lambda written: self._is_library_type(written, module_qn)
+        )
+        for name, element in inferred.items():
             types[name] = (
-                self._resolve_java_type_name(element, module_qn)
+                self._resolve_java_type_name(
+                    safe_decode_text(element) or "", module_qn, element
+                )
                 if element
                 else cs.UNTYPED_SPAN_BINDING
             )
@@ -424,7 +492,7 @@ class JavaTypeInferenceEngine(
         # Sibling lambdas can reuse a name with unrelated types. Bind even
         # an untyped parameter so the caller's field cannot type its calls.
         bindings: list[SpanBinding] = []
-        for lam in _nodes_of_type(caller, cs.TS_JAVA_LAMBDA_EXPRESSION):
+        for lam in _lambdas_in(caller):
             if body := lam.child_by_field_name(cs.FIELD_BODY):
                 for name, bound in self._lambda_declarations(lam, module_qn).items():
                     bindings.append((body.start_byte, body.end_byte, name, bound))

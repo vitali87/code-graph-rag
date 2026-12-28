@@ -3,7 +3,18 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import get_relationships, run_updater
+from codebase_rag.tests.test_incremental_deleted_dependents import (
+    _index,
+    _materialise,
+    _snapshot,
+)
+from evals.cgr_graph import _StatefulIngestor
 
 
 def _project(tmp_path: Path, sink: MagicMock, files: dict[str, str]) -> None:
@@ -124,14 +135,6 @@ def test_imported_external_function_never_uses_a_namesake(tmp_path: Path) -> Non
 def test_adding_local_function_replaces_global_fallback_on_incremental_update(
     tmp_path: Path,
 ) -> None:
-    from codebase_rag import constants as cs
-    from codebase_rag.tests.test_incremental_deleted_dependents import (
-        _index,
-        _materialise,
-        _snapshot,
-    )
-    from evals.cgr_graph import _StatefulIngestor
-
     root = tmp_path / "app"
     _materialise(
         root,
@@ -208,3 +211,102 @@ function read($x) { if ($x instanceof Source) $x->fetch(); }
     assert {
         (c.args[0][2], c.args[2][2]) for c in get_relationships(sink, "REFERENCES")
     } == {("app.caller.read", "app.source.Reader")}
+
+
+def _updater(store: _StatefulIngestor, root: Path) -> GraphUpdater:
+    parsers, queries = load_parsers()
+    if cs.SupportedLanguage.PHP not in parsers:
+        pytest.skip("php parser not available")
+    return GraphUpdater(store, root, parsers, queries, project_name="proj")
+
+
+_CALLER = r"""<?php namespace Site;
+use function Vendor\work;
+use Vendor\Thing;
+class Child extends Thing implements \Vendor\Face {}
+function start($x, Thing $typed) {
+    work();
+    \Vendor\other();
+    $x instanceof Thing;
+    $typed->go();
+    (new Thing())->go();
+    Thing::go();
+}
+"""
+_LIBRARY = r"""<?php namespace Vendor;
+function work() {}
+function OTHER() {}
+interface Face {}
+class Thing { public static function go() {} public function __construct() {} }
+"""
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["sync", "reingest"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # PR #4234 review: each of these left the caller as it was.
+        pytest.param({}, {"lib.php": _LIBRARY}, id="declared later"),
+        pytest.param(
+            {"lib.php": _LIBRARY}, {"copy.php": _LIBRARY}, id="declared twice"
+        ),
+        pytest.param(
+            {"lib.php": _LIBRARY, "copy.php": _LIBRARY},
+            {"copy.php": None},
+            id="second declaration deleted",
+        ),
+        pytest.param(
+            {"lib.php": _LIBRARY, "copy.php": _LIBRARY},
+            {"copy.php": _LIBRARY.replace("Vendor", "Else")},
+            id="second declaration moved to another namespace",
+        ),
+        pytest.param(
+            {"lib.php": _LIBRARY.replace("namespace Vendor;", "")},
+            {"lib.php": _LIBRARY},
+            id="declaration moved into the namespace",
+        ),
+    ],
+)
+def test_a_moved_declaration_rechecks_the_files_that_name_it(
+    tmp_path: Path,
+    before: dict[str, str],
+    after: dict[str, str | None],
+    scoped: bool,
+) -> None:
+    root = tmp_path / "app"
+    _materialise(root, {"caller.php": _CALLER, **before})
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.PHP, force=True)
+    for name, text in after.items():
+        if text is None:
+            (root / name).unlink()
+        else:
+            (root / name).write_text(text, encoding="utf-8")
+    if scoped:
+        _updater(store, root).reingest(
+            [name for name, text in after.items() if text is not None],
+            deleted=[name for name, text in after.items() if text is None],
+        )
+    else:
+        _index(store, root, cs.SupportedLanguage.PHP, force=False)
+    clean = _StatefulIngestor()
+    _index(clean, root, cs.SupportedLanguage.PHP, force=True)
+    assert _snapshot(store) == _snapshot(clean)
+
+
+def test_an_edit_that_keeps_every_declared_name_rechecks_no_waiting_file(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "app"
+    _materialise(
+        root, {"caller.php": _CALLER, "lib.php": _LIBRARY, "copy.php": _LIBRARY}
+    )
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.PHP, force=True)
+    (root / "lib.php").write_text(
+        _LIBRARY.replace("function work() {}", "function work() { return 1; }"),
+        encoding="utf-8",
+    )
+    updater = _updater(store, root)
+    updater.run()
+    assert updater._reparsed_file_keys == {"lib.php"}

@@ -296,3 +296,128 @@ def test_editing_only_the_caller_keeps_the_payload_types(tmp_path: Path) -> None
     run_rs.write_text(run_rs.read_text() + "// unrelated edit\n", encoding="utf-8")
 
     assert sync(force=False) == fresh
+
+
+@pytest.mark.parametrize("variant", ["Literal", "*"])
+def test_bare_variant_uses_innermost_block_then_file(
+    temp_repo: Path, mock_ingestor: MagicMock, variant: str
+) -> None:
+    source = """\
+pub mod left;
+pub mod right;
+use crate::left::Strategy::Literal;
+
+pub fn run(a: right::Strategy, b: left::Strategy) -> bool {
+    let first = {
+        use crate::right::Strategy::VARIANT;
+        match a { Literal(s) => s.hit() }
+    };
+    first && match b { Literal(s) => s.hit() }
+}
+""".replace("VARIANT", variant)
+    modules = {"left": _strategy_module("Left"), "right": _strategy_module("Right")}
+    base = _index(temp_repo, mock_ingestor, "rs_block_variant", source, modules)
+    package = base.removesuffix(".lib")
+    assert _hit_edges(mock_ingestor, f"{base}.run") == {
+        _line_of(source, "        match a { Literal(s) => s.hit() }"): (
+            f"{package}.right.Right.hit",
+            _EXACT,
+        ),
+        _line_of(source, "    first && match b { Literal(s) => s.hit() }"): (
+            f"{package}.left.Left.hit",
+            _EXACT,
+        ),
+    }
+
+
+@pytest.mark.parametrize("variant", ["Literal", "*"])
+def test_bare_variant_uses_inline_modules_own_import(
+    temp_repo: Path, mock_ingestor: MagicMock, variant: str
+) -> None:
+    source = """\
+pub mod left;
+pub mod right;
+use crate::left::Strategy::Literal;
+
+pub mod inner {
+    use crate::right::Strategy::VARIANT;
+    pub fn run(a: crate::right::Strategy) -> bool {
+        match a { Literal(s) => s.hit() }
+    }
+}
+
+pub fn outer(b: left::Strategy) -> bool {
+    match b { Literal(s) => s.hit() }
+}
+""".replace("VARIANT", variant)
+    modules = {"left": _strategy_module("Left"), "right": _strategy_module("Right")}
+    base = _index(temp_repo, mock_ingestor, "rs_module_variant", source, modules)
+    package = base.removesuffix(".lib")
+    assert list(_hit_edges(mock_ingestor, f"{base}.inner.run").values()) == [
+        (f"{package}.right.Right.hit", _EXACT)
+    ]
+    assert list(_hit_edges(mock_ingestor, f"{base}.outer").values()) == [
+        (f"{package}.left.Left.hit", _EXACT)
+    ]
+
+
+def test_file_variant_import_does_not_cross_mod_boundary(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+pub mod left;
+use crate::left::Strategy::Literal;
+
+pub mod inner {
+    pub struct Literal(pub crate::Exact);
+    pub fn run(a: Literal) -> bool {
+        match a { Literal(s) => s.hit() }
+    }
+}
+"""
+    base = _index(
+        temp_repo,
+        mock_ingestor,
+        "rs_no_leak",
+        source,
+        {"left": _strategy_module("Left")},
+    )
+    edges = _hit_edges(mock_ingestor, f"{base}.inner.run")
+    assert (f"{base.removesuffix('.lib')}.left.Left.hit", _EXACT) not in edges.values()
+
+
+def test_parent_inline_mod_variant_import_does_not_cross_nested_mod_boundary(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Codex P2 / Greptile P1, PR #4048: a `use` inside `mod outer` must not
+    # leak into nested `mod inner`, whose own tuple struct `Literal` is matched.
+    source = """\
+pub mod left;
+
+pub mod outer {
+    use crate::left::Strategy::Literal;
+
+    pub mod inner {
+        pub struct Literal(pub crate::Exact);
+        pub fn run(a: Literal) -> bool {
+            match a { Literal(s) => s.hit() }
+        }
+    }
+
+    pub fn run_outer(b: crate::left::Strategy) -> bool {
+        match b { Literal(s) => s.hit() }
+    }
+}
+"""
+    base = _index(
+        temp_repo,
+        mock_ingestor,
+        "rs_nested_no_leak",
+        source,
+        {"left": _strategy_module("Left")},
+    )
+    package = base.removesuffix(".lib")
+    inner_edges = _hit_edges(mock_ingestor, f"{base}.outer.inner.run")
+    assert (f"{package}.left.Left.hit", _EXACT) not in inner_edges.values()
+    outer_edges = _hit_edges(mock_ingestor, f"{base}.outer.run_outer")
+    assert list(outer_edges.values()) == [(f"{package}.left.Left.hit", _EXACT)]

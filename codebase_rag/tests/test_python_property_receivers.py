@@ -139,3 +139,105 @@ def unknown(c: Partial): return c.client.headers
 """,
     )
     assert edges == {("p.use.known", _GET, "exact")}
+
+
+def test_an_inline_conditional_receiver_keeps_the_accessor(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    edges = _headers(
+        tmp_path,
+        mock_ingestor,
+        """from client import Client
+def read(flag): return (Client() if flag else Client()).headers
+def write(flag, other: Client): (other or Client()).headers = {}
+def mixed(flag): return (Client() if flag else object()).headers
+""",
+    )
+    assert edges == {("p.use.read", _GET, "exact"), ("p.use.write", _SET, "exact")}
+
+
+def test_a_callback_hides_the_factory_it_is_named_after(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    edges = _headers(
+        tmp_path,
+        mock_ingestor,
+        """from client import Client
+def make_client(name) -> Client: return Client()
+class Own:
+    def __init__(self, flag):
+        self.client = make_client('a') if flag else make_client('b')
+class Given:
+    def __init__(self, make_client, flag):
+        self.client = make_client('a') if flag else make_client('b')
+class Outer:
+    def build(self, make_client):
+        def fill(flag):
+            self.client = make_client('a') if flag else make_client('b')
+        fill(True)
+def own(c: Own): return c.client.headers
+def given(c: Given): return c.client.headers
+def outer(c: Outer): return c.client.headers
+""",
+    )
+    assert edges == {("p.use.own", _GET, "exact")}
+
+
+def test_a_comment_before_self_does_not_hide_the_receiver(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    # superset writes `def values_for_column(  # pylint: disable=...`.
+    assert _headers(
+        tmp_path,
+        mock_ingestor,
+        """from client import Client
+class Wide(Client):
+    def read(  # pylint: disable=too-many-arguments
+        self,
+        limit: int = 1,
+    ):
+        return self.headers
+""",
+    ) == {("p.use.Wide.read", _GET, "exact")}
+
+
+def test_a_result_type_imported_through_another_module_keeps_its_property(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "models.py").write_text("from client import Client\n", "utf-8")
+    (project / "make.py").write_text(
+        "from models import Client\ndef make() -> Client: return build()\n", "utf-8"
+    )
+    (project / "client.py").write_text(_CLIENT, "utf-8")
+    (project / "use.py").write_text(
+        "from make import make\ndef use():\n    made = make()\n    return made.headers\n",
+        "utf-8",
+    )
+    create_and_run_updater(
+        project, mock_ingestor, skip_if_missing=cs.SupportedLanguage.PYTHON
+    )
+    assert ("p.use.use", _GET) in {
+        (edge.args[0][2], edge.args[2][2])
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+
+
+def test_a_class_declared_in_the_function_keeps_its_property(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    # Django's form tests declare the form in the test method.
+    assert _headers(
+        tmp_path,
+        mock_ingestor,
+        """from client import Client
+class Case:
+    def test(self):
+        class Own(Client): pass
+        own = Own()
+        def inner(): return own.headers
+        return own.headers
+def other(own): return own.headers
+""",
+    ) >= {("p.use.Case.test", _GET, "exact")}

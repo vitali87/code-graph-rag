@@ -138,3 +138,111 @@ object Use { def run(): Int = B.log[Int](1) }
     graph = _index(tmp_path, MagicMock())
     assert _callees(graph, "Base.Child.read") == {"Base.Right.read": "exact"}
     assert _callees(graph, "Base.Use.run") == {"Base.B.log": "exact"}
+
+
+def _traits_graph(tmp_path: Path, source: str):
+    _write(tmp_path, "Traits.scala", source)
+    return _index(tmp_path, MagicMock())
+
+
+def test_a_shared_ancestor_comes_after_both_parents(tmp_path: Path) -> None:
+    # `Right` adds nothing to `Root.f`, so what `Left` overrides it with stays.
+    graph = _traits_graph(
+        tmp_path,
+        """trait Root { def f(): Int = 0 }
+trait Left extends Root { override def f(): Int = 1 }
+trait Right extends Root
+class Child extends Left with Right {
+  def own(): Int = this.f()
+  def bare(): Int = f()
+  def above(): Int = super.f()
+  def named(): Int = super[Right].f()
+}
+""",
+    )
+    for caller, callee in {
+        "own": "Left.f",
+        "bare": "Left.f",
+        "above": "Left.f",
+        "named": "Root.f",
+    }.items():
+        assert _callees(graph, f"Traits.Child.{caller}") == {
+            f"Traits.{callee}": "exact"
+        }, caller
+
+
+def test_overloads_of_every_parent_are_weighed(tmp_path: Path) -> None:
+    graph = _traits_graph(
+        tmp_path,
+        """trait Left { def f(): Int = 1 }
+trait Right { def f(x: Int): Int = x }
+class Child extends Left with Right {
+  def own(): Int = this.f()
+  def bare(): Int = f()
+  def above(): Int = super.f()
+  def one(): Int = f(2)
+}
+class Adds extends Left {
+  def f(x: Int): Int = x
+  def none(): Int = f()
+  def one(): Int = f(1)
+}
+""",
+    )
+    for caller, callee in {
+        "Child.own": "Left.f",
+        "Child.bare": "Left.f",
+        "Child.above": "Left.f",
+        "Child.one": "Right.f",
+        "Adds.none": "Left.f",
+        "Adds.one": "Adds.f",
+    }.items():
+        assert _callees(graph, f"Traits.{caller}") == {f"Traits.{callee}": "exact"}, (
+            caller
+        )
+
+
+def test_an_override_takes_the_defaults_it_inherits(tmp_path: Path) -> None:
+    graph = _traits_graph(
+        tmp_path,
+        """trait Base { def g(x: Int = 1): Int = x }
+class Child extends Base {
+  override def g(x: Int): Int = x + 1
+  def run(): Int = g()
+}
+""",
+    )
+    assert _callees(graph, "Traits.Child.run") == {"Traits.Child.g": "exact"}
+
+
+def test_what_an_enclosing_def_binds_hides_a_field(tmp_path: Path) -> None:
+    graph = _traits_graph(
+        tmp_path,
+        """class First { def get(): Int = 1 }
+class Second { def get(): Int = 2 }
+class App(val repo: First) {
+  def parameter(repo: Second) = { def inParameter() = repo.get(); inParameter() }
+  def value() = { val repo = new Second(); def inValue() = repo.get(); inValue() }
+  def lambda() = List(new Second()).map { (repo: Second) =>
+    def inLambda() = repo.get()
+    inLambda()
+  }
+  def pattern(x: Any) = x match {
+    case repo: Second =>
+      def inPattern() = repo.get()
+      inPattern()
+  }
+  def field() = { def inField() = repo.get(); inField() }
+}
+""",
+    )
+    for caller, callee in {
+        "inParameter": "Second.get",
+        "inValue": "Second.get",
+        "inLambda": "Second.get",
+        "inPattern": "Second.get",
+        "inField": "First.get",
+    }.items():
+        assert _callees(graph, f"Traits.App.{caller}") == {
+            f"Traits.{callee}": "exact"
+        }, caller

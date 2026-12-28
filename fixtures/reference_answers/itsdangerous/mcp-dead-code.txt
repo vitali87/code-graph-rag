@@ -6,5 +6,6 @@ isError: false
   "candidates": [],
   "total": 0,
   "truncated": false,
-  "structural_tier_skipped": 0
+  "structural_tier_skipped": 0,
+  "generated_symbols": 0
 }

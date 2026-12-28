@@ -8,6 +8,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.cpp.pointer_calls import code_digest
 from codebase_rag.tests.conftest import (
     force_mtime_after_cache,
     get_relationships,
@@ -233,6 +234,8 @@ def test_pointer_stores_survive_cold_updates(tmp_path: Path, scoped: bool) -> No
     caller.write_text(OPS["main.c"] + "// edit\n", encoding="utf-8")
     assert sync(caller) == initial
     disk = root / "disk.c"
+    disk.write_text("// moved\n\n" + OPS["disk.c"], encoding="utf-8")
+    assert sync(disk) == initial
     disk.write_text(OPS["disk.c"].replace("disk_open", "new_open"), encoding="utf-8")
     assert sync(disk) == mem | {"ops.disk.new_open", "ops.disk.disk_close"}
     disk.unlink()
@@ -320,11 +323,210 @@ void visit() {
 """,
         },
     )
-    assert _targets(mock_ingestor, "capture.visit", 6) == {
+    assert _targets(mock_ingestor, "capture.lambda_5_16", 6) == {
         ("capture.inner", "heuristic")
     }
-    assert not _targets(mock_ingestor, "capture.visit", 7)
-    for line in (8, 9):
-        assert _targets(mock_ingestor, "capture.visit", line) == {
+    assert not _targets(mock_ingestor, "capture.lambda_6_17", 7)
+    for caller, line in (("lambda_7_16", 8), ("visit", 9)):
+        assert _targets(mock_ingestor, f"capture.{caller}", line) == {
             ("capture.outer", "heuristic")
         }
+    for line in (6, 7, 8):
+        assert not _targets(mock_ingestor, "capture.visit", line)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "same"),
+    [
+        (b"f();\n", b"// why\n\n  f();\r\n", True),
+        (b"f();\n", b"g();\n", False),
+        (b"/* a\n// b */\nf();\n", b"/* a\n// b\nf();\n", False),
+        (b"// a\nf();\n", b"// a \\\nf();\n", False),
+    ],
+    ids=["comment-lines", "code", "comment-end", "comment-goes-on"],
+)
+def test_a_code_digest_ignores_only_comment_lines(
+    before: bytes, after: bytes, same: bool
+) -> None:
+    assert (code_digest(before) == code_digest(after)) is same
+
+
+def test_a_call_through_a_pointer_hands_on_its_callbacks(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """static void handler(void) {}
+static void invoke(void (*cb)(void)) { cb(); }
+void start(void) {
+    void (*run)(void (*)(void)) = invoke;
+    run(handler);
+}
+"""
+    _index(temp_repo, mock_ingestor, {"one.c": source, "two.cpp": source})
+    for unit in ("one", "two"):
+        assert _targets(mock_ingestor, f"{unit}.invoke", 2) == {
+            (f"{unit}.handler", "heuristic")
+        }
+        kinds = (cs.RelationshipType.CALLS, cs.RelationshipType.REFERENCES)
+        assert any(
+            edge.args[0][2].endswith(f".{unit}.start")
+            and edge.args[2][2].endswith(f".{unit}.handler")
+            for kind in kinds
+            for edge in get_relationships(mock_ingestor, kind)
+        )
+
+
+def test_a_statement_header_declares_for_its_own_branches(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "header.cpp": """int good(int v) { return v; }
+int bad(int v) { return v; }
+int choose() {
+    int (*fp)(int) = good;
+    if (int (*fp)(int) = bad; fp) { fp(1); }
+    return fp(2);
+}
+int empty() { return 0; }
+int nothing() { return 0; }
+int repeat() {
+    int (*fp)() = empty;
+    while (int (*fp)() = nothing) { fp(); }
+    return fp();
+}
+"""
+        },
+    )
+    for caller, line, target in (
+        ("choose", 5, "bad"),
+        ("choose", 6, "good"),
+        ("repeat", 12, "nothing"),
+        ("repeat", 13, "empty"),
+    ):
+        assert _targets(mock_ingestor, f"header.{caller}", line) == {
+            (f"header.{target}", "heuristic")
+        }
+
+
+def test_only_a_functions_own_variable_is_set_in_source_order(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "order.c": """static void (*hook)(void);
+static void early(void) {}
+static void late(void) {}
+void dispatch(void) { hook(); }
+void setup(void) { hook = late; }
+void own(void) { void (*fp)(void) = early; fp(); fp = late; }
+void kept(void) { static void (*fp)(void) = early; fp(); fp = late; }
+"""
+        },
+    )
+    early, late = ("order.early", "heuristic"), ("order.late", "heuristic")
+    assert _targets(mock_ingestor, "order.dispatch", 4) == {late}
+    assert _targets(mock_ingestor, "order.own", 6) == {early}
+    assert _targets(mock_ingestor, "order.kept", 7) == {early, late}
+
+
+def test_each_overload_receives_its_own_callbacks(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "overload.cpp": """void a() {}
+void b() {}
+void apply(void (*hook)()) {
+    hook();
+}
+void apply(void (*hook)(), int) {
+    hook();
+}
+void run() { apply(a); apply(b, 0); }
+"""
+        },
+    )
+    # The argument pass links a callback to the first overload whatever the
+    # call, exactly; what the pointer itself holds is the inferred half.
+    for caller, line, target in (("apply", 4, "a"), ("apply@6", 7, "b")):
+        assert {
+            found
+            for found, how in _targets(mock_ingestor, f"overload.{caller}", line)
+            if how == cs.EdgeResolution.HEURISTIC
+        } == {f"overload.{target}"}
+
+
+def test_records_of_one_name_keep_their_own_targets(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "ops.h": """int one(); int two(); int three(); int four();
+namespace first { struct Ops { int (*run)(); }; }
+namespace second { struct Ops { int (*run)(); }; int call(Ops &ops); }
+struct Pool { struct Ops { int (*run)(); }; int call(); };
+""",
+            "ops.cpp": """#include "ops.h"
+int one() { return 1; }
+int two() { return 2; }
+int three() { return 3; }
+int four() { return 4; }
+namespace first {
+int call() { Ops ops = {one}; return ops.run(); }
+}
+first::Ops ready{two};
+int written() { return ready.run(); }
+int second::call(Ops &ops) { ops.run = three; return ops.run(); }
+int Pool::call() { Ops ops = {four}; return ops.run(); }
+""",
+        },
+    )
+    for caller, line, targets in (
+        ("ops.first.call", 7, {"one", "two"}),
+        ("ops.written", 10, {"one", "two"}),
+        ("ops.second.call", 11, {"three"}),
+        ("Pool.call", 12, {"four"}),
+    ):
+        assert _targets(mock_ingestor, caller, line) == {
+            (f"ops.{target}", "heuristic") for target in targets
+        }, caller
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["field", "variable"])
+def test_a_crowded_pointer_links_nothing(
+    temp_repo: Path, mock_ingestor: MagicMock, shared: bool
+) -> None:
+    # Every store times every call would be 160,000 edges from 20 kB.
+    count = 400
+    handlers = [f"static void h{n}(void) {{}}" for n in range(count)]
+    place = "ops.run" if shared else "run"
+    declared = "" if shared else "void (*run)(void) = h0;"
+    body = [f"{place} = h{n}; {place}();" for n in range(count)]
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "crowd.c": "\n".join(
+                [
+                    "struct Ops { void (*run)(void); };",
+                    "static struct Ops ops;",
+                    *handlers,
+                    f"void drive(void) {{ {declared}",
+                    *body,
+                    "}",
+                    "static void quiet(void) {}",
+                    "void calm(void) { void (*fp)(void) = quiet; fp(); }",
+                ]
+            )
+        },
+    )
+    calls = get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    assert {edge.args[2][2].rsplit(".", 1)[1] for edge in calls} == {"quiet"}

@@ -1,0 +1,15 @@
+> tools/call structural_search {"language": "elixir", "pattern": "Base.hash_password($$$ARGS)"}
+isError: false
+--- text
+lib/bcrypt.ex:87:4  Base.hash_password(
+      password,
+      Base.gen_salt(
+        Keyword.get(opts, :log_rounds, Application.get_env(:bcrypt_elixir, :log_rounds, 12)),
+        Keyword.get(opts, :legacy, false)
+      )
+    )
+test/base_test.exs:8:13  Base.hash_password(password, salt)
+test/base_test.exs:195:6  Base.hash_password("U*U", "$2x$05$CCCCCCCCCCCCCCCCCCCCC.")
+test/base_test.exs:199:6  Base.hash_password("U*U", "$2y$05$CCCCCCCCCCCCCCCCCCCCC.")
+test/base_test.exs:205:6  Base.hash_password(nil, "somesalt")
+test/base_test.exs:209:6  Base.hash_password("password", nil)

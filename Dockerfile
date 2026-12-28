@@ -5,9 +5,9 @@ FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada
 # 1.85; tree-sitter-language needs 1.90), so the toolchain comes from here,
 # no older than RUST_TOOLCHAIN in .clusterfuzzlite/Dockerfile, which the fuzz
 # build proves the crate with on every pull request.
-FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS rust
+FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS rust
 
-FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS builder
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS builder
 
 COPY --from=uv /uv /uvx /bin/
 COPY --chmod=755 scripts/distrust_ca_roots.sh /usr/local/sbin/
@@ -55,14 +55,14 @@ RUN uv sync --frozen --no-dev --extra treesitter-full --extra memgraph --no-inst
 COPY . .
 RUN uv sync --frozen --no-dev --extra treesitter-full --extra memgraph --no-binary-package pymgclient
 
-FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 COPY --chmod=755 scripts/distrust_ca_roots.sh /usr/local/sbin/
 
 # The CA store as in the builder: the LLM clients verify TLS against it
 # through httpx2's truststore context, not certifi.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates ripgrep libssl3 zlib1g libzstd1 && \
+    apt-get install -y --no-install-recommends ca-certificates git ripgrep libssl3 zlib1g libzstd1 && \
     rm -rf /var/lib/apt/lists/* && \
     distrust_ca_roots.sh
 
@@ -89,6 +89,24 @@ case "$ARCH" in
 esac
 export LD_PRELOAD="$LIBDIR/libz.so.1:$LIBDIR/libzstd.so.1"
 exec code-graph-rag "$@"
+EOF
+
+# If Git is absent from the runtime image, each checkout silently gets its
+# directory name as the index prefix. Check the packaged command as appuser.
+RUN --network=none --mount=type=tmpfs,target=/tmp <<'EOF'
+set -eu
+export HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+git init -q /tmp/review
+git -C /tmp/review remote add origin https://example.org/team/catalog.git
+echo 'def answer(): return 42' > /tmp/review/app.py
+/app/entrypoint.sh index --repo-path /tmp/review -o /tmp/snapshot
+python - <<'PY'
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("/tmp/snapshot/manifest.json").read_bytes())
+assert manifest["project_name"] == "catalog", manifest["project_name"]
+PY
 EOF
 
 ENTRYPOINT ["/app/entrypoint.sh"]

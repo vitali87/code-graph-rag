@@ -4,14 +4,17 @@ import os
 import posixpath
 import re
 import stat
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
+from itertools import chain
 from pathlib import Path, PurePath, PurePosixPath
 from typing import NamedTuple
 
-from pathspec import GitIgnoreSpec, PathSpec, RegexPattern
+from pathspec import GitIgnoreSpec, PathSpec
+from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
+from pathspec.util import normalize_file
 
 from .. import constants as cs
 
@@ -152,6 +155,10 @@ def portable_posix(path: str) -> str:
     return posixpath.normpath(path.replace(cs.SEPARATOR_BACKSLASH, cs.SEPARATOR_SLASH))
 
 
+# Wildcards and escapes, which make a pattern's text no literal path.
+_PATTERN_MAGIC = re.compile(r"[*?\[\\]")
+
+
 def ordered_ignore_block(lines: Iterable[str]) -> str:
     """Pack ordered `.gitignore` exclude/`!` lines into one exclude-set entry (#2835)."""
     return cs.IGNORE_BLOCK_SEPARATOR.join(lines)
@@ -163,49 +170,149 @@ def ordered_block_lines(pattern: str) -> list[str]:
 
 class _BlockLine(NamedTuple):
     line: str
-    pattern: RegexPattern
+    pattern: GitIgnoreSpecPattern
+
+
+# The patterns, or a block's line numbers, by the folder every match lies in.
+# A nested ignore file's rules all name its folder, so a path is checked
+# against those of the folders above it, not of the whole repository.
+type _ByFolder[T] = dict[str, T]
+
+
+def _pattern_folder(line: str) -> str:
+    """The folder every match of an ignore line lies in, up to its first
+    wildcard or escape; "" where a match can lie anywhere."""
+    rule = line.removeprefix(cs.GITIGNORE_NEGATION).rstrip()
+    parts = rule.removeprefix(cs.SEPARATOR_SLASH).rstrip(cs.SEPARATOR_SLASH)
+    folder: list[str] = []
+    for part in parts.split(cs.SEPARATOR_SLASH)[:-1]:
+        if not part or _PATTERN_MAGIC.search(part):
+            break
+        folder.append(part)
+    return cs.SEPARATOR_SLASH.join(folder)
+
+
+def _lines_by_folder(lines: Iterable[str]) -> _ByFolder[list[str]]:
+    grouped: _ByFolder[list[str]] = {}
+    for line in lines:
+        grouped.setdefault(_pattern_folder(line), []).append(line)
+    return grouped
+
+
+def _of_folders_above[T](by_folder: _ByFolder[T], rel_path_str: str) -> list[T]:
+    """What `by_folder` holds for any path and for each folder above this one."""
+    found = [by_folder[""]] if "" in by_folder else []
+    if len(by_folder) == len(found):
+        return found
+    path = normalize_file(rel_path_str)
+    end = path.find(cs.SEPARATOR_SLASH)
+    while end >= 0:
+        if (entry := by_folder.get(path[:end])) is not None:
+            found.append(entry)
+        end = path.find(cs.SEPARATOR_SLASH, end + 1)
+    return found
 
 
 class _OrderedBlock(NamedTuple):
+    """An ordered run of `.gitignore` lines, the last matching one deciding."""
+
     lines: tuple[_BlockLine, ...]
+    line_numbers: _ByFolder[list[int]]
     # Fast-path prefilter: paths matching no exclude line skip per-level evaluation.
-    excludes: GitIgnoreSpec
+    excludes: _ByFolder[GitIgnoreSpec]
+
+    def may_ignore(self, rel_path_str: str) -> bool:
+        return any(
+            spec.match_file(rel_path_str)
+            for spec in _of_folders_above(self.excludes, rel_path_str)
+        )
+
+    def lines_for(self, rel_path_str: str) -> list[_BlockLine]:
+        """The lines that can match the path or a folder above it, in order."""
+        numbers = _of_folders_above(self.line_numbers, rel_path_str)
+        return [self.lines[number] for number in sorted(chain.from_iterable(numbers))]
 
 
 class _IgnoreMatcher(NamedTuple):
-    patterns: PathSpec
+    patterns: _ByFolder[PathSpec]
     ordered_blocks: tuple[_OrderedBlock, ...]
 
     def match_file(self, rel_path_str: str) -> bool:
-        return self.patterns.match_file(rel_path_str) or any(
-            _git_ignores(block, rel_path_str) for block in self.ordered_blocks
+        return any(
+            spec.match_file(rel_path_str)
+            for spec in _of_folders_above(self.patterns, rel_path_str)
+        ) or any(_git_ignores(block, rel_path_str) for block in self.ordered_blocks)
+
+
+def _compiled_lines(lines: Sequence[str]) -> tuple[_BlockLine, ...]:
+    return tuple(
+        _BlockLine(line, pattern)
+        for line, pattern in zip(
+            lines, GitIgnoreSpec.from_lines(lines).patterns, strict=True
         )
-
-
-def _ordered_block(lines: list[str]) -> _OrderedBlock:
-    spec = GitIgnoreSpec.from_lines(lines)
-    return _OrderedBlock(
-        lines=tuple(
-            _BlockLine(line, pattern)
-            for line, pattern in zip(lines, spec.patterns, strict=True)
-        ),
-        excludes=GitIgnoreSpec.from_lines(
-            line for line in lines if not line.startswith(cs.GITIGNORE_NEGATION)
-        ),
     )
+
+
+def _ordered_block(lines: Sequence[str]) -> _OrderedBlock:
+    compiled = _compiled_lines(lines)
+    line_numbers: _ByFolder[list[int]] = {}
+    for number, line in enumerate(lines):
+        line_numbers.setdefault(_pattern_folder(line), []).append(number)
+    excludes = {
+        folder: [
+            compiled[number].pattern
+            for number in numbers
+            if not lines[number].startswith(cs.GITIGNORE_NEGATION)
+        ]
+        for folder, numbers in line_numbers.items()
+    }
+    return _OrderedBlock(
+        lines=compiled,
+        line_numbers=line_numbers,
+        excludes={
+            folder: GitIgnoreSpec(patterns)
+            for folder, patterns in excludes.items()
+            if patterns
+        },
+    )
+
+
+class IgnoreFileRules(NamedTuple):
+    """One ignore file's lines as written, for the folders below its own."""
+
+    # The file's folder from the root, ending in `/`, or "" at the root.
+    prefix: str
+    lines: tuple[_BlockLine, ...]
+
+    def decision(self, rel_dir: str) -> bool | None:
+        """Whether the last line matching a folder ignores it, None without
+        one. The folders above it are known not to be ignored."""
+        path = rel_dir[len(self.prefix) :]
+        name = path.rsplit(cs.SEPARATOR_SLASH, 1)[-1]
+        for entry in reversed(self.lines):
+            # A line without an inner slash matches a name at any depth.
+            anchored = cs.SEPARATOR_SLASH in entry.line.rstrip(cs.SEPARATOR_SLASH)
+            if _matches_level(entry, path if anchored else name, is_dir=True):
+                return entry.pattern.include
+        return None
+
+
+def ignore_file_rules(prefix: str, lines: Sequence[str]) -> IgnoreFileRules:
+    return IgnoreFileRules(prefix, _compiled_lines(lines))
 
 
 def _git_ignores(block: _OrderedBlock, rel_path_str: str) -> bool:
     """Evaluate ordered gitignore rules level by level; an excluded parent blocks re-inclusion."""
-    if not block.excludes.match_file(rel_path_str):
+    if not block.may_ignore(rel_path_str):
         return False
+    lines = block.lines_for(rel_path_str)
     is_dir = rel_path_str.endswith(cs.SEPARATOR_SLASH)
     parts = rel_path_str.rstrip(cs.SEPARATOR_SLASH).split(cs.SEPARATOR_SLASH)
     for depth in range(1, len(parts) + 1):
         level = cs.SEPARATOR_SLASH.join(parts[:depth])
         level_is_dir = is_dir or depth < len(parts)
         ignored = False
-        for entry in block.lines:
+        for entry in lines:
             if entry.pattern.include is not None and _matches_level(
                 entry, level, level_is_dir
             ):
@@ -238,8 +345,16 @@ def _matches_level(entry: _BlockLine, level: str, is_dir: bool) -> bool:
 @lru_cache(maxsize=64)
 def compiled_ignore_spec(patterns: frozenset[str]) -> _IgnoreMatcher:
     blocks = {p for p in patterns if cs.IGNORE_BLOCK_SEPARATOR in p}
+    single = sorted(patterns - blocks)
+    # A `!` line undoes the ones before it, so these stay one list in order.
+    ordered = any(line.startswith(cs.GITIGNORE_NEGATION) for line in single)
     return _IgnoreMatcher(
-        patterns=PathSpec.from_lines(cs.GITWILDMATCH_STYLE, sorted(patterns - blocks)),
+        patterns={
+            folder: PathSpec.from_lines(cs.GITWILDMATCH_STYLE, lines)
+            for folder, lines in (
+                {"": single} if ordered else _lines_by_folder(single)
+            ).items()
+        },
         ordered_blocks=tuple(
             _ordered_block(ordered_block_lines(b)) for b in sorted(blocks)
         ),
@@ -766,9 +881,13 @@ def base_module_qn(rel_path: Path, project_name: str) -> str:
     """Module qualified name before collision disambiguation, shared by indexers (#1025).
 
     `__init__.py`, `__init__.pyi`, and `mod.rs` name their package and drop their filename.
+    A script without an extension (`tool`) is `tool.script`: no import can load
+    it, so `tool` belongs to `tool.py`, whether or not one exists yet.
     """
     if rel_path.name in (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS):
         parts = rel_path.parent.parts
+    elif not rel_path.suffix:
+        parts = (*rel_path.parts, cs.SCRIPT_MODULE_SEGMENT)
     elif rel_path.suffix in cs.COMPONENT_EXTENSIONS:
         # An explicit `./Card.vue` import must never bind a sibling `Card.ts`.
         parts = rel_path.parts
@@ -975,6 +1094,15 @@ def root_proven_missing(root_path: str) -> bool:
     except OSError:
         return False
     return not stat.S_ISDIR(st.st_mode)
+
+
+def _project_stem(project: str) -> str:
+    # `user-service__2adc9027` deploys as host `user-service` (compose and
+    # cluster DNS use the service name); underscores and dashes are
+    # interchangeable across compose file and directory conventions. Only
+    # the LAST separator is the hash suffix; a base name may contain `__`.
+    base = project.rsplit(cs.PROJECT_NAME_DIGEST_MARKER, 1)[0]
+    return base.lower().replace("_", "-")
 
 
 def _owning_project(qualified_name: str, roots: dict[str, str | None]) -> str | None:

@@ -5,9 +5,20 @@ from pathlib import Path
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag import graph_updater as gu
+from codebase_rag import source_symbols
+from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.messaging import graph as topic_graph
+from codebase_rag.messaging import linking as topic_linking
+from codebase_rag.messaging import queries as topic_queries
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.flow_access.constants import KEY_SCOPE, KEY_THROUGH
+from codebase_rag.parsers import django_routes
+from codebase_rag.parsers.flow_access.constants import (
+    KEY_KIND,
+    KEY_SCOPE,
+    KEY_THROUGH,
+    FlowKind,
+)
 from codebase_rag.types_defs import (
     PropertyDict,
     PropertyValue,
@@ -52,6 +63,7 @@ class _CapturingIngestor:
     def __init__(self) -> None:
         self.nodes: dict[_NodeId, PropertyDict] = {}
         self.rels: list[_RelTuple] = []
+        self.resource_flows: set[tuple[str, str, str]] = set()
 
     def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
         # Production writes are MERGE (n {qn}) SET n += props: additive. Some
@@ -71,6 +83,13 @@ class _CapturingIngestor:
     ) -> None:
         from_label, _from_key, from_val = from_spec
         to_label, _to_key, to_val = to_spec
+        if (
+            rel_type == cs.RelationshipType.FLOWS_TO
+            and properties
+            and properties.get(KEY_KIND) == FlowKind.RESOURCE
+            and (scope := properties.get(KEY_SCOPE))
+        ):
+            self.resource_flows.add((str(scope), str(from_val), str(to_val)))
         self.rels.append(
             (str(from_label), from_val, str(rel_type), str(to_label), to_val)
         )
@@ -182,10 +201,14 @@ _GO_TYPE_LABELS = _CSHARP_TYPE_LABELS | {
 # `CYPHER_GLOSS_MENTION_ANCHORS` opens the mention pass that follows the
 # repair (issue #3230). With no Gloss nodes there is no note that mentions
 # anything, so the lookups it would lead to are never issued.
+#
+# `CYPHER_NOTES_ON_UNHASHED` opens `gloss_upgrade`'s read before a re-parse of
+# files nobody edited. With no Gloss nodes no note sits on anything.
 _NOT_MODELLED: frozenset[str] = frozenset(
     {
         cs.CYPHER_QUERY_EMBEDDINGS,
         cs.CYPHER_QUERY_PROJECT_NODE_IDS,
+        cq.CYPHER_NOTES_ON_UNHASHED,
         cq.CYPHER_UNANCHORED_GLOSSES,
         cq.CYPHER_GLOSS_MENTION_ANCHORS,
     }
@@ -314,6 +337,16 @@ def _text(value: PropertyValue) -> str | None:
 def _node_ref(label: str, uid: PropertyValue) -> str:
     # A node as a query's `id(n)` names it: unique, and the same in every read.
     return f"{label}\x00{uid}"
+
+
+def _outside(method: PropertyDict, holder: PropertyDict) -> bool:
+    # Whether `method` starts before its holder does or not before its last
+    # line. No answer without the three lines, as Cypher's null gives none.
+    line = method.get(cs.KEY_START_LINE)
+    first, last = holder.get(cs.KEY_START_LINE), holder.get(cs.KEY_END_LINE)
+    if not (isinstance(line, int) and isinstance(first, int) and isinstance(last, int)):
+        return False
+    return not first <= line < last
 
 
 def _texts(value: PropertyValue | None) -> list[ResultScalar] | None:
@@ -466,6 +499,7 @@ class _StatefulIngestor:
     # --- structural delta reads (issue #1525) --------------------------------
 
     _DELTA_NODE_KEYS = (
+        cs.KEY_GENERATED,
         cs.KEY_QUALIFIED_NAME,
         cs.KEY_NAME,
         cs.KEY_PATH,
@@ -574,6 +608,8 @@ class _StatefulIngestor:
                     cs.KEY_TO_QN: _result(tv),
                     cs.KEY_TO_PATH: _result(to_path),
                     cs.KEY_RESOLUTION: _result(props.get(cs.KEY_RESOLUTION)),
+                    cs.KEY_CANDIDATES: _result(props.get(cs.KEY_CANDIDATES)),
+                    cs.KEY_HEURISTIC_KIND: _result(props.get(cs.KEY_HEURISTIC_KIND)),
                     cs.KEY_SPREAD_ARGS: _result(props.get(cs.KEY_SPREAD_ARGS)),
                     cs.KEY_CALL_QUALIFIER: _result(props.get(cs.KEY_CALL_QUALIFIER)),
                     cs.KEY_LINE: _result(props.get(cs.KEY_LINE)),
@@ -592,7 +628,7 @@ class _StatefulIngestor:
         # Through the inbound index, the way the real query uses the
         # qualified-name index: one lookup per frontier name.
         rows: list[ResultRow] = []
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str, str]] = set()
         labels = [
             label
             for label in (str(value) for value in cs.NodeLabel)
@@ -675,6 +711,8 @@ class _StatefulIngestor:
                             cs.KEY_PATH: _str(caller.get(cs.KEY_PATH)),
                             cs.KEY_URL: url,
                         }
+                        if not direct:
+                            row[cs.KEY_DIRECTION] = inbound[2]
                         key = tuple(str(row[k]) for k in sorted(row))
                         if key not in seen:
                             seen.add(key)
@@ -686,24 +724,79 @@ class _StatefulIngestor:
         prefix: str,
         target: _NodeId,
         longer_project_prefixes: set[str],
-        seen: set[tuple[str, str]],
+        seen: set[tuple[str, str, str]],
         rows: list[ResultRow],
     ) -> None:
         for edge in self._in.get(target, ()):
             fl, fv, rel, _tl, tv, _site = edge
             caller = self.nodes.get((fl, fv))
+            via = self.edge_props.get(edge, {}).get(cs.KEY_VIA)
             if (
                 rel not in self._DELTA_SITE_RELS
                 or caller is None
                 or not _str(fv).startswith(prefix)
                 or _shadowed_by_longer_owner(_str(fv), longer_project_prefixes)
-                or (_str(fv), _str(tv)) in seen
+                or (_str(fv), _str(tv), _str(via)) in seen
             ):
                 continue
-            seen.add((_str(fv), _str(tv)))
+            seen.add((_str(fv), _str(tv), _str(via)))
             row = self._delta_node_row(fl, caller)
             row[cs.KEY_TO_QN] = _result(tv)
+            row[cs.KEY_VIA] = _result(via)
             rows.append(row)
+
+    def _fixture_rows(self, query: str, params: PropertyDict) -> list[ResultRow]:
+        """The three reads behind `fixture_waiters.py`."""
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        if query == cs.CYPHER_PYTEST_FUNCTIONS:
+            return [
+                {
+                    cs.KEY_QUALIFIED_NAME: _result(qn),
+                    cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
+                    cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+                    cs.KEY_DECORATORS: _result(props.get(cs.KEY_DECORATORS)),
+                }
+                for (label, qn), props in self.nodes.items()
+                if label in (cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value)
+                and _str(qn).startswith(prefix)
+                and _str(props.get(cs.KEY_PATH)).endswith(cs.EXT_PY)
+                and (
+                    _str(props.get(cs.KEY_NAME)).startswith(cs.PYTEST_TEST_PREFIX)
+                    or cs.PYTEST_AUTOUSE in str(props.get(cs.KEY_DECORATORS) or "")
+                )
+            ]
+        requests = query == cs.CYPHER_FIXTURE_REQUESTS
+        wanted = (
+            cs.RelationshipType.CALLS.value
+            if requests
+            else cs.RelationshipType.IMPORTS.value
+        )
+        paths = params.get(cs.CYPHER_PARAM_PATHS)
+        rows: list[ResultRow] = []
+        for edge in self.keyed_edges:
+            source = self.nodes.get((edge[0], edge[1]), {})
+            target = self.nodes.get((edge[3], edge[4]), {})
+            props = self.edge_props.get(edge, {})
+            if edge[2] != wanted or not _str(edge[1]).startswith(prefix):
+                continue
+            if requests and props.get(cs.KEY_VIA) != cs.PYTEST_INJECTION:
+                continue
+            if not requests and (
+                not _str(source.get(cs.KEY_PATH)).endswith(cs.PYTEST_CONFTEST)
+                or not isinstance(paths, list)
+                or target.get(cs.KEY_PATH) not in paths
+            ):
+                continue
+            rows.append(
+                {
+                    cs.KEY_CALLER_QN: _result(edge[1]),
+                    cs.KEY_CALLER_PATH: _result(source.get(cs.KEY_PATH)),
+                    cs.KEY_REQUESTED_AS: _result(props.get(cs.KEY_REQUESTED_AS)),
+                    cs.KEY_TARGET_QN: _result(edge[4]),
+                    cs.KEY_TARGET_PATH: _result(target.get(cs.KEY_PATH)),
+                }
+            )
+        return rows
 
     def _delta_module_imports(
         self, prefix: str, longer_project_prefixes: set[str]
@@ -852,6 +945,10 @@ class _StatefulIngestor:
         cs.KEY_ARG_COUNT,
         cs.KEY_KWARG_NAMES,
         cs.KEY_RESOLUTION,
+        cs.KEY_VIA,
+        cs.KEY_REQUESTED_AS,
+        cs.KEY_CANDIDATES,
+        cs.KEY_HEURISTIC_KIND,
     )
     # A reference read also names the parameter a callback is invoked
     # through (issue #2459).
@@ -1190,6 +1287,9 @@ class _StatefulIngestor:
                 {
                     cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
                     cs.KEY_LAST_SYNCED_AT: _result(props.get(cs.KEY_LAST_SYNCED_AT)),
+                    cs.KEY_CALL_PASS_FAILURES: _result(
+                        props.get(cs.KEY_CALL_PASS_FAILURES)
+                    ),
                 }
                 for (label, _uid), props in self.nodes.items()
                 if label == cs.NodeLabel.PROJECT.value
@@ -1466,6 +1566,18 @@ class _StatefulIngestor:
         raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
         paths = set(raw_paths) if isinstance(raw_paths, list) else set()
         module = cs.NodeLabel.MODULE.value
+        if query == cq.CYPHER_DELTA_HTTP_ROUTES:
+            return [
+                {
+                    cs.KEY_HANDLER: _str(handler),
+                    cs.KEY_ENDPOINT: _str(props.get(cs.KEY_NAME)),
+                }
+                for _, handler, rel, label, resource in self.edges
+                if rel == cs.RelationshipType.EXPOSES
+                and _str(handler).startswith(prefix)
+                and (props := self.nodes.get((label, resource)))
+                and props.get(cs.KEY_KIND) == "ENDPOINT"
+            ]
         if query == cq.CYPHER_DELTA_CALLERS_OF:
             raw_qns = params.get(cs.KEY_QNS)
             return self._delta_callers_of(
@@ -1553,22 +1665,104 @@ class _StatefulIngestor:
                     cs.KEY_REL_TYPE: _result(rel),
                     cs.KEY_TO_LABEL: _result(tl),
                     cs.KEY_TO_QN: _result(tv),
+                    cs.KEY_RESOLUTION: _result(props.get(cs.KEY_RESOLUTION)),
+                    cs.KEY_CANDIDATES: _result(props.get(cs.KEY_CANDIDATES)),
+                    cs.KEY_HEURISTIC_KIND: _result(props.get(cs.KEY_HEURISTIC_KIND)),
                 }
-                for (fl, fv, rel, tl, tv) in self.edges
+                for edge in self.keyed_edges
+                for fl, fv, rel, tl, tv, _ in (edge,)
                 if _str(fv).startswith(prefix)
+                for props in (self.edge_props.get(edge, {}),)
             ]
-        # Duplicate fingerprints and dead-code nodes: every definition of
-        # the project (the module rows the real query omits are skipped by
-        # the label filter above).
+        # Both reports need generated module paths alongside the definitions,
+        # including root `__init__.py`/`mod.rs` modules whose qualified_name
+        # equals the bare project name.
+        project_root = prefix.removesuffix(cs.SEPARATOR_DOT)
         return [
             self._delta_node_row(label, props)
             for (label, _uid), props in self.nodes.items()
-            if label not in self._DELTA_SKIPPED_LABELS
-            and _str(props.get(cs.KEY_QUALIFIED_NAME)).startswith(prefix)
+            if (
+                (
+                    label not in self._DELTA_SKIPPED_LABELS
+                    and _str(props.get(cs.KEY_QUALIFIED_NAME)).startswith(prefix)
+                )
+                or (
+                    label == module
+                    and props.get(cs.KEY_GENERATED)
+                    and (
+                        _str(props.get(cs.KEY_QUALIFIED_NAME)).startswith(prefix)
+                        or _str(props.get(cs.KEY_QUALIFIED_NAME)) == project_root
+                    )
+                )
+            )
             and not _shadowed_by_longer_owner(
                 _str(props.get(cs.KEY_QUALIFIED_NAME)), longer_project_prefixes
             )
         ]
+
+    def _is_topic(self, node: _NodeId) -> bool:
+        return (
+            node[0] == _RESOURCE_LABEL
+            and self.nodes.get(node, {}).get(cs.KEY_KIND) == "TOPIC"
+        )
+
+    def _message_sites(self) -> list[ResultRow]:
+        rows: list[ResultRow] = []
+        for edge in self.keyed_edges:
+            label, source, role, target, destination, _ = edge
+            if role not in (
+                cs.RelationshipType.PUBLISHES_TO,
+                cs.RelationshipType.CONSUMES_FROM,
+            ):
+                continue
+            if not self._is_topic((target, destination)):
+                continue
+            rows.append(
+                {
+                    **_result_props(self.props_for(edge)),
+                    "topic": _text(self.nodes[target, destination].get(cs.KEY_NAME)),
+                    "label": label,
+                    "caller": _text(source),
+                    "role": role,
+                    "file": _text(self.nodes.get((label, source), {}).get(cs.KEY_PATH)),
+                }
+            )
+        return rows
+
+    def _clear_messages(self, query: str, params: PropertyDict) -> None:
+        paths = params.get("paths")
+        for edge in self.keyed_edges:
+            label, source, role, target, destination, _ = edge
+            src, dst = (label, source), (target, destination)
+            props = self.edge_props.get(edge, {})
+            if query == topic_linking._CLEAR_LINKS:
+                remove = role == cs.RelationshipType.RESOLVES_TO and self._is_topic(src)
+            elif query == topic_linking._STALE_DELIVERIES:
+                remove = (
+                    role == _FLOWS_TO
+                    and self._is_topic(src)
+                    and not any(
+                        incoming[2] == cs.RelationshipType.CONSUMES_FROM
+                        and incoming[1] == props.get(KEY_SCOPE)
+                        and self.edge_props.get(incoming, {}).get("parameter")
+                        is not None
+                        for incoming in self._in.get(src, ())
+                    )
+                )
+            else:
+                remove = (
+                    role
+                    in (
+                        cs.RelationshipType.PUBLISHES_TO,
+                        cs.RelationshipType.CONSUMES_FROM,
+                    )
+                    and props.get(cs.KEY_PROJECT) == params.get(cs.KEY_PROJECT)
+                    and (not isinstance(paths, list) or props.get(cs.KEY_PATH) in paths)
+                )
+            if remove:
+                self.edge_props.pop(edge, None)
+                self._out.get(src, set()).discard(edge)
+                self._in.get(dst, set()).discard(edge)
 
     def reset_edges(self) -> None:
         self.edge_props = {}
@@ -1589,12 +1783,61 @@ class _StatefulIngestor:
         match query:
             case cq.CYPHER_LIST_PROJECTS:
                 return self._project_rows()
+            case cq.CYPHER_TOPIC_BINDINGS:
+                return [
+                    {
+                        "project": _text(uid),
+                        "bindings": _result_props(props)["_topic_bindings"],
+                    }
+                    for (label, uid), props in self.nodes.items()
+                    if label == cs.NodeLabel.PROJECT
+                    and props.get("_topic_bindings") is not None
+                ]
+            case topic_linking._SITES | topic_queries._SITES:
+                return self._message_sites()
+            case topic_queries._BINDINGS:
+                return [
+                    {
+                        "receiver": _text(self.nodes[src].get(cs.KEY_NAME)),
+                        "source": _text(self.nodes[dst].get(cs.KEY_NAME)),
+                    }
+                    for src, dst in self._matched_edges(cs.RelationshipType.RESOLVES_TO)
+                    if self._is_topic(src) and self._is_topic(dst)
+                ]
+            case source_symbols._SYMBOLS:
+                prefix = _str(params.get(cs.KEY_PROJECT_PREFIX)) if params else ""
+                project = _str(params.get(cs.KEY_PROJECT_NAME)) if params else ""
+                return [
+                    {"label": label, **_result_props(props)}
+                    for (label, qn), props in self.nodes.items()
+                    if label in source_symbols._LABELS
+                    and (qn == project or _str(qn).startswith(prefix))
+                ]
+            case cq.CYPHER_DEPLOYMENT_PRESENT:
+                for label, uid in self.nodes:
+                    if label == cs.NodeLabel.ENVIRONMENT:
+                        return [{cs.KEY_QUALIFIED_NAME: _text(uid)}]
+                return []
             case cq.CYPHER_PROJECT_SYNC_TIMES:
                 return self._project_sync_rows()
             case cs.CYPHER_ALL_FILE_PATHS:
                 return self._path_rows(_FILE_LABEL)
             case cs.CYPHER_MODULE_RESOURCE_FLOWS:
                 return self._module_resource_flow_rows(params or {})
+            case cs.CYPHER_MODULE_RESOURCE_FLOWS_BY_PATH:
+                return self._module_resource_flow_rows(params or {}, by_path=True)
+            case cs.CYPHER_PROJECT_CAPTURED_RELATIONSHIPS:
+                name = (params or {}).get(cs.KEY_PROJECT_NAME)
+                props = self.nodes.get((cs.NodeLabel.PROJECT.value, name))
+                if props is None:
+                    return []
+                return [
+                    {
+                        cs.KEY_CAPTURED_RELATIONSHIPS: _result(
+                            props.get(cs.KEY_CAPTURED_RELATIONSHIPS)
+                        )
+                    }
+                ]
             case (
                 cq.CYPHER_DELTA_DEFINITIONS
                 | cq.CYPHER_DELTA_DEFINITIONS_BY_QN
@@ -1605,6 +1848,7 @@ class _StatefulIngestor:
                 | cq.CYPHER_DELTA_MODULE_IMPORTERS
                 | cq.CYPHER_DELTA_BASES
                 | cq.CYPHER_DELTA_CALLERS_OF
+                | cq.CYPHER_DELTA_HTTP_ROUTES
                 | cq.CYPHER_DELTA_REMOTE_CALLERS_OF
                 | cq.CYPHER_DELTA_REMOTE_DIRECT_CALLERS_OF
                 | cq.CYPHER_DELTA_RUST_MODULES
@@ -1614,6 +1858,22 @@ class _StatefulIngestor:
                 | cq.CYPHER_DEAD_CODE_RELS
             ):
                 return self._delta_rows(query, params or {})
+            case cq.CYPHER_PROJECT_CAPTURE:
+                name = _str((params or {}).get(cs.KEY_PROJECT_NAME))
+                project = self.nodes.get((cs.NodeLabel.PROJECT.value, name))
+                if project is None:
+                    return []
+                props = _result_props(project)
+                return [
+                    {
+                        key: props.get(key)
+                        for key in (
+                            cs.KEY_ROOT_PATH,
+                            cs.KEY_CAPTURED_RELATIONSHIPS,
+                            cs.KEY_PYTHON_FRONTEND,
+                        )
+                    }
+                ]
             case cq.CYPHER_PROJECT_ROOT_PATH:
                 return self._project_root_rows(params or {})
             case cq.CYPHER_GRAPH_NODE_EXISTS:
@@ -1754,6 +2014,8 @@ class _StatefulIngestor:
                 return self._check_scope_edges(params or {})
             case cs.CYPHER_INBOUND_EDGES:
                 return self._inbound_edge_rows(params or {})
+            case cs.CYPHER_INBOUND_EDGES_BY_PATH:
+                return self._inbound_edge_rows(params or {}, by_path=True)
             case cq.CYPHER_TRACE_EDGES_AT_PATHS:
                 # Trace-derived CALLS edges touching the re-parsed files, in
                 # both directions (issue #2429). Only an edge a test wrote
@@ -1817,6 +2079,17 @@ class _StatefulIngestor:
                 return self._flow_node_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
+            case cs.CYPHER_FLOW_FILE_PAIRS:
+                raw_longer = (params or {}).get(cs.KEY_LONGER_PROJECT_PREFIXES)
+                longer_project_prefixes = (
+                    {str(value) for value in raw_longer if isinstance(value, str)}
+                    if isinstance(raw_longer, list)
+                    else set()
+                )
+                return self._flow_file_pairs(
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                    longer_project_prefixes,
+                )
             case cs.CYPHER_FLOW_REFERENCES:
                 return self._flow_reference_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
@@ -1829,19 +2102,29 @@ class _StatefulIngestor:
                 return self._flow_callable_name_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
-            case cs.CYPHER_MEMBER_OWNER_PATHS:
+            case cs.CYPHER_MEMBER_OWNER_PATHS | cs.CYPHER_MEMBER_OWNER_PATHS_BY_PATH:
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
                 return self._member_owner_rows(
                     set(raw_paths) if isinstance(raw_paths, list) else set(),
                     _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
+                    by_path=query == cs.CYPHER_MEMBER_OWNER_PATHS_BY_PATH,
                 )
-            case cs.CYPHER_FOREIGN_MEMBER_PATHS:
+            case cs.CYPHER_OUT_OF_LINE_METHOD_PATHS:
+                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
+                return self._out_of_line_method_rows(
+                    set(raw_paths) if isinstance(raw_paths, list) else set(),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                )
+            case (
+                cs.CYPHER_FOREIGN_MEMBER_PATHS | cs.CYPHER_FOREIGN_MEMBER_PATHS_BY_PATH
+            ):
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
                 return self._foreign_member_rows(
                     set(raw_paths) if isinstance(raw_paths, list) else set(),
                     _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
+                    by_path=query == cs.CYPHER_FOREIGN_MEMBER_PATHS_BY_PATH,
                 )
             case cs.CYPHER_PROJECT_DEFINITION_QNS:
                 return self._project_definition_qns(
@@ -2124,7 +2407,16 @@ class _StatefulIngestor:
                     and from_label == cs.NodeLabel.CLASS.value
                     and _str(from_val) in wanted
                 ]
-            case cs.CYPHER_DISPATCH_CALLER_PATHS:
+            case (
+                cs.CYPHER_FIXTURE_REQUESTS
+                | cs.CYPHER_PYTEST_FUNCTIONS
+                | cs.CYPHER_CONFTESTS_IMPORTING
+            ):
+                return self._fixture_rows(query, params or {})
+            case (
+                cs.CYPHER_DISPATCH_CALLER_PATHS
+                | cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK
+            ):
                 # Mirrors CYPHER_DISPATCH_CALLER_PATHS (issue #3338):
                 # files holding a CALLS edge into a dispatch target.
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
@@ -2132,9 +2424,7 @@ class _StatefulIngestor:
                     set(raw_paths) if isinstance(raw_paths, list) else set()
                 )
                 prefix = str(params.get(cs.KEY_PROJECT_PREFIX, "")) if params else ""
-                raw_prefixes = (
-                    params.get(cs.CYPHER_PARAM_TARGET_PREFIXES) if params else None
-                )
+                raw_prefixes = (params or {}).get(cs.CYPHER_PARAM_TARGET_PREFIXES)
                 target_prefixes: set[str] = (
                     set(raw_prefixes) if isinstance(raw_prefixes, list) else set()
                 )
@@ -2153,14 +2443,13 @@ class _StatefulIngestor:
                         or caller_path in excluded
                         or not _str(from_val).startswith(prefix)
                         or not target_qn.startswith(prefix)
-                        or not any(
-                            target_qn == target_prefix
-                            or target_qn.startswith(f"{target_prefix}@")
-                            for target_prefix in target_prefixes
-                        )
                     ):
                         continue
-                    callers.add(caller_path)
+                    if target_qn in target_prefixes or any(
+                        target_qn.startswith(target_prefix + cs.DUP_QN_MARKER)
+                        for target_prefix in target_prefixes
+                    ):
+                        callers.add(caller_path)
                 return [{cs.KEY_CALLER_PATH: path} for path in sorted(callers)]
             case cs.CYPHER_DISPATCH_BASE_PATHS:
                 # Mirrors CYPHER_DISPATCH_BASE_PATHS (issue #3338): the
@@ -2429,6 +2718,7 @@ class _StatefulIngestor:
                         cs.KEY_QUALIFIED_NAME: qn,
                         cs.KEY_PATH: path,
                         cs.KEY_START_LINE: _int(props.get(cs.KEY_START_LINE)),
+                        cs.KEY_START_COL: _int(props.get(cs.KEY_START_COL)),
                         cs.KEY_MODIFIERS: _result(props.get(cs.KEY_MODIFIERS)),
                     }
                     for (label, _uid), props in self.nodes.items()
@@ -2439,6 +2729,17 @@ class _StatefulIngestor:
                     and (path := _text(props.get(cs.KEY_PATH)) or "").endswith(
                         cs.EXT_CS
                     )
+                ]
+            case cs.CYPHER_ROSLYN_GENERATED_METHODS:
+                prefix = _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None
+                return [
+                    {cs.KEY_QUALIFIED_NAME: qn}
+                    for (label, _uid), props in self.nodes.items()
+                    if label == cs.NodeLabel.METHOD
+                    and props.get(cs.KEY_GENERATOR) == cs.CSharpFrontend.ROSLYN
+                    and (qn := _text(props.get(cs.KEY_QUALIFIED_NAME)) or "")
+                    and prefix
+                    and qn.startswith(prefix)
                 ]
             case cs.CYPHER_ALL_GO_TYPE_LOCATIONS:
                 prefix = _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None
@@ -2464,6 +2765,8 @@ class _StatefulIngestor:
             case cs.CYPHER_ALL_METHOD_LOCATIONS:
                 prefix = _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None
                 return self._definition_location_rows(prefix, cs.NodeLabel.METHOD.value)
+            case django_routes.CYPHER_PREVIOUS:
+                return self._django_exposes_handlers(params or {})
             case _:
                 if query in _NOT_MODELLED:
                     return []
@@ -2553,11 +2856,44 @@ class _StatefulIngestor:
         if self._remove_node_keys(query, params or {}):
             return None
         match query:
+            case topic_linking._SET_RULES if params:
+                node = self.nodes.get((_PROJECT_LABEL, params[cs.KEY_PROJECT]))
+                if node is not None:
+                    node["_topic_bindings"] = params.get("bindings")
+            case (
+                topic_graph.CLEAR_PATHS
+                | topic_graph.CLEAR_PROJECT
+                | topic_linking._CLEAR_LINKS
+                | topic_linking._STALE_DELIVERIES
+            ):
+                self._clear_messages(query, params or {})
+            case topic_graph._ORPHANS:
+                self._detach_delete(
+                    {
+                        node
+                        for node in self.nodes
+                        if self._is_topic(node)
+                        and not any(
+                            e[2]
+                            in (
+                                cs.RelationshipType.PUBLISHES_TO,
+                                cs.RelationshipType.CONSUMES_FROM,
+                            )
+                            for e in self._in.get(node, ())
+                        )
+                    }
+                )
             case cq.CYPHER_RECORD_PROJECT_SYNC if params:
                 # MATCH, not MERGE: a project that is not there stays absent.
                 project_key = (cs.NodeLabel.PROJECT.value, params[cs.KEY_PROJECT_NAME])
                 if (project := self.nodes.get(project_key)) is not None:
                     project[cs.KEY_LAST_SYNCED_AT] = params[cs.KEY_LAST_SYNCED_AT]
+                    if (frontend := params.get(cs.KEY_PYTHON_FRONTEND)) is not None:
+                        project[cs.KEY_PYTHON_FRONTEND] = frontend
+                    if failed := params.get(cs.KEY_CALL_PASS_FAILURES):
+                        project[cs.KEY_CALL_PASS_FAILURES] = failed
+                    else:
+                        project.pop(cs.KEY_CALL_PASS_FAILURES, None)
             case cq.CYPHER_RELEASE_PROJECT_CLAIM:
                 self._release_project_claim(params or {})
             case cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES:
@@ -2578,8 +2914,24 @@ class _StatefulIngestor:
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
                     params.get(cs.KEY_NESTED_PROJECTS) if params else None,
                 )
+            case cs.CYPHER_DELETE_FILE_DEFINITIONS:
+                self._delete_module_subtree(
+                    path,
+                    _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
+                    _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
+                    params.get(cs.KEY_NESTED_PROJECTS) if params else None,
+                    by_path=True,
+                )
             case cs.CYPHER_DELETE_MODULES:
                 self._delete_module_subtrees(params or {})
+            case cs.CYPHER_DELETE_METHODS:
+                raw_qns = params.get(cs.KEY_QNS) if params else None
+                self._detach_delete(
+                    {
+                        (cs.NodeLabel.METHOD.value, qn)
+                        for qn in (raw_qns if isinstance(raw_qns, list) else [])
+                    }
+                )
             case cs.CYPHER_DELETE_FILE:
                 # Mirrors the real query: File/Folder delete keys on the
                 # absolute path (issue #897).
@@ -2642,8 +2994,58 @@ class _StatefulIngestor:
                 self._delete_check_findings(params or {})
             case cq.CYPHER_CHECK_DELETE_SHARED_NODES:
                 self._delete_created_shared_nodes(params or {})
+            case django_routes.CYPHER_DROP:
+                self._drop_django_exposes(params or {})
             case _:
                 return None
+
+    def _is_django_exposes_edge(self, edge: _EdgeKey) -> bool:
+        if edge[2] != cs.RelationshipType.EXPOSES.value or edge[3] != _RESOURCE_LABEL:
+            return False
+        if self.nodes.get((edge[3], edge[4]), {}).get("kind") != "ENDPOINT":
+            return False
+        return self.edge_props.get(edge, {}).get(django_routes.ORIGIN) is True
+
+    def _django_exposes_handlers(self, params: PropertyDict) -> list[ResultRow]:
+        prefix = _text(params.get(cs.KEY_PROJECT_PREFIX))
+        if not prefix:
+            return []
+        handlers = {
+            qn
+            for edge in self.keyed_edges
+            if self._is_django_exposes_edge(edge)
+            and isinstance(
+                qn := self.nodes.get((edge[0], edge[1]), {}).get(cs.KEY_QUALIFIED_NAME)
+                or edge[1],
+                str,
+            )
+            and qn.startswith(prefix)
+        }
+        return [{cs.KEY_QUALIFIED_NAME: qn} for qn in sorted(handlers)]
+
+    def _drop_django_exposes(self, params: PropertyDict) -> None:
+        raw_qns = params.get(cs.KEY_QNS)
+        qns = (
+            {qn for qn in raw_qns if isinstance(qn, str)}
+            if isinstance(raw_qns, list)
+            else set()
+        )
+        if not qns:
+            return
+        doomed = [
+            edge
+            for edge in self.keyed_edges
+            if self._is_django_exposes_edge(edge)
+            and (
+                self.nodes.get((edge[0], edge[1]), {}).get(cs.KEY_QUALIFIED_NAME)
+                or edge[1]
+            )
+            in qns
+        ]
+        for edge in doomed:
+            self.edge_props.pop(edge, None)
+            self._out.get((edge[0], edge[1]), set()).discard(edge)
+            self._in.get((edge[3], edge[4]), set()).discard(edge)
 
     # --- isolated check capture (issue #1718) --------------------------------
 
@@ -2933,13 +3335,15 @@ class _StatefulIngestor:
                     return True
         return False
 
-    def _inbound_edge_rows(self, params: PropertyDict) -> list[ResultRow]:
+    def _inbound_edge_rows(
+        self, params: PropertyDict, *, by_path: bool = False
+    ) -> list[ResultRow]:
         raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
         changed: set[str] = set(raw_paths) if isinstance(raw_paths, list) else set()
         # Mirrors the real query: the edges into what the module delete is
         # about to take, this project's modules at those paths and their
         # subtrees, not every node at a path (#2918).
-        targets = self._module_subtrees(params)
+        targets = self._module_subtrees(params, by_path=by_path)
         inbound: list[ResultRow] = []
         for edge in (e for t in targets for e in self._in.get(t, ())):
             from_label, from_val, rel_type, to_label, to_val, _site = edge
@@ -3270,6 +3674,27 @@ class _StatefulIngestor:
             if props.get(cs.KEY_PATH) is not None and str(_text(uid)).startswith(prefix)
         ]
 
+    def _flow_file_pairs(
+        self, prefix: str, longer_project_prefixes: set[str] | None = None
+    ) -> list[ResultRow]:
+        longer = longer_project_prefixes or set()
+        pairs = {
+            (source, target)
+            for fl, fv, rel, tl, tv, _site in self.keyed_edges
+            if rel == cs.RelationshipType.FLOWS_TO
+            and str(fv).startswith(prefix)
+            and str(tv).startswith(prefix)
+            and not _shadowed_by_longer_owner(str(fv), longer)
+            and not _shadowed_by_longer_owner(str(tv), longer)
+            and (source := _text(self.nodes.get((fl, fv), {}).get(cs.KEY_PATH)))
+            and (target := _text(self.nodes.get((tl, tv), {}).get(cs.KEY_PATH)))
+            and source != target
+        }
+        return [
+            {cs.KEY_PATH: source, cs.KEY_TARGET_PATH: target}
+            for source, target in sorted(pairs)
+        ]
+
     def _flow_reference_rows(self, prefix: str) -> list[ResultRow]:
         """CYPHER_FLOW_REFERENCES: CYPHER_AFFECTED_CALLER_PATHS's edges out
         of the project's nodes, by the ids `_flow_node_rows` gives their
@@ -3446,23 +3871,64 @@ class _StatefulIngestor:
         paths: set[str],
         project_name: str | None,
         project_prefix: str | None,
+        *,
+        by_path: bool = False,
     ) -> list[ResultRow]:
-        # Mirrors CYPHER_FOREIGN_MEMBER_PATHS: the subtree the re-parse delete
-        # walks from each of the project's modules at `paths`, read for nodes
-        # another file declares (issue #3271).
+        # Mirrors CYPHER_FOREIGN_MEMBER_PATHS[_BY_PATH]: the subtree the
+        # re-parse delete walks from each of the project's modules (or
+        # file-owned nodes when structure edges are off) at `paths`, read for
+        # nodes another file declares (issue #3271, #3839).
+        allowed = (
+            {label.value for label in cs.FILE_OWNED_NODE_LABELS}
+            if by_path
+            else {_MODULE_LABEL}
+        )
         found: set[str] = set()
-        for modules in self._modules_at_paths(paths).values():
-            for module in modules:
-                qn = _text(self.nodes[module].get(cs.KEY_QUALIFIED_NAME))
-                if qn is None or not (
-                    qn == project_name
-                    or (project_prefix is not None and qn.startswith(project_prefix))
+        if by_path:
+            roots: Iterable[_NodeId] = (
+                node
+                for node, props in self.nodes.items()
+                if node[0] in allowed and props.get(cs.KEY_PATH) in paths
+            )
+        else:
+            roots = (
+                module
+                for modules in self._modules_at_paths(paths).values()
+                for module in modules
+            )
+        for root in roots:
+            qn = _text(self.nodes[root].get(cs.KEY_QUALIFIED_NAME))
+            if qn is None or not (
+                qn == project_name
+                or (project_prefix is not None and qn.startswith(project_prefix))
+            ):
+                continue
+            for child in self._reachable(root, _MODULE_SUBTREE_RELS):
+                child_path = _text(self.nodes.get(child, {}).get(cs.KEY_PATH))
+                if child_path is not None and child_path not in paths:
+                    found.add(child_path)
+        return [{cs.KEY_PATH: path} for path in sorted(found)]
+
+    def _out_of_line_method_rows(self, paths: set[str], prefix: str) -> list[ResultRow]:
+        # Mirrors CYPHER_OUT_OF_LINE_METHOD_PATHS.
+        found: set[str] = set()
+        for from_label, from_value, rel, to_label, to_value, *_ in self._edges_into(
+            paths
+        ):
+            if (
+                rel in _DEFINES_RELS
+                and to_label == cs.NodeLabel.METHOD
+                and str(_text(to_value)).startswith(prefix)
+            ):
+                method = self.nodes[(to_label, to_value)]
+                holder = self.nodes.get((from_label, from_value), {})
+                path = _text(method.get(cs.KEY_PATH))
+                if path is not None and (
+                    from_label == cs.NodeLabel.MODULE
+                    or _text(holder.get(cs.KEY_PATH)) != path
+                    or _outside(method, holder)
                 ):
-                    continue
-                for child in self._reachable(module, _MODULE_SUBTREE_RELS):
-                    child_path = _text(self.nodes.get(child, {}).get(cs.KEY_PATH))
-                    if child_path is not None and child_path not in paths:
-                        found.add(child_path)
+                    found.add(path)
         return [{cs.KEY_PATH: path} for path in sorted(found)]
 
     def _member_owner_rows(
@@ -3470,16 +3936,23 @@ class _StatefulIngestor:
         paths: set[str],
         project_name: str | None,
         project_prefix: str | None,
+        *,
+        by_path: bool = False,
     ) -> list[ResultRow]:
-        # Mirrors CYPHER_MEMBER_OWNER_PATHS: the project's modules elsewhere
-        # whose subtree holds a node declared at one of `paths`, each with
-        # the file that declares it.
+        # Mirrors CYPHER_MEMBER_OWNER_PATHS[_BY_PATH]: the project's modules
+        # (or file-owned nodes) elsewhere whose subtree holds a node declared
+        # at one of `paths`, each with the file that declares it.
+        allowed = (
+            {label.value for label in cs.FILE_OWNED_NODE_LABELS}
+            if by_path
+            else {_MODULE_LABEL}
+        )
         found: set[tuple[str, str]] = set()
         for (label, uid), props in self.nodes.items():
             module_path = _text(props.get(cs.KEY_PATH))
             qn = _text(props.get(cs.KEY_QUALIFIED_NAME))
             if (
-                label != _MODULE_LABEL
+                label not in allowed
                 or module_path is None
                 or module_path in paths
                 or qn is None
@@ -3504,9 +3977,13 @@ class _StatefulIngestor:
         project_name: str | None,
         project_prefix: str | None,
         nested_projects: PropertyValue = None,
+        *,
+        by_path: bool = False,
     ) -> None:
         self._delete_owned(
-            self._module_subtree(path, project_name, project_prefix, nested_projects)
+            self._module_subtree(
+                path, project_name, project_prefix, nested_projects, by_path=by_path
+            )
         )
 
     def _set_unresolved_references(self, params: PropertyDict) -> None:
@@ -3529,7 +4006,9 @@ class _StatefulIngestor:
         # each of the paths, taken together.
         self._delete_owned(self._module_subtrees(params))
 
-    def _module_subtrees(self, params: PropertyDict) -> set[_NodeId]:
+    def _module_subtrees(
+        self, params: PropertyDict, *, by_path: bool = False
+    ) -> set[_NodeId]:
         # `_module_subtree` at each of `$paths`, together: the modules are
         # found in one pass over the nodes, and the project's scope read
         # once, not once a path.
@@ -3544,14 +4023,20 @@ class _StatefulIngestor:
             _text(params.get(cs.KEY_PROJECT_PREFIX)),
             params.get(cs.KEY_NESTED_PROJECTS),
         )
-        return self._scoped_subtree(
-            (
+        if by_path:
+            owned_labels = {label.value for label in cs.FILE_OWNED_NODE_LABELS}
+            roots: Iterable[_NodeId] = (
+                (node_label, uid)
+                for (node_label, uid), props in self.nodes.items()
+                if node_label in owned_labels and props.get(cs.KEY_PATH) in paths
+            )
+        else:
+            roots = (
                 module
                 for modules in self._modules_at_paths(paths).values()
                 for module in modules
-            ),
-            in_scope,
-        )
+            )
+        return self._scoped_subtree(roots, in_scope)
 
     def _delete_owned(self, doomed: set[_NodeId]) -> None:
         # Mirrors CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS: the flows between
@@ -3592,12 +4077,15 @@ class _StatefulIngestor:
             key=repr,
         )
 
-    def _module_resource_flow_rows(self, params: PropertyDict) -> list[ResultRow]:
+    def _module_resource_flow_rows(
+        self, params: PropertyDict, *, by_path: bool = False
+    ) -> list[ResultRow]:
         doomed = self._module_subtree(
             params.get(cs.KEY_PATH),
             _text(params.get(cs.KEY_PROJECT_NAME)),
             _text(params.get(cs.KEY_PROJECT_PREFIX)),
             params.get(cs.KEY_NESTED_PROJECTS),
+            by_path=by_path,
         )
         rows: list[ResultRow] = []
         for edge in self._scoped_resource_flows(doomed):
@@ -3627,6 +4115,8 @@ class _StatefulIngestor:
         project_name: str | None,
         project_prefix: str | None,
         nested_projects: PropertyValue = None,
+        *,
+        by_path: bool = False,
     ) -> set[_NodeId]:
         # Scoped like the real query: another project in the shared graph can
         # hold the same relative path, and only a module whose qn is the
@@ -3635,8 +4125,17 @@ class _StatefulIngestor:
         # project whose name extends this one (`svc.v2` under `svc`) matches
         # that prefix too, and its modules are excluded like the real query's
         # `$nested_projects` clause does (issue #1985).
+        if by_path:
+            owned_labels = {label.value for label in cs.FILE_OWNED_NODE_LABELS}
+            roots: Iterable[_NodeId] = (
+                (node_label, uid)
+                for (node_label, uid), props in self.nodes.items()
+                if node_label in owned_labels and props.get(cs.KEY_PATH) == path
+            )
+        else:
+            roots = self._nodes_at_path(_MODULE_LABEL, path)
         return self._scoped_subtree(
-            self._nodes_at_path(_MODULE_LABEL, path),
+            roots,
             self._module_scope(project_name, project_prefix, nested_projects),
         )
 
@@ -3833,7 +4332,9 @@ class _StatefulIngestor:
                 self._in.get((edge[3], edge[4]), set()).discard(edge)
 
 
-def _capture(target: Path, project_name: str) -> _CapturingIngestor:
+def _capture(
+    target: Path, project_name: str, *, flows: bool = False
+) -> _CapturingIngestor:
     parsers, queries = load_parsers()
     ingestor = _CapturingIngestor()
     exclude_paths, unignore_paths = ignore_rules(target)
@@ -3844,6 +4345,7 @@ def _capture(target: Path, project_name: str) -> _CapturingIngestor:
         queries=queries,
         exclude_paths=exclude_paths,
         unignore_paths=unignore_paths,
+        capture=resolve_capture([cs.CaptureGroup.IO.value]) if flows else None,
         project_name=project_name,
     ).run(force=True)
     return ingestor
@@ -4028,6 +4530,15 @@ def extract_cgr_lua_nodes(target: Path, project_name: str) -> dict[NodeKey, DefN
 def extract_cgr_lua_graph(target: Path, project_name: str) -> GraphData:
     return extract_cgr_lang_graph(
         target, project_name, ec.LUA_SUFFIX, ec.LUA_SCORED_NODE_KIND_VALUES
+    )
+
+
+def extract_cgr_ruby_graph(target: Path, project_name: str) -> GraphData:
+    return extract_cgr_lang_graph(
+        target,
+        project_name,
+        ec.RUBY_SUFFIX,
+        frozenset(kind.value for kind in ec.RUBY_SCORED_NODE_KINDS),
     )
 
 

@@ -16,58 +16,19 @@ from __future__ import annotations
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.config import (
-    API_KEY_INFO,
-    ModelConfig,
-    normalised_credential,
-    settings,
-)
+from codebase_rag.config import normalised_credential, settings
 from codebase_rag.embedder import _openai_client
-from codebase_rag.providers.base import _resolve_api_key
 
 NOT_A_KEY = ["", "   ", "\t\n", cs.DEFAULT_API_KEY, f"  {cs.DEFAULT_API_KEY} "]
 REAL_KEY = "sk-real-key"
 
-_ANTHROPIC_VAR = API_KEY_INFO[cs.Provider.ANTHROPIC]["env_var"]
-_OPENAI_VAR = API_KEY_INFO[cs.Provider.OPENAI]["env_var"]
+_OPENAI_VAR = cs.ENV_OPENAI_API_KEY
 
 
 def test_normalised_credential_helper() -> None:
     for value in (None, *NOT_A_KEY):
         assert normalised_credential(value) is None, repr(value)
     assert normalised_credential(f"  {REAL_KEY}\n") == REAL_KEY
-
-
-def test_startup_gate_refuses_blank_sentinel_or_unset_and_accepts_real(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _gate() -> None:
-        ModelConfig(provider=cs.Provider.ANTHROPIC, model_id="m").validate_api_key()
-
-    monkeypatch.delenv(_ANTHROPIC_VAR, raising=False)
-    with pytest.raises(ValueError, match="API Key Missing"):
-        _gate()
-    for value in NOT_A_KEY:
-        monkeypatch.setenv(_ANTHROPIC_VAR, value)
-        with pytest.raises(ValueError, match="API Key Missing"):
-            _gate()
-    monkeypatch.setenv(_ANTHROPIC_VAR, REAL_KEY)
-    _gate()
-
-
-def test_provider_resolver_normalises_argument_and_env(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv(_OPENAI_VAR, raising=False)
-    assert _resolve_api_key(None, _OPENAI_VAR) is None
-    for value in NOT_A_KEY:
-        monkeypatch.setenv(_OPENAI_VAR, value)
-        assert _resolve_api_key(None, _OPENAI_VAR) is None
-        assert _resolve_api_key(cs.DEFAULT_API_KEY, _OPENAI_VAR) is None
-    monkeypatch.setenv(_OPENAI_VAR, f" {REAL_KEY} ")
-    assert _resolve_api_key("   ", _OPENAI_VAR) == REAL_KEY
-    monkeypatch.setenv(_OPENAI_VAR, "from-the-environment")
-    assert _resolve_api_key(REAL_KEY, _OPENAI_VAR) == REAL_KEY
 
 
 def test_embedding_client_header_normalises_credentials(

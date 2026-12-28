@@ -9,9 +9,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from ...constants.graph import EdgeResolution
 from ...constants.languages import SupportedLanguage
 from ...services import IngestorProtocol
-from ...types_defs import FunctionRegistryTrieProtocol, SimpleNameLookup
+from ...types_defs import FunctionRegistryTrieProtocol, SimpleNameLookup, SiteSpan
 from ..csharp_frontend.schemas import MemberFacts
 from ..emissions import FrontendEmitResult
 from ..scip.schema import GeneratedItem, Point
@@ -46,8 +47,7 @@ class ResolvedCallSite:
 
 @dataclass(frozen=True)
 class QueryCall:
-    """A generated/implicit operator call keyed on the enclosing member's decl
-    (C# LINQ today); other frontends leave this family empty."""
+    """An implicit call keyed on the enclosing member (LINQ or Scala synthetics)."""
 
     caller_file: str
     caller_line: int
@@ -55,6 +55,8 @@ class QueryCall:
     target_file: str
     target_line: int
     target_col: int
+    site: SiteSpan | None = None
+    resolution: EdgeResolution = EdgeResolution.EXACT
 
 
 @dataclass(frozen=True)
@@ -127,8 +129,9 @@ class SemanticFacts:
     analysed_roots: tuple[str, ...] = ()
     # The module roots, spelled as `analysed_roots` is, whose analysis did not
     # finish this run (a timeout, a crash, a process the kernel killed for
-    # memory): the fallback answered for them, so the run marks their files
-    # for the next one to read again (Go #1462).
+    # memory), every root when the tool's build or the wait for its lock ran
+    # out of time: the fallback answered for them, so the run marks their
+    # files for the next one to read again (Go #1462).
     degraded_roots: tuple[str, ...] = ()
     # The repo-relative files those analyses type-checked: a build reads only
     # the files its GOOS and tags select, so a pair resting on any other file

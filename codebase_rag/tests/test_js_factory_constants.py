@@ -145,3 +145,38 @@ export function use() { run(); promise(); old(); }
         },
     )
     assert targets["api.use"] == {("maker.build.inner", cs.EdgeResolution.EXACT.value)}
+
+
+def test_a_block_a_rewritten_function_and_a_rewritten_factory_hide_the_result(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    targets = _targets(
+        temp_repo,
+        mock_ingestor,
+        {
+            "api.js": "export const run = build(); function build() { const inner = () => 1; return inner; }",
+            "app.js": """
+import {run} from "./api";
+run();
+{ const run = () => 2; run(); }
+""",
+            "inner.js": """
+function build() { function inner() {} inner = replacement; return inner; }
+function twin() { function inner() {} { let inner; inner = 1; } return inner; }
+const run = build(), again = twin();
+export function use() { run(); }
+export function same() { again(); }
+""",
+            "factory.js": """
+function build() { const inner = () => 1; return inner; }
+build = () => 0;
+const run = build();
+export function use() { run(); }
+""",
+        },
+    )
+    exact = cs.EdgeResolution.EXACT.value
+    assert targets["app"] == {("api.build.inner", exact), ("app.run", exact)}
+    assert ("inner.build.inner", exact) not in targets.get("inner.use", set())
+    assert targets["inner.same"] == {("inner.twin.inner", exact)}
+    assert ("factory.build.inner", exact) not in targets.get("factory.use", set())

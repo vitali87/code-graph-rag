@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import os
 import posixpath
-from collections.abc import Iterable, Iterator, Sequence
+import stat
+from collections.abc import Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -10,10 +11,29 @@ from loguru import logger
 
 from ... import constants as cs
 from ...types_defs import JsonValue
-from ...utils import tsconfig as tc
 from ...utils.json_io import loads_json
 from ...utils.path_utils import is_regular_file, is_utf8_name, walk_tree
-from .vite import vite_aliases
+
+
+class _KeyMatch(NamedTuple):
+    # How an `exports` key matches a subpath: exactly, or as a pattern with
+    # this literal prefix length and `star` the text its `*` stands for.
+    # `length` is the whole key's, which settles two patterns of one prefix
+    # (`./configs/*` and `./configs/*.json`), as in Node.
+    exact: bool
+    prefix: int
+    length: int
+    value: JsonValue
+    star: str | None
+
+
+class _LeafFrame(NamedTuple):
+    # One level of `_leaf_targets`' walk: the values left to read there,
+    # whether it is a conditions object, which stops at the first value
+    # offering a target, and the targets found so far.
+    values: Iterator[tuple[JsonValue]]
+    first_only: bool
+    found: list[str]
 
 
 class _ManifestTargets(NamedTuple):
@@ -25,36 +45,87 @@ class _ManifestTargets(NamedTuple):
     claimed: bool
 
 
+class _ManifestName(NamedTuple):
+    name: str | None
+    # The manifest is there but its bytes could not be read: an answer about
+    # this moment, not about the package.
+    unreadable: bool = False
+    # What the manifest holds, when it names a package.
+    data: dict[str, JsonValue] | None = None
+
+
+class JsWorkspace(NamedTuple):
+    """Every first-party package.json name and its folder, what each of those
+    manifests holds, and the manifests there that could not be read."""
+
+    packages: list[tuple[str, Path]]
+    unread: list[Path]
+    # By package folder: an import of the package reads its `exports` from
+    # the read its name came from, not from a second read, which can fail
+    # where that one did not and leave the import on a conventional guess
+    # nothing retries (#3985 review).
+    manifests: dict[Path, dict[str, JsonValue]]
+
+
 def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str | None:
     """Return the package name for a contained, non-symlink package.json, or None."""
+    return _read_workspace_manifest(package_dir, resolved_root).name
+
+
+def _read_workspace_manifest(package_dir: Path, resolved_root: Path) -> _ManifestName:
     manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
     # This walk is not the indexer's, so it must leave out symlinks, pipes,
-    # and manifests resolving outside repo_path (#3721).
+    # and manifests resolving outside repo_path (#3721). Use lstat directly so
+    # metadata errors (e.g. EACCES) stay unreadable rather than looking absent.
     try:
-        if manifest.is_symlink() or not is_regular_file(manifest):
-            return None
+        if manifest.is_symlink():
+            return _ManifestName(None)
+        entry = os.lstat(manifest)
+        if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
+            return _ManifestName(None)
         if not manifest.resolve().is_relative_to(resolved_root):
-            return None
-        manifest_data = loads_json(manifest.read_text(encoding=cs.ENCODING_UTF8_SIG))
-    except (OSError, ValueError):
-        return None
+            return _ManifestName(None)
+    except (FileNotFoundError, NotADirectoryError):
+        return _ManifestName(None)
+    except OSError:
+        return _ManifestName(None, unreadable=True)
+    try:
+        text = manifest.read_text(encoding=cs.ENCODING_UTF8_SIG)
+    except UnicodeDecodeError:
+        return _ManifestName(None)
+    except OSError:
+        return _ManifestName(None, unreadable=True)
+    try:
+        manifest_data = loads_json(text)
+    except ValueError:
+        return _ManifestName(None)
     if not isinstance(manifest_data, dict):
-        return None
+        return _ManifestName(None)
     name = manifest_data.get("name")
-    return name if isinstance(name, str) and name else None
+    if not isinstance(name, str) or not name:
+        return _ManifestName(None)
+    return _ManifestName(name, data=manifest_data)
 
 
 def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
+    return discover_js_workspace(repo_path).packages
+
+
+def discover_js_workspace(repo_path: Path) -> JsWorkspace:
     # A monorepo application imports a sibling package by its manifest NAME
     # (`@acme/sdk/admin`), which no relative-path arithmetic can resolve, the
     # same problem a Go module directive solves for Go. Map every first-party
     # package.json name to its directory, longest name first so a nested
-    # package shadows an enclosing one whose name is a prefix of it.
+    # package shadows an enclosing one whose name is a prefix of it. A
+    # manifest there but unreadable this moment is listed apart: the map
+    # without it is not the repository's.
     packages: list[tuple[str, Path]] = []
+    unread: list[Path] = []
+    manifests: dict[Path, dict[str, JsonValue]] = {}
     try:
         resolved_root = repo_path.resolve()
     except OSError:
-        return packages
+        return JsWorkspace(packages, unread, manifests)
     for directory, subdirs, filenames in walk_tree(repo_path):
         # Prune rather than filter afterwards: node_modules holds more
         # package.json files than the repo does, and every project pays this
@@ -67,8 +138,12 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
         if cs.DEP_FILE_PACKAGE_JSON not in filenames:
             continue
         package_dir = Path(directory)
-        if name := _read_workspace_package_name(package_dir, resolved_root):
+        read = _read_workspace_manifest(package_dir, resolved_root)
+        if read.unreadable:
+            unread.append(package_dir / cs.DEP_FILE_PACKAGE_JSON)
+        if (name := read.name) and read.data is not None:
             packages.append((name, package_dir))
+            manifests[package_dir] = read.data
             logger.debug(
                 "JS workspace package: {package} -> {path}",
                 package=name,
@@ -78,55 +153,7 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
     # by directory, so two copies of one package (a vendored fork, an example
     # tree) resolve the same way on every run and platform.
     packages.sort(key=lambda p: (-len(p[0]), p[0], p[1].as_posix()))
-    return packages
-
-
-def _package_config_bases(
-    directory: Path, subpath: str, repo_path: Path
-) -> Iterator[tc.ConfigBase]:
-    manifest = _read_manifest(directory, repo_path)
-    # TypeScript resolves extends in require mode. An exports map blocks
-    # private subpaths and all legacy fallbacks, even when no target exists.
-    if cs.JS_PACKAGE_EXPORTS_KEY in manifest:
-        targets = _exports_matches(
-            manifest[cs.JS_PACKAGE_EXPORTS_KEY],
-            subpath,
-            require=True,
-            conditions=frozenset({"node", "types"}),
-        )
-        for target in targets.paths:
-            if target.startswith("./") and target.endswith(cs.TSCONFIG_EXTENSION):
-                yield tc.ConfigBase(directory / target, directory, exact=True)
-        return
-    if subpath != cs.PATH_CURRENT_DIR:
-        yield tc.ConfigBase(directory / subpath, directory)
-        return
-    configured = manifest.get("tsconfig")
-    if isinstance(configured, str) and not Path(configured).is_absolute():
-        yield tc.ConfigBase(directory / configured, directory)
-    yield tc.ConfigBase(directory / cs.TSCONFIG_FILENAMES[0], directory, exact=True)
-
-
-def workspace_config_bases(
-    repo_path: Path, packages: Sequence[tuple[str, Path]]
-) -> tc.PackageBases:
-    """Share the workspace walk used by imports with named config bases."""
-
-    def package_bases(entry: str) -> Iterator[tc.ConfigBase]:
-        for name, directory in packages:
-            if (subpath := _package_subpath(name, entry)) is not None:
-                yield from _package_config_bases(directory, subpath, repo_path)
-                return
-
-    return package_bases
-
-
-def workspace_tsconfig_index(
-    repo_path: Path, files: Iterable[Path], packages: Sequence[tuple[str, Path]]
-) -> tc.TsconfigIndex:
-    return tc.TsconfigIndex(
-        repo_path, files, workspace_config_bases(repo_path, packages), vite_aliases
-    )
+    return JsWorkspace(packages, unread, manifests)
 
 
 def resolve_js_workspace_import(
@@ -135,21 +162,77 @@ def resolve_js_workspace_import(
     repo_path: Path,
     require: bool = False,
     conditions: frozenset[str] = frozenset(),
+    manifests: Mapping[Path, dict[str, JsonValue]] | None = None,
 ) -> str | None:
     # Longest package name wins; the remainder of the specifier is the subpath
     # the package's own manifest maps to a file. Returns the repo-relative
     # module path without extension, or None when no first-party package owns
     # the specifier (every third-party import). `conditions` are the
     # importer's tsconfig `customConditions`, selectable beside the
-    # module-system ones (issue #2935).
+    # module-system ones (issue #2935). `manifests` holds what the walk that
+    # listed `packages` read of each (`JsWorkspace.manifests`); a package
+    # missing from it has its manifest read now.
     for name, package_dir in packages:
         subpath = _package_subpath(name, import_path)
         if subpath is None:
             continue
-        resolved = _package_module(package_dir, subpath, repo_path, require, conditions)
+        resolved = _package_module(
+            package_dir,
+            subpath,
+            repo_path,
+            require,
+            conditions,
+            (manifests or {}).get(package_dir),
+        )
         if resolved is not None:
             return resolved
     return None
+
+
+def js_workspace_configs(workspace: JsWorkspace, entry: str) -> list[Path]:
+    """The files a tsconfig's `extends` entry can name in a first-party
+    package, in the order TypeScript asks for them; none when it names no
+    such package.
+
+    TypeScript resolves the entry as a `require` of a JSON file: through the
+    package's `exports` alone where it declares one, else the path as written
+    in the package, and for the package itself or a folder of it the file its
+    manifest's `tsconfig` names, then its `tsconfig.json`."""
+    for name, package_dir in workspace.packages:
+        subpath = _package_subpath(name, entry)
+        if subpath is None:
+            continue
+        targets = _config_targets(workspace.manifests.get(package_dir, {}), subpath)
+        paths = [Path(os.path.normpath(package_dir / target)) for target in targets]
+        return [
+            path
+            for path in paths
+            if path != package_dir and path.is_relative_to(package_dir)
+        ]
+    return []
+
+
+def _config_targets(manifest: dict[str, JsonValue], subpath: str) -> list[str]:
+    if cs.JS_PACKAGE_EXPORTS_KEY in manifest:
+        exported = _exports_matches(
+            manifest[cs.JS_PACKAGE_EXPORTS_KEY],
+            subpath,
+            require=True,
+            conditions=cs.TSCONFIG_EXTENDS_CONDITIONS,
+        )
+        return [
+            target
+            for target in exported.paths
+            if target.startswith(cs.PATH_CURRENT_DIR)
+            and target.endswith(cs.TSCONFIG_EXTENSION)
+        ]
+    default = f"{subpath}{cs.SEPARATOR_SLASH}{cs.TSCONFIG_FILENAMES[0]}"
+    written: JsonValue = subpath
+    if subpath == cs.PATH_CURRENT_DIR:
+        written = manifest.get(cs.JS_PACKAGE_TSCONFIG_KEY)
+    if not isinstance(written, str):
+        return [default]
+    return [written, f"{written}{cs.TSCONFIG_EXTENSION}", default]
 
 
 def names_js_workspace_package(
@@ -179,10 +262,11 @@ def _package_module(
     repo_path: Path,
     require: bool = False,
     conditions: frozenset[str] = frozenset(),
+    manifest: dict[str, JsonValue] | None = None,
 ) -> str | None:
-    targets = _manifest_targets(
-        _read_manifest(package_dir, repo_path), subpath, require, conditions
-    )
+    if manifest is None:
+        manifest = _read_manifest(package_dir, repo_path)
+    targets = _manifest_targets(manifest, subpath, require, conditions)
     for target in targets.paths:
         if (module := _source_module(package_dir, target, repo_path)) is not None:
             return module
@@ -274,22 +358,20 @@ def _exports_matches(
     ]
     if not matched:
         return _ManifestTargets([], False)
-    matched.sort(key=lambda m: (-m[0], -m[1]))
     # The best match wins EXCLUSIVELY, as it does in Node: when it names a
     # file this repo does not hold, the subpath is unresolved rather than
-    # handed to a lower-precedence key that maps somewhere else entirely.
-    best = (matched[0][0], matched[0][1])
-    matched = [entry for entry in matched if (entry[0], entry[1]) == best]
+    # handed to a lower-precedence key that maps somewhere else entirely. No
+    # two keys rank alike: of one length, with one prefix, and both matching
+    # the subpath, they are the same key.
+    best = max(matched, key=lambda match: (match.exact, match.prefix, match.length))
     # A null target is how a manifest forbids a subpath, so the match stands
-    # (nothing else may resolve it) while contributing no path.
-    return _ManifestTargets(
-        [
-            target
-            for _exact, _length, value in matched
-            for target in _leaf_targets(value, require, conditions)
-        ],
-        True,
-    )
+    # (nothing else may resolve it) while contributing no path. A pattern's
+    # `*` is put in each target it leads to, which picks the same targets as
+    # putting it in the whole value first: only keys choose.
+    targets = _leaf_targets(best.value, require, conditions)
+    if (star := best.star) is not None:
+        targets = [target.replace(cs.JS_EXPORTS_WILDCARD, star) for target in targets]
+    return _ManifestTargets(targets, True)
 
 
 def _is_root_only(exports: JsonValue) -> bool:
@@ -298,13 +380,11 @@ def _is_root_only(exports: JsonValue) -> bool:
     )
 
 
-def _key_match(
-    key: str, value: JsonValue, subpath: str
-) -> tuple[int, int, JsonValue] | None:
+def _key_match(key: str, value: JsonValue, subpath: str) -> _KeyMatch | None:
     # An exact key outranks every pattern, as it does in Node; among patterns
-    # the longest literal prefix wins.
+    # the longest literal prefix wins, then the longest key.
     if key == subpath:
-        return (1, len(key), value)
+        return _KeyMatch(True, len(key), len(key), value, None)
     if cs.JS_EXPORTS_WILDCARD not in key:
         return None
     prefix, _, suffix = key.partition(cs.JS_EXPORTS_WILDCARD)
@@ -315,17 +395,7 @@ def _key_match(
     ):
         return None
     star = subpath[len(prefix) : len(subpath) - len(suffix) or None]
-    return (0, len(prefix), _substitute(value, star))
-
-
-def _substitute(value: JsonValue, star: str) -> JsonValue:
-    if isinstance(value, str):
-        return value.replace(cs.JS_EXPORTS_WILDCARD, star)
-    if isinstance(value, dict):
-        return {key: _substitute(inner, star) for key, inner in value.items()}
-    if isinstance(value, list):
-        return [_substitute(inner, star) for inner in value]
-    return value
+    return _KeyMatch(False, len(prefix), len(key), value, star)
 
 
 def _leaf_targets(
@@ -333,33 +403,47 @@ def _leaf_targets(
     require: bool = False,
     conditions: frozenset[str] = frozenset(),
 ) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        # A conditions object maps one subpath to several builds, and Node
-        # walks it in the order the MANIFEST lists, taking the first key the
-        # request can select. Ranking the keys here instead would pick a
-        # module the runtime never loads whenever a manifest orders them
-        # unusually. Selectable means a module-system condition or `default`:
-        # every other one (`browser`, `development`, `react-native`) is chosen
-        # by an environment this analysis does not have. A selected key may
-        # nest a further conditions map, and when that inner map offers this
-        # request nothing, Node abandons the key and carries on to the next
-        # rather than failing the whole entry, so an empty branch is skipped.
-        # A tsconfig's `customConditions` join the selectable set, still in
-        # manifest order, as tsc applies them.
-        selectable = (
-            cs.JS_REQUIRE_CONDITIONS if require else cs.JS_EXPORT_CONDITIONS
-        ) | conditions
-        for key, target in value.items():
-            if key in selectable and (
-                leaves := _leaf_targets(target, require, conditions)
-            ):
-                return leaves
-        return []
-    if isinstance(value, list):
-        return [t for inner in value for t in _leaf_targets(inner, require, conditions)]
-    return []
+    # The strings `value` names, in order: a list's from each of its items,
+    # a conditions object's from the first selectable key offering any.
+    #
+    # A conditions object maps one subpath to several builds, and Node walks
+    # it in the order the MANIFEST lists, taking the first key the request
+    # can select. Ranking the keys here instead would pick a module the
+    # runtime never loads whenever a manifest orders them unusually.
+    # Selectable means a module-system condition or `default`: every other
+    # one (`browser`, `development`, `react-native`) is chosen by an
+    # environment this analysis does not have. A selected key may nest a
+    # further conditions map, and when that inner map offers this request
+    # nothing, Node abandons the key and carries on to the next rather than
+    # failing the whole entry, so an empty branch is skipped. A tsconfig's
+    # `customConditions` join the selectable set, still in manifest order, as
+    # tsc applies them.
+    #
+    # Walked on a stack of its own: `json.loads` reads a manifest nested far
+    # past the interpreter's recursion limit, and a walk recursing once a
+    # level raised RecursionError, so every file importing the package lost
+    # its imports. Each value comes wrapped, as a manifest's `null` is one.
+    selectable = (
+        cs.JS_REQUIRE_CONDITIONS if require else cs.JS_EXPORT_CONDITIONS
+    ) | conditions
+    stack = [_LeafFrame(iter(((value,),)), False, [])]
+    while True:
+        frame = stack[-1]
+        step = None if frame.first_only and frame.found else next(frame.values, None)
+        if step is None:
+            stack.pop()
+            if not stack:
+                return frame.found
+            stack[-1].found.extend(frame.found)
+            continue
+        (inner,) = step
+        if isinstance(inner, str):
+            frame.found.append(inner)
+        elif isinstance(inner, dict):
+            selected = ((target,) for key, target in inner.items() if key in selectable)
+            stack.append(_LeafFrame(selected, True, []))
+        elif isinstance(inner, list):
+            stack.append(_LeafFrame(((item,) for item in inner), False, []))
 
 
 def _source_module(package_dir: Path, target: str, repo_path: Path) -> str | None:
@@ -427,9 +511,14 @@ def _has_source_file(base: Path) -> bool:
     # Case-EXACT: a case-insensitive filesystem answers is_file() for the
     # wrong spelling, and the module qn is built from the spelling asked for,
     # so accepting it would name a module the graph never holds.
+    # A name that is not UTF-8 is one the walk leaves out (#3722), and one
+    # holding a NUL or a surrogate the filesystem cannot take made listing
+    # raise ValueError, which ended the run.
+    if not is_utf8_name(str(base)):
+        return False
     try:
         siblings = {entry.name for entry in base.parent.iterdir()}
-    except OSError:
+    except (OSError, ValueError):
         return False
     return any(f"{base.name}{ext}" in siblings for ext in cs.JS_TS_MODULE_EXTENSIONS)
 

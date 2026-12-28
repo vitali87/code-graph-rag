@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from functools import lru_cache
+from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -10,6 +11,7 @@ from tree_sitter import Language, Node, Query, QueryCursor
 
 from .. import constants as cs
 from .. import logs
+from ..constants.controller_routes import NEST_DECORATORS
 from ..language_spec import decode_node_text
 from ..query_predicates import compile_query, query_captures
 from ..types_defs import (
@@ -113,7 +115,9 @@ def follow_reexports(
     # until a registered symbol is reached, guarding against cycles.
     # `python_stars` gives `from mod import *` Python's own binding rules,
     # which Python callers ask for by passing it.
-    if qn in function_registry:
+    if qn in function_registry and (
+        python_stars is None or python_stars.runtime_exports is None
+    ):
         return qn
     return _ImportMapWalk(import_mapping, function_registry, python_stars).follow(qn)[0]
 
@@ -180,26 +184,45 @@ class _ImportMapWalk:
         current = qn
         entered: list[str] = []
         cut = False
-        while current and current not in self._registry and cs.SEPARATOR_DOT in current:
+        while current and cs.SEPARATOR_DOT in current:
             if current in self._settled:
                 current = self._settled[current]
+                break
+            registered = current in self._registry
+            if registered and not self._python_may_rebind(current):
                 break
             if current in self._path:
                 cut = True
                 break
             self._path.add(current)
             entered.append(current)
-            following, star_cut = self._step(current)
-            cut = cut or star_cut
+            following, step_cut = self._step(current)
+            cut |= step_cut
             if not following or following == current:
+                if registered:
+                    self._shadowed.discard(current)
                 break
             current = following
+        self._leave(entered, current, cut)
+        return current, cut
+
+    def _python_may_rebind(self, definition_qn: str) -> bool:
+        """Whether the definition's module is one whose last bindings are
+        known: a later import may have taken the name from it."""
+        stars = self._python_stars
+        if stars is None or stars.runtime_exports is None:
+            return False
+        module_qn = definition_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        return stars.runtime_exports.get(module_qn) is not None
+
+    def _leave(self, entered: list[str], current: str, cut: bool) -> None:
+        """Take the names one walk entered off the path, settled unless a
+        cycle cut it."""
         self._path.difference_update(entered)
         if current in self._shadowed:
             self._shadowed.update(entered)
         if not cut:
             self._settled.update(dict.fromkeys(entered, current))
-        return current, cut
 
     def _step(self, current: str) -> tuple[str | None, bool]:
         module_qn, _, name = current.rpartition(cs.SEPARATOR_DOT)
@@ -421,7 +444,10 @@ class _ImportMapWalk:
         return None, branch_cut
 
 
-_MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.LEAN}
+_MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {
+    cs.SupportedLanguage.LEAN,
+    cs.SupportedLanguage.LUA,
+}
 
 
 def mark_js_ts_module_private(
@@ -434,7 +460,8 @@ def mark_js_ts_module_private(
     # in follow_reexports must tell a private declaration from an exported
     # one; the flag the node already carries is recorded where it can ask.
     # A Lean `private` declaration is likewise its own file's alone, which
-    # a name written in another file must not resolve to (issue #3838).
+    # a name written in another file must not resolve to (issue #3838). And a
+    # Lua chunk hands `require` only the value it returns.
     if language in _MODULE_PRIVATE_LANGUAGES and not is_exported:
         function_registry.mark_module_private(qualified_name)
 
@@ -511,42 +538,146 @@ class FunctionCapturesResult(NamedTuple):
     captures: dict[str, list[ASTNode]]
 
 
+def local_write_spans(
+    declarations: Sequence[tuple[int, int, str | None]],
+    write: ASTNode,
+    limit: int,
+    typed: str | None,
+) -> Iterator[tuple[int, int, str | None]]:
+    """Where an assignment to a Java or JS/TS local can reach a read.
+
+    Stop a definite write at the end of its branch. Skip the sibling arm
+    entirely and mark each subsequent join as uncertain until a later
+    unconditional assignment or the end of the owning scope (#3647).
+    """
+    if typed is None:
+        return
+    owners = [
+        (start, end)
+        for start, end, _ in declarations
+        if start <= write.start_byte < end
+    ]
+    if not owners:
+        return
+    _, end = min(owners, key=lambda span: span[1] - span[0])
+    for start, stop, certain in write_reach(write, min(end, limit)):
+        yield start, stop, typed if certain else cs.UNTYPED_SPAN_BINDING
+
+
+_SHORT_CIRCUIT_OPERATORS = frozenset({"&&", "||", "??", "&&=", "||=", "??="})
+_ZERO_OR_MORE_LOOP_TYPES = frozenset(
+    {
+        cs.TS_JS_WHILE_STATEMENT,
+        cs.TS_JS_FOR_IN_STATEMENT,
+        cs.TS_ENHANCED_FOR_STATEMENT,
+    }
+)
+_SWITCH_BODY_TYPES = frozenset({cs.TS_JS_SWITCH_BODY, cs.TS_JAVA_SWITCH_BLOCK})
+_CASE_TERMINATORS = frozenset(
+    {
+        "break_statement",
+        "return_statement",
+        "throw_statement",
+        "continue_statement",
+    }
+)
+_BLOCK_TYPES = frozenset({"statement_block", "block"})
+
+
+def _switch_case_falls_through(case_node: ASTNode) -> bool:
+    """Whether execution can fall through the end of `case_node` into the next case."""
+    if case_node.type == "switch_rule":
+        return False
+    current = case_node
+    while True:
+        statements = [
+            child
+            for child in current.named_children
+            if child.type not in ("comment", "line_comment", "block_comment")
+        ]
+        if not statements:
+            return True
+        last = statements[-1]
+        if last.type in _BLOCK_TYPES:
+            current = last
+            continue
+        return last.type not in _CASE_TERMINATORS
+
+
+def _is_short_circuit_right(current: ASTNode, parent: ASTNode) -> bool:
+    if parent.type not in (
+        cs.TS_BINARY_EXPRESSION,
+        cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
+    ):
+        return False
+    operator = safe_decode_text(parent.child_by_field_name(cs.FIELD_OPERATOR))
+    return (
+        operator in _SHORT_CIRCUIT_OPERATORS
+        and current == parent.child_by_field_name(cs.FIELD_RIGHT)
+    )
+
+
+def _skipped_write_join(current: ASTNode, parent: ASTNode) -> int | None:
+    """Byte offset where a potentially skipped write becomes uncertain, or None."""
+    ptype = parent.type
+    if ptype in (
+        cs.TS_JS_IF_STATEMENT,
+        cs.TS_JS_TERNARY_EXPRESSION,
+    ) and current != parent.child_by_field_name(cs.TS_FIELD_CONDITION):
+        return parent.end_byte
+    if ptype in _SWITCH_BODY_TYPES:
+        return (
+            current.end_byte if _switch_case_falls_through(current) else parent.end_byte
+        )
+    if _is_short_circuit_right(current, parent):
+        return parent.end_byte
+    if ptype in _ZERO_OR_MORE_LOOP_TYPES and current == parent.child_by_field_name(
+        cs.FIELD_BODY
+    ):
+        return parent.end_byte
+    if ptype == cs.TS_JS_FOR_STATEMENT and current in (
+        parent.child_by_field_name(cs.FIELD_BODY),
+        parent.child_by_field_name("increment"),
+        parent.child_by_field_name("update"),
+    ):
+        return current.end_byte
+    if ptype == cs.TS_JS_TRY_STATEMENT and current.type == cs.TS_JS_CATCH_CLAUSE:
+        return current.end_byte
+    return None
+
+
+def write_reach(write: ASTNode, end: int) -> Iterator[tuple[int, int, bool]]:
+    """Yield intervals after a write and whether reaching them implies the write ran."""
+    start = write.end_byte
+    certain = True
+    current = write
+    while (parent := current.parent) is not None and parent.end_byte <= end:
+        if (join := _skipped_write_join(current, parent)) is not None:
+            if start < current.end_byte:
+                yield start, current.end_byte, certain
+            start = join
+            certain = False
+        current = parent
+    if start < end:
+        yield start, end, certain
+
+
 def conflicting_declaration_spans(
     name: str,
-    declarations: Sequence[tuple[int, int, str | None]],
-    assignments: Sequence[tuple[int, int, str | None]] = (),
+    spans: Sequence[tuple[int, int, str | None]],
+    *,
+    include_uncertain: bool = False,
 ) -> list[SpanBinding]:
-    """Span bindings for the declarations of one local name, each `(start,
-    end, type)` over the part of the body where the name reads it, when they
-    give the name two types or more (issue #3332).
+    """Overlay conflicting declarations and writes on the flat type map.
 
-    The flat per-function map holds one of those types for the whole body,
-    so it is wrong wherever another declaration is in scope; each
-    declaration's span then carries its own type, untyped where it has
-    none. Where they agree, or only one has a type, the flat map's type
-    stands: an untyped inner `x, err := f()` under a typed `var err error`
-    is far likelier the same type than a reason to drop it.
-
-    `assignments` are `(site, function end, type)` for each `name =
-    value`: the variable it assigns (the narrowest declaration holding the
-    site) holds that type from the site to the end of its scope. So `Shape s
-    = new Circle(); s = new Square(); s.area()` calls Square's, as the flat
-    map has it, and of two assignments the later one's span is the
-    narrower, so it wins. An assignment with no type it can read changes
-    nothing, as in the flat map. One written in a nested function holds no
-    further than that function's end: `later(() => { s = new B(); s.m();
-    })` calls B's inside the callback, which may run later or never, and
-    says nothing about the `s` the line after it reads.
+    When just one type is known, keep it. An untyped inner `x, err := f()`
+    under a typed `var err error` is likely the same type. An explicit
+    uncertain join, in contrast, must hide the flat map's last write.
     """
-    spans = list(declarations)
-    for site, function_end, type_name in assignments:
-        owners = [
-            (start, end) for start, end, _type in declarations if start <= site < end
-        ]
-        if owners and type_name:
-            _start, end = min(owners, key=lambda span: span[1] - span[0])
-            spans.append((site, min(end, function_end), type_name))
-    if len({type_name for _start, _end, type_name in spans if type_name}) < 2:
+    types = {typed for _, _, typed in spans if typed is not None}
+    if not include_uncertain:
+        types.discard(cs.UNTYPED_SPAN_BINDING)
+    if len(types) < 2:
         return []
     return [
         (start, end, name, type_name or cs.UNTYPED_SPAN_BINDING)
@@ -779,18 +910,8 @@ def member_call_name(node: Node) -> Node | None:
         func = func.child_by_field_name(cs.FIELD_FUNCTION)
     if func is None:
         return None
-    if func.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+    if func.type in cs.CSHARP_MEMBER_READS:
         return func.child_by_field_name(cs.FIELD_NAME)
-    if func.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
-        binding = next(
-            (
-                c
-                for c in func.children
-                if c.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION
-            ),
-            None,
-        )
-        return binding.child_by_field_name(cs.FIELD_NAME) if binding else None
     for field in _MEMBER_NAME_FIELDS:
         if (member := func.child_by_field_name(field)) is not None:
             return member
@@ -860,14 +981,54 @@ def get_query_cursor(query: Query) -> QueryCursor:
     return QueryCursor(query)
 
 
-def safe_decode_with_fallback(node: ASTNode | None, fallback: str = "") -> str:
+def safe_decode_with_fallback(
+    node: ASTNode | TreeSitterNodeProtocol | None, fallback: str = ""
+) -> str:
     return result if (result := safe_decode_text(node)) is not None else fallback
+
+
+def syntax_faults(root: Node) -> list[tuple[int, int]]:
+    """The row span of every ERROR and MISSING node: the count ranks retries
+    of a recovery, the rows tie a leftover fault to what caused it."""
+    faults: list[tuple[int, int]] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == cs.TS_ERROR or node.is_missing:
+            faults.append((node.start_point[0], node.end_point[0]))
+        if node.has_error:
+            stack.extend(node.children)
+    return faults
 
 
 def contains_node(parent: ASTNode, target: ASTNode) -> bool:
     return parent == target or any(
         contains_node(child, target) for child in parent.children
     )
+
+
+class NameBinding(NamedTuple):
+    """Where a local declaration says what a name is: a value, or a function
+    of that name declared nearer than one."""
+
+    start: int
+    end: int
+    is_value: bool = True
+
+
+type NameBindings = dict[str, list[NameBinding]]
+
+
+def names_a_value(bindings: NameBindings, name: str, at: int) -> bool:
+    """Whether `name` read at byte `at` is a local value.
+
+    The nearest declaration decides, and of two in one scope the later
+    starts later. A block's own function hides the parameter whose scope
+    starts where the block does.
+    """
+    covering = [b for b in bindings.get(name, ()) if b.start <= at < b.end]
+    nearest = max(covering, key=lambda b: (b.start, not b.is_value), default=None)
+    return nearest is not None and nearest.is_value
 
 
 def unparenthesized(node: Node | None) -> Node | None:
@@ -1809,12 +1970,24 @@ def _method_end_line(node: ASTNode, language: cs.SupportedLanguage | None) -> in
         from .dart import dart_definition_end_point
 
         return dart_definition_end_point(node)[0] + 1
-    return node.end_point[0] + 1
+    return _method_extent(node, language).end_point[0] + 1
+
+
+def _method_extent(node: ASTNode, language: cs.SupportedLanguage | None) -> ASTNode:
+    """The node that holds all of the method's code."""
+    if language == cs.SupportedLanguage.SYSTEMVERILOG and node.type in cs.SV_HEADERS:
+        # A header stands for its design unit, whose code comes after it.
+        return node.parent or node
+    return node
 
 
 def _resolve_method_name(
     method_node: ASTNode, language: cs.SupportedLanguage, skip_cpp_artifact_check: bool
 ) -> str | None:
+    if language == cs.SupportedLanguage.SYSTEMVERILOG:
+        from ..language_spec import systemverilog_name
+
+        return systemverilog_name(method_node)
     if language == cs.SupportedLanguage.CPP:
         from .cpp import utils as cpp_utils
 
@@ -1823,11 +1996,13 @@ def _resolve_method_name(
         # the shape check alone is decisive here. skip_cpp_artifact_check: the
         # orphan-ctor flush already ran the class-registry tiebreak (a zero-param
         # orphan ctor SHARES the artifact shape and must not be re-dropped here).
-        if not skip_cpp_artifact_check and cpp_utils.is_macro_invocation_artifact(
-            method_node
-        ):
-            return None
-        return cpp_utils.extract_function_name(method_node) or None
+        artifact = (
+            not skip_cpp_artifact_check
+            and cpp_utils.is_macro_invocation_artifact(method_node)
+        )
+        return (
+            None if artifact else cpp_utils.extract_function_name(method_node) or None
+        )
     if language == cs.SupportedLanguage.CSHARP:
         # Operators expose no `name` field (they would be dropped) and a
         # destructor's `name` field collides with the constructor; synthesize
@@ -1849,23 +2024,12 @@ def _resolve_method_name(
             method_node
         ):
             return bound
-    if (method_name_node := method_node.child_by_field_name(cs.FIELD_NAME)) is None:
-        return None
-    if (text := method_name_node.text) is None:
-        return None
-    return text.decode(cs.ENCODING_UTF8)
+    return safe_decode_text(method_node.child_by_field_name(cs.FIELD_NAME))
 
 
-def _method_start_point(
-    method_node: ASTNode, language: cs.SupportedLanguage
-) -> tuple[int, int]:
-    if language == cs.SupportedLanguage.CSHARP:
-        # Skip a leading `#if [Attr] #endif` directive so the start line is the
-        # conditional attribute, not the `#if` line (matches Roslyn's span).
-        from .csharp import utils as csharp_utils
-
-        return csharp_utils.definition_start_point(method_node)
-    return method_node.start_point[0] + 1, method_node.start_point[1]
+def definition_start_point(node: ASTNode) -> tuple[int, int]:
+    """The 1-based line and 0-based column a declaration starts at."""
+    return node.start_point[0] + 1, node.start_point[1]
 
 
 def _method_is_property(
@@ -2039,10 +2203,12 @@ def _register_method_qn(
     # TypeScript keeps a type and a same-named value as two nodes (#2520).
     kind = NodeType.METHOD if language in cs.JS_TS_LANGUAGES else None
     # A Go method's natural qn is its receiver type's, which each build file
-    # declaring the method again shares (#3360 review).
+    # declaring the method again shares (#3360 review). A Rust one's is the
+    # type its impl block names, wherever the block is written (#3170).
     origin = (
         str(file_path)
-        if language == cs.SupportedLanguage.GO and file_path is not None
+        if language in (cs.SupportedLanguage.GO, cs.SupportedLanguage.RUST)
+        and file_path is not None
         else None
     )
     registered = function_registry.register_unique_qn(
@@ -2092,6 +2258,16 @@ def _go_chain_return_props(method_node: ASTNode) -> PropertyDict:
     return {}
 
 
+def dart_chain_return_props(node: ASTNode) -> PropertyDict:
+    """The class a Dart call continues on, stored for the same reason."""
+    # Local import, like type_facts': the Dart helpers import this module.
+    from .dart.utils import dart_return_type_name
+
+    if chain := dart_return_type_name(node):
+        return {cs.KEY_CHAIN_RETURN_TYPE: chain}
+    return {}
+
+
 def _method_positional_params_props(
     method_node: ASTNode, language: cs.SupportedLanguage
 ) -> PropertyDict:
@@ -2135,6 +2311,8 @@ def _language_method_props(
             return {cs.KEY_IS_PROGRAM_MAIN: True}
     if language == cs.SupportedLanguage.GO:
         return _go_chain_return_props(method_node)
+    if language == cs.SupportedLanguage.DART:
+        return dart_chain_return_props(method_node)
     return {}
 
 
@@ -2165,8 +2343,39 @@ def _mark_registered_method(
         function_registry.mark_abstract(method_qn)
 
 
-def ingest_method(
+def _route_decorators(
+    decorators: PropertyValue, language: cs.SupportedLanguage
+) -> PropertyValue:
+    if language not in cs.JS_TS_LANGUAGES or not isinstance(decorators, list):
+        return decorators
+    # NestJS decorators need the class prefix, applied by controller_routes.
+    return [
+        d
+        for d in decorators
+        if not (isinstance(d, str) and d.startswith(NEST_DECORATORS))
+    ]
+
+
+def _method_modifiers(
     method_node: ASTNode,
+    language: cs.SupportedLanguage | None,
+    lang_queries: LanguageQueries | None,
+) -> tuple[list[str], list[str]]:
+    modifiers, decorators = (
+        extract_modifiers_and_decorators(method_node, lang_queries)
+        if lang_queries
+        else ([], [])
+    )
+    if (
+        language == cs.SupportedLanguage.DART
+        and method_node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES
+    ):
+        modifiers.append(cs.KEYWORD_CONSTRUCTOR)
+    return modifiers, decorators
+
+
+def ingest_method(
+    method_node: ASTNode,  # NOSONAR
     container_qn: str,
     container_type: cs.NodeLabel,
     ingestor: IngestorProtocol,
@@ -2186,7 +2395,9 @@ def ingest_method(
     pending_endpoints: list | None = None,
     type_fact_sink: list | None = None,
     parameter_type_sink: list | None = None,
+    generator: str | None = None,
     member_aliases: tuple[str, ...] = (),
+    property_sink: list[tuple[str, str, list[str], PropertyDict]] | None = None,
 ) -> str | None:
     # Returns the registered method qn (post register_unique_qn, so with any
     # @line dedup suffix) so a caller can wire further edges to the exact node,
@@ -2195,7 +2406,7 @@ def ingest_method(
     method_name = _resolve_method_name(method_node, language, skip_cpp_artifact_check)
     if method_name is None:
         return None
-    method_start_line, method_start_col = _method_start_point(method_node, language)
+    method_start_line, method_start_col = definition_start_point(method_node)
 
     # Every language's method branch converges here, so this is the one place
     # that sees a method name whatever route produced it (issue #1810). The
@@ -2213,18 +2424,7 @@ def ingest_method(
         file_path,
     )
 
-    decorators = []
-    modifiers = []
-    if lang_queries:
-        modifiers, decorators = extract_modifiers_and_decorators(
-            method_node, lang_queries
-        )
-
-    if (
-        language == cs.SupportedLanguage.DART
-        and method_node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES
-    ):
-        modifiers.append(cs.KEYWORD_CONSTRUCTOR)
+    modifiers, decorators = _method_modifiers(method_node, language, lang_queries)
 
     # Local import breaks the export_detection -> cpp.utils -> utils cycle.
     from . import export_detection
@@ -2269,10 +2469,21 @@ def ingest_method(
         method_path if isinstance(method_path, str) else None,
     )
     method_props.update(fingerprint_props(method_node))
-    method_props.update(anchor_hash_props(method_node, decorators))
+    method_props.update(
+        anchor_hash_props(_method_extent(method_node, language), decorators)
+    )
     method_props.update(decorated_start_props(method_node))
 
-    is_property = _method_is_property(method_node, language, decorators)
+    if (
+        language == cs.SupportedLanguage.PYTHON
+        and decorators
+        and module_qn
+        and property_sink is not None
+    ):
+        property_sink.append((module_qn, method_qn, decorators, method_props))
+        is_property = False
+    else:
+        is_property = _method_is_property(method_node, language, decorators)
     if is_property:
         method_props[cs.KEY_IS_PROPERTY] = True
     _record_member_aliases(
@@ -2290,6 +2501,9 @@ def ingest_method(
     )
 
     logger.debug(logs.METHOD_FOUND.format(name=method_name, qn=method_qn))
+    if generator:
+        method_props[cs.KEY_GENERATED] = True
+        method_props[cs.KEY_GENERATOR] = generator
     ingestor.ensure_node_batch(cs.NodeLabel.METHOD, method_props)
     # AFTER the Method node is queued: a batch flush writes nodes before
     # relationships, and a HAS_PARAMETER whose owner is still pending would
@@ -2312,7 +2526,7 @@ def ingest_method(
         ingestor,
         pending_endpoints,
         method_qn,
-        method_props.get(cs.KEY_DECORATORS),
+        _route_decorators(method_props.get(cs.KEY_DECORATORS), language),
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD
@@ -2749,3 +2963,23 @@ def method_signature_arity(method_name: str) -> int | None:
         elif ch == "," and depth == 0:
             count += 1
     return count
+
+
+def nearest_qns(qns: set[str], anchor: str) -> set[str]:
+    """Those of `qns` that share the longest path with `anchor`.
+
+    Two projects of a repository may each declare the name; the one with the
+    longest common prefix is in the same project.
+    """
+    if len(qns) < 2:
+        return qns
+    parts = anchor.split(cs.SEPARATOR_DOT)
+    shared = {qn: _shared_segments(parts, qn) for qn in qns}
+    best = max(shared.values())
+    return {qn for qn, depth in shared.items() if depth == best}
+
+
+def _shared_segments(parts: list[str], qn: str) -> int:
+    theirs = qn.split(cs.SEPARATOR_DOT)
+    pairs = zip(parts, theirs, strict=False)
+    return sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], pairs))

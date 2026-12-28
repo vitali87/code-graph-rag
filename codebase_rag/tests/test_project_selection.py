@@ -420,9 +420,7 @@ async def test_mcp_scoping_unchanged(
         }
 
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        registry = MCPToolsRegistry(
-            project_root=str(checkout), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        registry = MCPToolsRegistry(project_root=str(checkout), ingestor=ingestor)
         assert await registry.resolve("f") == []
         assert _prefixes() == {f"{click_project}{cs.SEPARATOR_DOT}"}
 

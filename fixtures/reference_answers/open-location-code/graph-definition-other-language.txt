@@ -1,0 +1,22 @@
+$ cgr -q graph definition open-location-code.plpgsql.pluscode_functions.public.pluscode_encode --project open-location-code --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [
+    "DEFAULT",
+    "COST",
+    "IMMUTABLE"
+  ],
+  "docstring": null,
+  "end_line": 480,
+  "found": true,
+  "label": "Function",
+  "name": "pluscode_encode",
+  "name_line": 462,
+  "path": "plpgsql/pluscode_functions.sql",
+  "qualified_name": "open-location-code.plpgsql.pluscode_functions.public.pluscode_encode",
+  "source": "CREATE OR REPLACE FUNCTION public.pluscode_encode(\n    latitude numeric,\n    longitude numeric,\n    codeLength int DEFAULT 10)\nRETURNS text\n    LANGUAGE 'plpgsql'\n    COST 100\n    IMMUTABLE\nAS $BODY$\nDECLARE\n    latVal decimal := 0;\n    lngVal decimal := 0;\nBEGIN\n    latVal := pluscode_latitudeToInteger(latitude);\n    lngVal := pluscode_longitudeToInteger(longitude);\n\n    RETURN pluscode_encodeIntegers(latVal, lngVal, codeLength);\nEND;\n$BODY$;",
+  "start_col": 0,
+  "start_line": 462
+}
+--- stderr

@@ -298,6 +298,32 @@ impl Owners {
     }
 }
 
+/// The type checker's positions as the index names them.
+struct Compared<'a> {
+    types: HashSet<&'a str>,
+    /// Each (type, interface) pair across two modules it refused.
+    refuted: HashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Compared<'a> {
+    fn new(index: &'a ProjectIndex, facts: &Facts) -> Self {
+        let named = |position: &Position| {
+            let found = index.type_locations.get(position);
+            found.map(|(qn, _)| qn.as_str())
+        };
+        Compared {
+            types: facts.compared.iter().filter_map(named).collect(),
+            refuted: facts
+                .refuted
+                .iter()
+                .filter_map(|(implementer, interface)| {
+                    Some((named(implementer)?, named(interface)?))
+                })
+                .collect(),
+        }
+    }
+}
+
 struct Linker<'a> {
     index: &'a ProjectIndex,
     root: &'a Path,
@@ -547,12 +573,7 @@ impl<'a> Linker<'a> {
     fn interfaces(&mut self, facts: &Facts, proven: Vec<(String, String)>) {
         let index = self.index;
         let proven: HashSet<(String, String)> = proven.into_iter().collect();
-        let compared: HashSet<&str> = facts
-            .compared
-            .iter()
-            .filter_map(|position| index.type_locations.get(position))
-            .map(|(qn, _)| qn.as_str())
-            .collect();
+        let compared = Compared::new(index, facts);
         self.record_shadows();
         let embeds = self.resolve_embeds();
         let mut owners = self.owners();
@@ -936,7 +957,7 @@ impl<'a> Linker<'a> {
         &mut self,
         pairs: &mut PairBuilds<'_>,
         facts: &Facts,
-        compared: &HashSet<&str>,
+        compared: &Compared<'_>,
         covered: &[Covered<'_>],
     ) -> Vec<(String, String)> {
         let full = pairs.sets;
@@ -1008,7 +1029,7 @@ impl<'a> Linker<'a> {
         &mut self,
         pairs: &PairBuilds<'_>,
         facts: &Facts,
-        compared: &HashSet<&str>,
+        compared: &Compared<'_>,
         per_build: &HashSet<&str>,
         type_qn: &str,
         interface_qn: &str,
@@ -1020,8 +1041,8 @@ impl<'a> Linker<'a> {
             return false;
         };
         let checked = &facts.checked_files;
-        if !compared.contains(type_qn)
-            || !compared.contains(interface_qn)
+        if !compared.types.contains(type_qn)
+            || !compared.types.contains(interface_qn)
             || !checked.contains(&decl.file)
         {
             return false;
@@ -1043,13 +1064,7 @@ impl<'a> Linker<'a> {
                 return false;
             }
         }
-        let located = |position| {
-            let found = self.index.type_locations.get(position);
-            found.map(|(qn, _)| qn.as_str())
-        };
-        if facts.refuted.iter().any(|(implementer, interface)| {
-            located(implementer) == Some(type_qn) && located(interface) == Some(interface_qn)
-        }) {
+        if compared.refuted.contains(&(type_qn, interface_qn)) {
             return true;
         }
         let type_root = self.package_root(pairs.owners.packages.get(type_qn).map(String::as_str));

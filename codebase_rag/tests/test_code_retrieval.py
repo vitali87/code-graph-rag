@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
-from codebase_rag.schemas import CodeSnippet
-from codebase_rag.tools.code_retrieval import CodeRetriever, create_code_retrieval_tool
+from codebase_rag.tools.code_retrieval import CodeRetriever
 
 
 @pytest.mark.asyncio
@@ -92,24 +91,3 @@ async def test_find_code_snippet_rejects_invalid_ranges_and_root_escape(
         assert res.source_code == ""
         assert res.error_message is not None
         assert "missing location data" in res.error_message
-
-
-@pytest.mark.asyncio
-async def test_create_code_retrieval_tool_wiring() -> None:
-    mock_retriever = MagicMock(spec=CodeRetriever)
-    mock_retriever.find_code_snippet = AsyncMock(
-        return_value=CodeSnippet(
-            qualified_name="test.func",
-            source_code="def func(): pass",
-            file_path="test.py",
-            line_start=1,
-            line_end=1,
-        )
-    )
-    tool = create_code_retrieval_tool(mock_retriever)
-    assert tool is not None
-    assert tool.description is not None
-    assert "qualified name" in tool.description.lower()
-    result = await tool.function("test.func")
-    mock_retriever.find_code_snippet.assert_called_once_with("test.func")
-    assert result.qualified_name == "test.func"

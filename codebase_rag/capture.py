@@ -27,6 +27,13 @@ class CaptureSelection:
         return label in self.enabled_node_labels
 
     @property
+    def topics_enabled(self) -> bool:
+        return (
+            cs.RelationshipType.PUBLISHES_TO in self.enabled_rels
+            or cs.RelationshipType.CONSUMES_FROM in self.enabled_rels
+        )
+
+    @property
     def io_enabled(self) -> bool:
         return (
             cs.RelationshipType.READS_FROM in self.enabled_rels
@@ -163,6 +170,13 @@ def split_spec(spec: str) -> list[str]:
     if token:
         out.append(token)
     return out
+
+
+def recorded_capture(names: list[str]) -> CaptureSelection:
+    """Restore the exact recorded set, including an intentionally empty one."""
+    return _selection_for(
+        frozenset(rel for rel in cs.RelationshipType if rel.value in names)
+    )
 
 
 def default_capture() -> CaptureSelection:

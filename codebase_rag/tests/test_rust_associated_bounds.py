@@ -232,3 +232,156 @@ macro_rules! width { () => { Self::width() }; }
     assert _calls(mock_ingestor, "lib.primitive") == {("lib.u8.width", "exact")}
     assert _calls(mock_ingestor, "lib.explicit") == {("lib.One.default", "exact")}
     assert not _calls(mock_ingestor, "lib.width")
+
+
+def test_a_bound_means_what_it_does_in_the_signature(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        {
+            "Cargo.toml": CRATE["Cargo.toml"],
+            "src/lib.rs": """pub mod other;
+pub trait A { fn run(); }
+pub fn shadowed<T: A>() { use crate::other::A; T::run(); }
+pub fn written<T>() where i32: crate::other::A {
+    use crate::other::A;
+    <i32 as A>::run();
+}
+""",
+            "src/other.rs": """pub trait A { fn run(); }
+impl A for i32 { fn run() {} }
+""",
+        },
+    )
+    run_updater(temp_repo, mock_ingestor)
+    assert _calls(mock_ingestor, "lib.shadowed") == {("src.lib.A.run", "exact")}
+    assert _calls(mock_ingestor, "lib.written") == {("src.other.i32.run", "exact")}
+
+
+def test_qualified_self_is_the_type_the_block_names(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        {
+            "Cargo.toml": CRATE["Cargo.toml"],
+            "src/lib.rs": """pub mod model;
+pub mod imp;
+pub trait Tr { fn run() {} fn twice() { <Self as Tr>::run(); } }
+""",
+            "src/model.rs": "pub struct Thing;",
+            "src/imp.rs": """use crate::model::Thing;
+use crate::Tr;
+impl Tr for Thing { fn run() {} }
+impl Thing { pub fn go() { <Self as Tr>::run(); } }
+""",
+        },
+    )
+    run_updater(temp_repo, mock_ingestor)
+    assert _calls(mock_ingestor, "Thing.go") == {("src.imp.Thing.run", "exact")}
+    assert _calls(mock_ingestor, "Tr.twice") == {("src.lib.Tr.run", "exact")}
+
+
+def test_arrays_and_tuples_reach_their_own_impl(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        {
+            "lib.rs": """pub struct One;
+pub struct Two;
+pub trait Value { fn width() -> usize; }
+impl Value for (u8,) { fn width() -> usize { 1 } }
+impl Value for [u8; 4] { fn width() -> usize { 4 } }
+impl<'a, T, U> Value for (T, U) { fn width() -> usize { 2 } }
+impl<const N: usize> Value for [One; N] { fn width() -> usize { N } }
+impl<T> Value for (T, T, One) { fn width() -> usize { 3 } }
+pub fn single() -> usize { <(u8,) as Value>::width() }
+pub fn array() -> usize { <[u8; 4] as Value>::width() }
+pub fn pair() -> usize { <([One; 2], (u8, Two)) as Value>::width() }
+pub fn sized() -> usize { <[One; 9] as Value>::width() }
+pub fn same() -> usize { <(Two, Two, One) as Value>::width() }
+pub fn other() -> usize { <[Two; 9] as Value>::width() }
+"""
+        },
+    )
+    run_updater(temp_repo, mock_ingestor)
+    for caller, owner in (
+        ("single", "(u8,)"),
+        ("array", "[u8; 4]"),
+        ("pair", "(T, U)"),
+        ("sized", "[One; N]"),
+        ("same", "(T, T, One)"),
+        ("other", "Value"),
+    ):
+        assert _calls(mock_ingestor, f"lib.{caller}") == {
+            (f"lib.{owner}.width", "exact")
+        }
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_cold_caller_edit_keeps_an_impl_beside_its_type(
+    tmp_path: Path, scoped: bool
+) -> None:
+    root = tmp_path / "bound"
+    source = """mod model;
+use model::{Shape, Square};
+pub fn width() -> usize { <Square as Shape>::width() }
+pub fn height() -> usize { <Square as Shape>::height() }
+"""
+    _write(
+        root,
+        {
+            "Cargo.toml": CRATE["Cargo.toml"],
+            "src/lib.rs": source,
+            "src/model.rs": """pub trait Shape { fn width() -> usize; fn height() -> usize; }
+pub struct Square;
+impl Square { pub fn width() -> usize { 3 } }
+impl Shape for Square { fn width() -> usize { 1 } fn height() -> usize { 2 } }
+""",
+        },
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    caller = root / "src/lib.rs"
+
+    def sync(force: bool) -> set[tuple[str, str]]:
+        updater = GraphUpdater(
+            ingestor=store, repo_path=root, parsers=parsers, queries=queries
+        )
+        if force or not scoped:
+            if not force:
+                force_mtime_after_cache(root, caller)
+            updater.run(force=force)
+        else:
+            updater.reingest([caller])
+        return {
+            (str(src).rpartition(".")[2], str(dst).removeprefix("bound.src.model."))
+            for _, src, kind, _, dst in store.edges
+            if kind == cs.RelationshipType.CALLS
+        }
+
+    original = sync(True)
+    assert original == {("width", "Square.width@4"), ("height", "Square.height")}
+    caller.write_text(source + "// caller changed\n", encoding="utf-8")
+    assert sync(False) == original
+
+
+def test_a_where_clause_on_a_concrete_type_leaves_it_that_type(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        {
+            "Cargo.toml": '[package]\nname = "signal"\nversion = "0.1.0"\n',
+            "src/lib.rs": "mod unix;\nmod registry;\n",
+            "src/unix.rs": "pub struct Extra {}\n"
+            "impl Extra { pub fn new() -> Self { Extra {} } }\n",
+            "src/registry.rs": "use crate::unix::Extra;\n"
+            "fn init() where Extra: Send + Sync { Extra::new(); }\n",
+        },
+    )
+    run_updater(temp_repo, mock_ingestor)
+
+    assert _calls(mock_ingestor, "registry.init") == {("src.unix.Extra.new", "exact")}

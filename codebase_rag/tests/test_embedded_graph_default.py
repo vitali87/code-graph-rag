@@ -253,7 +253,6 @@ def test_doctor_does_not_require_docker_for_the_embedded_graph(
         raise AssertionError("docker was checked")
 
     monkeypatch.setattr(HealthChecker, "check_docker", docker_missing)
-    monkeypatch.setattr(HealthChecker, "check_model_roles", lambda self: [])
     monkeypatch.setattr(
         HealthChecker, "check_external_tool", lambda self, name, cmd=None: _PASS
     )

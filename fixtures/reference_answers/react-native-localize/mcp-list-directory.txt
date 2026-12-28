@@ -1,0 +1,11 @@
+> tools/call list_directory {"directory_path": "src"}
+isError: false
+--- text
+constants.ts
+extras
+index.ts
+module.native.ts
+module.ts
+specs
+types.ts
+utils.ts

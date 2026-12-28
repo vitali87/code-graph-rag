@@ -14,11 +14,11 @@ use super::infer::{
     DeclaredTypes, SpanBinding, ValueType, UNTYPED,
 };
 use super::io::{flow_call_name, flow_calls, parameter_slots, site_key, IoCaller};
-use super::resolve::{Callee, Locals, Resolution, Resolver};
+use super::resolve::{Callee, Locals, Resolution, Resolver, EXTERNAL_RESULT};
 use super::view::{container_of_or_empty, last, View, DOT};
 use super::{Property, Row};
 use crate::engine::go::syntax::{
-    ARGUMENT_LIST, ASSIGNMENT_STATEMENT, BINARY_EXPRESSION, BLOCK, CALL_EXPRESSION, COMMA, COMMENT,
+    ARGUMENT_LIST, ASSIGNMENT_STATEMENT, BLOCK, CALL_EXPRESSION, COMMA, COMMENT,
     COMMUNICATION_CASE, COMPOSITE_LITERAL, DEFAULT_CASE, EXPRESSION_CASE, EXPRESSION_LIST,
     FIELD_ARGUMENTS, FIELD_BODY, FIELD_FIELD, FIELD_FUNCTION, FIELD_NAME, FIELD_OPERAND,
     FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RIGHT, FIELD_TYPE, FIELD_VALUE, FUNCTION_DECLARATION,
@@ -43,6 +43,13 @@ pub const KEY_ARG_COUNT: &str = "arg_count";
 pub const KEY_KWARG_NAMES: &str = "kwarg_names";
 pub const KEY_SPREAD_ARGS: &str = "spread_args";
 pub const KEY_RESOLUTION: &str = "resolution";
+pub const KEY_CANDIDATES: &str = "candidates";
+pub const KEY_HEURISTIC_KIND: &str = "heuristic_kind";
+pub const UNIQUE_NAME: &str = "unique_name";
+pub const RANKED: &str = "ranked";
+pub const BUILD_VARIANT: &str = "build_variant";
+pub const DISPATCH: &str = "dispatch";
+pub const REDIRECTED: &str = "redirected";
 pub const KEY_VIA_PARAM: &str = "via_param";
 const BUILTIN_PREFIX: &str = "builtin.";
 /// `cs.MAX_RECEIVER_CHAIN_HOPS` and `_CHAIN_SPINE_WALK_LIMIT`.
@@ -54,6 +61,15 @@ const BOUNDARIES: [&str; 4] = [
     METHOD_DECLARATION,
     TYPE_SPEC,
     TYPE_ALIAS,
+];
+/// The nodes whose values the reference passes read (`reference_holders`).
+const REFERENCE_HOLDERS: [&str; 6] = [
+    VAR_SPEC,
+    SHORT_VAR_DECLARATION,
+    ASSIGNMENT_STATEMENT,
+    RETURN_STATEMENT,
+    LITERAL_VALUE,
+    COMPOSITE_LITERAL,
 ];
 /// The blocks a type declared in a function is scoped to (`_GO_BLOCK_TYPES`).
 const BLOCK_TYPES: [&str; 5] = [
@@ -130,7 +146,8 @@ struct Caller<'t> {
     class_context: Option<String>,
     locals: Option<Locals>,
     spans: Vec<SpanBinding>,
-    type_arguments: HashMap<String, Vec<String>>,
+    /// The caller's own declarations, with where each is in scope.
+    bindings: Bindings<'t>,
     /// The caller's parameter names (`caller_params`).
     params: Vec<String>,
     /// `x := factory(...)` bindings, read at the first bare call left
@@ -410,8 +427,12 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
 
     // Edges.
 
-    fn set_site(&mut self, node: Option<Node<'_>>) {
-        self.site = node.map(site_properties);
+    /// The site of the edges written next. Reading it costs more than most
+    /// of the nodes around it, so it is set once there is an edge to write.
+    fn set_site(&mut self, node: Node<'_>) {
+        #[cfg(test)]
+        count_work("site", self.source);
+        self.site = Some(site_properties(node));
     }
 
     /// `_emit_rel`.
@@ -431,10 +452,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             .as_ref()
             .map(|site| site.0.clone())
             .unwrap_or_default();
-        properties.push((
-            KEY_RESOLUTION,
-            Property::Text(self.resolution.name().to_owned()),
-        ));
+        add_resolution(&mut properties, self.resolution);
         self.out.rows.push(Row {
             start: (caller.0, caller.1.to_owned()),
             rel_type,
@@ -483,7 +501,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             class_context: None,
             locals: None,
             spans: Vec::new(),
-            type_arguments: HashMap::new(),
+            bindings: Bindings::default(),
             params: Vec::new(),
             factory_aliases: None,
         };
@@ -540,7 +558,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             class_context,
             locals: None,
             spans: Vec::new(),
-            type_arguments: HashMap::new(),
+            bindings: Bindings::default(),
             params: Vec::new(),
             factory_aliases: None,
         }
@@ -613,18 +631,20 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         let saved_site = self.site.take();
         let saved_resolution = self.resolution;
         let label = if is_module { None } else { Some(caller.label) };
-        self.caller_types(&mut caller, is_module);
+        let bindings = local_bindings(caller.node, self.source);
+        self.caller_types(&mut caller, &bindings);
         // `_record_go_local_names`.
         if is_module {
             self.resolver.local_scopes.remove(&caller.qn);
         } else {
-            let scopes = binding_scopes(&local_bindings(caller.node, self.source));
+            let scopes = binding_scopes(&bindings);
             if scopes.is_empty() {
                 self.resolver.local_scopes.remove(&caller.qn);
             } else {
                 self.resolver.local_scopes.insert(caller.qn.clone(), scopes);
             }
         }
+        caller.bindings = bindings;
         // Where Python runs the I/O group's walks on the caller.
         if self.io {
             let listed = self.io_caller(&caller, label);
@@ -678,7 +698,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
     }
 
     /// `_caller_local_types`: the flat map and the span bindings.
-    fn caller_types(&mut self, caller: &mut Caller<'_>, _is_module: bool) {
+    fn caller_types(&mut self, caller: &mut Caller<'_>, bindings: &Bindings<'_>) {
         let mut locals = local_variable_types(caller.node, self.source);
         // `_resolve_go_qualified_locals`.
         for (_, type_name) in locals.iter_mut() {
@@ -699,7 +719,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 locals = merged;
             }
         }
-        caller.type_arguments = infer::type_arguments(caller.node, self.source);
         // `_enrich_go_call_locals`.
         let mut scopes: Option<HashMap<String, Vec<(usize, usize)>>> = None;
         for (name, segments, call_point) in call_var_bindings(caller.node, self.source) {
@@ -707,15 +726,15 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 continue;
             }
             if segments.len() == 2 && infer::get(&locals, &segments[0]).is_none_or(str::is_empty) {
-                let scopes = scopes.get_or_insert_with(|| {
-                    binding_scopes(&local_bindings(caller.node, self.source))
-                });
+                let scopes = scopes.get_or_insert_with(|| binding_scopes(bindings));
                 if infer::bound_at(scopes, &segments[0], call_point) {
                     continue;
                 }
             }
             let concrete = match segments.as_slice() {
-                [base, method] => self.specialized_result(caller, &locals, base, method),
+                [base, method] => {
+                    self.specialized_result(caller.node, bindings, base, method, call_point)
+                }
                 _ => None,
             };
             if let Some(return_type) = concrete.or_else(|| {
@@ -726,18 +745,17 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             }
         }
         // `_span_bindings`.
-        let bindings = local_bindings(caller.node, self.source);
         let module_qn = self.module_qn.clone();
         let spans = {
             let typer = SpanTyper {
                 resolver: &*self.resolver,
                 module_qn: &module_qn,
                 var_types: &locals,
-                bindings: &bindings,
+                bindings,
                 source: self.source,
                 declared: DeclaredTypes::default(),
             };
-            span_bindings(caller.node, &bindings, &typer, self.source)
+            span_bindings(caller.node, bindings, &typer, self.source)
         };
         caller.locals = Some(locals);
         caller.spans = spans;
@@ -755,23 +773,47 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             class_context: None,
             locals: None,
             spans: Vec::new(),
-            type_arguments: HashMap::new(),
+            bindings: Bindings::default(),
             params: Vec::new(),
             factory_aliases: None,
         };
-        self.composite_function_references(&caller, None);
-        self.composite_literal_instantiations(&caller, None);
-        self.assignment_references(&caller, None);
+        let holders = self.reference_holders(root);
+        self.composite_function_references(&caller, None, &holders);
+        self.composite_literal_instantiations(&caller, None, &holders);
+        self.assignment_references(&caller, None, &holders);
     }
 
     /// `_ingest_caller_references` for Go.
     fn caller_references(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        self.assignment_references(caller, label);
-        self.returned_references(caller, label);
+        let holders = self.reference_holders(caller.node);
+        self.assignment_references(caller, label, &holders);
+        self.returned_references(caller, label, &holders);
         if label.is_some() {
-            self.composite_function_references(caller, label);
-            self.composite_literal_instantiations(caller, label);
+            self.composite_function_references(caller, label, &holders);
+            self.composite_literal_instantiations(caller, label, &holders);
         }
+    }
+
+    /// The nodes the reference passes read, in a scope's own code: a nested
+    /// declaration's are its own. Each pass walks the scope in this order,
+    /// so the four of them share one walk.
+    fn reference_holders<'t>(&self, scope: Node<'t>) -> Vec<Node<'t>> {
+        #[cfg(test)]
+        count_work("scope", self.source);
+        let mut cursor = scope.walk();
+        let mut holders = Vec::new();
+        let mut stack: Vec<Node<'t>> = scope.children(&mut cursor).collect();
+        while let Some(node) = stack.pop() {
+            let kind = node.kind();
+            if BOUNDARIES.contains(&kind) {
+                continue;
+            }
+            if REFERENCE_HOLDERS.contains(&kind) {
+                holders.push(node);
+            }
+            stack.extend(node.children(&mut cursor));
+        }
+        holders
     }
 
     fn spec<'c>(&self, caller: &'c Caller<'_>, label: Option<Label>) -> (&'static str, &'c str) {
@@ -779,109 +821,89 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
     }
 
     /// `_ingest_assignment_function_references`.
-    fn assignment_references(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        let saved = (self.site.clone(), self.resolution);
-        let mut stack: Vec<Node<'_>> = children(caller.node);
-        while let Some(node) = stack.pop() {
-            self.set_site(Some(node));
-            if BOUNDARIES.contains(&node.kind()) {
-                continue;
-            }
+    fn assignment_references(
+        &mut self,
+        caller: &Caller<'_>,
+        label: Option<Label>,
+        holders: &[Node<'_>],
+    ) {
+        for node in holders {
             let rhs = match node.kind() {
-                VAR_SPEC => Some(FIELD_VALUE),
-                SHORT_VAR_DECLARATION | ASSIGNMENT_STATEMENT => Some(FIELD_RIGHT),
-                _ => None,
+                VAR_SPEC => FIELD_VALUE,
+                SHORT_VAR_DECLARATION | ASSIGNMENT_STATEMENT => FIELD_RIGHT,
+                _ => continue,
             };
-            if let Some(rhs) = rhs {
-                let right = field(node, rhs);
-                let values: Vec<Node<'_>> = match right {
-                    Some(right) if right.kind() == EXPRESSION_LIST => named_children(right),
-                    Some(right) => vec![right],
-                    None => Vec::new(),
-                };
-                for value in values {
-                    let value = peel_parens(value);
-                    if value.kind() == BINARY_EXPRESSION {
-                        continue;
-                    }
-                    if matches!(value.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
-                        self.callback_edge(caller, label, value);
-                    }
-                }
+            let values: Vec<Node<'_>> = match field(*node, rhs) {
+                Some(right) if right.kind() == EXPRESSION_LIST => named_children(right),
+                Some(right) => vec![right],
+                None => Vec::new(),
+            };
+            for value in values {
+                self.callback_edge(caller, label, peel_parens(value));
             }
-            stack.extend(children(node));
         }
-        (self.site, self.resolution) = saved;
     }
 
     /// `_ingest_returned_function_references`.
-    fn returned_references(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        let saved = (self.site.clone(), self.resolution);
-        let mut stack: Vec<Node<'_>> = children(caller.node);
-        while let Some(node) = stack.pop() {
-            self.set_site(Some(node));
-            if BOUNDARIES.contains(&node.kind()) {
+    fn returned_references(
+        &mut self,
+        caller: &Caller<'_>,
+        label: Option<Label>,
+        holders: &[Node<'_>],
+    ) {
+        for node in holders {
+            if node.kind() != RETURN_STATEMENT {
                 continue;
             }
-            if node.kind() == RETURN_STATEMENT {
-                for value in named_children(node) {
-                    for expanded in first_class_values(value) {
-                        self.callback_edge(caller, label, expanded);
-                    }
+            for value in named_children(*node) {
+                for expanded in first_class_values(value) {
+                    self.callback_edge(caller, label, expanded);
                 }
             }
-            stack.extend(children(node));
         }
-        (self.site, self.resolution) = saved;
     }
 
     /// `_ingest_go_composite_function_references`.
-    fn composite_function_references(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        let mut stack: Vec<Node<'_>> = children(caller.node);
-        while let Some(node) = stack.pop() {
-            self.set_site(Some(node));
-            if BOUNDARIES.contains(&node.kind()) {
+    fn composite_function_references(
+        &mut self,
+        caller: &Caller<'_>,
+        label: Option<Label>,
+        holders: &[Node<'_>],
+    ) {
+        for node in holders {
+            if node.kind() != LITERAL_VALUE {
                 continue;
             }
-            if node.kind() == LITERAL_VALUE {
-                for element in named_children(node) {
-                    self.set_site(Some(element));
-                    let Some(inner) = literal_element_inner(element) else {
-                        continue;
-                    };
-                    let saved = (self.site.clone(), self.resolution);
-                    self.set_site(Some(inner));
-                    // Resolved in its caller, whose local of the name makes
-                    // the package's function only a guess.
-                    if matches!(inner.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
-                        self.callback_edge_as(caller, label, inner, Some(&caller.qn));
-                    }
-                    (self.site, self.resolution) = saved;
-                }
+            for inner in named_children(*node)
+                .into_iter()
+                .filter_map(literal_element_inner)
+            {
+                // Resolved in its caller, whose local of the name makes
+                // the package's function only a guess.
+                self.callback_edge_as(caller, label, inner, Some(&caller.qn));
             }
-            stack.extend(children(node));
         }
     }
 
     /// `_ingest_go_composite_literal_instantiations`.
-    fn composite_literal_instantiations(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        let mut stack: Vec<Node<'_>> = children(caller.node);
-        while let Some(node) = stack.pop() {
-            if BOUNDARIES.contains(&node.kind()) {
-                continue;
-            }
-            stack.extend(children(node));
+    fn composite_literal_instantiations(
+        &mut self,
+        caller: &Caller<'_>,
+        label: Option<Label>,
+        holders: &[Node<'_>],
+    ) {
+        for node in holders {
             if node.kind() != COMPOSITE_LITERAL {
                 continue;
             }
-            let Some(type_name) = composite_type_name(field(node, FIELD_TYPE), self.source) else {
+            let Some(type_name) = composite_type_name(field(*node, FIELD_TYPE), self.source) else {
                 continue;
             };
             let Some(class_qn) = self.struct_class(&type_name) else {
                 continue;
             };
-            self.set_site(Some(node));
-            for variant in self.visible_class_variants(&class_qn, node) {
+            self.set_site(*node);
+            for variant in self.visible_class_variants(&class_qn, *node) {
                 if self.view().label(&variant) != Some(Label::Class) {
                     continue;
                 }
@@ -1015,14 +1037,12 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         arg: Node<'_>,
         caller_qn: Option<&str>,
     ) {
-        let saved = (self.site.clone(), self.resolution);
-        self.set_site(Some(arg));
+        let whole = arg;
         let base = instantiated_value(arg);
         let arg = base.unwrap_or(arg);
         if (base.is_none() && !matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION))
             || arg.byte_range().is_empty()
         {
-            (self.site, self.resolution) = saved;
             return;
         }
         let arg_text = self.text(arg);
@@ -1041,6 +1061,8 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             )
             .filter(|target| base.is_none() || self.exact_function(target));
         if let Some((res_label, res_qn)) = resolved {
+            let saved = (self.site.take(), self.resolution);
+            self.set_site(whole);
             let target = if res_label == Label::Class {
                 let variants = self.view().variants(&res_qn);
                 if variants.iter().any(|variant| {
@@ -1062,8 +1084,8 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     self.callback_targets(caller, label, res_label, &res_qn);
                 }
             }
+            (self.site, self.resolution) = saved;
         }
-        (self.site, self.resolution) = saved;
     }
 
     /// `_emit_callback_targets`.
@@ -1260,8 +1282,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             let Some(arg) = positional.get(index).copied() else {
                 continue;
             };
-            let saved_site = (self.site.clone(), self.resolution);
-            self.set_site(Some(arg));
             let base = instantiated_value(arg);
             let arg = base.unwrap_or(arg);
             if (base.is_some() || matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION))
@@ -1283,7 +1303,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     self.record_passed(callee_label, callee_qn, &param_name, res_label, &res_qn);
                 }
             }
-            (self.site, self.resolution) = saved_site;
         }
         self.resolver.last_resolution = saved;
     }
@@ -1458,7 +1477,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         if exceeds_receiver_chain_cap(call) {
             return;
         }
-        self.set_site(Some(call));
         self.resolution = Resolution::Exact;
         self.resolver.last_resolution = Resolution::Exact;
         let Some(call_name) = self.call_target_name(call) else {
@@ -1472,6 +1490,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 .as_ref()
                 .is_some_and(|target| self.exact_function(target))
         {
+            self.argument_references(caller, label, call);
             return;
         }
         match callee {
@@ -1484,7 +1503,10 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     .insert(written_simple_name(&call_name).to_owned());
                 self.argument_references(caller, label, call);
             }
-            Some(callee) => self.resolved_call(caller, label, call, &call_name, callee),
+            Some(callee) => {
+                self.set_site(call);
+                self.resolved_call(caller, label, call, &call_name, callee);
+            }
         }
     }
 
@@ -1564,7 +1586,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         locals: Option<&Locals>,
     ) -> Option<Callee> {
         match self.call_site(call) {
-            Some(SiteFact::External) => None,
+            Some(SiteFact::External) => self.held_function(caller, call, call_name),
             Some(SiteFact::Target(callee)) => Some(callee),
             None => {
                 let indexed = indexed_receiver(call);
@@ -1609,6 +1631,26 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         }
     }
 
+    /// `_go_held_function`: the function a package variable holds, for a call
+    /// the compiler says names no function. A local of that name hides it.
+    fn held_function(
+        &self,
+        caller: &Caller<'_>,
+        call: Node<'_>,
+        call_name: &str,
+    ) -> Option<Callee> {
+        let head = call_name.split(DOT).next().unwrap_or(call_name);
+        let hidden = self.resolver.local_in_scope(
+            head,
+            caller.resolve_as.as_deref(),
+            Some(call.start_byte()),
+        );
+        if hidden {
+            return None;
+        }
+        self.resolver.package_var_call(call_name, &self.module_qn)
+    }
+
     /// `resolve_go_call_site`: the type checker's fact for the call.
     fn call_site(&self, call: Node<'_>) -> Option<SiteFact> {
         let view = self.view();
@@ -1637,28 +1679,43 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
     /// A return of T on Box[T] names the argument on this receiver only.
     fn specialized_result(
         &self,
-        caller: &Caller<'_>,
-        locals: &Locals,
+        caller: Node<'_>,
+        bindings: &Bindings<'_>,
         base: &str,
         method: &str,
+        point: usize,
     ) -> Option<String> {
-        let args = caller.type_arguments.get(base)?;
+        let (generic, args) = infer::applied_type(bindings, base, point, self.source)?;
+        let generic = self
+            .resolver
+            .go_written_type(&generic, &self.module_qn)
+            .unwrap_or_else(|| last(&generic).to_owned());
         let owner = self
             .resolver
-            .resolve_class_name(infer::get(locals, base)?, &self.module_qn)?;
+            .resolve_class_name(&generic, &self.module_qn)?;
         let pos = self
             .view()
             .method_spec(&format!("{owner}{DOT}{method}"))?
             .result_parameter?;
-        self.resolver
-            .go_written_type(args.get(pos)?, &self.module_qn)
+        let written = args.get(pos)?;
+        if infer::is_type_parameter(caller, written, self.source) {
+            return Some(EXTERNAL_RESULT.to_owned());
+        }
+        self.resolver.go_written_type(written, &self.module_qn)
     }
 
-    /// `_go_value_receiver_callee`: (decided, callee).
+    /// The element type of the slice, array or field `receiver` indexes.
     fn indexed_receiver_type(&mut self, caller: &Caller<'_>, receiver: Node<'_>) -> Option<String> {
         let indexed = field(receiver, FIELD_OPERAND)?;
         if indexed.kind() == IDENTIFIER {
-            return infer::indexed_parameter(caller.node, &text(indexed, self.source), self.source);
+            let name = text(indexed, self.source);
+            return infer::visible_element(
+                &caller.bindings,
+                &name,
+                indexed.start_byte(),
+                self.source,
+            )
+            .filter(|element| !infer::is_type_parameter(caller.node, element, self.source));
         }
         let owner = last(caller.class_context.as_deref()?);
         let base = field(indexed, FIELD_OPERAND)?;
@@ -1674,8 +1731,10 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             .get_or_insert_with(|| infer::indexed_fields(caller.node, self.source))
             .get(&(owner.to_owned(), name))
             .cloned()
+            .filter(|element| !infer::is_type_parameter(caller.node, element, self.source))
     }
 
+    /// `_go_value_receiver_callee`: (decided, callee).
     fn value_receiver_callee(
         &mut self,
         caller: &Caller<'_>,
@@ -1685,18 +1744,13 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         let Some((root, methods)) = call_receiver_chain(call, self.source) else {
             return (false, None);
         };
-        if !caller.type_arguments.is_empty() && root.kind() == CALL_EXPRESSION {
-            if let (Some(segments), Some(variables)) = (callee_segments(root, self.source), locals)
-            {
-                if let ([base, method], [member]) = (segments.as_slice(), methods.as_slice()) {
-                    if let Some(ty) = self.specialized_result(caller, variables, base, method) {
-                        let found = self
-                            .resolver
-                            .resolve_class_name(&ty, &self.module_qn)
-                            .and_then(|qn| self.resolver.try_resolve_method(&qn, member));
-                        return (true, found);
-                    }
-                }
+        if let [member] = methods.as_slice() {
+            if let Some(ty) = self.specialized_root(caller, root) {
+                let found = self
+                    .resolver
+                    .resolve_class_name(&ty, &self.module_qn)
+                    .and_then(|qn| self.resolver.try_resolve_method(&qn, member));
+                return (true, found);
             }
         }
         let (owned, mut class_qn) =
@@ -1726,6 +1780,24 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             .as_deref()
             .and_then(|class_qn| self.resolver.try_resolve_method(class_qn, method));
         (owned || callee.is_some(), callee)
+    }
+
+    /// What `b.Get()`, the root of a chain, gives a receiver `b Box[Widget]`.
+    fn specialized_root(&self, caller: &Caller<'_>, root: Node<'_>) -> Option<String> {
+        if root.kind() != CALL_EXPRESSION {
+            return None;
+        }
+        let segments = callee_segments(root, self.source)?;
+        let [base, method] = segments.as_slice() else {
+            return None;
+        };
+        self.specialized_result(
+            caller.node,
+            &caller.bindings,
+            base,
+            method,
+            root.start_byte(),
+        )
     }
 
     /// `_go_resolved_root_class`.
@@ -2086,7 +2158,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             self.resolution = if exact_everywhere.get(&target).copied().unwrap_or(true) {
                 call_resolution
             } else {
-                Resolution::Heuristic
+                Resolution::Heuristic(BUILD_VARIANT)
             };
             let target_label = match self.view().label(&target) {
                 Some(found @ (Label::Function | Label::Method)) => found,
@@ -2140,9 +2212,13 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     .resolver
                     .reaches_everywhere(&self.module_qn, &[&variant])
                 {
-                    call_resolution
+                    // The count belongs to the original target, not its siblings.
+                    match call_resolution {
+                        Resolution::ByName(_) => Resolution::Heuristic(REDIRECTED),
+                        other => other,
+                    }
                 } else {
-                    Resolution::Heuristic
+                    Resolution::Heuristic(BUILD_VARIANT)
                 };
                 let spec = self.spec(caller, label);
                 self.emit((spec.0, spec.1), CALLS, (sibling_label, &variant));
@@ -2160,7 +2236,10 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         guessed: bool,
         indexed: bool,
     ) {
-        if self.resolution == Resolution::Heuristic {
+        if matches!(
+            self.resolution,
+            Resolution::Heuristic(_) | Resolution::ByName(_)
+        ) {
             return;
         }
         let mut edges: Vec<(Label, String, bool)> = Vec::new();
@@ -2186,7 +2265,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 continue;
             }
             self.resolution = if guessed || target_guessed {
-                Resolution::Heuristic
+                Resolution::Heuristic(DISPATCH)
             } else {
                 proven
             };
@@ -2495,6 +2574,16 @@ pub(super) fn source_key(source: &[u8]) -> u64 {
     hasher.finish()
 }
 
+/// Each piece of work a file's walk did, by its hash: the tests holding a
+/// file to one of each count its own among the other tests'.
+#[cfg(test)]
+pub(super) static WORK_DONE: std::sync::Mutex<Vec<(&str, u64)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(super) fn count_work(work: &'static str, source: &[u8]) {
+    WORK_DONE.lock().unwrap().push((work, source_key(source)));
+}
+
 /// `_go_type_declarations_by_name`.
 fn type_declarations_by_name(root: Node<'_>, source: &[u8]) -> HashMap<String, DeclarationSpans> {
     #[cfg(test)]
@@ -2564,4 +2653,27 @@ fn unused(_: &[&str]) -> (&'static str, &'static str) {
 fn written_type_text_marker() -> &'static str {
     let _ = written_type_text;
     ""
+}
+
+/// Keep callable-parameter and direct sites on the same property schema, with
+/// no room to spare: a run holds every row until it has walked the last file,
+/// and a push onto a copied list doubles it.
+pub(super) fn add_resolution(
+    properties: &mut Vec<(&'static str, Property)>,
+    resolution: Resolution,
+) {
+    let (kind, candidates) = match resolution {
+        Resolution::ByName(1) => (Some(UNIQUE_NAME), Some(1)),
+        Resolution::ByName(count) => (Some(RANKED), Some(count)),
+        Resolution::Heuristic(kind) => (Some(kind), None),
+        Resolution::Exact | Resolution::Overload => (None, None),
+    };
+    properties.reserve_exact(1 + usize::from(kind.is_some()) + usize::from(candidates.is_some()));
+    properties.push((KEY_RESOLUTION, Property::Text(resolution.name().to_owned())));
+    if let Some(count) = candidates {
+        properties.push((KEY_CANDIDATES, Property::Number(count)));
+    }
+    if let Some(kind) = kind {
+        properties.push((KEY_HEURISTIC_KIND, Property::Text(kind.to_owned())));
+    }
 }

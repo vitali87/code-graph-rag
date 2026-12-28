@@ -105,8 +105,12 @@ def load_callables(
     project_prefix: str,
     *,
     excluded_projects: tuple[str, ...] = (),
+    include_classes: bool = False,
 ) -> list[CallableNode]:
     """The Function/Method/Module nodes of one project, ready for resolution.
+
+    Python trace ingestion also needs Class rows to identify the owners
+    of calls made while executing a class body.
 
     Shared with the crash-correlation query layer, which resolves traceback
     frames against the same node shapes trace ingestion does. Pass
@@ -124,6 +128,7 @@ def load_callables(
         node
         for row in rows
         if (node := callable_node(row)) is not None
+        and (include_classes or node.label != cs.NodeLabel.CLASS)
         and node.qualified_name not in excluded_set
         and not (
             excluded_prefixes and node.qualified_name.startswith(excluded_prefixes)
@@ -196,7 +201,11 @@ def ingest_trace(
     repo_root = repo_path.resolve() if repo_path else Path(header.repo_root)
     project_prefix = project_name + cs.SEPARATOR_DOT
 
-    nodes = load_callables(ingestor.fetch_all, project_prefix)
+    nodes = load_callables(
+        ingestor.fetch_all,
+        project_prefix,
+        include_classes=header.language == cs.TRACE_LANGUAGE_PYTHON,
+    )
     callables_by_qn = {node.qualified_name: node for node in nodes}
     existing = _load_existing_calls(ingestor, project_prefix)
     resolver = _resolver_for(header, repo_root, nodes)
@@ -216,7 +225,8 @@ def ingest_trace(
         callee = resolver.resolve(rebase.apply(record.callee), summary.resolution)
         if callee is None:
             continue
-        if callee.folded and callee == caller:
+        if callee.class_body or (callee.folded and callee == caller):
+            # Entering a class body executes the definition, never a call.
             # A lambda body, anonymous function or closure folded into the very
             # node that runs it: the call happens inside that node, not from it
             # to itself (issue #2709). Genuine recursion names both frames.

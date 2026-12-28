@@ -101,7 +101,7 @@ _UNIX_TAG = "unix"
 # the oldest that reads a module's `go` line as a requirement, and has been
 # out of support itself since 2024: every build a call is judged by sets the
 # tags of the releases before it.
-_RELEASE_TAG = re.compile(r"go1\.([1-9][0-9]*)", re.ASCII)
+_RELEASE_TAG = re.compile(r"go1\.([1-9]\d*)", re.ASCII)
 _OLDEST_GO_MINOR = 21
 # A file's head holds its constraints; a generated file can be megabytes.
 _HEADER_SCAN_BYTES = 64 * 1024

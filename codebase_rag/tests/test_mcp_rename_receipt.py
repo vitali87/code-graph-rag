@@ -44,9 +44,7 @@ def _payload() -> dict:
 def _registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict
 ) -> MCPToolsRegistry:
-    registry = MCPToolsRegistry(
-        project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
     monkeypatch.setattr(registry, "_run_rename", MagicMock(return_value=payload))
     monkeypatch.setattr(
         registry,

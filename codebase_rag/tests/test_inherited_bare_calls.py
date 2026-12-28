@@ -510,9 +510,11 @@ struct V : L, R { int run() { return label(); } };
         "fields.Leaf.run",
     ):
         assert _callees(cpp, caller).get("fields.Base.label") != "exact", caller
-    for caller in ("two.C.run", "two.C.runThis", "two.E.run"):
-        assert "exact" not in _callees(cpp, caller).values(), caller
-    for caller in ("two.G.run", "two.V.run"):
+    # A class-body using-declaration selects one of two base methods
+    # for both implicit and explicit calls through this (#3684).
+    for caller in ("two.C.run", "two.C.runThis"):
+        assert _callees(cpp, caller) == {"two.B.label": "exact"}, caller
+    for caller in ("two.E.run", "two.G.run", "two.V.run"):
         assert _callees(cpp, caller) == {"two.A.label": "exact"}, caller
 
     php = _calls(
@@ -573,3 +575,79 @@ class D extends P { String run() => label(); }
         c = _callees(dart, caller)
         assert c.get(callee) == "exact"
         assert all(r != "exact" for to, r in c.items() if to != callee)
+
+
+def test_cpp_using_selections_follow_inheritance_and_preproc_blocks(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4038: `using Mid::ping` where `Mid` inherits `A::ping`,
+    # subclass inheritance of that selection, and `#ifdef`-guarded selections.
+    cpp = _calls(
+        tmp_path / "cpp",
+        {
+            "using_sel.cpp": """\
+struct A { int ping() { return 1; } };
+struct Mid : A {};
+struct B { int ping() { return 2; } };
+struct Extra { int ping() { return 3; } };
+struct C : Mid, B {
+  using Mid::ping;
+  int run() { return ping(); }
+};
+struct Sub : C {
+  int run() { return ping(); }
+};
+struct AmbigSub : C, Extra {
+  int run() { return ping(); }
+};
+struct Cond : A, B {
+#ifdef USE_B
+  using B::ping;
+#endif
+  int run() { return ping(); }
+};
+"""
+        },
+        "cpp",
+    )
+    assert _callees(cpp, "using_sel.C.run") == {"using_sel.A.ping": "exact"}
+    assert _callees(cpp, "using_sel.Sub.run") == {"using_sel.A.ping": "exact"}
+    assert not _callees(cpp, "using_sel.AmbigSub.run")
+    assert _callees(cpp, "using_sel.Cond.run") == {"using_sel.B.ping": "exact"}
+
+
+def test_cpp_using_selection_preserves_competing_sibling_branch(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4038: `C : A, B { using A::ping; }`, `E : B`, `D : C, E`:
+    # `C`'s using-declaration hides `B` only along `C`'s branch, leaving `D`'s
+    # bare `ping()` ambiguous with `E`'s path to `B` (both instance and static).
+    cpp = _calls(
+        tmp_path / "cpp",
+        {
+            "branches.cpp": """\
+struct A { int ping() { return 1; } static int sping() { return 1; } };
+struct B { int ping() { return 2; } static int sping() { return 2; } };
+struct C : A, B {
+  using A::ping;
+  using A::sping;
+};
+struct E : B {};
+struct D : C, E {
+  int run() { return ping(); }
+  int srun() { return sping(); }
+};
+struct DResolved : C, E {
+  using C::ping;
+  using E::sping;
+  int run() { return ping(); }
+  int srun() { return sping(); }
+};
+"""
+        },
+        "cpp",
+    )
+    assert not _callees(cpp, "branches.D.run")
+    assert not _callees(cpp, "branches.D.srun")
+    assert _callees(cpp, "branches.DResolved.run") == {"branches.A.ping": "exact"}
+    assert _callees(cpp, "branches.DResolved.srun") == {"branches.B.sping": "exact"}

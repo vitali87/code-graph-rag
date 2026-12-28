@@ -629,3 +629,328 @@ def test_a_reexport_from_no_module_does_not_export_the_same_named_import(
     assert _calls(store, "shadow.barrel.own") == {9: ("shadow.lib.a.B", EXACT)}
     exports = updater.factory.import_processor.js_export_bindings
     assert exports["shadow.barrel"] == {"own": ("shadow.barrel.own", True)}
+
+
+def test_class_and_factory_receivers_through_named_barrels(tmp_path: Path) -> None:
+    files = {
+        "flags/hiargs.ts": """export class HiArgs {
+    haystackBuilder() { return 0 }
+    static create(): HiArgs { return new HiArgs() }
+}
+export function makeArgs(): HiArgs { return new HiArgs() }
+""",
+        "flags/index.ts": "export { HiArgs, makeArgs } from './hiargs'",
+        "api.ts": "export { HiArgs as Options, makeArgs as build } from './flags'",
+    }
+    imports = {
+        "direct": "{ HiArgs, makeArgs } from './flags/hiargs'",
+        "explicit": "{ HiArgs, makeArgs } from './flags/index'",
+        "directory": "{ HiArgs, makeArgs } from './flags'",
+        "renamed": "{ Options as HiArgs, build as makeArgs } from './api'",
+    }
+    for module, binding in imports.items():
+        files[f"{module}.ts"] = (
+            f"import {binding}\n"
+            + """
+export function staticCall() { return HiArgs.create() }
+export function viaParam(a: HiArgs) { return a.haystackBuilder() }
+export function viaNew() { const a = new HiArgs(); return a.haystackBuilder() }
+export function viaFactory() { const a = makeArgs(); return a.haystackBuilder() }
+"""
+        )
+    store = _index(tmp_path / "proj", files)
+    owner = "proj.flags.hiargs.HiArgs"
+    member = (f"{owner}.haystackBuilder", EXACT)
+    for module in imports:
+        prefix = f"proj.{module}"
+        assert set(_calls(store, f"{prefix}.staticCall").values()) == {
+            (f"{owner}.create", EXACT)
+        }
+        for caller in ("viaParam", "viaNew"):
+            assert set(_calls(store, f"{prefix}.{caller}").values()) == {member}
+        assert set(_calls(store, f"{prefix}.viaFactory").values()) == {
+            ("proj.flags.hiargs.makeArgs", EXACT),
+            member,
+        }
+
+
+def test_js_barrel_class_and_factory_aliases(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.js": """export class Worker {
+    static create() { return new Worker() }
+    run() { return 2 }
+}
+export function makeWorker() { return new Worker() }
+""",
+            "lib/index.js": "export { Worker as Api, makeWorker as build } from './worker'",
+            "app.js": """import { Api as Job, build as make } from './lib'
+export function start() { return Job.create() }
+export function work() { const job = make(); return job.run() }
+export function shadowClass(Job) { return Job.create() }
+export function shadowFactory(make) { const job = make(); return job.run() }
+""",
+        },
+    )
+    assert set(_calls(store, "proj.app.start").values()) == {
+        ("proj.lib.worker.Worker.create", EXACT)
+    }
+    assert set(_calls(store, "proj.app.work").values()) == {
+        ("proj.lib.worker.makeWorker", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
+    for caller in ("shadowClass", "shadowFactory"):
+        assert not _calls(store, f"proj.app.{caller}")
+
+
+def test_factory_through_a_barrel_returns_a_prototype_instance(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.js": """function Worker() {}
+Worker.prototype.run = function() { return 1 }
+export function makeWorker() { return new Worker() }
+""",
+            "lib/index.js": "export { makeWorker as build } from './worker'",
+            "app.js": """import { build } from './lib'
+export function work() { const job = build(); return job.run() }
+""",
+            "other.js": "export class Other { run() { return 2 } }",
+        },
+    )
+    assert set(_calls(store, "proj.app.work").values()) == {
+        ("proj.lib.worker.makeWorker", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
+
+
+def test_shadowed_destructured_factory_does_not_reach_barrel_export(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4172: a parameter or local binding shadowing a barrel-
+    # reexported destructured factory must not attribute `job.run()` to Worker.
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.js": """export class Worker {
+    run() { return 2 }
+}
+export function makeWorker() { return { job: new Worker() } }
+""",
+            "lib/index.js": "export { makeWorker as make } from './worker'",
+            "app.js": """import { make } from './lib'
+export function unshadowed() {
+    const { job } = make()
+    return job.run()
+}
+export function shadowParam(make) {
+    const { job } = make()
+    return job.run()
+}
+export function shadowLocal() {
+    const make = () => ({ job: {} })
+    const { job } = make()
+    return job.run()
+}
+""",
+        },
+    )
+    assert set(_calls(store, "proj.app.unshadowed").values()) == {
+        ("proj.lib.worker.makeWorker", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
+    assert not _calls(store, "proj.app.shadowParam")
+    assert set(_calls(store, "proj.app.shadowLocal").values()) == {
+        ("proj.app.shadowLocal.make", EXACT)
+    }
+
+
+def test_module_block_shadow_blocks_barrel_factory_and_destructured_return(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4172: a module-level block binding shadowing a barrel-
+    # imported factory must suppress resolution of both direct and destructured
+    # factory returns inside functions nested in that block, while leaving
+    # functions outside the block intact.
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.js": """export class Worker {
+    run() { return 2 }
+}
+export function makeWorker() { return new Worker() }
+export function makePair() { return { job: new Worker() } }
+""",
+            "lib/index.js": (
+                "export { makeWorker as make, makePair as pair } from './worker'"
+            ),
+            "app.js": """import { make, pair } from './lib'
+{
+    const make = () => ({ run() {} })
+    const pair = () => ({ job: { run() {} } })
+    function shadowedDirect() {
+        const job = make()
+        return job.run()
+    }
+    function shadowedDestructured() {
+        const { job } = pair()
+        return job.run()
+    }
+    shadowedDirect()
+    shadowedDestructured()
+}
+export function unshadowedDirect() {
+    const job = make()
+    return job.run()
+}
+export function unshadowedDestructured() {
+    const { job } = pair()
+    return job.run()
+}
+""",
+        },
+    )
+    assert not any(
+        target == "proj.lib.worker.Worker.run" and res == EXACT
+        for target, res in _calls(store, "proj.app.shadowedDirect").values()
+    )
+    assert not any(
+        target == "proj.lib.worker.Worker.run" and res == EXACT
+        for target, res in _calls(store, "proj.app.shadowedDestructured").values()
+    )
+    assert set(_calls(store, "proj.app.unshadowedDirect").values()) == {
+        ("proj.lib.worker.makeWorker", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
+    assert set(_calls(store, "proj.app.unshadowedDestructured").values()) == {
+        ("proj.lib.worker.makePair", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
+
+
+def test_barrel_factory_divergent_or_shadowed_returns_do_not_guess(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit, PR #4172: a barrel-exported factory returning two different
+    # classes across branches (`return new A()` / `return new B()` or local
+    # variables) or constructing a parameter-shadowed class (`make(Worker)`)
+    # must not emit an exact edge to a single class's method.
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/impl.js": """export class Alpha {
+    run() { return 1 }
+}
+export class Beta {
+    run() { return 2 }
+}
+export function makeEither(flag) {
+    if (flag) return new Alpha()
+    return new Beta()
+}
+export function makeEitherLocal(flag) {
+    if (flag) {
+        const a = new Alpha()
+        return a
+    }
+    const b = new Beta()
+    return b
+}
+export function makeShadowed(Alpha) {
+    return new Alpha()
+}
+export const makeAsyncArrow = async () => new Alpha()
+export async function makeAsyncFn() {
+    return new Alpha()
+}
+export function makeNullable(flag) {
+    if (!flag) return null
+    return new Alpha()
+}
+""",
+            "lib/index.js": (
+                "export { makeEither, makeEitherLocal, makeShadowed, makeAsyncArrow, makeAsyncFn, makeNullable } from './impl'"
+            ),
+            "app.js": """import { makeEither, makeEitherLocal, makeShadowed, makeAsyncArrow, makeAsyncFn, makeNullable } from './lib'
+export function useEither(flag) {
+    const h = makeEither(flag)
+    return h.run()
+}
+export function useEitherLocal(flag) {
+    const h = makeEitherLocal(flag)
+    return h.run()
+}
+export function useShadowed(ctor) {
+    const h = makeShadowed(ctor)
+    return h.run()
+}
+export function useAsyncArrow() {
+    const h = makeAsyncArrow()
+    return h.run()
+}
+export function useAsyncFn() {
+    const h = makeAsyncFn()
+    return h.run()
+}
+export function useNullable(flag) {
+    const h = makeNullable(flag)
+    return h.run()
+}
+""",
+        },
+    )
+    for caller in (
+        "useEither",
+        "useEitherLocal",
+        "useShadowed",
+        "useAsyncArrow",
+        "useAsyncFn",
+    ):
+        assert not any(
+            target.endswith(".run") and res == EXACT
+            for target, res in _calls(store, f"proj.app.{caller}").values()
+        ), (caller, _calls(store, f"proj.app.{caller}"))
+    assert set(_calls(store, "proj.app.useNullable").values()) == {
+        ("proj.lib.impl.makeNullable", EXACT),
+        ("proj.lib.impl.Alpha.run", EXACT),
+    }
+
+
+def test_barrel_static_call_respects_module_level_shadow_bindings(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit Minor, PR #4172: a module-level catch, block, or loop binding
+    # shadowing an imported class must not resolve Worker.create() as an exact
+    # call to the imported static method, while unshadowed top-level calls keep
+    # resolving exact.
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.ts": (
+                "export class Worker {\n  static create(): number { return 1 }\n}\n"
+            ),
+            "lib/index.ts": "export { Worker } from './worker'\n",
+            "shadowed_catch.ts": (
+                "import { Worker } from './lib'\n"
+                "try { throw new Error('x') } catch (Worker) { Worker.create() }\n"
+            ),
+            "shadowed_block.ts": (
+                "import { Worker } from './lib'\n"
+                "{ const Worker: any = globalThis; Worker.create() }\n"
+            ),
+            "shadowed_loop.ts": (
+                "import { Worker } from './lib'\n"
+                "for (const Worker of ([] as any[])) { Worker.create() }\n"
+            ),
+            "unshadowed.ts": ("import { Worker } from './lib'\nWorker.create()\n"),
+        },
+    )
+    for mod in ("shadowed_catch", "shadowed_block", "shadowed_loop"):
+        assert not any(
+            target == "proj.lib.worker.Worker.create" and res == EXACT
+            for target, res in _calls(store, f"proj.{mod}").values()
+        ), (mod, _calls(store, f"proj.{mod}"))
+    assert ("proj.lib.worker.Worker.create", EXACT) in set(
+        _calls(store, "proj.unshadowed").values()
+    )
