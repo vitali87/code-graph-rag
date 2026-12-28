@@ -122,7 +122,7 @@ def receiver_class_path(call: Node, scope_cache: ScopeCache) -> ClassPath | None
     in it.
     """
     receiver = call.child_by_field_name(cs.FIELD_OBJECT)
-    while receiver is not None and receiver.type == "parenthesized_expression":
+    while receiver is not None and receiver.type == cs.TS_PARENTHESIZED_EXPRESSION:
         receiver = receiver.named_children[0] if receiver.named_children else None
     if receiver is None:
         return None

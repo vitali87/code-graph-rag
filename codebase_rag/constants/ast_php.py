@@ -23,6 +23,8 @@ TS_PHP_OBJECT_CREATION_EXPRESSION = "object_creation_expression"
 TS_PHP_NAMESPACE_DEFINITION = "namespace_definition"
 TS_PHP_NAMESPACE_USE_DECLARATION = "namespace_use_declaration"
 TS_PHP_NAMESPACE_USE_CLAUSE = "namespace_use_clause"
+TS_PHP_CLOSURE_USE_CLAUSE = "anonymous_function_use_clause"
+TS_PHP_BY_REF = "by_ref"
 TS_PHP_FUNCTION = "function"
 TS_PHP_INCLUDE_EXPRESSION = "include_expression"
 TS_PHP_INCLUDE_ONCE_EXPRESSION = "include_once_expression"
@@ -57,6 +59,11 @@ TS_PHP_SIMPLE_PARAMETER = "simple_parameter"
 TS_PHP_ARGUMENT = "argument"
 # `f(...$xs)`, inside an `argument`: unpacks an array into the call.
 TS_PHP_VARIADIC_UNPACKING = "variadic_unpacking"
+TS_PHP_MEMBER_ACCESS_EXPRESSION = "member_access_expression"
+TS_PHP_NULLSAFE_MEMBER_ACCESS_EXPRESSION = "nullsafe_member_access_expression"
+TS_PHP_PROPERTY_DECLARATION = "property_declaration"
+TS_PHP_PROPERTY_ELEMENT = "property_element"
+PHP_METHOD_CONSTRUCT = "__construct"
 TS_PHP_DEFAULT_STATEMENT = "default_statement"
 
 # Formal parameters beside `simple_parameter`: `...$rest`, and a constructor's
@@ -85,7 +92,7 @@ PHP_RESERVED_CLASS_NAMES = frozenset({"self", "static", "parent"})
 PHP_VARIABLE_REBINDING_PARENTS = frozenset(
     {
         "foreach_statement",
-        "by_ref",
+        TS_PHP_BY_REF,
         "list_literal",
         "global_declaration",
         "static_variable_declaration",
