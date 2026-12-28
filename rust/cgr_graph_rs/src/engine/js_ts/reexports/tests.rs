@@ -235,6 +235,23 @@ fn each_of_many_names_a_barrel_re_exports_is_found_without_reading_its_exports_w
 }
 
 #[test]
+fn a_barrel_of_missing_files_is_walked_once() {
+    // A starred file that is not checked in was looked up as a namespace of
+    // the barrel, which asked every other star about it.
+    let mut graph = Graph::default();
+    for k in 0..LAYERS {
+        graph.star("proj.src", &format!("proj.src.m{k}"));
+    }
+    graph.star("proj.src", "proj.src.real");
+    graph.class("proj.src.real", "Found");
+    assert_eq!(
+        graph.walked("proj.src.Found"),
+        ("proj.src.real.Found".to_owned(), 1)
+    );
+    assert_eq!(graph.follow("proj.src.Other"), "proj.src.Other");
+}
+
+#[test]
 fn converging_paths_above_a_cycle_are_walked_once_each() {
     // Each layer's barrel re-exports two barrels that both re-export the
     // next layer's; the last re-exports itself and the definition.
