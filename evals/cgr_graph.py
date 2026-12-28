@@ -608,7 +608,7 @@ class _StatefulIngestor:
         # Through the inbound index, the way the real query uses the
         # qualified-name index: one lookup per frontier name.
         rows: list[ResultRow] = []
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str, str]] = set()
         labels = [
             label
             for label in (str(value) for value in cs.NodeLabel)
@@ -704,24 +704,79 @@ class _StatefulIngestor:
         prefix: str,
         target: _NodeId,
         longer_project_prefixes: set[str],
-        seen: set[tuple[str, str]],
+        seen: set[tuple[str, str, str]],
         rows: list[ResultRow],
     ) -> None:
         for edge in self._in.get(target, ()):
             fl, fv, rel, _tl, tv, _site = edge
             caller = self.nodes.get((fl, fv))
+            via = self.edge_props.get(edge, {}).get(cs.KEY_VIA)
             if (
                 rel not in self._DELTA_SITE_RELS
                 or caller is None
                 or not _str(fv).startswith(prefix)
                 or _shadowed_by_longer_owner(_str(fv), longer_project_prefixes)
-                or (_str(fv), _str(tv)) in seen
+                or (_str(fv), _str(tv), _str(via)) in seen
             ):
                 continue
-            seen.add((_str(fv), _str(tv)))
+            seen.add((_str(fv), _str(tv), _str(via)))
             row = self._delta_node_row(fl, caller)
             row[cs.KEY_TO_QN] = _result(tv)
+            row[cs.KEY_VIA] = _result(via)
             rows.append(row)
+
+    def _fixture_rows(self, query: str, params: PropertyDict) -> list[ResultRow]:
+        """The three reads behind `fixture_waiters.py`."""
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        if query == cs.CYPHER_PYTEST_FUNCTIONS:
+            return [
+                {
+                    cs.KEY_QUALIFIED_NAME: _result(qn),
+                    cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
+                    cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+                    cs.KEY_DECORATORS: _result(props.get(cs.KEY_DECORATORS)),
+                }
+                for (label, qn), props in self.nodes.items()
+                if label in (cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value)
+                and _str(qn).startswith(prefix)
+                and _str(props.get(cs.KEY_PATH)).endswith(cs.EXT_PY)
+                and (
+                    _str(props.get(cs.KEY_NAME)).startswith(cs.PYTEST_TEST_PREFIX)
+                    or cs.PYTEST_AUTOUSE in str(props.get(cs.KEY_DECORATORS) or "")
+                )
+            ]
+        requests = query == cs.CYPHER_FIXTURE_REQUESTS
+        wanted = (
+            cs.RelationshipType.CALLS.value
+            if requests
+            else cs.RelationshipType.IMPORTS.value
+        )
+        paths = params.get(cs.CYPHER_PARAM_PATHS)
+        rows: list[ResultRow] = []
+        for edge in self.keyed_edges:
+            source = self.nodes.get((edge[0], edge[1]), {})
+            target = self.nodes.get((edge[3], edge[4]), {})
+            props = self.edge_props.get(edge, {})
+            if edge[2] != wanted or not _str(edge[1]).startswith(prefix):
+                continue
+            if requests and props.get(cs.KEY_VIA) != cs.PYTEST_INJECTION:
+                continue
+            if not requests and (
+                not _str(source.get(cs.KEY_PATH)).endswith(cs.PYTEST_CONFTEST)
+                or not isinstance(paths, list)
+                or target.get(cs.KEY_PATH) not in paths
+            ):
+                continue
+            rows.append(
+                {
+                    cs.KEY_CALLER_QN: _result(edge[1]),
+                    cs.KEY_CALLER_PATH: _result(source.get(cs.KEY_PATH)),
+                    cs.KEY_REQUESTED_AS: _result(props.get(cs.KEY_REQUESTED_AS)),
+                    cs.KEY_TARGET_QN: _result(edge[4]),
+                    cs.KEY_TARGET_PATH: _result(target.get(cs.KEY_PATH)),
+                }
+            )
+        return rows
 
     def _delta_module_imports(
         self, prefix: str, longer_project_prefixes: set[str]
@@ -870,6 +925,8 @@ class _StatefulIngestor:
         cs.KEY_ARG_COUNT,
         cs.KEY_KWARG_NAMES,
         cs.KEY_RESOLUTION,
+        cs.KEY_VIA,
+        cs.KEY_REQUESTED_AS,
     )
     # A reference read also names the parameter a callback is invoked
     # through (issue #2459).
@@ -2224,6 +2281,12 @@ class _StatefulIngestor:
                     and from_label == cs.NodeLabel.CLASS.value
                     and _str(from_val) in wanted
                 ]
+            case (
+                cs.CYPHER_FIXTURE_REQUESTS
+                | cs.CYPHER_PYTEST_FUNCTIONS
+                | cs.CYPHER_CONFTESTS_IMPORTING
+            ):
+                return self._fixture_rows(query, params or {})
             case (
                 cs.CYPHER_DISPATCH_CALLER_PATHS
                 | cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK

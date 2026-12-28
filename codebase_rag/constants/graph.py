@@ -223,6 +223,10 @@ KEY_CALLEE_PATH = "callee_path"
 # where the name written is the parameter's, never the callee's.
 KEY_VIA = "via"
 KEY_VIA_PARAM = "via_param"
+# On a CALLS edge pytest makes (`via` is "fixture"): the name the caller
+# requests the fixture by, which `name=` or an import can make another than
+# the function's own.
+KEY_REQUESTED_AS = "requested_as"
 # IMPORTS only: the name the statement binds in the importing scope (the
 # `as` name when renamed, else the imported/module name) and, for
 # symbol-level imports (`from x import y`, `import { y }`, `use a::b::y`),
@@ -1968,6 +1972,34 @@ CYPHER_DISPATCH_CALLER_PATHS = (
     "AND ANY(prefix IN $target_prefixes WHERE target.qualified_name "
     "STARTS WITH (prefix + '@')))) "
     "RETURN DISTINCT caller.path AS caller_path"
+)
+# What a changed conftest.py can rebind (`fixture_waiters.py`): the CALLS
+# edges pytest makes, with the name each fixture is requested by; the tests
+# and the autouse fixtures; and the conftest.py files that import a changed
+# module, whose fixtures they pass on to the tests below them.
+CYPHER_FIXTURE_REQUESTS = (
+    "MATCH (caller)-[r:CALLS]->(target) "
+    "WHERE r.via = 'fixture' "
+    "AND caller.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT caller.qualified_name AS caller_qn, "
+    "caller.path AS caller_path, r.requested_as AS requested_as, "
+    "target.qualified_name AS target_qn, target.path AS target_path"
+)
+CYPHER_PYTEST_FUNCTIONS = (
+    "MATCH (fn:Function|Method) "
+    "WHERE fn.path ENDS WITH '.py' "
+    "AND fn.qualified_name STARTS WITH $project_prefix "
+    "AND (fn.name STARTS WITH 'test' "
+    "OR any(d IN coalesce(fn.decorators, []) WHERE d CONTAINS 'autouse')) "
+    "RETURN fn.qualified_name AS qualified_name, fn.name AS name, "
+    "fn.path AS path, fn.decorators AS decorators"
+)
+CYPHER_CONFTESTS_IMPORTING = (
+    "MATCH (conftest:Module)-[:IMPORTS]->(target:Module) "
+    "WHERE target.path IN $paths AND conftest.path ENDS WITH 'conftest.py' "
+    "AND conftest.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT conftest.qualified_name AS caller_qn, "
+    "conftest.path AS caller_path, target.path AS target_path"
 )
 # Retain the original query if the optimized predicate fails.
 CYPHER_DISPATCH_CALLER_PATHS_FALLBACK = (

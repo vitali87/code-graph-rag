@@ -419,6 +419,9 @@ def _is_spelled_for(language: cs.SupportedLanguage | None, name: str) -> bool:
 
 _STRUCTURAL = "structural"
 _SITELESS = "siteless"
+# A pytest fixture's consumer, which requests it by a name of its own: the
+# parameter it is passed in, or a string in a mark.
+_FIXTURE_REQUEST = "fixture request"
 # A call site whose recorded position no longer holds a call: the source
 # changed after indexing, so the site must be refused, not guessed at.
 _STALE_CALL = (-1, -1)
@@ -729,6 +732,21 @@ def _accessor_tokens(decorators: list[Node], name: str) -> list[tuple[int, int]]
         ):
             tokens.append((owner.start_point[0] + 1, owner.start_point[1]))
     return tokens
+
+
+def _names_fixture(decorators: list[Node]) -> bool:
+    """Whether a fixture's decorator names it (`fixture(name="store")`), so
+    that no consumer requests it by the function's own name."""
+    for expression in decorators:
+        arguments = expression.child_by_field_name(cs.FIELD_ARGUMENTS)
+        if arguments is not None and any(
+            argument.type == cs.TS_PY_KEYWORD_ARGUMENT
+            and _text_or_none(argument.child_by_field_name(cs.FIELD_NAME))
+            == cs.FIELD_NAME
+            for argument in arguments.named_children
+        ):
+            return True
+    return False
 
 
 def _signature_start(member: str) -> int:
@@ -1839,21 +1857,31 @@ class Renamer:
             self._definition_site(qn, definition, path, old_name, patcher)
         ]
         sites.extend(_overload_stub_sites(sites[0], patcher))
+        decorators: list[Node] = []
         if get_language_for_extension(Path(path).suffix) == cs.SupportedLanguage.PYTHON:
+            decorators = _decorators(
+                self._parsed(patcher.source(path)), _def_line(definition), old_name
+            )
             sites.extend(
                 RenameSite("decorator", path, line, col, qn, cs.EdgeResolution.EXACT)
-                for line, col in _accessor_tokens(
-                    _decorators(
-                        self._parsed(patcher.source(path)),
-                        _def_line(definition),
-                        old_name,
-                    ),
-                    old_name,
-                )
+                for line, col in _accessor_tokens(decorators, old_name)
             )
+        requested_by_name = not _names_fixture(decorators)
         # Calls, references and constructions.
         for row in graph_query.callers(self.fetch_all, self.project, qn):
-            self._add_site(sites, unlocatable, "call", row, old_name, patcher)
+            if row.get(cs.KEY_VIA) != cs.PYTEST_INJECTION:
+                self._add_site(sites, unlocatable, "call", row, old_name, patcher)
+            elif requested_by_name and row.get(cs.KEY_REQUESTED_AS) == old_name:
+                sites.append(
+                    RenameSite(
+                        "unlocatable",
+                        row["path"] or "",
+                        0,
+                        0,
+                        row["qualified_name"],
+                        _FIXTURE_REQUEST,
+                    )
+                )
         params = {
             cs.KEY_PROJECT_PREFIX: f"{self.project}{cs.SEPARATOR_DOT}",
             cs.KEY_QN: qn,
@@ -3549,6 +3577,17 @@ class Renamer:
             raise RenameRefused(
                 f"Cannot rename {qn}: {len(structural)} structural edge(s) (inherits, accepts, returns) carry no rewrite site, so the rename would leave them pointing at the old name",
                 structural,
+                unlocatable,
+            )
+        requests = [s for s in sites if s.resolution == _FIXTURE_REQUEST]
+        if requests:
+            owners = [site.owner for site in requests]
+            shown = cs.SEPARATOR_COMMA_SPACE.join(owners[: cs.RENAME_UNPLANNED_SHOWN])
+            if len(owners) > cs.RENAME_UNPLANNED_SHOWN:
+                shown = f"{shown}, and {len(owners) - cs.RENAME_UNPLANNED_SHOWN} more"
+            raise RenameRefused(
+                f'Cannot rename {qn}: {len(owners)} test(s) or fixture(s) request the pytest fixture as {old_name}, through a parameter or a mark ({shown}), and would no longer find it; give its decorator name="{old_name}" first, which keeps the name they request',
+                requests,
                 unlocatable,
             )
         # Every graph-known occurrence without a rewrite location blocks,

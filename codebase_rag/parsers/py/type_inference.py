@@ -445,6 +445,17 @@ class PythonTypeInferenceEngine(
                 guessed.pop(name, None)
         return guessed
 
+    def _seed_fixture_types(
+        self, caller_node: Node, local_var_types: dict[str, str], module_qn: str
+    ) -> None:
+        """Type the parameters pytest passes a fixture's value to. One the
+        body binds again is left out: the walk keeps a type it finds, so
+        `store = opaque()` would leave the fixture's on the new value."""
+        injected = self.fixtures.parameter_types(caller_node, module_qn)
+        for name, inferred in injected.items():
+            if name not in local_var_types and not self._rebinds(caller_node, name):
+                local_var_types[name] = inferred
+
     def build_local_variable_type_map(
         self, caller_node: Node, module_qn: str, class_context: str | None = None
     ) -> dict[str, str]:
@@ -452,10 +463,7 @@ class PythonTypeInferenceEngine(
 
         try:
             self._infer_parameter_types(caller_node, local_var_types, module_qn)
-            for name, use in self.fixtures.injections(caller_node, module_qn).items():
-                if use.parameter is not None and name not in local_var_types:
-                    if inferred := self.fixtures.result_type(use.fixture):
-                        local_var_types[name] = inferred
+            self._seed_fixture_types(caller_node, local_var_types, module_qn)
             # A method's `self` (a classmethod's `cls`) IS the enclosing
             # class. Seeded HERE, before the assignment walk, because that
             # walk types `w = self.parse()` through the receiver's entry:

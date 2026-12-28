@@ -53,6 +53,17 @@ from .dispatch_dependents import (
     dispatch_target_prefixes,
     scan_python_classes,
 )
+from .fixture_waiters import (
+    OfferedFixtures,
+    conftest_modules,
+    conftests_above,
+    conftests_serving,
+    fixture_requests,
+    folder_prefix,
+    offered_fixtures,
+    rebound_requests,
+    tests_under,
+)
 from .flow_reads import FlowReads
 from .function_registry import FunctionRegistryTrie
 from .gloss_anchor import ParsedSource, parse_source
@@ -4973,6 +4984,7 @@ class GraphUpdater:
         # Read once: each restored map is re-pointed before the walk reads it.
         siblings = import_processor.stem_sibling_modules(module_paths)
         go_packages = self._go_packages_to_restore(module_paths)
+        conftests = conftest_modules(module_paths)
         # A header a later include took the local name of (`a/early.h`, then
         # `b/early.h`) is in no map, yet is still compiled into the file, and
         # the resolver follows it on to what it includes (`_include_closure`).
@@ -4987,6 +4999,9 @@ class GraphUpdater:
             targets = self._import_closure_targets(
                 scope, displaced, module_paths, go_packages
             )
+            # No import joins a test to the conftest.py files above it, whose
+            # own names say what their fixtures return.
+            targets += conftests_above(module_paths.get(scope), conftests)
             for target in targets:
                 holder = _module_holding(target, module_paths)
                 if holder is None or holder in walked:
@@ -9261,7 +9276,7 @@ class GraphUpdater:
     ) -> list[str]:
         """The files whose recorded unresolved references are one of `names`,
         or a name under one of `prefixes`. A failed read finds none."""
-        if not names or not isinstance(self.ingestor, QueryProtocol):
+        if not (names or prefixes) or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
             rows = self.ingestor.fetch_all(
@@ -9284,6 +9299,70 @@ class GraphUpdater:
                 for row in rows
                 if isinstance(path := row.get(cs.KEY_CALLER_PATH), str) and path
             }
+        )
+
+    def _fixture_waiters(
+        self, entries: list[tuple[str, bytes]], held: Collection[str]
+    ) -> set[str]:
+        """The test files whose fixtures a changed `conftest.py`, or a module
+        one imports from, may now provide (`fixture_waiters.py`). A failed
+        read finds none, as in the lookups beside this one."""
+        changed = {
+            key: data
+            for key, data in entries
+            if key.endswith(cs.EXT_PY) and key not in held
+        }
+        if not changed or not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        try:
+            serving = conftests_serving(
+                changed,
+                self._python_project_rows(
+                    cs.CYPHER_CONFTESTS_IMPORTING,
+                    cs.KEY_CALLER_QN,
+                    {cs.CYPHER_PARAM_PATHS: sorted(changed)},
+                ),
+            )
+            if not serving:
+                return set()
+            requests = fixture_requests(
+                self._python_project_rows(cs.CYPHER_FIXTURE_REQUESTS, cs.KEY_CALLER_QN)
+            )
+            tests = self._python_project_rows(
+                cs.CYPHER_PYTEST_FUNCTIONS, cs.KEY_QUALIFIED_NAME
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="fixture requests")
+            return set()
+        parser = self.parsers[cs.SupportedLanguage.PYTHON]
+        waiters: set[str] = set()
+        for key, conftest in serving:
+            offered = offered_fixtures(parser.parse(changed[key]).root_node)
+            folder = folder_prefix(conftest)
+            waiters |= rebound_requests(key, folder, offered, requests)
+            waiters |= tests_under(folder, offered, tests)
+            waiters.update(
+                path
+                for path in self._fixture_name_waiters(offered)
+                if path.startswith(folder)
+            )
+        return waiters
+
+    def _fixture_name_waiters(self, offered: OfferedFixtures) -> list[str]:
+        """The files that requested one of `offered` and found no fixture."""
+        if offered.everything:
+            return self._waiters_of((), (cs.PYTEST_WAITING_PREFIX,))
+        return self._waiters_of(
+            {cs.PYTEST_WAITING_PREFIX + name for name in offered.names}
+        )
+
+    def _python_project_rows(
+        self, query: str, owner_key: str, params: PropertyDict | None = None
+    ) -> list[ResultRow]:
+        prefix = self.project_name + cs.SEPARATOR_DOT
+        return self._owned_rows(
+            self._graph_rows(query, {cs.KEY_PROJECT_PREFIX: prefix, **(params or {})}),
+            owner_key,
         )
 
     def _add_gained_simple_names(
@@ -12219,6 +12298,7 @@ class GraphUpdater:
             *self._go_variable_waiters(
                 [*added_entries, *modified_entries], deleted_before_parse
             ),
+            *self._fixture_waiters([*added_entries, *modified_entries], held),
             *self._module_instance_waiters(
                 {*present, *deleted_before_parse}.difference(held)
             ),
@@ -16510,6 +16590,7 @@ class GraphUpdater:
             *self._lean_lakefile_waiters(keys),
             *self._julia_nested_scope_waiters(sorted(gone)),
             *self._go_variable_waiters([*created_entries, *modified_entries], gone),
+            *self._fixture_waiters([*created_entries, *modified_entries], stable or {}),
             *self._module_instance_waiters(set(keys).difference(stable or ())),
             # Dispatch dependents join the waiters, as on the batch
             # path: a new override or conformer rebinds callers the

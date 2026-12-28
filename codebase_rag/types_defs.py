@@ -2565,6 +2565,11 @@ RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
         "arg_count: int?, kwarg_names: list[string]?, star_args: boolean?, star_kwargs: boolean?, "
         "resolution: string?, unlocatable: boolean?, dispatch_literal: boolean?}",
     ),
+    # A call pytest makes to a fixture some test or fixture requests.
+    RelationshipPropertySchema(
+        (RelationshipType.CALLS,),
+        "{via: string?, requested_as: string?}",
+    ),
     RelationshipPropertySchema(
         (RelationshipType.IMPORTS,),
         "{line: int?, col: int?, end_line: int?, end_col: int?, "

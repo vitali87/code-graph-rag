@@ -40,7 +40,14 @@ from .dead_code import (
     _rust_test_modules_from_nodes,
 )
 from .duplicates import _jaccard, duplicate_sources
-from .graph_query import QueryFn, _longer_project_prefixes, _opt_int, _prefix
+from .graph_query import (
+    QueryFn,
+    _longer_project_prefixes,
+    _opt_int,
+    _prefix,
+    is_pytest_fixture,
+    requested_fixtures,
+)
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .parser_loader import load_parsers
 from .types_defs import PropertyDict, ReingestReport, ResultRow
@@ -5125,6 +5132,7 @@ class _Reach(NamedTuple):
     depth: dict[str, int]
     through: dict[str, str]
     nodes: dict[_NodeId, PropertyDict]
+    fixtures: set[str]
 
 
 class _GoneCaller(NamedTuple):
@@ -5187,6 +5195,7 @@ def _walk_callers(
     depth = dict.fromkeys(targets, 0)
     through = {qn: qn for qn in targets}
     nodes: dict[_NodeId, PropertyDict] = {}
+    fixtures: set[str] = set()
     frontier = sorted(targets)
     first_hop_extra = _gone_caller_rows(
         fetch_all, prefix, gone_callers or {}, longer_project_prefixes
@@ -5209,6 +5218,7 @@ def _walk_callers(
         ]
         if not rows:
             break
+        fixtures |= requested_fixtures(rows)
         next_frontier: list[str] = []
         for row in sorted(
             rows,
@@ -5225,7 +5235,7 @@ def _walk_callers(
             nodes[(_text(row.get(cs.KEY_LABEL)), qn)] = _node_props(row)
             next_frontier.append(qn)
         frontier = next_frontier
-    return _Reach(depth, through, nodes)
+    return _Reach(depth, through, nodes, fixtures)
 
 
 def _rust_inputs(
@@ -5292,6 +5302,8 @@ def _tests_reaching(
     for (_label, raw_qn), props in reach.nodes.items():
         qn = str(raw_qn)
         path = str(props.get(cs.KEY_PATH) or "")
+        if is_pytest_fixture(props, qn in reach.fixtures):
+            continue
         if _is_test_symbol(props, qn, path, rust_modules, rust_spans):
             out.append(
                 TestReach(

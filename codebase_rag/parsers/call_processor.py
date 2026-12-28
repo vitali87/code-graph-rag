@@ -7252,19 +7252,7 @@ class CallProcessor:
         caller_spec = (caller_type, cs.KEY_QUALIFIED_NAME, caller_qn)
 
         if language == cs.SupportedLanguage.PYTHON:
-            fixtures = self._resolver.type_inference.python_type_inference.fixtures
-            for use in fixtures.injections(caller_node, module_qn).values():
-                target = use.fixture.qn
-                if kind := self._resolver.function_registry.get(target):
-                    self.ingestor.ensure_relationship_batch(
-                        caller_spec,
-                        cs.RelationshipType.CALLS,
-                        (kind.value, cs.KEY_QUALIFIED_NAME, target),
-                        properties={
-                            cs.KEY_VIA: cs.PYTEST_INJECTION,
-                            cs.KEY_RESOLUTION: cs.EdgeResolution.EXACT,
-                        },
-                    )
+            self._emit_fixture_requests(caller_node, caller_spec, module_qn)
 
         # A nested inline callback (`items.forEach(x => console.log(x))`) that
         # gets no caller pass of its own is walked as part of this caller by
@@ -7465,6 +7453,25 @@ class CallProcessor:
                 else written
             )
             yield start, end, name, typed
+
+    def _emit_fixture_requests(
+        self, caller_node: Node, caller_spec: tuple[str, str, str], module_qn: str
+    ) -> None:
+        """The CALLS edges pytest makes: to each fixture it runs for a caller."""
+        fixtures = self._resolver.type_inference.python_type_inference.fixtures
+        for target, name in fixtures.requested(caller_node, module_qn).items():
+            if (kind := self._resolver.function_registry.get(target)) is None:
+                continue
+            self.ingestor.ensure_relationship_batch(
+                caller_spec,
+                cs.RelationshipType.CALLS,
+                (kind.value, cs.KEY_QUALIFIED_NAME, target),
+                properties={
+                    cs.KEY_VIA: cs.PYTEST_INJECTION,
+                    cs.KEY_REQUESTED_AS: name,
+                    cs.KEY_RESOLUTION: cs.EdgeResolution.EXACT,
+                },
+            )
 
     def _caller_local_types(
         self,

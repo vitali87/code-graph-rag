@@ -505,6 +505,10 @@ class SignatureChanger:
         seen: set[tuple[object, ...]] = set()
         for header in headers:
             for row in graph_query.callers(self.fetch_all, self.project, header.qn):
+                # pytest calls a fixture and passes what its parameters name:
+                # no caller has arguments to change.
+                if row.get(cs.KEY_VIA) == cs.PYTEST_INJECTION:
+                    continue
                 # Chained calls share a start and differ in their end, so
                 # the whole span identifies a site; sites without a
                 # location are each listed, since nothing tells them apart.

@@ -1927,7 +1927,8 @@ RETURN {_GLOSS_ROW}"""
 _CALL_SITE_FIELDS = """caller.path AS path, callee.path AS callee_path,
        r.line AS line, r.col AS col, r.end_line AS end_line, r.end_col AS end_col,
        r.arg_count AS arg_count, r.kwarg_names AS kwarg_names,
-       r.resolution AS resolution"""
+       r.resolution AS resolution, r.via AS via,
+       r.requested_as AS requested_as"""
 _CALLER_ROW = (
     "labels(caller)[0] AS label, caller.qualified_name AS qualified_name,\n       "
     + _CALL_SITE_FIELDS
@@ -2223,7 +2224,7 @@ RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
 CYPHER_DELTA_CALLERS_OF = f"""UNWIND $qns AS qn
 MATCH (b {{qualified_name: qn}})
 WHERE {_any_label("b", _GRAPH_DEFINITION_LABELS)}
-MATCH (a)-[:CALLS|REFERENCES|INSTANTIATES]->(b)
+MATCH (a)-[r:CALLS|REFERENCES|INSTANTIATES]->(b)
 WHERE a.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE a.qualified_name <> longer_project
@@ -2232,7 +2233,7 @@ RETURN DISTINCT labels(a)[0] AS label, a.qualified_name AS qualified_name,
        a.name AS name, a.path AS path, a.start_line AS start_line,
        a.end_line AS end_line, a.decorated_start_line AS decorated_start_line,
        a.decorators AS decorators,
-       a.is_exported AS is_exported, b.qualified_name AS to_qn"""
+       a.is_exported AS is_exported, b.qualified_name AS to_qn, r.via AS via"""
 # Rust test classification inputs, fetched only when the walk reaches Rust.
 # An inline `mod checks { ... }` has a synthesised path, not its file's.
 CYPHER_DELTA_RUST_MODULES = f"""MATCH (m:Module)

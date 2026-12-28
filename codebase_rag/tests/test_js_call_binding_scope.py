@@ -648,7 +648,7 @@ def test_a_syntax_error_does_not_cost_the_calls_below_it(temp_repo: Path) -> Non
     whole = """suite(() => { function helper() {} });
 helper();
 """
-    sites = _call_sites(temp_repo, {"flow.js": suite, "whole.js": whole}, "js")
+    sites, _ = _index_sites(temp_repo, {"flow.js": suite, "whole.js": whole}, "js")
     assert {site[1:] for site in sites if site[2].endswith(".helper")} == {
         (7, "flow.helper", "heuristic")
     }

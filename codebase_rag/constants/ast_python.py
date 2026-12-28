@@ -210,6 +210,7 @@ TS_PY_ASSERT_STATEMENT = "assert_statement"
 TS_PY_IF_CLAUSE = "if_clause"
 TS_PY_RAISE_STATEMENT = "raise_statement"
 TS_PY_YIELD = "yield"
+TS_PY_FROM = "from"
 TS_PY_WITH_ITEM = "with_item"
 TS_PY_TYPE = "type"
 TS_PY_AWAIT = "await"
@@ -773,12 +774,24 @@ PY_DECORATED_DEFINITION_TYPES = frozenset(
     {TS_PY_FUNCTION_DEFINITION, TS_PY_CLASS_DEFINITION}
 )
 
-PYTEST_FIXTURE_NAMES = frozenset(
-    {"fixture", "pytest.fixture", "pytest_asyncio.fixture"}
-)
+PYTEST_MODULE = "pytest"
+# What a fixture decorator's name resolves to through the module's imports.
+PYTEST_FIXTURE_NAMES = frozenset({"pytest.fixture", "pytest_asyncio.fixture"})
+# The same on a node's `decorators`, which hold them as they are written.
+PYTEST_FIXTURE_DECORATORS = PYTEST_FIXTURE_NAMES | {"fixture"}
 PYTEST_CONFTEST = "conftest.py"
 PYTEST_AUTOUSE = "autouse"
 PYTEST_TEST_PREFIX = "test"
+# The `via` of a CALLS edge pytest makes by injecting a fixture, and the
+# prefix of a requested fixture's name among a module's unresolved
+# references: `fixture:store` waits for a conftest.py, not for any `store`.
 PYTEST_INJECTION = "fixture"
+PYTEST_WAITING_PREFIX = f"{PYTEST_INJECTION}:"
+PYTEST_USEFIXTURES = "pytest.mark.usefixtures"
+PYTEST_MODULE_MARKS = "pytestmark"
 PYTEST_PARAMETRIZE = "pytest.mark.parametrize"
+PYTEST_ARGNAMES = "argnames"
 PYTEST_INDIRECT = "indirect"
+# `parametrize(argnames, argvalues, indirect)` by position.
+PYTEST_ARGNAMES_INDEX = 0
+PYTEST_INDIRECT_INDEX = 2
