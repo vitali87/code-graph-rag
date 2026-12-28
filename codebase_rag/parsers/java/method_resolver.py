@@ -2367,9 +2367,8 @@ class JavaMethodResolverMixin:
         if receiver.type == cs.TS_JAVA_ARRAY_ACCESS:
             # `nodes[0].value()`: the element's type is the caller's to read.
             return True, None
-        if (
-            receiver.type != cs.TS_FIELD_ACCESS
-            or cs.CHAR_PAREN_OPEN not in (safe_decode_text(receiver) or "")
+        if receiver.type != cs.TS_FIELD_ACCESS or cs.CHAR_PAREN_OPEN not in (
+            safe_decode_text(receiver) or ""
         ):
             return False, None
         field_type = self._value_field_type(receiver, local_var_types, module_qn)

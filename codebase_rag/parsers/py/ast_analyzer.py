@@ -1000,9 +1000,7 @@ def local_names(
     `apply(key, item)` calling `key(item)` calls the argument, not a module
     function named `key` (issue #2666). The import map only tells a
     body-level re-import from a shadow."""
-    return _locally_bound_names(
-        caller, import_map
-    ) | _inner_scope_only_names(caller)
+    return _locally_bound_names(caller, import_map) | _inner_scope_only_names(caller)
 
 
 def names_bound_within(node: Node) -> frozenset[str]:
@@ -1581,9 +1579,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         import_map = self.import_processor.import_mapping.get(module_qn)
         if not import_map:
             return frozenset()
-        return _locally_bound_names(caller, import_map) & frozenset(
-            import_map
-        )
+        return _locally_bound_names(caller, import_map) & frozenset(import_map)
 
     def shadowed_local_names(self, caller: Node, module_qn: str) -> frozenset[str]:
         """Every name bound locally in `caller` or any enclosing def, including

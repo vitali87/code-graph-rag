@@ -89,6 +89,7 @@ class Binding(NamedTuple):
     site: int
     value: Node | None = None
     definition: Node | None = None
+    narrowed: Node | None = None
 
 
 ENTRY = Binding(BindingKind.ENTRY, -1)
@@ -365,12 +366,14 @@ class FlowBindings:
         # sub-expressions are evaluated and may call.
         return self._expression(target, state)
 
-    def _bind_opaque(self, target: Node | None, state: State) -> State:
+    def _bind_opaque(
+        self, target: Node | None, state: State, *, loop: Node | None = None
+    ) -> State:
         if target is None:
             return state
         for name in _identifiers(target):
             state = self._set(
-                state, name, Binding(BindingKind.OPAQUE, target.start_byte)
+                state, name, Binding(BindingKind.OPAQUE, target.start_byte, value=loop)
             )
         return state
 
@@ -384,29 +387,53 @@ class FlowBindings:
             state = self._set(state, name, Binding(BindingKind.OPAQUE, node.start_byte))
         return state
 
+    def _branches(self, node: Node, state: State) -> tuple[State, State]:
+        condition = node.child_by_field_name(cs.TS_FIELD_CONDITION)
+        state = self._expression(condition, state)
+        # Retain the reaching value as well as its test. A write replaces
+        # both. At a join only tests shared by all live paths can decide a
+        # receiver, including after a negated guard returns or raises.
+        if condition is None:
+            return state, state
+        inverted = condition.type == cs.TS_PY_NOT_OPERATOR
+        test = condition.named_child(0) if inverted else condition
+        if (
+            test is None
+            or test.type != cs.TS_PY_CALL
+            or _text(test.child_by_field_name(cs.FIELD_FUNCTION))
+            != cs.PY_BUILTIN_ISINSTANCE
+            or (args := test.child_by_field_name(cs.FIELD_ARGUMENTS)) is None
+            or args.named_child_count != 2
+            or (subject := args.named_child(0)) is None
+            or subject.type != cs.TS_PY_IDENTIFIER
+            or not (name := _text(subject))
+            or name in self._escaped
+        ):
+            return state, state
+        narrowed = frozenset(
+            binding._replace(narrowed=args.named_child(1))
+            for binding in state.get(name, (ENTRY,))
+        )
+        checked = {**state, name: narrowed}
+        return (state, checked) if inverted else (checked, state)
+
     def _if(self, node: Node, state: State) -> State | None:
-        state = self._expression(node.child_by_field_name(cs.TS_FIELD_CONDITION), state)
+        yes, remaining = self._branches(node, state)
         outs: list[State | None] = [
-            self._body(node.child_by_field_name(cs.FIELD_CONSEQUENCE), dict(state))
+            self._body(node.child_by_field_name(cs.FIELD_CONSEQUENCE), dict(yes))
         ]
-        exhaustive = False
         for alt in node.children_by_field_name(cs.FIELD_ALTERNATIVE):
             if alt.type == cs.TS_PY_ELIF_CLAUSE:
-                state = self._expression(
-                    alt.child_by_field_name(cs.TS_FIELD_CONDITION), state
-                )
+                yes, remaining = self._branches(alt, remaining)
                 outs.append(
-                    self._body(
-                        alt.child_by_field_name(cs.FIELD_CONSEQUENCE), dict(state)
-                    )
+                    self._body(alt.child_by_field_name(cs.FIELD_CONSEQUENCE), dict(yes))
                 )
             else:
-                outs.append(
-                    self._body(alt.child_by_field_name(cs.FIELD_BODY), dict(state))
+                remaining = self._body(
+                    alt.child_by_field_name(cs.FIELD_BODY), dict(remaining)
                 )
-                exhaustive = True
-        if not exhaustive:
-            outs.append(state)
+                break
+        outs.append(remaining)
         return _merge(outs)
 
     def _loop(self, node: Node, state: State) -> State | None:
@@ -426,7 +453,7 @@ class FlowBindings:
                 )
             else:
                 entry = self._bind_opaque(
-                    node.child_by_field_name(cs.TS_FIELD_LEFT), entry
+                    node.child_by_field_name(cs.TS_FIELD_LEFT), entry, loop=node
                 )
             end = self._body(body, dict(entry))
             self._loops.pop()
