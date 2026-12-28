@@ -10,6 +10,15 @@ TS_PHP_NAME = "name"
 # child is the simple name cgr resolves against.
 TS_PHP_QUALIFIED_NAME = "qualified_name"
 TS_PHP_ANONYMOUS_FUNCTION = "anonymous_function"
+TS_PHP_CLONE_EXPRESSION = "clone_expression"
+TS_PHP_CONDITIONAL_EXPRESSION = "conditional_expression"
+TS_PHP_ERROR_SUPPRESSION_EXPRESSION = "error_suppression_expression"
+TS_PHP_THROW_EXPRESSION = "throw_expression"
+TS_PHP_SCOPED_PROPERTY_ACCESS_EXPRESSION = "scoped_property_access_expression"
+TS_PHP_NULL = "null"
+TS_PHP_BOOLEAN = "boolean"
+PHP_NULL_COALESCING = "??"
+PHP_NULL_COALESCING_ASSIGNMENT = "??="
 # `new class (...) extends B implements I { ... }`: a class with no `name`
 # field. It is named after its position, like the closures beside it
 # (issue #2538).
@@ -118,9 +127,12 @@ PHP_RESERVED_CLASS_NAMES = frozenset({"self", "static", "parent"})
 # `$var = new C(...)`, so the variable no longer holds one known class.
 # `$a =& $b` aliases BOTH operands: a later write through either rebinds the
 # other, so the right-hand `$b` is a rebinding too, not a read.
+TS_PHP_FOREACH_STATEMENT = "foreach_statement"
 PHP_VARIABLE_REBINDING_PARENTS = frozenset(
     {
-        "foreach_statement",
+        TS_PHP_FOREACH_STATEMENT,
+        # `$key => $value` of a `foreach`.
+        "pair",
         TS_PHP_BY_REF,
         "list_literal",
         "global_declaration",

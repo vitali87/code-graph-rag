@@ -73,6 +73,7 @@ from .parameter_nodes import c_family_parameter_list
 from .php import class_names as php_class_names
 from .php.class_names import ClassPath as PhpClassPath
 from .php.class_names import ascii_fold as _php_fold
+from .php.member_types import MemberTypes as PhpMemberTypes
 from .php.utils import (
     PhpTraitAlias,
     PhpTraitComposition,
@@ -545,6 +546,7 @@ class CallResolver:
         "_php_cased_index",
         "_php_namespace_modules",
         "_php_fqcn_bases_cache",
+        "php_members",
         "_js_return_class_cache",
         "_module_variable_types",
         "_py_module_ast_cache",
@@ -762,6 +764,7 @@ class CallResolver:
         # {PHP class qn: the dotted-FQCN bases in `_subclass_map` that name
         # it}, built on first use.
         self._php_fqcn_bases_cache: dict[str, list[str]] | None = None
+        self.php_members = PhpMemberTypes(self)
         # {JS/TS callable qn: the class a call to it returns}, read off its
         # declaration on first use (issue #2468).
         self._js_return_class_cache: dict[tuple[str, bool, bool], str | None] = {}
@@ -1341,6 +1344,8 @@ class CallResolver:
         self._cpp_minimums.clear()
         # A re-parsed PHP file may have moved a class between namespaces.
         self._php_class_namespaces.clear()
+        # Or given a member another type.
+        self.php_members.clear()
         # Or changed which traits it uses and which methods it takes.
         self._php_composition_memo.clear()
         # Or a class its bases, or a member it defines.
@@ -7202,16 +7207,15 @@ class CallResolver:
         return None
 
     def resolve_declared_php_method(
-        self, path: PhpClassPath, method: str
+        self, path: PhpClassPath, method: str, module_qn: str
     ) -> tuple[str, str] | None:
         """A literal class or a declared receiver can name an interface too."""
-        owners = self.import_processor.php_class_index.get(
-            _php_fold(cs.SEPARATOR_DOT.join(path))
-        )
-        if not owners or len(owners) != 1:
-            return None
-        owner = next(iter(owners))
-        hit = self._php_member(owner, method, frozenset({owner}))
+        owner = self.php_members.class_at(path, module_qn)
+        return self.php_method_at(owner, method) if owner else None
+
+    def php_method_at(self, class_qn: str, method: str) -> tuple[str, str] | None:
+        """The method a call on `class_qn` runs, declared or inherited."""
+        hit = self._php_member(class_qn, method, frozenset({class_qn}))
         return hit if hit and hit[0] == cs.NodeLabel.METHOD else None
 
     def resolve_php_method_on_class_path(

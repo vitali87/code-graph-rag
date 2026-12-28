@@ -87,6 +87,7 @@ from .lean import utils as lean_utils
 from .lua import utils as lua_utils
 from .overload_arity import Arity, call_arity, declared_arity
 from .php import class_names as php_class_names
+from .php import expression_types as php_expression_types
 from .php import references as php_references
 from .php import utils as php_utils
 from .php.callables import declared_receiver as php_declared_receiver
@@ -3644,6 +3645,7 @@ class CallProcessor:
         "_py_assign_cache",
         "_js_ts_program_env_cache",
         "_js_ts_reassigned_cache",
+        "_php_types",
         "repo_path",
         "project_name",
         "module_qn_to_file_path",
@@ -3744,6 +3746,9 @@ class CallProcessor:
         # block holds hundreds of callers. A key holds its node, and so its
         # tree, so an answer never passes to another tree's node.
         self._js_ts_reassigned_cache: dict[_JsTsReassignedKey, frozenset[str]] = {}
+        # The class each receiver of the current PHP file holds, by the class
+        # the caller is in.
+        self._php_types: dict[str | None, php_expression_types.ExpressionTypes] = {}
         self.repo_path = repo_path
         self.project_name = project_name
         # Dispatchers that name their callee in a string argument, declared in
@@ -4472,6 +4477,7 @@ class CallProcessor:
         self._call_file = file_path
         self._js_ts_program_env_cache = None
         self._js_ts_reassigned_cache = {}
+        self._php_types = {}
 
         module_qn: str | None = None
         try:
@@ -11766,7 +11772,10 @@ class CallProcessor:
         if names:
             self._note_php_name(ctx, names[0])
             return _PhpClassCallee(
-                True, self._resolver.resolve_declared_php_method(names[0], call_name)
+                True,
+                self._resolver.resolve_declared_php_method(
+                    names[0], call_name, ctx.module_qn
+                ),
             )
         if ctx.php_properties is None:
             ctx.php_properties = {}
@@ -11777,13 +11786,43 @@ class CallProcessor:
             # to a different class that happens to have the same method.
             self._note_php_name(ctx, path)
             return _PhpClassCallee(
-                True, self._resolver.resolve_declared_php_method(path, call_name)
+                True,
+                self._resolver.resolve_declared_php_method(
+                    path, call_name, ctx.module_qn
+                ),
             )
         if call_node.type in cs.PHP_MEMBER_CALL_TYPES and (
             typed := self._resolve_php_typed_member(ctx, call_node, call_name)
         ):
             return _PhpClassCallee(True, typed)
-        return _PhpClassCallee(False, None)
+        return self._resolve_php_receiver(ctx, call_node, call_name)
+
+    def _resolve_php_receiver(
+        self, ctx: _CallScanContext, call_node: Node, call_name: str
+    ) -> _PhpClassCallee:
+        # `$this->store()->save()`, `$copy = clone $box; $copy->fill()`: the
+        # declarations the receiver comes from say which class it is.
+        receiver = php_expression_types.receiver(call_node)
+        if receiver is None:
+            return _PhpClassCallee(False, None)
+        members = self._resolver.php_members
+        types = self._php_types.get(ctx.class_context)
+        if types is None:
+            types = self._php_types[ctx.class_context] = (
+                php_expression_types.ExpressionTypes(
+                    members,
+                    ctx.module_qn,
+                    ctx.class_context,
+                    partial(self._note_unresolved, ctx.module_qn),
+                )
+            )
+        owner = types.class_of(receiver)
+        if owner is None:
+            return _PhpClassCallee(False, None)
+        callee = self._resolver.php_method_at(owner, call_name) if owner else None
+        # What a trait lacks may be in the class that uses it.
+        decided = callee is not None or not (owner and members.is_trait(owner))
+        return _PhpClassCallee(decided, callee)
 
     def _resolve_php_construction(
         self, ctx: _CallScanContext, node: Node, path: php_class_names.ClassPath
@@ -11802,10 +11841,10 @@ class CallProcessor:
     def _resolve_php_function(
         self, ctx: _CallScanContext, paths: Sequence[php_class_names.ClassPath]
     ) -> tuple[str, str] | None:
-        functions = self._resolver.import_processor.php_functions
+        members = self._resolver.php_members
         for path in paths:
             self._note_php_name(ctx, path)
-            candidates = functions.candidates(cs.SEPARATOR_DOT.join(path))
+            candidates = members.functions_at(path, ctx.module_qn)
             if not candidates:
                 continue
             if len(candidates) != 1:
