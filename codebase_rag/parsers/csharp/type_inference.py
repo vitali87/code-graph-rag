@@ -83,6 +83,8 @@ from .overloads import (
 )
 from .utils import (
     _normalize_type_name,
+    access_text,
+    accessed_value,
     annotate_type_ref,
     array_element_text,
     binds_local,
@@ -94,6 +96,7 @@ from .utils import (
     leaf_type_segment,
     lifts_in_scope,
     local_binder,
+    member_owner,
     namespace_qualified_name,
     nullable_lifts,
     primary_parameter_types,
@@ -742,8 +745,8 @@ _RECEIVER_PASSING = frozenset({_RECEIVER_VARIABLE, _RECEIVER_VALUE, _RECEIVER_UN
 # What a receiver is, by its expression's syntax.
 _VARIABLE_RECEIVERS = frozenset(
     {
+        *cs.CSHARP_MEMBER_READS,
         cs.TS_CSHARP_IDENTIFIER,
-        cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION,
         cs.TS_CSHARP_ELEMENT_ACCESS_EXPRESSION,
         cs.TS_CSHARP_THIS,
     }
@@ -2348,16 +2351,10 @@ class CSharpTypeInferenceEngine:
         func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if func is None:
             return None
-        if func.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
-            receiver = func.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
-            method_name = safe_decode_text(func.child_by_field_name(cs.FIELD_NAME))
-        elif func.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
-            # In `s?.Next()` the condition is the receiver. The name lives
-            # on the member binding and the result still types the next hop.
-            receiver = func.child_by_field_name(cs.TS_FIELD_CONDITION)
-            method_name = safe_decode_text(self._callee_name_node(call_node))
-        else:
+        if func.type not in cs.CSHARP_MEMBER_READS:
             return self._resolve_non_member_call(func, call_node, module_qn, caller_qn)
+        receiver = member_owner(func)
+        method_name = safe_decode_text(func.child_by_field_name(cs.FIELD_NAME))
         if not method_name or receiver is None:
             return None
         # `Policy.Handle<TException>()`: a generic member's NAME field is a
@@ -2669,12 +2666,12 @@ class CSharpTypeInferenceEngine:
             return False
         if self._is_untyped_local(unwrapped, local_var_types):
             return True
-        if unwrapped.type not in (
-            cs.TS_CSHARP_IDENTIFIER,
-            cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION,
+        if (
+            unwrapped.type != cs.TS_CSHARP_IDENTIFIER
+            and unwrapped.type not in cs.CSHARP_MEMBER_READS
         ):
             return False
-        text = safe_decode_text(unwrapped)
+        text = access_text(unwrapped)
         if not text:
             return False
         segments = text.split(cs.SEPARATOR_DOT)
@@ -3157,24 +3154,10 @@ class CSharpTypeInferenceEngine:
         func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if func is None:
             return None
-        if func.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        if func.type in cs.CSHARP_MEMBER_READS:
             return func.child_by_field_name(cs.FIELD_NAME)
         if func.type in (cs.TS_CSHARP_IDENTIFIER, cs.TS_CSHARP_GENERIC_NAME):
             return func
-        if func.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
-            # `recv?.Method(...)`: the name lives on the member_binding child
-            # (same token Roslyn keys its MemberBindingExpressionSyntax fact
-            # on).
-            binding = next(
-                (
-                    child
-                    for child in func.children
-                    if child.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION
-                ),
-                None,
-            )
-            if binding is not None:
-                return binding.child_by_field_name(cs.FIELD_NAME)
         return None
 
     def _extension_picks(
@@ -3778,7 +3761,7 @@ class CSharpTypeInferenceEngine:
             )
         if receiver.type == cs.TS_CSHARP_THIS:
             return self._this_receiver_type(module_qn, caller_qn)
-        if receiver.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        if receiver.type in cs.CSHARP_MEMBER_READS:
             return self._this_field_receiver_type(
                 receiver, caller_qn
             ) or self._member_field_type(
@@ -3886,7 +3869,7 @@ class CSharpTypeInferenceEngine:
     ) -> str | None:
         # `Holder.F` or `holder.F`: the type the field's declaration records,
         # on the class the expression before the dot is or holds.
-        expr = receiver.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        expr = member_owner(receiver)
         field = safe_decode_text(receiver.child_by_field_name(cs.FIELD_NAME))
         if expr is None or not field:
             return None
@@ -4271,7 +4254,8 @@ class CSharpTypeInferenceEngine:
         name = safe_decode_text(identifier)
         if not name or name in local_var_types:
             return None
-        initializer = self._var_initializer(identifier, name)
+        written = self._var_initializer(identifier, name)
+        initializer = accessed_value(written) if written is not None else None
         if (
             initializer is None
             or initializer.type != cs.TS_CSHARP_INVOCATION_EXPRESSION
@@ -4513,16 +4497,18 @@ class CSharpTypeInferenceEngine:
 
     def _unwrap_receiver(self, receiver: Node) -> Node | None:
         # Peel interleaved parens and null-forgiving postfix wrappers
-        # (`((Component)s)!` puts the `!` OUTSIDE the parens) to a fixpoint.
-        while receiver.type in (
-            cs.TS_PARENTHESIZED_EXPRESSION,
-            cs.TS_CSHARP_POSTFIX_UNARY_EXPRESSION,
-        ):
-            inner = receiver.named_children[0] if receiver.named_children else None
-            if inner is None:
+        # (`((Component)s)!` puts the `!` OUTSIDE the parens) to a fixpoint;
+        # `(s?.Next())` gives what `.Next()` does.
+        while True:
+            receiver = accessed_value(receiver)
+            if receiver.type not in (
+                cs.TS_PARENTHESIZED_EXPRESSION,
+                cs.TS_CSHARP_POSTFIX_UNARY_EXPRESSION,
+            ):
+                return receiver
+            if not receiver.named_children:
                 return None
-            receiver = inner
-        return receiver
+            receiver = receiver.named_children[0]
 
     def _this_receiver_type(self, module_qn: str, caller_qn: str | None) -> str | None:
         qn = self._containing_class_qn(caller_qn)
@@ -4544,7 +4530,7 @@ class CSharpTypeInferenceEngine:
     def _this_field_receiver_type(
         self, receiver: Node, caller_qn: str | None
     ) -> str | None:
-        expr = receiver.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        expr = member_owner(receiver)
         field = safe_decode_text(receiver.child_by_field_name(cs.FIELD_NAME))
         if expr is not None and expr.type == cs.TS_CSHARP_THIS and field:
             if class_qn := self._containing_class_qn(caller_qn):
@@ -4849,7 +4835,7 @@ class CSharpTypeInferenceEngine:
             return self._containing_class_qn(caller_qn)
         # An explicit `this.field` receiver: the field's (possibly inherited)
         # type on the enclosing class.
-        if receiver.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        if receiver.type in cs.CSHARP_MEMBER_READS:
             return self._member_access_receiver_qn(
                 receiver, local_var_types, module_qn, caller_qn
             )
@@ -4917,7 +4903,7 @@ class CSharpTypeInferenceEngine:
         module_qn: str,
         caller_qn: str | None,
     ) -> str | None:
-        expr = receiver.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        expr = member_owner(receiver)
         if expr is not None and expr.type in (
             cs.TS_CSHARP_THIS,
             cs.TS_CSHARP_INVOCATION_EXPRESSION,
@@ -4931,7 +4917,7 @@ class CSharpTypeInferenceEngine:
             if not owner or not field:
                 return None
             return self._field_type_qn(owner, field, module_qn)
-        raw = safe_decode_text(receiver)
+        raw = access_text(receiver)
         return (
             self._dotted_receiver_qn(raw, local_var_types, module_qn) if raw else None
         )
@@ -6466,6 +6452,11 @@ class CSharpTypeInferenceEngine:
         value = argument.named_children[-1] if argument.named_children else None
         if value is None:
             return None
+        if value.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
+            # `a?.Count` is an `int?`, not the `int` its property declares.
+            value = accessed_value(value)
+            if value.type != cs.TS_CSHARP_INVOCATION_EXPRESSION:
+                return None
         if (constant := _literal_constant(value)) is not None:
             return ArgumentType(constant.type, None, 0, None, constant.value)
         if value.type == cs.TS_CSHARP_OBJECT_CREATION_EXPRESSION or (

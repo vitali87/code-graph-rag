@@ -1,0 +1,9 @@
+class C {
+#if NET
+    void M() { }
+#else
+    void K() { }
+#endif
+    void N() { }
+}
+

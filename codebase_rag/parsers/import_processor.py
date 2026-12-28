@@ -5145,21 +5145,15 @@ class ImportProcessor:
         self, container: Node, prefix: str, found: dict[str, set[str]]
     ) -> None:
         for child in container.named_children:
-            if child.type not in (
-                cs.TS_CSHARP_NAMESPACE_DECLARATION,
-                cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION,
-            ):
+            if child.type not in cs.CSHARP_NAMESPACE_DECLARATIONS:
                 continue
             name_node = child.child_by_field_name(cs.TS_CSHARP_FIELD_NAME)
             if name_node is None or not (name := safe_decode_with_fallback(name_node)):
                 continue
             full = f"{prefix}{cs.SEPARATOR_DOT}{name}" if prefix else name
-            if child.type == cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION:
-                found.setdefault(full, set()).update(
-                    self._csharp_declared_type_names(container)
-                )
-                continue
             body = child.child_by_field_name(cs.FIELD_BODY)
+            if child.type == cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION:
+                body = child
             if body is None:
                 found.setdefault(full, set())
                 continue

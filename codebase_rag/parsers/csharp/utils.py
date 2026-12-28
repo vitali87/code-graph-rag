@@ -18,41 +18,6 @@ from ..param_slots import csharp_param_slots
 from ..utils import safe_decode_text, strip_angle_type_arguments
 
 
-def _first_attribute_list(node: Node) -> Node | None:
-    # First attribute_list in document order anywhere under `node` (pre-order
-    # DFS), so an attribute nested in an inner `#if` (a conditional block
-    # inside another) is still found, not only an immediate grandchild.
-    if node.type == "attribute_list":
-        return node
-    for child in node.children:
-        if (found := _first_attribute_list(child)) is not None:
-            return found
-    return None
-
-
-def definition_start_point(node: Node) -> tuple[int, int]:
-    """The 1-based line and 0-based column a declaration truly starts at.
-
-    When its attributes are wrapped in a conditional-compilation block
-    (`#if SYMBOL [Attr] #endif`), tree-sitter nests a leading
-    preproc_if_in_attribute_list child, so the declaration's own start_point
-    is the `#if` directive line. Roslyn treats the directives as trivia and
-    starts the span at the conditional attribute, so that attribute's point
-    is returned (else the first non-directive child's).
-
-    The line alone is not enough for a caller that pairs the two: taking the
-    line from a nested attribute and the column from the outer node names a
-    point that is nowhere in the source (issue #1071).
-    """
-    for child in node.children:
-        if child.type == "preproc_if_in_attribute_list":
-            if (attr_list := _first_attribute_list(child)) is not None:
-                return attr_list.start_point[0] + 1, attr_list.start_point[1]
-            continue
-        return child.start_point[0] + 1, child.start_point[1]
-    return node.start_point[0] + 1, node.start_point[1]
-
-
 def _normalize_type_name(text: str) -> str:
     # Strip generic arguments (`List<int>` -> `List`), a nullable suffix
     # (`Widget?`/`int?` -> the underlying type, so a nullable receiver still
@@ -735,33 +700,69 @@ def _declared_name(node: Node) -> str | None:
     return safe_decode_text(name_node)
 
 
-def _file_scoped_namespace(unit: Node) -> str | None:
-    # A file-scoped `namespace N;` is a SIBLING of the declarations it
-    # governs under the compilation unit, not their ancestor.
-    for child in unit.children:
-        if child.type == cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION:
-            return _declared_name(child)
-    return None
-
-
 def _scope_of(node: Node) -> tuple[bool, str] | None:
     # (is namespace, name) when `node` is a scope the qualified name walks.
-    if node.type == cs.TS_CSHARP_NAMESPACE_DECLARATION:
-        name = _declared_name(node)
-        return (True, name) if name else None
-    if node.type in _CSHARP_TYPE_DECLARATIONS:
-        name = _declared_name(node)
-        return (False, name) if name else None
-    if node.type == cs.TS_CSHARP_COMPILATION_UNIT:
-        name = _file_scoped_namespace(node)
-        return (True, name) if name else None
+    is_namespace = node.type in cs.CSHARP_NAMESPACE_DECLARATIONS
+    if not is_namespace and node.type not in _CSHARP_TYPE_DECLARATIONS:
+        return None
+    name = _declared_name(node)
+    return (is_namespace, name) if name else None
+
+
+def member_owner(member: Node) -> Node | None:
+    """What a member is read from: `s` in `s.Name` and in `s?.Name`."""
+    if member.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION:
+        return conditional_receiver(member)
+    return member.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+
+
+def accessed_value(node: Node) -> Node:
+    """What `a?.b` gives: the `.b`; any other node itself."""
+    while node.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
+        condition = node.child_by_field_name(cs.TS_FIELD_CONDITION)
+        accessed = next(
+            (child for child in reversed(node.named_children) if not child.is_extra),
+            None,
+        )
+        if accessed is None or accessed == condition:
+            break
+        node = accessed
+    return node
+
+
+def access_text(node: Node) -> str | None:
+    """A member access as it is written, a `?.` in it read as `.`.
+
+    The `.b` of `a?.b.C()` stands without its receiver in the tree, so its
+    own text would name nothing.
+    """
+    text = safe_decode_text(node)
+    if not text or text[0] not in cs.CSHARP_BINDING_STARTS:
+        return text
+    first = node
+    while first.type not in cs.CSHARP_BINDINGS:
+        if not first.children:
+            return text
+        first = first.children[0]
+    receiver = conditional_receiver(first)
+    before = access_text(receiver) if receiver is not None else None
+    return f"{before}{text}" if before else text
+
+
+def conditional_receiver(binding: Node) -> Node | None:
+    """What the `?.` or `?[` before a binding reads from: `s` in `s?.Next()`."""
+    child, parent = binding, binding.parent
+    while parent is not None:
+        if parent.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
+            condition = parent.child_by_field_name(cs.TS_FIELD_CONDITION)
+            if condition != child:
+                return condition
+        child, parent = parent, parent.parent
     return None
 
 
 def _enclosing_scopes(node: Node) -> tuple[list[str], list[str]]:
     # (namespace segments, enclosing type names) of `node`, outermost first.
-    # Block namespaces are ancestors and nest; the file-scoped one is read
-    # from the compilation unit.
     namespaces: list[str] = []
     types: list[str] = []
     current = node.parent
@@ -873,9 +874,7 @@ def _arity_twin_ids(root: Node) -> frozenset[int]:
     # its CLR name, so two blocks of one namespace are one scope exactly when
     # their types' qualified names would collide.
     by_name: dict[tuple[tuple[str, ...], str], dict[int, list[int]]] = {}
-    file_namespace = _file_scoped_namespace(root)
-    top = tuple(file_namespace.split(cs.SEPARATOR_DOT)) if file_namespace else ()
-    stack: list[tuple[Node, tuple[str, ...]]] = [(root, top)]
+    stack: list[tuple[Node, tuple[str, ...]]] = [(root, ())]
     while stack:
         node, scope = stack.pop()
         for child in node.children:
@@ -907,12 +906,10 @@ def _declaration_scope(
         arity = type_parameter_count(child)
         by_name.setdefault((scope, name), {}).setdefault(arity, []).append(child.id)
         return (*scope, type_ref(name, arity))
-    if child.type == cs.TS_CSHARP_NAMESPACE_DECLARATION:
+    if child.type in cs.CSHARP_NAMESPACE_DECLARATIONS:
         name = _declared_name(child)
         return (*scope, *name.split(cs.SEPARATOR_DOT)) if name else None
-    if child.type in cs.CSHARP_TYPE_DECLARATION_HOLDERS:
-        return scope
-    return None
+    return scope if child.type == cs.TS_CSHARP_DECLARATION_LIST else None
 
 
 def unique_carrier(
@@ -1286,7 +1283,7 @@ _NAME_BINDERS = frozenset(
         cs.TS_CSHARP_CATCH_DECLARATION,
         cs.TS_CSHARP_PROPERTY_DECLARATION,
         cs.TS_CSHARP_FROM_CLAUSE,
-        cs.TS_CSHARP_TUPLE_PATTERN,
+        cs.TS_CSHARP_VARIABLE_DESIGNATION,
         # A `params T[] xs` tail sits in the list itself, not in a `parameter`.
         cs.TS_CSHARP_PARAMETER_LIST,
     }

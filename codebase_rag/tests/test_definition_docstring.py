@@ -338,6 +338,40 @@ def test_trailing_end_of_line_comments_never_attach_to_next_declaration(
     assert extract_definition_docstring(cpp_mixed, Lang.CPP) == "Real."
 
 
+def test_csharp_doc_lines_belong_to_what_each_stands_above(parsers: dict) -> None:
+    """The grammar gives a run of `///` lines as one node, whatever is in it."""
+    source = (
+        "/// About C.\n"
+        "/// Its second line.\n"
+        "class C\n"
+        "{\n"
+        "    int F; /// about F\n"
+        "    /// About M.\n"
+        "    ///\n"
+        "    ///   Its third line.\n"
+        "    void M() { }\n"
+        "    int G; /// about G\n"
+        "    void N() { }\n"
+        "}\n"
+    )
+    root = _parse(parsers, Lang.CSHARP, source)
+    found: dict[str, str | None] = {}
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type in ("class_declaration", "method_declaration"):
+            name = node.child_by_field_name("name")
+            assert name is not None
+            assert name.text is not None
+            found[name.text.decode()] = extract_definition_docstring(node, Lang.CSHARP)
+        stack.extend(node.children)
+    assert found == {
+        "C": "About C.\nIts second line.",
+        "M": "About M.\n\nIts third line.",
+        "N": None,
+    }
+
+
 def test_definition_docstrings_reach_graph_nodes_end_to_end(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:

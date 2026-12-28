@@ -254,15 +254,6 @@ def _cpp_get_name(node: Node) -> str | None:
     return _generic_get_name(node)
 
 
-_CSHARP_NAMESPACE_SCOPES = frozenset(
-    {
-        cs.TS_CSHARP_COMPILATION_UNIT,
-        cs.TS_CSHARP_NAMESPACE_DECLARATION,
-        cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION,
-    }
-)
-
-
 def module_directory_qn(module_qn: str, file_path: Path | None) -> str:
     # The module qn minus the file's own segment. The stem may carry dots
     # (`Foo.TResult.cs`), so it is removed by name rather than at the last
@@ -287,9 +278,7 @@ def _csharp_fold_scopes(
 ) -> list[str]:
     """Drop the namespace run the module's directory already spells.
 
-    The leading namespace scopes (a file-scoped `namespace N;` arrives as
-    the compilation unit's name, see `_csharp_get_name`) join to one dotted
-    run. When the module's directory qn ends with that run, as in
+    The leading namespace scopes join to one dotted run. When the module's directory qn ends with that run, as in
     `src/Serilog/Capturing/PropertyBinder.cs` under `namespace
     Serilog.Capturing`, the run says nothing the path does not and is left
     out of the qualified name. Otherwise it is kept whole: it is what tells
@@ -300,7 +289,7 @@ def _csharp_fold_scopes(
     names = [name for _node_type, name in parts]
     run = 0
     for node_type, _name in parts:
-        if node_type not in _CSHARP_NAMESPACE_SCOPES:
+        if node_type not in cs.CSHARP_NAMESPACE_DECLARATIONS:
             break
         run += 1
     if not run:
@@ -383,18 +372,6 @@ def _csharp_graph_scope(
 
 
 def _csharp_get_name(node: Node) -> str | None:
-    # A file-scoped `namespace N;` is a SIBLING of the declarations it
-    # governs, not their ancestor, so it never appears in a type's ancestor
-    # walk. compilation_unit IS every top-level type's ancestor, so fold the
-    # file-scoped namespace in here. Block `namespace N { }` is an ordinary
-    # ancestor and needs no shim.
-    if node.type == cs.TS_CSHARP_COMPILATION_UNIT:
-        for child in node.children:
-            if child.type == cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION:
-                name_node = child.child_by_field_name(cs.TS_CSHARP_FIELD_NAME)
-                if name_node and name_node.text:
-                    return decode_node_text(name_node.text)
-        return None
     # Operators expose no `name` field and a destructor's `name` collides
     # with the constructor; delegate to the shared synthesizer so the FQN
     # scope walk and the registered node qn agree. Local import avoids a

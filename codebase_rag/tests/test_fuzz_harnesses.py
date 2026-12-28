@@ -22,8 +22,9 @@ _KNOWN_DEFECT_SEEDS = {
 _EDIT_KINDS = 10
 _RECOVERY_SOURCES = {
     "c_sharp": (
-        b"public interface ILogger {\n    void M()\n#if NET\n"
-        b"        => Impl()\n#endif\n    ;\n    void N() { }\n}\n",
+        # A template's `#elseif` is no C# directive, so the grammar fails on it.
+        b"#if (NET)\npublic class C\n#elseif (OLD)\nclass C\n#endif\n"
+        b"{\n    void N() { }\n}\n",
         "_blank_csharp_directives",
     ),
     "cpp": (b"class Foo {\n public:\n  MY_EXPORT\n  void f();\n};\n", "_blank"),

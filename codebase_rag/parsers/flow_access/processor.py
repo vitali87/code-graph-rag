@@ -3127,25 +3127,11 @@ class FlowProcessor:
     def _csharp_name_token(cls, node: Node | None) -> Node | None:
         if node is None:
             return None
-        if node.type in (
-            cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION,
-            cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION,
-        ):
+        if node.type in cs.CSHARP_MEMBER_READS:
             named = node.child_by_field_name(cs.TS_CSHARP_FIELD_NAME)
             if named is None:
                 named = next(iter(node.named_children), None)
             return cls._csharp_name_token(named)
-        if node.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
-            return cls._csharp_name_token(
-                next(
-                    (
-                        child
-                        for child in node.named_children
-                        if child.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION
-                    ),
-                    None,
-                )
-            )
         if node.type == cs.TS_CSHARP_GENERIC_NAME:
             return next(
                 (

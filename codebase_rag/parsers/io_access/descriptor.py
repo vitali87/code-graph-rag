@@ -478,7 +478,7 @@ _CSHARP_DESCRIPTOR = LanguageDescriptor(
     new_expression_type=cs.TS_CSHARP_OBJECT_CREATION_EXPRESSION,
     # C# wraps every call argument in an `argument` node.
     argument_wrapper_type=cs.TS_CSHARP_ARGUMENT,
-    tuple_pattern_type=cs.TS_CSHARP_TUPLE_PATTERN,
+    tuple_pattern_type=cs.TS_CSHARP_VARIABLE_DESIGNATION,
     tuple_value_type="tuple_expression",
     declaration_expression_type=cs.TS_CSHARP_DECLARATION_EXPRESSION,
     pattern_test_type="is_pattern_expression",

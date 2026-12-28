@@ -319,11 +319,9 @@ FQN_CPP_FUNCTION_TYPES = (
     TS_CPP_LAMBDA_EXPRESSION,
 )
 
-# compilation_unit is a scope so file-scoped namespaces fold in (see
-# _csharp_get_name). An enclosing method/constructor is a scope so a nested
-# local function's qn agrees between the definition and call passes (cf. Java).
+# An enclosing method/constructor is a scope so a nested local function's qn
+# agrees between the definition and call passes (cf. Java).
 FQN_CSHARP_SCOPE_TYPES = (
-    TS_CSHARP_COMPILATION_UNIT,
     TS_CSHARP_NAMESPACE_DECLARATION,
     TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION,
     TS_CSHARP_CLASS_DECLARATION,

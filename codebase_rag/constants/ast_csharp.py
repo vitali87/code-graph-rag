@@ -1,15 +1,15 @@
 # C# tree-sitter node types and field names (tree-sitter-c-sharp).
 
-# Compilation unit is the file root, and a FQN scope so a file-scoped namespace
-# (a SIBLING of its declarations, not their ancestor) folds into every type's qn
-# via _csharp_get_name.
 TS_CSHARP_COMPILATION_UNIT = "compilation_unit"
 
-# Namespace forms: block `namespace N { ... }` nests declarations under a
-# declaration_list child (ordinary ancestor scope); file-scoped
-# `namespace N;` does not (handled via the compilation_unit shim).
+# Namespace forms: a block `namespace N { ... }` holds its declarations in a
+# declaration_list, a file-scoped `namespace N;` holds the rest of the file
+# directly.
 TS_CSHARP_NAMESPACE_DECLARATION = "namespace_declaration"
 TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION = "file_scoped_namespace_declaration"
+CSHARP_NAMESPACE_DECLARATIONS = frozenset(
+    {TS_CSHARP_NAMESPACE_DECLARATION, TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION}
+)
 # A type/member body; a block namespace also nests its top-level types under
 # one. Used to tell a top-level type (default `internal`) from a nested type
 # or member (default `private`) for export detection.
@@ -30,23 +30,17 @@ TS_CSHARP_CLASS_DECLARATION = "class_declaration"
 TS_CSHARP_STRUCT_DECLARATION = "struct_declaration"
 # `record`, `record struct`, and `record class` all parse as
 # record_declaration (the struct/class kind is a keyword child), so there is
-# no separate record_struct_declaration node in tree-sitter-c-sharp 0.23.5.
+# no separate record_struct_declaration node.
 TS_CSHARP_RECORD_DECLARATION = "record_declaration"
 TS_CSHARP_INTERFACE_DECLARATION = "interface_declaration"
 TS_CSHARP_ENUM_DECLARATION = "enum_declaration"
 TS_CSHARP_DELEGATE_DECLARATION = "delegate_declaration"
 
-# The nodes that can hold a type declaration without being a scope of their
-# own: a namespace or type body, and a conditional-compilation branch around
-# a declaration (`#if X class Foo<T> { } #endif`).
-CSHARP_TYPE_DECLARATION_HOLDERS = frozenset(
-    {
-        TS_CSHARP_DECLARATION_LIST,
-        "preproc_if",
-        "preproc_elif",
-        "preproc_else",
-    }
-)
+# What a conditional directive's `#` is read as: a token of its own, or, from
+# the `#elif` or `#else` of an `#if` to its `#endif`, one token of the
+# branches between.
+TS_CSHARP_PREPROC_ELSE = "preproc_else"
+CSHARP_DIRECTIVE_NODES = frozenset({"#", TS_CSHARP_PREPROC_ELSE})
 # Files whose type-name twins are remembered at once: ingestion reads one
 # file's declarations together, so a handful covers every reuse.
 CSHARP_ARITY_TWIN_CACHE_SIZE = 4
@@ -367,11 +361,21 @@ TS_CSHARP_IMPLICIT_OBJECT_CREATION_EXPRESSION = "implicit_object_creation_expres
 TS_CSHARP_MEMBER_ACCESS_EXPRESSION = "member_access_expression"
 # The `base` receiver of a member access (`base.Handle`).
 TS_CSHARP_BASE = "base"
-# A conditional call `recv?.Method(...)`: the invocation's `function` field
-# is a conditional_access_expression whose member_binding_expression child
-# carries the method name.
+# `recv?.Method(...)` is a conditional_access_expression: its `condition` is
+# the receiver, and its other child is the rest of the chain, which starts
+# with the member_binding_expression `.Method` or the
+# element_binding_expression `[0]`.
 TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION = "conditional_access_expression"
 TS_CSHARP_MEMBER_BINDING_EXPRESSION = "member_binding_expression"
+TS_CSHARP_ELEMENT_BINDING_EXPRESSION = "element_binding_expression"
+CSHARP_BINDINGS = frozenset(
+    {TS_CSHARP_MEMBER_BINDING_EXPRESSION, TS_CSHARP_ELEMENT_BINDING_EXPRESSION}
+)
+CSHARP_BINDING_STARTS = ".["
+# `x.M` and the `.M` of `x?.M`: each holds the name of the member.
+CSHARP_MEMBER_READS = frozenset(
+    {TS_CSHARP_MEMBER_ACCESS_EXPRESSION, TS_CSHARP_MEMBER_BINDING_EXPRESSION}
+)
 TS_CSHARP_FIELD_EXPRESSION = "expression"
 TS_CSHARP_THIS = "this"
 TS_CSHARP_ARGUMENT = "argument"
@@ -395,14 +399,10 @@ TS_CSHARP_NESTED_SCOPE_TYPES = (
 
 # Import form: `using System;`, `using X = Y;`, `global using System.Linq;`.
 TS_CSHARP_USING_DIRECTIVE = "using_directive"
-# Where a `using` directive can stand: the file, a namespace (block or
-# file-scoped), its body, and a conditional-compilation branch.
+# Where a `using` directive can stand beside the file itself: a namespace
+# (block or file-scoped) and its body.
 CSHARP_USING_HOLDERS = frozenset(
-    {
-        TS_CSHARP_NAMESPACE_DECLARATION,
-        TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION,
-        *CSHARP_TYPE_DECLARATION_HOLDERS,
-    }
+    {*CSHARP_NAMESPACE_DECLARATIONS, TS_CSHARP_DECLARATION_LIST}
 )
 TS_CSHARP_STATIC = "static"
 TS_CSHARP_GLOBAL = "global"
@@ -549,7 +549,8 @@ CSHARP_TAINT_TRANSPARENT_METHODS = frozenset(
 # Deconstructing declaration: `var (a, b) = (x, y)` binds through a pattern
 # child and a tuple child rather than the usual name/value fields.
 TS_CSHARP_SWITCH_SECTION = "switch_section"
-TS_CSHARP_TUPLE_PATTERN = "tuple_pattern"
+# The `(a, (b, c))` of `var (a, (b, c))`.
+TS_CSHARP_VARIABLE_DESIGNATION = "parenthesized_variable_designation"
 TS_CSHARP_DECLARATION_EXPRESSION = "declaration_expression"
 TS_CSHARP_DECLARATION_PATTERN = "declaration_pattern"
 # More binders of a value name (issue #2517): `catch (E ex)`, `from x in xs`,

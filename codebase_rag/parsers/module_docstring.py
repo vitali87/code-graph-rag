@@ -16,11 +16,12 @@ docstring is worse than reporting none.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import NamedTuple
 
 from .. import constants as cs
 from ..constants import SupportedLanguage
-from ..types_defs import ASTNode
+from ..types_defs import ASTNode, TreeSitterNodeProtocol
 from .utils import safe_decode_with_fallback
 
 
@@ -302,13 +303,16 @@ MODULE_DOC_SPECS: dict[SupportedLanguage, ModuleDocSpec] = {
         block_markers=_DOC_BLOCK_MARKERS,
         declaration_types=frozenset((*cs.SV_CONTAINERS, *cs.SV_ROUTINES)),
     ),
-    SupportedLanguage.CSHARP: _C_STYLE._replace(declaration_types=_CSHARP_DECLS),
+    SupportedLanguage.CSHARP: _C_STYLE._replace(
+        line_types=frozenset({cs.TS_DOCUMENTATION_COMMENT, cs.TS_COMMENT}),
+        declaration_types=_CSHARP_DECLS,
+    ),
     SupportedLanguage.DART: ModuleDocSpec(
-        line_types=frozenset({"documentation_comment", "comment"}),
+        line_types=frozenset({cs.TS_DOCUMENTATION_COMMENT, cs.TS_COMMENT}),
         line_markers=_DOC_LINE_MARKERS,
         # Dart's grammar labels a `/** */` doc `documentation_comment` too, so
         # the block set must carry it or the documented form yields nothing.
-        block_types=_C_STYLE_BLOCK | {"documentation_comment"},
+        block_types=_C_STYLE_BLOCK | {cs.TS_DOCUMENTATION_COMMENT},
         block_markers=_DOC_BLOCK_MARKERS,
         skip_types=_SHEBANGS,
         declaration_types=_DART_DECLS,
@@ -375,6 +379,53 @@ def _strip_block_close(body: str) -> str:
     while index > 0 and body[index - 1] == "*":
         index -= 1
     return body[:index]
+
+
+class DocLine(NamedTuple):
+    """One line of a doc comment whose grammar joins adjacent ones."""
+
+    type: str
+    text: bytes
+    start_point: tuple[int, int]
+    end_point: tuple[int, int]
+    children: tuple[TreeSitterNodeProtocol, ...] = ()
+
+
+# What a doc comment stands among: nodes, and the lines of a joined comment.
+type Sibling = ASTNode | DocLine
+
+
+def comment_siblings(parent: ASTNode) -> list[Sibling]:
+    """`parent`'s children, each `///` line one of its own.
+
+    C#'s grammar gives a run of `///` lines as a single node, even when the
+    first of them trails a member and the rest document the next one. Every
+    other grammar gives a node per line, which is what decides whose
+    documentation each line is.
+    """
+    siblings: list[Sibling] = []
+    for child in parent.children:
+        if child.type == cs.TS_DOCUMENTATION_COMMENT:
+            siblings.extend(_doc_lines(child))
+        else:
+            siblings.append(child)
+    return siblings
+
+
+def _doc_lines(comment: ASTNode) -> Sequence[Sibling]:
+    written = (comment.text or b"").rstrip().split(b"\n")
+    if len(written) == 1 or not written[0].startswith(b"///"):
+        return [comment]
+    row, column = comment.start_point
+    lines: list[DocLine] = []
+    for line in written:
+        text = line.strip()
+        start = column + len(line) - len(line.lstrip())
+        lines.append(
+            DocLine(comment.type, text, (row, start), (row, start + len(text)))
+        )
+        row, column = row + 1, 0
+    return lines
 
 
 def _strip_line(text: str, markers: tuple[str, ...]) -> str:
@@ -470,7 +521,7 @@ def extract_module_docstring(root: ASTNode, language: SupportedLanguage) -> str 
     if spec is None:
         return None
 
-    children = list(root.children)
+    children = comment_siblings(root)
     index = _first_meaningful_child(children, spec)
     if index is None:
         return None
@@ -485,7 +536,7 @@ def extract_module_docstring(root: ASTNode, language: SupportedLanguage) -> str 
     return None
 
 
-def _first_meaningful_child(children: list[ASTNode], spec: ModuleDocSpec) -> int | None:
+def _first_meaningful_child(children: list[Sibling], spec: ModuleDocSpec) -> int | None:
     """The first child that is not a shebang, a PHP tag or a Rust attribute.
 
     Each of these legally precedes the documentation, and each is named
@@ -501,7 +552,7 @@ def _first_meaningful_child(children: list[ASTNode], spec: ModuleDocSpec) -> int
     return None
 
 
-def _is_unmarked_comment(node: ASTNode, spec: ModuleDocSpec) -> bool:
+def _is_unmarked_comment(node: Sibling, spec: ModuleDocSpec) -> bool:
     if node.type not in spec.block_types:
         return False
     text = safe_decode_with_fallback(node).strip()
@@ -509,7 +560,7 @@ def _is_unmarked_comment(node: ASTNode, spec: ModuleDocSpec) -> bool:
 
 
 def _describes_the_file(
-    children: list[ASTNode], index: int, last: ASTNode, spec: ModuleDocSpec
+    children: list[Sibling], index: int, last: Sibling, spec: ModuleDocSpec
 ) -> bool:
     """Whether the comment describes the file rather than what follows it."""
     if spec.anchor_types and not _anchored(children, index, last, spec):
@@ -518,9 +569,9 @@ def _describes_the_file(
 
 
 def _block_doc(
-    children: list[ASTNode],
+    children: list[Sibling],
     index: int,
-    node: ASTNode,
+    node: Sibling,
     text: str,
     spec: ModuleDocSpec,
 ) -> str | None:
@@ -532,7 +583,7 @@ def _block_doc(
     return cleaned
 
 
-def _line_doc(children: list[ASTNode], index: int, spec: ModuleDocSpec) -> str | None:
+def _line_doc(children: list[Sibling], index: int, spec: ModuleDocSpec) -> str | None:
     lines, last = _collect_line_block(children, index, spec)
     if not _describes_the_file(children, index, last, spec):
         return None
@@ -544,8 +595,8 @@ def _line_doc(children: list[ASTNode], index: int, spec: ModuleDocSpec) -> str |
 
 
 def _collect_line_block(
-    children: list[ASTNode], index: int, spec: ModuleDocSpec
-) -> tuple[list[str], ASTNode]:
+    children: list[Sibling], index: int, spec: ModuleDocSpec
+) -> tuple[list[str], Sibling]:
     """The consecutive marked line comments starting at `index`, as content.
 
     `//!` in Rust and `///` in Dart are written a line at a time, and taking
@@ -573,10 +624,10 @@ def _collect_line_block(
 
 
 def _ends_the_block(
-    candidate: ASTNode,
+    candidate: Sibling,
     text: str,
     lines: list[str],
-    last: ASTNode,
+    last: Sibling,
     spec: ModuleDocSpec,
 ) -> bool:
     """Whether `candidate` stops the run of comments forming one doc block."""
@@ -593,7 +644,7 @@ def _ends_the_block(
 
 
 def _documents_declaration(
-    children: list[ASTNode], index: int, last: ASTNode, spec: ModuleDocSpec
+    children: list[Sibling], index: int, last: Sibling, spec: ModuleDocSpec
 ) -> bool:
     """Whether the comment documents the declaration beneath it.
 
@@ -625,7 +676,7 @@ def _documents_declaration(
             and candidate.start_point[1] <= end_column
         ):
             continue
-        if candidate.start_point[0] > end_row + 1:
+        if candidate.start_point[0] > end_row + 1 or isinstance(candidate, DocLine):
             return False
         unwrapped = _unwrap_transparent(_unwrap_export(candidate), spec)
         if unwrapped.type in spec.declaration_types:
@@ -708,7 +759,7 @@ def _unwrap_export(node: ASTNode) -> ASTNode:
     return node
 
 
-def _content_end_row(node: ASTNode) -> int:
+def _content_end_row(node: Sibling) -> int:
     """The last row carrying text, which is not always `end_point`.
 
     Rust's `line_comment` includes its trailing newline, so `end_point` is the
@@ -727,7 +778,7 @@ def _content_end_row(node: ASTNode) -> int:
 
 
 def _anchored(
-    children: list[ASTNode], index: int, last: ASTNode, spec: ModuleDocSpec
+    children: list[Sibling], index: int, last: Sibling, spec: ModuleDocSpec
 ) -> bool:
     """Whether the comment sits immediately above the anchor (Go).
 

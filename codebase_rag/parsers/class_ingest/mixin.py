@@ -68,6 +68,7 @@ from ..rs import RustTypeInferenceEngine
 from ..rs import utils as rs_utils
 from ..utils import (
     decorated_start_props,
+    definition_start_point,
     extract_modifiers_and_decorators,
     function_span_key,
     ingest_method,
@@ -312,18 +313,6 @@ def _members_node(
         # this fallback a mixin's members silently vanish.
         return find_child_by_type(class_node, cs.TS_DART_CLASS_BODY)
     return body
-
-
-def _class_start_point(
-    class_node: Node, language: cs.SupportedLanguage
-) -> tuple[int, int]:
-    if language == cs.SupportedLanguage.CSHARP:
-        # Skip a leading `#if [Attr] #endif` directive so the start line is
-        # the conditional attribute, not the `#if` line (matches Roslyn).
-        from ..csharp import utils as csharp_utils
-
-        return csharp_utils.definition_start_point(class_node)
-    return class_node.start_point[0] + 1, class_node.start_point[1]
 
 
 def _enclosing_rust_mod(module_node: Node) -> Node | None:
@@ -802,7 +791,7 @@ class ClassIngestMixin:
             if identity is None:
                 continue
             class_qn = identity[0]
-            start = _class_start_point(class_node, cs.SupportedLanguage.PYTHON)
+            start = definition_start_point(class_node)
             reservations[class_qn] = min(reservations.get(class_qn, start), start)
         self.function_registry.reserve_qns(reservations)
 
@@ -1707,7 +1696,7 @@ class ClassIngestMixin:
     ) -> None:
         """Tell the Scala or Dart compiler's answers where this type stands."""
         imports = self.import_processor
-        start = _class_start_point(class_node, language)
+        start = definition_start_point(class_node)
         qn = str(props[cs.KEY_QUALIFIED_NAME])
         if language == cs.SupportedLanguage.SCALA and imports.scala_semanticdb.facts:
             imports.scala_semanticdb.register_type(module_qn, *start, label, qn)
@@ -1813,7 +1802,7 @@ class ClassIngestMixin:
             return
 
         class_qn, class_name, is_exported = identity
-        class_start_line, class_start_col = _class_start_point(class_node, language)
+        class_start_line, class_start_col = definition_start_point(class_node)
         node_type = nt.determine_node_type(class_node, class_name, class_qn, language)
         class_qn = self.function_registry.register_unique_qn(
             class_qn,

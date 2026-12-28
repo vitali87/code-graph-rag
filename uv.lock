@@ -550,7 +550,7 @@ requires-dist = [
     { name = "transformers", marker = "extra == 'semantic'", specifier = ">=5.25.0" },
     { name = "tree-sitter", specifier = "==0.27.0" },
     { name = "tree-sitter-c", marker = "extra == 'treesitter-full'", git = "https://github.com/vitali87/tree-sitter-c?rev=fa327ad98f847f8173fc46926be4165c7971f960" },
-    { name = "tree-sitter-c-sharp", marker = "extra == 'treesitter-full'", specifier = ">=0.23.5" },
+    { name = "tree-sitter-c-sharp", marker = "extra == 'treesitter-full'", specifier = ">=0.25.1" },
     { name = "tree-sitter-cpp", marker = "extra == 'treesitter-full'", git = "https://github.com/vitali87/tree-sitter-cpp?rev=b4a7be2f62f36dd460a14b2d1728d42d81d2c486" },
     { name = "tree-sitter-dart", marker = "extra == 'treesitter-full'", specifier = "==0.1.0" },
     { name = "tree-sitter-fortran", marker = "extra == 'ast-grep'", specifier = "==0.6.0" },

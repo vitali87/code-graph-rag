@@ -403,6 +403,8 @@ TS_AWAIT_EXPRESSION = "await_expression"
 # tree-sitter parses comments as named children, so the flow walk filters them
 # out before indexing arguments or reading a single sub-expression.
 TS_COMMENT = "comment"
+# Dart's doc comments, and C#'s `///` lines.
+TS_DOCUMENTATION_COMMENT = "documentation_comment"
 TS_SPREAD_ELEMENT = "spread_element"
 TS_CONTINUE_STATEMENT = "continue_statement"
 TS_FOR_IN_STATEMENT = "for_in_statement"

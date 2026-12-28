@@ -890,16 +890,6 @@ def go_instantiated_callee(call: Node) -> Node | None:
     return go_instantiated_value(call.child_by_field_name(cs.FIELD_FUNCTION))
 
 
-def _csharp_member_name(access: Node) -> Node | None:
-    if access.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
-        return access.child_by_field_name(cs.FIELD_NAME)
-    # `x?.M`: the name stands in the binding after the operator.
-    for child in access.children:
-        if child.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION:
-            return child.child_by_field_name(cs.FIELD_NAME)
-    return None
-
-
 def member_call_name(node: Node) -> Node | None:
     """The method name a member call invokes, or None for any other call."""
     # Java `method_invocation` / PHP `member_call_expression`: the call
@@ -920,11 +910,8 @@ def member_call_name(node: Node) -> Node | None:
         func = func.child_by_field_name(cs.FIELD_FUNCTION)
     if func is None:
         return None
-    if func.type in (
-        cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION,
-        cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION,
-    ):
-        return _csharp_member_name(func)
+    if func.type in cs.CSHARP_MEMBER_READS:
+        return func.child_by_field_name(cs.FIELD_NAME)
     for field in _MEMBER_NAME_FIELDS:
         if (member := func.child_by_field_name(field)) is not None:
             return member
@@ -994,8 +981,24 @@ def get_query_cursor(query: Query) -> QueryCursor:
     return QueryCursor(query)
 
 
-def safe_decode_with_fallback(node: ASTNode | None, fallback: str = "") -> str:
+def safe_decode_with_fallback(
+    node: ASTNode | TreeSitterNodeProtocol | None, fallback: str = ""
+) -> str:
     return result if (result := safe_decode_text(node)) is not None else fallback
+
+
+def syntax_faults(root: Node) -> list[tuple[int, int]]:
+    """The row span of every ERROR and MISSING node: the count ranks retries
+    of a recovery, the rows tie a leftover fault to what caused it."""
+    faults: list[tuple[int, int]] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == cs.TS_ERROR or node.is_missing:
+            faults.append((node.start_point[0], node.end_point[0]))
+        if node.has_error:
+            stack.extend(node.children)
+    return faults
 
 
 def contains_node(parent: ASTNode, target: ASTNode) -> bool:
@@ -2024,16 +2027,9 @@ def _resolve_method_name(
     return safe_decode_text(method_node.child_by_field_name(cs.FIELD_NAME))
 
 
-def _method_start_point(
-    method_node: ASTNode, language: cs.SupportedLanguage
-) -> tuple[int, int]:
-    if language == cs.SupportedLanguage.CSHARP:
-        # Skip a leading `#if [Attr] #endif` directive so the start line is the
-        # conditional attribute, not the `#if` line (matches Roslyn's span).
-        from .csharp import utils as csharp_utils
-
-        return csharp_utils.definition_start_point(method_node)
-    return method_node.start_point[0] + 1, method_node.start_point[1]
+def definition_start_point(node: ASTNode) -> tuple[int, int]:
+    """The 1-based line and 0-based column a declaration starts at."""
+    return node.start_point[0] + 1, node.start_point[1]
 
 
 def _method_is_property(
@@ -2410,7 +2406,7 @@ def ingest_method(
     method_name = _resolve_method_name(method_node, language, skip_cpp_artifact_check)
     if method_name is None:
         return None
-    method_start_line, method_start_col = _method_start_point(method_node, language)
+    method_start_line, method_start_col = definition_start_point(method_node)
 
     # Every language's method branch converges here, so this is the one place
     # that sees a method name whatever route produced it (issue #1810). The

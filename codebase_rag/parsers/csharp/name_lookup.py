@@ -55,7 +55,7 @@ _FIELDS = frozenset(
     {cs.TS_CSHARP_FIELD_DECLARATION, cs.TS_CSHARP_EVENT_FIELD_DECLARATION}
 )
 _NAMESPACES = frozenset(
-    {cs.TS_CSHARP_NAMESPACE_DECLARATION, cs.TS_CSHARP_COMPILATION_UNIT}
+    {*cs.CSHARP_NAMESPACE_DECLARATIONS, cs.TS_CSHARP_COMPILATION_UNIT}
 )
 
 
@@ -168,8 +168,7 @@ def _inherited(
 
 
 def _namespace_type(scope: Node, name: str) -> Lookup | None:
-    # A type a namespace (or the file, a file-scoped namespace's types
-    # among it) declares.
+    # A type a namespace or the file declares.
     body = (
         scope.child_by_field_name(cs.FIELD_BODY)
         if scope.type == cs.TS_CSHARP_NAMESPACE_DECLARATION

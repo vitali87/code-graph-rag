@@ -685,3 +685,103 @@ namespace Acme
         (caller, "Sink.Next", cs.EdgeResolution.EXACT)
         for caller in ("Chain(Sink)", "Twice(Sink)")
     }
+
+
+def test_members_read_behind_a_null_conditional_type_their_calls(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    """The `.Sink` of `h?.Sink.Emit()` is read from `h`, which stands apart
+    from it in the tree, before the `?.`."""
+    (csharp_project / "N.cs").write_text(
+        """#nullable enable
+namespace Acme
+{
+    public class Sink
+    {
+        public void Emit(string s) { }
+        public Sink Next() => this;
+    }
+    public class Other
+    {
+        public void Emit(string s) { }
+        public Other Next() => this;
+    }
+    public class Holder
+    {
+        public Sink Sink = new Sink();
+        public Holder Inner = new Holder();
+    }
+    public class Pipeline
+    {
+        private Holder? _holder;
+        public void Member(Holder? h) { h?.Sink.Emit("a"); }
+        public void Twice(Holder? h) { h?.Inner?.Sink?.Emit("b"); }
+        public void Deep(Holder? h) { h?.Inner.Sink.Emit("c"); }
+        public void Field() { _holder?.Sink.Emit("d"); }
+        public void Grouped(Holder? h) { (h?.Sink)!.Emit("e"); }
+        public void Forgiven(Holder? h) { h?.Sink!.Emit("f"); }
+        public void Unknown(Missing? m) { m?.Sink.Emit("g"); }
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    targets = {
+        (
+            edge.args[0][2].split(".Pipeline.")[-1],
+            edge.args[2][2].split("Acme.")[-1],
+            (edge.kwargs.get("properties") or edge.args[3])[cs.KEY_RESOLUTION],
+        )
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        if ".Pipeline." in edge.args[0][2]
+    }
+    assert targets == {
+        (caller, "Sink.Emit(string)", cs.EdgeResolution.EXACT)
+        for caller in (
+            "Member(Holder)",
+            "Twice(Holder)",
+            "Deep(Holder)",
+            "Field",
+            "Grouped(Holder)",
+            "Forgiven(Holder)",
+        )
+    }
+
+
+def test_a_local_holds_what_a_null_conditional_call_returns(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "N.cs").write_text(
+        """#nullable enable
+namespace Acme
+{
+    public class Sink
+    {
+        public void Emit(string s) { }
+        public Sink Next() => this;
+    }
+    public class Other
+    {
+        public void Emit(string s) { }
+        public Other Next() => this;
+    }
+    public class Pipeline
+    {
+        public void Local(Sink? s) { var n = s?.Next(); n.Emit("a"); }
+        public void Grouped(Sink? s) { (s?.Next())!.Emit("b"); }
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    emitted = {
+        (edge.args[0][2].split(".Pipeline.")[-1], edge.args[2][2].split("Acme.")[-1])
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        if edge.args[2][2].endswith(".Emit(string)")
+    }
+    assert emitted == {
+        ("Local(Sink)", "Sink.Emit(string)"),
+        ("Grouped(Sink)", "Sink.Emit(string)"),
+    }

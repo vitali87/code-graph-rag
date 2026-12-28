@@ -7122,23 +7122,17 @@ class CallProcessor:
                 if func_child.text is not None:
                     full = decode_node_text(func_child.text)
                     return full.split(cs.CHAR_ANGLE_OPEN, 1)[0]
-            case cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION if (
-                language == cs.SupportedLanguage.CSHARP
-            ):
-                # C# member call `recv.Method(...)`: emit the `recv.Method`
+            case (
+                cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION
+                | cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION
+            ) if language == cs.SupportedLanguage.CSHARP:
+                # C# member call `recv.Method(...)` or `recv?.Method(...)`:
+                # emit the `recv.Method`
                 # chain so the resolver can type `recv` and bind the method on
                 # it; an unknown-type receiver falls back to the bare
                 # method-name trie. `name` is the method, `expression` the
                 # receiver.
                 return self._csharp_member_access_call_name(func_child)
-            case cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION if (
-                language == cs.SupportedLanguage.CSHARP
-            ):
-                # C# conditional call `recv?.Method(...)`: the method name
-                # lives on the member_binding child. Emit the same
-                # `recv.Method` chain as the unconditional form so the
-                # resolver (or its exact Roslyn call fact) can bind it.
-                return self._csharp_conditional_access_call_name(func_child)
             case callee_type if (
                 callee_type in cs.TS_JS_PREFIXED_CALLEES
                 and language in _JS_TS_LANGUAGES
@@ -7200,43 +7194,14 @@ class CallProcessor:
     @staticmethod
     def _csharp_member_access_call_name(func_child: Node) -> str | None:
         name_node = func_child.child_by_field_name(cs.FIELD_NAME)
-        expr_node = func_child.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        expr_node = csharp_utils.member_owner(func_child)
         if name_node and name_node.text:
             method = decode_node_text(name_node.text)
             # A generic member (`recv.Handle<T>`) registers
             # generic-free; strip the type arguments so the
             # name-keyed fallbacks can match.
             method = method.split(cs.CHAR_ANGLE_OPEN, 1)[0]
-            if expr_node and expr_node.text:
-                receiver = decode_node_text(expr_node.text)
-                return f"{receiver}{cs.SEPARATOR_DOT}{method}"
-            return method
-        return None
-
-    @staticmethod
-    def _csharp_conditional_access_call_name(func_child: Node) -> str | None:
-        binding = next(
-            (
-                child
-                for child in func_child.children
-                if child.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION
-            ),
-            None,
-        )
-        name_node = (
-            binding.child_by_field_name(cs.FIELD_NAME) if binding is not None else None
-        )
-        if name_node and name_node.text:
-            method = decode_node_text(name_node.text)
-            receiver_node = (
-                func_child.named_children[0] if (func_child.named_children) else None
-            )
-            if (
-                receiver_node is not None
-                and receiver_node is not binding
-                and receiver_node.text
-            ):
-                receiver = decode_node_text(receiver_node.text)
+            if expr_node and (receiver := csharp_utils.access_text(expr_node)):
                 return f"{receiver}{cs.SEPARATOR_DOT}{method}"
             return method
         return None

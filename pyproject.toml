@@ -210,7 +210,7 @@ treesitter-full = [
     "tree-sitter-lua>=0.0.19",
     "tree-sitter-julia>=0.23.1",
     "tree-sitter-php>=0.24.1",
-    "tree-sitter-c-sharp>=0.23.5",
+    "tree-sitter-c-sharp>=0.25.1",
     # Exact pin: PyPI's tree-sitter-dart is a single-maintainer repackaging of
     # a fork, so a new release is a new publisher decision, not a grammar fix.
     "tree-sitter-dart==0.1.0",

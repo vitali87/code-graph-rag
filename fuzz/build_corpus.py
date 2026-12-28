@@ -136,7 +136,8 @@ BYTE_EDGE_CASES: dict[str, bytes] = {
 
 
 # Sources that send `parse_with_preproc_recovery` down a retry, named
-# `<language>_<path>`: each parses with an error that blanking lines repairs.
+# `<language>_<path>`: each parses with an error that blanking lines repairs,
+# or, for C#'s `#else`, without what the skipped branch declares.
 # The C# retry drops directive lines, so the retried tree's offsets index
 # different bytes than the input's.
 _UNBALANCED_BRANCH = (
@@ -146,8 +147,14 @@ _UNBALANCED_BRANCH = (
 RECOVERY_EDGE_CASES: dict[str, tuple[str, bytes]] = {
     "c_sharp_directive_split": (
         "c_sharp",
-        b"public interface ILogger {\n    void M()\n#if NET\n"
-        b"        => Impl()\n#endif\n    ;\n    void N() { }\n}\n",
+        # A template's `#elseif` is no C# directive.
+        b"#if (NET)\npublic class C\n#elseif (OLD)\nclass C\n#endif\n"
+        b"{\n    void N() { }\n}\n",
+    ),
+    "c_sharp_skipped_branch": (
+        "c_sharp",
+        b"class C {\n#if NET\n    void M() { }\n#else\n    void K() { }\n"
+        b"#endif\n    void N() { }\n}\n",
     ),
     "cpp_macro_marker": (
         "cpp",

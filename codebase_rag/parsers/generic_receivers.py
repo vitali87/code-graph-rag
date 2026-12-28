@@ -43,7 +43,7 @@ _CLASSES = frozenset(
 # Their names stand in the qualified name of a class they hold.
 _NAMESPACES = frozenset(
     {
-        cs.TS_CSHARP_NAMESPACE_DECLARATION,
+        *cs.CSHARP_NAMESPACE_DECLARATIONS,
         cs.TS_INTERNAL_MODULE,
         cs.TS_RS_MOD_ITEM,
     }
@@ -170,15 +170,7 @@ def _module_shapes(root: Node) -> Mapping[str, _Shape]:
     by tree: a bare node id can come back for another file's tree."""
     shapes: dict[str, _Shape] = {}
     parts: list[tuple[Node, str]] = []
-    file_scope = next(
-        (
-            f"{rs.text(node.child_by_field_name(cs.FIELD_NAME))}{cs.SEPARATOR_DOT}"
-            for node in root.named_children
-            if node.type == cs.TS_CSHARP_FILE_SCOPED_NAMESPACE_DECLARATION
-        ),
-        "",
-    )
-    stack = [(node, file_scope) for node in reversed(root.named_children)]
+    stack = [(node, "") for node in reversed(root.named_children)]
     while stack:
         node, prefix = stack.pop()
         if node.type in _PARTS:
