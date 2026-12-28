@@ -508,6 +508,19 @@ def _js_pair_binding(pair: Node) -> tuple[str, str] | None:
     return None
 
 
+def js_declared_value(declarator: Node, name: str) -> tuple[bytes, str] | None:
+    """(the value, the key of it) a declarator binds `name` to. Two that agree
+    bind the same import, whatever else each of them takes from it."""
+    target = declarator.child_by_field_name(cs.FIELD_NAME)
+    value = declarator.child_by_field_name(cs.FIELD_VALUE)
+    if target is None or value is None or value.text is None:
+        return None
+    if target.type != cs.TS_OBJECT_PATTERN:
+        return value.text, ""
+    key = dict(_js_destructured_names(target)).get(name)
+    return (value.text, key) if key else None
+
+
 def _js_at_module_level(declaration: Node) -> bool:
     # A declaration at the program's top level, an exported one included.
     holder = declaration.parent

@@ -73,7 +73,7 @@ from .flow_access import FlowProcessor, PriorResourceFlow
 from .go import type_inference as go_ti
 from .go import utils as go_utils
 from .go.link_state import GoLinkState
-from .import_processor import ImportProcessor
+from .import_processor import ImportProcessor, js_declared_value
 from .io_access import IOAccessProcessor
 from .java import type_inference as java_ti
 from .java import utils as java_utils
@@ -5309,7 +5309,7 @@ class CallProcessor:
     def _js_declares_import(self, file: _JsBareFile, name: str, scope: Node) -> bool:
         # `const { helper } = require('./helpers')` in a function binds what
         # the import table holds for `helper`: the last declaration's import,
-        # so another one counts only when it is written the same way.
+        # so another one counts only when it takes the same from the same.
         if name not in file.imported:
             return False
         imports = self._resolver.import_processor
@@ -5317,7 +5317,7 @@ class CallProcessor:
         declared = file.declarators.get(name, ())
         bound = next(
             (
-                declarator.text
+                js_declared_value(declarator, name)
                 for _, declarator in declared
                 if (statement := declarator.parent) is not None
                 and (statement.start_point[0] + 1, statement.start_point[1]) == site
@@ -5325,7 +5325,7 @@ class CallProcessor:
             None,
         )
         return bound is not None and any(
-            holder == scope and declarator.text == bound
+            holder == scope and js_declared_value(declarator, name) == bound
             for holder, declarator in declared
         )
 
@@ -15876,6 +15876,8 @@ class CallProcessor:
         # the value's position. Reference every candidate actually registered
         # (variants cover same-name duplicates in one scope).
         self._site_node = value
+        if self._reference_recorded(caller_spec, value, module_qn, ensure_rel):
+            return
         names = [f"{cs.PREFIX_ANONYMOUS}{value.start_point[0]}_{value.start_point[1]}"]
         key_node = pair.child_by_field_name(cs.FIELD_KEY)
         if (
@@ -15940,6 +15942,8 @@ class CallProcessor:
         # this scan runs per enclosing caller; try both scopes, plus the
         # position form used when the name is taken.
         self._site_node = method_node
+        if self._reference_recorded(caller_spec, method_node, module_qn, ensure_rel):
+            return
         name_node = method_node.child_by_field_name(cs.FIELD_NAME)
         names = [
             f"{cs.PREFIX_ANONYMOUS}"
@@ -16101,6 +16105,29 @@ class CallProcessor:
             ensure_rel,
             rel_type,
         )
+
+    def _reference_recorded(
+        self,
+        source_spec: tuple[str, str, str],
+        function: Node,
+        module_qn: str,
+        ensure_rel,
+    ) -> bool:
+        """The reference to the very function an object literal holds here:
+        `Calendar.prototype = { draw: function () {} }` holds Calendar's."""
+        recorded = self._recorded_caller(function, module_qn)
+        if recorded is None:
+            return False
+        qn = recorded.qualified_name
+        kind = self._resolver.function_registry.get(qn)
+        if kind not in (NodeType.FUNCTION, NodeType.METHOD):
+            return False
+        ensure_rel(
+            source_spec,
+            cs.RelationshipType.REFERENCES,
+            (cs.NodeLabel(kind.value), cs.KEY_QUALIFIED_NAME, qn),
+        )
+        return True
 
     def _reference_registered(
         self,
@@ -18220,7 +18247,7 @@ class CallProcessor:
             return None
         else:
             owner, through_class = self._python_property_receiver(
-                caller_node, obj, receiver, module_qn, local_var_types
+                caller_node, caller_qn, obj, receiver, module_qn, local_var_types
             )
         if owner is None:
             return None
@@ -18244,6 +18271,7 @@ class CallProcessor:
     def _python_property_receiver(
         self,
         caller_node: Node,
+        caller_qn: str,
         obj: Node,
         receiver: str,
         module_qn: str,
@@ -18255,7 +18283,7 @@ class CallProcessor:
         type_name = (local_var_types or {}).get(
             receiver
         ) or engine._get_inline_expression_type(receiver, module_qn, local_var_types)
-        owner = self._python_property_owner(type_name or receiver, module_qn)
+        owner = self._python_property_owner(type_name or receiver, module_qn, caller_qn)
         return owner, type_name is None or (
             obj.type == cs.TS_PY_IDENTIFIER
             and self._python_class_parameter(caller_node, receiver, module_qn)
@@ -18292,16 +18320,23 @@ class CallProcessor:
             and alias.rpartition(cs.SEPARATOR_DOT)[-1] in cs.PY_CLASS_OBJECT_TYPES
         )
 
-    def _python_property_owner(self, type_name: str, module_qn: str) -> str | None:
+    def _python_property_owner(
+        self, type_name: str, module_qn: str, caller_qn: str
+    ) -> str | None:
         resolver = self._resolver
         registry = resolver.function_registry
         type_name = resolver._strip_optional(type_name)
         if cs.SEPARATOR_DOT in type_name:
-            if registry.get(type_name) == cs.NodeLabel.CLASS:
-                return type_name
+            # An annotation can name the class through a module that imports it.
+            followed = resolver._follow_reexports(type_name)
+            if registry.get(followed) == cs.NodeLabel.CLASS:
+                return followed
             return py_utils.resolve_dotted_class(
                 type_name, module_qn, resolver.import_processor, registry
             )
+        local = resolver._resolve_enclosing_scope(type_name, caller_qn, module_qn)
+        if local and local[0] == cs.NodeLabel.CLASS:
+            return local[1]
         imports = resolver.import_processor.import_mapping.get(module_qn, {})
         owner = resolver._follow_reexports(
             imports.get(type_name) or f"{module_qn}{cs.SEPARATOR_DOT}{type_name}"
