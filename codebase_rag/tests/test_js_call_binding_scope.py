@@ -628,3 +628,27 @@ helper();
     assert {site[1:] for site in sites if site[2].endswith(".helper")} == {
         (7, "flow.helper", "heuristic")
     }
+
+
+@pytest.mark.parametrize("suffix", ["js", "ts"])
+def test_a_destructured_default_reads_its_import(temp_repo: Path, suffix: str) -> None:
+    # `{ label = t('x') }` binds `label` and reads `t`.
+    main = """import { t, key } from './text';
+export function Button({ label = t('x'), make = () => t('y') }) {
+  return t(label);
+}
+export function Row({ [key()]: value }) {
+  return key();
+}
+export function Hidden({ named: t }) {
+  return t();
+}
+"""
+    text = "export function t(x) {}\nexport function key() {}\n"
+    sites = _call_sites(temp_repo, {f"main.{suffix}": main, "text.js": text}, suffix)
+    assert {site for site in sites if site[0] != "main"} == {
+        ("main.Button", 2, "text.t", "exact"),
+        ("main.Button", 3, "text.t", "exact"),
+        ("main.Row", 5, "text.key", "exact"),
+        ("main.Row", 6, "text.key", "exact"),
+    }

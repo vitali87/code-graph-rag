@@ -2221,7 +2221,7 @@ class _JsFileBindingCollector:
             # require(...)` clause, and the namespace alias `import x =
             # Other.thing` (whose aliased path identifiers over-collect,
             # which can only suppress). The module path is a string.
-            self._add_pattern(node, None)
+            self._add_imported_names(node)
             return False, frame
         elif node_type in (
             cs.TS_JS_ASSIGNMENT_EXPRESSION,
@@ -2398,29 +2398,17 @@ class _JsFileBindingCollector:
             self._bindings.setdefault(name, []).append((fn_node, container))
 
     def _add_pattern(self, pattern: Node, container: Node | None) -> None:
-        # Binding-side only: a default value (assignment_pattern right, or
-        # the TS grammar's wrapperless parameter default outside the pattern
-        # field) or a type annotation READS names, it does not introduce them.
-        stack = [pattern]
+        # Binding-side only: a default value, a computed key or a type
+        # annotation READS names, it does not introduce them.
+        for name in sorted(js_ts_utils.js_ts_pattern_names(pattern)):
+            self._add(name, None, container)
+
+    def _add_imported_names(self, node: Node) -> None:
+        stack = [node]
         while stack:
             part = stack.pop()
-            if part.type == cs.TS_ASSIGNMENT_PATTERN:
-                left = part.child_by_field_name(cs.FIELD_LEFT)
-                if left is not None:
-                    stack.append(left)
-                continue
-            if part.type in (cs.TS_REQUIRED_PARAMETER, cs.TS_OPTIONAL_PARAMETER):
-                ts_pattern = part.child_by_field_name(cs.TS_FIELD_PATTERN)
-                if ts_pattern is not None:
-                    stack.append(ts_pattern)
-                continue
-            if part.type == cs.TS_TYPE_ANNOTATION:
-                continue
-            if part.type in (
-                cs.TS_IDENTIFIER,
-                cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN,
-            ):
-                self._add(safe_decode_text(part), None, container)
+            if part.type == cs.TS_IDENTIFIER:
+                self._add(safe_decode_text(part), None, None)
             stack.extend(part.named_children)
 
     @staticmethod
