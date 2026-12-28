@@ -372,8 +372,9 @@ public class Pool : Base {
 
 def test_an_array_of_a_member_type_calls_the_class_around_it(tmp_path: Path) -> None:
     # Three test classes of commons-lang's builder package each have a
-    # `TestObject`; an array of one holds that class's own.
-    root = tmp_path / "project"
+    # `TestObject`; an array of one holds that class's own. The folder's name
+    # is in every class's full name, and need not be an identifier.
+    root = tmp_path / "my-project"
     names = ("Compare", "Equals", "Hash")
     for name in names:
         _write(
