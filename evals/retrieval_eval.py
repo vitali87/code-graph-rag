@@ -18,6 +18,7 @@ from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag import index_engine
+from codebase_rag.config import settings
 
 from . import constants as ec
 from . import logs as ls
@@ -27,6 +28,7 @@ from .oracles import (
     cpp_available,
     csharp_oracle_available,
     csharp_oracle_skip_reason,
+    dart_available,
     go_available,
     java_available,
     lua_oracle_available,
@@ -36,6 +38,7 @@ from .oracles import (
     run_c_call_oracle,
     run_cpp_call_oracle,
     run_csharp_call_oracle,
+    run_dart_call_oracle,
     run_go_call_oracle,
     run_java_call_oracle,
     run_javascript_call_oracle,
@@ -118,6 +121,16 @@ RETRIEVAL_SPECS: dict[ec.RetrievalLanguage, RetrievalSpec] = {
             # by type name.
             rel_types=(CALLS, INSTANTIATES),
             strip_signature=True,
+        ),
+        RetrievalSpec(
+            lang=ec.RetrievalLanguage.DART,
+            language=ec.DART_LANGUAGE_NAME,
+            oracle=ec.DART_ORACLE_NAME,
+            suffixes=cs.EXT_DART,
+            available=dart_available,
+            run_oracle=run_dart_call_oracle,
+            oracle_missing=ls.DART_ORACLE_MISSING,
+            binary=ec.DART_BIN,
         ),
         RetrievalSpec(
             lang=ec.RetrievalLanguage.GO,
@@ -223,7 +236,17 @@ def cgr_call_edges(
     `covered` restricts grading to the files the oracle parsed cleanly (its
     authoritative set); languages whose oracle covers everything pass None.
     """
-    ingestor = _capture(target, project)
+    # Grading the analyzer against itself would turn this into an
+    # adapter round trip. Hold the measured side to tree-sitter.
+    if spec.lang == ec.RetrievalLanguage.DART:
+        saved = settings.DART_FRONTEND
+        try:
+            settings.DART_FRONTEND = cs.DartFrontend.TREESITTER
+            ingestor = _capture(target, project)
+        finally:
+            settings.DART_FRONTEND = saved
+    else:
+        ingestor = _capture(target, project)
     caller_path: dict[tuple[str, str], str] = {
         (str(label), str(uid)): str(props[cs.KEY_PATH])
         for (label, uid), props in ingestor.nodes.items()

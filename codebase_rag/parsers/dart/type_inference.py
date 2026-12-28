@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from tree_sitter import Node
 
@@ -14,6 +14,8 @@ _MODULE_VARIABLE_LISTS = (
     cs.TS_DART_STATIC_FINAL_DECLARATION_LIST,
 )
 
+type _ResolvedType = Callable[[Node], str | None]
+
 
 class DartTypeInferenceEngine:
     # Dart receiver typing (analog of the C#/Java engines): type function
@@ -21,7 +23,9 @@ class DartTypeInferenceEngine:
     # bind `g.greet()` to the receiver's class method instead of leaving
     # it to the suffix trie's arbitrary pick among same-named candidates.
 
-    def build_local_variable_type_map(self, caller_node: Node) -> dict[str, str]:
+    def build_local_variable_type_map(
+        self, caller_node: Node, resolve: _ResolvedType | None = None
+    ) -> dict[str, str]:
         # caller_node is the SIGNATURE (the grammar splits the body off as
         # a sibling): parameters come from the signature's parameter list,
         # locals from the sibling body. Conflicting redefinitions of one
@@ -37,7 +41,7 @@ class DartTypeInferenceEngine:
                 del types[name]
         body = dart_body_node(caller_node)
         if body is not None:
-            self._collect_locals(body, types, conflicts)
+            self._collect_locals(body, types, conflicts, resolve)
         return types
 
     def collect_static_call_bindings(
@@ -152,7 +156,11 @@ class DartTypeInferenceEngine:
                 _record(part.text.decode(cs.ENCODING_UTF8), type_name, types, conflicts)
 
     def _collect_locals(
-        self, body: Node, types: dict[str, str], conflicts: set[str]
+        self,
+        body: Node,
+        types: dict[str, str],
+        conflicts: set[str],
+        resolve: _ResolvedType | None,
     ) -> None:
         # Two passes with precedence (PR #806 review): the caller's OWN
         # scope first, with full conflict semantics; then nested
@@ -170,7 +178,7 @@ class DartTypeInferenceEngine:
                 nested.append(node)
                 continue
             if node.type == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION:
-                self._record_local(node, types, conflicts)
+                self._record_local(node, types, conflicts, resolve)
                 continue
             stack.extend(node.named_children)
         fill_in: dict[str, str] = {}
@@ -179,7 +187,7 @@ class DartTypeInferenceEngine:
         while stack:
             node = stack.pop()
             if node.type == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION:
-                self._record_local(node, fill_in, fill_conflicts)
+                self._record_local(node, fill_in, fill_conflicts, resolve)
                 continue
             stack.extend(node.named_children)
         for name, type_name in fill_in.items():
@@ -187,7 +195,12 @@ class DartTypeInferenceEngine:
                 types[name] = type_name
 
     @staticmethod
-    def _record_local(node: Node, types: dict[str, str], conflicts: set[str]) -> None:
+    def _record_local(
+        node: Node,
+        types: dict[str, str],
+        conflicts: set[str],
+        resolve: _ResolvedType | None,
+    ) -> None:
         # Use a declared type first. Otherwise a literal gives its SDK
         # type, and a CONSTRUCTION initializer gives the constructed type
         # (`var b = Greeter('x')` / `final n = Greeter.named('y')`: the
@@ -199,10 +212,12 @@ class DartTypeInferenceEngine:
         # initialized_identifier of the same shape, with any declared type
         # shared by every binding.
         declared_type = _declared_type_name(node)
-        _record_binding(node.named_children, declared_type, types, conflicts)
+        _record_binding(node.named_children, declared_type, types, conflicts, resolve)
         for part in node.named_children:
             if part.type == cs.TS_DART_INITIALIZED_IDENTIFIER:
-                _record_binding(part.named_children, declared_type, types, conflicts)
+                _record_binding(
+                    part.named_children, declared_type, types, conflicts, resolve
+                )
 
 
 def _declared_type_name(node: Node) -> str | None:
@@ -232,6 +247,7 @@ def _record_binding(
     declared_type: str | None,
     types: dict[str, str],
     conflicts: set[str],
+    resolve: _ResolvedType | None = None,
 ) -> None:
     # One name-plus-initializer run: the first identifier is the variable,
     # a second identifier followed by an argument selector is a
@@ -244,7 +260,9 @@ def _record_binding(
     if not names:
         return
     var_name = safe_decode_text(parts[names[0]]) or ""
-    if declared_type is not None:
+    if resolve and (target := resolve(parts[names[0]])):
+        _record(var_name, target, types, conflicts)
+    elif declared_type is not None:
         _record(var_name, declared_type, types, conflicts)
     # Only a literal that ends its initializer. A selector after the
     # literal can change the type, as in `var i = "abc".length`.

@@ -137,6 +137,7 @@ from .parsers.csharp_frontend.schemas import MemberFacts
 from .parsers.definition_processor import DefinitionProcessor
 from .parsers.dependency_parser import is_requirements_manifest, requirements_includes
 from .parsers.document_tier import DocumentTier, broken_link_keys
+from .parsers.emissions import NodeFact
 from .parsers.endpoint_prefixes import (
     CYPHER_DELETE_HANDLER_EXPOSES,
     CYPHER_PROJECT_PY_MODULES,
@@ -3209,7 +3210,12 @@ class GraphUpdater:
         dp.csharp_external_sites.update(facts.external_sites)
         self._csharp_partial_decls = facts.partial_groups
         self._csharp_query_calls = facts.query_calls
-        self._csharp_members = facts.members
+        # An analysis that reports no members says there are none, which takes
+        # the generated methods of an earlier one out of the graph; a run
+        # without any fact is a failed one and says nothing.
+        self._csharp_members = facts.members or (
+            None if facts.is_empty() else MemberFacts()
+        )
 
     def _run_go_frontend(self) -> None:
         # Optional go/types semantic pre-pass (issue #1179). GOTYPES/AUTO: load
@@ -3268,6 +3274,24 @@ class GraphUpdater:
         if files is not None:
             return frontend.run(self.repo_path, files)
         return frontend.run(self.repo_path, (), rescued_files=self._rescued_files())
+
+    def _run_dart_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
+        bindings = self.factory.import_processor.dart_analyzer
+        bindings.prepare(None)
+        if settings.DART_FRONTEND == cs.DartFrontend.TREESITTER:
+            return
+        frontend = FRONTENDS.get(cs.SupportedLanguage.DART)
+        selected = [path for path, _ in files if path.suffix == cs.EXT_DART]
+        if not frontend or not selected:
+            return
+        facts = frontend.run(self.repo_path, selected)
+        if facts.checked_files:
+            bindings.prepare(facts)
+            logger.info(
+                "Dart analyzer checked {files} files and resolved {calls} calls",
+                files=len(facts.checked_files),
+                calls=len(facts.resolved_call_sites),
+            )
 
     def _run_rust_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
         bindings = self.factory.import_processor.rust_scip
@@ -3540,12 +3564,40 @@ class GraphUpdater:
         )
 
     def _join_csharp_members(self) -> None:
-        if self._csharp_members:
-            result = join_members(
-                self._csharp_members, self.factory.definition_processor
-            )
-            result.publish(self._sink, self.function_registry)
-            self._csharp_members = None
+        if self._csharp_members is None:
+            return
+        result = join_members(self._csharp_members, self.factory.definition_processor)
+        self._remove_stale_roslyn_methods(
+            {
+                fact.properties[cs.KEY_QUALIFIED_NAME]
+                for fact in result.facts
+                if isinstance(fact, NodeFact)
+            }
+        )
+        result.publish(self._sink, self.function_registry)
+        self._csharp_members = None
+
+    def _remove_stale_roslyn_methods(self, reported: Container[object]) -> None:
+        # Without this an analyzer taken out of the project left its methods on
+        # every owner whose own file the sync did not re-parse.
+        rows = self._fetch_rehydrate_rows(
+            cs.CYPHER_ROSLYN_GENERATED_METHODS,
+            {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+            cs.KEY_QUALIFIED_NAME,
+        )
+        stale = [
+            qn
+            for row in rows or ()
+            if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+            and qn not in reported
+        ]
+        if not stale or not isinstance(self.ingestor, QueryProtocol):
+            return
+        self.ingestor.execute_write(cs.CYPHER_DELETE_METHODS, {cs.KEY_QNS: stale})
+        for qn in stale:
+            if qn in self.function_registry:
+                del self.function_registry[qn]
+        logger.info(f"Removed {len(stale)} C# method(s) no generator writes any more")
 
     def _join_csharp_partials(self) -> None:
         # Replace the directory-keyed syntactic partial grouping with the
@@ -3835,6 +3887,9 @@ class GraphUpdater:
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
+        self.factory.import_processor.dart_analyzer.join(
+            self.factory.definition_processor.function_locations
+        )
         self.factory.import_processor.ts_bindings.join(
             self.factory.definition_processor.function_locations
         )
@@ -7606,6 +7661,17 @@ class GraphUpdater:
                 ts_col,
                 label,
                 qn,
+            )
+        if (
+            settings.DART_FRONTEND != cs.DartFrontend.TREESITTER
+            and node_type in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
+            and isinstance(dart_path := row.get(cs.KEY_PATH), str)
+            and dart_path.endswith(cs.EXT_DART)
+            and isinstance(dart_line := row.get(cs.KEY_START_LINE), int)
+            and isinstance(dart_col := row.get(cs.KEY_START_COL), int)
+        ):
+            self.factory.import_processor.dart_analyzer.register_type(
+                self._recorded_module_qn(dart_path), dart_line, dart_col, label, qn
             )
         if (
             settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER
@@ -12718,6 +12784,8 @@ class GraphUpdater:
         plan = self._plan_module_names(
             eligible_files, scan.changed_entries, modules_fresh=modules_fresh
         )
+        if any(path.suffix == cs.EXT_DART for path, *_ in scan.changed_entries):
+            self._run_dart_frontend(eligible_files)
         if settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER and any(
             path.suffix == cs.EXT_RS for path, *_ in scan.changed_entries
         ):
@@ -17082,6 +17150,11 @@ class GraphUpdater:
             spec = get_language_spec(path.suffix)
             if spec is not None and isinstance(spec.language, cs.SupportedLanguage):
                 touched_languages.add(spec.language)
+        if (
+            cs.SupportedLanguage.DART in touched_languages
+            and settings.DART_FRONTEND != cs.DartFrontend.TREESITTER
+        ):
+            self._run_dart_frontend(self._walked_files())
         if (
             cs.SupportedLanguage.RUST in touched_languages
             and settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER

@@ -139,6 +139,10 @@ LANG_RETRIEVAL_CGR = (
 )
 LANG_RETRIEVAL_CGR_DONE = "cgr {language} call edges (first-party): {count}"
 JAVA_ORACLE_MISSING = "Java toolchain '{binary}' not found on PATH; cannot run oracle"
+DART_ORACLE_MISSING = (
+    "Dart SDK 3.11 or newer is required on PATH to run the analyzer oracle."
+)
+DART_ORACLE_EMPTY = "The Dart analyzer returned no usable units. Check the target, SDK and locked tool dependencies."
 SCALA_ORACLE_MISSING = "Scala toolchain '{binary}' not found on PATH; cannot run oracle"
 SCALA_ORACLE_DECODE_FAILED = "scala-cli oracle did not emit JSON on stdout.\nstderr:\n{stderr}\nstdout:\n{stdout}"
 TS_ORACLE_MISSING = "Node toolchain '{binary}' not found on PATH; cannot run oracle"

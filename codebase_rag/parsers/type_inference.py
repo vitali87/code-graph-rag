@@ -2525,8 +2525,12 @@ class TypeInferenceEngine:
                     caller_node, class_context
                 )
             case cs.SupportedLanguage.DART:
+                bindings = self.import_processor.dart_analyzer
                 return self.dart_type_inference.build_local_variable_type_map(
-                    caller_node
+                    caller_node,
+                    (lambda node: bindings.expression_type(module_qn, node))
+                    if bindings.facts
+                    else None,
                 )
             case cs.SupportedLanguage.LUA:
                 return self.lua_type_inference.build_local_variable_type_map(

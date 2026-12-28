@@ -2063,6 +2063,18 @@ CYPHER_ALL_CSHARP_TYPE_LOCATIONS = (
     "n.start_line AS start_line, n.start_col AS start_col, n.modifiers AS modifiers"
 )
 
+# The methods a source generator wrote, which have no file of their own: a
+# re-parse of the owner's file takes them, and the owner's file need not change
+# for an analyzer to leave the project (PR #4233 review).
+CYPHER_ROSLYN_GENERATED_METHODS = (
+    "MATCH (n:Method) WHERE n.generator = 'roslyn' "
+    "AND n.qualified_name STARTS WITH $project_prefix "
+    "RETURN n.qualified_name AS qualified_name"
+)
+CYPHER_DELETE_METHODS = (
+    "UNWIND $qns AS qn MATCH (n:Method {qualified_name: qn}) DETACH DELETE n"
+)
+
 # The labels a C# `partial` declaration registers under: a partial class,
 # struct or record is a Class and a partial interface an Interface; an enum
 # or a delegate cannot be partial (issue #2469).

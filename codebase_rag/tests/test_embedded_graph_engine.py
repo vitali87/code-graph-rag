@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag.constants import (
     EG_BYTES_PER_MB,
@@ -143,6 +144,23 @@ class TestWrites:
         )
         assert _rows(conn, query) == [(1, None)]
         assert _rows(conn, query) == [(1, 1)]
+
+    def test_only_the_named_generated_methods_are_deleted(self, conn) -> None:
+        conn.run(
+            "CREATE (c:Class {qualified_name: 'p.C'}), "
+            "(old:Method {qualified_name: 'p.C.Old', generator: 'roslyn'}), "
+            "(:Method {qualified_name: 'p.C.Kept', generator: 'roslyn'}), "
+            "(:Method {qualified_name: 'p.C.Written'}), "
+            "(:Method {qualified_name: 'q.C.Other', generator: 'roslyn'}), "
+            "(c)-[:DEFINES_METHOD]->(old)"
+        )
+        assert sorted(
+            _rows(conn, cs.CYPHER_ROSLYN_GENERATED_METHODS, project_prefix="p.")
+        ) == [("p.C.Kept",), ("p.C.Old",)]
+        conn.run(cs.CYPHER_DELETE_METHODS, {"qns": ["p.C.Old"]})
+        assert sorted(
+            _rows(conn, "MATCH (m:Method) RETURN m.qualified_name AS qn")
+        ) == [("p.C.Kept",), ("p.C.Written",), ("q.C.Other",)]
 
     def test_setting_a_key_property_moves_the_unique_key(self, conn) -> None:
         conn.run("CREATE (:Function {qualified_name: 'old'})")

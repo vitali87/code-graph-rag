@@ -4,17 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 from tree_sitter import Node
 
 from ... import constants as cs
-from ...types_defs import DeferredInherit, FunctionLocations
-from ...utils.path_utils import base_module_qn, cached_relative_path
+from ...utils.path_utils import base_module_qn
+from ..frontend_locations import LocationBindings
 from ..utils import safe_decode_text, unparenthesized
-
-if TYPE_CHECKING:
-    from ..frontends.protocol import ResolvedCallSite, SemanticFacts
 
 type _Target = tuple[str, str]
 
@@ -39,54 +36,10 @@ def _token(node: Node) -> Node:
     return node
 
 
-class TsBindings:
+class TsBindings(LocationBindings):
     def __init__(self, repo: Path, project: str, paths: Mapping[str, Path]) -> None:
-        self.repo = repo
+        super().__init__(repo, paths, cs.TS_COMPILER_SOURCES)
         self.project = project
-        self.paths = paths
-        self.facts: SemanticFacts | None = None
-        self._modules: dict[str, str] = {}
-        self._types: dict[str, dict[tuple[int, int], _Target]] = {}
-        self._locations: FunctionLocations | None = None
-
-    def prepare(self, facts: SemanticFacts | None) -> None:
-        self.facts = facts
-        self._modules.clear()
-        self._locations = None
-
-    def drop_module(self, module: str) -> None:
-        self._types.pop(module, None)
-
-    def register_type(
-        self, module: str, line: int, col: int, label: str, qn: str
-    ) -> None:
-        if self.facts:
-            self._types.setdefault(module, {})[line, col] = label, qn
-
-    def join(self, locations: FunctionLocations) -> None:
-        if self.facts:
-            self._locations = locations
-            self._modules = {
-                cached_relative_path(path, self.repo).as_posix(): module
-                for module, path in self.paths.items()
-                if path.suffix in cs.TS_COMPILER_SOURCES
-            }
-
-    def _target(self, site: ResolvedCallSite) -> _Target | None:
-        module = self._modules.get(site.target_file)
-        if not module:
-            return None
-        point = (site.target_line, site.target_col)
-        if cls := self._types.get(module, {}).get(point):
-            return cls
-        if self._locations and (loc := self._locations.get((module, *point))):
-            return loc.label, loc.qualified_name
-        return None
-
-    def _key(self, module: str) -> str | None:
-        if self.facts and (path := self.paths.get(module)):
-            return cached_relative_path(path, self.repo).as_posix()
-        return None
 
     def imported_module(
         self, module: str, specifier: str, require: bool
@@ -117,27 +70,3 @@ class TsBindings:
         if site and (target := self._target(site)):
             return TsCall(target)
         return None
-
-    def expression_type(self, module: str, node: Node) -> str | None:
-        if self.facts and (file := self._key(module)):
-            row, col = node.start_point
-            site = self.facts.expression_types.get((file, row + 1, col))
-            if site and (target := self._target(site)):
-                return target[1]
-        return None
-
-    def bases(self, entry: DeferredInherit) -> list[tuple[str, bool]] | None:
-        if not self.facts or not entry.site or not (file := self._key(entry.module_qn)):
-            return None
-        line, col, _, _ = entry.site
-        sites = self.facts.base_targets.get((file, line, col))
-        if sites is None:
-            return None
-        if not sites:
-            return []
-        resolved = [
-            target[1]
-            for site in sites
-            if (target := self._target(site)) and target[1] != entry.child_qn
-        ]
-        return [(name, False) for name in dict.fromkeys(resolved)] or None

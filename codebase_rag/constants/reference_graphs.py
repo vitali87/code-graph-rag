@@ -32,6 +32,7 @@ REFERENCE_ENV = {
     "GRAPH_BACKEND": "sqlite",
     "CGR_SKIP_EMBEDDINGS": "true",
     "CPP_FRONTEND": "treesitter",
+    "DART_FRONTEND": "treesitter",
     "CSHARP_FRONTEND": "treesitter",
     "GO_FRONTEND": "treesitter",
     "JAVA_FRONTEND": "heuristic",

@@ -1174,6 +1174,9 @@ class FlowProcessor:
         # call processor drives one caller at a time).
         self._acc_returns_taint = False
         self._acc_return_taint = _EMPTY_TAINT
+        # The same for a C# method's `out` and `ref` parameters, by place and
+        # name.
+        self._acc_outputs: dict[tuple[int, str], Taint] = {}
         # Whether a nested inline callable gets a caller pass of its own, set
         # per caller, and how deep the walk is inside callbacks it walks inline
         # (a `return` there leaves the callback, not the caller; issue #2772).
@@ -1319,6 +1322,7 @@ class FlowProcessor:
     ) -> None:
         self._acc_returns_taint = False
         self._acc_return_taint = _EMPTY_TAINT
+        self._acc_outputs = dict.fromkeys(self._csharp_output_names(ctx), _EMPTY_TAINT)
         jc = _JsCtx(
             flow=ctx,
             descriptor=descriptor,
@@ -1346,24 +1350,37 @@ class FlowProcessor:
         if self._acc_returns_taint:
             self._summaries[ctx.caller_qn] = self._acc_return_taint
 
+        # A helper can acquire a resource itself. Store each output
+        # independently of its ordinary return and the other outputs.
+        self._accumulate_outputs(state.taint)
+        for (ordinal, _name), value in self._acc_outputs.items():
+            if value.origins or value.pending:
+                self._summaries[_output_token(ctx.caller_qn, ordinal)] = value
+
+    def _csharp_output_names(self, ctx: _FlowCtx) -> list[tuple[int, str]]:
+        """The `out` and `ref` parameters of a C# method, with their places."""
+        inference = self._resolver.type_inference
         if (
-            ctx.language == cs.SupportedLanguage.CSHARP
-            and self._resolver.type_inference.csharp_out_writes
-            and (
-                shape := self._resolver.type_inference.csharp_call_shapes.get(
-                    ctx.caller_qn
-                )
-            )
+            ctx.language != cs.SupportedLanguage.CSHARP
+            or not inference.csharp_out_writes
+            or not (shape := inference.csharp_call_shapes.get(ctx.caller_qn))
         ):
-            # A helper can acquire a resource itself. Store each output
-            # independently of its ordinary return and the other outputs.
-            for ordinal, mode in enumerate(shape.modes):
-                if mode in (cs.CSHARP_MODE_OUT, cs.CSHARP_MODE_REF) and ordinal < len(
-                    shape.names
-                ):
-                    value = state.taint.get(shape.names[ordinal])
-                    if value and (value.origins or value.pending):
-                        self._summaries[_output_token(ctx.caller_qn, ordinal)] = value
+            return []
+        return [
+            (ordinal, name)
+            for ordinal, (mode, name) in enumerate(
+                zip(shape.modes, shape.names, strict=False)
+            )
+            if mode in (cs.CSHARP_MODE_OUT, cs.CSHARP_MODE_REF)
+        ]
+
+    def _accumulate_outputs(self, tainted: _TaintMap) -> None:
+        # The caller sees what an output holds where the method LEAVES, so
+        # each `return` counts and not only the end: the walk goes on past an
+        # early one, and a later assignment replaces what it gave back.
+        for output, held in self._acc_outputs.items():
+            if value := tainted.get(output[1]):
+                self._acc_outputs[output] = _merge_taint(held, value)
 
     def _lean_body_statements(
         self, caller_node: Node, ctx: _FlowCtx, descriptor: LanguageDescriptor
@@ -1907,6 +1924,7 @@ class FlowProcessor:
             and not self._inline_callback_depth
         ):
             self._accumulate_return_taint(self._js_return_taint(node, tainted, jc))
+            self._accumulate_outputs(tainted)
 
     def _accumulate_return_taint(self, returned: Taint | None) -> None:
         if returned is not None:

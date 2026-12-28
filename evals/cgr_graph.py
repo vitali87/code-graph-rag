@@ -2592,6 +2592,7 @@ class _StatefulIngestor:
                         cs.KEY_QUALIFIED_NAME: qn,
                         cs.KEY_PATH: path,
                         cs.KEY_START_LINE: _int(props.get(cs.KEY_START_LINE)),
+                        cs.KEY_START_COL: _int(props.get(cs.KEY_START_COL)),
                         cs.KEY_MODIFIERS: _result(props.get(cs.KEY_MODIFIERS)),
                     }
                     for (label, _uid), props in self.nodes.items()
@@ -2602,6 +2603,17 @@ class _StatefulIngestor:
                     and (path := _text(props.get(cs.KEY_PATH)) or "").endswith(
                         cs.EXT_CS
                     )
+                ]
+            case cs.CYPHER_ROSLYN_GENERATED_METHODS:
+                prefix = _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None
+                return [
+                    {cs.KEY_QUALIFIED_NAME: qn}
+                    for (label, _uid), props in self.nodes.items()
+                    if label == cs.NodeLabel.METHOD
+                    and props.get(cs.KEY_GENERATOR) == cs.CSharpFrontend.ROSLYN
+                    and (qn := _text(props.get(cs.KEY_QUALIFIED_NAME)) or "")
+                    and prefix
+                    and qn.startswith(prefix)
                 ]
             case cs.CYPHER_ALL_GO_TYPE_LOCATIONS:
                 prefix = _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None
@@ -2759,6 +2771,14 @@ class _StatefulIngestor:
                 )
             case cs.CYPHER_DELETE_MODULES:
                 self._delete_module_subtrees(params or {})
+            case cs.CYPHER_DELETE_METHODS:
+                raw_qns = params.get(cs.KEY_QNS) if params else None
+                self._detach_delete(
+                    {
+                        (cs.NodeLabel.METHOD.value, qn)
+                        for qn in (raw_qns if isinstance(raw_qns, list) else [])
+                    }
+                )
             case cs.CYPHER_DELETE_FILE:
                 # Mirrors the real query: File/Folder delete keys on the
                 # absolute path (issue #897).
