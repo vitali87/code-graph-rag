@@ -19,7 +19,7 @@ from .definition_index import PythonDefinitionIndexes
 from .dependency_injection import PytestFixtures
 from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .type_bounds import inline_bounds, typevar_bound
-from .utils import external_class_may_bind, factory_result
+from .utils import external_class_may_bind, factory_result, first_parameter
 from .variable_analyzer import PythonVariableAnalyzerMixin
 from .with_analyzer import PythonWithBindingMixin
 
@@ -127,8 +127,7 @@ class PythonTypeInferenceEngine(
 
     @staticmethod
     def _first_parameter_name(def_node: Node) -> str | None:
-        params = def_node.child_by_field_name(cs.FIELD_PARAMETERS)
-        first = params.named_children[0] if params and params.named_children else None
+        first = first_parameter(def_node)
         if first is not None and first.type != cs.TS_PY_IDENTIFIER:
             first = next(
                 (c for c in first.named_children if c.type == cs.TS_PY_IDENTIFIER), None
