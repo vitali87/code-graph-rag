@@ -22,6 +22,7 @@ from ...utils.path_utils import cached_resolve_posix, is_regular_file
 from ..cpp.utils import cpp_include_local_name
 from ..definition_docstring import libclang_docstring
 from . import constants as fc
+from .compdb_args import parse_arguments
 from .qn import CppQnResolver
 
 if TYPE_CHECKING:
@@ -1052,7 +1053,10 @@ def _parse_and_collect(collector: _Collector, compdb_dir: Path) -> None:
     db = ci.CompilationDatabase.fromDirectory(str(compdb_root))
     index = ci.Index.create()
     for command in db.getAllCompileCommands():
-        args = list(command.arguments)[1:]
+        # Only the options that change how the source parses reach libclang,
+        # which would otherwise also write the build's dependency and output
+        # files named in the entry.
+        args = parse_arguments(list(command.arguments)[1:], command.filename)
         # An entry's relative paths (source, -I, -include) are relative to its
         # `directory`, per the JSON Compilation Database spec; libclang would
         # resolve them against cgr's cwd, failing every TU of a `bear -- make`

@@ -29,7 +29,7 @@ from codebase_rag import constants as cs
 from codebase_rag import exceptions as ex
 from codebase_rag import logs as lg
 from codebase_rag import tool_errors as te
-from codebase_rag.config import settings
+from codebase_rag.config import given_in_dotenv, settings
 from codebase_rag.mcp.tools import (
     MCPToolsRegistry,
     create_mcp_tools_registry,
@@ -579,6 +579,8 @@ def _validate_http_exposure(host: str, auth_token: str | None) -> None:
         raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
     if host not in _LOOPBACK_HOSTS and not auth_token:
         raise ValueError(lg.MCP_HTTP_EXPOSURE_REFUSED.format(host=host))
+    if host not in _LOOPBACK_HOSTS and given_in_dotenv("MCP_HTTP_AUTH_TOKEN"):
+        raise ValueError(ex.DOTENV_HTTP_TOKEN.format(host=host))
 
 
 def _require_bearer_auth(app: ASGIApp, auth_token: str) -> ASGIApp:

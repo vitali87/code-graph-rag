@@ -94,7 +94,49 @@ network. Review installed tools and preprocessing as well as the selected
 frontend. See the [graph schema documentation](graph-schema.md) for the
 semantic facts these modes add.
 
+**Git.** cgr runs `git` on the analysed repository to list tracked files,
+compare it with a commit and record its state. A repository's own config can
+name programs that git starts even while it only reads, so cgr runs git with
+the file-system monitor and hooks off, without the filters that config defines
+(those in your own config still apply), without fetching objects a partial
+clone lacks, and, from git 2.38, without taking an ordinary folder laid out as
+a git directory for one. It does not look for uncommitted edits inside
+submodules, where git would run on the submodule's config.
+
+### The `.env` file
+
+cgr reads `.env` from the directory it runs in, which is usually the analysed
+repository, so what the file can do is limited:
+
+- It sets cgr's own settings only. No other variable in it reaches cgr's
+  environment or the programs cgr starts, so it cannot steer `git`, `java`,
+  `dotnet` or `go`.
+- It cannot name a program: `CSHARP_FRONTEND`, `LOMBOK_JAR` and
+  `CGR_DIFF_COMMAND` count only when exported. A `CGR_HOME` in it moves cgr's
+  data, but not the helper programs cgr builds and runs, nor the bundled stack.
+- It cannot send data to another machine. `MEMGRAPH_HOST`, `NEO4J_URI`,
+  `ARCADEDB_URI`, `QDRANT_URL`, `MILVUS_URI` and `OPENAI_EMBEDDING_BASE_URL`
+  in it work when they name `localhost`, `127.0.0.1` or `[::1]`, or a local
+  Milvus Lite file. With any other address the command stops and asks you to
+  export the setting, if it would be used. So does
+  `CGR_EMBEDDING_PROVIDER=openai` when neither it nor the endpoint is
+  exported, and a store path or `CGR_HOME` on a network share.
+- It cannot open cgr to the network: `MCP_HTTP_HOST` and `CGR_STACK_BIND_HOST`
+  in it are ignored unless they are loopback addresses, and an
+  `MCP_HTTP_AUTH_TOKEN` in it does not allow any other bind.
+- It cannot allow `QDRANT_API_KEY` over plain http to another machine:
+  `QDRANT_ALLOW_INSECURE_API_KEY` must then be exported.
+
+It can still choose among stores on this machine, turn features on and off, and
+name files for cgr to keep its data in. Read the `.env` of a repository you do
+not trust before you run cgr in it, or run cgr from another directory.
+
 ### Graph and vector stores
+
+**An embedded Qdrant folder is read as data.** `QDRANT_DB_PATH` is relative to
+the working directory by default and the client stores its points as Python
+pickles, so cgr loads nothing from the folder but the client's own models and
+refuses one that holds anything else.
 
 **The graph and vector stores are local processes bound to loopback by default, but an install predating that change stays exposed.** Memgraph and Qdrant run in local Docker containers managed by `cgr daemon`. A NEWLY rendered compose file binds every published port (7687, 7444, 3000, 6333, 6334) to `127.0.0.1`, closing the drive-by exposure reported in issue [#1012](https://github.com/vitali87/code-graph-rag/issues/1012), the same exposure class as [#808](https://github.com/vitali87/code-graph-rag/issues/808) for the MCP HTTP server.
 
@@ -229,7 +271,10 @@ symlinks), non-disk devices, and alternate data streams at every component.
 Reads and edits keep a single opened handle rather than reopening the pathname.
 A pre-existing symlink or junction resolving inside the project is permitted,
 but replacing any path component after resolution cannot redirect the open to
-another file; races produce an explicit error instead. Platforms lacking both
+another file; races produce an explicit error instead. Edits of several files
+(rename, move, signature changes, `cgr edits undo`) write each file to a new one
+beside it and rename that into place, through the same held directory handles.
+Platforms lacking both
 POSIX descriptor-relative primitives and the Windows NT handle backend fail
 closed with `ENOTSUP`. This protection is not an operating-system sandbox: the
 configured root must already exist and be trusted at initialization, and hard
