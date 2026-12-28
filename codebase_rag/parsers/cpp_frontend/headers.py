@@ -1,11 +1,10 @@
 """Find the headers a compiler keeps for itself, such as `stdarg.h`."""
 
-import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
 
-from ...utils.path_utils import is_regular_file
+from ...utils.path_utils import is_regular_file, program_on_path
 
 _CLANG = "clang"
 _PROBE = "probe.c"
@@ -32,10 +31,10 @@ def resource_dir() -> str | None:
 
     The libclang wheel is the library alone. Without these headers a file that
     reaches `stdarg.h` or `stddef.h` keeps unknown types, and its calls no
-    target. The compiler asked is the one on PATH, never the one the
-    repository's compile database names.
+    target. The compiler asked is the one on PATH, never one the current
+    directory holds or the repository's compile database names.
     """
-    if _library_has_headers() or not (clang := shutil.which(_CLANG)):
+    if _library_has_headers() or not (clang := program_on_path(_CLANG)):
         return None
     try:
         answer = subprocess.run(

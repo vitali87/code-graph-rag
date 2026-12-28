@@ -2,6 +2,7 @@
 clang supplies them, or every file that reaches one stops at that include."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -13,6 +14,7 @@ from codebase_rag import graph_updater as gu
 from codebase_rag.parsers.cpp_frontend import cpp_frontend_available, headers
 from codebase_rag.parsers.cpp_frontend import frontend as cpp
 from codebase_rag.tests.conftest import run_updater
+from codebase_rag.utils.path_utils import program_on_path
 
 pytestmark = pytest.mark.skipif(
     not cpp_frontend_available(), reason="requires libclang"
@@ -101,7 +103,7 @@ def test_an_unusable_answer_from_clang_adds_no_flag(
     answer: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(headers, "_library_has_headers", lambda: False)
-    monkeypatch.setattr(headers.shutil, "which", lambda name: name)
+    monkeypatch.setattr(headers, "program_on_path", lambda name: name)
     run = MagicMock(return_value=subprocess.CompletedProcess(["clang"], 0, answer))
     monkeypatch.setattr(headers.subprocess, "run", run)
     assert headers.resource_dir() is None
@@ -118,9 +120,31 @@ def test_no_clang_or_a_library_with_its_own_headers_starts_nothing(
     assert headers.resource_dir() is None
     headers.resource_dir.cache_clear()
     monkeypatch.setattr(headers, "_library_has_headers", lambda: False)
-    monkeypatch.setattr(headers.shutil, "which", lambda name: None)
+    monkeypatch.setattr(headers, "program_on_path", lambda name: None)
     assert headers.resource_dir() is None
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("before", [(), ("", ".")])
+def test_the_compiler_never_comes_from_the_current_directory(
+    before: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows looks in the current directory before PATH, and finds a program
+    # by its extension. Elsewhere an empty or `.` entry of PATH does the same.
+    checkout, installed = tmp_path / "checkout", tmp_path / "bin"
+    for folder in (checkout, installed):
+        folder.mkdir()
+        for name in ("clang", "clang.bat"):
+            (folder / name).write_text("")
+            (folder / name).chmod(0o755)
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("PATH", os.pathsep.join((*before, str(installed))))
+    found = program_on_path("clang")
+    assert found is not None
+    assert Path(found).parent == installed
+
+    monkeypatch.setenv("PATH", os.pathsep.join(("", ".")))
+    assert program_on_path("clang") is None
 
 
 def test_declarations_outside_the_checkout_are_not_walked(
