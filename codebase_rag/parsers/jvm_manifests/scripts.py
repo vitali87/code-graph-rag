@@ -164,7 +164,10 @@ def script_dependencies(path: Path, files: BuildFiles) -> list[Dependency]:
         return []
     text = path.read_text(encoding=cs.ENCODING_UTF8_SIG)
     tokens = [
-        m[0] for m in j.SCRIPT_TOKEN.finditer(text) if not m[0].startswith(j.COMMENTS)
+        # An unclosed string is a quote with nothing read from it.
+        m[0][0] if m.lastgroup == j.UNCLOSED else m[0]
+        for m in j.SCRIPT_TOKEN.finditer(text)
+        if not m[0].startswith(j.COMMENTS)
     ]
     is_sbt = path.name.lower() == cs.DEP_FILE_SBT
     names = ScriptNames(tokens, interpolates=not is_sbt)
