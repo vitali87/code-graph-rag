@@ -1,0 +1,97 @@
+syntax = "proto3";
+
+package cgr.scip;
+
+// Wire-compatible read projection of https://github.com/sourcegraph/scip/blob/main/scip.proto.
+// Preserve field numbers. Unknown fields remain on the wire. Keep the package
+// separate so a client can also import the full upstream schema.
+message Index {
+  repeated Document documents = 2;
+  repeated SymbolInformation external_symbols = 3;
+}
+
+message Document {
+  string relative_path = 1;
+  repeated Occurrence occurrences = 2;
+  repeated SymbolInformation symbols = 3;
+  string language = 4;
+  PositionEncoding position_encoding = 6;
+}
+
+enum PositionEncoding {
+  Unspecified = 0;
+  UTF8 = 1;
+  UTF16 = 2;
+  UTF32 = 3;
+}
+
+message Signature {
+  string text = 5;
+}
+
+message SymbolInformation {
+  string symbol = 1;
+  repeated Relationship relationships = 4;
+  enum Kind {
+    Unknown = 0;
+    Class = 7;
+    Constructor = 9;
+    Enum = 11;
+    Function = 17;
+    Interface = 21;
+    Macro = 25;
+    Method = 26;
+    Protocol = 42;
+    Struct = 49;
+    Trait = 53;
+    Type = 54;
+    TraitMethod = 70;
+    StaticMethod = 80;
+  }
+  Kind kind = 5;
+  string display_name = 6;
+  Signature signature_documentation = 7;
+  string enclosing_symbol = 8;
+}
+
+message Relationship {
+  string symbol = 1;
+  bool is_reference = 2;
+  bool is_implementation = 3;
+  bool is_type_definition = 4;
+  bool is_definition = 5;
+}
+
+enum SymbolRole {
+  UnspecifiedRole = 0;
+  Definition = 1;
+  Generated = 16;
+}
+
+message SingleLineRange {
+  int32 line = 1;
+  int32 start_character = 2;
+  int32 end_character = 3;
+}
+
+message MultiLineRange {
+  int32 start_line = 1;
+  int32 start_character = 2;
+  int32 end_line = 3;
+  int32 end_character = 4;
+}
+
+message Occurrence {
+  repeated int32 range = 1;
+  string symbol = 2;
+  int32 symbol_roles = 3;
+  repeated int32 enclosing_range = 7;
+  oneof typed_range {
+    SingleLineRange single_line_range = 8;
+    MultiLineRange multi_line_range = 9;
+  }
+  oneof typed_enclosing_range {
+    SingleLineRange single_line_enclosing_range = 10;
+    MultiLineRange multi_line_enclosing_range = 11;
+  }
+}

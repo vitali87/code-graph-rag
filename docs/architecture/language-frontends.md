@@ -34,7 +34,7 @@ class LanguageFrontend(Protocol):
     def run(self, repo_path: Path, files: Sequence[Path]) -> SemanticFacts: ...
 ```
 
-C#, Go, Java, JavaScript, PHP, Python and TypeScript are implemented this way.
+C#, Go, Java, JavaScript, PHP, Python, Rust and TypeScript are implemented this way.
 
 ### `EmittingFrontend` returns graph facts
 
@@ -109,6 +109,8 @@ Tree-sitter heuristics.
 | `arg_flows`, `bind_flows`, `out_writes` | Data-flow facts backing `FLOWS_TO` |
 | `partial_groups`, `query_calls` | C# partial types and implicit LINQ operator calls |
 | `members` | Roslyn dispatch pairs and generated methods on source types |
+| `override_pairs` | Implementation and trait method declaration locations |
+| `invisible_constructs` | Macro-generated declarations, owners and expansion sites |
 
 ### Three states, not two
 
@@ -218,6 +220,39 @@ A React component becomes a reference. A call into a dependency or a
 missing import cannot bind to a same-named local function. Ambiguous
 receivers keep the existing resolver. Changing the active compiler,
 project settings or package manifests invalidates the index.
+
+## Rust
+
+Tree-sitter is the default. To resolve generic calls, trait methods and
+macro expansions in a **trusted Cargo project**, put Cargo and rust-analyzer
+on `PATH`. For a rustup toolchain, run
+
+```bash
+rustup component add rust-analyzer rust-src
+rust-analyzer --version
+RUST_FRONTEND=scip cgr start --repo-path /path/to/crate --update-graph
+```
+
+`RUST_FRONTEND=auto` enables the same analysis when the tools are available.
+Both modes run the version probes, since a rustup shim alone can exist
+without a working analyzer. `RUST_FRONTEND=treesitter` disables the runner.
+
+The runner uses `cargo metadata` to group selected crates by workspace and
+runs `rust-analyzer scip` once per workspace. Cargo and rust-analyzer can
+fetch dependencies, run build scripts and expand procedural macros. The
+`$CGR_HOME/rust-scip` cache must be outside the checkout. Tool versions,
+selected Rust source bytes, manifests, lockfiles and Cargo configuration
+determine whether to reuse an index. A failed workspace keeps syntax-based
+resolution while other workspaces can still supply compiler facts.
+
+The [SCIP reader](https://github.com/sourcegraph/scip/blob/main/scip.proto)
+converts positions to byte columns and separates document-local symbols.
+Rust syntax selects call sites and locates the declarations behind `impl`
+blocks. This also works when the [emitter](https://github.com/rust-lang/rust/blob/1.97.1/src/tools/rust-analyzer/crates/rust-analyzer/src/cli/scip.rs)
+omits relationship records. An unambiguous macro expansion gets a node at
+the invocation or derive attribute with `generated` and `generator`
+properties. An item the analyzer never reports, or one without a unique
+source site, can still be absent.
 
 ## PHP
 

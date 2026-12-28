@@ -24,6 +24,7 @@ from . import go as _go  # noqa: E402,F401  (registers GoFrontend)
 from . import java as _java  # noqa: E402,F401  (registers JavaJavacFrontend)
 from . import php as _php  # noqa: E402,F401  (registers PhpParserFrontend)
 from . import python as _python  # noqa: E402,F401  (registers PythonJediFrontend)
+from . import rust as _rust  # noqa: E402,F401  (registers RustScipFrontend)
 from . import typescript as _ts  # noqa: E402,F401  (registers TypeScriptFrontend)
 from .protocol import (
     CallSiteKey,

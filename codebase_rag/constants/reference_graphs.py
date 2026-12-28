@@ -38,6 +38,7 @@ REFERENCE_ENV = {
     "PHP_FRONTEND": "treesitter",
     "TS_FRONTEND": "treesitter",
     "PYTHON_FRONTEND": "heuristic",
+    "RUST_FRONTEND": "treesitter",
 }
 REFERENCE_HOME_ENV = "CGR_HOME"
 REFERENCE_SEED_ENV = "PYTHONHASHSEED"
