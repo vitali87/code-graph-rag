@@ -23,8 +23,10 @@ TOPIC          PUBLISHERS   CONSUMERS  STATUS
 kafka::orders  billing (2)  mail (1)   matched
 ```
 
-`--impact` lists the publisher, topic and receiving handler. Each delivery
-counts as one async hop. When the handler calls a helper that republishes
+`--impact` lists the publisher, topic and receiving handler, once for each
+pair of a sending site and a subscription, with the file and line of both.
+Each delivery counts as one async hop. A report stops at 10,000 deliveries
+and says so. When the handler calls a helper that republishes
 the message, the walk follows local `CALLS` edges to find the next delivery.
 The walk reports possible dependencies. It cannot prove that a given record
 passes a filter or that the worker runs in production.
@@ -53,7 +55,8 @@ Use `broker::name` when a bare name is ambiguous.
 
 Install the grammars for the languages in use. Kotlin uses the optional
 structural parser. Topic names can be literals or constants. An imported
-name must lead to a unique declaration. The graph keeps unresolved names as
+name must lead to a unique declaration, and a local variable hides a constant
+of the same name. The graph keeps unresolved names as
 `<dynamic>`, excludes them from matching and `--dead`, and links environment
 lookups to the `ENV` key without reading its value.
 
@@ -66,7 +69,7 @@ lookups to the `ENV` key without reading its value.
 | EventBridge | One identity per entry, combining bus, source and detail type. The default bus is `default`. |
 | Pub/Sub | Topic and subscription names or paths, including Java publisher and subscriber builders. Declare their relationship when the names differ. |
 | NATS | Subject publishes, subscriptions and queue subscriptions |
-| Redis | Channel publish and subscribe calls, stream writes and consumer group reads |
+| Redis | Channel publish and subscribe calls as `redis::name`, and stream writes and reads as `redis-stream::name`: a subscription does not receive what is added to a stream of the same name |
 
 When a client registers a named callback, its function is the consumer.
 A polling client without a visible callback points at the registration
@@ -130,6 +133,8 @@ Use `flow_verdict` for a value-flow question. For example, start at
 A sender's payload can carry taint to a topic. A known callback receives
 the message as an argument. A trace continues to a sink only when the
 parameter summary shows that the incoming value can reach that sink.
-Address arguments alone do not supply the payload. The result includes
+Address arguments alone do not supply the payload. A Celery task gets its
+arguments one by one, so a value sent as the second argument reaches only the
+second parameter. The result includes
 `async_hops` when a path crosses a broker. Parameter and callback coverage
 depends on the frontend. Check `gaps` before interpreting a missing path.

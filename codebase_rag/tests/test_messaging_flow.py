@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from codebase_rag.tests.test_database_schema import _build, _db
 
 _SEND = {
@@ -255,3 +257,105 @@ def start(channel):
         topic = "resource::TOPIC::rabbitmq::audit::order.new"
         assert result.path == (_SOURCE, topic, "mail.jobs.save", dst)
         assert result.async_hops == ((topic, "mail.jobs.save"),)
+
+
+_TASK = """from celery import shared_task
+@shared_task(name="save")
+def save(first, second):
+    print(first)
+"""
+
+
+@pytest.mark.parametrize(
+    ("call", "reaches"),
+    [
+        ('save.delay("fixed", secret)', False),
+        ('save.delay(secret, "fixed")', True),
+        ('save.delay(second=secret, first="fixed")', False),
+        ('save.delay(second="fixed", first=secret)', True),
+        ('save.apply_async(args=["fixed", secret])', False),
+        ('save.apply_async(args=[secret, "fixed"])', True),
+        ('save.apply_async(kwargs={"first": "fixed", "second": secret})', False),
+        ('save.apply_async(kwargs={"first": secret, "second": "fixed"})', True),
+    ],
+)
+def test_a_task_argument_reaches_only_its_own_parameter(
+    tmp_path: Path, call: str, reaches: bool
+) -> None:
+    from codebase_rag.flow_verdict import FLOW_VERDICT_FOUND, flow_reachability_verdict
+
+    source = f"""import os
+from jobs import save
+def start():
+    secret = os.getenv("USER_INPUT")
+    {call}
+"""
+    with _db(tmp_path) as db:
+        _build(tmp_path / "app", db, "app", "+io", {"jobs.py": _TASK, "go.py": source})
+        flows = db.fetch_all(_FLOWS)
+        dst = next(r["dst"] for r in flows if str(r["via"]).startswith("message"))
+        result = flow_reachability_verdict(db.fetch_all, "app", _SOURCE, dst)
+        assert (result.verdict == FLOW_VERDICT_FOUND) is reaches, flows
+
+
+def test_a_task_argument_keeps_its_place_through_a_second_task(tmp_path: Path) -> None:
+    from codebase_rag.flow_verdict import FLOW_VERDICT_FOUND, flow_reachability_verdict
+
+    source = """import os
+from celery import shared_task
+@shared_task(name="show")
+def show(label, text):
+    print(text)
+@shared_task(name="forward")
+def forward(value, note):
+    show.delay(note, value)
+def first():
+    forward.delay(os.getenv("USER_INPUT"), "note")
+def second():
+    forward.delay("value", os.getenv("OTHER"))
+"""
+    with _db(tmp_path) as db:
+        _build(tmp_path / "app", db, "app", "+io", {"jobs.py": source})
+        flows = db.fetch_all(_FLOWS)
+        dst = next(r["dst"] for r in flows if "STDOUT" in r["dst"])
+        found = flow_reachability_verdict(db.fetch_all, "app", _SOURCE, dst)
+        assert found.path == (
+            _SOURCE,
+            "resource::TOPIC::celery::forward",
+            "app.jobs.forward",
+            "resource::TOPIC::celery::show",
+            "app.jobs.show",
+            dst,
+        ), flows
+        other = flow_reachability_verdict(
+            db.fetch_all, "app", "resource::ENV::OTHER", dst
+        )
+        assert other.verdict != FLOW_VERDICT_FOUND, flows
+
+
+def test_a_changed_topic_keeps_the_payload_path_of_an_unchanged_handler(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "mail"
+    main = 'from consumer import save\ndef connect(nc): nc.subscribe("{}",cb=save)\n'
+    files = {
+        "consumer.py": "def save(body): print(body)\n",
+        "main.py": main.format("logs"),
+        "emit.py": 'def emit(nc,payload):\n    nc.publish("logs",payload)\n'
+        '    nc.publish("audit",payload)\n',
+    }
+    with _db(tmp_path) as db:
+        updater = _build(root, db, "mail", "+io", files)
+
+        def hops() -> dict[str, list[str]]:
+            found: dict[str, list[str]] = {}
+            for row in db.fetch_all(_FLOWS):
+                if row["src"].startswith("resource::TOPIC::"):
+                    found.setdefault(row["src"], []).append(row["dst"])
+            return found
+
+        before = hops()["resource::TOPIC::nats::logs"]
+        assert len(before) == 2
+        (root / "main.py").write_text(main.format("audit"))
+        updater.reingest([root / "main.py"])
+        assert hops() == {"resource::TOPIC::nats::audit": before}

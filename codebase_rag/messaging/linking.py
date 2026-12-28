@@ -5,15 +5,17 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import NamedTuple
 
 from .. import constants as cs
 from .. import cypher_queries as cq
+from ..budget import Budget
 from ..parsers.io_access.brokers.base import Broker
 from ..parsers.io_access.constants import DYNAMIC_TARGET, ResourceKind
 from ..parsers.io_access.resource_names import resource_qn
 from ..services import IngestorProtocol, QueryProtocol
+from ..types_defs import ResultValue
 from .catalog import Catalog
 from .facts import CONSUME, PUBLISH, Binding, File, Topic, parse_topic
 from .infrastructure import workspace_rules
@@ -36,6 +38,13 @@ OPTIONAL MATCH (h)-[s:CONSUMES_FROM]->(t)
 WHERE h.qualified_name = f.scope AND s.parameter IS NOT NULL
 WITH f,count(s) AS registrations WHERE registrations=0 DELETE f
 """
+_WILD = re.compile(r"[*#]")
+# About ten seconds of comparing routing keys with patterns.
+COMPARISONS = 3_000_000
+_TOO_MANY = (
+    "The projects declare too many routing keys and wildcard bindings to compare "
+    "in pairs. Some links between queues and exchanges are left out."
+)
 _CLEAR_LINKS = """
 MATCH (:Resource {kind:'TOPIC'})-[s:RESOLVES_TO]->(:Resource) DELETE s
 """
@@ -47,22 +56,39 @@ class Address(NamedTuple):
     env: str = ""
 
 
+class _Route:
+    """The words of a routing key, by where they stand."""
+
+    __slots__ = ("end", "places", "text")
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        words = text.split(".") if text else []
+        self.places: dict[str, int] = defaultdict(int)
+        for i, word in enumerate(words):
+            self.places[word] |= 1 << i
+        self.end = 1 << len(words)
+
+    def fits(self, pattern: str) -> bool:
+        """RabbitMQ topic exchanges match dot-delimited words. A # may take
+        none, and a * takes one."""
+        if pattern == self.text:
+            return True
+        # Bit i is set while the words before i match the tokens so far.
+        reached = 1
+        for token in pattern.split("."):
+            if token == "#":
+                reached = (self.end << 1) - (reached & -reached)
+            else:
+                here = self.end - 1 if token == "*" else self.places.get(token, 0)
+                reached = (reached & here) << 1
+            if not reached:
+                return False
+        return bool(reached & self.end)
+
+
 def matches(pattern: str, route: str) -> bool:
-    """RabbitMQ topic exchanges match dot-delimited words. A # may take none."""
-    if pattern == route:
-        return True
-    parts = route.split(".") if route else []
-    positions = {0}
-    for token in pattern.split("."):
-        if not positions:
-            return False
-        if token == "#":
-            positions = set(range(min(positions), len(parts) + 1))
-        else:
-            positions = {
-                i + 1 for i in positions if i < len(parts) and token in ("*", parts[i])
-            }
-    return len(parts) in positions
+    return _Route(route).fits(pattern)
 
 
 def bindings(files: Iterable[File], catalog: Catalog) -> set[Binding]:
@@ -84,28 +110,30 @@ def bindings(files: Iterable[File], catalog: Catalog) -> set[Binding]:
     return result
 
 
+def _binding(entry: ResultValue) -> Binding | None:
+    """One route as `encode` writes it."""
+    if not isinstance(entry, str):
+        return None
+    try:
+        parts = json.loads(entry)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(parts, list) or len(parts) != 3:
+        return None
+    if not all(isinstance(part, str) for part in parts):
+        return None
+    receiver, source = map(parse_topic, parts[:2])
+    return Binding(receiver, source, parts[2]) if receiver and source else None
+
+
 def stored(graph: QueryProtocol) -> dict[str, set[Binding]]:
     rules: dict[str, set[Binding]] = {}
     for row in graph.fetch_all(cq.CYPHER_TOPIC_BINDINGS):
         project, entries = row.get(cs.KEY_PROJECT), row.get("bindings")
-        if not isinstance(project, str) or not isinstance(entries, list):
-            continue
-        current = rules.setdefault(project, set())
-        for entry in entries:
-            if not isinstance(entry, str):
-                continue
-            try:
-                pair = json.loads(entry)
-            except (ValueError, RecursionError):
-                continue
-            if (
-                isinstance(pair, list)
-                and len(pair) == 3
-                and all(isinstance(n, str) for n in pair)
-            ):
-                receiver, source = map(parse_topic, pair[:2])
-                if receiver and source:
-                    current.add(Binding(receiver, source, pair[2]))
+        if isinstance(project, str) and isinstance(entries, list):
+            rules.setdefault(project, set()).update(
+                filter(None, map(_binding, entries))
+            )
     return rules
 
 
@@ -145,50 +173,88 @@ def _queue(topic: Topic) -> Topic:
     return Topic(Broker.SQS, f"arn:{partition}:sqs:{region}:{account}:{name}")
 
 
-def _targets(sites: set[Address], rules: Iterable[Binding]) -> set[Binding]:
-    readers = {
-        s.topic for s in sites if s.role == CONSUME and s.topic.name != DYNAMIC_TARGET
+def _named(sites: Iterable[Address], role: cs.RelationshipType) -> set[Topic]:
+    return {
+        site.topic
+        for site in sites
+        if site.role == role and site.topic.name != DYNAMIC_TARGET
     }
-    writers = {
-        s.topic for s in sites if s.role == PUBLISH and s.topic.name != DYNAMIC_TARGET
-    }
-    exchanges: dict[str, list[tuple[str, Topic]]] = defaultdict(list)
-    for topic in writers:
-        if topic.broker == Broker.RABBITMQ:
+
+
+class _Links:
+    """Which queue or subscription takes the messages of which topic."""
+
+    def __init__(self, sites: set[Address]) -> None:
+        self.readers = _named(sites, CONSUME)
+        self.writers = _named(sites, PUBLISH)
+        self.found: set[Binding] = set()
+        self.budget = Budget(COMPARISONS, _TOO_MANY)
+        self.queues: dict[Topic, set[Topic]] = defaultdict(set)
+        for topic in self.readers:
+            if topic.broker == Broker.SQS:
+                self.queues[_queue(topic)].add(topic)
+        self.exchanges: dict[str, list[tuple[_Route, Topic]]] = defaultdict(list)
+        for topic in self.writers:
             exchange, sep, route = topic.name.partition("::")
-            if sep:
-                exchanges[exchange].append((route, topic))
-    result: set[Binding] = set()
-    queues: dict[Topic, set[Topic]] = defaultdict(set)
-    for topic in readers:
-        if topic.broker == Broker.SQS:
-            queues[_queue(topic)].add(topic)
-    for topic in writers:
-        if topic.broker == Broker.SQS:
-            result.update(
-                Binding(r, topic) for r in queues.get(_queue(topic), ()) if r != topic
-            )
-    for declared, source, _ in rules:
-        receivers = (
-            queues.get(_queue(declared), set())
-            if declared.broker == Broker.SQS
-            else {declared} & readers
-        )
-        if not receivers:
-            continue
-        if source in writers:
-            result.update(Binding(r, source) for r in receivers if r != source)
-        if source.broker == Broker.RABBITMQ:
+            if topic.broker == Broker.RABBITMQ and sep:
+                self.exchanges[exchange].append((_Route(route), topic))
+
+    def _join(self, receivers: Iterable[Topic], source: Topic) -> None:
+        self.found.update(Binding(r, source) for r in receivers if r != source)
+
+    def _receivers(self, declared: Topic) -> set[Topic]:
+        if declared.broker == Broker.SQS:
+            return self.queues.get(_queue(declared), set())
+        return {declared} & self.readers
+
+    def same_queue(self) -> None:
+        for topic in self.writers:
+            if topic.broker == Broker.SQS:
+                self._join(self.queues.get(_queue(topic), ()), topic)
+
+    def bind(self, rules: Iterable[Binding]) -> None:
+        patterns: dict[tuple[str, str], set[Topic]] = defaultdict(set)
+        for declared, source, _ in rules:
+            receivers = self._receivers(declared)
+            if not receivers:
+                continue
+            if source in self.writers:
+                self._join(receivers, source)
             exchange, sep, pattern = source.name.partition("::")
-            if sep and ("*" in pattern or "#" in pattern):
-                result.update(
-                    Binding(receiver, topic)
-                    for route, topic in exchanges.get(exchange, ())
-                    if matches(pattern, route)
-                    for receiver in receivers
-                    if receiver != topic
-                )
-    return result
+            if source.broker == Broker.RABBITMQ and sep and _WILD.search(pattern):
+                patterns[exchange, pattern] |= receivers
+        for (exchange, pattern), receivers in sorted(patterns.items()):
+            self._match(self.exchanges.get(exchange, []), pattern, receivers)
+
+    def _match(
+        self,
+        routes: list[tuple[_Route, Topic]],
+        pattern: str,
+        receivers: set[Topic],
+    ) -> None:
+        # Each pattern is compared with each route, and each match joins
+        # every queue of the pattern.
+        if self.budget.spend(len(routes) * (pattern.count(".") + len(receivers))):
+            for route, topic in routes:
+                if route.fits(pattern):
+                    self._join(receivers, topic)
+
+
+def _targets(sites: set[Address], rules: Iterable[Binding]) -> set[Binding]:
+    links = _Links(sites)
+    links.same_queue()
+    links.bind(rules)
+    return links.found
+
+
+def shared_rules(projects: Collection[str]) -> set[Binding]:
+    """The routes of every workspace that has one of the projects."""
+    return {
+        rule
+        for workspace in workspace_rules()
+        if not set(workspace.projects).isdisjoint(projects)
+        for rule in workspace.bindings
+    }
 
 
 def link(sink: IngestorProtocol, sites: set[Address], rules: Iterable[Binding]) -> None:
@@ -226,7 +292,4 @@ def refresh(
     graph.execute_write(_STALE_DELIVERIES)
     graph.execute_write(_CLEAR_LINKS)
     effective = {r for group in rules.values() for r in group}
-    for workspace in workspace_rules():
-        if rules.keys() & set(workspace.projects):
-            effective.update(workspace.bindings)
-    link(sink, sites, effective)
+    link(sink, sites, effective | shared_rules(rules.keys()))

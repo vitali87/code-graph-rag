@@ -151,7 +151,7 @@ def test_language_clients(tmp_path: Path, path: str) -> None:
                 subs += ["pubsub::emails"]
         if suffix != ".java":
             for group in (pubs, subs):
-                group += ["nats::orders", "redis::orders", "redis::orders"]
+                group += ["nats::orders", "redis::orders", "redis-stream::orders"]
         assert names("PUBLISHES_TO") == Counter(pubs)
         assert names("CONSUMES_FROM") == Counter(subs)
 

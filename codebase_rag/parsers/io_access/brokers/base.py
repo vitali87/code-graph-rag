@@ -16,6 +16,8 @@ class Broker(StrEnum):
     SNS = "sns"
     PUBSUB = "pubsub"
     REDIS = "redis"
+    # A stream and a channel of one name hold different messages.
+    REDIS_STREAM = "redis-stream"
     EVENTBRIDGE = "eventbridge"
 
 

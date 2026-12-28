@@ -34,6 +34,7 @@ _AWS_NAMES = {
     "AWS::SQS::Queue": (Broker.SQS, "QueueName"),
     "AWS::SNS::Topic": (Broker.SNS, "TopicName"),
 }
+_SERVERLESS_EVENTS = {"sqs": "SQS", "sns": "SNS", "eventBridge": "eventBridge"}
 _PATH = re.compile(r"[\w$./-]+\.[\w$]+")
 _MAX_RULES = 4096
 
@@ -167,60 +168,61 @@ class Infrastructure:
             elif receiver := self.topics.get(name):
                 self.file.bindings.append(Binding(receiver, event))
 
+    def _name(self, name: str, kind: str, props: Document) -> None:
+        """Note what a resource's logical name stands for."""
+        if kind in _AWS_NAMES:
+            broker, key = _AWS_NAMES[kind]
+            if destination := _static(text(props.get(key))):
+                self.topics[name] = Topic(broker, destination)
+        elif kind in _HANDLERS:
+            self.handlers[name] = text(props.get("Handler"))
+
+    def _connect(self, name: str, kind: str, props: Document) -> None:
+        """Read which messages a resource takes."""
+        if kind in _HANDLERS:
+            for raw in mapping(props.get("Events")).values():
+                item = mapping(raw)
+                self.event(
+                    self.handlers[name],
+                    text(item.get("Type")),
+                    item.get("Properties"),
+                    field_line(item, "Type"),
+                )
+        elif kind == "AWS::SNS::Subscription":
+            self.subscription(props)
+        elif kind == "AWS::SNS::Topic":
+            for obj in named_rows(props.get("Subscription")):
+                self.subscription({**obj, "TopicArn": name})
+        elif kind == "AWS::Events::Rule":
+            self.rule(props)
+        elif kind == "AWS::Lambda::EventSourceMapping":
+            target = _reference(props.get("FunctionName"))
+            if handler := self.handlers.get(target):
+                source = props.get("EventSourceArn")
+                self.event(handler, "SQS", source, field_line(props, "EventSourceArn"))
+
+    def _function(self, config: Document) -> None:
+        """Read the events of one function of a Serverless Framework file."""
+        for obj in named_rows(config.get("events")):
+            for event, kind in _SERVERLESS_EVENTS.items():
+                if event in obj:
+                    line = field_line(obj, event)
+                    self.event(text(config.get("handler")), kind, obj[event], line)
+
     def read(self, data: Document) -> None:
         resources = mapping(
             data.get("Resources") or mapping(data.get("resources")).get("Resources")
         )
-        pending = []
-        for name, value in resources.items():
-            obj = mapping(value)
-            kind = text(obj.get("Type"))
-            props = mapping(obj.get("Properties"))
-            if kind in _AWS_NAMES:
-                broker, key = _AWS_NAMES[kind]
-                if destination := _static(text(props.get(key))):
-                    self.topics[name] = Topic(broker, destination)
-            elif kind in _HANDLERS:
-                self.handlers[name] = text(props.get("Handler"))
-            pending.append((name, kind, props))
-        for name, kind, props in pending:
-            if kind in _HANDLERS:
-                for raw in mapping(props.get("Events")).values():
-                    item = mapping(raw)
-                    self.event(
-                        self.handlers[name],
-                        text(item.get("Type")),
-                        item.get("Properties"),
-                        field_line(item, "Type"),
-                    )
-            elif kind == "AWS::SNS::Subscription":
-                self.subscription(props)
-            elif kind == "AWS::SNS::Topic":
-                for obj in named_rows(props.get("Subscription")):
-                    self.subscription({**obj, "TopicArn": name})
-            elif kind == "AWS::Events::Rule":
-                self.rule(props)
-            elif kind == "AWS::Lambda::EventSourceMapping":
-                target = _reference(props.get("FunctionName"))
-                if handler := self.handlers.get(target):
-                    self.event(
-                        handler,
-                        "SQS",
-                        props.get("EventSourceArn"),
-                        field_line(props, "EventSourceArn"),
-                    )
-        for fn in mapping(data.get("functions")).values():
-            config = mapping(fn)
-            for obj in named_rows(config.get("events")):
-                for event in ("sqs", "sns", "eventBridge"):
-                    if event in obj:
-                        kind = event.upper() if event != "eventBridge" else event
-                        self.event(
-                            text(config.get("handler")),
-                            kind,
-                            obj[event],
-                            field_line(obj, event),
-                        )
+        declared = [
+            (name, text(obj.get("Type")), mapping(obj.get("Properties")))
+            for name, obj in ((name, mapping(raw)) for name, raw in resources.items())
+        ]
+        for resource in declared:
+            self._name(*resource)
+        for resource in declared:
+            self._connect(*resource)
+        for function in mapping(data.get("functions")).values():
+            self._function(mapping(function))
 
 
 def read_manifest(data: bytes, file: File, *, deployment: bool) -> None:

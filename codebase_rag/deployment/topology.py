@@ -2,12 +2,15 @@
 
 import json
 from collections import defaultdict
+from collections.abc import Iterable
 from enum import StrEnum
+from itertools import product
 from typing import NotRequired, TypedDict
 from urllib.parse import urlparse
 
+from ..budget import Budget
 from ..messaging.constants import ASYNC_HOP
-from ..messaging.queries import Topics
+from ..messaging.queries import Entry, Topics
 from ..utils.path_utils import _owning_project
 from .facts import DYNAMIC, Source
 from .reports import Reports, ServiceRow
@@ -22,6 +25,13 @@ MATCH (f)-[:READS_FROM|WRITES_TO]->(n:Resource {kind:'NETWORK'})-[:RESOLVES_TO]-
 RETURN DISTINCT f.qualified_name AS caller, f.path AS path,n.name AS url,e.project AS target
 """
 type Pair = tuple[str, str]
+# The project and environment a service is deployed in.
+type _Scope = tuple[str, str]
+MAX_PAIRS = 1_000_000
+_TOO_MANY = (
+    "Too many services share topics to compare them in pairs. Some connections "
+    "between services are left out."
+)
 
 
 class Status(StrEnum):
@@ -103,21 +113,46 @@ class _Calls:
                 if target := self._target(source, host, named or targets):
                     self.observed[source, target].add(caller)
 
+    def _scoped(self, sites: Iterable[Entry]) -> dict[_Scope, dict[str, set[str]]]:
+        """The services that hold the sites, each with the functions the sites
+        are in, by the deployment they belong to."""
+        found: dict[_Scope, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+        callers: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for site in sites:
+            callers[site.project, site.file].add(site.caller)
+        for (project, path), names in callers.items():
+            for qn in self._sources(project, path):
+                unit = self.visible[qn]
+                found[unit.project, unit.environment][qn] |= names
+        return found
+
+    def _taken(self, sites: Iterable[Entry]) -> dict[_Scope, set[frozenset[str]]]:
+        """The services that may run each handler, by deployment."""
+        found: dict[_Scope, set[frozenset[str]]] = defaultdict(set)
+        for project, path in {(site.project, site.file) for site in sites}:
+            groups: dict[_Scope, set[str]] = defaultdict(set)
+            for qn in self._sources(project, path):
+                unit = self.visible[qn]
+                groups[unit.project, unit.environment].add(qn)
+            for scope, group in groups.items():
+                found[scope].add(frozenset(group))
+        return found
+
     def add_messages(self) -> None:
-        for writer, reader in Topics(self.index.fetch, frozenset(self.projects)).hops():
-            readers = self._sources(reader.project, reader.file)
-            for source in self._sources(writer.project, writer.file):
-                unit = self.visible[source]
-                targets = [
-                    qn
-                    for qn in readers
-                    if qn != source
-                    and self.visible[qn].project == unit.project
-                    and self.visible[qn].environment == unit.environment
-                ]
-                if len(targets) == 1:
-                    self.topics[source, targets[0]].add(writer.topic)
-                    self.writers[source, targets[0]].add(writer.caller)
+        budget = Budget(MAX_PAIRS, _TOO_MANY)
+        topics = Topics(self.index.fetch, frozenset(self.projects))
+        for topic, writers, readers in topics.deliveries():
+            taken = self._taken(readers)
+            for scope, sources in self._scoped(writers).items():
+                groups = taken.get(scope, set())
+                if not budget.spend(len(sources) * len(groups)):
+                    return
+                for (source, callers), group in product(sources.items(), groups):
+                    # A handler that two services run names neither of them.
+                    if len(targets := group - {source}) == 1:
+                        pair = source, min(targets)
+                        self.topics[pair].add(topic)
+                        self.writers[pair] |= callers
 
 
 def _status(pair: Pair, declared: dict[Pair, str], calls: _Calls) -> Status:

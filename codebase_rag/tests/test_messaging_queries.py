@@ -2,15 +2,19 @@
 
 import json
 from pathlib import Path
+from time import perf_counter
 
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.dead_code import collect_dead_code
+from codebase_rag.graph_query import QueryFn, remote_dependencies
 from codebase_rag.mcp.tools import MCPToolsRegistry
-from codebase_rag.messaging.queries import TopicError, Topics
+from codebase_rag.messaging.queries import MAX_DELIVERIES, TopicError, Topics
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.test_database_schema import _build, _db
 from codebase_rag.tests.test_deployment_reports import _run
+from codebase_rag.types_defs import DeadCodeConfig, PropertyParams, ResultRow
 from codebase_rag.workspaces import WorkspaceConfig, WorkspaceRepo
 
 _CAPTURE = "+io,+deployment"
@@ -224,3 +228,99 @@ def test_topology_and_remote_dependencies_keep_async_hops_distinct(
     assert "async kafka::orders" in _run(
         tmp_path, "topology", "--dot", json_output=False
     )
+
+
+def test_impact_lists_each_send_and_each_registration(tmp_path: Path) -> None:
+    listen = "def also(consumer):\n    consumer.subscribe(['orders'])\n"
+    with _db(tmp_path) as db:
+        _build(tmp_path / "billing", db, "billing", _CAPTURE, _BILLING)
+        _build(tmp_path / "mail", db, "mail", _CAPTURE, _MAIL | {"more.py": listen})
+        hops = Topics(db.fetch_all).impact("billing", "kafka::orders")
+    assert [
+        (h["path"], h["line"], h["consumer_path"], h["consumer_line"]) for h in hops
+    ] == [
+        ("orders.py", 2, "mail.py", 6),
+        ("orders.py", 2, "more.py", 2),
+        ("orders.py", 3, "mail.py", 6),
+        ("orders.py", 3, "more.py", 2),
+    ]
+
+
+def _crowd(sends: int, reads: int) -> QueryFn:
+    """The sites of one topic with many sends and many subscriptions."""
+
+    def row(role: str, i: int) -> ResultRow:
+        name = f"app.{role}.f{i}"
+        return {
+            "topic": "kafka::t",
+            "role": role,
+            "project": "app",
+            "caller": name,
+            "label": "Function",
+            "file": f"{role}.py",
+            "path": f"{role}.py",
+            "line": i,
+            "col": 0,
+            # What the request for remote dependencies reads.
+            "qualified_name": name,
+            "url": "kafka::t",
+            "direction": role,
+        }
+
+    publishes = [row("PUBLISHES_TO", i) for i in range(sends)]
+    consumes = [row("CONSUMES_FROM", i) for i in range(reads)]
+
+    def fetch(query: str, params: PropertyParams | None = None) -> list[ResultRow]:
+        if "type(s) AS role" in query:
+            return publishes + consumes
+        return list(publishes) if "AS direction" in query else []
+
+    return fetch
+
+
+def test_a_crowded_topic_does_not_multiply_the_reports() -> None:
+    fetch = _crowd(20_000, 20_000)
+    start = perf_counter()
+    topics = Topics(fetch)
+    assert len(topics.impact("app", "t")) == MAX_DELIVERIES
+    assert len(list(topics.deliveries())) == 1
+    rows = remote_dependencies(fetch, "app")
+    assert len(rows) == 20_000
+    assert {(row["handler"], row.get("handlers")) for row in rows} == {(None, 20_000)}
+    assert perf_counter() - start < 10
+
+
+def test_remote_dependencies_name_each_handler_once() -> None:
+    rows = remote_dependencies(_crowd(2, 3), "app")
+    assert [(row["qualified_name"], row["handler"]) for row in rows] == [
+        (f"app.PUBLISHES_TO.f{i}", f"app.CONSUMES_FROM.f{j}")
+        for i in range(2)
+        for j in range(3)
+    ]
+
+
+def test_a_go_main_that_subscribes_stays_live(tmp_path: Path) -> None:
+    pytest.importorskip("tree_sitter_go")
+    source = """package main
+
+import "github.com/confluentinc/confluent-kafka-go/kafka"
+
+func main() {
+    consumer, _ := kafka.NewConsumer(nil)
+    consumer.Subscribe("orders", nil)
+    prepare()
+}
+
+func prepare() {}
+
+func Listen(consumer *kafka.Consumer) {
+    consumer.Subscribe("audit", nil)
+}
+"""
+    with _db(tmp_path) as db:
+        _build(tmp_path / "app", db, "app", _CAPTURE, {"main.go": source})
+        config = DeadCodeConfig(False, False, frozenset(), ())
+        dead = collect_dead_code(db, "app", config)
+    assert [(row["name"], row.get("reason")) for row in dead] == [
+        ("Listen", "no publishers indexed")
+    ]

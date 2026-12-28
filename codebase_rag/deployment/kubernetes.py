@@ -229,7 +229,7 @@ def _ingress(plan: Plan, res: Resource, backends: Backends) -> None:
                 backend.get("serviceName")
             )
             pods = backends.get((res.namespace, target), [])
-            if not plan.spend(len(pods)):
+            if not plan.budget.spend(len(pods)):
                 return
             for pod in pods:
                 pod.service.hostnames.add(host)
@@ -253,7 +253,7 @@ def _expose(plan: Plan, resources: list[Resource], pods: list[Pod]) -> None:
     backends: Backends = {}
     for res in (r for r in resources if r.kind == "Service"):
         selector = mapping(mapping(res.manifest.data.get("spec")).get("selector"))
-        if not plan.spend(len(pods) * (1 + len(selector))):
+        if not plan.budget.spend(len(pods) * (1 + len(selector))):
             return
         selected = _selected(res, selector, pods)
         if not selected:

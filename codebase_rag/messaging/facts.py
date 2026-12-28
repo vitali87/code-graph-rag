@@ -15,6 +15,9 @@ from .constants import TOPIC_PREFIX
 
 PUBLISH = cs.RelationshipType.PUBLISHES_TO
 CONSUME = cs.RelationshipType.CONSUMES_FROM
+# The longest name a broker takes is a 2048-character ARN. A longer one is not
+# a destination, and one of a megabyte would be compared with every other.
+MAX_NAME = 2048
 
 
 class Topic(NamedTuple):
@@ -32,7 +35,7 @@ class Topic(NamedTuple):
 
 def parse_topic(identity: str) -> Topic | None:
     broker, sep, name = identity.removeprefix(TOPIC_PREFIX).partition("::")
-    if not sep or not name or name == DYNAMIC_TARGET:
+    if not sep or not name or name == DYNAMIC_TARGET or len(name) > MAX_NAME:
         return None
     try:
         return Topic(Broker(broker), name)
@@ -49,6 +52,11 @@ class Name(NamedTuple):
     @property
     def value(self) -> str:
         return self.literal or DYNAMIC_TARGET
+
+    def bounded(self) -> Name:
+        """This name, or an unknown one when it is too long to be a topic's."""
+        longest = max(len(self.literal), len(self.reference), len(self.env))
+        return self if longest <= MAX_NAME else Name()
 
 
 class Span(NamedTuple):
@@ -72,6 +80,15 @@ class Binding(NamedTuple):
     path: str = ""
 
 
+class TaskArguments(NamedTuple):
+    """The arguments of a call that hold a task's: every one of them, or the
+    list and the mapping named by position or keyword."""
+
+    every: bool = False
+    positional: frozenset[str] = frozenset()
+    named: frozenset[str] = frozenset()
+
+
 class Site(NamedTuple):
     role: cs.RelationshipType
     broker: Broker
@@ -83,7 +100,11 @@ class Site(NamedTuple):
     channels: tuple[str, ...] = ()
     parameter: int = 0
     payload: tuple[Name, ...] = ()
+    # Which client registers, so that one `consumer` is not taken for another.
     receiver: str = ""
+    # How the call holds a task's own arguments, for a broker that sends a
+    # list of them and not one message.
+    arguments: TaskArguments | None = None
 
 
 def module_name(path: str) -> str:
@@ -97,10 +118,8 @@ class File:
     constants: dict[str, Name] = field(default_factory=dict)
     sequences: dict[str, tuple[Name, ...]] = field(default_factory=dict)
     tasks: dict[str, Name] = field(default_factory=dict)
-    clients: dict[str, Broker] = field(default_factory=dict)
-    handles: dict[str, Name] = field(default_factory=dict)
+    # The handler each registering client runs, by `Site.receiver`.
     callbacks: dict[str, str] = field(default_factory=dict)
-    libraries: set[Broker] = field(default_factory=set)
     sites: list[Site] = field(default_factory=list)
     routes: list[tuple[Name, Name, Name]] = field(default_factory=list)
     bindings: list[Binding] = field(default_factory=list)
@@ -112,9 +131,3 @@ class File:
     def expand(self, name: str) -> str:
         head, dot, rest = name.partition(".")
         return self.imports.get(head, head) + dot + rest
-
-    def local(self, ref: str) -> str:
-        head = ref.partition(".")[0]
-        if head in self.imports:
-            return self.expand(ref)
-        return f"{self.module}.{ref}"

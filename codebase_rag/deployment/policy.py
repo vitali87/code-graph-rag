@@ -201,11 +201,11 @@ def connect(
     plan: Plan, pods: list[Pod], policies: list[Policy], namespaces: dict[str, Document]
 ) -> None:
     others = len(pods) - 1
-    if not plan.spend(len(pods) * (len(policies) + PAIR * others)):
+    if not plan.budget.spend(len(pods) * (len(policies) + PAIR * others)):
         return
     outward = [_rules(pod, policies, "egress") for pod in pods]
     inward = [_rules(pod, policies, "ingress") for pod in pods]
-    if not plan.spend(others * sum(rules.size for rules in outward + inward)):
+    if not plan.budget.spend(others * sum(rules.size for rules in outward + inward)):
         return
     via = "networkpolicy" if policies else "k8s"
     for i, j in permutations(range(len(pods)), 2):

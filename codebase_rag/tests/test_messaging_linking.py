@@ -1,13 +1,16 @@
 """Linking after incremental updates and across independent checkouts."""
 
 from pathlib import Path
+from time import perf_counter
 from unittest.mock import MagicMock
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
+from codebase_rag.messaging.facts import CONSUME, PUBLISH, Binding, Topic
 from codebase_rag.messaging.linking import matches
+from codebase_rag.parsers.io_access.brokers.base import Broker
 from codebase_rag.tests.test_database_schema import _build, _db
 
 _LINKS = """
@@ -129,10 +132,10 @@ def test_incremental_eval_store_rebuilds_site_evidence(tmp_path: Path) -> None:
             "take.py": 'def listen(consumer): consumer.subscribe(["orders","status"])\n',
         },
     )
-    assert len(list(Topics(db.fetch_all).hops())) == 2
+    assert len(list(Topics(db.fetch_all).deliveries())) == 2
     path.write_text('def send(producer,value): producer.send("orders",value)\n')
     updater.reingest([path])
-    assert len(list(Topics(db.fetch_all).hops())) == 1
+    assert len(list(Topics(db.fetch_all).deliveries())) == 1
     assert [t["topic"] for t in Topics(db.fetch_all).rows("app", dead=True)] == [
         "kafka::status"
     ]
@@ -218,3 +221,48 @@ def test_forced_rebuild_defers_topic_cleanup_when_the_graph_is_unreadable(
         call.args[0] != cq.CYPHER_TOPIC_BINDINGS
         for call in mock_ingestor.fetch_all.call_args_list
     )
+
+
+@pytest.mark.parametrize(
+    ("pattern", "route", "fits"),
+    [
+        ("orders.*", "orders.new", True),
+        ("orders.*", "orders", False),
+        ("orders.*", "orders.new.eu", False),
+        ("orders.#", "orders", True),
+        ("orders.#", "orders.new.eu", True),
+        ("#.eu", "orders.new.eu", True),
+        ("#.eu", "eu.orders", False),
+        ("#.new.#", "a.b.new.c", True),
+        ("#.new.*.#", "a.b.new", False),
+        ("*.*", "a.b", True),
+        ("#", "", True),
+        ("*", "", False),
+        ("a.a.*", "a.a.a", True),
+        ("orders.*", "orders.*", True),
+    ],
+)
+def test_wildcards_match_whole_words(pattern: str, route: str, fits: bool) -> None:
+    assert matches(pattern, route) is fits
+
+
+def test_long_routing_keys_are_compared_in_one_pass() -> None:
+    start = perf_counter()
+    assert matches("#.b." * 250 + "#", "b." * 1000 + "b")
+    assert not matches("#.b." * 250 + "c", "b." * 1000 + "b")
+    assert perf_counter() - start < 1
+
+
+def test_the_number_of_compared_routes_has_a_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from codebase_rag.messaging import linking
+
+    queues = [Topic(Broker.RABBITMQ, f"q{i}") for i in range(30)]
+    routes = [Topic(Broker.RABBITMQ, f"x::a.r{i}") for i in range(30)]
+    sites = {linking.Address(topic, CONSUME) for topic in queues}
+    sites |= {linking.Address(topic, PUBLISH) for topic in routes}
+    rules = [Binding(q, Topic(Broker.RABBITMQ, "x::a.*")) for q in queues]
+    assert len(linking._targets(sites, rules)) == 900
+    monkeypatch.setattr(linking, "COMPARISONS", 100)
+    assert not linking._targets(sites, rules)

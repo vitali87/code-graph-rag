@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import NamedTuple
 
-from loguru import logger
+from ..budget import Budget
 
 DYNAMIC = "<dynamic>"
 DEFAULT_NAMESPACE = "default"
@@ -122,7 +122,13 @@ class Plan:
     services: dict[Identity, Service] = field(default_factory=dict)
     keys: set[Config] = field(default_factory=set)
     routes: set[Route] = field(default_factory=set)
-    budget: int = COMPARISONS
+    budget: Budget = field(
+        default_factory=lambda: Budget(
+            COMPARISONS,
+            "The deployment files declare too many services or policies to "
+            "compare in pairs. Some network paths between them are left out.",
+        )
+    )
 
     def environment(self, source: Source, scope: str, path: str, line: int = 1) -> str:
         key = f"{source}:{scope}"
@@ -134,21 +140,3 @@ class Plan:
         self.keys.update(service.injections.values())
         for sidecar in service.sidecars:
             self.keys.update(sidecar.injections.values())
-
-    def spend(self, work: int) -> bool:
-        """Whether `work` more comparisons fit in what one project gets.
-
-        Services are compared with each other and with policies in pairs, so
-        manifests that declare thousands would keep an index busy for hours.
-        Past the limit a project's paths between services are left out.
-        """
-        if work <= self.budget:
-            self.budget -= work
-            return True
-        if self.budget:
-            logger.warning(
-                "The deployment files declare too many services or policies to "
-                "compare in pairs. Some network paths between them are left out."
-            )
-            self.budget = 0
-        return False

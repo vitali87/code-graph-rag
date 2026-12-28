@@ -225,7 +225,7 @@ def _seconds(root: Path, files: dict[str, str]) -> float:
     plan = _plan(root, files)
     taken = time.perf_counter() - start
     assert len(plan.services) > 1000
-    assert plan.budget == 0
+    assert plan.budget.left == 0
     return taken
 
 

@@ -7207,20 +7207,16 @@ class GraphUpdater:
                 symbols,
             )
         if self.capture.topics_enabled:
-            from .messaging.graph import index_topics
+            from .messaging.graph import index_topics, prepare
 
+            loads = not tables and not self._is_full_build
             index_topics(
                 self._sink,
                 self.ingestor,
                 self.project_name,
-                self.repo_path,
-                files,
-                self.parsers,
+                plan or prepare(self.repo_path, files, self.parsers, self.capture),
                 symbols,
-                load_existing=not tables and not self._is_full_build,
-                owns=self._owns,
-                capture=self.capture,
-                plan=plan,
+                owns=self._owns if loads else None,
             )
             self._message_plan = None
 

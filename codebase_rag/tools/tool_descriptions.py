@@ -184,7 +184,8 @@ MCP_ENDPOINT_CALLERS = (
     "dynamic ones do not and are absent here. " + _MCP_DETERMINISTIC_NOTE
 )
 MCP_REMOTE_DEPENDENCIES = (
-    "Network requests and topic publishes (via async), one row per site and destination, with "
+    "Network requests and topic publishes (via async), one row per site and destination "
+    "(a publish: one per function that takes its message), with "
     "the endpoint, handler and project it resolves to when one is indexed; a "
     "row with no endpoint is a dependency the graph cannot place (a dynamic "
     "URL, or a service not indexed). " + _MCP_DETERMINISTIC_NOTE

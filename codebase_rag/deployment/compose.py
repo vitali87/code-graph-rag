@@ -185,7 +185,7 @@ def compose(
         networks[service.name] = _networks(service, row)
         _inject(service, row, read_env)
         plan.service(service)
-    if not plan.spend(PAIR * len(networks) * (len(networks) - 1)):
+    if not plan.budget.spend(PAIR * len(networks) * (len(networks) - 1)):
         return
     for caller, target in permutations(networks, 2):
         if networks[caller] & networks[target]:

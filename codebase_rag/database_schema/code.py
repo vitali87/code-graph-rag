@@ -36,7 +36,7 @@ _STRINGS = frozenset(
         "interpolated_string_expression",
     }
 )
-_FUNCTIONS = frozenset(
+FUNCTIONS = frozenset(
     {
         "method_declaration",
         "constructor_declaration",
@@ -105,6 +105,9 @@ _CONNECT = frozenset(
         "connect",
     }
 )
+# A receiver longer than this is a chain of calls, not a name to look up, and
+# each call of the chain would copy it again.
+_MAX_RECEIVER = 4096
 _IDENT = re.compile(r"[A-Za-z_$]\w*")
 _INTERPOLATION = re.compile(r"\$\{[^}]*\}|\{[^}]*\}")
 
@@ -147,6 +150,8 @@ def call_info(node: Node) -> Call | None:
     args = node.child_by_field_name("arguments")
     if not args or not name:
         return None
+    if receiver and receiver.end_byte - receiver.start_byte > _MAX_RECEIVER:
+        receiver = None
     return Call(
         text(name).rsplit(".", 1)[-1],
         text(receiver),
@@ -155,15 +160,23 @@ def call_info(node: Node) -> Call | None:
 
 
 def string_value(node: Node, constants: dict[str, str] | None = None) -> str:
-    if node.type == "identifier" and constants is not None:
-        return constants.get(text(node), "")
-    if node.type in ("binary_expression", "additive_expression"):
+    """The text of a string, with what is not known of it left open."""
+    parts: list[str] = []
+    while node.type in ("binary_expression", "additive_expression"):
+        # Concatenations nest on the left, one level for each operand.
         left = node.child_by_field_name("left")
         right = node.child_by_field_name("right")
-        if left and right:
-            return (
-                string_value(left, constants) + DYNAMIC + string_value(right, constants)
-            )
+        if not left or not right:
+            break
+        parts.append(string_value(right, constants))
+        node = left
+    parts.append(_string_literal(node, constants))
+    return DYNAMIC.join(reversed(parts))
+
+
+def _string_literal(node: Node, constants: dict[str, str] | None) -> str:
+    if node.type == "identifier" and constants is not None:
+        return constants.get(text(node), "")
     if node.type not in _STRINGS:
         return ""
     raw = text(node)
@@ -189,7 +202,7 @@ def string_value(node: Node, constants: dict[str, str] | None = None) -> str:
 def _scope(node: Node) -> Node | None:
     parent = node.parent
     while parent:
-        if parent.type in _FUNCTIONS:
+        if parent.type in FUNCTIONS:
             return parent
         parent = parent.parent
     return None

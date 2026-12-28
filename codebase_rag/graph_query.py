@@ -25,7 +25,7 @@ import os
 import subprocess
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import NamedTuple, NotRequired, TypedDict
+from typing import TYPE_CHECKING, NamedTuple, NotRequired, TypedDict
 
 from . import constants as cs
 from . import cypher_queries as cq
@@ -47,6 +47,9 @@ from .utils import qn_markers
 from .utils.char_columns import CharColumns
 from .utils.path_utils import portable_posix, project_roots_from_rows
 from .utils.source_extraction import extract_source_lines
+
+if TYPE_CHECKING:
+    from .messaging.queries import Topics
 
 QueryFn = Callable[[str, PropertyParams | None], list[ResultRow]]
 OwnerCheck = Callable[[str], bool]
@@ -122,6 +125,8 @@ class RemoteDependencyRow(TypedDict):
     endpoint: str | None
     handler: str | None
     handler_project: str | None
+    # How many handlers take the message, where they are too many to list.
+    handlers: NotRequired[int]
 
 
 class CaptureGap(TypedDict):
@@ -1904,16 +1909,44 @@ def _unknown_endpoint(exposed: list[ResultRow], project_name: str, target: str) 
     )
 
 
+def _delivered(
+    dependency: RemoteDependencyRow, topics: Topics, room: int
+) -> list[RemoteDependencyRow]:
+    """A publish, once for each function that takes its message."""
+    from .messaging.queries import dynamic
+
+    name = dependency["url"] or ""
+    handlers = topics.handlers(name) if not dynamic(name) else []
+    if not handlers:
+        return [dependency]
+    if len(handlers) > room:
+        dependency["handlers"] = len(handlers)
+        return [dependency]
+    rows = []
+    for handler in handlers:
+        row = dependency.copy()
+        row["handler"] = handler.caller
+        row["handler_project"] = handler.project
+        row["endpoint"] = handler.topic
+        rows.append(row)
+    return rows
+
+
 def remote_dependencies(
     fetch_all: QueryFn, project_name: str, *, allowed: frozenset[str] | None = None
 ) -> list[RemoteDependencyRow]:
-    """Network requests and publishes, including destinations with no handler."""
+    """Network requests and publishes, including destinations with no handler.
+
+    Once the publishes fill `MAX_DELIVERIES` rows, each further one is a
+    single row that counts its handlers.
+    """
     from .messaging.constants import ASYNC_HOP
-    from .messaging.queries import Topics, dynamic
+    from .messaging.queries import MAX_DELIVERIES, Topics
 
     params = {cs.KEY_PROJECT_PREFIX: _prefix(project_name)}
     result: list[RemoteDependencyRow] = []
     topics: Topics | None = None
+    room = MAX_DELIVERIES
     for row in fetch_all(cq.CYPHER_GRAPH_REMOTE_DEPENDENCIES, params):
         dependency = RemoteDependencyRow(
             label=str(row.get(cs.KEY_LABEL) or ""),
@@ -1929,18 +1962,10 @@ def remote_dependencies(
             result.append(dependency)
             continue
         dependency["via"] = ASYNC_HOP
-        if topics is None:
-            topics = Topics(fetch_all, allowed)
-        name = dependency["url"] or ""
-        readers = sorted(topics.reads(name)) if not dynamic(name) else []
-        if not readers:
-            result.append(dependency)
-        for site in readers:
-            target = dependency.copy()
-            target["handler"] = site.caller
-            target["handler_project"] = site.project
-            target["endpoint"] = site.topic
-            result.append(target)
+        topics = topics or Topics(fetch_all, allowed)
+        delivered = _delivered(dependency, topics, room)
+        room = max(0, room - len(delivered))
+        result.extend(delivered)
     return result
 
 

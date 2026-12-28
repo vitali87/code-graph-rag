@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from collections import defaultdict, deque
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
@@ -9,6 +10,8 @@ from typing import TYPE_CHECKING, NamedTuple
 from tree_sitter import Node
 
 if TYPE_CHECKING:
+    from ...messaging.facts import TaskArguments
+    from ...messaging.plan import Payload
     from ...messaging.plan import Plan as MessagePlan
     from ...types_defs import FunctionLocation, FunctionSpanKey
 
@@ -975,6 +978,80 @@ def _merge_optional_taints(left: Taint | None, right: Taint | None) -> Taint | N
     if right is None:
         return left
     return _merge_taint(left, right)
+
+
+def _numbered(nodes: Iterable[Node]) -> Iterator[tuple[str, Node]]:
+    """Positional arguments by place; one after a `*items` can be any."""
+    known = True
+    for index, node in enumerate(n for n in nodes if n.type != cs.TS_COMMENT):
+        known = known and node.type != cs.TS_PY_LIST_SPLAT
+        yield VIA_ARG_FORMAT.format(index=index) if known else "", node
+
+
+def _string_content(node: Node) -> str | None:
+    """The text of a plain string literal."""
+    if node.type != cs.TS_PY_STRING:
+        return None
+    # An f-string holds its names and values between the quotes as well.
+    parts = node.named_children[1:-1]
+    if len(parts) != 1 or parts[0].type != cs.TS_PY_STRING_CONTENT:
+        return None
+    return safe_decode_text(parts[0])
+
+
+def _keyed(node: Node) -> Iterator[tuple[str, Node]]:
+    """The entries of a literal mapping by key, or the whole mapping."""
+    if node.type != cs.TS_PY_DICTIONARY:
+        yield "", node
+        return
+    for item in node.named_children:
+        key, value = item.child_by_field_name("key"), item.child_by_field_name("value")
+        name = _string_content(key) if key is not None else None
+        yield VIA_KW_FORMAT.format(name=name) if name else "", value or item
+
+
+def _task_arguments(call: Node, arguments: TaskArguments) -> Iterator[tuple[str, Node]]:
+    """Each argument a call sends a task, by the place or the name it arrives
+    in. One whose place the call leaves open has none."""
+    given = _py_call_arguments(call)
+    positional = [node for node in given if node.type != cs.TS_PY_KEYWORD_ARGUMENT]
+    placed = list(_numbered(positional))
+    for node in given:
+        if (keyword := _keyword_argument(node)) is not None:
+            placed.append((VIA_KW_FORMAT.format(name=keyword[0]), keyword[1]))
+        elif node.type == cs.TS_PY_DICTIONARY_SPLAT:
+            placed.append(("", node))
+    for via, node in placed:
+        if arguments.every:
+            yield via, node
+        elif via in arguments.positional:
+            listed = node.type in (cs.TS_PY_LIST, cs.TS_PY_TUPLE)
+            yield from _numbered(node.named_children) if listed else (("", node),)
+        elif via in arguments.named:
+            yield from _keyed(node)
+
+
+def _body_taints(
+    payload: Payload, args: list[tuple[Taint, str]], tainted: _TaintMap
+) -> Iterator[tuple[Taint, str]]:
+    # For SDK objects, examine only their body fields. The whole request also
+    # contains the address, credentials and headers.
+    for value, via in args:
+        if via.replace("_", "").lower() in payload.channels:
+            yield value, ""
+    if payload.channels:
+        return
+    for field in payload.nested:
+        if field.env:
+            source = HandleBinding(ResourceKind.ENV, field.env)
+            yield Taint(frozenset((source,)), frozenset()), ""
+        elif value := tainted.get(field.reference.partition(".")[0]):
+            yield value, ""
+
+
+def _simple_name(qn: str) -> str:
+    """A function's own name, without its parameter list or `@line` mark."""
+    return re.split(r"[(@]", qn, maxsplit=1)[0].rpartition(cs.SEPARATOR_DOT)[2]
 
 
 def _keyword_argument(node: Node) -> tuple[str, Node] | None:
@@ -4025,24 +4102,14 @@ class FlowProcessor:
             return
         start = node.start_point
         for payload in self.messages.in_file.get((start.row + 1, start.column), ()):
-            # For SDK objects, examine only their body fields. The whole
-            # request also contains the address, credentials and headers.
-            values = [
-                value
-                for value, via in args
-                if "*" in payload.channels
-                or via.replace("_", "").lower() in payload.channels
-            ]
-            if not payload.channels:
-                for field in payload.nested:
-                    if field.env:
-                        source = HandleBinding(ResourceKind.ENV, field.env)
-                        values.append(Taint(frozenset((source,)), frozenset()))
-                    elif value := tainted.get(field.reference.partition(".")[0]):
-                        values.append(value)
-            for value in values:
+            values = (
+                _body_taints(payload, args, tainted)
+                if payload.arguments is None
+                else self._task_taints(node, payload.arguments, tainted, ctx)
+            )
+            for value, sent in values:
                 self._emit_taint_to_sink(
-                    value, ResourceKind.TOPIC, payload.identity, ctx.caller_qn
+                    value, ResourceKind.TOPIC, payload.identity, ctx.caller_qn, sent
                 )
                 if value.params:
                     self.ingestor.ensure_relationship_batch(
@@ -4053,8 +4120,23 @@ class FlowProcessor:
                             cs.KEY_QUALIFIED_NAME,
                             self._ensure_resource(ResourceKind.TOPIC, payload.identity),
                         ),
-                        properties={KEY_KIND: FlowKind.ARG.value, KEY_VIA: "payload"},
+                        properties={
+                            KEY_KIND: FlowKind.ARG.value,
+                            KEY_VIA: sent or "payload",
+                        },
                     )
+
+    def _task_taints(
+        self,
+        call: Node,
+        arguments: TaskArguments,
+        tainted: _TaintMap,
+        ctx: _FlowCtx,
+    ) -> Iterator[tuple[Taint, str]]:
+        """What each argument of a task carries, and which argument it is."""
+        for sent, node in _task_arguments(call, arguments):
+            if (taint := self._py_value_taint(node, tainted, ctx)) is not None:
+                yield taint, sent
 
     def _apply_call(self, node: Node, tainted: _TaintMap, ctx: _FlowCtx) -> None:
         raw = call_name(node)
@@ -4763,7 +4845,7 @@ class FlowProcessor:
     ) -> None:
         param_sink_closure = self._resolve_param_sinks()
         if self.messages:
-            self.messages.summarize(self._positional_params, param_sink_closure)
+            self._summarize_messages(self.messages, param_sink_closure, handoffs)
             self.messages = None
         for arg_taint, callee_qn, via, _token, scope in self._param_call_sites:
             pname = self._param_name_for_via(callee_qn, via)
@@ -4786,6 +4868,54 @@ class FlowProcessor:
                     self._compose_flow(
                         origin, sink_kind, sink_identity, scope, through, channel
                     )
+
+    def _summarize_messages(
+        self, plan: MessagePlan, sinks: _ParamSinks, handoffs: _HandoffIndex
+    ) -> None:
+        """Tell the message plan where its handlers' parameters go on to."""
+        from ...messaging.plan import Summaries, prior_delivery
+
+        handlers = {
+            qn: names
+            for qn, names in self._positional_params.items()
+            if _simple_name(qn) in plan.handlers
+        }
+        prior = {
+            qn: frozenset(
+                filter(
+                    None,
+                    (
+                        prior_delivery(
+                            {
+                                "src": flow.src,
+                                "kind": flow.dst_kind,
+                                "name": flow.dst_name,
+                                KEY_VIA: flow.via,
+                                KEY_THROUGH: flow.through,
+                            }
+                        )
+                        for flow in self._prior_flows.get(qn, ())
+                    ),
+                )
+            )
+            for qn in handlers
+        }
+        plan.summarize(
+            Summaries(
+                walked=frozenset(self._walked),
+                params=handlers,
+                sinks={key: set(sinks[key]) for key in sinks if key[0] in handlers},
+                chains={
+                    (qn, name): frozenset(
+                        callee for callee, _ in self._param_walk(qn, name, handoffs)
+                    )
+                    for qn, names in handlers.items()
+                    for name in names
+                    if name is not None
+                },
+                prior=prior,
+            )
+        )
 
     def _resolve_summaries(
         self,

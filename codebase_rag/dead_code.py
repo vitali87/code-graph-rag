@@ -748,6 +748,15 @@ def _walk(
                 stack.append(nxt)
 
 
+def _without_broker_decorators(props: PropertyDict) -> PropertyDict:
+    decorators = [
+        decorator
+        for decorator in _str_items(props.get(cs.KEY_DECORATORS))
+        if _norm_decorator(decorator) not in _BROKER_DECORATORS
+    ]
+    return {**props, cs.KEY_DECORATORS: decorators}
+
+
 def _is_root(
     qn: str,
     props: PropertyDict,
@@ -780,22 +789,14 @@ def _is_root(
     path = str(props.get(cs.KEY_PATH, ""))
     is_method = qn in method_qns
     bare_leaf = leaf.split(cs.CHAR_PAREN_OPEN, 1)[0]
-    if _SUBSCRIBER in props:
-        # Exporting a handler and registering it with the broker are not
-        # evidence of a publisher. Independent roots and ordinary calls stand.
-        return (
-            props[_SUBSCRIBER] is True
-            or any(
-                _norm_decorator(d) not in _BROKER_DECORATORS
-                and _is_root_decorator(d, config.root_decorators)
-                for d in _str_items(props.get(cs.KEY_DECORATORS))
-            )
-            or bool(endpoint_links and endpoint_links.get(qn))
-            or _is_named_entry_point(qn, config)
-            or _is_rooted_test_symbol(
-                props, qn, path, config, rust_test_modules, rust_test_spans
-            )
-        )
+    # Exporting a handler and registering it with the broker are not evidence
+    # of a publisher. Without one, only what makes any other function a root
+    # counts: a Go `main` that subscribes still runs.
+    if props.get(_SUBSCRIBER) is True:
+        return True
+    subscriber = _SUBSCRIBER in props
+    if subscriber:
+        props = _without_broker_decorators(props)
     # With endpoint roots off, a handler that EXPOSES an endpoint is live only
     # if an indexed call site reaches the endpoint (issue #1603). That verdict
     # must come before the rules below: every framework registers a handler
@@ -820,6 +821,7 @@ def _is_root(
         lambda: _has_root_decorator(props, config.root_decorators),
         lambda: (
             props.get(cs.KEY_IS_EXPORTED) is True
+            and not subscriber
             and (config.public_roots or _in_structural_tier(path))
         ),
         # A method overriding an EXTERNAL stdlib base's method (click's
@@ -1631,6 +1633,85 @@ def _in_nested_project(qn: str, nested_projects: tuple[str, ...]) -> bool:
     )
 
 
+def _dead_code_rels(
+    rows: list[ResultRow], config: DeadCodeConfig, nested_projects: tuple[str, ...]
+) -> list[_RelTuple]:
+    rels: list[_RelTuple] = []
+    for row in rows:
+        from_qn = str(row.get(cs.KEY_FROM_QN) or "")
+        to_qn = str(row.get(cs.KEY_TO_QN) or "")
+        if (
+            _passes_floor(row, config.min_resolution)
+            and not _in_nested_project(from_qn, nested_projects)
+            and not _in_nested_project(to_qn, nested_projects)
+        ):
+            rels.append(
+                (
+                    str(row.get(cs.KEY_FROM_LABEL) or ""),
+                    from_qn,
+                    str(row.get(cs.KEY_REL_TYPE) or ""),
+                    str(row.get(cs.KEY_TO_LABEL) or ""),
+                    to_qn,
+                )
+            )
+    return rels
+
+
+def _mark_live_models(
+    ingestor: GraphQueryClient, project_name: str, nodes: dict[_NodeId, PropertyDict]
+) -> None:
+    """Root the classes that map a table some query uses."""
+    from .database_schema.queries import Schema
+
+    schema = Schema(ingestor.fetch_all, project_name, shared=True)
+    for model in schema.live_models():
+        if (props := nodes.get((_CLASS, model))) is not None:
+            props[_LIVE_MODEL] = True
+
+
+def _mark_subscribers(
+    ingestor: GraphQueryClient, project_name: str, nodes: dict[_NodeId, PropertyDict]
+) -> set[str]:
+    """Note which functions take messages, and return those of them whose
+    topics nothing indexed publishes to."""
+    from .messaging.queries import Topics
+
+    roots = Topics(ingestor.fetch_all).roots(project_name)
+    waiting: set[str] = set()
+    for qn, published in roots.items():
+        for label in (_FUNCTION, _METHOD):
+            if (props := nodes.get((label, qn))) is not None:
+                props[_SUBSCRIBER] = published
+                if not published:
+                    waiting.add(qn)
+    return waiting
+
+
+def _collected_endpoint_links(
+    ingestor: GraphQueryClient,
+    project_name: str,
+    config: DeadCodeConfig,
+    params: dict[str, PropertyValue],
+    nested_projects: tuple[str, ...],
+    nodes: dict[_NodeId, PropertyDict],
+) -> dict[str, int] | None:
+    """How many call sites reach each handler, or None where every handler is
+    a root."""
+    if config.endpoint_roots:
+        return None
+    links = {
+        handler: count
+        for handler, count in _endpoint_links(ingestor, params).items()
+        if not _in_nested_project(handler, nested_projects)
+    }
+    # No endpoint at all is what a project indexed without the io group
+    # holds; the route decorator would then root every handler as if the
+    # switch were on (issue #2896).
+    if not links and (handlers := _route_handler_count(nodes)):
+        raise ex.EndpointDataMissingError(project_name, handlers)
+    return links
+
+
 def collect_dead_code_with_coverage(
     ingestor: GraphQueryClient,
     project_name: str,
@@ -1657,60 +1738,19 @@ def collect_dead_code_with_coverage(
         for row in node_rows
     }
 
-    rels: list[_RelTuple] = [
-        (
-            str(row.get(cs.KEY_FROM_LABEL) or ""),
-            from_qn,
-            str(row.get(cs.KEY_REL_TYPE) or ""),
-            str(row.get(cs.KEY_TO_LABEL) or ""),
-            to_qn,
-        )
-        for row in ingestor.fetch_all(cq.CYPHER_DEAD_CODE_RELS, params)
-        if _passes_floor(row, config.min_resolution)
-        and not _in_nested_project(
-            from_qn := str(row.get(cs.KEY_FROM_QN) or ""), nested_projects
-        )
-        and not _in_nested_project(
-            to_qn := str(row.get(cs.KEY_TO_QN) or ""), nested_projects
-        )
-    ]
-
-    if config.include_classes and any(
-        r[2] == cs.RelationshipType.MAPS_TO for r in rels
-    ):
-        from .database_schema.queries import Schema
-
-        for model in Schema(
-            ingestor.fetch_all, project_name, shared=True
-        ).live_models():
-            if (props := nodes.get((_CLASS, model))) is not None:
-                props[_LIVE_MODEL] = True
-
-    waiting: set[str] = set()
-    if any(rel[2] == cs.RelationshipType.CONSUMES_FROM for rel in rels):
-        from .messaging.queries import Topics
-
-        roots = Topics(ingestor.fetch_all).roots(project_name)
-        for (label, qn), props in nodes.items():
-            if label in (_FUNCTION, _METHOD) and isinstance(qn, str) and qn in roots:
-                props[_SUBSCRIBER] = roots[qn]
-                if not roots[qn]:
-                    waiting.add(qn)
-
-    endpoint_links = (
-        None
-        if config.endpoint_roots
-        else {
-            handler: count
-            for handler, count in _endpoint_links(ingestor, params).items()
-            if not _in_nested_project(handler, nested_projects)
-        }
+    rels = _dead_code_rels(
+        ingestor.fetch_all(cq.CYPHER_DEAD_CODE_RELS, params), config, nested_projects
     )
-    # No endpoint at all is what a project indexed without the io group
-    # holds; the route decorator would then root every handler as if the
-    # switch were on (issue #2896).
-    if endpoint_links == {} and (handlers := _route_handler_count(nodes)):
-        raise ex.EndpointDataMissingError(project_name, handlers)
+    kinds = {rel[2] for rel in rels}
+    if config.include_classes and cs.RelationshipType.MAPS_TO in kinds:
+        _mark_live_models(ingestor, project_name, nodes)
+    waiting: set[str] = set()
+    if cs.RelationshipType.CONSUMES_FROM in kinds:
+        waiting = _mark_subscribers(ingestor, project_name, nodes)
+
+    endpoint_links = _collected_endpoint_links(
+        ingestor, project_name, config, params, nested_projects, nodes
+    )
     dead = dead_code_from_graph(
         nodes, rels, prefix, config, endpoint_links, generated_skips
     )
