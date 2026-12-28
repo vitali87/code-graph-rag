@@ -18,6 +18,21 @@ def _usable_value(value: str) -> bool:
     return bool(value) and not value.startswith(fc.CLANG_OPTION_PREFIX)
 
 
+def _affects_parsing_only(arg: str) -> bool:
+    if arg.startswith(fc.COMPDB_KEPT_JOINED_PREFIXES):
+        return True
+    if arg.startswith(fc.COMPDB_WARNING_PREFIX):
+        return fc.COMPDB_PASSTHROUGH_SEPARATOR not in arg
+    if arg.startswith(fc.COMPDB_FEATURE_PREFIX):
+        name, valued, _ = arg.partition("=")
+        return not arg.startswith(fc.COMPDB_DROPPED_FEATURE_PREFIXES) and (
+            not valued or name in fc.COMPDB_KEPT_FEATURE_VALUES
+        )
+    if arg.startswith(fc.COMPDB_TARGET_PREFIX):
+        return "=" not in arg and not arg.startswith(fc.COMPDB_DROPPED_TARGET_PREFIXES)
+    return False
+
+
 def _kept_single(arg: str) -> list[str]:
     if arg in fc.COMPDB_KEPT_FLAGS:
         return [arg]
@@ -25,21 +40,7 @@ def _kept_single(arg: str) -> list[str]:
         if arg.startswith(option):
             value = arg[len(option) :]
             return [option + value] if _usable_value(value) else []
-    if arg.startswith(fc.COMPDB_KEPT_JOINED_PREFIXES):
-        return [arg]
-    if arg.startswith(fc.COMPDB_WARNING_PREFIX):
-        return [] if fc.COMPDB_PASSTHROUGH_SEPARATOR in arg else [arg]
-    if arg.startswith(fc.COMPDB_FEATURE_PREFIX):
-        name, valued, _ = arg.partition("=")
-        if arg.startswith(fc.COMPDB_DROPPED_FEATURE_PREFIXES) or (
-            valued and name not in fc.COMPDB_KEPT_FEATURE_VALUES
-        ):
-            return []
-        return [arg]
-    if arg.startswith(fc.COMPDB_TARGET_PREFIX):
-        dropped = "=" in arg or arg.startswith(fc.COMPDB_DROPPED_TARGET_PREFIXES)
-        return [] if dropped else [arg]
-    return []
+    return [arg] if _affects_parsing_only(arg) else []
 
 
 def _kept_with_value(option: str, value: str) -> list[str]:

@@ -258,9 +258,10 @@ class TestStopWithoutAComposeFile:
         self, stack_home: Path, docker: list[list[str]], failing: str
     ) -> None:
         self.replies[failing] = _fake_subprocess_result(1, stderr="no answer")
+        manager = StackManager(home=stack_home)
 
         with pytest.raises(StackError, match="no answer"):
-            StackManager(home=stack_home).down()
+            manager.down()
 
     def test_without_docker_there_is_no_stack(
         self, stack_home: Path, docker: list[list[str]], monkeypatch: pytest.MonkeyPatch

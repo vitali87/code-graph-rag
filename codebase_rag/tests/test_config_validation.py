@@ -140,9 +140,8 @@ def test_a_projects_dotenv_starts_no_program_and_reaches_no_child(
     # Exported by the user, the same choices apply, whatever the file says.
     exported = _probe(tmp_path, names, {**env, **_PROGRAM_SETTINGS})
 
-    assert (exported["csharp"], exported["lombok"], exported["diff"]) == tuple(
-        _PROGRAM_SETTINGS.values()
-    )
+    applied = [exported[key] for key in ("csharp", "lombok", "diff")]
+    assert applied == list(_PROGRAM_SETTINGS.values())
     assert exported["ignored"] == []
 
 

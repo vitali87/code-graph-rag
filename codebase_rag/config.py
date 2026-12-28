@@ -435,6 +435,33 @@ def _on_this_machine(name: str, value: str | Path) -> bool:
     return cs.LOOPBACK_ADDRESS.fullmatch(text) is not None
 
 
+def _only_in_dotenv(config: AppConfig, exported: Collection[str], name: str) -> bool:
+    return name in config.model_fields_set and name not in exported
+
+
+def _remote_destinations(
+    config: AppConfig, exported: Collection[str]
+) -> dict[str, str | None]:
+    """The part of `_sent_elsewhere` that names a server or a file."""
+    found: dict[str, str | None] = {}
+    for name, use in cs.DESTINATION_SETTINGS.items():
+        value = getattr(config, name)
+        if (
+            not _only_in_dotenv(config, exported, name)
+            or value is None
+            or _on_this_machine(name, value)
+        ):
+            continue
+        if (
+            name == "OPENAI_EMBEDDING_BASE_URL"
+            and str(value).rstrip("/") == cs.OPENAI_DEFAULT_ENDPOINT
+        ):
+            continue
+        in_use = use is None or getattr(config, use[0]) == use[1]
+        found[name] = ex.DOTENV_DESTINATION.format(name=name) if in_use else None
+    return found
+
+
 def _sent_elsewhere(
     config: AppConfig, exported: Collection[str]
 ) -> dict[str, str | None]:
@@ -444,21 +471,8 @@ def _sent_elsewhere(
     Read from the settings as they resolved, so neither a reference to another
     variable nor an unusual spelling of the name hides one.
     """
-
-    def from_dotenv(name: str) -> bool:
-        return name in config.model_fields_set and name not in exported
-
+    found = _remote_destinations(config, exported)
     provider, endpoint = "CGR_EMBEDDING_PROVIDER", "OPENAI_EMBEDDING_BASE_URL"
-    found: dict[str, str | None] = {}
-    for name, use in cs.DESTINATION_SETTINGS.items():
-        value = getattr(config, name)
-        if not from_dotenv(name) or value is None or _on_this_machine(name, value):
-            continue
-        if name == endpoint and str(value).rstrip("/") == cs.OPENAI_DEFAULT_ENDPOINT:
-            continue
-        in_use = use is None or getattr(config, use[0]) == use[1]
-        found[name] = ex.DOTENV_DESTINATION.format(name=name) if in_use else None
-
     if (
         config.EMBEDDING_PROVIDER == cs.EmbeddingProvider.OPENAI
         and provider not in exported
@@ -477,10 +491,11 @@ def _sent_elsewhere(
         in_use = config.VECTOR_STORE_BACKEND == cs.VectorStoreBackend.QDRANT
         reported = in_use and "QDRANT_URL" not in found
         found[waiver] = ex.DOTENV_INSECURE_KEY if reported else None
-    if from_dotenv("MCP_HTTP_HOST") and not cs.LOOPBACK_ADDRESS.fullmatch(
+    host = "MCP_HTTP_HOST"
+    if _only_in_dotenv(config, exported, host) and not cs.LOOPBACK_ADDRESS.fullmatch(
         config.MCP_HTTP_HOST
     ):
-        found["MCP_HTTP_HOST"] = None
+        found[host] = None
     return found
 
 
