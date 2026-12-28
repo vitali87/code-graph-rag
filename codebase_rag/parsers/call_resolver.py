@@ -11443,6 +11443,8 @@ class CallResolver:
             )
 
         target = import_map[object_name]
+        if language == cs.SupportedLanguage.PYTHON:
+            return self._python_imported_call(target, method_name, call_name)
         is_js_member = self.import_processor.is_js_member_import(module_qn, object_name)
         if language in cs.JS_TS_LANGUAGES and (
             member := self._try_resolve_js_default_class_member(
@@ -11468,20 +11470,6 @@ class CallResolver:
         )
         method_qn = f"{class_qn}{registry_separator}{method_name}"
 
-        if language == cs.SupportedLanguage.PYTHON:
-            # Consult module-level Python runtime exports before accepting a
-            # registered declaration, so a later import or alias that rebinds
-            # the name at import time wins in heuristic mode as well.
-            method_qn = self._follow_python_runtime_export(method_qn)
-            if method_qn in self.function_registry:
-                logger.debug(
-                    "Import-resolved static call: {call_name} -> {method_qn}",
-                    call_name=call_name,
-                    method_qn=method_qn,
-                )
-                return self.function_registry[method_qn], method_qn
-            return None
-
         if method_qn in self.function_registry:
             logger.debug(
                 "Import-resolved static call: {call_name} -> {method_qn}",
@@ -11493,36 +11481,34 @@ class CallResolver:
             target, method_name, language, member_import=is_js_member
         ):
             return result
-        if language == cs.SupportedLanguage.PYTHON:
-            followed = self._python_imported_member(class_qn, method_name)
-            if followed != method_qn and followed in self.function_registry:
-                logger.debug(
-                    "Import-resolved static call: {call_name} -> {method_qn}",
-                    call_name=call_name,
-                    method_qn=followed,
-                )
-                return self.function_registry[followed], followed
-            return None
         return self._try_resolve_package_member(class_qn, method_name)
 
-    def _python_imported_member(self, owner: str, member: str) -> str:
-        # `from wrapper import pkg` can name a package bound by
-        # `import pkg.a` in wrapper. Resolve the owner before looking up
-        # `pkg.top()`. Only an indexed module can replace the owner here.
+    def _python_imported_call(
+        self, owner: str, member: str, call_name: str
+    ) -> tuple[str, str] | None:
+        """`member` of the module, package or class an import binds.
+
+        The module's runtime exports decide, not the declaration alone: a
+        later import or alias may rebind the name at import time. The owner
+        itself may be a re-export, `from wrapper import pkg` of a package
+        `import pkg.a` bound in `wrapper`; only an indexed module replaces it.
+        """
         exports = self.import_processor.python_runtime_exports
-        stars = self.import_processor.python_runtime_star_rules
-        if owner not in exports:
-            target = follow_reexports(
-                owner, exports, self.function_registry, python_stars=stars
-            )
-            if target in exports:
-                owner = target
-        return follow_reexports(
-            f"{owner}{cs.SEPARATOR_DOT}{member}",
-            exports,
-            self.function_registry,
-            python_stars=stars,
+        if owner not in exports and (
+            (target := self._follow_python_runtime_export(owner)) in exports
+        ):
+            owner = target
+        method_qn = self._follow_python_runtime_export(
+            f"{owner}{cs.SEPARATOR_DOT}{member}"
         )
+        if method_qn not in self.function_registry:
+            return None
+        logger.debug(
+            "Import-resolved static call: {call_name} -> {method_qn}",
+            call_name=call_name,
+            method_qn=method_qn,
+        )
+        return self.function_registry[method_qn], method_qn
 
     def _try_resolve_js_namespace_member(
         self,
