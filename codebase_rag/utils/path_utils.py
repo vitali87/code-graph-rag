@@ -886,6 +886,9 @@ def base_module_qn(rel_path: Path, project_name: str) -> str:
         parts = rel_path.parent.parts
     elif not rel_path.suffix:
         parts = (*rel_path.parts, cs.SCRIPT_MODULE_SEGMENT)
+    elif rel_path.suffix in cs.COMPONENT_EXTENSIONS:
+        # An explicit `./Card.vue` import must never bind a sibling `Card.ts`.
+        parts = rel_path.parts
     else:
         parts = (*rel_path.parent.parts, module_stem(rel_path.name))
     return cs.SEPARATOR_DOT.join([project_name, *parts])

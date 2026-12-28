@@ -1391,6 +1391,11 @@ class GoProjectIndex(NamedTuple):
     builds: GoBuilds
 
 
+# The prefix a specifier starts with, or the whole of one, the path it stands
+# for and whether it is a prefix.
+type TsAlias = tuple[str, str, bool]
+
+
 class TsconfigRules(NamedTuple):
     """Effective options of a tsconfig or jsconfig, following extends.
 
@@ -1400,7 +1405,7 @@ class TsconfigRules(NamedTuple):
 
     path: str
     directory: str
-    aliases: tuple[tuple[str, str, bool], ...]
+    aliases: tuple[TsAlias, ...]
     governs: bool
     base_url: str | None
     custom_conditions: frozenset[str]
@@ -2773,7 +2778,7 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
     RelationshipSchema(
         (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
         RelationshipType.REFERENCES,
-        (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
+        (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS, NodeLabel.MODULE),
     ),
     RelationshipSchema(
         (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),

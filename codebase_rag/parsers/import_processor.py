@@ -47,6 +47,7 @@ from ..types_defs import (
     ScalaPackageIndex,
     ScalaPackageScan,
     StemSiblingModules,
+    TsAlias,
     TsconfigRules,
 )
 from ..utils import js_ts_ast as jt
@@ -104,6 +105,7 @@ from .js_ts.reexports import (
     js_ts_module_qn,
 )
 from .js_ts.utils import get_js_ts_language_obj
+from .js_ts.vite import vite_aliases
 from .lean import utils as lean_utils
 from .lean.names import LeanNames
 from .lua import utils as lua_utils
@@ -761,7 +763,7 @@ def _is_tsconfig_folder(name: str) -> bool:
     )
 
 
-def _tsconfig_candidates(repo_path: Path) -> list[Path]:
+def _resolution_config_candidates(repo_path: Path) -> list[Path]:
     # A config can sit at the root or in any folder below it (a monorepo's
     # `frontend/`, `packages/ui/web/`), so one walk collects them all, a folder
     # before the ones in it. A name in the listing counts whatever it is: a
@@ -779,14 +781,18 @@ def _tsconfig_candidates(repo_path: Path) -> list[Path]:
             if not is_symlink_entry(path := os.path.join(folder, name))
         )
         candidates.extend(
-            Path(folder, name) for name in cs.TSCONFIG_FILENAMES if name in filenames
+            Path(folder, name) for name in cs.JS_RESOLUTION_CONFIGS if name in filenames
         )
     candidates.extend(
         Path(folder, name)
         for folder in sorted(unlisted)
-        for name in cs.TSCONFIG_FILENAMES
+        for name in cs.JS_RESOLUTION_CONFIGS
     )
     return candidates
+
+
+def _is_vite_config(path: Path) -> bool:
+    return path.name in cs.VITE_CONFIG_FILENAMES
 
 
 def _find_tsconfig_files(repo_path: Path) -> list[Path]:
@@ -796,8 +802,10 @@ def _find_tsconfig_files(repo_path: Path) -> list[Path]:
     real_root = Path(os.path.realpath(repo_path))
     return [
         candidate
-        for candidate in _tsconfig_candidates(repo_path)
-        if is_regular_file(candidate) and _stays_inside(candidate, real_root)
+        for candidate in _resolution_config_candidates(repo_path)
+        if not _is_vite_config(candidate)
+        and is_regular_file(candidate)
+        and _stays_inside(candidate, real_root)
     ]
 
 
@@ -1104,6 +1112,7 @@ class _ConfigReader:
     _resolved: dict[Path, _ResolvedChain] = field(default_factory=dict)
     _summaries: dict[Path, _ResolvedChain] = field(default_factory=dict)
     _keys_recorded: set[Path] = field(default_factory=set)
+    _candidates: list[Path] | None = None
     _packages: JsWorkspace | None = None
     _package_bases: dict[str, tuple[Path, ...]] = field(default_factory=dict)
     _total_visits: int = 0
@@ -1111,6 +1120,11 @@ class _ConfigReader:
 
     def __post_init__(self) -> None:
         self._real_root = Path(os.path.realpath(self.repo_path))
+
+    def candidates(self) -> list[Path]:
+        if self._candidates is None:
+            self._candidates = _resolution_config_candidates(self.repo_path)
+        return self._candidates
 
     def _probe(self, path: Path) -> tuple[bool, bool]:
         result = self._probes.get(path)
@@ -1205,6 +1219,22 @@ class _ConfigReader:
             self.unread.update((path, found or path))
             self._unread_hits += 1
         return read.data
+
+    def script_source(self, path: Path) -> bytes | None:
+        """The bytes of a config that is a script (Vite's), recorded as read;
+        None without one that can be read."""
+        found, unreadable = self._probe(path)
+        if found:
+            try:
+                source = _config_bytes(path)
+            except OSError:
+                unreadable = True
+            else:
+                self._reads[path] = _JsoncRead(None, digest=_config_digest(source))
+                return source
+        if unreadable:
+            self.unread.add(path)
+        return None
 
     def _finish_frame(
         self,
@@ -1398,7 +1428,7 @@ def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
     repo_path = reader.repo_path
     real_root = reader._real_root
     keys: set[str] = set()
-    for candidate in _tsconfig_candidates(repo_path):
+    for candidate in reader.candidates():
         # A config that is a link is edited where it resolves to, a file no
         # search by name finds. So is one whose file is missing: the search
         # passes it by, yet creating that file sets the rules it governs by,
@@ -1413,7 +1443,7 @@ def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
                 for key in _tsconfig_keys(candidate, repo_path, real_root)
                 if not _is_js_resolution_config(key)
             )
-        if found:
+        if found and not _is_vite_config(candidate):
             reader.resolve(candidate)
     return frozenset(keys | reader.extended_keys)
 
@@ -1458,6 +1488,72 @@ def _load_tsconfig_rules(reader: _ConfigReader) -> tuple[TsconfigRules, ...]:
     return tuple(rules)
 
 
+def _vite_aliases_by_folder(
+    reader: _ConfigReader,
+) -> dict[str, tuple[str, tuple[TsAlias, ...]]]:
+    # The Vite config of each folder that has one and the aliases it sets.
+    found: dict[str, tuple[str, tuple[TsAlias, ...]]] = {}
+    for path in reader.candidates():
+        directory = _tsconfig_dir_prefix(path, reader.repo_path)
+        # Vite reads the first of its names a folder holds.
+        if not _is_vite_config(path) or directory in found:
+            continue
+        if (source := reader.script_source(path)) is not None:
+            found[directory] = (
+                path.relative_to(reader.repo_path).as_posix(),
+                vite_aliases(source, path.suffix, directory),
+            )
+    return found
+
+
+def _nearest_config[T](by_folder: Mapping[str, T], directory: str) -> T | None:
+    """The entry of the nearest folder at or above `directory`, a path prefix
+    ending in `/`, "" at the root."""
+    while directory:
+        if (config := by_folder.get(directory)) is not None:
+            return config
+        above = directory.rstrip(cs.SEPARATOR_SLASH).rpartition(cs.SEPARATOR_SLASH)
+        directory = above[0] + above[1]
+    return by_folder.get("")
+
+
+def _with_vite_aliases(
+    configs: tuple[TsconfigRules, ...], reader: _ConfigReader
+) -> tuple[TsconfigRules, ...]:
+    """The configs' rules with those of the Vite configs beside them.
+
+    TypeScript and Vite each read the nearest config of their own, so the two
+    are looked up apart: a project's Vite config replaces a parent project's
+    as its tsconfig does, never adding to it (PR #4227 review). `paths` come
+    first and win a tie. A folder with only a Vite config gets rules of its
+    own, over those of the tsconfig above it.
+    """
+    vite = _vite_aliases_by_folder(reader)
+    if not any(aliases for _, aliases in vite.values()):
+        return configs
+    governing = {rules.directory: rules for rules in configs if rules.governs}
+    own = [
+        TsconfigRules(
+            path=path,
+            directory=directory,
+            aliases=above.aliases if above else (),
+            governs=True,
+            base_url=above.base_url if above else None,
+            custom_conditions=above.custom_conditions if above else frozenset(),
+        )
+        for directory, (path, _) in vite.items()
+        if directory not in governing
+        for above in (_nearest_config(governing, directory),)
+    ]
+    return tuple(
+        rules._replace(aliases=rules.aliases + nearest[1])
+        if rules.governs
+        and (nearest := _nearest_config(vite, rules.directory)) is not None
+        else rules
+        for rules in (*configs, *own)
+    )
+
+
 class _ExtendedConfigs(NamedTuple):
     """The files the `extends` chains of the found configs name."""
 
@@ -1495,13 +1591,9 @@ class TsconfigIndex(NamedTuple):
         `packages/mylib.extra`."""
         if not self.governing:
             return None
-        directory = "".join(f"{part}{cs.SEPARATOR_SLASH}" for part in folders)
-        while directory:
-            if (rules := self.governing.get(directory)) is not None:
-                return rules
-            above = directory.rstrip(cs.SEPARATOR_SLASH).rpartition(cs.SEPARATOR_SLASH)
-            directory = above[0] + above[1]
-        return self.governing.get("")
+        return _nearest_config(
+            self.governing, "".join(f"{part}{cs.SEPARATOR_SLASH}" for part in folders)
+        )
 
 
 def load_tsconfig_index(
@@ -1510,7 +1602,7 @@ def load_tsconfig_index(
     """Read the repository's configs, `workspace` its packages where an
     `extends` names one."""
     reader = _ConfigReader(repo_path, workspace)
-    configs = _load_tsconfig_rules(reader)
+    configs = _with_vite_aliases(_load_tsconfig_rules(reader), reader)
     extended = _extended_configs(reader)
     return TsconfigIndex(
         configs,
@@ -1564,7 +1656,7 @@ def _unread_digest(reader: _ConfigReader, path: Path) -> str:
 
 def _is_js_resolution_config(key: str) -> bool:
     """Whether the rules a JS/TS import resolves by are read from the file at
-    the repo-relative `key` by its name and place alone: a tsconfig or
+    the repo-relative `key` by its name and place alone: a Vite config, tsconfig or
     jsconfig the search (`_find_tsconfig_files`) finds, or a package.json the
     workspace walk (`discover_js_workspace`) reads. A base that
     only an `extends` names, and the file a config reached through a link
@@ -1572,7 +1664,7 @@ def _is_js_resolution_config(key: str) -> bool:
     *folders, name = PurePosixPath(key).parts
     if name == cs.DEP_FILE_PACKAGE_JSON:
         return not any(folder in cs.IGNORE_PATTERNS for folder in folders)
-    return name in cs.TSCONFIG_FILENAMES and all(map(_is_tsconfig_folder, folders))
+    return name in cs.JS_RESOLUTION_CONFIGS and all(map(_is_tsconfig_folder, folders))
 
 
 def _has_aliased_scheme(specifier: str) -> bool:
@@ -2291,7 +2383,9 @@ def _is_known_js_module(qn: str, known_module_paths: Mapping[str, str]) -> bool:
     # same qn (`pkg/__init__.py` is `proj.pkg`), and a JS/TS import must never
     # bind to it.
     path = known_module_paths.get(qn)
-    return path is not None and path.endswith(cs.JS_TS_MODULE_EXTENSIONS)
+    return path is not None and path.endswith(
+        (*cs.JS_TS_MODULE_EXTENSIONS, *cs.COMPONENT_EXTENSIONS)
+    )
 
 
 def _lua_relative_module(import_path: str, current_module: str) -> str:
@@ -8715,6 +8809,8 @@ class ImportProcessor:
         # import map AND the IMPORTS edge with a phantom `.js` segment
         # (issue #652). Bare package specifiers are exempt: a package can
         # legitimately be NAMED with the extension (p5.js, highlight.js).
+        if import_path.endswith(cs.COMPONENT_EXTENSIONS):
+            return import_path
         for ext in cs.JS_TS_ALL_EXTENSIONS:
             if import_path.endswith(ext) and len(import_path) > len(ext):
                 return import_path[: -len(ext)]
@@ -8746,11 +8842,17 @@ class ImportProcessor:
         # Never raises: `Path.is_file` and `is_dir` did on Python 3.12 and
         # 3.13 inside a folder cgr may not enter, and the import parse lost
         # every import of the file (#3750).
+        if normalized.endswith(cs.COMPONENT_EXTENSIONS):
+            return normalized if is_regular_file(self.repo_path / normalized) else None
         if any(
             is_regular_file(self.repo_path / f"{normalized}{ext}")
             for ext in cs.JS_TS_MODULE_EXTENSIONS
         ):
             return normalized
+        for extension in cs.COMPONENT_EXTENSIONS:
+            candidate = f"{normalized}{extension}"
+            if is_regular_file(self.repo_path / candidate):
+                return candidate
         directory = self.repo_path / normalized
         if os.path.isdir(directory) and any(
             is_regular_file(directory / f"{cs.JS_INDEX_STEM}{ext}")
@@ -8907,7 +9009,7 @@ class ImportProcessor:
         # (#3990 review). It looks the package up afresh, once per batch of
         # its requests when it hands one in (`workspace_memo`).
         config = self._js_governing_config(current_module)
-        for path in self._js_rule_paths(import_path, config):
+        for path in self._js_rule_paths(import_path, current_module, config):
             if (module := self._js_module_rel_on_disk(path)) is not None:
                 return module
         if cached:
@@ -8922,6 +9024,24 @@ class ImportProcessor:
         )
 
     def _js_rule_paths(
+        self, import_path: str, current_module: str, config: TsconfigRules | None
+    ) -> list[str]:
+        paths = self._js_config_paths(import_path, config)
+        if import_path.startswith(cs.SVELTE_LIB_PREFIX) and (
+            current_module.endswith(cs.EXT_SVELTE)
+            or import_path.endswith(cs.EXT_SVELTE)
+        ):
+            parts = self._js_module_directory_parts(current_module)[1:]
+            if cs.JS_SOURCE_DIR in parts:
+                source = parts[: len(parts) - parts[::-1].index(cs.JS_SOURCE_DIR)]
+                base = cs.SEPARATOR_SLASH.join([*source, cs.SVELTE_LIB_DIRECTORY])
+                if library := self._js_base_url_path(
+                    import_path.removeprefix(cs.SVELTE_LIB_PREFIX), base
+                ):
+                    paths.append(library)
+        return paths
+
+    def _js_config_paths(
         self, import_path: str, config: TsconfigRules | None
     ) -> list[str]:
         if config is None:
@@ -8944,7 +9064,9 @@ class ImportProcessor:
         # Whether a project rule maps the bare specifier to a path in the
         # repository, a file there or not (`JsImportTarget.awaits_file`).
         return bool(
-            self._js_rule_paths(import_path, self._js_governing_config(current_module))
+            self._js_rule_paths(
+                import_path, current_module, self._js_governing_config(current_module)
+            )
         ) or names_js_workspace_package(self.js_workspace_packages, import_path)
 
     def js_packages_holding(self, modules: Collection[str]) -> list[tuple[str, Path]]:
@@ -8982,9 +9104,10 @@ class ImportProcessor:
         """
         reachable = any(
             path in modules
+            or any(f"{path}{ext}" in modules for ext in cs.COMPONENT_EXTENSIONS)
             or f"{path}{cs.SEPARATOR_SLASH}{cs.JS_INDEX_STEM}" in modules
             for path in self._js_rule_paths(
-                specifier, self._js_governing_config(module_qn)
+                specifier, module_qn, self._js_governing_config(module_qn)
             )
         ) or names_js_workspace_package(packages, specifier)
         return reachable and any(
@@ -9053,7 +9176,8 @@ class ImportProcessor:
         on_disk = self._js_module_rel_on_disk(rel)
         if on_disk is None or on_disk == rel:
             return module_qn
-        return f"{module_qn}{cs.SEPARATOR_DOT}{cs.JS_INDEX_STEM}"
+        dotted = on_disk.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
+        return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
 
     def _record_js_default_import(
         self,

@@ -8033,7 +8033,8 @@
       "targets": [
         "Function",
         "Method",
-        "Class"
+        "Class",
+        "Module"
       ]
     },
     {

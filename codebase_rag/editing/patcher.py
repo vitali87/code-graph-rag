@@ -33,6 +33,7 @@ from tree_sitter import Node, Parser
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
+from ..utils.component_source import component_source
 from ..utils.source_encoding import (
     SourceEncodingError,
     encode_source,
@@ -529,7 +530,7 @@ class Patcher:
         replacement = new
         _language, parser = self._parser(key)
         if parser is not None:
-            root = parser.parse(source).root_node
+            root = parser.parse(component_source(source, Path(key).suffix)).root_node
             node = _identifier_at(root, start, end)
             if node is None or (node.start_byte, node.end_byte) != (start, end):
                 raise PatcherError(f"{key}:{line}:{col} is not a whole identifier")
@@ -552,7 +553,8 @@ class Patcher:
             language, parser = self._parser(key)
             parses: bool | None = None
             if parser is not None:
-                parses = not parser.parse(content).root_node.has_error
+                view = component_source(content, Path(key).suffix)
+                parses = not parser.parse(view).root_node.has_error
             tool, formatted = formatter_check(language, content, Path(key).suffix)
             if parses is False:
                 message = cs.PATCH_PARSE_FAILED.format(path=key)

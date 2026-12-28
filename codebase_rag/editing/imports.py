@@ -528,8 +528,17 @@ def _js_rewrite(
     if new_spec == spec_match.group("spec"):
         # Same specifier (a rename): one statement, entries rewritten in place.
         by_entry = dict(zip(moved, rewritten_moved, strict=True))
-        rewritten = [by_entry.get(e, e) for e in entries]
-        return f"{head}{{ {', '.join(rewritten)} }}{between}{new_spec}{tail}"
+        rewritten = ",".join(
+            entry.replace(entry.strip(), by_entry[entry.strip()], 1)
+            if entry.strip() in by_entry
+            else entry
+            for entry in named.group("names").split(",")
+        )
+        return (
+            statement[: named.start("names")]
+            + rewritten
+            + statement[named.end("names") :]
+        )
     # `head` carries any default/namespace clause ("import def, "), which binds
     # a name from the ORIGINAL module: it must stay there, never be redeclared
     # in the moved statement nor follow the symbol to the new module.
