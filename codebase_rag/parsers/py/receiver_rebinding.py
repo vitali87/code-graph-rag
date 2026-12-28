@@ -21,7 +21,12 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ..utils import safe_decode_text
-from .ast_analyzer import _parameter_names, _walrus_nodes_under, _walrus_parts
+from .ast_analyzer import (
+    _parameter_names,
+    _walrus_nodes_under,
+    _walrus_parts,
+    scope_facts,
+)
 
 # Scopes whose assignments bind their own locals, not the method's receiver.
 _NESTED_SCOPES = frozenset(
@@ -132,6 +137,9 @@ def bound_receiver(caller: Node) -> str | None:
     while node is not None and node.type != cs.TS_PY_CLASS_DEFINITION:
         if node.type == cs.TS_PY_FUNCTION_DEFINITION and _is_method(node):
             first = _receiver_parameter(node)
+            # A closure may run after a write to a nonstandard receiver name.
+            if node.id != caller.id and first and first in scope_facts(node).bound:
+                return None
             return None if first is None or first in hidden else first
         if node.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA):
             hidden.update(_parameter_names(node))

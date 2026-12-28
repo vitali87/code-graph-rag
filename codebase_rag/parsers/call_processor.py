@@ -11233,6 +11233,32 @@ class CallProcessor:
                     (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, variant),
                 )
 
+    def _python_class_receiver(
+        self, ctx: _CallScanContext, call_node: Node, name: str
+    ) -> str | None:
+        # The class object a classmethod receives is callable regardless of
+        # the spelling of its first parameter. A nested scope can hide it.
+        if (
+            not ctx.class_context
+            or self._resolver.python_bound_receivers.get(ctx.caller_qn) != name
+            or not PythonTypeInferenceEngine.receiver_is_the_class(ctx.caller_node)
+        ):
+            return None
+        spans = self._resolver.python_hidden_receiver_spans.get(ctx.caller_qn, ())
+        if any(start <= call_node.start_byte < end for start, end in spans):
+            return None
+        rebound = self._resolver.python_rebound_receivers.get(ctx.caller_qn, ())
+        if name in rebound or name not in cs.PY_RECEIVER_NAMES:
+            if ctx.py_flow is None:
+                ctx.py_flow = self._python_flow(ctx.caller_node)
+            # A closure can run after an outer rebinding. Within the method
+            # distinguish a call before the write from one after it.
+            if name in rebound and name not in ctx.py_flow.tracked:
+                return None
+            if ctx.py_flow.at(call_node):
+                return None
+        return ctx.class_context
+
     def _resolve_python_callee(
         self,
         ctx: _CallScanContext,
@@ -11240,6 +11266,9 @@ class CallProcessor:
         call_name: str,
         call_var_types: dict[str, str] | None,
     ) -> tuple[str, str] | None:
+        if owner := self._python_class_receiver(ctx, call_node, call_name):
+            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            return cs.NodeLabel.CLASS, owner
         # The Jedi frontend (issue #1183): a HIT is the exact callee
         # through re-exports/decorators the trie approximates; the
         # external sentinel proves the call leaves the repo and
@@ -12179,7 +12208,12 @@ class CallProcessor:
         # the only edge.
         if ctx.language in cs.C_FAMILY_LANGUAGES:
             callee_qn = self._cpp_constructed_class(ctx, call_name, callee_qn)
-        redirected = self._redirect_construction(ctx, callee_qn)
+        redirected = self._redirect_construction(
+            ctx,
+            callee_qn,
+            class_receiver=ctx.is_python
+            and callee_qn == self._python_class_receiver(ctx, call_node, call_name),
+        )
         return self._scala_companion_apply(ctx, call_node, callee_qn) or redirected
 
     def _ingest_first_party_call(
@@ -12378,6 +12412,8 @@ class CallProcessor:
         ctx: _CallScanContext,
         callee_qn: str,
         ctor_rel: cs.RelationshipType = cs.RelationshipType.CALLS,
+        *,
+        class_receiver: bool = False,
     ) -> tuple[str, str] | None:
         class_variants = self._resolver.function_registry.variants(callee_qn)
         # Julia call syntax dispatches in the FUNCTION namespace:
@@ -12458,6 +12494,19 @@ class CallProcessor:
                     ctor
                     for variant in classes
                     if (ctor := self._resolver.php_constructor(variant)) is not None
+                ],
+            )
+        if class_receiver:
+            # cls(...) can construct a subclass. Include inherited initializers
+            # and overrides just like a virtual method call (#2679).
+            return self._each_constructor(
+                ctx,
+                [
+                    target
+                    for owner in classes
+                    for target in sorted(
+                        self._resolver.self_dispatch_targets(owner, cs.PY_METHOD_INIT)
+                    )
                 ],
             )
         # A JS/TS `new X(...)` runs X's `constructor` method (leaf name
