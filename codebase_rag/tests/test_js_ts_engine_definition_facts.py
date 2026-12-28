@@ -738,13 +738,10 @@ class TestTheGate:
             "more.ts",
         }
 
-    def test_a_members_place_is_passed_by_keyword_and_a_prototype_site_by_position(
-        self,
-    ) -> None:
+    def test_a_members_place_is_passed_by_keyword(self) -> None:
         inner = _Calls()
         function = (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "m.F")
         parameter = (cs.NodeLabel.PARAMETER, cs.KEY_QUALIFIED_NAME, "m.F.0")
-        site: PropertyDict = {cs.KEY_LINE: 3, cs.KEY_COL: 0}
         place: PropertyDict = {cs.KEY_INDEX: 0}
         found = JsTsDefinitionRows(
             "f.js",
@@ -762,9 +759,6 @@ class TestTheGate:
                 GoDefinitionLink(
                     function, cs.RelationshipType.HAS_PARAMETER, parameter, place
                 ),
-                GoDefinitionLink(
-                    function, cs.RelationshipType.INHERITS, function, site
-                ),
             ],
             "digest",
         )
@@ -776,7 +770,7 @@ class TestTheGate:
         # A member is no definition the deferred links resolve into.
         assert written == {(cs.NodeLabel.FUNCTION, "m.F")}
         assert inner.keyword == [place]
-        assert inner.positional == [site]
+        assert inner.positional == []
 
 
 class TestTheNames:

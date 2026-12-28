@@ -95078,3 +95078,9 @@ test = "codebase_rag/tests/test_cli_startup_imports.py::test_the_provider_regist
 obsolete = "codebase_rag/providers/base.py"
 reason = "Checked that listing the model providers imported none of their packages. The provider registry is removed (#3860)."
 pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheGate::test_a_members_place_is_passed_by_keyword_and_a_prototype_site_by_position"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheGate::test_a_members_place_is_passed_by_keyword"]
+reason = "The replacement still checks that a member's place is passed by keyword. The engine's rows no longer hold a prototype link's INHERITS, which stage 6 writes with the classes', so there is no prototype site to pass by position."
+pull_request = 4332
