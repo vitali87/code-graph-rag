@@ -1,8 +1,8 @@
-//! Reading the root `.cgrignore` and `.gitignore`: `config.py`'s
+//! Reading the root `.cgrignore` and Git ignore rules: `config.py`'s
 //! `load_ignore_patterns`, line for line (docs/reports/PHASE2_FRAME.md,
 //! section 5, rules 1 to 3).
 //!
-//! Only the root's two files are read, as UTF-8, a byte-order mark first
+//! The files are read as UTF-8, a byte-order mark first
 //! skipped (#3724). A line keeps the whitespace a backslash escapes at its
 //! end (#3723); blank lines and `#` lines are dropped; a line pathspec
 //! refuses is left out on its own rather than failing the run. `!x` is an
@@ -19,6 +19,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+
+mod scopes;
 
 use super::pathspec::{Flavor, Pattern};
 use super::python_str::is_space;
@@ -50,33 +52,33 @@ pub struct IgnorePatterns {
     pub unignore: BTreeSet<String>,
     /// Each line left out because pathspec refuses it, as the file's name
     /// and the line's number from 1, in the order Python warns of them.
-    pub refused_lines: Vec<(&'static str, usize)>,
+    pub refused_lines: Vec<(String, usize)>,
     /// Each file that exists but could not be read whole as UTF-8.
-    pub unreadable: Vec<&'static str>,
+    pub unreadable: Vec<String>,
     /// The folders the tracked-source rescue keeps files in.
     pub tracked_dirs: BTreeSet<String>,
 }
 
-/// `load_ignore_patterns(root)`: the root `.cgrignore`'s and `.gitignore`'s
-/// excludes, and their unignores with the tracked-source rescue's.
+/// Merge the root CGR rules with the checkout's private and scoped Git rules.
 pub fn load_ignore_patterns(root: &Path) -> IgnorePatterns {
     let mut found = IgnorePatterns::default();
-    let cgr = read_ignore_lines(root, CGRIGNORE_FILENAME, &mut found);
-    let git = read_ignore_lines(root, GITIGNORE_FILENAME, &mut found);
-    let (cgr_exclude, cgr_unignore) = split(&cgr);
-    let (_, git_unignore) = split(&git);
+    let cgr = split(&read_ignore_lines(root, CGRIGNORE_FILENAME, &mut found));
     let tracked = tracked_source_rescue(root);
-    found.exclude = cgr_exclude
-        .into_iter()
-        .chain(gitignore_excludes(&git, &cgr_unignore))
-        .collect();
-    found.unignore = cgr_unignore
-        .into_iter()
-        .chain(git_unignore)
-        .chain(tracked.rescued)
-        .collect();
+    let git = scopes::git_lines(root, &cgr, &tracked.rescued, &mut found);
+    (found.exclude, found.unignore) = merged_patterns(&cgr, &git, &tracked.rescued);
     found.tracked_dirs = tracked.dirs;
     found
+}
+
+type Patterns = (BTreeSet<String>, BTreeSet<String>);
+
+fn merged_patterns(cgr: &Patterns, git: &[String], tracked: &BTreeSet<String>) -> Patterns {
+    let mut exclude = cgr.0.clone();
+    exclude.extend(gitignore_excludes(git, &cgr.1));
+    let mut unignore = cgr.1.clone();
+    unignore.extend(split(git).1);
+    unignore.extend(tracked.iter().cloned());
+    (exclude, unignore)
 }
 
 /// Read an in-root, non-symlink regular ignore file up to `MAX_IGNORE_FILE_BYTES`.
@@ -130,13 +132,13 @@ fn read_bounded_ignore_bytes(root: &Path, path: &Path) -> Option<Result<Vec<u8>,
 }
 
 /// `_read_ignore_lines(root / name)`: the file's pattern lines in order.
-fn read_ignore_lines(root: &Path, name: &'static str, found: &mut IgnorePatterns) -> Vec<String> {
+fn read_ignore_lines(root: &Path, name: &str, found: &mut IgnorePatterns) -> Vec<String> {
     let path = root.join(name);
     let Some(read) = read_bounded_ignore_bytes(root, &path) else {
         return Vec::new();
     };
     let Some(text) = read.ok().and_then(decode_utf8_sig) else {
-        found.unreadable.push(name);
+        found.unreadable.push(name.to_owned());
         return Vec::new();
     };
     let mut lines = Vec::new();
@@ -146,7 +148,7 @@ fn read_ignore_lines(root: &Path, name: &'static str, found: &mut IgnorePatterns
             continue;
         }
         if refuses(line) || (line.starts_with(NEGATION) && refuses(unignore_pattern(line))) {
-            found.refused_lines.push((name, index + 1));
+            found.refused_lines.push((name.to_owned(), index + 1));
             continue;
         }
         lines.push(line.to_owned());
@@ -227,22 +229,20 @@ fn split(lines: &[String]) -> (BTreeSet<String>, BTreeSet<String>) {
 /// git reads them, each its own pattern, or one ordered block once a `!`
 /// line survives.
 fn gitignore_excludes(lines: &[String], cancelled: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut later: BTreeSet<&str> = cancelled.iter().map(String::as_str).collect();
     let mut kept: Vec<&str> = Vec::new();
-    let mut seen_exclude = false;
-    for (index, line) in lines.iter().enumerate() {
-        if line.starts_with(NEGATION) {
-            if seen_exclude {
-                kept.push(line);
-            }
-        } else if !cancelled.contains(line)
-            && !lines[index + 1..]
-                .iter()
-                .any(|later| later.strip_prefix(NEGATION) == Some(line.as_str()))
-        {
-            kept.push(line);
-            seen_exclude = true;
+    for line in lines.iter().rev() {
+        if let Some(negative) = line.strip_prefix(NEGATION) {
+            later.insert(negative);
+        } else if later.contains(line.as_str()) {
+            continue;
         }
+        kept.push(line);
     }
+    while kept.last().is_some_and(|line| line.starts_with(NEGATION)) {
+        kept.pop();
+    }
+    kept.reverse();
     if kept.iter().all(|line| !line.starts_with(NEGATION)) {
         return kept.into_iter().map(str::to_owned).collect();
     }

@@ -110,7 +110,7 @@ class FilePlan(NamedTuple):
 
 
 class IgnoreFiles(NamedTuple):
-    """What the frame reads from the root's two ignore files.
+    """What the frame reads from CGR and Git ignore files.
 
     `exclude` and `unignore` are `config.load_ignore_patterns`' sets, the
     tracked-source rescue included. The rest is what Python logs while
