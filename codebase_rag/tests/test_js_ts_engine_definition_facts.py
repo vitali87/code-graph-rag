@@ -176,6 +176,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> Recorder:
         self: DefinitionProcessor,
         restore_imports: Callable[[str], None] | None = None,
         recover_facts: Callable[[PendingTypeFact], object] | None = None,
+        resolve_java_type: Callable[[str, str, str], str | None] | None = None,
     ) -> int:
         made.facts.append(
             (
@@ -188,7 +189,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> Recorder:
                 ),
             )
         )
-        return real_emit(self, restore_imports, recover_facts)
+        return real_emit(self, restore_imports, recover_facts, resolve_java_type)
 
     def flush(self: ImportProcessor, known_module_paths: dict[str, str]) -> int:
         made.imports.append((self, list(self.deferred_import_edges)))

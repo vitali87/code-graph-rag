@@ -15,6 +15,7 @@ from watchdog.events import (
     FileCreatedEvent,
     FileModifiedEvent,
     FileMovedEvent,
+    FileSystemEvent,
     FileSystemEventHandler,
 )
 
@@ -568,6 +569,9 @@ def test_rules_change_rebuild_flag_transitions(tmp_path: Path) -> None:
             self.repo_path = repo
             self.inputs = frozenset({repo / ".git" / "index"})
             self._built = built
+
+        def changed_by(self, event: FileSystemEvent, paths: list[Path]) -> bool:
+            return True
 
         def reload(self) -> bool:
             return True
