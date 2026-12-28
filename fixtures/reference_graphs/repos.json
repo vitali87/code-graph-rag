@@ -20,5 +20,6 @@
   {"name": "rtoml", "language": "python", "repository": "samuelcolvin/rtoml", "commit": "01d4d46f2794f04cfc190dbbb4698797c0de50c2"},
   {"name": "bcrypt-ruby", "language": "c", "repository": "bcrypt-ruby/bcrypt-ruby", "commit": "cf9e1d6af02245533bd67d6f19e36ae72e3f8d38"},
   {"name": "bcrypt-elixir", "language": "c", "repository": "riverrun/bcrypt_elixir", "commit": "5510ee12295377f1bd82dc7ec838de0df53a1ad5"},
-  {"name": "react-native-localize", "language": "typescript", "repository": "zoontek/react-native-localize", "commit": "ef71af9c00183ac16a04e64fb5ce38e0152eaaa8"}
+  {"name": "react-native-localize", "language": "typescript", "repository": "zoontek/react-native-localize", "commit": "ef71af9c00183ac16a04e64fb5ce38e0152eaaa8"},
+  {"name": "apb", "language": "systemverilog", "repository": "pulp-platform/apb", "commit": "4821618d652cb2b219483f037395b902771a44dd"}
 ]

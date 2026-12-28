@@ -30,7 +30,42 @@ Run `cgr language list-languages` to see every language below, its tier, and whe
 | TypeScript | Fully Supported | .ts, .mts, .cts | ✓ | ✓ | ✓ | - | Interfaces, type aliases, enums, namespaces, ES6/CommonJS modules |
 | Scala | In Development | .scala, .sc | ✓ | ✓ | ✓ | - | Case classes, objects |
 | SQL (PostgreSQL) | In Development | .sql | ✓ | - | ✓ | - | Stored functions (CREATE FUNCTION), each one a dead-code root, schema-qualified names, invocations between routines, and the DDL that runs a routine by name (trigger EXECUTE FUNCTION, aggregate SFUNC/FINALFUNC, cast WITH FUNCTION, operator FUNCTION, type INPUT/OUTPUT, HANDLER/VALIDATOR, SUPPORT). CREATE PROCEDURE and in-depth PL/pgSQL bodies await upstream grammar support: the published grammar parses plain SQL statements only |
+| SystemVerilog | In Development | .sv, .svh, .v, .vh | ✓ | ✓ | ✓ | - | Design units, packages, classes, functions, tasks, instances, static calls, package imports and includes |
 <!-- /SECTION:supported_languages -->
+
+## SystemVerilog
+
+Install the `treesitter-full` extra for [tree-sitter-systemverilog](https://pypi.org/project/tree-sitter-systemverilog/).
+The parser reads `.sv`, `.svh`, `.v` and `.vh` files. It treats a hardware module,
+interface, program, package or class as a `Class` inside the file's `Module`.
+A design unit also has a same-named `Method` for its executable body.
+
+```systemverilog
+module leaf;
+  task tick; endtask
+endmodule
+
+module top;
+  leaf u();
+  initial u.tick();
+endmodule
+```
+
+For `rtl/units.sv` in project `demo`, run
+`cgr graph callees demo.rtl.units.top.top -p demo`. The result includes
+`demo.rtl.units.leaf.leaf` for the instance and `demo.rtl.units.leaf.tick`
+for the task. The instance also has an `INSTANTIATES` edge to the container.
+Competing definitions leave the target unresolved. Changing a SystemVerilog
+file rechecks the project's HDL files because adding a second definition
+can invalidate a call anywhere in the design.
+
+Package imports and qualified references point to the declaring file.
+A literal include searches beside its source, then the repository root,
+then `include/`. Only indexed files participate. A macro that expands to a
+single design unit, function or task can introduce a generated definition
+at the invocation. Arguments must be identifiers. The parser skips nested
+expansion and token concatenation and does not evaluate conditional
+compilation, elaborate generate loops or trace port connectivity.
 
 ## Vue, Svelte and Astro components
 

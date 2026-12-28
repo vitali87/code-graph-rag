@@ -1967,12 +1967,24 @@ def _method_end_line(node: ASTNode, language: cs.SupportedLanguage | None) -> in
         from .dart import dart_definition_end_point
 
         return dart_definition_end_point(node)[0] + 1
-    return node.end_point[0] + 1
+    return _method_extent(node, language).end_point[0] + 1
+
+
+def _method_extent(node: ASTNode, language: cs.SupportedLanguage | None) -> ASTNode:
+    """The node that holds all of the method's code."""
+    if language == cs.SupportedLanguage.SYSTEMVERILOG and node.type in cs.SV_HEADERS:
+        # A header stands for its design unit, whose code comes after it.
+        return node.parent or node
+    return node
 
 
 def _resolve_method_name(
     method_node: ASTNode, language: cs.SupportedLanguage, skip_cpp_artifact_check: bool
 ) -> str | None:
+    if language == cs.SupportedLanguage.SYSTEMVERILOG:
+        from ..language_spec import systemverilog_name
+
+        return systemverilog_name(method_node)
     if language == cs.SupportedLanguage.CPP:
         from .cpp import utils as cpp_utils
 
@@ -2456,7 +2468,9 @@ def ingest_method(
         method_path if isinstance(method_path, str) else None,
     )
     method_props.update(fingerprint_props(method_node))
-    method_props.update(anchor_hash_props(method_node, decorators))
+    method_props.update(
+        anchor_hash_props(_method_extent(method_node, language), decorators)
+    )
     method_props.update(decorated_start_props(method_node))
 
     if (

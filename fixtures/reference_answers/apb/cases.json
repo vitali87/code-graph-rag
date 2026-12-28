@@ -1,0 +1,10 @@
+[
+  {"name": "graph-callers", "cli": ["graph", "callers", "apb.src.apb_cdc.apb_cdc.apb_cdc", "--project", "apb"]},
+  {"name": "graph-callees", "cli": ["graph", "callees", "apb.src.apb_cdc.apb_cdc_intf.apb_cdc_intf", "--project", "apb"]},
+  {"name": "graph-definition", "cli": ["graph", "definition", "apb.src.apb_cdc.apb_cdc_intf.apb_cdc_intf", "--project", "apb", "--repo-path", "<root>"]},
+  {"name": "graph-importers", "cli": ["graph", "importers", "apb.include.apb.typedef", "--project", "apb"]},
+  {"name": "mcp-callers", "tool": "callers", "arguments": {"qualified_name": "apb.src.apb_test.apb_test.apb_driver.cycle_start"}},
+  {"name": "mcp-callees", "tool": "callees", "arguments": {"qualified_name": "apb.src.apb_test.apb_test.apb_driver.read"}},
+  {"name": "mcp-definition", "tool": "definition", "arguments": {"qualified_name": "apb.src.apb_test.apb_test.apb_driver.read"}},
+  {"name": "mcp-importers", "tool": "importers", "arguments": {"module_qualified_name": "apb.include.apb.typedef"}}
+]

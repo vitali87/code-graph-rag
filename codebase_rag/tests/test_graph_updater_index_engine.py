@@ -179,6 +179,10 @@ LANGUAGE_FIXTURES: dict[cs.SupportedLanguage, dict[str, str]] = {
         "src/Util.jl": "module Util\nexport helper\nhelper(x) = x + 1\nend\n",
         "src/Main.jl": 'include("Util.jl")\nusing .Util\nrun() = helper(2)\n',
     },
+    L.SYSTEMVERILOG: {
+        "helper_pkg.sv": "package helpers; function int inc(int i); return i+1; endfunction endpackage\n",
+        "design.sv": "module main; import helpers::*; initial $display(inc(2)); endmodule\n",
+    },
     L.LEAN: {
         "Lib/Util.lean": (
             "namespace Util\n\nstructure Greeter where\n  times : Nat\n\n"
