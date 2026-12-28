@@ -382,18 +382,18 @@ def test_late_typed_factory_managers_and_retry_chains(tmp_path: Path) -> None:
         "        v.send()\n",
     )
     assert types_of("factory_manager")["entered"] == f"{PROJECT}.managers.Sub"
-    assert types_of("local_from_target")["forked"] == "Other"
+    assert types_of("local_from_target")["forked"] == f"{PROJECT}.managers.Other"
 
     late = types_of("local_from_late_target")
     assert late["session"] == f"{PROJECT}.managers.Session"
-    assert late["forked"] == "Other"
+    assert late["forked"] == f"{PROJECT}.managers.Other"
     assert calls["local_from_late_target"].get(f"{PROJECT}.managers.Other.send") == (
         EXACT
     )
 
     chain = types_of("chain_of_late_targets")
     assert chain["second"] == f"{PROJECT}.managers.Session"
-    assert chain["forked"] == "Other"
+    assert chain["forked"] == f"{PROJECT}.managers.Other"
 
     keep = types_of("does_not_retype_already_typed")
     assert keep["session"] == f"{PROJECT}.managers.Session"
@@ -401,7 +401,7 @@ def test_late_typed_factory_managers_and_retry_chains(tmp_path: Path) -> None:
 
     pre = types_of("retry_skips_pre_rebind_read")
     assert pre["session"] == f"{PROJECT}.managers.Session"
-    assert pre["later"] == "Other"
+    assert pre["later"] == f"{PROJECT}.managers.Other"
     assert "forked" not in pre
 
     assert types_of("with_after_assignment_takes_over")["v"] == "Sub"

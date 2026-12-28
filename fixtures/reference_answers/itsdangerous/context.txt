@@ -7,7 +7,7 @@ status: 0
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1157,
+  "used_tokens": 1335,
   "pieces": [
     {
       "qualified_name": "itsdangerous.src.itsdangerous.signer.Signer.sign",
@@ -43,6 +43,28 @@ status: 0
       "tokens": 93
     },
     {
+      "qualified_name": "itsdangerous.tests.test_itsdangerous.test_serializer.TestSerializer.test_bad_payload_exception",
+      "file": "tests/test_itsdangerous/test_serializer.py",
+      "span": [
+        84,
+        84
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "bad = serializer.make_signer().sign(payload[:-1])",
+      "tokens": 97
+    },
+    {
+      "qualified_name": "itsdangerous.tests.test_itsdangerous.test_serializer.TestSerializer.test_loads_unsafe",
+      "file": "tests/test_itsdangerous/test_serializer.py",
+      "span": [
+        99,
+        99
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "bad_payload = serializer.make_signer().sign(payload[:-1])[:-1]",
+      "tokens": 101
+    },
+    {
       "qualified_name": "itsdangerous.tests.test_itsdangerous.test_signer.TestSigner.test_secret_keys",
       "file": "tests/test_itsdangerous/test_signer.py",
       "span": [
@@ -76,41 +98,34 @@ status: 0
       "tokens": 95
     },
     {
-      "qualified_name": "itsdangerous.tests.test_itsdangerous.test_signer.TestSigner.test_secret_keys",
-      "file": "tests/test_itsdangerous/test_signer.py",
+      "qualified_name": "itsdangerous.tests.test_itsdangerous.test_serializer.TestSerializer.test_bad_payload_exception",
+      "file": "tests/test_itsdangerous/test_serializer.py",
       "span": [
-        94,
-        102
+        81,
+        89
       ],
       "why_included": "test reaching it at depth 1 through itsdangerous.src.itsdangerous.signer.Signer.sign",
-      "source": "def test_secret_keys(self):\n        signer = Signer(\"a\")\n        signed = signer.sign(\"my string\")\n        assert isinstance(signed, bytes)\n\n        signer = Signer([\"a\", \"b\"])\n        assert signer.validate(signed)\n        out = signer.unsign(signed)\n        assert out == b\"my string\"",
-      "tokens": 180
+      "source": "def test_bad_payload_exception(self, serializer: Serializer, value: Any):\n        original = serializer.dumps(value)\n        payload = original.rsplit(coerce_str(original, \".\"), 1)[0]  # type: ignore\n        bad = serializer.make_signer().sign(payload[:-1])\n\n        with pytest.raises(BadPayload) as exc_info:\n            serializer.loads(bad)\n\n        assert exc_info.value.original_error is not None",
+      "tokens": 197
     },
     {
-      "qualified_name": "itsdangerous.tests.test_itsdangerous.test_timed.TestTimestampSigner.test_malformed_timestamp",
-      "file": "tests/test_itsdangerous/test_timed.py",
+      "qualified_name": "itsdangerous.tests.test_itsdangerous.test_serializer.TestSerializer.test_loads_unsafe",
+      "file": "tests/test_itsdangerous/test_serializer.py",
       "span": [
-        59,
-        67
+        91,
+        111
       ],
       "why_included": "test reaching it at depth 1 through itsdangerous.src.itsdangerous.signer.Signer.sign",
-      "source": "def test_malformed_timestamp(self, signer):\n        other = Signer(\"secret-key\")\n        signed = other.sign(b\"value.____________\")\n\n        with pytest.raises(BadTimeSignature) as exc_info:\n            signer.unsign(signed)\n\n        assert \"Malformed\" in str(exc_info.value)\n        assert exc_info.value.date_signed is None",
-      "tokens": 186
-    },
-    {
-      "qualified_name": "itsdangerous.tests.test_itsdangerous.test_timed.TestTimestampSigner.test_timestamp_missing",
-      "file": "tests/test_itsdangerous/test_timed.py",
-      "span": [
-        49,
-        57
-      ],
-      "why_included": "test reaching it at depth 1 through itsdangerous.src.itsdangerous.signer.Signer.sign",
-      "source": "def test_timestamp_missing(self, signer):\n        other = Signer(\"secret-key\")\n        signed = other.sign(\"value\")\n\n        with pytest.raises(BadTimeSignature) as exc_info:\n            signer.unsign(signed)\n\n        assert \"missing\" in str(exc_info.value)\n        assert exc_info.value.date_signed is None",
-      "tokens": 178
+      "source": "def test_loads_unsafe(self, serializer: Serializer, value: Any):\n        signed = serializer.dumps(value)\n        assert serializer.loads_unsafe(signed) == (True, value)\n\n        bad_signed = signed[:-1]\n        assert serializer.loads_unsafe(bad_signed) == (False, value)\n\n        payload = signed.rsplit(coerce_str(signed, \".\"), 1)[0]  # type: ignore\n        bad_payload = serializer.make_signer().sign(payload[:-1])[:-1]\n        assert serializer.loads_unsafe(bad_payload) == (False, None)\n\n        class BadUnsign(serializer.signer):  # type: ignore\n            def unsign(self, signed_value, *args, **kwargs):\n                try:\n                    return super().unsign(signed_value, *args, **kwargs)\n                except BadSignature as e:\n                    e.payload = None\n                    raise\n\n        serializer.signer = BadUnsign\n        assert serializer.loads_unsafe(bad_signed) == (False, None)",
+      "tokens": 327
     }
   ],
-  "omitted": [],
-  "omitted_count": 0,
+  "omitted": [
+    "itsdangerous.tests.test_itsdangerous.test_signer.TestSigner.test_secret_keys (test reaching it at depth 1 through itsdangerous.src.itsdangerous.signer.Signer.sign)",
+    "itsdangerous.tests.test_itsdangerous.test_timed.TestTimestampSigner.test_malformed_timestamp (test reaching it at depth 1 through itsdangerous.src.itsdangerous.signer.Signer.sign)",
+    "itsdangerous.tests.test_itsdangerous.test_timed.TestTimestampSigner.test_timestamp_missing (test reaching it at depth 1 through itsdangerous.src.itsdangerous.signer.Signer.sign)"
+  ],
+  "omitted_count": 3,
   "truncated": false,
   "source_unavailable": false,
   "warning": null
