@@ -302,7 +302,7 @@ status: 0
     "line": 22,
     "path": "tests/test_itsdangerous/test_encoding.py",
     "qualified_name": "itsdangerous.tests.test_itsdangerous.test_encoding.test_base64",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "itsdangerous.src.itsdangerous.encoding.want_bytes"
   },
   {
@@ -317,7 +317,7 @@ status: 0
     "line": 13,
     "path": "tests/test_itsdangerous/test_encoding.py",
     "qualified_name": "itsdangerous.tests.test_itsdangerous.test_encoding.test_want_bytes",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "itsdangerous.src.itsdangerous.encoding.want_bytes"
   }
 ]

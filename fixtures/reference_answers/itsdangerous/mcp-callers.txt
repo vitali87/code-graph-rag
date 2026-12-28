@@ -341,7 +341,7 @@ isError: false
     "end_col_char": 35,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "itsdangerous.src.itsdangerous.encoding.want_bytes"
   },
@@ -358,7 +358,7 @@ isError: false
     "end_col_char": 27,
     "arg_count": 1,
     "kwarg_names": [],
-    "resolution": "heuristic",
+    "resolution": "exact",
     "depth": 1,
     "through": "itsdangerous.src.itsdangerous.encoding.want_bytes"
   }

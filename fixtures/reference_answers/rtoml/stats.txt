@@ -25,11 +25,11 @@ Scoped to: rtoml
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   184 │
+│ CALLS               │   179 │
+│ IMPORTS             │   142 │
 │ DEFINES             │   142 │
-│ IMPORTS             │   133 │
+│ REFERENCES          │    51 │
 │ DEFINES_METHOD      │    43 │
-│ REFERENCES          │    32 │
 │ CONTAINS_FILE       │    31 │
 │ RETURNS             │    27 │
 │ CONTAINS_MODULE     │    17 │
@@ -42,7 +42,7 @@ Scoped to: rtoml
 │ ACCEPTS             │     3 │
 │ CONTAINS_PACKAGE    │     2 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   658 │
+│ Total Relationships │   681 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

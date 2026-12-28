@@ -19,9 +19,44 @@ status: 0
   {
     "depth": 3,
     "label": "Method",
+    "path": "tests/test_itsdangerous/test_serializer.py",
+    "qualified_name": "itsdangerous.tests.test_itsdangerous.test_serializer.TestSerializer.test_alt_salt",
+    "through": "itsdangerous.src.itsdangerous.serializer.Serializer.loads"
+  },
+  {
+    "depth": 3,
+    "label": "Method",
+    "path": "tests/test_itsdangerous/test_serializer.py",
+    "qualified_name": "itsdangerous.tests.test_itsdangerous.test_serializer.TestSerializer.test_bad_payload_exception",
+    "through": "itsdangerous.src.itsdangerous.serializer.Serializer.loads"
+  },
+  {
+    "depth": 3,
+    "label": "Method",
+    "path": "tests/test_itsdangerous/test_serializer.py",
+    "qualified_name": "itsdangerous.tests.test_itsdangerous.test_serializer.TestSerializer.test_bad_signature_exception",
+    "through": "itsdangerous.src.itsdangerous.serializer.Serializer.loads"
+  },
+  {
+    "depth": 3,
+    "label": "Method",
+    "path": "tests/test_itsdangerous/test_serializer.py",
+    "qualified_name": "itsdangerous.tests.test_itsdangerous.test_serializer.TestSerializer.test_changed_value",
+    "through": "itsdangerous.src.itsdangerous.serializer.Serializer.loads"
+  },
+  {
+    "depth": 3,
+    "label": "Method",
+    "path": "tests/test_itsdangerous/test_serializer.py",
+    "qualified_name": "itsdangerous.tests.test_itsdangerous.test_serializer.TestSerializer.test_serializer",
+    "through": "itsdangerous.src.itsdangerous.serializer.Serializer.loads"
+  },
+  {
+    "depth": 3,
+    "label": "Method",
     "path": "tests/test_itsdangerous/test_signer.py",
     "qualified_name": "itsdangerous.tests.test_itsdangerous.test_signer.TestSigner.test_secret_keys",
-    "through": "itsdangerous.src.itsdangerous.signer.Signer.validate"
+    "through": "itsdangerous.src.itsdangerous.signer.Signer.unsign"
   },
   {
     "depth": 4,

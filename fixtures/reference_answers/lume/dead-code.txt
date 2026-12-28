@@ -5,12 +5,9 @@ status: 0
 ┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━┓
 ┃ Kind     ┃ Qualified Name                 ┃ Path     ┃   Lines ┃
 ┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━┩
-│ Function │ lume.lume.identity             │ lume.lua │   24-26 │
-│ Function │ lume.lume.noop                 │ lume.lua │   21-22 │
-│ Function │ lume.lume.ripairs_iter         │ lume.lua │ 709-713 │
 │ Function │ lume.lume.serialize_map.number │ lume.lua │ 548-553 │
 │ Function │ lume.lume.serialize_map.string │ lume.lua │ 547-547 │
 │ Function │ lume.lume.serialize_map.table  │ lume.lua │ 554-564 │
 └──────────┴────────────────────────────────┴──────────┴─────────┘
-6 candidate(s) for review.
+3 candidate(s) for review.
 --- stderr

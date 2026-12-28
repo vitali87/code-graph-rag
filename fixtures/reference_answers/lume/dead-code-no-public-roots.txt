@@ -4,30 +4,6 @@ status: 0
 [
   {
     "label": "Function",
-    "name": "identity",
-    "qualified_name": "lume.lume.identity",
-    "path": "lume.lua",
-    "start_line": 24,
-    "end_line": 26
-  },
-  {
-    "label": "Function",
-    "name": "noop",
-    "qualified_name": "lume.lume.noop",
-    "path": "lume.lua",
-    "start_line": 21,
-    "end_line": 22
-  },
-  {
-    "label": "Function",
-    "name": "ripairs_iter",
-    "qualified_name": "lume.lume.ripairs_iter",
-    "path": "lume.lua",
-    "start_line": 709,
-    "end_line": 713
-  },
-  {
-    "label": "Function",
     "name": "number",
     "qualified_name": "lume.lume.serialize_map.number",
     "path": "lume.lua",
