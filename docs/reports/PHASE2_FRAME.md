@@ -134,7 +134,7 @@ Moved by the procedure in `AGENTS.md`, as the first step:
 
 | Job | Today | Phase 2 | Stays in Python until |
 |---|---|---|---|
-| The walk and the ignore rules | `walk_eligible_files` (`utils/path_utils.py`), `config.py` | Rust | Indexing shadow removed (#3766); non-indexing callers (`editing/`, `cpp_frontend/qn.py`, CLI/MCP ignore loading) move in phases 4, 5, 7 and 8 |
+| The walk and the ignore rules | `walk_eligible_files` (`utils/path_utils.py`), `config.py` | Rust | Indexing shadow removed (#3766); non-indexing callers (`editing/`, `parsers/module_names.py`, CLI/MCP ignore loading) move in phases 4, 5, 7 and 8 |
 | File hashes | One file at a time in `_scan_eligible_file` | Rust, on every core | Removed (#3766) |
 | Change detection, the file half: state folder, hash cache, folder times, the in-sync check, new, changed and deleted files | `graph_updater.py` | Rust, given the graph's paths by Python | Indexing shadow removed (#3766); state-file I/O helpers kept for `reingest` and commit until phase 5 |
 | Change detection, the graph half: graph-lost checks, dependents, subtree deletion, sync time, unfinished-run markers | `graph_updater.py` | Python | Each language's dependents move with it; Go's same-folder rule in phase 3 |

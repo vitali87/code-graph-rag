@@ -36,11 +36,11 @@ class LanguageFrontend(Protocol):
 
 C#, Go, Java and Python are implemented this way.
 
-### `EmittingFrontend` — writes graph elements directly
+### `EmittingFrontend` returns graph facts
 
-For facts that are not *about* Tree-sitter nodes but are nodes and edges in
-their own right: expanded macros, `#include` edges, generated members. These
-run in a declared phase and write through the ingestor.
+Use this protocol for new nodes and relationships such as expanded macros,
+`#include` edges and generated members. Return the facts in publication
+order. The graph builder publishes them once, in the declared phase.
 
 ```python
 class EmittingFrontend(Protocol):
@@ -76,8 +76,8 @@ backbone.
     - It needs `compdb_dir` — the discovered `compile_commands.json`
       directory — which the generic context cannot supply because it is found
       by probing for that file.
-    - In HYBRID mode it returns pending macro and expansion calls that must be
-      narrowed to concrete types and stashed for span attribution after Pass 2.
+    - In HYBRID mode it returns typed lists of pending macro and expansion
+      calls. The builder joins them to function spans after Pass 2.
 
     This is not a gap to close on the way to adding a language. If you are
     writing a new emitting frontend, use the generic path; C++ is the exception
@@ -236,10 +236,9 @@ fails the build if you forget, so this is enforced rather than advisory.
    same line** (byte columns are line-relative), and prove they fail when
    the offset conversion is broken.
 
-## The C++ modes, and what happened to pure LIBCLANG
+## C++ modes and graph publication
 
-`CPP_FRONTEND` selects between three modes, and the choice is about what
-libclang is allowed to own rather than about how hard it tries:
+`CPP_FRONTEND` chooses which pass defines each symbol.
 
 | Mode | Who owns definitions | Phase |
 |---|---|---|
@@ -247,31 +246,24 @@ libclang is allowed to own rather than about how hard it tries:
 | `hybrid` (default) | Tree-sitter | `AFTER_DEFINITIONS` |
 | `libclang` | libclang, for the files it covers | `BEFORE_DEFINITIONS` |
 
-**Pure `libclang` migrated onto the protocol; it was not left behind as a
-legacy path.** It is a registered `EmittingFrontend` like any other, and the
-mode is read at phase-access time rather than bound at import, so switching
-modes moves the frontend between passes instead of requiring a different code
-path.
+Both compiler modes use the registered `CppLibclangFrontend`. The adapter
+looks up each repository-relative file in `ctx.module_names`. The builder
+uses the same naming rules for the definition pass, imports and compiler
+facts. For example, when `shape.cpp` and `shape.h` share a directory, the
+source takes `proj.shape` and the header takes `proj.shape.h`. Use the
+supplied names even when the compilation database lists files in a
+different order.
 
-The phase difference is the whole of the distinction, and getting it wrong
-fails silently. HYBRID layers macro `Function` nodes and `#include` IMPORTS
-onto spans Tree-sitter has already produced, so running it early would find no
-spans and attribute nothing. LIBCLANG emits its own definition nodes and
-reports the files it covered so the definition pass can skip them, so running
-it late would let the definition pass process files it was meant to cede.
-Neither raises. `test_cpp_emitting_frontend.py` asserts the mapping per mode
-for that reason.
+Return a `FrontendEmitResult` with an ordered `facts` list. Import
+`NodeFact` and `EdgeFact` from `codebase_rag.parsers.emissions`. Supply the
+definition language and a repository-relative `path` for symbols that
+should enter the function registry. The builder records their source files
+as it publishes them. In hybrid mode, leave `covered_files` empty so the
+regular parser still handles every file. Only a full replacement reports
+files it has defined completely.
 
-!!! warning "One genuine piece of migration is still outstanding"
-
-    `cpp_frontend/qn.py` — the frontend-owned qualified-name generator — still
-    exists, and `graph_updater.py` still keeps `_frontend_owned_qns`
-    bookkeeping. That generator has to reproduce the graph builder's file-walk
-    order byte for byte, which is the coupling that
-    [#1025](https://github.com/vitali87/code-graph-rag/issues/1025) is about.
-
-    Retiring it is tracked as the remaining scope on
-    [#1178](https://github.com/vitali87/code-graph-rag/issues/1178). It does not
-    affect anyone adding a *new* frontend — no other language needs a qn
-    generator, because the join key carries position and the builder assigns
-    qualified names — but it is why that issue is not closed.
+A compiler run before the definition pass has already refreshed its covered
+files when incremental cleanup starts. A watch event runs without that pass
+and withdraws just the changed file's registrations. A shared name survives
+while another file still defines it. See `test_frontend_emissions.py` for
+the two modes and the cleanup cases.

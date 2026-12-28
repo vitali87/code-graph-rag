@@ -27,8 +27,8 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater, _module_key
-from codebase_rag.parsers.cpp_frontend.qn import build_module_qn_map
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.parsers.module_names import build_module_qn_map
 from codebase_rag.utils.path_utils import (
     _walk_dir_keys,
     base_module_qn,
@@ -134,16 +134,9 @@ class TestTheQnMapWalksInIndexerOrder:
 class TestTheQnMapAssignsTheSAMEQnsNotJustTheSameOrder:
     """Order parity is not qn parity once the tie-break stops being order.
 
-    ``build_module_qn_map`` says it mirrors ``_disambiguate_module_qn``, and
-    every existing check of that claim compares WALK ORDER or the SET of file
-    keys. Both are satisfied by two implementations that hand the same files
-    different qualified names, which is the #1025 failure exactly: one module,
-    two nodes, no error.
-
-    That gap was latent while both sides broke ties on "first walked". The
-    declaration rule (#1720) makes the indexer break one tie on the filesystem
-    instead, so the mirror is now a claim about behaviour that nothing checked.
-    This compares the assignments themselves.
+    An emitted graph and the definition pass must give each file the same
+    name. Also pin the collision winners explicitly, since changing a
+    shared rule could leave the two callers in agreement on a wrong name.
 
     The map walks EVERY eligible file, not only C++ ones -- it shares the
     indexer's walk by construction -- so a `.d.ts` is in it and can claim a
@@ -165,6 +158,28 @@ class TestTheQnMapAssignsTheSAMEQnsNotJustTheSameOrder:
             proc.module_qn_to_file_path[qn] = path
             assigned[rel] = qn
         return assigned
+
+    def test_notebooks_keep_their_extension_in_every_pass(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path, "analysis.ipynb", '{"cells":[],"nbformat":4,"nbformat_minor":5}'
+        )
+        _write(tmp_path, "shape.cpp")
+        _write(tmp_path, "shape.h")
+        expected = {
+            "analysis.ipynb": "proj.analysis.ipynb",
+            "shape.cpp": "proj.shape",
+            "shape.h": "proj.shape.h",
+        }
+        assert self._indexer_qns(tmp_path) == expected
+        assert build_module_qn_map(tmp_path, PROJECT) == expected
+
+    def test_script_selected_by_shebang_keeps_the_written_suffix(
+        self, tmp_path: Path
+    ) -> None:
+        _write(tmp_path, "launch.job", "#!/usr/bin/env python3\nprint(42)\n")
+        expected = {"launch.job": "proj.launch.job"}
+        assert self._indexer_qns(tmp_path) == expected
+        assert build_module_qn_map(tmp_path, PROJECT) == expected
 
     def test_a_declaration_beside_its_implementation_agrees(
         self, tmp_path: Path

@@ -70,7 +70,6 @@ from ..utils.path_utils import (
 )
 from ..utils.source_encoding import grammar_bytes
 from .cpp.utils import cpp_include_local_name
-from .cpp_frontend.qn import build_module_qn_map
 from .dart import (
     DartDirective,
     dart_binding_spans,
@@ -109,6 +108,7 @@ from .js_ts.vite import vite_aliases
 from .lean import utils as lean_utils
 from .lean.names import LeanNames
 from .lua import utils as lua_utils
+from .module_names import build_module_qn_map
 from .php.namespaces import declared_namespace
 from .python_runtime_exports import (
     PythonRuntimeExports,

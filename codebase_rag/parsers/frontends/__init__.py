@@ -6,7 +6,7 @@ top as an OPTIONAL fact provider. Two shapes are supported:
 - A `LanguageFrontend` returns a `SemanticFacts` bundle (the Roslyn/C# shape): the
   compiler's answers keyed by source position, consumed by the existing processors
   with silent per-miss fallback to the tree-sitter heuristics.
-- An `EmittingFrontend` also writes graph elements the backbone cannot produce
+- An `EmittingFrontend` returns graph elements the backbone cannot produce
   (the libclang/C++ shape: macro-expanded nodes, `#include` edges), in a declared
   run phase.
 

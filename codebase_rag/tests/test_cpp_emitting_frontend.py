@@ -20,9 +20,8 @@ from codebase_rag.parsers.frontends import EMITTING_FRONTENDS, FrontendPhase
 def test_cpp_registers_an_emitting_frontend() -> None:
     """C++ is the protocol's intended consumer and must actually register.
 
-    `EmittingFrontend` exists precisely for a frontend that writes graph
-    elements rather than returning facts; a protocol with no implementer is
-    indistinguishable from one that does not work.
+    The C++ adapter emits nodes and edges as ordered facts. Registration
+    makes the builder responsible for publishing them in the right phase.
     """
     assert cs.SupportedLanguage.CPP in EMITTING_FRONTENDS, sorted(
         lang.value for lang in EMITTING_FRONTENDS

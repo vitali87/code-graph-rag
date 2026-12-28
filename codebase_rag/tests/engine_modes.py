@@ -193,17 +193,21 @@ FRAME_MODULES_HEADING = (
     "only in Python's, {rust} only in the frame's"
 )
 # What Python's module naming decides with, each where it is looked up: in
-# `parsers/definition_processor.py`, `language_spec.py` and
+# `parsers/module_names.py`, `parsers/definition_processor.py`, `language_spec.py` and
 # `utils/path_utils.py`; and what a run parses a file into the module map
 # through, on `DefinitionProcessor` and `GraphUpdater` and in
 # `graph_updater.py`.
-MODULE_DEFINITION_FUNCTIONS = (
+MODULE_NAMING_FUNCTIONS = (
     "has_other_language_sibling",
     "own_extension_module_qn",
-    "base_module_qn",
+    "parser_extension",
     "declaration_extension",
     "has_implementation_sibling",
     "is_notebook_path",
+)
+MODULE_DEFINITION_FUNCTIONS = (
+    "base_module_qn",
+    "disambiguate_module_qn",
     "parse_with_preproc_recovery",
     "grammar_bytes",
 )
@@ -596,11 +600,12 @@ def _module_functions() -> tuple[object, ...]:
     does not share."""
     from codebase_rag import graph_updater, language_spec
     from codebase_rag.graph_updater import GraphUpdater
-    from codebase_rag.parsers import definition_processor
+    from codebase_rag.parsers import definition_processor, module_names
     from codebase_rag.parsers.definition_processor import DefinitionProcessor
     from codebase_rag.utils import path_utils
 
     return (
+        *(getattr(module_names, name) for name in MODULE_NAMING_FUNCTIONS),
         *(getattr(definition_processor, name) for name in MODULE_DEFINITION_FUNCTIONS),
         *(getattr(language_spec, name) for name in MODULE_LANGUAGE_FUNCTIONS),
         *(getattr(path_utils, name) for name in MODULE_PATH_FUNCTIONS),
