@@ -1382,8 +1382,7 @@ class CallResolver:
             csharp.clear_call_memo()
         # The Java class headers (issue #2470) were read off the trees the
         # last pass saw; a re-parsed superclass must be walked again.
-        if (java := self.type_inference._java_type_inference) is not None:
-            java.reset_resolution_memos()
+        self.type_inference.reset_java_memos()
 
     def resolve_function_call(
         self,

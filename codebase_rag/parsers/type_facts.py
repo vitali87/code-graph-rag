@@ -702,7 +702,7 @@ class TypeReferenceResolver:
         import_mapping: Mapping[str, Mapping[str, str]],
         project_name: str,
         csharp_generic_arity: Mapping[str, int] | None = None,
-        resolve_java_type: Callable[[str, str], str | None] | None = None,
+        resolve_java_type: Callable[[str, str, str], str | None] | None = None,
     ) -> None:
         self._resolve_java_type = resolve_java_type
         self._registry = function_registry
@@ -852,9 +852,16 @@ class TypeReferenceResolver:
         return None
 
     def resolve(
-        self, name: str, module_qn: str, arity: int | None = None
+        self,
+        name: str,
+        module_qn: str,
+        arity: int | None = None,
+        scope_qn: str | None = None,
     ) -> str | None:
         """The project type `name` names from `module_qn`, or None.
+
+        `scope_qn` is the declaration a Java annotation stands in
+        (`java_annotation_scope`): the types around it come first.
 
         `arity` is a C# reference's written type-argument count: `PB` and
         `PB<T>` are two types (issue #2579), so a declaration of that arity
@@ -866,11 +873,11 @@ class TypeReferenceResolver:
         if name.startswith(_CSHARP_GLOBAL_ROOT):
             return self._resolve_csharp_global(name[len(_CSHARP_GLOBAL_ROOT) :], arity)
         if (
-            cs.SEPARATOR_DOT in name
+            scope_qn is not None
             and self._resolve_java_type is not None
-            and (qualified := self._resolve_java_type(name, module_qn))
+            and (visible := self._resolve_java_type(name, module_qn, scope_qn))
         ):
-            return qualified
+            return visible
         if arity is not None:
             found = self._resolve(name, module_qn, arity)
             if found is not None:
@@ -919,19 +926,6 @@ class TypeReferenceResolver:
             return None
         if absolute:
             return self._root_nearest_unique(matches)
-        # A Java import often points at the file rather than its class.
-        # Follow it before guessing by distance, while preserving a nearer
-        # member type declared in this file (#2660).
-        if (
-            self._resolve_java_type is not None
-            and (bound := self.imports_for(module_qn).get(name))
-            and (imported := self._resolve_java_type(bound, module_qn))
-            and imported in matches
-            and not any(
-                qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}") for qn in matches
-            )
-        ):
-            return imported
         return self._nearest_unique(matches, module_qn)
 
     @staticmethod
@@ -953,6 +947,7 @@ class TypeReferenceResolver:
         module_qn: str,
         resolved_targets: frozenset[str] = frozenset(),
         requeued: bool = False,
+        scope_qn: str | None = None,
     ) -> list[str]:
         found: dict[str, None] = {}
         if bound := _resolved_by(
@@ -972,7 +967,7 @@ class TypeReferenceResolver:
                 )
             )
             return self._every_part(found)
-        qn = self.resolve(name, module_qn, arity)
+        qn = self.resolve(name, module_qn, arity, scope_qn)
         # A requeued annotation's file was not parsed, so its imports may
         # not be held, and without them the type reached is only the
         # nearest same-named guess: `from matcher.core import Match as
@@ -980,7 +975,7 @@ class TypeReferenceResolver:
         # loaded once such a name reaches a type, and the name resolved
         # again as a fresh index resolves it.
         if qn is not None and requeued and self._imports_loaded(module_qn):
-            qn = self.resolve(name, module_qn, arity)
+            qn = self.resolve(name, module_qn, arity, scope_qn)
         if qn is not None:
             found.setdefault(qn, None)
         return self._every_part(found)
@@ -1041,6 +1036,7 @@ class TypeReferenceResolver:
         path: str | None = None,
         resolved_targets: frozenset[str] = frozenset(),
         requeued: bool = False,
+        scope_qn: str | None = None,
     ) -> list[str]:
         if not resolved_targets and (
             alias := self.c_pointer_alias(annotation, module_qn, path)
@@ -1056,7 +1052,7 @@ class TypeReferenceResolver:
         found: dict[str, None] = {}
         for name, arity in written:
             for qn in self.resolve_one_name(
-                name, arity, module_qn, resolved_targets, requeued
+                name, arity, module_qn, resolved_targets, requeued, scope_qn
             ):
                 found.setdefault(qn, None)
         return list(found)
@@ -1071,11 +1067,25 @@ def _target_spec(
     return (resolver.label_for(target_qn), cs.KEY_QUALIFIED_NAME, target_qn)
 
 
+def java_annotation_scope(qn: str, module_qn: str, path: str | None) -> str | None:
+    """The declaration around the Java member `qn`, whose types its annotation
+    reads first: its class, or the method its local class stands in.
+
+    None for another language, whose names are looked up by module.
+    """
+    if path is None or not path.endswith(cs.EXT_JAVA):
+        return None
+    # A parameter's name follows its method's signature: `C.m(int).p`.
+    member = qn[len(module_qn) + 1 :].partition(cs.CHAR_PAREN_OPEN)[0]
+    owner = member.rpartition(cs.SEPARATOR_DOT)[0]
+    return f"{module_qn}{cs.SEPARATOR_DOT}{owner}" if owner else module_qn
+
+
 type _TypeEdgeMemo = dict[
-    tuple[str, str, str | None, frozenset[str], bool, bool], list[str]
+    tuple[str, str, str | None, frozenset[str], bool, bool, str | None], list[str]
 ]
 type _NameMemo = dict[
-    tuple[str, int | None, str, frozenset[str], bool, bool], list[str]
+    tuple[str, int | None, str, frozenset[str], bool, bool, str | None], list[str]
 ]
 
 
@@ -1087,6 +1097,7 @@ def _resolve_name_cached(
     module_qn: str,
     resolved_targets: frozenset[str],
     requeued: bool,
+    scope_qn: str | None,
 ) -> list[str]:
     key = (
         name,
@@ -1095,11 +1106,12 @@ def _resolve_name_cached(
         resolved_targets,
         requeued,
         resolver.has_imports(module_qn),
+        scope_qn,
     )
     targets = name_memo.get(key)
     if targets is None:
         targets = resolver.resolve_one_name(
-            name, arity, module_qn, resolved_targets, requeued
+            name, arity, module_qn, resolved_targets, requeued, scope_qn
         )
         name_memo[key] = targets
     return targets
@@ -1282,6 +1294,7 @@ def _resolve_span_sites(
     path: str | None,
     resolved_targets: frozenset[str],
     requeued: bool,
+    scope_qn: str | None,
 ) -> list[tuple[str, SiteSpan]]:
     raw_text, start_row, start_col = span
     if not resolved_targets and (
@@ -1307,7 +1320,14 @@ def _resolve_span_sites(
             else None
         )
         targets = _resolve_name_cached(
-            resolver, name_memo, name, arity, module_qn, resolved_targets, requeued
+            resolver,
+            name_memo,
+            name,
+            arity,
+            module_qn,
+            resolved_targets,
+            requeued,
+            scope_qn,
         )
         if not targets:
             continue
@@ -1327,6 +1347,7 @@ def _resolve_annotation_cached(
     path: str | None,
     resolved_targets: frozenset[str],
     requeued: bool,
+    scope_qn: str | None,
 ) -> list[str]:
     key = (
         annotation,
@@ -1335,11 +1356,12 @@ def _resolve_annotation_cached(
         resolved_targets,
         requeued,
         resolver.has_imports(module_qn),
+        scope_qn,
     )
     targets = memo.get(key)
     if targets is None:
         targets = resolver.resolve_annotation(
-            annotation, module_qn, path, resolved_targets, requeued
+            annotation, module_qn, path, resolved_targets, requeued, scope_qn
         )
         # Store under the pre-call lookup key, not the post-call `has_imports`
         # state: resolving a compound annotation like `Alias | Trigger` while
@@ -1355,6 +1377,10 @@ class _EmitContext(NamedTuple):
     ingestor: IngestorProtocol
     memo: _TypeEdgeMemo
     name_memo: _NameMemo
+
+
+def _fact_scope(fact: PendingTypeFact) -> str | None:
+    return java_annotation_scope(fact.qualified_name, fact.module_qn, fact.path)
 
 
 def _recover_once(
@@ -1375,6 +1401,7 @@ def _emit_located_edges(
     resolved_targets: frozenset[str],
 ) -> int:
     requeued = ctx.resolver.is_unparsed(fact.qualified_name)
+    scope_qn = _fact_scope(fact)
     located: list[tuple[str, SiteSpan]] = []
     seen_located: set[tuple[str, SiteSpan]] = set()
     for span in spans:
@@ -1388,6 +1415,7 @@ def _emit_located_edges(
             fact.path,
             resolved_targets,
             requeued,
+            scope_qn,
         ):
             if requeued and target_qn in resolved_targets:
                 continue
@@ -1432,6 +1460,7 @@ def _emit_returns(
             fact.path,
             fact.resolved_returns,
             requeued,
+            _fact_scope(fact),
         )
         if not (requeued and target_qn in fact.resolved_returns)
     ]
@@ -1471,6 +1500,7 @@ def _emit_accepts(
             fact.resolved_accepts,
         )
     requeued = ctx.resolver.is_unparsed(fact.qualified_name)
+    scope_qn = _fact_scope(fact)
     accepted: dict[str, None] = {}
     for annotation in fact.param_types or ():
         if not annotation:
@@ -1483,6 +1513,7 @@ def _emit_accepts(
             fact.path,
             fact.resolved_accepts,
             requeued,
+            scope_qn,
         ):
             if requeued and target_qn in fact.resolved_accepts:
                 continue
@@ -1550,15 +1581,16 @@ def emit_of_type_edges[F: tuple[str, str, str, str]](
     not parse, so its module's imports are loaded before its annotation
     resolves, as a requeued RETURNS/ACCEPTS fact's are (#3007 review).
     """
-    memo: dict[tuple[str, str, bool], list[str]] = {}
+    memo: dict[tuple[str, str, bool, str | None], list[str]] = {}
     emitted = 0
     for qn, module_qn, type_name, path in pending:
         was_requeued = qn in requeued
-        key = (type_name, module_qn, was_requeued)
+        scope_qn = java_annotation_scope(qn, module_qn, path)
+        key = (type_name, module_qn, was_requeued, scope_qn)
         targets = memo.get(key)
         if targets is None:
             targets = memo[key] = resolver.resolve_annotation(
-                type_name, module_qn, path, requeued=was_requeued
+                type_name, module_qn, path, requeued=was_requeued, scope_qn=scope_qn
             )
         source = (label.value, cs.KEY_QUALIFIED_NAME, qn)
         for target_qn in targets:

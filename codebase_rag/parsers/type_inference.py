@@ -573,14 +573,20 @@ class TypeInferenceEngine:
             self._cpp_type_inference = CppTypeInferenceEngine()
         return self._cpp_type_inference
 
-    def resolve_java_qualified_type(self, name: str, module_qn: str) -> str | None:
-        # In Java the file module repeats the top-level type's name:
-        # p.Box.Item lives at <root>.p.Box.Box.Item. Use the declared
-        # package check shared with static imports, never a suffix match.
-        path = self.module_qn_to_file_path.get(module_qn)
-        if path is None or path.suffix != cs.EXT_JAVA:
-            return None
-        return self.java_type_inference._static_import_class_qn(name, module_qn)
+    def forget_java_supertypes(self) -> None:
+        if self._java_type_inference is not None:
+            self._java_type_inference.forget_supertypes()
+
+    def reset_java_memos(self) -> None:
+        # Through the private attribute, so that a project with no Java
+        # builds no engine only to clear it.
+        if self._java_type_inference is not None:
+            self._java_type_inference.reset_resolution_memos()
+
+    def resolve_java_annotation_type(
+        self, name: str, module_qn: str, scope_qn: str
+    ) -> str | None:
+        return self.java_type_inference.annotation_type_qn(name, module_qn, scope_qn)
 
     @property
     def java_type_inference(self) -> JavaTypeInferenceEngine:

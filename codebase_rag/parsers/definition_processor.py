@@ -682,7 +682,7 @@ class DefinitionProcessor(
         self,
         restore_imports: Callable[[str], None] | None = None,
         recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
-        resolve_java_type: Callable[[str, str], str | None] | None = None,
+        resolve_java_type: Callable[[str, str, str], str | None] | None = None,
     ) -> int:
         """Resolve queued return/parameter annotations into RETURNS/ACCEPTS.
 

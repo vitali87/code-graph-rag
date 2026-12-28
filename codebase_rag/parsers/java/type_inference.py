@@ -21,7 +21,11 @@ from ..semantic_call_join import call_site_key, resolve_call_site
 from ..utils import safe_decode_text
 from .lambda_parameters import inferred_lambda_parameters
 from .method_resolver import JavaMethodResolverMixin
-from .type_resolver import JavaClassHeaders, JavaTypeResolverMixin
+from .type_resolver import (
+    JAVA_TYPE_DECL_NODE_TYPES,
+    JavaClassHeaders,
+    JavaTypeResolverMixin,
+)
 from .utils import find_package_start_index
 from .variable_analyzer import JavaVariableAnalyzerMixin
 
@@ -158,6 +162,7 @@ class JavaTypeInferenceEngine(
         "_lookup_cache",
         "_lookup_in_progress",
         "_fqn_to_module_qn",
+        "_fqn_modules",
         "class_owner_module",
         "rehydrated_definition_paths",
         "java_call_sites",
@@ -245,9 +250,20 @@ class JavaTypeInferenceEngine(
         self._spread_supertypes: dict[str, JavaSupertypes] = {}
         self._type_variables: dict[str, frozenset[str]] = {}
 
+        self._fqn_modules = frozenset(self.module_qn_to_file_path)
         self._fqn_to_module_qn: dict[str, list[str]] = self._build_fqn_lookup_map()
 
+    def forget_supertypes(self) -> None:
+        # Those of a type read before its file's imports were loaded.
+        self._supertype_walks.clear()
+        self._spread_supertypes.clear()
+
     def reset_resolution_memos(self) -> None:
+        # A run may have added or dropped a file since the map was built.
+        if self._fqn_modules != self.module_qn_to_file_path.keys():
+            self._fqn_modules = frozenset(self.module_qn_to_file_path)
+            self._fqn_to_module_qn = self._build_fqn_lookup_map()
+        self._lookup_cache.clear()
         # A file re-parsed since the last call pass has a new tree to read
         # its package, class headers and implemented interfaces from.
         self._declared_fqns.clear()
@@ -267,6 +283,10 @@ class JavaTypeInferenceEngine(
         if self._creation_instance(creation) is not None:
             return None
         if cs.SEPARATOR_DOT in name:
+            # A class in scope hides a package of its name (JLS 6.4.2).
+            nested = self._qualified_type_name(name, module_qn, creation)
+            if self.function_registry.get(nested) in JAVA_TYPE_DECL_NODE_TYPES:
+                return nested
             return self._static_import_class_qn(name, module_qn)
         if member := self._scoped_member_type(name, module_qn, creation):
             return member

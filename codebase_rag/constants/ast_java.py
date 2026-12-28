@@ -437,6 +437,7 @@ JAVA_LIBRARY_SUPERTYPES: dict[str, tuple[str, ...]] = {
 
 TS_JAVA_ENUM_CONSTANT = "enum_constant"
 TS_JAVA_ENUM_BODY_DECLARATIONS = "enum_body_declarations"
+TS_JAVA_ANNOTATION_TYPE_BODY = "annotation_type_body"
 
 JAVA_INFERRED_LOCAL_TYPE = "var"
 JAVA_MAP_ENTRY_TYPE = "java.util.Map.Entry"

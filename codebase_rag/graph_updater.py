@@ -3904,10 +3904,11 @@ class GraphUpdater:
         # suppress duplicate site-less emissions while un-restored facts still
         # rebuild their edges (issues #1892, #2651).
         self._keep_restored_type_targets()
+        self.factory.type_inference.reset_java_memos()
         typed = self.factory.definition_processor.emit_type_edges(
             self._restore_requeued_imports,
             self._recover_requeued_type_facts,
-            resolve_java_type=self.factory.type_inference.resolve_java_qualified_type,
+            resolve_java_type=self.factory.type_inference.resolve_java_annotation_type,
         )
         if typed:
             logger.info(
@@ -5203,6 +5204,7 @@ class GraphUpdater:
         import_processor.point_module_imports_at_own_language_siblings(
             module_qn, module_paths, import_processor.stem_sibling_modules(module_paths)
         )
+        self.factory.type_inference.forget_java_supertypes()
 
     def _restore_module_imports(self, module_qn: str, path: Path) -> bool:
         """Parse one unchanged module's imports; False when Pass 2 would not."""
