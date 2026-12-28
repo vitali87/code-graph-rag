@@ -24,6 +24,7 @@ PHP_NULL_COALESCING_ASSIGNMENT = "??="
 # (issue #2538).
 TS_PHP_ANONYMOUS_CLASS = "anonymous_class"
 TS_PHP_ARROW_FUNCTION = "arrow_function"
+PHP_CLOSURES = frozenset({TS_PHP_ANONYMOUS_FUNCTION, TS_PHP_ARROW_FUNCTION})
 TS_PHP_MEMBER_CALL_EXPRESSION = "member_call_expression"
 TS_PHP_SCOPED_CALL_EXPRESSION = "scoped_call_expression"
 TS_PHP_FUNCTION_CALL_EXPRESSION = "function_call_expression"

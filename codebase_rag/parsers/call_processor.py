@@ -5525,10 +5525,11 @@ class CallProcessor:
             # inc: () => set((state) => ...) }))`, zustand's store shape) is
             # processed at module scope instead of by nobody: an anon arrow
             # gets no caller pass, and a call inside a NAMED function is
-            # still excluded because that function's flat filter owns it.
+            # still excluded because that function's flat filter owns it. So
+            # with a PHP file's closures (`usort($xs, fn ($a) => rank($a))`).
             exclusion_nodes = (
                 self._attributable_func_nodes(sorted_func_nodes, language, module_qn)
-                if language in _JS_TS_LANGUAGES
+                if language in _JS_TS_LANGUAGES or language == cs.SupportedLanguage.PHP
                 else sorted_func_nodes
             )
             return self._filter_top_level_calls(
@@ -8279,13 +8280,7 @@ class CallProcessor:
             # referenced from the enclosing method (issue #3117).
             boundaries = self._flow_scope_boundaries(queries[language][cs.QUERY_CONFIG])
             if language == cs.SupportedLanguage.PHP:
-                boundaries = frozenset(
-                    boundaries
-                    - {
-                        cs.TS_PHP_ANONYMOUS_FUNCTION,
-                        cs.TS_PHP_ARROW_FUNCTION,
-                    }
-                )
+                boundaries = frozenset(boundaries - cs.PHP_CLOSURES)
             self._ingest_assignment_function_references(
                 caller_node,
                 caller_spec,
@@ -21212,6 +21207,10 @@ class CallProcessor:
             # locals' types) instead of being excluded and dropped. Named nested
             # `fn`s stay attributable and keep their own calls.
             return [n for n in func_nodes if n.type != cs.TS_RS_CLOSURE_EXPRESSION]
+        if language == cs.SupportedLanguage.PHP:
+            # Nor does a PHP closure: what `array_map(fn ($x) =>
+            # $this->save($x), $xs)` calls is a call of the method it is in.
+            return [n for n in func_nodes if n.type not in cs.PHP_CLOSURES]
         if language == cs.SupportedLanguage.JULIA:
             # An anonymous Julia arrow gets no caller node: its calls
             # bubble to the enclosing scope like JS/TS arrows.

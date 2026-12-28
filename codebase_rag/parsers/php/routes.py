@@ -34,7 +34,6 @@ _LEGACY = "App.Http.Controllers."
 _VERBS = frozenset(
     {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", METHOD_ANY}
 )
-_CLOSURES = frozenset({cs.TS_PHP_ANONYMOUS_FUNCTION, cs.TS_PHP_ARROW_FUNCTION})
 _CALLS = frozenset({cs.TS_PHP_SCOPED_CALL_EXPRESSION, cs.TS_PHP_MEMBER_CALL_EXPRESSION})
 _RESOURCES = frozenset({"resource", "apiresource"})
 _GROUP_MODIFIERS = frozenset({"name", "middleware", "prefix", "domain", "where"})
@@ -167,7 +166,7 @@ def _registration(
     handler = args[1]
     if name in _RESOURCES:
         return _resources(resolver, template, handler, name == "apiresource")
-    if handler.type in _CLOSURES:
+    if handler.type in cs.PHP_CLOSURES:
         start = (handler.start_point.row, handler.start_point.column)
         return [RouteRegistration(verb, template, None, "", start) for verb in methods]
     if qn := _handler(resolver, handler):
@@ -372,7 +371,7 @@ def _group(
     call: Node, router: _Router, prefix: str
 ) -> tuple[Node, str, set[str]] | None:
     args = [_value(arg) for arg in _arguments(call)]
-    if not args or args[-1].type not in _CLOSURES or router.prefix is None:
+    if not args or args[-1].type not in cs.PHP_CLOSURES or router.prefix is None:
         return None
     closure = args[-1]
     part = _group_prefix(args[0]) if len(args) == 2 else ""
