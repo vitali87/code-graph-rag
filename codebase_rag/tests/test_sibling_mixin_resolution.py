@@ -276,7 +276,7 @@ def test_a_long_chain_under_two_bases_costs_its_length() -> None:
         return chain.get(cls, [])
 
     order = c3_linearize("Top", bases_of)
-    assert order is not None and len(order) == 20_003
+    assert len(order or ()) == 20_003
     assert len(read) == 20_003
 
 

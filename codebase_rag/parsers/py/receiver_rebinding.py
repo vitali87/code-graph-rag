@@ -156,17 +156,26 @@ def bound_receiver(caller: Node) -> str | None:
     while node is not None and node.type != cs.TS_PY_CLASS_DEFINITION:
         if node.type == cs.TS_PY_FUNCTION_DEFINITION and _is_method(node):
             first = _receiver_parameter(node)
-            # A closure may run after a write to a nonstandard receiver name.
-            if node.id != caller.id and first and _rewrites_own(node, first):
+            if first is None or first in hidden:
                 return None
-            return None if first is None or first in hidden else first
-        if node.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA):
-            hidden.update(_parameter_names(node))
-            if node.id != caller.id and node.type == cs.TS_PY_FUNCTION_DEFINITION:
-                # `owner = make` in a def between names its own local.
-                hidden.update(scope_facts(node).bound)
+            # A closure may run after a write to a nonstandard receiver name.
+            rewritten = node.id != caller.id and _rewrites_own(node, first)
+            return None if rewritten else first
+        hidden.update(_names_bound_inside(node, caller))
         node = node.parent
     return None
+
+
+def _names_bound_inside(node: Node, caller: Node) -> set[str]:
+    """The names a def or lambda around `caller`, or `caller` itself, binds
+    for the code in it."""
+    if node.type not in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA):
+        return set()
+    names = set(_parameter_names(node))
+    if node.id != caller.id and node.type == cs.TS_PY_FUNCTION_DEFINITION:
+        # `owner = make` in a def between names its own local.
+        names.update(scope_facts(node).bound)
+    return names
 
 
 def receiver_hidden_spans(caller: Node, receiver: str) -> tuple[tuple[int, int], ...]:

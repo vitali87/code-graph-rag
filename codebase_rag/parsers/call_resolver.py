@@ -4886,29 +4886,8 @@ class CallResolver:
         if result := self._try_resolve_iife(call_name, module_qn):
             return True, result
 
-        if call_name.startswith(
-            f"{cs.KEYWORD_SUPER}{cs.CHAR_PAREN_OPEN}"
-        ) and self._is_python_call(call):
-            return True, self._python_super_member(call)
-
-        # A JS/TS chain off `super.m()` is typed hop by hop like one off
-        # `this.m()`. Dart also needs the return type of the first hop.
-        # The direct super lookup reads only a single member name.
-        if self._is_super_call(call_name) and not (
-            (
-                call.language in cs.JS_TS_LANGUAGES
-                or call.language == cs.SupportedLanguage.DART
-            )
-            and self._is_method_chain(call_name, call.language)
-        ):
-            if (
-                call.language == cs.SupportedLanguage.DART
-                and cs.SEPARATOR_DOT in call_name
-            ):
-                return True, self._resolve_dart_super_call(
-                    call_name, call.class_context, module_qn
-                )
-            return True, self._resolve_super_call(call_name, call.class_context)
+        if (answer := self._resolve_call_on_super(call))[0]:
+            return answer
 
         if cs.SEPARATOR_DOT in call_name and self._is_method_chain(
             call_name, call.language
@@ -4944,6 +4923,30 @@ class CallResolver:
                 return True, scoped[0]
             return self._resolve_rust_scoped_type_path(call)
         return False, None
+
+    def _resolve_call_on_super(
+        self, call: _CallSite
+    ) -> tuple[bool, tuple[str, str] | None]:
+        call_name = call.call_name
+        if call_name.startswith(
+            f"{cs.KEYWORD_SUPER}{cs.CHAR_PAREN_OPEN}"
+        ) and self._is_python_call(call):
+            return True, self._python_super_member(call)
+        if not self._is_super_call(call_name):
+            return False, None
+        # A JS/TS chain off `super.m()` is typed hop by hop like one off
+        # `this.m()`. Dart also needs the return type of the first hop.
+        # The direct super lookup reads only a single member name.
+        is_dart = call.language == cs.SupportedLanguage.DART
+        if (is_dart or call.language in cs.JS_TS_LANGUAGES) and self._is_method_chain(
+            call_name, call.language
+        ):
+            return False, None
+        if is_dart and cs.SEPARATOR_DOT in call_name:
+            return True, self._resolve_dart_super_call(
+                call_name, call.class_context, call.module_qn
+            )
+        return True, self._resolve_super_call(call_name, call.class_context)
 
     def _resolve_rust_scoped_type_path(
         self, call: _CallSite
@@ -6629,24 +6632,28 @@ class CallResolver:
         if not (target := imports.get(head)):
             return set()
         rebinds = self.import_processor.python_import_rebinds.get(module_qn, {})
+        return {
+            qn
+            for bound in {target, *rebinds.get(head, ())}
+            if (owner := self._python_imported_module(bound, module_qn))
+            and (qn := self._follow_python_reexports(f"{owner}.{member}"))
+            and self.function_registry.get(qn) == cs.NodeLabel.FUNCTION
+        }
+
+    def _python_imported_module(self, bound: str, module_qn: str) -> str | None:
+        # The project's module an import target names: spelled in full, or
+        # bare, beside the importing module or under the project's root.
         root = module_qn.partition(cs.SEPARATOR_DOT)[0]
         package = self._parent_qn(module_qn)
         modules = self.type_inference.module_qn_to_file_path
-        functions: set[str] = set()
-        for bound in {target, *rebinds.get(head, ())}:
-            owners = (
-                (bound,)
-                if bound in modules
-                else (f"{package}.{bound}", f"{root}.{bound}")
-            )
-            for owner in owners:
-                if owner not in modules:
-                    continue
-                qn = self._follow_python_reexports(f"{owner}.{member}")
-                if qn and self.function_registry.get(qn) == cs.NodeLabel.FUNCTION:
-                    functions.add(qn)
-                break
-        return functions
+        return next(
+            (
+                owner
+                for owner in (bound, f"{package}.{bound}", f"{root}.{bound}")
+                if owner in modules
+            ),
+            None,
+        )
 
     def _import_target_is_external(
         self, target: str, call_name: str, module_qn: str
@@ -10996,20 +11003,16 @@ class CallResolver:
         ):
             return result
 
-        if language == cs.SupportedLanguage.PYTHON and object_name not in (
-            local_var_types or {}
-        ):
-            owner = import_map.get(
-                object_name, f"{module_qn}{cs.SEPARATOR_DOT}{object_name}"
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and object_name not in (local_var_types or {})
+            and (
+                inherited := self._python_inherited_class_member(
+                    object_name, method_name, import_map, module_qn
+                )
             )
-            if (
-                self.function_registry.get(owner) == cs.NodeLabel.CLASS
-                and f"{owner}{cs.SEPARATOR_DOT}{method_name}"
-                not in self.function_registry
-                and not self._unknown_base_may_bind_first(owner, method_name)
-                and (inherited := self._method_by_mro(owner, method_name))
-            ):
-                return inherited
+        ):
+            return inherited
 
         if result := self._try_resolve_via_import(
             object_name,
@@ -11042,13 +11045,49 @@ class CallResolver:
         ):
             return result
 
+        if not self._member_may_be_module_function(
+            parts, separator, module_qn, local_var_types, language
+        ):
+            return None
+        resolved = self._try_resolve_module_method(method_name, call_name, module_qn)
+        if resolved is not None:
+            self.last_resolution = cs.EdgeResolution.HEURISTIC
+        return resolved
+
+    def _python_inherited_class_member(
+        self,
+        class_name: str,
+        member: str,
+        import_map: dict[str, str],
+        module_qn: str,
+    ) -> tuple[str, str] | None:
+        # `Child.build()` where a base of Child defines `build`.
+        owner = import_map.get(class_name, f"{module_qn}{cs.SEPARATOR_DOT}{class_name}")
+        if (
+            self.function_registry.get(owner) != cs.NodeLabel.CLASS
+            or f"{owner}{cs.SEPARATOR_DOT}{member}" in self.function_registry
+            or self._unknown_base_may_bind_first(owner, member)
+        ):
+            return None
+        return self._method_by_mro(owner, member)
+
+    def _member_may_be_module_function(
+        self,
+        parts: list[str],
+        separator: str,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        language: cs.SupportedLanguage | None,
+    ) -> bool:
+        object_name, method_name = parts
+        call_name = f"{object_name}{separator}{method_name}"
         # Imports and concrete Lua tables were probed above. Neither a
         # Python attribute nor a Lua field looks up a local function by name.
         if (language or self._module_language(module_qn)) in (
             cs.SupportedLanguage.PYTHON,
             cs.SupportedLanguage.LUA,
         ):
-            return None
+            return False
         # A JS/TS dotted call binds to a same-module free function ONLY through
         # a module-ish receiver (`exports.render()`, `this.render()` in the
         # CommonJS/prototype pattern). An ordinary identifier receiver
@@ -11060,32 +11099,27 @@ class CallResolver:
             and separator == cs.SEPARATOR_DOT
             and object_name not in cs.JS_MODULE_RECEIVERS
         ):
-            return None
+            return False
         # A Go selector calls a method or a function in the package
         # checked above, never a free function of the caller's file.
         # Rust has no such receiver: `Type::f()` names an associated item of
         # Type and `recv.f()` a method, never the caller module's free `f`
         # (`String::new()` bound the file's own `fn new`, issue #2543).
         if language in (cs.SupportedLanguage.RUST, cs.SupportedLanguage.GO):
-            return None
+            return False
         # Neither has C++: `obj.f()` / `p->f()` calls a member, never the
         # file's namespace-level `f` (`h->swap(x)` bound `swap`, #3176),
         # unless some type declares `f` a callable data member. A receiver
         # whose type is known has to be such a type: `s.data()` on a
         # `std::string` bound the file's `data` because an unrelated struct
         # held an `int (*data)()` (#3220 review).
-        if (
-            language == cs.SupportedLanguage.CPP
-            and separator == cs.SEPARATOR_DOT
-            and not self._cpp_callable_member_call(
+        return (
+            language != cs.SupportedLanguage.CPP
+            or separator != cs.SEPARATOR_DOT
+            or self._cpp_callable_member_call(
                 language, call_name, method_name, module_qn, local_var_types
             )
-        ):
-            return None
-        resolved = self._try_resolve_module_method(method_name, call_name, module_qn)
-        if resolved is not None:
-            self.last_resolution = cs.EdgeResolution.HEURISTIC
-        return resolved
+        )
 
     def _cpp_callable_member(
         self, language: cs.SupportedLanguage | None, name: str

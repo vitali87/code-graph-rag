@@ -401,6 +401,13 @@ def _member_key(member: ASTNode) -> str | None:
     return safe_decode_text(key) if key is not None else None
 
 
+def _only_type_argument(generic: ASTNode) -> ASTNode | None:
+    args = generic.child_by_field_name(cs.TS_FIELD_TYPE_ARGUMENTS)
+    if args is None or args.named_child_count != 1:
+        return None
+    return args.named_children[0]
+
+
 def _single_non_nullish_member(union: ASTNode) -> ASTNode | None:
     members = [
         child
@@ -1826,22 +1833,26 @@ class JsTypeInferenceEngine:
         # `Builder<T>` is a Builder; an array-shaped generic is a container,
         # and `Promise<T>` names no first-party class.
         name = safe_decode_text(name_node)
-        if (
-            awaited
-            and name == "Promise"
-            and declared.type == cs.TS_GENERIC_TYPE
-            and ut.enclosing_type_declaration(name_node, name) is None
-            and not self._resolve_js_class_name(name, module_qn)
-        ):
-            args = declared.child_by_field_name(cs.TS_FIELD_TYPE_ARGUMENTS)
-            if not args or args.named_child_count != 1:
-                return None
-            return self._chain_type_of(
-                args.named_children[0], this_value, module_qn, awaited=True
+        if awaited and self._is_builtin_promise(declared, name_node, module_qn):
+            settled = _only_type_argument(declared)
+            return (
+                self._chain_type_of(settled, this_value, module_qn, awaited=True)
+                if settled is not None
+                else None
             )
         if not name or name in cs.TS_ARRAY_GENERIC_NAMES:
             return None
         return self._scoped_class(name_node, name, module_qn)
+
+    def _is_builtin_promise(
+        self, declared: ASTNode, name_node: ASTNode, module_qn: str
+    ) -> bool:
+        return (
+            declared.type == cs.TS_GENERIC_TYPE
+            and (name := safe_decode_text(name_node)) == "Promise"
+            and ut.enclosing_type_declaration(name_node, name) is None
+            and not self._resolve_js_class_name(name, module_qn)
+        )
 
     def _scoped_class(self, site: ASTNode, name: str, module_qn: str) -> str | None:
         """The class `name` read at `site` is, innermost scope first: a class

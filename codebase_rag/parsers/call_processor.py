@@ -1184,6 +1184,35 @@ _PY_PROPERTY_TARGETS = cs.PY_ATTRIBUTE_TARGET_CONTAINERS | cs.PY_UNPACKING_VALUE
 _PY_SETTER_STATEMENTS = frozenset(
     {cs.TS_PY_ASSIGNMENT, cs.TS_PY_FOR_STATEMENT, cs.TS_PY_FOR_IN_CLAUSE}
 )
+# The property accessors an expression runs, by what its place does to it.
+_PY_READS: tuple[str, ...] = (cs.PY_PROPERTY_GETTER,)
+_PY_WRITES: tuple[str, ...] = (cs.PY_PROPERTY_SETTER,)
+_PY_DELETES: tuple[str, ...] = (cs.PY_PROPERTY_DELETER,)
+_PY_READS_AND_WRITES: tuple[str, ...] = _PY_READS + _PY_WRITES
+_PY_NEITHER: tuple[str, ...] = ()
+
+
+def _python_target_roles(parent: Node, target: Node) -> tuple[str, ...] | None:
+    """The accessors `target` runs as a target of `parent`, or None where
+    `parent` does not write or delete it."""
+    if parent.type == cs.TS_PY_DELETE_STATEMENT:
+        return _PY_DELETES
+    if parent.type == cs.TS_PY_AS_PATTERN_TARGET:
+        return _PY_WRITES
+    if parent.child_by_field_name(cs.TS_FIELD_LEFT) != target:
+        return None
+    if parent.type == cs.TS_PY_AUGMENTED_ASSIGNMENT:
+        return _PY_READS_AND_WRITES
+    if parent.type not in _PY_SETTER_STATEMENTS:
+        return None
+    if (
+        parent.type == cs.TS_PY_ASSIGNMENT
+        and parent.child_by_field_name(cs.TS_FIELD_RIGHT) is None
+    ):
+        return _PY_NEITHER
+    return _PY_WRITES
+
+
 # Python nested-scope boundaries and sequence-literal node types used when
 # scanning a scope for dispatch tables of function references.
 _PY_SCOPE_BOUNDARY_TYPES = frozenset(
@@ -2903,6 +2932,16 @@ def _ts_is_module_level(scope: Node) -> bool:
     return scope.type == cs.TS_EXPORT_STATEMENT and scope.parent.parent is None
 
 
+def _js_awaited_receiver(member: Node) -> Node | None:
+    """The `await x` that `(await x).member` reads its member from."""
+    if member.type != cs.TS_MEMBER_EXPRESSION:
+        return None
+    receiver = js_ts_utils.receiver_operand(member.child_by_field_name(cs.FIELD_OBJECT))
+    if receiver is None or receiver.type != cs.TS_AWAIT_EXPRESSION:
+        return None
+    return receiver
+
+
 def _ts_cast_receiver_call_name(member: Node) -> str | None:
     # `(s as Service).handle()` and `(<Service>s).handle()` name the
     # receiver's type at the call site, so the call is `Service.handle`, which
@@ -3222,6 +3261,16 @@ def _js_getter(body: Node, field: str) -> Node | None:
         ):
             return member
     return None
+
+
+def _js_expression_names_itself(node: Node, name: str) -> bool:
+    """Whether `node` is a class or function expression that binds `name` to
+    itself for the code in it: `return class r { ... }`."""
+    return node.type in (
+        cs.TS_CLASS_EXPRESSION,
+        cs.TS_FUNCTION_EXPRESSION,
+        cs.TS_GENERATOR_FUNCTION,
+    ) and name == safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
 
 
 def _js_own_named_class(receiver: Node, name: str) -> Node | None:
@@ -3908,75 +3957,72 @@ class CallProcessor:
         # with no body is not a real function scope (e.g. a file-scope
         # declaration `int x = top();` captured as a function); its calls run
         # at load time, so it excludes nothing.
-        nested_starts: set[int] = set()
-        for func_node in func_nodes:
-            # A Dart constructor's `: this(...)` / `: super(...)` / field
-            # initializer clauses run with it, outside its body (issue #2482).
-            for clause in dart_utils.dart_constructor_clauses(func_node):
-                for call in self._filter_calls_in_node(
-                    all_call_nodes, call_starts, clause
-                ):
-                    nested_starts.add(call.start_byte)
-            body = func_node.child_by_field_name(cs.FIELD_BODY)
-            if body is None and func_node.type == cs.TS_SQL_CREATE_FUNCTION:
-                # a SQL routine's body is an unnamed `function_body` child;
-                # missing it kept every body call module-attributed as well
-                body = next(
-                    (
-                        child
-                        for child in func_node.named_children
-                        if child.type == "function_body"
-                    ),
-                    None,
-                )
-            if body is None:
-                # a Dart body is a SIBLING of its signature, not a field
-                body = dart_utils.dart_body_node(func_node)
-            if body is None and func_node.type in (
-                cs.TS_JULIA_FUNCTION_DEFINITION,
-                cs.TS_JULIA_MACRO_DEFINITION,
-            ):
-                # No body field: the body is everything after the signature.
-                # A head the naming pass refuses owns no body: its calls
-                # bubble to the module (issue #1882 review).
-                if func_node.named_children and julia_utils.julia_function_head_name(
-                    func_node
-                ):
-                    start = func_node.named_children[0].end_byte
-                    end = func_node.end_byte
-                    lo = bisect_left(call_starts, start)
-                    hi = bisect_right(call_starts, end)
-                    for call in all_call_nodes[lo:hi]:
-                        if call.end_byte <= end:
-                            nested_starts.add(call.start_byte)
-                continue
-            if body is None:
-                if (
-                    func_node.type
-                    in (
-                        cs.TS_JULIA_ASSIGNMENT,
-                        cs.TS_JULIA_ARROW_FUNCTION_EXPRESSION,
-                    )
-                    and len(func_node.named_children) >= 2
-                ):
-                    # The RHS is the body; an anonymous arrow's calls stay
-                    # module-attributed or they drop entirely.
-                    if self._julia_caller_name(func_node, module_qn) is None:
-                        continue
-                    body = func_node.named_children[-1]
-                else:
-                    continue
-            if language in _JS_TS_LANGUAGES and (
-                parameters := func_node.child_by_field_name(cs.FIELD_PARAMETERS)
-            ):
-                # JS defaults run when invoked, not when declared (#2688).
-                for call in self._filter_calls_in_node(
-                    all_call_nodes, call_starts, parameters
-                ):
-                    nested_starts.add(call.start_byte)
-            for call in self._filter_calls_in_node(all_call_nodes, call_starts, body):
-                nested_starts.add(call.start_byte)
+        nested_starts = {
+            call.start_byte
+            for func_node in func_nodes
+            for part in self._deferred_parts(func_node, module_qn, language)
+            for call in self._filter_calls_in_node(all_call_nodes, call_starts, part)
+        }
         return [c for c in all_call_nodes if c.start_byte not in nested_starts]
+
+    def _deferred_parts(
+        self, func_node: Node, module_qn: str, language: cs.SupportedLanguage
+    ) -> list[Node]:
+        # The parts of a definition that run when it is called.
+        # A Dart constructor's `: this(...)` / `: super(...)` / field
+        # initializer clauses run with it, outside its body (issue #2482).
+        parts = dart_utils.dart_constructor_clauses(func_node)
+        body = self._definition_body(func_node)
+        if body is None and func_node.type in (
+            cs.TS_JULIA_FUNCTION_DEFINITION,
+            cs.TS_JULIA_MACRO_DEFINITION,
+        ):
+            # No body field: the body is everything after the signature.
+            # A head the naming pass refuses owns no body: its calls
+            # bubble to the module (issue #1882 review).
+            if julia_utils.julia_function_head_name(func_node):
+                parts.extend(func_node.named_children[1:])
+            return parts
+        if body is None:
+            body = self._julia_assigned_body(func_node, module_qn)
+        if body is None:
+            return parts
+        if language in _JS_TS_LANGUAGES and (
+            parameters := func_node.child_by_field_name(cs.FIELD_PARAMETERS)
+        ):
+            # JS defaults run when invoked, not when declared (#2688).
+            parts.append(parameters)
+        parts.append(body)
+        return parts
+
+    @staticmethod
+    def _definition_body(func_node: Node) -> Node | None:
+        body = func_node.child_by_field_name(cs.FIELD_BODY)
+        if body is None and func_node.type == cs.TS_SQL_CREATE_FUNCTION:
+            # a SQL routine's body is an unnamed `function_body` child;
+            # missing it kept every body call module-attributed as well
+            body = next(
+                (
+                    child
+                    for child in func_node.named_children
+                    if child.type == "function_body"
+                ),
+                None,
+            )
+        # a Dart body is a SIBLING of its signature, not a field
+        return body if body is not None else dart_utils.dart_body_node(func_node)
+
+    def _julia_assigned_body(self, func_node: Node, module_qn: str) -> Node | None:
+        # The RHS is the body; an anonymous arrow's calls stay
+        # module-attributed or they drop entirely.
+        if (
+            func_node.type
+            not in (cs.TS_JULIA_ASSIGNMENT, cs.TS_JULIA_ARROW_FUNCTION_EXPRESSION)
+            or len(func_node.named_children) < 2
+            or self._julia_caller_name(func_node, module_qn) is None
+        ):
+            return None
+        return func_node.named_children[-1]
 
     def _sibling_qn_in_macro_namespace(self, qn: str, want_macro: bool) -> str | None:
         # A same-named function/macro pair collides on one natural name;
@@ -5920,6 +5966,10 @@ class CallProcessor:
             ):
                 return parameters.start_byte, body.end_byte
             return body.start_byte, body.end_byte
+        return CallProcessor._julia_body_span(func_node)
+
+    @staticmethod
+    def _julia_body_span(func_node: Node) -> tuple[int, int] | None:
         # No body field: the body is the span between the signature and the
         # trailing `end` (an arrow's body is its last named child).
         if func_node.type == cs.TS_JULIA_FUNCTION_DEFINITION:
@@ -9945,79 +9995,78 @@ class CallProcessor:
         callee_info: tuple[str, str] | None,
     ) -> tuple[str, str] | None:
         # What the name lookup found, checked against what the call site says.
-        if ctx.is_js_ts and call_name.count(cs.SEPARATOR_DOT) >= 2:
-            member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
-            if member is not None and _ts_cast_receiver_call_name(member):
-                # A namespace-qualified cast names the instance type. A
-                # plain `ns.Child.run()` still names the class.
-                name, _, method = call_name.rpartition(cs.SEPARATOR_DOT)
-                if owner := self._js_qualified_class(name, ctx.module_qn):
-                    self._resolver.last_resolution = cs.EdgeResolution.EXACT
-                    return self._resolver._js_instance_member(owner, method)
+        if ctx.is_js_ts:
+            return self._judge_js_callee(ctx, call_node, call_name, callee_info)
         if ctx.is_csharp and call_node.type in _OBJECT_CREATION_NODE_TYPES:
             return self._csharp_construction_by_arity(call_node, call_name, callee_info)
+        if callee_info is None:
+            return None
         # Both PHP member operators supply just the bare method name to
         # lookup. Even an exact lexical function is unreachable through them.
         if (
             ctx.language == cs.SupportedLanguage.PHP
             and call_node.type in cs.PHP_MEMBER_CALL_TYPES
-            and callee_info is not None
             and callee_info[0] == cs.NodeLabel.FUNCTION
         ):
             return None
         if (
-            ctx.is_js_ts
-            and (member := call_node.child_by_field_name(cs.FIELD_FUNCTION))
-            and member.type == cs.TS_MEMBER_EXPRESSION
-            and (
-                obj := js_ts_utils.receiver_operand(
-                    member.child_by_field_name(cs.FIELD_OBJECT)
-                )
+            ctx.language == cs.SupportedLanguage.LUA
+            and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+            and self._lua_guess_is_out_of_reach(
+                ctx, call_node, call_name, callee_info[1]
             )
-            and obj.type == cs.TS_AWAIT_EXPRESSION
         ):
-            owner = self._js_awaited_class(ctx, obj)
+            return None
+        return callee_info
+
+    def _judge_js_callee(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        callee_info: tuple[str, str] | None,
+    ) -> tuple[str, str] | None:
+        dots = call_name.count(cs.SEPARATOR_DOT)
+        member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        if dots >= 2 and member is not None and _ts_cast_receiver_call_name(member):
+            # A namespace-qualified cast names the instance type. A
+            # plain `ns.Child.run()` still names the class.
+            name, _, method = call_name.rpartition(cs.SEPARATOR_DOT)
+            if owner := self._js_qualified_class(name, ctx.module_qn):
+                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                return self._resolver._js_instance_member(owner, method)
+        if member is not None and (awaited := _js_awaited_receiver(member)):
+            owner = self._js_awaited_class(ctx, awaited)
             return self._js_declared_instance_member(owner, member) if owner else None
-        if (
-            ctx.is_js_ts
-            and call_name.count(cs.SEPARATOR_DOT) == 1
-            and self._js_hidden_class_receiver(
-                ctx, call_node, call_name, callee_info[1] if callee_info else None
-            )
+        if dots == 1 and self._js_hidden_class_receiver(
+            ctx, call_node, call_name, callee_info[1] if callee_info else None
         ):
             # `Api?.load()` and `Api.load()` both read the nearer value, so
             # the class of that name is a guess until its declaration says
             # what it holds.
             self._resolver.last_resolution = cs.EdgeResolution.HEURISTIC
-        if (
-            ctx.is_js_ts
-            and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
-        ):
+        if self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC:
             return self._judge_js_member_pick(ctx, call_node, call_name, callee_info)
-        if (
-            ctx.language == cs.SupportedLanguage.LUA
-            and callee_info is not None
-            and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
-        ):
-            # Moving a callback under its actual owner must not make a
-            # same-named local or library call jump to a different closure.
-            callee = call_node.child_by_field_name(cs.FIELD_NAME)
-            if callee is not None and callee.type == cs.TS_LUA_IDENTIFIER:
-                if lua_utils.is_local_value(callee):
-                    return None
-                parent = callee_info[1].rpartition(cs.SEPARATOR_DOT)[0]
-                if (
-                    self._resolver.function_registry.get(parent)
-                    == cs.NodeLabel.FUNCTION
-                    and ctx.caller_qn != parent
-                    and not ctx.caller_qn.startswith(f"{parent}{cs.SEPARATOR_DOT}")
-                ):
-                    return None
-            if parts := lua_utils.split_member_call(call_name):
-                table, _, member = parts
-                if member in cs.LUA_STDLIB_MEMBERS.get(table, ()):
-                    return None
         return callee_info
+
+    def _lua_guess_is_out_of_reach(
+        self, ctx: _CallScanContext, call_node: Node, call_name: str, target: str
+    ) -> bool:
+        # Moving a callback under its actual owner must not make a
+        # same-named local or library call jump to a different closure.
+        callee = call_node.child_by_field_name(cs.FIELD_NAME)
+        if callee is not None and callee.type == cs.TS_LUA_IDENTIFIER:
+            if lua_utils.is_local_value(callee):
+                return True
+            parent = target.rpartition(cs.SEPARATOR_DOT)[0]
+            if (
+                self._resolver.function_registry.get(parent) == cs.NodeLabel.FUNCTION
+                and ctx.caller_qn != parent
+                and not ctx.caller_qn.startswith(f"{parent}{cs.SEPARATOR_DOT}")
+            ):
+                return True
+        parts = lua_utils.split_member_call(call_name)
+        return parts is not None and parts[2] in cs.LUA_STDLIB_MEMBERS.get(parts[0], ())
 
     def _js_hidden_class_receiver(
         self, ctx: _CallScanContext, call: Node, call_name: str, target: str | None
@@ -10095,11 +10144,7 @@ class CallProcessor:
         # first-party class selects its own instance method, even with
         # several visible candidates (#3050). A library or built-in type
         # cannot be the first-party class a name lookup picked.
-        func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
-        if func is not None and func.type in cs.TS_JS_PREFIXED_CALLEES:
-            # `await recv.m<T>(x)`: the receiver sits under the operator.
-            func = self._prefixed_generic_callee(func)
-        if func is None or func.type != cs.TS_MEMBER_EXPRESSION:
+        if (func := self._js_member_callee(call_node)) is None:
             return callee_info
         receiver = func.child_by_field_name(cs.FIELD_OBJECT)
         declared = self._js_receiver_declaration(ctx, receiver)
@@ -10111,13 +10156,7 @@ class CallProcessor:
         if declared.foreign:
             return None
         class_qn = self._resolver._follow_reexports(declared.qn)
-        if (
-            declared.from_chain
-            and (prop := func.child_by_field_name(cs.FIELD_PROPERTY))
-            and (member := safe_decode_text(prop))
-            and (target := self._resolver._try_resolve_method(class_qn, member))
-            and self._js_class_owns(class_qn, target)
-        ):
+        if declared.from_chain and (target := self._js_chained_member(class_qn, func)):
             self._resolver.last_resolution = cs.EdgeResolution.EXACT
             return target
         if callee_info is None or not self._js_class_owns(class_qn, callee_info):
@@ -10135,6 +10174,22 @@ class CallProcessor:
         if callee_info is not None and self._js_class_owns(class_qn, callee_info):
             self._resolver.last_resolution = cs.EdgeResolution.EXACT
         return callee_info
+
+    def _js_member_callee(self, call_node: Node) -> Node | None:
+        func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        if func is not None and func.type in cs.TS_JS_PREFIXED_CALLEES:
+            # `await recv.m<T>(x)`: the receiver sits under the operator.
+            func = self._prefixed_generic_callee(func)
+        if func is None or func.type != cs.TS_MEMBER_EXPRESSION:
+            return None
+        return func
+
+    def _js_chained_member(self, class_qn: str, func: Node) -> tuple[str, str] | None:
+        member = safe_decode_text(func.child_by_field_name(cs.FIELD_PROPERTY))
+        target = (
+            self._resolver._try_resolve_method(class_qn, member) if member else None
+        )
+        return target if target and self._js_class_owns(class_qn, target) else None
 
     def _js_imported_static_target(
         self, ctx: _CallScanContext, receiver: Node | None, func: Node
@@ -10349,7 +10404,7 @@ class CallProcessor:
         return declared
 
     def _js_this_property_type(
-        self, ctx: _CallScanContext, receiver: Node, field: str
+        self, ctx: _CallScanContext | _JsValueContext, receiver: Node, field: str
     ) -> tuple[bool, _ReceiverDeclaration | None]:
         # At `this` the syntax gives the class directly, even in a
         # class expression or anonymous default export with no qn path.
@@ -12734,31 +12789,32 @@ class CallProcessor:
             # label is a hash-randomized StrEnum, so sort for determinism.
             self._emit_declared_ctor_calls(ctx, callee_qn, class_variants, ctor_rel)
             return None
+        return self._each_constructor(
+            ctx, self._constructors_run(ctx, classes, class_receiver)
+        )
+
+    def _constructors_run(
+        self, ctx: _CallScanContext, classes: list[str], class_receiver: bool
+    ) -> list[tuple[str, str]]:
         if ctx.language == cs.SupportedLanguage.PHP:
             # A PHP `new X(...)` runs `__construct`, X's own or, when X
             # declares none, the one it inherits (issue #2466). Case folds,
             # including a `__CONSTRUCT` the trie would skip (issue #3117).
-            return self._each_constructor(
-                ctx,
-                [
-                    ctor
-                    for variant in classes
-                    if (ctor := self._resolver.php_constructor(variant)) is not None
-                ],
-            )
+            return [
+                ctor
+                for variant in classes
+                if (ctor := self._resolver.php_constructor(variant)) is not None
+            ]
         if class_receiver:
             # cls(...) can construct a subclass. Include inherited initializers
             # and overrides just like a virtual method call (#2679).
-            return self._each_constructor(
-                ctx,
-                [
-                    target
-                    for owner in classes
-                    for target in sorted(
-                        self._resolver.self_dispatch_targets(owner, cs.PY_METHOD_INIT)
-                    )
-                ],
-            )
+            return [
+                target
+                for owner in classes
+                for target in sorted(
+                    self._resolver.self_dispatch_targets(owner, cs.PY_METHOD_INIT)
+                )
+            ]
         # A JS/TS `new X(...)` runs X's `constructor` method (leaf name
         # `constructor`, not Python's `__init__`); redirect the CALLS
         # edge there so an explicitly-declared constructor is reachable.
@@ -12767,15 +12823,12 @@ class CallProcessor:
             if ctx.language in cs.JS_TS_LANGUAGES
             else cs.PY_METHOD_INIT
         )
-        return self._each_constructor(
-            ctx,
-            [
-                (cs.NodeLabel.METHOD, init_qn)
-                for variant in classes
-                if (init_qn := f"{variant}{cs.SEPARATOR_DOT}{ctor_member}")
-                in self._resolver.function_registry
-            ],
-        )
+        return [
+            (cs.NodeLabel.METHOD, init_qn)
+            for variant in classes
+            if (init_qn := f"{variant}{cs.SEPARATOR_DOT}{ctor_member}")
+            in self._resolver.function_registry
+        ]
 
     def _each_constructor(
         self, ctx: _CallScanContext, ctors: list[tuple[str, str]]
@@ -14482,14 +14535,23 @@ class CallProcessor:
                 if (body := _decorated_class(node, boundary_types)) is not None:
                     stack.append(body)
                 continue
-            if node.type in _DICT_LIKE_COLLECTION_TYPES:
-                for pair in node.named_children:
-                    self._site_node = pair
-                    self._ingest_dict_entry_ref(node, pair, scope, language, opened)
-            elif node.type in _SEQUENCE_LIKE_COLLECTION_TYPES and node not in opened:
-                for element in node.named_children:
-                    self._emit_expanded_value_refs(element, scope, language, opened)
+            self._ingest_collection_refs(node, scope, language, opened)
             stack.extend(node.children)
+
+    def _ingest_collection_refs(
+        self,
+        node: Node,
+        scope: _RefEmitScope,
+        language: cs.SupportedLanguage | None,
+        opened: set[Node],
+    ) -> None:
+        if node.type in _DICT_LIKE_COLLECTION_TYPES:
+            for pair in node.named_children:
+                self._site_node = pair
+                self._ingest_dict_entry_ref(node, pair, scope, language, opened)
+        elif node.type in _SEQUENCE_LIKE_COLLECTION_TYPES and node not in opened:
+            for element in node.named_children:
+                self._emit_expanded_value_refs(element, scope, language, opened)
 
     def _ingest_dict_entry_ref(
         self,
@@ -16377,9 +16439,7 @@ class CallProcessor:
         resolved = self._callback_value_target(
             arg_node, arg_text, module_qn, class_context, language, resolved
         )
-        if resolved is None:
-            return
-        if go_base and not self._exact_go_function(resolved):
+        if resolved is None or (go_base and not self._exact_go_function(resolved)):
             return
         if self._js_unbound_collection_value(
             arg_node,
@@ -16390,19 +16450,15 @@ class CallProcessor:
         ):
             return
         if resolved[0] == cs.NodeLabel.CLASS:
-            if (
-                language == cs.SupportedLanguage.PYTHON
-                and self._python_class_argument_is_value(arg_node, module_qn, caller_qn)
-            ):
-                self._resolution = self._resolver.last_resolution
-                ensure_rel(
-                    source_spec,
-                    cs.RelationshipType.REFERENCES,
-                    (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, resolved[1]),
-                )
-                return
-            resolved = self._class_callback_target(
-                source_spec, resolved[1], rel_type, ensure_rel, module_qn, language
+            resolved = self._class_value_target(
+                arg_node,
+                source_spec,
+                resolved[1],
+                rel_type,
+                ensure_rel,
+                module_qn,
+                caller_qn,
+                language,
             )
         if resolved is None or not self._is_callable_node(*resolved):
             return
@@ -16591,6 +16647,33 @@ class CallProcessor:
                 == node
             )
         return target in cs.PY_CLASS_VALUE_CALLS
+
+    def _class_value_target(
+        self,
+        arg_node: Node,
+        source_spec: tuple[str, str, str],
+        class_qn: str,
+        rel_type: cs.RelationshipType,
+        ensure_rel,
+        module_qn: str,
+        caller_qn: str | None,
+        language: cs.SupportedLanguage | None,
+    ) -> tuple[str, str] | None:
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and self._python_class_argument_is_value(arg_node, module_qn, caller_qn)
+        ):
+            # A class handed over as a value is referenced, not constructed.
+            self._resolution = self._resolver.last_resolution
+            ensure_rel(
+                source_spec,
+                cs.RelationshipType.REFERENCES,
+                (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_qn),
+            )
+            return None
+        return self._class_callback_target(
+            source_spec, class_qn, rel_type, ensure_rel, module_qn, language
+        )
 
     def _class_callback_target(
         self,
@@ -17942,24 +18025,12 @@ class CallProcessor:
         # receiver x.p is a read; x.p += v reads and then writes (#2476).
         current = node
         while (parent := current.parent) is not None:
-            if parent.type == cs.TS_PY_DELETE_STATEMENT:
-                return (cs.PY_PROPERTY_DELETER,)
-            if parent.type == cs.TS_PY_AS_PATTERN_TARGET:
-                return (cs.PY_PROPERTY_SETTER,)
-            if parent.child_by_field_name(cs.TS_FIELD_LEFT) == current:
-                if parent.type == cs.TS_PY_AUGMENTED_ASSIGNMENT:
-                    return (cs.PY_PROPERTY_GETTER, cs.PY_PROPERTY_SETTER)
-                if parent.type in _PY_SETTER_STATEMENTS:
-                    if (
-                        parent.type == cs.TS_PY_ASSIGNMENT
-                        and parent.child_by_field_name(cs.TS_FIELD_RIGHT) is None
-                    ):
-                        return ()
-                    return (cs.PY_PROPERTY_SETTER,)
+            if (roles := _python_target_roles(parent, current)) is not None:
+                return roles
             if parent.type not in _PY_PROPERTY_TARGETS:
                 break
             current = parent
-        return (cs.PY_PROPERTY_GETTER,)
+        return _PY_READS
 
     @_site_scoped
     def _ingest_dart_accesses(
@@ -20749,6 +20820,8 @@ class CallProcessor:
                     ):
                         return None
                     return intro
+            if _js_expression_names_itself(scope, name):
+                return _JS_DECL_OPAQUE, None
             scope = scope.parent
         return None
 

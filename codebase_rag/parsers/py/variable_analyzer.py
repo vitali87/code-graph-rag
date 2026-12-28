@@ -1040,49 +1040,8 @@ class PythonVariableAnalyzerMixin(_VarBase):
             return
         annotation_node = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
         if annotation_node is not None:
-            # Through any `Annotated[T, ...]` to `T`, as the other annotation
-            # readers are (issue #2873).
-            annotation = annotation_text(annotation_node)
-            if annotation:
-                annotation = unquote_forward_refs(annotation)
-                # The shared normalizer accepts optional pipe unions, but not
-                # their typing.Union spelling.
-                if union := re.fullmatch(
-                    r"(?:typing\.)?Union\[([^,\[\]]+),\s*None\]", annotation
-                ):
-                    annotation = f"{union.group(1)} | None"
-            assigned_type = (
-                self._type_of_annotated_name(annotation, module_qn)
-                if annotation
-                else None
-            )
-            if element := self._container_element_type(
-                assigned_type or annotation, module_qn
-            ):
-                # Keep the marker intact. Only the element can name a project class.
-                item = self._get_project_class_qn(element, module_qn) or element
-                local_var_types[attr_name] = cs.PY_LIST_TYPE_FORMAT.format(element=item)
-                return
-            if (
-                assigned_type
-                and cs.SEPARATOR_DOT in assigned_type
-                and not self._get_project_class_qn(assigned_type, module_qn)
-            ):
-                # `models.Store` / `m.Store` names the class through the
-                # module's imports; the registry only knows `proj.models.Store`.
-                assigned_type = resolve_dotted_class(
-                    assigned_type,
-                    module_qn,
-                    self.import_processor,
-                    self.function_registry,
-                )
-            if assigned_type and self._get_project_class_qn(assigned_type, module_qn):
-                local_var_types[attr_name] = assigned_type
-            elif builtin := _builtin_annotation(annotation_node):
-                # `self.cache: dict = {}` is the builtin its annotation names,
-                # so `self.cache.get(k)` is `dict.get` (issue #2859, CodeRabbit
-                # on PR #2912).
-                local_var_types[attr_name] = builtin
+            if typed := self._annotated_attribute_type(annotation_node, module_qn):
+                local_var_types[attr_name] = typed
             else:
                 local_var_types.pop(attr_name, None)
             return
@@ -1117,6 +1076,49 @@ class PythonVariableAnalyzerMixin(_VarBase):
             attr=attr_name,
             type=assigned_type,
         )
+
+    def _annotated_attribute_type(
+        self, annotation_node: ASTNode, module_qn: str
+    ) -> str | None:
+        # Through any `Annotated[T, ...]` to `T`, as the other annotation
+        # readers are (issue #2873).
+        annotation = annotation_text(annotation_node)
+        if annotation:
+            annotation = unquote_forward_refs(annotation)
+            # The shared normalizer accepts optional pipe unions, but not
+            # their typing.Union spelling.
+            if union := re.fullmatch(
+                r"(?:typing\.)?Union\[([^,\[\]]+),\s*None\]", annotation
+            ):
+                annotation = f"{union.group(1)} | None"
+        assigned_type = (
+            self._type_of_annotated_name(annotation, module_qn) if annotation else None
+        )
+        if element := self._container_element_type(
+            assigned_type or annotation, module_qn
+        ):
+            # Keep the marker intact. Only the element can name a project class.
+            item = self._get_project_class_qn(element, module_qn) or element
+            return cs.PY_LIST_TYPE_FORMAT.format(element=item)
+        if (
+            assigned_type
+            and cs.SEPARATOR_DOT in assigned_type
+            and not self._get_project_class_qn(assigned_type, module_qn)
+        ):
+            # `models.Store` / `m.Store` names the class through the
+            # module's imports; the registry only knows `proj.models.Store`.
+            assigned_type = resolve_dotted_class(
+                assigned_type,
+                module_qn,
+                self.import_processor,
+                self.function_registry,
+            )
+        if assigned_type and self._get_project_class_qn(assigned_type, module_qn):
+            return assigned_type
+        # `self.cache: dict = {}` is the builtin its annotation names,
+        # so `self.cache.get(k)` is `dict.get` (issue #2859, CodeRabbit
+        # on PR #2912).
+        return _builtin_annotation(annotation_node)
 
     def _analyze_self_assignments(
         self, node: ASTNode, local_var_types: dict[str, str], module_qn: str

@@ -540,8 +540,15 @@ fn held_binding_name(holder: Node<'_>, value: Node<'_>, source: &[u8]) -> Option
     if !holds(holder, sx::FIELD_VALUE, value) {
         return None;
     }
+    // A JavaScript class field keeps its key under `property`; a TypeScript
+    // one and a declarator, under `name`.
+    let field = if holder.kind() == sx::FIELD_DEFINITION {
+        sx::FIELD_PROPERTY
+    } else {
+        sx::FIELD_NAME
+    };
     let name = holder
-        .child_by_field_name(sx::FIELD_NAME)
+        .child_by_field_name(field)
         .filter(|name| name.kind() == sx::IDENTIFIER || name.kind() == sx::PROPERTY_IDENTIFIER)?;
     Some(text(name, source))
 }
@@ -822,26 +829,15 @@ fn class_path<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Vec
     parts
 }
 
-/// `_resolve_method_name` for JS/TS: the `name` field's text, else the
-/// field or declarator an arrow or function expression is the value of.
+/// `_resolve_method_name` for JS/TS: the field or declarator an arrow or
+/// function expression is the value of, else the `name` field's text.
 fn member_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
-    if let Some(bound) = named_expression_binding(node, source, ancestry) {
-        return Some(bound);
-    }
-    if let Some(name) = node.child_by_field_name(sx::FIELD_NAME) {
-        return Some(text(name, source));
-    }
-    if node.kind() != sx::ARROW_FUNCTION && node.kind() != sx::FUNCTION_EXPRESSION {
-        return None;
-    }
-    let parent = node.parent()?;
-    if !holds(parent, sx::FIELD_VALUE, node) {
-        return None;
-    }
-    let name = parent
-        .child_by_field_name(sx::FIELD_NAME)
-        .filter(|name| name.kind() == sx::IDENTIFIER || name.kind() == sx::PROPERTY_IDENTIFIER)?;
-    Some(text(name, source))
+    named_expression_binding(node, source, ancestry)
+        .or_else(|| arrow_binding_name(node, source, ancestry))
+        .or_else(|| {
+            node.child_by_field_name(sx::FIELD_NAME)
+                .map(|name| text(name, source))
+        })
 }
 
 /// `callable_property`: a property declared with a function type, an
