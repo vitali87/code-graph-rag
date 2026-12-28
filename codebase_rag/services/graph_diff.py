@@ -20,7 +20,7 @@ import codec.schema_pb2 as pb
 
 from .. import constants as cs
 from .protobuf_service import ONEOF_FIELD_TO_LABEL
-from .provenance import MANIFEST_FILE, _coverage_from_nodes
+from .provenance import MANIFEST_FILE, _coverage_from_nodes, project_from_nodes
 
 type JsonDict = dict[str, Any]
 
@@ -421,6 +421,15 @@ def diff_indexes(
     excluded = _Capture((old.labels ^ new.labels) | gated_labels, excluded_rels)
     old_nodes = _load_indexes(old_dir, _NODE_FILES)
     new_nodes = _load_indexes(new_dir, _NODE_FILES)
+    # Older manifests lack the name. Use the actual project roots for both
+    # sides so a different prefix cannot turn the entire graph into churn.
+    old_project = project_from_nodes(n for idx in old_nodes for n in idx.nodes)
+    new_project = project_from_nodes(n for idx in new_nodes for n in idx.nodes)
+    if old_project and new_project and old_project != new_project:
+        raise DiffError(
+            f"Project mismatch. The old snapshot names {old_project!r} and the new one names {new_project!r}. "
+            "Run cgr index with the same --project-name for both snapshots."
+        )
     old_rel_indexes = _load_indexes(old_dir, _REL_FILES)
     new_rel_indexes = _load_indexes(new_dir, _REL_FILES)
     partial_labels = {

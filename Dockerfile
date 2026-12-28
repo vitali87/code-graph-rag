@@ -62,7 +62,7 @@ COPY --chmod=755 scripts/distrust_ca_roots.sh /usr/local/sbin/
 # The CA store as in the builder: the LLM clients verify TLS against it
 # through httpx2's truststore context, not certifi.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates ripgrep libssl3 zlib1g libzstd1 && \
+    apt-get install -y --no-install-recommends ca-certificates git ripgrep libssl3 zlib1g libzstd1 && \
     rm -rf /var/lib/apt/lists/* && \
     distrust_ca_roots.sh
 
@@ -89,6 +89,24 @@ case "$ARCH" in
 esac
 export LD_PRELOAD="$LIBDIR/libz.so.1:$LIBDIR/libzstd.so.1"
 exec code-graph-rag "$@"
+EOF
+
+# If Git is absent from the runtime image, each checkout silently gets its
+# directory name as the index prefix. Check the packaged command as appuser.
+RUN --network=none --mount=type=tmpfs,target=/tmp <<'EOF'
+set -eu
+export HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+git init -q /tmp/review
+git -C /tmp/review remote add origin https://example.org/team/catalog.git
+echo 'def answer(): return 42' > /tmp/review/app.py
+/app/entrypoint.sh index --repo-path /tmp/review -o /tmp/snapshot
+python - <<'PY'
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("/tmp/snapshot/manifest.json").read_bytes())
+assert manifest["project_name"] == "catalog", manifest["project_name"]
+PY
 EOF
 
 ENTRYPOINT ["/app/entrypoint.sh"]
