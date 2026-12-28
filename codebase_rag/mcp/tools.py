@@ -3125,18 +3125,19 @@ class MCPToolsRegistry:
 
     # --- deterministic graph queries (issue #1523) -------------------------------
 
-    async def _service_scope(
-        self, tool: cs.MCPToolName, project: str | None, run: object
+    @staticmethod
+    def _named_service(
+        tool: cs.MCPToolName, project: str | None, run: object
     ) -> str | None:
-        """The project of the service a read names, or the one it was given."""
+        """The service whose project a read asks for, if it names one."""
         service = (
             run.service if isinstance(run, _DeploymentRead) else _SERVICE_SCOPE.get()
         )
         if service is None or tool not in cs.MCP_SERVICE_SCOPED_TOOLS:
-            return project
+            return None
         if project is not None:
             raise DeploymentError("Choose one scope, service or project.")
-        return await _run_in_thread(self._service_project, service, tool)
+        return service
 
     async def _graph_query[T](
         self,
@@ -3166,7 +3167,11 @@ class MCPToolsRegistry:
                         )
                     }
                 try:
-                    project = await self._service_scope(tool, project, run)
+                    service = self._named_service(tool, project, run)
+                    if service is not None:
+                        project = await _run_in_thread(
+                            self._service_project, service, tool
+                        )
                 except DeploymentError as exc:
                     return {cs.DICT_KEY_ERROR: str(exc)}
                 # The workspace allow-list is checked FIRST and narrows only:
