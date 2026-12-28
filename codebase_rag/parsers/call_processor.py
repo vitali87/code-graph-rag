@@ -3606,6 +3606,28 @@ def _js_named_function(node: Node) -> tuple[str, Node] | None:
     return (text, value) if text else None
 
 
+def _lean_use_properties(
+    use: lean_calls.LeanUse, callee: lean_calls.LeanCallee
+) -> PropertyDict:
+    row, col = use.node.start_point
+    resolution = (
+        cs.EdgeResolution.EXACT if callee.exact else cs.EdgeResolution.HEURISTIC
+    )
+    properties: PropertyDict = {
+        cs.KEY_LINE: row + 1,
+        cs.KEY_COL: col,
+        cs.KEY_END_LINE: row + 1,
+        cs.KEY_END_COL: col + len(use.name.encode(cs.ENCODING_UTF8)),
+        cs.KEY_RESOLUTION: resolution,
+    }
+    if not callee.exact:
+        properties[cs.KEY_HEURISTIC_KIND] = cs.HeuristicKind.UNIMPORTED
+    if callee.arg_count is not None:
+        properties[cs.KEY_ARG_COUNT] = callee.arg_count
+        properties[cs.KEY_KWARG_NAMES] = []
+    return properties
+
+
 class CallProcessor:
     __slots__ = (
         "_generic_types",
@@ -3877,6 +3899,45 @@ class CallProcessor:
                     {**call.binding.properties(), cs.KEY_IMPLICIT: True},
                 )
 
+    def _at_site(self, properties: PropertyDict | None) -> PropertyDict | None:
+        """An edge's properties with those of the site being read."""
+        site = self._site_node
+        if site is None:
+            return properties
+        cached = self._site_cache
+        if cached is None or cached[0] is not site:
+            cached = (site, call_site_properties(site))
+            self._site_cache = cached
+        return {**cached[1], **properties} if properties else dict(cached[1])
+
+    def _is_dispatched(
+        self, caller: str, callee: str, properties: PropertyDict | None
+    ) -> bool:
+        """The generic callback pass can also find a C++ std::function
+        argument. Keep the pointer site's non-exact verdict there."""
+        if not properties or cs.KEY_VIA_PARAM not in properties:
+            return False
+        line, col = properties.get(cs.KEY_LINE), properties.get(cs.KEY_COL)
+        return (
+            isinstance(line, int)
+            and isinstance(col, int)
+            and (caller, callee, line, col) in self._pointer_calls.dispatched
+        )
+
+    def _add_evidence(self, properties: PropertyDict, target: str) -> None:
+        """Say what a guessed edge rests on."""
+        match = self._resolution
+        kind = cs.HeuristicKind.OTHER
+        if isinstance(match, NameMatch) and match.target == target:
+            properties[cs.KEY_CANDIDATES] = match.candidates
+            single = match.candidates == 1
+            kind = cs.HeuristicKind.UNIQUE_NAME if single else cs.HeuristicKind.RANKED
+        elif isinstance(match, NameMatch):
+            kind = cs.HeuristicKind.REDIRECTED
+        elif isinstance(match, cs.HeuristicKind):
+            kind = match
+        properties[cs.KEY_HEURISTIC_KIND] = kind
+
     def _emit_rel(
         self,
         from_spec: tuple[str, str, str],
@@ -3893,41 +3954,14 @@ class CallProcessor:
         # was an edge type the schema does not have (issue #2394).
         if rel_type == cs.RelationshipType.CALLS and to_spec[0] == cs.NodeLabel.CLASS:
             rel_type = cs.RelationshipType.INSTANTIATES
-        site = self._site_node
-        if site is not None:
-            cached = self._site_cache
-            if cached is None or cached[0] is not site:
-                cached = (site, call_site_properties(site))
-                self._site_cache = cached
-            properties = {**cached[1], **properties} if properties else dict(cached[1])
-        # The generic callback pass can also find a C++ std::function
-        # argument. Keep the pointer site's non-exact verdict there.
-        if (
-            properties
-            and cs.KEY_VIA_PARAM in properties
-            and isinstance(line := properties.get(cs.KEY_LINE), int)
-            and isinstance(col := properties.get(cs.KEY_COL), int)
-            and (from_spec[2], to_spec[2], line, col) in self._pointer_calls.dispatched
-        ):
+        properties = self._at_site(properties)
+        if self._is_dispatched(from_spec[2], to_spec[2], properties):
             return
         if rel_type in cs.RESOLUTION_RELATIONSHIPS:
             label = resolution_label(self._resolution)
             properties = {**(properties or {}), cs.KEY_RESOLUTION: label}
             if label == cs.EdgeResolution.HEURISTIC:
-                match = self._resolution
-                if isinstance(match, NameMatch) and match.target == to_spec[2]:
-                    properties[cs.KEY_CANDIDATES] = match.candidates
-                    properties[cs.KEY_HEURISTIC_KIND] = (
-                        cs.HeuristicKind.UNIQUE_NAME
-                        if match.candidates == 1
-                        else cs.HeuristicKind.RANKED
-                    )
-                elif isinstance(match, NameMatch):
-                    properties[cs.KEY_HEURISTIC_KIND] = cs.HeuristicKind.REDIRECTED
-                elif isinstance(match, cs.HeuristicKind):
-                    properties[cs.KEY_HEURISTIC_KIND] = match
-                else:
-                    properties[cs.KEY_HEURISTIC_KIND] = cs.HeuristicKind.OTHER
+                self._add_evidence(properties, to_spec[2])
         if properties:
             self.ingestor.ensure_relationship_batch(
                 from_spec, rel_type, to_spec, properties=properties
@@ -4753,28 +4787,11 @@ class CallProcessor:
             kind = registry.get(callee.qualified_name)
             if kind is None:
                 continue
-            row, col = use.node.start_point
-            properties: PropertyDict = {
-                cs.KEY_LINE: row + 1,
-                cs.KEY_COL: col,
-                cs.KEY_END_LINE: row + 1,
-                cs.KEY_END_COL: col + len(use.name.encode(cs.ENCODING_UTF8)),
-                cs.KEY_RESOLUTION: (
-                    cs.EdgeResolution.EXACT
-                    if callee.exact
-                    else cs.EdgeResolution.HEURISTIC
-                ),
-            }
-            if not callee.exact:
-                properties[cs.KEY_HEURISTIC_KIND] = cs.HeuristicKind.UNIMPORTED
-            if callee.arg_count is not None:
-                properties[cs.KEY_ARG_COUNT] = callee.arg_count
-                properties[cs.KEY_KWARG_NAMES] = []
             self.ingestor.ensure_relationship_batch(
                 caller_spec,
                 cs.RelationshipType.CALLS,
                 (kind.value, cs.KEY_QUALIFIED_NAME, callee.qualified_name),
-                properties=properties,
+                properties=_lean_use_properties(use, callee),
             )
 
     @staticmethod

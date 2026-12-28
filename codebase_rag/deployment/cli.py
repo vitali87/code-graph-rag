@@ -97,7 +97,9 @@ def unused(
 ) -> None:
     if secret and dockerfile:
         raise click.UsageError(_ONE_KIND)
-    kind = Kind.SECRET if secret else Kind.DOCKERFILE if dockerfile else None
+    kind = Kind.SECRET if secret else None
+    if dockerfile:
+        kind = Kind.DOCKERFILE
     rows = _query(
         project, repo_path, lambda view: view.definitions(unused=True, kind=kind)
     )

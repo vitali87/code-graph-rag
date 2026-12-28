@@ -29,6 +29,7 @@ from .py_common import (
     bindings,
     boolean,
     django_table,
+    entry,
     field,
     keyword,
     last,
@@ -101,61 +102,66 @@ def _declaration(facts: Facts, call: ast.Call) -> Change | None:
     )
 
 
-def _model(node: ast.ClassDef, facts: Facts, bases: set[str]) -> Model | None:
-    values = dict(bindings(node.body))
-    parents = {last(base) for base in node.bases}
-    django = "Model" in parents
-    table = literal(values.get("__tablename__"))
-    origin = SourceKind.ORM
-    schema = ""
-    attrs: list[Attribute] = []
+def _meta(node: ast.ClassDef) -> dict[str, Expression]:
+    """The options a Django model declares in its `Meta`."""
+    options: dict[str, Expression] = {}
     for part in node.body:
-        if isinstance(part, ast.ClassDef) and part.name == "Meta" and django:
-            meta = dict(bindings(part.body))
-            table = literal(meta.get("db_table")) or table
-            if boolean(meta.get("abstract")):
-                return None
+        if isinstance(part, ast.ClassDef) and part.name == "Meta":
+            options.update(bindings(part.body))
+    return options
+
+
+def _mapped_attribute(path: str, name: str, annotation: ast.expr) -> Attribute | None:
+    """`name: Mapped[str]` declares a column without a value."""
+    kind, nullable = mapped_type(annotation)
+    if not kind:
+        return None
+    where = Site(path, annotation.lineno, annotation.col_offset)
+    return Attribute(name, Column(name, where, kind, nullable))
+
+
+def _attributes(
+    node: ast.ClassDef, values: dict[str, Expression], path: str
+) -> Iterator[Attribute]:
     annotations = {
         part.target.id: part.annotation
         for part in node.body
         if isinstance(part, ast.AnnAssign) and isinstance(part.target, ast.Name)
     }
     for name, value in values.items():
-        if name == "__table_args__" and isinstance(value, ast.Dict):
-            for key, val in zip(value.keys, value.values, strict=True):
-                if literal(key) == "schema":
-                    schema = literal(val)
         annotation = annotations.get(name)
-        if value is None and annotation is not None:
-            kind, nullable = mapped_type(annotation)
-            if kind:
-                attrs.append(
-                    Attribute(
-                        name,
-                        Column(
-                            name,
-                            Site(facts.path, annotation.lineno, annotation.col_offset),
-                            kind,
-                            nullable,
-                        ),
-                    )
-                )
-        if not isinstance(value, ast.Call):
-            continue
-        if name == "__table__" and last(value) == "Table":
-            if decl := _declaration(facts, value):
-                table = decl.table
-                attrs.extend(Attribute(col.name, col) for col in decl.columns)
-        elif attr := field(facts.path, value, name, annotation):
-            attrs.append(attr)
-    if not table:
-        if django:
-            table = django_table(app_label(facts.path), node.name)
-        elif parents & bases and attrs:
-            table = node.name.lower()
-            origin = SourceKind.INFERRED
-        else:
+        attr = None
+        if isinstance(value, ast.Call):
+            attr = field(path, value, name, annotation)
+        elif value is None and annotation is not None:
+            attr = _mapped_attribute(path, name, annotation)
+        if attr:
+            yield attr
+
+
+def _model(node: ast.ClassDef, facts: Facts, bases: set[str]) -> Model | None:
+    values = dict(bindings(node.body))
+    parents = {last(base) for base in node.bases}
+    django = "Model" in parents
+    meta = _meta(node) if django else {}
+    if boolean(meta.get("abstract")):
+        return None
+    table = literal(meta.get("db_table")) or literal(values.get("__tablename__"))
+    schema = entry(values.get("__table_args__"), "schema")
+    attrs = list(_attributes(node, values, facts.path))
+    declared = values.get("__table__")
+    if isinstance(declared, ast.Call) and last(declared) == "Table":
+        if decl := _declaration(facts, declared):
+            table = decl.table
+            attrs.extend(Attribute(col.name, col) for col in decl.columns)
+    origin = SourceKind.ORM
+    if not table and django:
+        table = django_table(app_label(facts.path), node.name)
+    elif not table:
+        if not parents & bases or not attrs:
             return None
+        table = node.name.lower()
+        origin = SourceKind.INFERRED
     return Model(
         node.name,
         table_name(table, schema),
@@ -215,19 +221,26 @@ _CHAIN = frozenset(
 )
 
 
+def _managed(value: Expression) -> str:
+    """The class whose `as_manager()` a model takes as its manager."""
+    if (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Attribute)
+        and value.func.attr == "as_manager"
+        and isinstance(value.func.value, ast.Name)
+    ):
+        return value.func.value.id
+    return ""
+
+
 def _querysets(tree: ast.Module, models: set[str]) -> dict[str, str]:
     """An as_manager() class can be shared by several models. Never guess which."""
     mapped: dict[str, set[str]] = {}
     for item in tree.body:
         if isinstance(item, ast.ClassDef) and item.name in models:
             for _, value in bindings(item.body):
-                if (
-                    isinstance(value, ast.Call)
-                    and isinstance(value.func, ast.Attribute)
-                    and value.func.attr == "as_manager"
-                ):
-                    if isinstance(value.func.value, ast.Name):
-                        mapped.setdefault(value.func.value.id, set()).add(item.name)
+                if owner := _managed(value):
+                    mapped.setdefault(owner, set()).add(item.name)
     return {
         name: next(iter(owners)) for name, owners in mapped.items() if len(owners) == 1
     }
@@ -359,54 +372,82 @@ class _Queries(ast.NodeVisitor):
         )
         self.generic_visit(node)
 
+    def _sql_call(self, node: ast.Call) -> None:
+        sql = _literal_sql(
+            argument(node, 0, "sql") or keyword(node, "query"), self.strings
+        )
+        where = Site(self.facts.path, node.lineno, node.col_offset)
+        parameterized = (
+            len(node.args) == 2
+            and not node.keywords
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[1], (ast.List, ast.Tuple))
+            and len(node.args[1].elts) == 1
+        )
+        self.facts.accesses.update(
+            self.sql.accesses(sql, where, parameterized=parameterized)
+        )
+
+    def _connection(self, node: ast.Call) -> None:
+        value = literal(
+            argument(node, 0, "dsn")
+            or keyword(node, "url")
+            or keyword(node, "database")
+        )
+        if value and (db := static_database_id(value)):
+            self.facts.database_ids.add(db)
+
+    def _keywords(self, model: str, node: ast.Call, write: bool) -> None:
+        """Use the fields a call names: `filter(owner__name="x")` reads `owner`."""
+        for kw in node.keywords:
+            if kw.arg:
+                self._use(model, kw.arg.split("__", 1)[0], node, write)
+
+    def _model_call(self, node: ast.Call, name: str, receiver: ast.expr) -> None:
+        model = self._receiver(receiver)
+        if name in _READ_FIELDS | _WRITE_FIELDS:
+            if self.chain and _chain(receiver, self.chain):
+                model = self.querysets[self.owner]
+            self._keywords(model, node, name in _WRITE_FIELDS)
+            for arg in node.args:
+                self._use(model, literal(arg).lstrip("-"), node)
+        elif name == "save":
+            selection = keyword(node, "update_fields")
+            for member in _members(selection) if selection else [WILDCARD]:
+                self._use(model, member, node, True)
+        elif name in ("add", "merge") and node.args:
+            self._use(self._receiver(node.args[0]), WILDCARD, node, True)
+
     def visit_Call(self, node: ast.Call) -> None:
         name = last(node)
         if name in _SQL_SINKS:
-            sql = _literal_sql(
-                argument(node, 0, "sql") or keyword(node, "query"), self.strings
-            )
-            where = Site(self.facts.path, node.lineno, node.col_offset)
-            parameterized = (
-                len(node.args) == 2
-                and not node.keywords
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[1], (ast.List, ast.Tuple))
-                and len(node.args[1].elts) == 1
-            )
-            self.facts.accesses.update(
-                self.sql.accesses(sql, where, parameterized=parameterized)
-            )
+            self._sql_call(node)
         elif name in _CONNECTIONS:
-            value = literal(
-                argument(node, 0, "dsn")
-                or keyword(node, "url")
-                or keyword(node, "database")
-            )
-            if value and (db := static_database_id(value)):
-                self.facts.database_ids.add(db)
+            self._connection(node)
         if isinstance(node.func, ast.Attribute):
-            model = self._receiver(node.func.value)
-            if name in _READ_FIELDS | _WRITE_FIELDS:
-                if self.chain and _chain(node.func.value, self.chain):
-                    model = self.querysets[self.owner]
-                for kw in node.keywords:
-                    if kw.arg:
-                        self._use(
-                            model, kw.arg.split("__", 1)[0], node, name in _WRITE_FIELDS
-                        )
-                for arg in node.args:
-                    self._use(model, literal(arg).lstrip("-"), node)
-            elif name == "save":
-                selection = keyword(node, "update_fields")
-                for member in _members(selection) if selection else [WILDCARD]:
-                    self._use(model, member, node, True)
-            elif name in ("add", "merge") and node.args:
-                self._use(self._receiver(node.args[0]), WILDCARD, node, True)
+            self._model_call(node, name, node.func.value)
         if name[:1].isupper():
+            model = self.types.get(name, name)
             for kw in node.keywords:
-                if kw.arg:
-                    self._use(self.types.get(name, name), kw.arg, node, True)
+                self._use(model, kw.arg or "", node, True)
         self.generic_visit(node)
+
+
+def _declarations(tree: ast.Module, facts: Facts) -> None:
+    """The tables and the models a module declares."""
+    bases = {"Base", "DeclarativeBase"}
+    for name, value in bindings(tree.body):
+        if not isinstance(value, ast.Call):
+            continue
+        if last(value) == "declarative_base":
+            bases.add(name)
+        elif last(value) == "Table" and (decl := _declaration(facts, value)):
+            facts.changes.append(decl)
+    for node in (stmt for stmt in tree.body if isinstance(stmt, ast.ClassDef)):
+        if "DeclarativeBase" in map(last, node.bases):
+            bases.add(node.name)
+        if model := _model(node, facts, bases):
+            facts.models.append(model)
 
 
 def read_python(source: bytes, facts: Facts, sql: SQLReader) -> None:
@@ -420,22 +461,9 @@ def read_python(source: bytes, facts: Facts, sql: SQLReader) -> None:
         migrations(tree, facts, sql)
         if facts.changes or facts.revision:
             return
-    bases = {"Base", "DeclarativeBase"}
-    for name, value in bindings(tree.body):
-        if isinstance(value, ast.Call):
-            if last(value) == "declarative_base":
-                bases.add(name)
-            elif last(value) == "Table" and (decl := _declaration(facts, value)):
-                facts.changes.append(decl)
-    for stmt in tree.body:
-        if isinstance(stmt, ast.ClassDef):
-            if any(last(base) == "DeclarativeBase" for base in stmt.bases):
-                bases.add(stmt.name)
-            if model := _model(stmt, facts, bases):
-                facts.models.append(model)
+    _declarations(tree, facts)
+    querysets = _querysets(tree, {model.name for model in facts.models})
     try:
-        _Queries(facts, sql, _querysets(tree, {m.name for m in facts.models})).visit(
-            tree
-        )
+        _Queries(facts, sql, querysets).visit(tree)
     except RecursionError:
         return

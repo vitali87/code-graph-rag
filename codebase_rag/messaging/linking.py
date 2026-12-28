@@ -167,9 +167,9 @@ def _queue(topic: Topic) -> Topic:
     region, china, account, name = match.groups()
     if bool(china) != region.startswith("cn-"):
         return topic
-    partition = (
-        "aws-cn" if china else "aws-us-gov" if region.startswith("us-gov-") else "aws"
-    )
+    partition = "aws-cn" if china else "aws"
+    if region.startswith("us-gov-"):
+        partition = "aws-us-gov"
     return Topic(Broker.SQS, f"arn:{partition}:sqs:{region}:{account}:{name}")
 
 

@@ -19,13 +19,17 @@ _GORM_COLUMN = re.compile(r"(?:^|;)column:([^;]+)")
 _GORM_TAG = re.compile(r'\bgorm:"([^"]+)"')
 _GO_TABLE = re.compile(r"func\s*\(\s*(?:\w+\s+)?\*?(\w+)\s*\)\s*TableName\s*\(")
 _DB_SET = re.compile(r"\bDbSet\s*<\s*(\w+)\s*>\s+(\w+)")
-_TO_TABLE = re.compile(
-    r'\bEntity\s*<\s*(\w+)\s*>\s*\(\s*\)\s*\.\s*ToTable\s*\(\s*"([^"]+)"'
-)
+_ENTITY = re.compile(r"\bEntity\s*<\s*(\w+)\s*>\s*\(\s*\)")
+_TO_TABLE = re.compile(r'\s*\.\s*ToTable\s*\(\s*"([^"]+)"')
 _NAME = re.compile(r'\b(?:name|Name)\s*[:=]\s*["\x27]([^"\x27]+)')
 _SCHEMA = re.compile(r'\b(?:schema|Schema)\s*[:=]\s*["\x27]([^"\x27]+)')
 _ARGUMENT = re.compile(r'\(\s*["\x27]([^"\x27]+)')
 _ANNOTATION_NAME = re.compile(r"@?(?:\w+\.)*(\w+)")
+_NO_COLUMN = frozenset({"Transient", "NotMapped", "OneToMany", "ManyToMany"})
+_LINKS = frozenset({"OneToOne", "ManyToOne"})
+_TYPEORM_COLUMNS = frozenset({"Column", "PrimaryColumn", "PrimaryGeneratedColumn"})
+_PRIMARY = frozenset({"PrimaryColumn", "PrimaryGeneratedColumn", "Id", "Key"})
+_REQUIRED = re.compile(r"\bnullable\s*[:=]\s*false\b")
 _TYPESCRIPT = (SupportedLanguage.JS, SupportedLanguage.TS, SupportedLanguage.TSX)
 
 
@@ -56,60 +60,48 @@ def _mapped(annotation: str, positional: bool = False) -> str:
     return ""
 
 
+def _is_column(field: Node, attrs: dict[str, str], language: str) -> bool:
+    """Whether a field of a model class has a column of its own."""
+    if field.type not in _DECLARATIONS or attrs.keys() & _NO_COLUMN:
+        return False
+    if attrs.keys() & _LINKS and not _mapped(attrs.get("JoinColumn", "")):
+        return False
+    if "static" in text(child(field, "modifier")).split():
+        return False
+    if re.search(r"\b(?:static|transient)\b", text(child(field, "modifiers"))):
+        return False
+    return language not in _TYPESCRIPT or bool(attrs.keys() & _TYPEORM_COLUMNS)
+
+
+def _declared_columns(
+    field: Node, attrs: dict[str, str], facts: Facts
+) -> Iterator[Attribute]:
+    """The column of each variable that a field declares."""
+    join = attrs.get("JoinColumn", "")
+    annotation = join or attrs.get("Column", "") or attrs.get("PrimaryColumn", "")
+    declared = text(field.child_by_field_name("type")).strip(": ?")
+    kind = "" if join else data_type(declared)
+    column = _mapped(annotation, facts.language == SupportedLanguage.CSHARP)
+    primary = bool(attrs.keys() & _PRIMARY)
+    required = primary or "Required" in attrs or bool(_REQUIRED.search(annotation))
+    nullable = False if required else None
+    guessed = facts.language == SupportedLanguage.JAVA and not column
+    variables = [n for n in field.named_children if n.type == "variable_declarator"]
+    for decl in variables or [field]:
+        if name := text(decl.child_by_field_name("name")):
+            where = site(facts.path, decl)
+            yield Attribute(
+                name,
+                Column(column or name, where, kind, nullable, primary),
+                _snake(name) if guessed else "",
+            )
+
+
 def _class_fields(body: Node, facts: Facts) -> Iterator[Attribute]:
     for field in body.named_children:
-        if field.type not in _DECLARATIONS:
-            continue
         attrs = _annotations(field)
-        if attrs.keys() & {"Transient", "NotMapped", "OneToMany", "ManyToMany"}:
-            continue
-        join = attrs.get("JoinColumn", "")
-        if attrs.keys() & {"OneToOne", "ManyToOne"} and not _mapped(join):
-            continue
-        if (
-            child(field, "modifier")
-            and "static" in text(child(field, "modifier")).split()
-        ):
-            continue
-        if modifiers := child(field, "modifiers"):
-            if re.search(r"\b(?:static|transient)\b", text(modifiers)):
-                continue
-        if facts.language in _TYPESCRIPT and not set(attrs).intersection(
-            ("Column", "PrimaryColumn", "PrimaryGeneratedColumn")
-        ):
-            continue
-        typ = data_type(text(field.child_by_field_name("type")).strip(": ?"))
-        annotation = join or attrs.get("Column", "") or attrs.get("PrimaryColumn", "")
-        if join:
-            typ = ""
-        column = _mapped(annotation, facts.language == SupportedLanguage.CSHARP)
-        primary = bool(
-            set(attrs).intersection(
-                ("PrimaryColumn", "PrimaryGeneratedColumn", "Id", "Key")
-            )
-        )
-        nullable = (
-            False
-            if primary
-            or "Required" in attrs
-            or re.search(r"\bnullable\s*[:=]\s*false\b", annotation)
-            else None
-        )
-        declarators = [
-            n for n in field.named_children if n.type == "variable_declarator"
-        ] or [field]
-        for decl in declarators:
-            name = text(decl.child_by_field_name("name"))
-            if name:
-                yield Attribute(
-                    name,
-                    Column(
-                        column or name, site(facts.path, decl), typ, nullable, primary
-                    ),
-                    _snake(name)
-                    if facts.language == SupportedLanguage.JAVA and not column
-                    else "",
-                )
+        if _is_column(field, attrs, facts.language):
+            yield from _declared_columns(field, attrs, facts)
 
 
 def _class(node: Node, facts: Facts) -> None:
@@ -142,6 +134,24 @@ def _snake(name: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
 
 
+def _go_field(field: Node, tag: str, path: str) -> Attribute | None:
+    """The column of an exported field, as its `gorm` tag declares it."""
+    member = text(field.child_by_field_name("name"))
+    if tag.startswith("-") or not member[:1].isupper():
+        return None
+    mapped = _GORM_COLUMN.search(tag)
+    declared = text(field.child_by_field_name("type")).lstrip("*")
+    primary = member == "ID" or "primarykey" in tag.lower()
+    column = Column(
+        mapped[1] if mapped else _snake(member),
+        site(path, field),
+        data_type(declared),
+        False if primary or "not null" in tag.lower() else None,
+        primary,
+    )
+    return Attribute(member, column)
+
+
 def _struct(node: Node, facts: Facts) -> None:
     struct = node.child_by_field_name("type")
     if not struct or struct.type != "struct_type":
@@ -150,30 +160,11 @@ def _struct(node: Node, facts: Facts) -> None:
     attrs: list[Attribute] = []
     tagged = False
     for field in walk(struct):
-        if field.type != "field_declaration":
-            continue
-        tag = _GORM_TAG.search(text(field.child_by_field_name("tag")))
-        tagged |= bool(tag)
-        if tag and tag[1].startswith("-"):
-            continue
-        member = text(field.child_by_field_name("name"))
-        if not member or not member[0].isupper():
-            continue
-        mapped = _GORM_COLUMN.search(tag[1]) if tag else None
-        typ = text(field.child_by_field_name("type")).lstrip("*")
-        primary = member == "ID" or bool(tag and "primarykey" in tag[1].lower())
-        attrs.append(
-            Attribute(
-                member,
-                Column(
-                    mapped[1] if mapped else _snake(member),
-                    site(facts.path, field),
-                    data_type(typ),
-                    False if primary or tag and "not null" in tag[1].lower() else None,
-                    primary,
-                ),
-            )
-        )
+        if field.type == "field_declaration":
+            tag = _GORM_TAG.search(text(field.child_by_field_name("tag")))
+            tagged |= bool(tag)
+            if attr := _go_field(field, tag[1] if tag else "", facts.path):
+                attrs.append(attr)
     model = Model(
         name,
         table_name(_snake(name) + "s"),
@@ -187,34 +178,43 @@ def _struct(node: Node, facts: Facts) -> None:
         facts.default_models.add(name)
 
 
+def _go_declaration(node: Node, facts: Facts) -> None:
+    if node.type == "type_spec":
+        _struct(node, facts)
+    elif (
+        node.type == "method_declaration"
+        and text(node.child_by_field_name("name")) == "TableName"
+    ):
+        owner = _GO_TABLE.match(text(node))
+        values = [
+            n
+            for n in walk(node)
+            if n.type in ("interpreted_string_literal", "raw_string_literal")
+        ]
+        if owner and len(values) == 1:
+            facts.bindings[owner[1]] = table_name(text(values[0])[1:-1])
+
+
+def _csharp_declaration(node: Node, facts: Facts) -> None:
+    if node.type == "property_declaration":
+        if prop := _DB_SET.search(text(node)):
+            facts.bindings.setdefault(prop[1], table_name(prop[2]))
+    elif node.type == "invocation_expression":
+        source = text(node)
+        for entity in _ENTITY.finditer(source):
+            if table := _TO_TABLE.match(source, entity.end()):
+                facts.bindings[entity[1]] = table_name(table[1])
+                return
+
+
 def declarations(root: Node, facts: Facts) -> None:
     for node in walk(root):
         if node.type == "class_declaration":
             _class(node, facts)
         elif facts.language == SupportedLanguage.GO:
-            if node.type == "type_spec":
-                _struct(node, facts)
-            elif (
-                node.type == "method_declaration"
-                and text(node.child_by_field_name("name")) == "TableName"
-            ):
-                owner = _GO_TABLE.match(text(node))
-                values = [
-                    n
-                    for n in walk(node)
-                    if n.type in ("interpreted_string_literal", "raw_string_literal")
-                ]
-                if owner and len(values) == 1:
-                    facts.bindings[owner[1]] = table_name(text(values[0])[1:-1])
+            _go_declaration(node, facts)
         elif facts.language == SupportedLanguage.CSHARP:
-            if node.type == "property_declaration" and (
-                prop := _DB_SET.search(text(node))
-            ):
-                facts.bindings.setdefault(prop[1], table_name(prop[2]))
-            if node.type == "invocation_expression" and (
-                fluent := _TO_TABLE.search(text(node))
-            ):
-                facts.bindings[fluent[1]] = table_name(fluent[2])
+            _csharp_declaration(node, facts)
 
 
 def bind_external_names(files: Sequence[Facts]) -> None:

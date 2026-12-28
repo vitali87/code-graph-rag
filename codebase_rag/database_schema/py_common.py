@@ -5,11 +5,14 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator
 from pathlib import PurePosixPath
+from typing import NamedTuple
 
 from .facts import Attribute, Column, Site, data_type
 
 type Function = ast.FunctionDef | ast.AsyncFunctionDef
 type Expression = ast.expr | None
+
+_DJANGO_LINKS = ("ForeignKey", "OneToOneField")
 
 
 def literal(node: Expression) -> str:
@@ -32,6 +35,16 @@ def keyword(call: ast.Call, name: str) -> Expression:
 
 def argument(call: ast.Call, index: int, key: str) -> Expression:
     return call.args[index] if index < len(call.args) else keyword(call, key)
+
+
+def entry(node: Expression, key: str) -> str:
+    """The text a literal dictionary holds under a key."""
+    if not isinstance(node, ast.Dict):
+        return ""
+    found = [
+        v for k, v in zip(node.keys, node.values, strict=True) if literal(k) == key
+    ]
+    return literal(found[-1]) if found else ""
 
 
 def boolean(node: Expression) -> bool | None:
@@ -74,39 +87,53 @@ def mapped_type(annotation: Expression) -> tuple[str, bool | None]:
     return data_type(last(inner)), False
 
 
+class _Declared(NamedTuple):
+    """What a call says of the column it declares."""
+
+    name: str
+    kind: str
+    nullable: bool | None
+
+
+def _sqlalchemy_column(call: ast.Call, annotation: Expression) -> _Declared:
+    name = literal(argument(call, 0, "name")) or literal(keyword(call, "name"))
+    index = 1 if call.args and literal(call.args[0]) else 0
+    inferred, optional = mapped_type(annotation)
+    kind = last(argument(call, index, "type_")) or inferred
+    nullable = boolean(keyword(call, "nullable"))
+    return _Declared(
+        name,
+        "" if kind == "ForeignKey" else kind,
+        optional if nullable is None else nullable,
+    )
+
+
+def _django_column(call: ast.Call, name: str, kind: str) -> _Declared:
+    column = literal(keyword(call, "db_column"))
+    nullable = boolean(keyword(call, "null")) or False
+    if kind in _DJANGO_LINKS:
+        return _Declared(column or f"{name}_id", "", nullable)
+    return _Declared(column, kind, nullable)
+
+
 def field(
     path: str, call: ast.Call, name: str = "", annotation: Expression = None
 ) -> Attribute | None:
-    where = Site(path, call.lineno, call.col_offset)
-    primary = boolean(keyword(call, "primary_key"))
     kind = last(call)
     if kind in ("Column", "mapped_column"):
-        db_name = literal(argument(call, 0, "name")) or literal(keyword(call, "name"))
-        index = 1 if call.args and literal(call.args[0]) else 0
-        declared = last(argument(call, index, "type_"))
-        inferred, optional = mapped_type(annotation)
-        declared = declared or inferred
-        nullable = boolean(keyword(call, "nullable"))
-        if nullable is None:
-            nullable = optional
-        if declared == "ForeignKey":
-            declared = ""
-    elif kind.endswith("Field") or kind in ("ForeignKey", "OneToOneField"):
-        db_name = literal(keyword(call, "db_column"))
-        declared = kind
-        if kind in ("ForeignKey", "OneToOneField"):
-            db_name = db_name or name + "_id"
-            declared = ""
-        nullable = boolean(keyword(call, "null")) or False
+        declared = _sqlalchemy_column(call, annotation)
+    elif kind.endswith("Field") or kind in _DJANGO_LINKS:
+        declared = _django_column(call, name, kind)
     else:
         return None
-    if not (db_name or name):
+    if not (declared.name or name):
         return None
+    primary = boolean(keyword(call, "primary_key"))
     column = Column(
-        db_name or name,
-        where,
-        data_type(declared),
-        False if primary else nullable,
+        declared.name or name,
+        Site(path, call.lineno, call.col_offset),
+        data_type(declared.kind),
+        False if primary else declared.nullable,
         primary,
     )
-    return Attribute(name or db_name, column)
+    return Attribute(name or declared.name, column)

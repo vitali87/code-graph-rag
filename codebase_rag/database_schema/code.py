@@ -261,6 +261,32 @@ def _members(node: Node, types: dict[str, str], facts: Facts) -> None:
     facts.members.add(MemberUse(model, text(member), site(facts.path, node), write))
 
 
+def _argument(call: Call, index: int, constants: dict[str, str]) -> str:
+    """The text of an argument, or nothing where it isn't known."""
+    if index >= len(call.args):
+        return ""
+    return string_value(call.args[index], constants) or ""
+
+
+def _connection(call: Call, facts: Facts, constants: dict[str, str]) -> None:
+    """Note the database that a literal connection string names."""
+    if call.name not in _CONNECT:
+        return
+    opens = call.name == "Open" and call.receiver in ("sql", "sqlx")
+    value = _argument(call, 1 if opens else 0, constants)
+    if value and DYNAMIC not in value and (db := static_database_id(value)):
+        facts.database_ids.add(db)
+
+
+def _binds_one_value(call: Call) -> bool:
+    if call.name.endswith("Context") or len(call.args) != 2:
+        return False
+    sql, bound = call.args
+    if sql.type not in _STRINGS:
+        return False
+    return bound.type != "array" or len(bound.named_children) == 1
+
+
 def _query(
     call: Call,
     node: Node,
@@ -268,23 +294,12 @@ def _query(
     reader: SQLReader,
     constants: dict[str, str],
 ) -> None:
-    if not call.args:
-        return
     methods = IO_LEAN_HANDLE_METHODS.get(SupportedLanguage(facts.language), {}).get(
         ResourceKind.DATABASE, {}
     )
-    if call.name in _CONNECT:
-        index = 1 if call.name == "Open" and call.receiver in ("sql", "sqlx") else 0
-        if index < len(call.args):
-            value = string_value(call.args[index], constants)
-            if value and DYNAMIC not in value and (db := static_database_id(value)):
-                facts.database_ids.add(db)
     if call.name not in methods and call.name not in _QUERY_METHODS:
         return
-    index = 1 if call.name.endswith("Context") else 0
-    if index >= len(call.args):
-        return
-    sql = string_value(call.args[index], constants)
+    sql = _argument(call, 1 if call.name.endswith("Context") else 0, constants)
     if not sql:
         return
     where = site(facts.path, node)
@@ -294,13 +309,16 @@ def _query(
         for change in reader.changes(sql, facts.path):
             facts.changes.append(change._replace(site=where))
     else:
-        parameterized = (
-            index == 0
-            and len(call.args) == 2
-            and call.args[0].type in _STRINGS
-            and (call.args[1].type != "array" or len(call.args[1].named_children) == 1)
-        )
-        facts.accesses.update(reader.accesses(sql, where, parameterized=parameterized))
+        accesses = reader.accesses(sql, where, parameterized=_binds_one_value(call))
+        facts.accesses.update(accesses)
+
+
+def _accessor(call: Call, node: Node, model: str | None, facts: Facts) -> None:
+    """`user.getName()` reads the field `name` of its model."""
+    if model and re.fullmatch(r"(?:get|set)[A-Z]\w*", call.name):
+        field = call.name[3].lower() + call.name[4:]
+        write = call.name.startswith("set")
+        facts.members.add(MemberUse(model, field, site(facts.path, node), write))
 
 
 _INTERESTING = _CALLS | _ACCESS | _PARAMS | {"variable_declarator", "var_spec"}
@@ -328,16 +346,7 @@ def read_code(
         if node.type in _ACCESS:
             _members(node, types, facts)
         if call := call_info(node):
-            model = types.get(call.receiver)
-            if model and re.fullmatch(r"(?:get|set)[A-Z]\w*", call.name):
-                field = call.name[3].lower() + call.name[4:]
-                facts.members.add(
-                    MemberUse(
-                        model,
-                        field,
-                        site(facts.path, node),
-                        call.name.startswith("set"),
-                    )
-                )
+            _accessor(call, node, types.get(call.receiver), facts)
+            _connection(call, facts, values)
             _query(call, node, facts, reader, values)
             yield node, call

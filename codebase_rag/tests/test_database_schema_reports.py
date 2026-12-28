@@ -199,9 +199,8 @@ async def test_mcp_tools_read_only_in_the_requested_project(tmp_path: Path) -> N
             assert "project" in schemas[name].inputSchema["properties"]
             assert name in cs.MCP_READ_ONLY_TOOLS
         tables = await tools.tables(project="api")
-        assert isinstance(tables, list) and [t["qualified_name"] for t in tables] == [
-            "table::api::public.users"
-        ]
+        assert isinstance(tables, list)
+        assert [t["qualified_name"] for t in tables] == ["table::api::public.users"]
         columns = await tools.columns("users", project="api")
         assert isinstance(columns, list)
         assert [(c["name"], c["reads"]) for c in columns if c["name"] == "email"] == [
@@ -211,12 +210,11 @@ async def test_mcp_tools_read_only_in_the_requested_project(tmp_path: Path) -> N
         assert await tools.column_readers("users.email", project="jobs") == [_READER]
         assert await tools.column_writers("users.email", project="api") == [_WRITER]
         models = await tools.table_for_model("api.users.User", project="api")
-        assert (
-            isinstance(models, list)
-            and models[0]["table_qn"] == "table::api::public.users"
-        )
+        assert isinstance(models, list)
+        assert models[0]["table_qn"] == "table::api::public.users"
         impacts = await tools.migration_impact("V4__drop.sql", project="api")
-        assert isinstance(impacts, list) and impacts[0]["uses"] == [_DROP]
+        assert isinstance(impacts, list)
+        assert impacts[0]["uses"] == [_DROP]
         assert "error" in await tools.column_readers(
             "table::jobs::public.users.email", project="api"
         )
@@ -229,7 +227,8 @@ async def test_missing_capture_is_not_a_clean_report(tmp_path: Path) -> None:
         _build(tmp_path / "api", db, capture="")
         tools = MCPToolsRegistry(project_root=str(tmp_path / "api"), ingestor=db)
         refusal = await tools.columns("users", project="api")
-        assert isinstance(refusal, dict) and "schema" in str(refusal["error"])
+        assert isinstance(refusal, dict)
+        assert "schema" in str(refusal["error"])
     assert "+schema" in _run(
         tmp_path, "migration-check", "V4__drop.sql", "--strict", code=2
     )

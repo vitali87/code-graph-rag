@@ -21,6 +21,7 @@ from .py_common import (
     argument,
     bindings,
     django_table,
+    entry,
     field,
     keyword,
     last,
@@ -47,73 +48,80 @@ def _alembic_call(facts: Facts, sql: SQLReader, call: ast.Call, bound: str) -> N
             facts.changes.append(change._replace(site=loc))
         return
     raw = literal(argument(call, 0, "table_name"))
-    table = bound or table_name(raw, literal(keyword(call, "schema")))
-    if not table:
-        return
-    index = 0 if bound else 1
-    name = literal(argument(call, index, "column_name"))
-    add = facts.changes.append
+    if table := bound or table_name(raw, literal(keyword(call, "schema"))):
+        operands = call.args if bound else call.args[1:]
+        if op.endswith("_table"):
+            facts.changes.extend(_alembic_table(path, call, op, table, operands))
+        else:
+            facts.changes.extend(_alembic_column(path, call, op, table, operands))
+
+
+def _alembic_table(
+    path: str, call: ast.Call, op: str, table: str, operands: list[ast.expr]
+) -> Iterator[Change]:
+    loc = Site(path, call.lineno, call.col_offset)
     if op == "create_table":
         columns = tuple(
             attr.column
-            for expr in call.args[index:]
+            for expr in operands
             if isinstance(expr, ast.Call) and (attr := field(path, expr))
         )
-        add(
-            Change(table, Op.CREATE, loc, columns, end_line=call.end_lineno or loc.line)
-        )
-    elif op == "add_column":
-        expr = argument(call, index, "column")
+        end_line = call.end_lineno or loc.line
+        yield Change(table, Op.CREATE, loc, columns, end_line=end_line)
+    elif op == "drop_table":
+        yield Change(table, Op.DROP, loc)
+    elif op == "rename_table" and (new := literal(argument(call, 1, "new_table_name"))):
+        new_name = table_name(new, table.rsplit(".", 1)[0])
+        yield Change(table, Op.RENAME, loc, new_name=new_name)
+
+
+def _alembic_column(
+    path: str, call: ast.Call, op: str, table: str, operands: list[ast.expr]
+) -> Iterator[Change]:
+    loc = Site(path, call.lineno, call.col_offset)
+    if op == "add_column":
+        expr = operands[0] if operands else keyword(call, "column")
         if isinstance(expr, ast.Call) and (attr := field(path, expr)):
-            add(Change(table, Op.ADD_COLUMN, loc, (attr.column,), attr.column.name))
-    elif op == "drop_column" and name:
-        add(Change(table, Op.DROP_COLUMN, loc, name=name))
-    elif op == "alter_column" and name:
+            yield Change(table, Op.ADD_COLUMN, loc, (attr.column,), attr.column.name)
+        return
+    name = literal(operands[0] if operands else keyword(call, "column_name"))
+    if name and op == "drop_column":
+        yield Change(table, Op.DROP_COLUMN, loc, name=name)
+    elif name and op == "alter_column":
         if new := literal(keyword(call, "new_column_name")):
-            add(Change(table, Op.RENAME_COLUMN, loc, name=name, new_name=new))
+            yield Change(table, Op.RENAME_COLUMN, loc, name=name, new_name=new)
             name = new
         if kind := last(keyword(call, "type_")):
             col = Column(name, loc, data_type(kind))
-            add(Change(table, Op.ALTER_TYPE, loc, (col,), name))
-    elif op == "rename_table":
-        new = literal(argument(call, 1, "new_table_name"))
-        if new:
-            add(
-                Change(
-                    table,
-                    Op.RENAME,
-                    loc,
-                    new_name=table_name(new, table.rsplit(".", 1)[0]),
-                )
-            )
-    elif op == "drop_table":
-        add(Change(table, Op.DROP, loc))
+            yield Change(table, Op.ALTER_TYPE, loc, (col,), name)
+
+
+def _calls_on(body: list[ast.stmt], receiver: str) -> Iterator[ast.Call]:
+    """The statements of a body that call a method of one object."""
+    for node in body:
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and last(node.value.func.value) == receiver
+        ):
+            yield node.value
 
 
 def _alembic(body: list[ast.stmt], facts: Facts, sql: SQLReader) -> None:
     for node in body:
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
-            call = node.value
-            if isinstance(call.func, ast.Attribute) and last(call.func.value) == "op":
-                _alembic_call(facts, sql, call, "")
-        elif isinstance(node, ast.With) and len(node.items) == 1:
-            item = node.items[0]
-            expr = item.context_expr
-            if not isinstance(expr, ast.Call) or last(expr) != "batch_alter_table":
-                continue
-            table = table_name(
-                literal(argument(expr, 0, "table_name")),
-                literal(keyword(expr, "schema")),
-            )
-            for stmt in node.body:
-                if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-                    call = stmt.value
-                    if (
-                        table
-                        and isinstance(call.func, ast.Attribute)
-                        and last(call.func.value) == last(item.optional_vars)
-                    ):
-                        _alembic_call(facts, sql, call, table)
+        for call in _calls_on([node], "op"):
+            _alembic_call(facts, sql, call, "")
+        if not isinstance(node, ast.With) or len(node.items) != 1:
+            continue
+        item = node.items[0]
+        expr = item.context_expr
+        if not isinstance(expr, ast.Call) or last(expr) != "batch_alter_table":
+            continue
+        raw = literal(argument(expr, 0, "table_name"))
+        if table := table_name(raw, literal(keyword(expr, "schema"))):
+            for call in _calls_on(node.body, last(item.optional_vars)):
+                _alembic_call(facts, sql, call, table)
 
 
 def _django_field(
@@ -172,11 +180,7 @@ def _django(facts: Facts, call: ast.Call) -> None:
     table = table_name(django_table(app, model))
     add = facts.changes.append
     if op == "CreateModel":
-        options = keyword(call, "options")
-        if isinstance(options, ast.Dict):
-            for k, v in zip(options.keys, options.values, strict=True):
-                if literal(k) == "db_table" and literal(v):
-                    table = table_name(literal(v))
+        table = table_name(entry(keyword(call, "options"), "db_table")) or table
         found = tuple(_django_fields(facts.path, argument(call, 1, "fields")))
         add(
             Change(
@@ -198,6 +202,21 @@ def _django(facts: Facts, call: ast.Call) -> None:
         add(change)
 
 
+def _elements(node: Expression) -> list[ast.expr]:
+    return node.elts if isinstance(node, (ast.List, ast.Tuple)) else []
+
+
+def _django_migration(node: ast.ClassDef, facts: Facts) -> None:
+    declarations = dict(bindings(node.body))
+    for item in _elements(declarations.get("dependencies")):
+        if isinstance(item, ast.Tuple) and len(item.elts) == 2:
+            app, name = map(literal, item.elts)
+            facts.parents.append(f"{app}.{name}")
+    for operation in _elements(declarations.get("operations")):
+        if isinstance(operation, ast.Call):
+            _django(facts, operation)
+
+
 def migrations(tree: ast.Module, facts: Facts, sql: SQLReader) -> None:
     values = dict(bindings(tree.body))
     facts.revision = literal(values.get("revision"))
@@ -205,18 +224,5 @@ def migrations(tree: ast.Module, facts: Facts, sql: SQLReader) -> None:
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name == "upgrade":
             _alembic(node.body, facts, sql)
-        if not isinstance(node, ast.ClassDef) or node.name != "Migration":
-            continue
-        declarations = dict(bindings(node.body))
-        deps = declarations.get("dependencies")
-        if isinstance(deps, (ast.List, ast.Tuple)):
-            for item in deps.elts:
-                if isinstance(item, ast.Tuple) and len(item.elts) == 2:
-                    facts.parents.append(
-                        f"{literal(item.elts[0])}.{literal(item.elts[1])}"
-                    )
-        ops = declarations.get("operations")
-        if isinstance(ops, (ast.Tuple, ast.List)):
-            for operation in ops.elts:
-                if isinstance(operation, ast.Call):
-                    _django(facts, operation)
+        elif isinstance(node, ast.ClassDef) and node.name == "Migration":
+            _django_migration(node, facts)

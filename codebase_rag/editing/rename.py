@@ -1459,6 +1459,10 @@ def _is_inline_pair_value(
     )
 
 
+def _str_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) else None
 
@@ -1630,6 +1634,22 @@ def _overload_stub_sites(definition: RenameSite, patcher: Patcher) -> list[Renam
         definition._replace(line=name.start_point[0] + 1, col=name.start_point[1])
         for name in names
     ]
+
+
+def _is_quoted_type(
+    row: ResultRow | graph_query.CallSiteRow,
+    path: str,
+    source: bytes,
+    token: tuple[int, int],
+    name: str,
+) -> bool:
+    """Whether a site is a Python annotation that is written as a string."""
+    return (
+        row.get(cs.KEY_REL_TYPE)
+        in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        and get_language_for_extension(Path(path).suffix) == cs.SupportedLanguage.PYTHON
+        and _is_inside_python_string(source, token[0], token[1], name)
+    )
 
 
 class Renamer:
@@ -2403,8 +2423,7 @@ class Renamer:
         line, col = row.get("line"), row.get("col")
         end_line = _int_or_none(row.get("end_line"))
         end_col = _int_or_none(row.get("end_col"))
-        resolution = row.get("resolution")
-        resolution_text = str(resolution) if isinstance(resolution, str) else None
+        resolution_text = _str_or_none(row.get("resolution"))
         if (
             not isinstance(path, str)
             or not isinstance(line, int)
@@ -2467,16 +2486,8 @@ class Renamer:
             )
             return
         site_kind = kind
-        if (
-            kind == "reference"
-            and row.get(cs.KEY_REL_TYPE)
-            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
-            and get_language_for_extension(Path(path).suffix)
-            == cs.SupportedLanguage.PYTHON
-            and _is_inside_python_string(source, token[0], token[1], old_name)
-        ):
+        if kind == "reference" and _is_quoted_type(row, path, source, token, old_name):
             site_kind = cs.RENAME_SITE_KIND_STRING
-        heuristic_kind = row.get(cs.KEY_HEURISTIC_KIND)
         site = RenameSite(
             site_kind,
             path,
@@ -2485,7 +2496,7 @@ class Renamer:
             owner,
             resolution_text,
             _int_or_none(row.get(cs.KEY_CANDIDATES)),
-            heuristic_kind if isinstance(heuristic_kind, str) else None,
+            _str_or_none(row.get(cs.KEY_HEURISTIC_KIND)),
         )
         sites.append(site)
         _add_jsx_closing_site(sites, site, source)
@@ -4898,7 +4909,7 @@ def _locations(sites: list[RenameSite]) -> str:
 
 
 def rename(
-    repo_root: Path,
+    repo_root: Path,  # NOSONAR
     fetch_all: QueryFn,
     project_name: str,
     qualified_name: str,

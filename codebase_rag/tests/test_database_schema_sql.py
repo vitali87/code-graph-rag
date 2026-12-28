@@ -40,7 +40,8 @@ SELECT 'DROP TABLE sales.Person';
     create, drop = sql.changes(statements, path)
     assert create.table == drop.table == "sales.Person"
     assert [c.name for c in create.columns] == ["id", "email", "org_id"]
-    assert create.columns[0].primary and create.columns[1].nullable is False
+    assert create.columns[0].primary
+    assert create.columns[1].nullable is False
     assert (drop.op, drop.name) == (Op.DROP_COLUMN, "org_id")
 
 

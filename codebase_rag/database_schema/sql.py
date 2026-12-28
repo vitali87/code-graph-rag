@@ -57,20 +57,22 @@ def _lexeme(sql: str) -> re.Pattern[str]:
 # into that column. A WHERE bind, multiple parameters or a computed value
 # can still yield a write, but they do not prove which value it carries.
 _SINGLE_BIND = re.compile(
-    r"\s*(?:INSERT\s+INTO\s+[\w.]+\s*\(\s*\w+\s*\)\s*VALUES\s*\(\s*#\s*\)"
-    r"|UPDATE\s+[\w.]+\s+SET\s+\w+\s*=\s*#)\s*(?:;\s*)?",
-    re.I,
+    r"(?:INSERT INTO [\w.]+\(\w+\)VALUES\(#\)|UPDATE [\w.]+ SET \w+=#);?", re.I
 )
+_PUNCTUATION = re.compile(r"\s*([(),;=#])\s*")
 
 
 def _single_bind(sql: str) -> bool:
     if "#" in sql:
         return False
-    normalized = _lexeme(sql).sub(lambda m: "#" if m.lastgroup == "bind" else m[0], sql)
-    return _SINGLE_BIND.fullmatch(normalized) is not None
+    marked = _lexeme(sql).sub(lambda m: "#" if m.lastgroup == "bind" else m[0], sql)
+    compact = _PUNCTUATION.sub(r"\1", " ".join(marked.split()))
+    return _SINGLE_BIND.fullmatch(compact) is not None
 
 
 _SQLSERVER = re.compile(r"(?:^|[./_-])(?:tsql|mssql|sqlserver)(?:[./_-]|$)", re.I)
+# Stands for the parts of a query that only a run knows.
+_UNKNOWN = "__cgr_dynamic__"
 _IDENTIFIER = "identifier"
 _REFERENCE = "object_reference"
 _STATEMENT = "statement"
@@ -158,35 +160,36 @@ def _alter(path: str, table: str, part: Node) -> Change | None:
     return None
 
 
+def _table_changes(path: str, node: Node, source: SourceKind) -> Iterator[Change]:
+    if node.type not in ("create_table", "alter_table", "drop_table"):
+        return
+    if not (table := _reference(node)):
+        return
+    location = site(path, node)
+    if node.type == "drop_table":
+        yield Change(table, Op.DROP, location)
+    elif node.type == "alter_table":
+        for part in node.named_children:
+            if change := _alter(path, table, part):
+                yield change
+    elif definitions := child(node, _COLUMNS):
+        yield Change(
+            table,
+            Op.CREATE,
+            location,
+            _columns(path, definitions),
+            end_line=node.end_point.row + 1,
+            kind=source,
+        )
+
+
 def ddl(path: str, root: Node) -> Iterator[Change]:
     """Read top-level statements only. A routine body is not a migration."""
     source = SourceKind.MIGRATION if migration_file(path) else SourceKind.DDL
     for statement in root.named_children:
-        if statement.type != _STATEMENT:
-            continue
-        for node in statement.named_children:
-            if node.type not in ("create_table", "alter_table", "drop_table"):
-                continue
-            table = _reference(node)
-            if not table:
-                continue
-            location = site(path, node)
-            if node.type == "create_table":
-                if definitions := child(node, _COLUMNS):
-                    yield Change(
-                        table,
-                        Op.CREATE,
-                        location,
-                        _columns(path, definitions),
-                        end_line=node.end_point.row + 1,
-                        kind=source,
-                    )
-            elif node.type == "drop_table":
-                yield Change(table, Op.DROP, location)
-            else:
-                for part in node.named_children:
-                    if change := _alter(path, table, part):
-                        yield change
+        if statement.type == _STATEMENT:
+            for node in statement.named_children:
+                yield from _table_changes(path, node, source)
 
 
 def _relations(statement: Node) -> dict[str, str]:
@@ -229,6 +232,30 @@ def _write_target(statement: Node) -> str:
     return ""
 
 
+def _inserted(statement: Node) -> Iterator[str]:
+    """The columns an INSERT names."""
+    insert = child(statement, "insert")
+    columns = child(insert, "list") if insert else None
+    for part in columns.named_children if columns else ():
+        if part.type == "column":
+            yield normalize_sql_reference(text(part))
+
+
+def _names_a_field(node: Node) -> bool:
+    if node.type in ("field", "all_fields"):
+        return True
+    return node.type == "literal" and text(node).startswith('"')
+
+
+def _assigned(node: Node) -> bool:
+    parent = node.parent
+    return bool(
+        parent
+        and parent.type == "assignment"
+        and parent.child_by_field_name("left") == node
+    )
+
+
 def _statement_accesses(
     statement: Node, where: Site, dynamic: bool
 ) -> Iterator[Access]:
@@ -250,29 +277,15 @@ def _statement_accesses(
     # must never be resolved against the outer table.
     if any(n.type in ("subquery", "cte") for n in walk(statement)):
         return
-    if insert := child(statement, "insert"):
-        columns = child(insert, "list")
-        if columns and target:
-            for part in columns.named_children:
-                if part.type == "column":
-                    yield Access(
-                        target, where, normalize_sql_reference(text(part)), True
-                    )
-    for node in walk(statement):
-        if node.type not in ("field", "all_fields") and not (
-            node.type == "literal" and text(node).startswith('"')
-        ):
-            continue
-        table, name = _field(node, aliases)
-        if not table or not name:
-            continue
-        parent = node.parent
-        writing = bool(
-            parent
-            and parent.type == "assignment"
-            and parent.child_by_field_name("left") == node
+    if target:
+        yield from (
+            Access(target, where, column, True) for column in _inserted(statement)
         )
-        yield Access(table, where, name, writing)
+    for node in walk(statement):
+        if _names_a_field(node):
+            table, name = _field(node, aliases)
+            if table and name:
+                yield Access(table, where, name, _assigned(node))
 
 
 class SQLReader:
@@ -305,19 +318,14 @@ class SQLReader:
         self, sql: str, where: Site, *, parameterized: bool = False
     ) -> Iterator[Access]:
         dynamic = DYNAMIC in sql
-        if dynamic:
-            sql = sql.replace(DYNAMIC, "__cgr_dynamic__")
-        if root := self._tree(sql, where.path):
-            for statement in root.named_children:
-                if statement.type == _STATEMENT:
-                    for use in _statement_accesses(statement, where, dynamic):
-                        if "__cgr_dynamic__" in use.table:
-                            use = use._replace(table=DYNAMIC)
-                        if (
-                            parameterized
-                            and use.write
-                            and use.column
-                            and _single_bind(sql)
-                        ):
-                            use = use._replace(single_bind=True)
-                        yield use
+        sql = sql.replace(DYNAMIC, _UNKNOWN)
+        if not (root := self._tree(sql, where.path)):
+            return
+        single = parameterized and _single_bind(sql)
+        for statement in root.named_children:
+            if statement.type != _STATEMENT:
+                continue
+            for use in _statement_accesses(statement, where, dynamic):
+                table = DYNAMIC if _UNKNOWN in use.table else use.table
+                bound = single and use.write and bool(use.column)
+                yield use._replace(table=table, single_bind=bound)

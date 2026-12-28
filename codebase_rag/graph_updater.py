@@ -7163,13 +7163,10 @@ class GraphUpdater:
         held = {key for _, key in chosen} | {str(row.get(cs.KEY_PATH)) for row in rows}
         return [(path, key) for path, key in self._walked_files() if key in held]
 
-    def _refresh_source_facts(self, *, force: bool = False) -> None:
-        symbols = self._source_symbols
-        tables = self.capture.node_enabled(cs.NodeLabel.TABLE)
-        if (
-            not tables
-            and (self._parser_changed or force)
-            and isinstance(self.ingestor, QueryProtocol)
+    def _clear_uncaptured_facts(self) -> None:
+        """Drop the tables and topics of an earlier run that captured them."""
+        if not self.capture.node_enabled(cs.NodeLabel.TABLE) and isinstance(
+            self.ingestor, QueryProtocol
         ):
             from .database_schema.graph import clear_schema
 
@@ -7177,14 +7174,18 @@ class GraphUpdater:
         # Topic cleanup reads the other projects' routing rules before it
         # deletes anything. Leave them intact if a full rebuild has already
         # found the graph unreadable.
-        if (
-            not self.capture.topics_enabled
-            and (self._parser_changed or force)
-            and not (self._is_full_build and self._graph_state_unknown)
+        if not self.capture.topics_enabled and not (
+            self._is_full_build and self._graph_state_unknown
         ):
             from .messaging.graph import clear_topics
 
             clear_topics(self.ingestor, self.project_name)
+
+    def _refresh_source_facts(self, *, force: bool = False) -> None:
+        symbols = self._source_symbols
+        tables = self.capture.node_enabled(cs.NodeLabel.TABLE)
+        if self._parser_changed or force:
+            self._clear_uncaptured_facts()
         if symbols is None:
             return
         self._go_rows.observe_node = None
@@ -7220,20 +7221,25 @@ class GraphUpdater:
             )
             self._message_plan = None
 
-    def _refresh_deployment(self, resolved: int | None, *, force: bool = False) -> None:
-        enabled = self.capture.node_enabled(cs.NodeLabel.SERVICE)
-        reset = self._parser_changed or self._is_full_build or force
-        if not (
-            enabled
-            or reset
-            or self.capture.io_enabled
-            or self.capture.node_enabled(cs.NodeLabel.TABLE)
-        ):
-            return
+    def _reads_deployment(self, *, reset: bool) -> bool:
+        """Whether this run looks at the services at all."""
+        if self.capture.node_enabled(cs.NodeLabel.SERVICE):
+            return True
         # An unreadable graph leaves the reconciliation stamp pending. A
         # full rebuild without deployment capture must still finish, and
         # cannot decide which earlier services to clear until the retry.
-        if not enabled and self._is_full_build and self._graph_state_unknown:
+        if self._is_full_build and self._graph_state_unknown:
+            return False
+        return (
+            reset
+            or self.capture.io_enabled
+            or self.capture.node_enabled(cs.NodeLabel.TABLE)
+        )
+
+    def _refresh_deployment(self, resolved: int | None, *, force: bool = False) -> None:
+        enabled = self.capture.node_enabled(cs.NodeLabel.SERVICE)
+        reset = self._parser_changed or self._is_full_build or force
+        if not self._reads_deployment(reset=reset):
             return
         from .deployment.graph import clear, publish
         from .deployment.linking import active, refresh

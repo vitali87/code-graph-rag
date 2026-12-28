@@ -61,7 +61,9 @@ def test_unique_opt_in_reingests_and_checks_the_written_sites(tmp_path: Path) ->
             allow_unique_heuristic=True,
             reingest=updater.reingest,
         )
-        assert report.applied and report.verdict and report.verdict.ok
+        assert report.applied
+        assert report.verdict
+        assert report.verdict.ok
         assert not report.ambiguous
         assert (root / "caller.py").read_text() == _SOURCES["caller.py"].replace(
             "release", "send"
@@ -119,7 +121,8 @@ def test_contract_checks_the_exact_site_even_when_one_line_has_two_guesses() -> 
         ("caller.py:4", "heuristic"),
     ):
         verdict = verify(expectation, _delta(), rewritten=[unique, other])
-        assert not verdict.ok and "caller.py:4" in verdict.failures[0]
+        assert not verdict.ok
+        assert "caller.py:4" in verdict.failures[0]
     assert not verify(rename_expectation([], False), _delta(), rewritten=[unique]).ok
 
 
@@ -155,7 +158,8 @@ def test_cli_suggests_and_accepts_the_narrow_option(tmp_path: Path) -> None:
     ]
     with patch("codebase_rag.cli_runtime.connect_memgraph", return_value=_db(tmp_path)):
         result = CliRunner().invoke(app, args)
-    assert result.exit_code != 0 and "--allow-unique-heuristic" in result.stderr
+    assert result.exit_code != 0
+    assert "--allow-unique-heuristic" in result.stderr
     with patch("codebase_rag.cli_runtime.connect_memgraph", return_value=_db(tmp_path)):
         result = CliRunner().invoke(app, [*args, "--allow-unique-heuristic"])
     assert result.exit_code == 0, result.output
@@ -189,7 +193,8 @@ async def test_mcp_schema_accepts_only_booleans_or_unique_name(tmp_path: Path) -
         ranked = await reg.rename(
             _RANKED, "send", allow_heuristic="unique_name", project="app", dry_run=True
         )
-        assert "error" in ranked and ranked["ambiguous"][0]["candidates"] == 3
+        assert "error" in ranked
+        assert ranked["ambiguous"][0]["candidates"] == 3
         broad = await reg.rename(
             _RANKED, "send", allow_heuristic=True, project="app", dry_run=True
         )

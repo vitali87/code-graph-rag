@@ -147,40 +147,61 @@ def _apply(table: Table, change: Change) -> None:
         columns[change.name] = updated
 
 
+def _create(state: Replay, name: str, change: Change) -> bool:
+    """Add the table a change creates. A model does not bring back a table that
+    the migrations made or dropped."""
+    tables, removed, renamed = state
+    if change.kind == SourceKind.ORM and (name in tables or name in removed):
+        return False
+    removed.discard(name)
+    renamed.pop(name, None)
+    end_line = change.end_line or change.site.line
+    tables[name] = Table(name, change.site, end_line, change.kind)
+    return True
+
+
+def _rename(state: Replay, name: str, new_name: str) -> None:
+    tables, removed, renamed = state
+    table = tables[new_name] = tables.pop(name)
+    table.name = new_name
+    removed.add(name)
+    removed.discard(new_name)
+    renamed.pop(new_name, None)
+    renamed[name] = new_name
+
+
+def _changed(state: Replay, name: str, change: Change) -> Table | None:
+    """The table a change is applied to, or None where it ends one or comes
+    after its end."""
+    tables, removed, _ = state
+    if change.op == Op.DROP:
+        tables.pop(name, None)
+        removed.add(name)
+        return None
+    if change.op == Op.CREATE and not _create(state, name, change):
+        return None
+    if name in removed:
+        return None
+    return tables.setdefault(
+        name, Table(name, change.site, change.site.line, change.kind)
+    )
+
+
 def _replay(files: Sequence[Facts]) -> Replay:
     state = Replay({}, set(), {})
-    tables, removed, renamed = state
+    # The names a migration gives its models, by the table each has now.
     aliases: dict[str, str] = {}
     for step, change in enumerate(ordered_changes(files), 1):
         change = change._replace(step=step)
         name = aliases.get(change.table, change.table)
-        if change.op == Op.DROP:
-            tables.pop(name, None)
-            removed.add(name)
+        table = _changed(state, name, change)
+        if table is None:
             continue
-        if change.op == Op.CREATE:
-            if change.kind == SourceKind.ORM and (name in tables or name in removed):
-                continue
-            removed.discard(name)
-            renamed.pop(name, None)
-            if change.name:
-                aliases[change.name] = name
-            tables[name] = Table(
-                name, change.site, change.end_line or change.site.line, change.kind
-            )
-        if name in removed:
-            continue
-        table = tables.setdefault(
-            name, Table(name, change.site, change.site.line, change.kind)
-        )
-        if change.op == Op.RENAME and change.new_name:
-            table.name = change.new_name
-            tables[table.name] = tables.pop(name)
-            aliases = {k: table.name if v == name else v for k, v in aliases.items()}
-            removed.add(name)
-            removed.discard(table.name)
-            renamed.pop(table.name, None)
-            renamed[name] = table.name
+        if change.op == Op.CREATE and change.name:
+            aliases[change.name] = name
+        if change.op == Op.RENAME and (new_name := change.new_name):
+            _rename(state, name, new_name)
+            aliases = {k: new_name if v == name else v for k, v in aliases.items()}
         for item in _by_column(table, change):
             _apply(table, item)
     return state

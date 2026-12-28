@@ -1000,6 +1000,25 @@ _CALLEES_READS = _CallReads(
 )
 
 
+def _hops(
+    fetch_all: QueryFn,
+    prefix: str,
+    reads: _CallReads,
+    start: str | None,
+    frontier: list[str],
+) -> list[tuple[str, ResultRow]]:
+    """One level of the walk: each row with the endpoint it was read from."""
+    if start is not None:
+        rows = fetch_all(
+            reads["start"], {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QN: start}
+        )
+        return [(start, row) for row in rows]
+    rows = fetch_all(
+        reads["level"], {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QNS: sorted(frontier)}
+    )
+    return [(str(row.get(reads["through"], "")), row) for row in rows]
+
+
 def _walk_sites(
     fetch_all: QueryFn,
     project_name: str,
@@ -1023,19 +1042,9 @@ def _walk_sites(
     frontier: list[str] = [start]
     out: list[CallSiteRow] = []
     for level in range(1, max(1, depth) + 1):
-        if level == 1:
-            rows = fetch_all(
-                reads["start"], {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QN: start}
-            )
-            hops = [(start, row) for row in rows]
-        else:
-            rows = fetch_all(
-                reads["level"],
-                {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QNS: sorted(frontier)},
-            )
-            hops = [(str(row.get(reads["through"], "")), row) for row in rows]
         next_frontier: list[str] = []
-        for through, row in hops:
+        origin = start if level == 1 else None
+        for through, row in _hops(fetch_all, prefix, reads, origin, frontier):
             # A foreign row is neither reported nor a hop the walk continues
             # through (issue #1982).
             if not owns(_text_qn(row)) or not passes_resolution(row, min_resolution):

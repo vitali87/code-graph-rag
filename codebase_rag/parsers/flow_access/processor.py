@@ -2212,6 +2212,23 @@ class FlowProcessor:
             self._js_expr_taint(receiver, tainted, jc) if receiver is not None else None
         )
 
+    def _js_request(
+        self, node: Node, raw: str, args: list[tuple[str, Taint | None]], jc: _JsCtx
+    ) -> bool:
+        """Send the arguments of a call through an HTTP client to its URL."""
+        request = self._urls.client_request(
+            node, raw, jc.descriptor.url_grammar, jc.flow.import_map
+        )
+        if not request:
+            return False
+        direction, identity, _ = request
+        sent = args if direction != IODirection.READ else []
+        for taint in filter(None, (taint for _, taint in sent)):
+            self._emit_taint_to_sink(
+                taint, ResourceKind.NETWORK, identity, jc.flow.caller_qn
+            )
+        return True
+
     def _js_call(
         self, node: Node, tainted: _TaintMap, handles: _HandleMap, jc: _JsCtx
     ) -> None:
@@ -2226,15 +2243,7 @@ class FlowProcessor:
                 node, tainted, [(taint, via) for via, taint in args if taint], jc.flow
             )
         self._apply_csharp_out_writes(node, args, tainted, jc)
-        if request := self._urls.client_request(
-            node, raw, jc.descriptor.url_grammar, jc.flow.import_map
-        ):
-            direction, identity, _ = request
-            sent = args if direction != IODirection.READ else []
-            for taint in filter(None, (taint for _, taint in sent)):
-                self._emit_taint_to_sink(
-                    taint, ResourceKind.NETWORK, identity, jc.flow.caller_qn
-                )
+        if self._js_request(node, raw, args, jc):
             return
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._js_emit_sink_flows(node, sink, args, jc)
@@ -2341,35 +2350,29 @@ class FlowProcessor:
         recv, sep, method = raw.rpartition(jc.descriptor.handle_method_separator)
         if not sep:
             return False
-        bindings = handles.get(recv)
-        if not bindings:
-            return False
-        emitted = False
-        for binding in bindings:
-            direction = jc.handles.methods.get(binding.kind, {}).get(method)
-            if direction is None or direction == IODirection.READ:
-                continue
-            if (
-                binding.kind == ResourceKind.DATABASE
-                and len(bindings) == 1
-                and self._selection.rel_enabled(cs.RelationshipType.WRITES_COLUMN)
-            ):
-                for _, taint in args:
-                    if taint is not None:
-                        self._emit_bound_value(node, binding, taint, jc.flow.caller_qn)
-                return True
-            emitted = True
-            for _via, taint in args:
-                if taint is not None:
-                    self._emit_taint_to_sink(
-                        taint,
-                        binding.kind,
-                        self._urls.handle_identity(
-                            node, binding, jc.descriptor, method
-                        ),
-                        jc.flow.caller_qn,
-                    )
-        return emitted
+        bindings = handles.get(recv) or ()
+        written = [
+            binding
+            for binding in bindings
+            if jc.handles.methods.get(binding.kind, {}).get(method)
+            not in (None, IODirection.READ)
+        ]
+        taints = [taint for _via, taint in args if taint is not None]
+        to_columns = len(bindings) == 1 and self._selection.rel_enabled(
+            cs.RelationshipType.WRITES_COLUMN
+        )
+        caller = jc.flow.caller_qn
+        for binding in written:
+            if to_columns and binding.kind == ResourceKind.DATABASE:
+                for taint in taints:
+                    self._emit_bound_value(node, binding, taint, caller)
+            elif taints:
+                identity = self._urls.handle_identity(
+                    node, binding, jc.descriptor, method
+                )
+                for taint in taints:
+                    self._emit_taint_to_sink(taint, binding.kind, identity, caller)
+        return bool(written)
 
     def _emit_arg_handle_write(
         self,

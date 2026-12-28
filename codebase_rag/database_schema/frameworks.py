@@ -55,6 +55,9 @@ _KNEX = frozenset(
         "renameTable",
     }
 )
+_KNEX_CONSTRAINTS = frozenset(
+    {"primary", "foreign", "unique", "index", "dropIndex", "dropUnique"}
+)
 _PRISMA_OPS = frozenset(
     {
         "findFirst",
@@ -254,84 +257,67 @@ def _knex(facts: Facts, node: Node, call: Call) -> None:
     where = site(facts.path, node)
     if call.name.startswith("dropTable"):
         facts.changes.append(Change(table, Op.DROP, where))
-        return
-    if len(call.args) < 2:
-        return
-    body = call.args[1]
-    if call.name == "renameTable":
-        if other := string_value(body):
-            facts.changes.append(
-                Change(
-                    table,
-                    Op.RENAME,
-                    where,
-                    new_name=table_name(other, table.rpartition(".")[0]),
-                )
+    elif call.name == "renameTable" and len(call.args) > 1:
+        if other := string_value(call.args[1]):
+            new_name = table_name(other, table.rpartition(".")[0])
+            facts.changes.append(Change(table, Op.RENAME, where, new_name=new_name))
+    elif len(call.args) > 1 and (columns := _knex_columns(call.args[1])) is not None:
+        changes = [
+            change
+            for item, sub in columns
+            if (change := _knex_change(facts, table, item, sub))
+        ]
+        if call.name != "createTable":
+            facts.changes.extend(changes)
+            return
+        added = [change for change in changes if change.columns]
+        facts.changes.extend(change for change in changes if not change.columns)
+        facts.changes.append(
+            Change(
+                table,
+                Op.CREATE,
+                where,
+                tuple(column for change in added for column in change.columns),
+                end_line=node.end_point.row + 1,
             )
-        return
+        )
+
+
+def _knex_columns(body: Node) -> list[tuple[Call, Node]] | None:
+    """The calls a table's callback makes on its builder, or None where the
+    argument is not such a callback."""
     params = body.child_by_field_name("parameters") or body.child_by_field_name(
         "parameter"
     )
-    var = text(params).strip("() ")
-    if not var:
-        return
-    cols: list[Column] = []
-    for sub in walk(body):
-        item = call_info(sub)
-        if not item or item.receiver != var or not item.args:
-            continue
-        name = string_value(item.args[0])
-        location = site(facts.path, sub)
-        if not name or DYNAMIC in name:
-            continue
-        if item.name == "dropColumn":
-            facts.changes.append(Change(table, Op.DROP_COLUMN, location, name=name))
-        elif item.name == "renameColumn" and len(item.args) > 1:
-            facts.changes.append(
-                Change(
-                    table,
-                    Op.RENAME_COLUMN,
-                    location,
-                    name=name,
-                    new_name=string_value(item.args[1]),
-                )
-            )
-        elif item.name not in (
-            "primary",
-            "foreign",
-            "unique",
-            "index",
-            "dropIndex",
-            "dropUnique",
-        ):
-            chain = sub
-            while chain.parent and chain.parent.type in (
-                "member_expression",
-                "call_expression",
-            ):
-                chain = chain.parent
-            primary = item.name in (
-                "increments",
-                "bigIncrements",
-            ) or ".primary(" in text(chain)
-            col = Column(
-                name,
-                location,
-                data_type(item.name),
-                not (primary or ".notNullable(" in text(chain)),
-                primary,
-            )
-            if call.name == "createTable":
-                cols.append(col)
-            else:
-                op = Op.ALTER_TYPE if ".alter(" in text(chain) else Op.ADD_COLUMN
-                facts.changes.append(Change(table, op, location, (col,), name))
-    if call.name == "createTable":
-        facts.changes.append(
-            Change(
-                table, Op.CREATE, where, tuple(cols), end_line=node.end_point.row + 1
-            )
-        )
+    if not (var := text(params).strip("() ")):
+        return None
+    calls = ((call_info(sub), sub) for sub in walk(body))
+    return [(item, sub) for item, sub in calls if item and item.receiver == var]
+
+
+def _knex_change(facts: Facts, table: str, item: Call, node: Node) -> Change | None:
+    """What one call on a table's builder does to its columns."""
+    name = string_value(item.args[0]) if item.args else ""
+    if not name or DYNAMIC in name or item.name in _KNEX_CONSTRAINTS:
+        return None
+    where = site(facts.path, node)
+    if item.name == "dropColumn":
+        return Change(table, Op.DROP_COLUMN, where, name=name)
+    if item.name == "renameColumn" and len(item.args) > 1:
+        new_name = string_value(item.args[1])
+        return Change(table, Op.RENAME_COLUMN, where, name=name, new_name=new_name)
+    chain = node
+    while chain.parent and chain.parent.type in (
+        "member_expression",
+        "call_expression",
+    ):
+        chain = chain.parent
+    built = text(chain)
+    primary = item.name in ("increments", "bigIncrements") or ".primary(" in built
+    nullable = not (primary or ".notNullable(" in built)
+    column = Column(name, where, data_type(item.name), nullable, primary)
+    op = Op.ALTER_TYPE if ".alter(" in built else Op.ADD_COLUMN
+    return Change(table, op, where, (column,), name)
 
 
 def javascript(facts: Facts, node: Node, call: Call) -> None:

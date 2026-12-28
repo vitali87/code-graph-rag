@@ -33,7 +33,8 @@ async def test_service_selectors_and_read_only_deployment_tools(tmp_path: Path) 
         for tool, schema in schemas.items():
             if "service" in schema["properties"]:
                 handler = tools.get_tool_handler(tool)
-                assert handler and "service" in inspect.signature(handler[0]).parameters
+                assert handler
+                assert "service" in inspect.signature(handler[0]).parameters
                 assert tool in cs.MCP_READ_ONLY_TOOLS
         assert [u["name"] for u in await tools.services(project="infra")] == [
             "api",
@@ -47,7 +48,8 @@ async def test_service_selectors_and_read_only_deployment_tools(tmp_path: Path) 
             endpoints(service="api"), endpoints(service="ui")
         )
         assert api == await endpoints("backend")
-        assert api and not ui
+        assert api
+        assert not ui
         assert "error" in await endpoints(service="missing")
         assert await tools.endpoints(project="backend") == api
         definition = await tools.config_definitions("RATE_LIMIT", service="api")

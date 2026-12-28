@@ -72,6 +72,32 @@ def _message_class_for(label: str) -> type | None:
     return _MSG_CLASS_CACHE[label]
 
 
+def _relationship_type(rel_type: str) -> pb.Relationship.RelationshipType:
+    known = _REL_TYPE_CACHE.get(rel_type)
+    if known is None:
+        known = getattr(pb.Relationship.RelationshipType, rel_type, None)
+        if known is None:
+            logger.warning(
+                f"Unknown relationship type '{rel_type}'. Setting to UNSPECIFIED."
+            )
+            known = pb.Relationship.RelationshipType.RELATIONSHIP_TYPE_UNSPECIFIED
+        _REL_TYPE_CACHE[rel_type] = known
+    return known
+
+
+def _update_relationship(
+    known: pb.Relationship, rel_type: str, properties: PropertyDict
+) -> None:
+    """Merge a second record of one edge. A new resolution takes the evidence
+    of the one before it along."""
+    previous = known.properties
+    if cs.KEY_RESOLUTION in properties and rel_type in cs.RESOLUTION_RELATIONSHIPS:
+        for key in cs.RESOLUTION_EVIDENCE:
+            if key in previous and key not in properties:
+                del previous[key]
+    previous.update(properties)
+
+
 class ProtobufFileIngestor:
     __slots__ = (
         "output_dir",
@@ -226,20 +252,7 @@ class ProtobufFileIngestor:
         properties: PropertyDict | None = None,
     ) -> None:
         self._unflushed = True
-        if rel_type in _REL_TYPE_CACHE:
-            rel_type_enum = _REL_TYPE_CACHE[rel_type]
-        else:
-            resolved = getattr(pb.Relationship.RelationshipType, rel_type, None)
-            if resolved is None:
-                logger.warning(
-                    f"Unknown relationship type '{rel_type}'. Setting to UNSPECIFIED."
-                )
-                resolved = (
-                    pb.Relationship.RelationshipType.RELATIONSHIP_TYPE_UNSPECIFIED
-                )
-            rel_type_enum = resolved
-            _REL_TYPE_CACHE[rel_type] = rel_type_enum
-
+        rel_type_enum = _relationship_type(rel_type)
         from_label, _, from_val_raw = from_spec
         to_label, _, to_val_raw = to_spec
 
@@ -265,17 +278,9 @@ class ProtobufFileIngestor:
             str(from_label),
             str(to_label),
         )
-        if unique_key in self._relationships:
+        if (known := self._relationships.get(unique_key)) is not None:
             if properties:
-                previous = self._relationships[unique_key].properties
-                if (
-                    cs.KEY_RESOLUTION in properties
-                    and rel_type in cs.RESOLUTION_RELATIONSHIPS
-                ):
-                    for key in cs.RESOLUTION_EVIDENCE:
-                        if key in previous and key not in properties:
-                            del previous[key]
-                previous.update(properties)
+                _update_relationship(known, rel_type, properties)
             return
 
         if not from_val.strip() or not to_val.strip():

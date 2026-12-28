@@ -56,7 +56,8 @@ def test_filter_applies_before_traversing_a_frontier(tmp_path: Path) -> None:
             ("app.test_use.test_release", 2, None),
         ]
         assert owners[0]["heuristic_kind"] == "unique_name"
-        assert "candidates" not in owners[1] and "heuristic_kind" not in owners[1]
+        assert "candidates" not in owners[1]
+        assert "heuristic_kind" not in owners[1]
         assert (
             graph.callers(fetch, "app", _UNIQUE, depth=2, min_resolution="exact") == []
         )

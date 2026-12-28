@@ -3125,6 +3125,19 @@ class MCPToolsRegistry:
 
     # --- deterministic graph queries (issue #1523) -------------------------------
 
+    async def _service_scope(
+        self, tool: cs.MCPToolName, project: str | None, run: object
+    ) -> str | None:
+        """The project of the service a read names, or the one it was given."""
+        service = (
+            run.service if isinstance(run, _DeploymentRead) else _SERVICE_SCOPE.get()
+        )
+        if service is None or tool not in cs.MCP_SERVICE_SCOPED_TOOLS:
+            return project
+        if project is not None:
+            raise DeploymentError("Choose one scope, service or project.")
+        return await _run_in_thread(self._service_project, service, tool)
+
     async def _graph_query[T](
         self,
         tool: cs.MCPToolName,
@@ -3152,22 +3165,10 @@ class MCPToolsRegistry:
                             choices=cs.SEPARATOR_COMMA_SPACE.join(cs.ResolutionFloor)
                         )
                     }
-                service = (
-                    run.service
-                    if isinstance(run, _DeploymentRead)
-                    else _SERVICE_SCOPE.get()
-                )
-                if tool in cs.MCP_SERVICE_SCOPED_TOOLS and service is not None:
-                    if project is not None:
-                        return {
-                            cs.DICT_KEY_ERROR: "Choose one scope, service or project."
-                        }
-                    try:
-                        project = await _run_in_thread(
-                            self._service_project, service, tool
-                        )
-                    except DeploymentError as exc:
-                        return {cs.DICT_KEY_ERROR: str(exc)}
+                try:
+                    project = await self._service_scope(tool, project, run)
+                except DeploymentError as exc:
+                    return {cs.DICT_KEY_ERROR: str(exc)}
                 # The workspace allow-list is checked FIRST and narrows only:
                 # a name outside it is refused with the workspace's names,
                 # and a name inside it is still held to the graph's own
