@@ -14,11 +14,10 @@ from .utils import safe_decode_text
 
 NAME = re.compile(r"[A-Za-z_]\w*")
 _BORROW = re.compile(r"^&(?:'\w+\s+)?(?:mut\s+)?")
-# Match simple type applications only. Nested or partial argument lists
-# cannot be zipped safely with the declaration's parameters. A match starts at
-# a name's first character, and gives nothing back: one very long name in a
-# class header would otherwise be read again from each of its characters.
-APPLIED = re.compile(r"(?<![\w.])([\w.]++)(?:<([\w.,\s]++)>|\[([\w.,\s]++)\])")
+_BRACKETS = re.compile(r"([<>\[\]])")
+_CLOSERS = {"<": ">", "[": "]"}
+_NOT_NAME = re.compile(r"[^\w.]")
+_NOT_ARGUMENTS = re.compile(r"[^\w.,\s]")
 
 # A callable of its own, whose body is another caller's.
 METHODS = frozenset(
@@ -109,14 +108,41 @@ def _parameter_names(param: Node) -> Iterator[str]:
         yield match[0]
 
 
+class Applied(NamedTuple):
+    """A generic name and the plain names it is applied to, as written."""
+
+    name: str
+    arguments: str
+    text: str
+
+
+def applied(written: str) -> Iterator[Applied]:
+    """Each `Name<A, B>` and `Name[A, B]`. Nested or partial argument lists
+    cannot be zipped safely with the declaration's parameters."""
+    # Cut at the brackets: a pattern would read one very long name in a class
+    # header again from each of its characters.
+    pieces = _BRACKETS.split(written)
+    for before, opener, arguments, closer in zip(
+        pieces[::2], pieces[1::2], pieces[2::2], pieces[3::2], strict=False
+    ):
+        name = _NOT_NAME.split(before)[-1]
+        if (
+            name
+            and arguments
+            and _CLOSERS.get(opener) == closer
+            and not _NOT_ARGUMENTS.search(arguments)
+        ):
+            yield Applied(name, arguments, f"{name}{opener}{arguments}{closer}")
+
+
 def visible_type_parameters(caller: Node) -> frozenset[str]:
     """The type parameters `caller` reads, its class's among them: no class of
     the project is meant by such a name."""
     names: set[str] = set()
-    if receiver := APPLIED.search(text(caller.child_by_field_name(cs.FIELD_RECEIVER))):
-        names.update(
-            arg.strip() for arg in (receiver[2] or receiver[3]).split(cs.CHAR_COMMA)
-        )
+    if receiver := next(
+        applied(text(caller.child_by_field_name(cs.FIELD_RECEIVER))), None
+    ):
+        names.update(arg.strip() for arg in receiver.arguments.split(cs.CHAR_COMMA))
     node: Node | None = caller
     while node is not None:
         names.update(type_parameters(node))

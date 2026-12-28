@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import stat
 from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
@@ -1127,7 +1126,7 @@ for _config in LANGUAGE_SPECS.values():
 
 _SHEBANG_LIMIT = 256
 _SCRIPT_BINARY_SAMPLE = 4096
-_INTERPRETER_VERSIONS = re.compile(rb"[0-9]+(?:\.[0-9]+)*$")
+_INTERPRETER_VERSIONS = b"0123456789."
 _INTERPRETER_EXTENSIONS = {
     b"sh": ".sh",
     b"bash": ".sh",
@@ -1157,7 +1156,7 @@ def _script_extension(line: bytes) -> str | None:
         if len(words) <= index:
             return None
         interpreter = words[index].rsplit(b"/", 1)[-1]
-    return _INTERPRETER_EXTENSIONS.get(_INTERPRETER_VERSIONS.sub(b"", interpreter))
+    return _INTERPRETER_EXTENSIONS.get(interpreter.rstrip(_INTERPRETER_VERSIONS))
 
 
 def _open_script(path: str, flags: int) -> int:

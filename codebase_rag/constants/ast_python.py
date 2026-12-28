@@ -189,6 +189,7 @@ PY_MODULE_LEVEL_BLOCKS = frozenset(
 # folded into the implementation that follows (issue #2590).
 PY_OVERLOAD = "overload"
 PY_OVERLOAD_MODULES = frozenset({"typing", "typing_extensions"})
+PY_ABC_MODULE = "collections.abc"
 TS_PY_CONDITIONAL_EXPRESSION = "conditional_expression"
 TS_PY_BOOLEAN_OPERATOR = "boolean_operator"
 TS_PY_BINARY_OPERATOR = "binary_operator"
@@ -444,7 +445,7 @@ PY_ITERATION_CONTAINER_PATTERN = r"^(?:\w+\.)*" + _PY_CONTAINER_ARGUMENTS
 # Where a container named in an annotation has to come from: a project's own
 # `Sequence[Widget]` says nothing of what it iterates.
 PY_STANDARD_CONTAINER_MODULES = frozenset(
-    {"builtins", "collections", "collections.abc", "typing", "typing_extensions"}
+    {"builtins", "collections", PY_ABC_MODULE, "typing", "typing_extensions"}
 )
 # The operators whose result holds the elements of both operands.
 PY_JOINING_DUNDERS = frozenset({"__add__", "__or__", "__xor__"})
@@ -466,7 +467,7 @@ PY_CLASS_OBJECT_QNS = PY_CLASS_OBJECT_TYPES | {
 }
 PY_FACTORY_STAR_MODULES = {
     "Type": PY_OVERLOAD_MODULES,
-    "Callable": PY_OVERLOAD_MODULES | {"collections.abc"},
+    "Callable": PY_OVERLOAD_MODULES | {PY_ABC_MODULE},
 }
 PY_TYPEVAR_QNS = frozenset({"typing.TypeVar", "typing_extensions.TypeVar"})
 PY_TYPEVAR_BOUND = "bound"
@@ -562,7 +563,7 @@ PY_CONTEXTLIB_MODULE = "contextlib"
 # Where generator annotations live: an aliased annotation base counts only
 # when the import map resolves it here (#3340).
 PY_GENERATOR_ANNOTATION_MODULES: frozenset[str] = frozenset(
-    {"typing", "typing_extensions", "collections.abc"}
+    {"typing", "typing_extensions", PY_ABC_MODULE}
 )
 CONTEXTMANAGER_DECORATORS: frozenset[str] = frozenset(
     {"contextmanager", "asynccontextmanager"}
