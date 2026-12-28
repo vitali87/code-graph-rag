@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from time import perf_counter
+from time import process_time
 
 import pytest
 
@@ -280,14 +280,14 @@ def _crowd(sends: int, reads: int) -> QueryFn:
 
 def test_a_crowded_topic_does_not_multiply_the_reports() -> None:
     fetch = _crowd(20_000, 20_000)
-    start = perf_counter()
+    start = process_time()
     topics = Topics(fetch)
     assert len(topics.impact("app", "t")) == MAX_DELIVERIES
     assert len(list(topics.deliveries())) == 1
     rows = remote_dependencies(fetch, "app")
     assert len(rows) == 20_000
     assert {(row["handler"], row.get("handlers")) for row in rows} == {(None, 20_000)}
-    assert perf_counter() - start < 10
+    assert process_time() - start < 10
 
 
 def test_remote_dependencies_name_each_handler_once() -> None:

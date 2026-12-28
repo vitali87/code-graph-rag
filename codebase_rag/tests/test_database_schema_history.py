@@ -188,12 +188,12 @@ def test_text_that_never_closes_is_read_in_linear_time(
     sql: SQLReader, opening: str
 ) -> None:
     text = opening * 60_000
-    start = time.perf_counter()
+    start = time.process_time()
     from codebase_rag.database_schema import sql as module
 
     module._lexeme(text).sub(lambda match: match[0], text)
     # Quadratic scans of these texts took from ten seconds to minutes.
-    assert time.perf_counter() - start < 2
+    assert time.process_time() - start < 2
 
 
 def test_a_backslash_ends_a_standard_string(sql: SQLReader) -> None:
