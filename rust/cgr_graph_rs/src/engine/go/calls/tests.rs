@@ -715,6 +715,35 @@ fn a_name_passed_to_a_first_party_callee_after_the_block_is_exact() {
 }
 
 #[test]
+fn a_row_is_kept_without_spare_room() {
+    // Every row of the repository is held until the run has written it.
+    let found = calls(
+        "spare_room",
+        &[(
+            "m.go",
+            "package m\n\
+             func Help() {}\n\
+             func Take(f func()) { f() }\n\
+             func Run() {\n\
+             \tHelp()\n\
+             \tTake(Help)\n\
+             \tHelp()\n\
+             \tHelp()\n\
+             }\n",
+        )],
+    );
+    assert!(!found.flow_rows.is_empty());
+    for row in rows(&found) {
+        assert_eq!(row.properties.capacity(), row.properties.len(), "{row:?}");
+    }
+    for file in &found.files {
+        // A list grown a row at a time has room for eight.
+        assert_eq!(file.rows.len(), 5);
+        assert_eq!(file.rows.capacity(), file.rows.len());
+    }
+}
+
+#[test]
 fn a_name_passed_inside_the_block_of_its_local_is_a_guess() {
     let found = calls("passed_inside_block", &[("shadow.go", SHADOW)]);
     // Inside the block the name is the local closure.

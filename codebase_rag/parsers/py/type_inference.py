@@ -19,7 +19,12 @@ from .definition_index import PythonDefinitionIndexes
 from .dependency_injection import PytestFixtures
 from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .type_bounds import inline_bounds, typevar_bound
-from .utils import external_class_may_bind, factory_result, first_parameter
+from .utils import (
+    AssignmentScope,
+    external_class_may_bind,
+    factory_result,
+    first_parameter,
+)
 from .variable_analyzer import PythonVariableAnalyzerMixin
 from .with_analyzer import PythonWithBindingMixin
 
@@ -78,7 +83,6 @@ class PythonTypeInferenceEngine(
         "_type_inference_in_progress",
         "_available_classes_cache",
         "_enum_members",
-        "_return_stmt_cache",
         "_self_assignment_cache",
         "_class_member_type_cache",
         "_definition_indexes",
@@ -115,12 +119,11 @@ class PythonTypeInferenceEngine(
         # the value, would keep the enum's whole tree alive for the run.
         self._enum_members: dict[str, frozenset[str]] = {}
         self._available_classes_cache: dict[str, list[str]] = {}
-        # Keyed by the Node itself, never id(node): Node hashes by its tree-sitter
-        # identity, while a freed wrapper's id() is reused by unrelated nodes,
-        # producing stale hits that vary with memory layout (nondeterministic graphs,
-        # caught by the determinism test). Keys hold the node, so entries never collide.
-        self._return_stmt_cache: dict[Node, list] = {}
-        self._self_assignment_cache: dict[tuple[Node, str], dict[str, str] | None] = {}
+        # Keyed by place: a Node in the key keeps its tree alive, as above, and
+        # a freed wrapper's id() is reused by unrelated nodes, whose stale hits
+        # varied with memory layout. An edit can leave every place as it was, so
+        # each run and reingest starts with none.
+        self._self_assignment_cache: dict[AssignmentScope, dict[str, str] | None] = {}
         self._class_member_type_cache: dict[str, dict[str, str]] = {}
         self._definition_indexes = PythonDefinitionIndexes()
         self.fixtures = PytestFixtures(self)
