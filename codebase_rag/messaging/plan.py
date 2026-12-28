@@ -13,8 +13,8 @@ from ..parsers.flow_access.constants import VIA_ARG_FORMAT, VIA_KW_FORMAT
 from ..parsers.io_access.brokers.base import Broker
 from ..parsers.io_access.constants import ResourceKind
 from .catalog import Catalog
-from .constants import TOPIC_PREFIX, MessageVia, message_via
-from .facts import CONSUME, File, Name, Site, TaskArguments, Topic
+from .constants import CONSUME, TOPIC_PREFIX, MessageVia, message_via
+from .facts import File, Name, Site, TaskArguments, Topic
 
 
 class Payload(NamedTuple):

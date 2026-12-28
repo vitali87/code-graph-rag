@@ -12,7 +12,8 @@ from ..parsers.io_access.brokers.base import Broker, TopicSink
 from ..parsers.io_access.constants import IODirection
 from ..parsers.io_access.registry import TOPIC_SINKS
 from .arguments import Call, Value, normalized
-from .facts import CONSUME, PUBLISH, Name, Site
+from .constants import CONSUME, PUBLISH
+from .facts import Name, Site
 from .scopes import Scopes
 
 _RULES: dict[str, dict[Broker, TopicSink]] = defaultdict(dict)

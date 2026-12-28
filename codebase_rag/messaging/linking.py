@@ -17,7 +17,8 @@ from ..parsers.io_access.resource_names import resource_qn
 from ..services import IngestorProtocol, QueryProtocol
 from ..types_defs import ResultValue
 from .catalog import Catalog
-from .facts import CONSUME, PUBLISH, Binding, File, Topic, parse_topic
+from .constants import CONSUME, PUBLISH
+from .facts import Binding, File, Topic, parse_topic
 from .infrastructure import workspace_rules
 
 _R = cs.RelationshipType

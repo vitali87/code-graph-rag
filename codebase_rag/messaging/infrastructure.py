@@ -27,7 +27,8 @@ from ..workspaces.storage import (
     load_workspace,
     workspaces_dir,
 )
-from .facts import CONSUME, Binding, File, Name, Site, Span, Topic, parse_topic
+from .constants import CONSUME
+from .facts import Binding, File, Name, Site, Span, Topic, parse_topic
 
 _HANDLERS = {"AWS::Lambda::Function", "AWS::Serverless::Function"}
 _AWS_NAMES = {

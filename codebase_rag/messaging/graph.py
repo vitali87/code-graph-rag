@@ -28,8 +28,8 @@ from ..source_symbols import SourceSymbols, Symbol
 from ..types_defs import PropertyDict
 from . import linking
 from .catalog import Catalog
-from .constants import MESSAGE_VIA
-from .facts import CONSUME, Binding, File, Site, Topic
+from .constants import CONSUME, MESSAGE_VIA
+from .facts import Binding, File, Site, Topic
 from .infrastructure import read_manifest
 from .kotlin import read_kotlin
 from .plan import Plan, Reached, prior_delivery

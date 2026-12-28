@@ -10,9 +10,7 @@ from loguru import logger
 
 from .. import constants as cs
 from ..graph_query import QueryFn, capture_gap
-from ..parsers.io_access.constants import DYNAMIC_TARGET
-from .constants import ASYNC_HOP, TOPIC_PREFIX
-from .facts import CONSUME, PUBLISH
+from .constants import ASYNC_HOP, CONSUME, PUBLISH, TOPIC_PREFIX
 
 _SITES = """
 MATCH (f)-[s:PUBLISHES_TO|CONSUMES_FROM]->(r:Resource {kind:'TOPIC'})
@@ -105,7 +103,7 @@ class Handler(NamedTuple):
 
 
 def dynamic(identity: str) -> bool:
-    return identity.partition("::")[2] == DYNAMIC_TARGET
+    return identity.partition("::")[2] == cs.DYNAMIC_TARGET
 
 
 class Topics:

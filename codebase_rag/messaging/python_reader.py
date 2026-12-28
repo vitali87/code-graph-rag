@@ -10,7 +10,8 @@ from ..parsers.io_access.brokers import celery
 from ..parsers.io_access.brokers.base import Broker
 from ..parsers.io_access.registry import TOPIC_SINKS
 from .arguments import Call, Value, normalized
-from .facts import CONSUME, PUBLISH, File, Name, Site, Span, TaskArguments
+from .constants import CONSUME, PUBLISH
+from .facts import File, Name, Site, Span, TaskArguments
 from .recognition import METHODS, library, payload_names, record
 from .scopes import Meaning, Scopes
 

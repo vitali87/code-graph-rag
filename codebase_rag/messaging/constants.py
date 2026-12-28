@@ -2,6 +2,10 @@
 
 from typing import NamedTuple
 
+from .. import constants as cs
+
+PUBLISH = cs.RelationshipType.PUBLISHES_TO
+CONSUME = cs.RelationshipType.CONSUMES_FROM
 TOPIC_PREFIX = "resource::TOPIC::"
 ASYNC_HOP = "async"
 MESSAGE_VIA = "message"

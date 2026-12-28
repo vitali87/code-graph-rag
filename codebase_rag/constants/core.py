@@ -73,6 +73,8 @@ SEPARATOR_DOT = "."
 UNTYPED_SPAN_BINDING = ""
 SEPARATOR_SLASH = "/"
 SEPARATOR_BACKSLASH = "\\"
+# What stands for a resource, key or topic whose name is not a literal.
+DYNAMIC_TARGET = "<dynamic>"
 # `derive_project_name` builds "<name>__<8-hex-digest>", so this marker is
 # what distinguishes a project-qualified name from free text that merely
 # contains dots (a docstring, a file path).

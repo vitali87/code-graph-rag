@@ -8,7 +8,8 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
-from codebase_rag.messaging.facts import CONSUME, PUBLISH, Binding, Topic
+from codebase_rag.messaging.constants import CONSUME, PUBLISH
+from codebase_rag.messaging.facts import Binding, Topic
 from codebase_rag.messaging.linking import matches
 from codebase_rag.parsers.io_access.brokers.base import Broker
 from codebase_rag.tests.test_database_schema import _build, _db

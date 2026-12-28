@@ -13,8 +13,6 @@ from ..parsers.io_access.resource_names import resource_qn
 from ..types_defs import PropertyDict
 from .constants import TOPIC_PREFIX
 
-PUBLISH = cs.RelationshipType.PUBLISHES_TO
-CONSUME = cs.RelationshipType.CONSUMES_FROM
 # The longest name a broker takes is a 2048-character ARN. A longer one is not
 # a destination, and one of a megabyte would be compared with every other.
 MAX_NAME = 2048
