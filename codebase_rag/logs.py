@@ -623,6 +623,9 @@ TSCONFIG_EXTENDS_UNPROVEN = (
     "to which reads the rules again"
 )
 
+SCALA_SEMANTICDB_FAILED = (
+    "Cannot read Scala SemanticDB input {path}. Skipping it ({error})."
+)
 RUST_SCIP_FAILED = "Rust SCIP failed for {path}, using tree-sitter: {error}"
 PHP_FRONTEND_FAILED = "PHP {mode} returned no usable facts: {error}"
 

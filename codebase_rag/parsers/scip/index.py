@@ -56,12 +56,18 @@ class Symbols:
         return next(iter(symbols)) if symbols and len(symbols) == 1 else None
 
 
-class _Positions:
+class Positions:
+    """Translate source columns into byte offsets for compiler fact readers."""
+
     def __init__(self, file: str, text: bytes, encoding: int) -> None:
         self.file = file
         self.lines = text.split(b"\n")
         self.encoding = encoding
         self.columns: dict[int, dict[int, int]] = {}
+
+    @classmethod
+    def utf16(cls, file: str, text: bytes) -> Positions:
+        return cls(file, text, pb.UTF16)
 
     def _column(self, line: int, col: int) -> int | None:
         raw = self.lines[line]
@@ -93,6 +99,9 @@ class _Positions:
             line, col = numbers[0], numbers[1]
         else:
             return None
+        return self.point(line, col)
+
+    def point(self, line: int, col: int) -> Point | None:
         if not 0 <= line < len(self.lines) or col < 0:
             return None
         byte = self._column(line, col)
@@ -116,7 +125,7 @@ def read_index(data: bytes, sources: Mapping[str, bytes], prefix: str = "") -> S
         ):
             continue
         result.files.add(file)
-        positions = _Positions(file, sources[file], doc.position_encoding)
+        positions = Positions(file, sources[file], doc.position_encoding)
         for info in doc.symbols:
             if not info.symbol:
                 continue

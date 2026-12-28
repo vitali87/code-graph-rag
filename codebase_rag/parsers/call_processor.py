@@ -8684,6 +8684,7 @@ class CallProcessor:
         if (
             self._ingest_compiler_call(ctx, call_node)
             or self._ingest_pointer_call(ctx, call_node)
+            or self._ingest_semanticdb_call(ctx, call_node)
             or self._ingest_operator(ctx, call_node)
             or self._ingest_nameless_call(ctx, call_node)
             or self._ingest_lua_closure_call(ctx, call_node)
@@ -9037,6 +9038,22 @@ class CallProcessor:
         factory = self._resolver.scala_member(ctx.class_context, name)
         return self._scala_result_type(factory[1]) if factory else None
 
+    def _ingest_semanticdb_call(self, ctx: _CallScanContext, node: Node) -> bool:
+        binding = self._resolver.import_processor.scala_semanticdb.call(
+            ctx.module_qn, node
+        )
+        if binding is None:
+            return False
+        if target := binding.target:
+            # The compiler already chose one overload, including when it
+            # is the unsuffixed first definition in the registry.
+            ctx.ensure_rel(
+                ctx.caller_spec,
+                cs.RelationshipType.CALLS,
+                (target[0], cs.KEY_QUALIFIED_NAME, target[1]),
+            )
+        return True
+
     def _ingest_scala_selection(self, ctx: _CallScanContext, node: Node) -> None:
         # `c.size` with no parentheses: a parameterless method call, or a
         # field read spelled the same way. It binds only through a receiver
@@ -9044,6 +9061,8 @@ class CallProcessor:
         # callee is left to the call node, which names it with its args.
         selection = scala_utils.scala_selection(node)
         if selection is None:
+            return
+        if self._ingest_semanticdb_call(ctx, node):
             return
         receiver, member = selection
         callee_info = self._scala_named_selection(ctx, node, receiver, member)
@@ -11496,6 +11515,10 @@ class CallProcessor:
                     self._scala_overload_choice(node),
                 ),
             )
+        if owner := self._resolver.import_processor.scala_semanticdb.receiver_type(
+            ctx.module_qn, receiver
+        ):
+            return _ScalaCallee(True, self._resolver.scala_member(owner, member))
         if receiver.type in (cs.TS_SCALA_IDENTIFIER, cs.TS_SCALA_FIELD_EXPRESSION):
             if name := safe_decode_text(receiver):
                 return _ScalaCallee(

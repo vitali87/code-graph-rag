@@ -34,7 +34,7 @@ class LanguageFrontend(Protocol):
     def run(self, repo_path: Path, files: Sequence[Path]) -> SemanticFacts: ...
 ```
 
-C#, Dart, Go, Java, JavaScript, PHP, Python, Rust and TypeScript are implemented this way.
+C#, Dart, Go, Java, JavaScript, PHP, Python, Rust, Scala and TypeScript are implemented this way.
 
 ### `EmittingFrontend` returns graph facts
 
@@ -251,6 +251,43 @@ declarations can link back to a source annotation. CGR never runs generators.
 SDK calls, calls outside the index and calls through missing import prefixes
 cannot become local matches. If the tool fails, a unit is malformed or a
 call has no binding, the syntax resolver still works.
+
+## Scala
+
+The syntax index works without a compiler. It separates companion objects
+from their classes and keeps extension methods, nested definitions and
+`given` instances in their source scopes. A `given` is a `Class` node with
+`kind=given`. An anonymous instance gets an `anonymous_<row>_<column>`
+name using its zero-based source position.
+
+For exact overload, implicit conversion and extension targets, opt in with
+`SCALA_SEMANTICDB_ROOT`. Point it at your build's `META-INF/semanticdb`
+directory, either absolutely or relative to the checkout. Set the compiler's
+source root to the directory being indexed. In a trusted Scala CLI project
+you can produce the files with
+
+```bash
+scala-cli compile . --semanticdb --semanticdb-source-root "$PWD" \
+  --semanticdb-target-root "$PWD/out" -d "$PWD/out"
+SCALA_SEMANTICDB_ROOT=out/META-INF/semanticdb cgr start --repo-path . --update-graph
+```
+
+For other builds see the [SemanticDB guide](https://scalameta.org/docs/semanticdb/guide.html).
+Scala 3 has `-Xsemanticdb`. Scala 2 uses the `semanticdb-scalac` plugin.
+Enable `-P:semanticdb:synthetics:on` with that plugin for implicit calls.
+CGR never invokes the build.
+
+The reader checks [SemanticDB4](https://scalameta.org/docs/semanticdb/specification.html)
+source text or checksums before joining compiler positions to graph nodes.
+An emitted synthetic call is exact. When the compiler omits a `for` tree,
+a simple `yield` with named receivers can get heuristic `map` and `flatMap`
+edges if their types each declare a single matching method. Guards, patterns
+and ambiguous overloads do not qualify.
+
+Recompile after source changes. Missing, stale, corrupt or conflicting
+documents leave syntax resolution in place. Changing or removing the build
+output invalidates the index even if source files are unchanged. Unset
+`SCALA_SEMANTICDB_ROOT` to return to the syntax index.
 
 ## Rust
 

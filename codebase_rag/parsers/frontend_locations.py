@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,6 +26,7 @@ class LocationBindings:
         self.paths = paths
         self.facts: SemanticFacts | None = None
         self._modules: dict[str, str] = {}
+        self._recorded: Callable[[str], str] | None = None
         self._types: dict[str, dict[tuple[int, int], _Target]] = {}
         self._locations: FunctionLocations | None = None
 
@@ -44,8 +45,15 @@ class LocationBindings:
         # this run's facts. Those types remain valid call and base targets.
         self._types.setdefault(module, {})[line, col] = label, qn
 
-    def join(self, locations: FunctionLocations) -> None:
+    def join(
+        self,
+        locations: FunctionLocations,
+        recorded: Callable[[str], str] | None = None,
+    ) -> None:
+        # `recorded` names the module of a file this run did not list, as a
+        # single-file run lists only its target: the graph holds it still.
         if self.facts:
+            self._recorded = recorded
             self._locations = locations
             self._modules = {
                 cached_relative_path(path, self.repo).as_posix(): module
@@ -55,6 +63,8 @@ class LocationBindings:
 
     def _target(self, site: ResolvedCallSite) -> _Target | None:
         module = self._modules.get(site.target_file)
+        if not module and self._recorded:
+            module = self._recorded(site.target_file)
         if not module:
             return None
         point = (site.target_line, site.target_col)
