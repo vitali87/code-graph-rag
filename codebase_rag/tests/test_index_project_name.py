@@ -38,7 +38,8 @@ def test_origin_names_both_checkouts_without_storing_the_remote(tmp_path: Path) 
     for out in (old, new):
         text = (out / MANIFEST_FILE).read_text(encoding="utf-8")
         assert json.loads(text)["project_name"] == "api"
-        assert "example.org" not in text and "private" not in text
+        assert "example.org" not in text
+        assert "private" not in text
 
 
 def test_explicit_project_overrides_the_remote_for_split_exports(
@@ -73,7 +74,8 @@ def test_diff_refuses_different_projects_even_for_legacy_manifests(
         app, ["diff-index", "--old", str(old), "--new", str(new)]
     )
     assert result.exit_code == 2
-    assert "orders" in result.output and "billing" in result.output
+    assert "orders" in result.output
+    assert "billing" in result.output
     assert "--project-name" in result.output
 
 

@@ -37,12 +37,13 @@ from .config import (
     GITIGNORE_FILENAME,
     git_exclude_path,
     git_index_path,
-    load_ignore_patterns,
+    load_ignore_rules,
 )
 from .constants import (
     CONTENT_EVENT_TYPES,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_MAX_WAIT_SECONDS,
+    REMOVAL_EVENT_TYPES,
     RULE_INPUT_EVENT_TYPES,
     WATCHER_DEFERRED_RETRIES,
     WATCHER_DEFERRED_RETRY_SECONDS,
@@ -202,7 +203,7 @@ def _marked_run(
 class IgnoreRules:
     """The ignore rules the watcher applies, and the files they derive from.
 
-    `load_ignore_patterns` reads the root `.cgrignore`, nested Git rules and local excludes, and
+    `load_ignore_rules` reads the root `.cgrignore`, nested Git rules and local excludes, and
     asks git which files it tracks. Read once at start-up, a tracked file
     renamed within `out/` was refused as untracked and an edited ignore file
     left later events filtered by the old rules (review of PR 2490), so the
@@ -213,7 +214,7 @@ class IgnoreRules:
     def __init__(self, repo_path: Path, updater_factory: UpdaterFactory) -> None:
         self.repo_path = repo_path
         self._updater_factory = updater_factory
-        self.patterns = load_ignore_patterns(repo_path)
+        self.patterns, self._nested_folders = self._read()
         inputs = {repo_path / CGRIGNORE_FILENAME, repo_path / GITIGNORE_FILENAME}
         if (index := git_index_path(repo_path)) is not None:
             inputs.add(index)
@@ -232,9 +233,33 @@ class IgnoreRules:
     def build_updater(self) -> GraphUpdater:
         return self._updater_factory(self.patterns)
 
+    def _read(self) -> tuple[CgrignorePatterns, frozenset[Path]]:
+        """The rules, and every folder with a nested ignore file in or below it."""
+        loaded = load_ignore_rules(self.repo_path)
+        folders = {
+            folder
+            for nested in loaded.nested_files
+            for folder in nested.parents
+            if folder != self.repo_path and folder.is_relative_to(self.repo_path)
+        }
+        return loaded.patterns, frozenset(folders)
+
+    def changed_by(self, event: FileSystemEvent, paths: list[Path]) -> bool:
+        """Whether the event can change the rules. A folder that goes takes its
+        nested ignore files with it, and a backend may report the folder alone."""
+        if event.event_type not in RULE_INPUT_EVENT_TYPES:
+            return False
+        if event.event_type in REMOVAL_EVENT_TYPES and paths[0] in self._nested_folders:
+            return True
+        return any(
+            path in self.inputs
+            or (path.name == GITIGNORE_FILENAME and path.is_relative_to(self.repo_path))
+            for path in paths
+        )
+
     def reload(self) -> bool:
         """Re-read the rules; True when they changed."""
-        patterns = load_ignore_patterns(self.repo_path)
+        patterns, self._nested_folders = self._read()
         changed = patterns != self.patterns
         self.patterns = patterns
         return changed
@@ -458,13 +483,7 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         paths = [Path(_event_path(event.src_path))]
         if event.event_type == EventType.MOVED:
             paths.append(Path(_event_path(event.dest_path)))
-        if event.event_type in RULE_INPUT_EVENT_TYPES and any(
-            path in rules.inputs
-            or (
-                path.name == GITIGNORE_FILENAME and path.is_relative_to(rules.repo_path)
-            )
-            for path in paths
-        ):
+        if rules.changed_by(event, paths):
             self._apply_ignore_rules(rules)
         return any(path.is_relative_to(rules.repo_path) for path in paths)
 

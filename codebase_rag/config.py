@@ -8,7 +8,7 @@ import stat
 import subprocess
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from dotenv.main import DotEnv
@@ -25,6 +25,8 @@ from .graph_dialects import DIALECT_SQLITE, available_dialects
 from .index_engine import parse_index_engine
 from .types_defs import CgrignorePatterns
 from .utils.path_utils import (
+    IgnoreFileRules,
+    ignore_file_rules,
     ignore_line_error,
     is_utf8_name,
     ordered_ignore_block,
@@ -757,8 +759,54 @@ def _merged_patterns(
     )
 
 
-def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> CgrignorePatterns:
-    tracked = _tracked_source_dirs(repo_path)
+class LoadedIgnoreRules(NamedTuple):
+    patterns: CgrignorePatterns
+    # The ignore files below the root whose rules are part of the patterns.
+    nested_files: frozenset[Path]
+
+
+class _GitScope(NamedTuple):
+    """One ignore file's own rules, which reach the folders below it. Those
+    above it are the scopes before it in the walk, never copied into this one:
+    a copy per level grew with the square of the depth (PR #4223 review)."""
+
+    folder: Path
+    rules: IgnoreFileRules
+    unignore: frozenset[str]
+
+
+def _scoped_git_lines(relative: str, lines: tuple[str, ...]) -> tuple[str, ...]:
+    """A nested file's lines as the root `.gitignore` would write them."""
+    prefix = "".join(
+        cs.SEPARATOR_BACKSLASH + char if char in cs.GITIGNORE_SCOPE_CHARS else char
+        for char in relative
+    )
+    return tuple(_scoped_git_line(prefix, line) for line in lines)
+
+
+def _walk_enters(
+    name: str, parent: str, exclude: frozenset[str], scopes: list[_GitScope]
+) -> bool:
+    """Whether the walk for nested ignore files enters a folder: a rule found
+    below an excluded one cannot bring it back."""
+    if (
+        name in cs.VCS_METADATA_DIRS
+        or not is_utf8_name(name)
+        or cs.IGNORE_BLOCK_SEPARATOR in name
+    ):
+        return False
+    decisions = (scope.rules.decision(f"{parent}{name}") for scope in reversed(scopes))
+    if next((ignored for ignored in decisions if ignored is not None), False):
+        return False
+    unignores = [scope.unignore for scope in scopes if scope.unignore]
+    return any(
+        should_keep_dir(name, parent, exclude, unignore)
+        for unignore in unignores or [None]
+    )
+
+
+def _git_base_lines(repo_path: Path) -> tuple[str, ...]:
+    """The checkout's private excludes, then the root `.gitignore`."""
     private: tuple[str, ...] = ()
     if (
         info := git_exclude_path(repo_path)
@@ -767,56 +815,66 @@ def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> CgrignorePatterns:
     root_file = repo_path / GITIGNORE_FILENAME
     root_lines = _read_ignore_lines(root_file, repo_path)
     _split_ignore_lines(root_lines, root_file)
-    base = private + root_lines
-    initial = _merged_patterns(cgr, base, tracked)
-    # A rule found below an excluded directory cannot bring it back. Only
-    # retain ancestor rules while pruning, then combine all scoped lines for
-    # every consumer of the usual immutable pattern sets.
-    scopes = [(repo_path, base, initial)]
+    return private + root_lines
+
+
+def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> LoadedIgnoreRules:
+    tracked = _tracked_source_dirs(repo_path)
+    base = _git_base_lines(repo_path)
     combined = list(base)
+    nested_files: set[Path] = set()
+    # An exclude that .cgrignore re-includes ignores nothing.
+    kept = [line for line in base if line not in cgr.unignore]
+    scopes = [
+        _GitScope(
+            repo_path,
+            ignore_file_rules("", kept),
+            cgr.unignore | _ignore_patterns(base).unignore | tracked,
+        )
+    ]
     for directory, dirs, files in walk_tree(repo_path):
         folder = Path(directory)
-        while not folder.is_relative_to(scopes[-1][0]):
+        while not folder.is_relative_to(scopes[-1].folder):
             scopes.pop()
-        _, lines, patterns = scopes[-1]
         relative = (
             folder.relative_to(repo_path).as_posix() if folder != repo_path else ""
         )
-        if relative and GITIGNORE_FILENAME in files:
-            prefix = "".join(
-                cs.SEPARATOR_BACKSLASH + char
-                if char in cs.GITIGNORE_SCOPE_CHARS
-                else char
-                for char in relative
-            )
-            nested = tuple(
-                _scoped_git_line(prefix, line)
-                for line in _read_ignore_lines(folder / GITIGNORE_FILENAME, repo_path)
-            )
-            if nested:
-                combined.extend(nested)
-                lines += nested
-                patterns = _merged_patterns(cgr, lines, tracked)
-                scopes.append((folder, lines, patterns))
         parent = f"{relative}/" if relative else ""
+        if relative and GITIGNORE_FILENAME in files:
+            nested = folder / GITIGNORE_FILENAME
+            nested_files.add(nested)
+            lines = _read_ignore_lines(nested, repo_path)
+            scoped = _scoped_git_lines(relative, lines)
+            combined.extend(scoped)
+            kept = [
+                line
+                for line, spelled in zip(lines, scoped, strict=True)
+                if spelled not in cgr.unignore
+            ]
+            scopes.append(
+                _GitScope(
+                    folder,
+                    ignore_file_rules(parent, kept),
+                    _ignore_patterns(scoped).unignore,
+                )
+            )
         dirs[:] = sorted(
-            name
-            for name in dirs
-            if name not in cs.VCS_METADATA_DIRS
-            and is_utf8_name(name)
-            and cs.IGNORE_BLOCK_SEPARATOR not in name
-            and should_keep_dir(name, parent, patterns.exclude, patterns.unignore)
+            name for name in dirs if _walk_enters(name, parent, cgr.exclude, scopes)
         )
-    return (
-        initial
-        if len(combined) == len(base)
-        else _merged_patterns(cgr, tuple(combined), tracked)
+    # Every consumer takes one immutable pair of pattern sets.
+    return LoadedIgnoreRules(
+        _merged_patterns(cgr, tuple(combined), tracked), frozenset(nested_files)
     )
+
+
+def load_ignore_rules(repo_path: Path) -> LoadedIgnoreRules:
+    """`load_ignore_patterns` and the nested ignore files it read."""
+    return _git_rules(repo_path, load_cgrignore_patterns(repo_path))
 
 
 def load_ignore_patterns(repo_path: Path) -> CgrignorePatterns:
     """Merge root CGR rules with Git's local, root and nested excludes."""
-    return _git_rules(repo_path, load_cgrignore_patterns(repo_path))
+    return load_ignore_rules(repo_path).patterns
 
 
 def excludes_once_kept(repo_path: Path, keeps: frozenset[str]) -> frozenset[str]:
@@ -826,7 +884,7 @@ def excludes_once_kept(repo_path: Path, keeps: frozenset[str]) -> frozenset[str]
     )
     return _git_rules(
         repo_path, CgrignorePatterns(cgr.exclude - keeps, cgr.unignore | keeps)
-    ).exclude
+    ).patterns.exclude
 
 
 _TRACKED_SOURCE_LOGGED: set[tuple[Path, frozenset[str]]] = set()

@@ -134,6 +134,8 @@ CONTENT_EVENT_TYPES = frozenset(
 # re-reading the rules reads those very files: a watcher that followed reads
 # re-read `.gitignore` forever after one `git status` (issue #3583).
 RULE_INPUT_EVENT_TYPES = CONTENT_EVENT_TYPES | {EventType.MOVED, EventType.CLOSED}
+# The events whose path is gone from where it was.
+REMOVAL_EVENT_TYPES = frozenset({EventType.DELETED, EventType.MOVED})
 
 
 WATCHER_SLEEP_INTERVAL = 1
