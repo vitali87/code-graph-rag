@@ -8832,7 +8832,7 @@ class CallProcessor:
             if clauses := ctx.py_comprehensions.get(call_node.id):
                 engine = self._resolver.type_inference.python_type_inference
                 call_var_types = engine.comprehension_receiver(
-                    clauses, receiver, call_var_types, ctx.module_qn
+                    clauses, call_name, call_var_types, ctx.module_qn
                 )
         if (
             call_var_types

@@ -6554,6 +6554,7 @@ class CallResolver:
                 # The element marker enables iteration. The container's own
                 # append / pop / clear methods are still external.
                 return True
+            typed = typed.partition(cs.PY_ANNOTATION_ARGS_OPEN)[0]
             return typed in cs.PY_BUILTIN_VALUE_TYPES and not self._module_binds(
                 call.module_qn, typed
             )

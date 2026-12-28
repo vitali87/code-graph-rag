@@ -31,6 +31,8 @@ from .definition_index import PythonDefinitionIndexes
 from .utils import (
     annotation_text,
     call_head,
+    literal_element_type,
+    pattern_names,
     python_literal_type,
     unshadowed_literal_type,
 )
@@ -161,16 +163,6 @@ def _match_pattern_class(pattern: Node) -> str | None:
         children = pattern.named_children
         return _match_pattern_class(children[0]) if children else None
     return None
-
-
-def identifiers_in(target: Node) -> Iterator[Node]:
-    """The local names a binding target binds: itself, or every one inside a
-    pattern; nothing for an attribute or subscript target."""
-    if target.type == cs.TS_PY_IDENTIFIER:
-        yield target
-    elif target.type in cs.PY_BINDING_PATTERN_TYPES:
-        for child in target.named_children:
-            yield from identifiers_in(child)
 
 
 def _with_aliases(statement: Node) -> Iterator[Node]:
@@ -519,7 +511,7 @@ def _bindings_in(scope: Node) -> Iterator[tuple[Node, Node]]:
     while stack:
         node = stack.pop()
         for target in binding_targets(node):
-            for identifier in identifiers_in(target):
+            for identifier in pattern_names(target):
                 yield node, identifier
         if node.type not in cs.PY_NESTED_SCOPE_TYPES:
             stack.extend(node.children)
@@ -949,7 +941,7 @@ def _inner_scope_bindings(scope: Node) -> set[str]:
         if (target := clause.child_by_field_name(cs.TS_FIELD_LEFT)) is not None:
             names.update(
                 name
-                for identifier in identifiers_in(target)
+                for identifier in pattern_names(target)
                 if (name := safe_decode_text(identifier))
             )
     return names
@@ -1051,7 +1043,7 @@ def names_bound_within(node: Node) -> frozenset[str]:
 
 def _names_bound_by(node: Node) -> Iterator[str]:
     for target in binding_targets(node):
-        for identifier in identifiers_in(target):
+        for identifier in pattern_names(target):
             if name := safe_decode_text(identifier):
                 yield name
     if node.type == cs.TS_PY_FUNCTION_DEFINITION:
@@ -1304,7 +1296,7 @@ def _rebinds_nonlocal(binding: Node, scope: Node) -> bool:
     if not (declared := _nonlocal_names(binding, scope)):
         return False
     return any(
-        safe_decode_text(identifier) in declared for identifier in identifiers_in(left)
+        safe_decode_text(identifier) in declared for identifier in pattern_names(left)
     )
 
 
@@ -1399,7 +1391,7 @@ def _comprehension_names(comprehension: Node) -> frozenset[str]:
         if clause.type != cs.TS_PY_FOR_IN_CLAUSE:
             continue
         left = clause.child_by_field_name(cs.TS_FIELD_LEFT)
-        for identifier in identifiers_in(left) if left is not None else ():
+        for identifier in pattern_names(left) if left is not None else ():
             if name := safe_decode_text(identifier):
                 names.add(name)
     return frozenset(names)
@@ -1560,7 +1552,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         return [
             name
             for target in binding_targets(node)
-            for identifier in identifiers_in(target)
+            for identifier in pattern_names(target)
             if (name := safe_decode_text(identifier))
         ]
 
@@ -2122,9 +2114,26 @@ class PythonAstAnalyzerMixin(_AstBase):
         says more than the literal does."""
         if assignment.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
             return None
-        return unshadowed_literal_type(
+        return self._literal_type(value, module_qn)
+
+    def _literal_type(self, value: Node, module_qn: str) -> str | None:
+        """The builtin a literal is, with its element for a container of like
+        constructors: `[Widget()]` is a `list[Widget]`."""
+        builtin = unshadowed_literal_type(
             value, module_qn, self.import_processor, self.function_registry
         )
+        if builtin and (element := self._literal_element_type(value, module_qn)):
+            return f"{builtin}[{element}]"
+        return builtin
+
+    def _literal_element_type(self, literal: Node, module_qn: str) -> str | None:
+        """The class a literal's elements all construct, unless its name is a
+        parameter's or another local's there: `def show(Widget)` can hand
+        over any class."""
+        element = literal_element_type(literal)
+        if element and self.is_name_shadowed_at(literal, element, module_qn):
+            return None
+        return element
 
     def _process_assignment_complex(
         self, assignment_node: Node, local_var_types: dict[str, str], module_qn: str
@@ -2170,9 +2179,7 @@ class PythonAstAnalyzerMixin(_AstBase):
             or (
                 None
                 if rebound is not None and name in rebound
-                else unshadowed_literal_type(
-                    value_node, module_qn, self.import_processor, self.function_registry
-                )
+                else self._literal_type(value_node, module_qn)
             )
         )
         if inferred_type:

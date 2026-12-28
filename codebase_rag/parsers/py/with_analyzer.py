@@ -12,6 +12,7 @@ from ...types_defs import FunctionRegistryTrieProtocol, NodeType
 from ..import_processor import ImportProcessor
 from ..utils import follow_reexports, safe_decode_text
 from .utils import (
+    annotated_name_qn,
     annotation_text,
     call_head,
     dotted_head_bases,
@@ -562,19 +563,10 @@ class PythonWithBindingMixin(_WithBase):
         not extended with them again: `import collections.abc` maps
         `collections` to `collections.abc`, so `collections.abc.Iterator`
         resolves to `collections.abc.Iterator`, not `collections.abc.abc.Iterator`."""
-        parts = base.split(cs.SEPARATOR_DOT)
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        if parts[0] in import_map:
-            resolved = import_map[parts[0]]
-            rest = parts[1:]
-            while rest and resolved.endswith(f"{cs.SEPARATOR_DOT}{rest[0]}"):
-                rest = rest[1:]
-            if rest:
-                resolved = f"{resolved}{cs.SEPARATOR_DOT}{cs.SEPARATOR_DOT.join(rest)}"
-            return resolved in cs.PY_GENERATOR_ANNOTATION_QNS
-        if len(parts) == 1:
-            return parts[0] in cs.PY_GENERATOR_ANNOTATIONS
-        return base in cs.PY_GENERATOR_ANNOTATION_QNS
+        if base in cs.PY_GENERATOR_ANNOTATIONS and base not in import_map:
+            return True
+        return annotated_name_qn(base, import_map) in cs.PY_GENERATOR_ANNOTATION_QNS
 
     def _factory_local_types(
         self,

@@ -441,6 +441,13 @@ _PY_CONTAINER_ARGUMENTS = (
 )
 PY_GENERIC_CONTAINER_PATTERN = r"^(?:typing\.)?" + _PY_CONTAINER_ARGUMENTS
 PY_ITERATION_CONTAINER_PATTERN = r"^(?:\w+\.)*" + _PY_CONTAINER_ARGUMENTS
+# Where a container named in an annotation has to come from: a project's own
+# `Sequence[Widget]` says nothing of what it iterates.
+PY_STANDARD_CONTAINER_MODULES = frozenset(
+    {"builtins", "collections", "collections.abc", "typing", "typing_extensions"}
+)
+# The operators whose result holds the elements of both operands.
+PY_JOINING_DUNDERS = frozenset({"__add__", "__or__", "__xor__"})
 PY_TUPLE_CONTAINERS = frozenset({"tuple", "Tuple"})
 # Yield type first; Generator[Y, S, R] takes up to three parameters while
 # AsyncGenerator[Y, S] takes up to two.

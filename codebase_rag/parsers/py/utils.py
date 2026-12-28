@@ -133,9 +133,23 @@ def unshadowed_literal_type(
         module_qn, builtin, import_processor, function_registry
     ):
         return None
-    if element := literal_element_type(node):
-        return cs.PY_LIST_TYPE_FORMAT.format(element=element)
     return builtin
+
+
+def annotated_name_qn(spelling: str, import_map: Mapping[str, str]) -> str:
+    """The qualified name a dotted name in an annotation stands for, by the
+    module's imports; as spelled when it imports none of it.
+
+    `import collections.abc` maps `collections` to `collections.abc`, so the
+    segments the import's target ends in are not repeated:
+    `collections.abc.Iterator`, not `collections.abc.abc.Iterator`.
+    """
+    head, *rest = spelling.split(SEPARATOR_DOT)
+    if (resolved := import_map.get(head)) is None:
+        return spelling
+    while rest and resolved.endswith(f"{SEPARATOR_DOT}{rest[0]}"):
+        rest = rest[1:]
+    return SEPARATOR_DOT.join([resolved, *rest])
 
 
 @lru_cache(maxsize=4096)
@@ -743,7 +757,8 @@ def annotated_arguments(node: Node) -> list[Node]:
 
 
 def comprehension_clauses(caller: Node) -> dict[int, tuple[Node, ...]]:
-    """Index the for clauses visible at each call in one downward walk.
+    """Index what binds names around each call, outermost first, in one
+    downward walk: the visible for clauses, and the lambdas it is written in.
 
     Node.parent searches from the root. Walking up from every receiver
     repeatedly traverses long call chains even outside comprehensions.
@@ -752,25 +767,77 @@ def comprehension_clauses(caller: Node) -> dict[int, tuple[Node, ...]]:
     stack: list[tuple[Node, tuple[Node, ...]]] = [(caller, ())]
     while stack:
         node, visible = stack.pop()
-        if node.type in cs.PY_CALLABLE_CLOSURE_TYPES:
+        if node.type == cs.TS_PY_FUNCTION_DEFINITION:
             visible = ()
         if visible and node.type == TS_PY_CALL:
             sites[node.id] = visible
-        if node.type not in cs.PY_COMPREHENSION_TYPES:
+        if node.type in cs.PY_COMPREHENSION_TYPES:
+            stack.extend(_comprehension_parts(node, visible))
+        elif node.type == cs.TS_PY_LAMBDA:
+            stack.extend(_lambda_parts(node, visible))
+        else:
             stack.extend((child, visible) for child in node.named_children)
-            continue
-        # The body comes first in the source but runs after every clause.
-        # An iterable or filter sees only the targets introduced before it.
-        body = node.child_by_field_name(cs.FIELD_BODY)
-        for child in node.named_children:
-            if child == body:
-                continue
-            stack.append((child, visible))
-            if child.type == cs.TS_PY_FOR_IN_CLAUSE:
-                visible += (child,)
-        if body is not None:
-            stack.append((body, visible))
     return sites
+
+
+def _comprehension_parts(
+    comprehension: Node, visible: tuple[Node, ...]
+) -> Iterator[tuple[Node, tuple[Node, ...]]]:
+    """Each part of a comprehension with the bindings it sees.
+
+    The body comes first in the source but runs after every clause. An
+    iterable or filter sees only the targets introduced before it.
+    """
+    body = comprehension.child_by_field_name(cs.FIELD_BODY)
+    for child in comprehension.named_children:
+        if child == body:
+            continue
+        yield child, visible
+        if child.type == cs.TS_PY_FOR_IN_CLAUSE:
+            visible += (child,)
+    if body is not None:
+        yield body, visible
+
+
+def _lambda_parts(
+    function: Node, visible: tuple[Node, ...]
+) -> Iterator[tuple[Node, tuple[Node, ...]]]:
+    """A lambda's defaults, which run around it, and its body, which sees its
+    parameters over everything it captures."""
+    body = function.child_by_field_name(cs.FIELD_BODY)
+    for child in function.named_children:
+        yield child, (*visible, function) if child == body else visible
+
+
+def lambda_parameter(function: Node, name: str) -> Node | None:
+    """The parameter by which a lambda binds `name`."""
+    parameters = function.child_by_field_name(cs.FIELD_PARAMETERS)
+    for parameter in parameters.named_children if parameters is not None else ():
+        # `x=default` binds its `name`; `x`, `*xs` and `**kw` what they are.
+        target = parameter.child_by_field_name(cs.FIELD_NAME) or parameter
+        if any(safe_decode_text(node) == name for node in pattern_names(target)):
+            return parameter
+    return None
+
+
+def pattern_names(target: Node) -> Iterator[Node]:
+    """The identifiers a binding target binds: itself, or every one inside a
+    pattern; nothing for an attribute or subscript target."""
+    if target.type == TS_PY_IDENTIFIER:
+        yield target
+    elif target.type in cs.PY_BINDING_PATTERN_TYPES:
+        for child in target.named_children:
+            yield from pattern_names(child)
+
+
+def binds_around_call(binder: Node, name: str) -> bool:
+    """Whether a `for` clause or lambda of `comprehension_clauses` binds `name`."""
+    if binder.type == cs.TS_PY_LAMBDA:
+        return lambda_parameter(binder, name) is not None
+    target = binder.child_by_field_name(cs.TS_FIELD_LEFT)
+    return target is not None and any(
+        safe_decode_text(node) == name for node in pattern_names(target)
+    )
 
 
 def unrun_annotation_spans(

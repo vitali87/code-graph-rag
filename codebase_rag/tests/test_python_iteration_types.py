@@ -209,3 +209,114 @@ class Batch:
         rel == "CALLS" and dst.endswith(".Other.append")
         for _, rel, dst, _ in graph.edges
     )
+
+
+def test_a_constructor_a_parameter_replaces_types_no_element(tmp_path: Path) -> None:
+    assert not _renders(
+        tmp_path,
+        """def show(Widget):
+    items = [Widget()]
+    for item in items: item.render()
+    for item in [Widget()]: item.render()
+def outer(Widget):
+    def inner():
+        for item in [Widget()]: item.render()
+    return inner
+class Batch:
+    def __init__(self, Widget): self.items = [Widget()]
+    def run(self):
+        for item in self.items: item.render()
+""",
+    )
+
+
+def test_a_member_of_a_comprehension_target_follows_its_clause(tmp_path: Path) -> None:
+    calls = _renders(
+        tmp_path,
+        """class Left:
+    def __init__(self): self.child = Widget()
+class Right:
+    def __init__(self): self.child = Other()
+def show(xs: list[Left], ys: list[Right], zs):
+    a = sum(w.child.render() for w in xs)
+    b = sum(w.child.render() for w in ys)
+    c = sum(w.child.render() for w in zs)
+""",
+    )
+    assert {call for call in calls if call[2] == "exact"} == {
+        (7, "Widget", "exact"),
+        (8, "Other", "exact"),
+    }
+
+
+@pytest.mark.parametrize(
+    "imported",
+    [
+        "from custom import Sequence",
+        "class Sequence:\n    pass",
+    ],
+)
+def test_a_projects_own_container_is_not_the_standard_one(
+    tmp_path: Path, imported: str
+) -> None:
+    root = tmp_path / "project"
+    _write(
+        root, "custom.py", "class Sequence:\n    def __iter__(self): return iter([])\n"
+    )
+    calls = _renders(
+        tmp_path,
+        f"""{imported}
+import custom
+def show(ws: Sequence[Widget], more: custom.Sequence[Widget]):
+    for w in ws: w.render()
+    for w in more: w.render()
+""",
+    )
+    assert not {call for call in calls if call[2] == "exact"}
+
+
+def test_joined_containers_keep_an_element_both_hold(tmp_path: Path) -> None:
+    calls = _renders(
+        tmp_path,
+        """def show(unknown):
+    left = [Widget()]
+    right = [Other()]
+    more = [Widget()]
+    items = left + right
+    a = [item.render() for item in items]
+    same = left + more
+    b = [one.render() for one in same]
+    opened = left + unknown
+    c = [two.render() for two in opened]
+    twice = left * 2
+    d = [three.render() for three in twice]
+""",
+    )
+    assert {call for call in calls if call[2] == "exact"} == {
+        (9, "Widget", "exact"),
+        (13, "Widget", "exact"),
+    }
+
+
+def test_a_lambda_keeps_the_comprehension_targets_it_does_not_bind(
+    tmp_path: Path,
+) -> None:
+    calls = _renders(
+        tmp_path,
+        """def show(xs: list[Widget], w: Other):
+    return [lambda: w.render() for w in xs]
+def hidden(xs: list[Widget]):
+    return [lambda w: w.render() for w in xs]
+def default(xs: list[Widget]):
+    return [lambda n=1, *rest: w.render() for w in xs]
+def unpacked(xs, w: Other):
+    return [w.render() for _, w in xs]
+def kept(xs: list[Widget], w: Other):
+    return [lambda w=w: w.render() for w in xs], lambda w: w.render()
+""",
+    )
+    assert {call for call in calls if call[2] == "exact"} == {
+        (3, "Widget", "exact"),
+        (7, "Widget", "exact"),
+        (11, "Widget", "exact"),
+    }
