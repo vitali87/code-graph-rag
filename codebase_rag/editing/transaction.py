@@ -19,13 +19,12 @@ from __future__ import annotations
 import base64
 import difflib
 import json
-import os
 import shutil
 import tempfile
 import threading
 import uuid
 from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -37,6 +36,7 @@ from .. import logs as ls
 from .. import tool_errors as te
 from ..checkout_state import EditLock, state_file, write_history
 from ..config import load_ignore_patterns
+from ..secure_files import ProjectFiles
 from ..sensitive_paths import (
     is_cgr_state_name,
     is_cgr_state_path,
@@ -503,26 +503,28 @@ class EditTransaction:
         # those that landed, and an edit of one file that landed unrecorded
         # would have undo reverse the edit before it (#4230 review).
         history = self._history or self._recorded_history(verification)
-        if history is not None:
-            _save_history(self.repo_root, history.applying)
-        done: list[StagedFile] = []
-        try:
-            for staged in self.staged:
-                write_mode = (
-                    staged.after_mode if staged.after_mode is not None else staged.mode
-                )
-                _write_file(
-                    _contained(self.repo_root, staged.path), staged.after, write_mode
-                )
-                done.append(staged)
+        with closing(_pinned(self.repo_root)) as files:
             if history is not None:
-                _save_history(self.repo_root, history.applied)
-        except Exception:
-            # The mark goes only with the last changed file: one that could
-            # not be put back stays undoable.
-            if _restore(self.repo_root, done) and history is not None:
-                self._unmark(history)
-            raise
+                _save_history(self.repo_root, history.applying)
+            done: list[StagedFile] = []
+            try:
+                for staged in self.staged:
+                    write_mode = (
+                        staged.after_mode
+                        if staged.after_mode is not None
+                        else staged.mode
+                    )
+                    path = _contained(files, staged.path)
+                    _write_file(files, path, staged.after, write_mode)
+                    done.append(staged)
+                if history is not None:
+                    _save_history(self.repo_root, history.applied)
+            except Exception:
+                # The mark goes only with the last changed file: one that
+                # could not be put back stays undoable.
+                if _restore(files, done) and history is not None:
+                    self._unmark(history)
+                raise
 
     def _unmark(self, history: _History) -> None:
         try:
@@ -548,15 +550,25 @@ class EditTransaction:
         )
 
 
-def _restore(repo_root: Path, applied: list[StagedFile]) -> bool:
+def _pinned(root: Path) -> ProjectFiles:
+    """`root`, held open so that every write goes into this folder."""
+    files = ProjectFiles(root)
+    if files.root != root:
+        files.close()
+        raise TransactionError(ls.FILE_OUTSIDE_ROOT.format(action=cs.FileAction.EDIT))
+    return files
+
+
+def _restore(files: ProjectFiles, applied: list[StagedFile]) -> bool:
     # Best-effort, newest first, so the tree returns to what it was before
     # the first write; a disk that fails here is logged, not masked. Returns
     # whether every file went back.
     restored = True
     for staged in reversed(applied):
         try:
-            _write_file(_contained(repo_root, staged.path), staged.before, staged.mode)
-        except OSError as error:
+            path = _contained(files, staged.path)
+            _write_file(files, path, staged.before, staged.mode)
+        except (OSError, TransactionError) as error:
             logger.error(ls.EDIT_TX_RESTORE_FAILED, path=staged.path, error=error)
             restored = False
     return restored
@@ -594,46 +606,33 @@ def _mode_of(path: Path) -> int | None:
         return None
 
 
-def _contained(root: Path, rel_path: str) -> Path:
+def _contained(files: ProjectFiles, rel_path: str) -> Path:
     # Every path written comes from a repo-relative key; resolving it and
     # checking containment again here means no caller (an undo replaying a
     # history file, a restore) can reach outside the root.
-    real_root = os.path.realpath(root)
-    candidate = os.path.realpath(os.path.join(real_root, rel_path))
-    # A filesystem root already ends with the separator.
-    root_prefix = real_root if real_root.endswith(os.sep) else real_root + os.sep
-    if not candidate.startswith(root_prefix):
-        raise TransactionError(ls.FILE_OUTSIDE_ROOT.format(action=cs.FileAction.EDIT))
-    return Path(candidate)
-
-
-def _write_file(path: Path, content: bytes | None, mode: int | None = None) -> None:
-    if content is None:
-        path.unlink(missing_ok=True)
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_name(f"{path.name}{cs.TMP_EXTENSION}")
-    # A leftover at the temp path (a stale sibling, or a planted symlink) is
-    # removed by name, never followed, and the sibling is then created
-    # exclusively: an `open("wb")` would write through a symlink to wherever
-    # it points, and the replace below would then install the link itself.
-    temp_path.unlink(missing_ok=True)
     try:
-        fd = os.open(
-            temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, cs.EDIT_TEMP_FILE_MODE
-        )
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-        # The replacement keeps the target's mode (an executable stays
-        # executable); a re-created file takes the mode it was staged with,
-        # stripped of setuid/setgid/sticky bits.
-        current = _sanitise_mode(_mode_of(path) if mode is None else mode)
-        if current is not None:
-            os.chmod(temp_path, current)
-        os.replace(temp_path, path)
-    except Exception:
-        temp_path.unlink(missing_ok=True)
-        raise
+        path = files.resolve_path(rel_path)
+    except PermissionError as error:
+        raise TransactionError(
+            ls.FILE_OUTSIDE_ROOT.format(action=cs.FileAction.EDIT)
+        ) from error
+    if path == files.root:
+        raise TransactionError(ls.FILE_OUTSIDE_ROOT.format(action=cs.FileAction.EDIT))
+    return path
+
+
+def _write_file(
+    files: ProjectFiles, path: Path, content: bytes | None, mode: int | None
+) -> None:
+    """Write what `_contained` resolved, following no link put there since."""
+    if content is None:
+        # A folder that is gone holds no file to delete.
+        files.unlink(path, missing_ok=True, resolve=False)
+        return
+    # The replacement keeps the target's mode (an executable stays
+    # executable); a re-created file takes the mode it was staged with,
+    # stripped of setuid/setgid/sticky bits.
+    files.replace_bytes(path, content, mode=_sanitise_mode(mode), resolve=False)
 
 
 # --- history ------------------------------------------------------------------
