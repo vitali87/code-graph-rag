@@ -1986,8 +1986,8 @@ CYPHER_FIXTURE_REQUESTS = (
     "target.qualified_name AS target_qn, target.path AS target_path"
 )
 CYPHER_PYTEST_FUNCTIONS = (
-    "MATCH (fn:Function|Method) "
-    "WHERE fn.path ENDS WITH '.py' "
+    "MATCH (fn) WHERE (fn:Function OR fn:Method) "
+    "AND fn.path ENDS WITH '.py' "
     "AND fn.qualified_name STARTS WITH $project_prefix "
     "AND (fn.name STARTS WITH 'test' "
     "OR any(d IN coalesce(fn.decorators, []) WHERE d CONTAINS 'autouse')) "
