@@ -6,14 +6,12 @@ E	CALLS	Function	"body-parser.lib.read.read"	Function	"body-parser.lib.types.jso
 E	CALLS	Function	"body-parser.lib.read.read"	Function	"body-parser.lib.types.raw.raw.parse"	{"col":17,"end_col":37,"end_line":123,"line":123,"resolution":"exact","via_param":"parse"}
 E	CALLS	Function	"body-parser.lib.read.read"	Function	"body-parser.lib.types.text.text.parse"	{"col":17,"end_col":37,"end_line":123,"line":123,"resolution":"exact","via_param":"parse"}
 E	CALLS	Function	"body-parser.lib.read.read"	Function	"body-parser.lib.types.urlencoded.urlencoded.parse"	{"col":17,"end_col":37,"end_line":123,"line":123,"resolution":"exact","via_param":"parse"}
-E	CALLS	Function	"body-parser.lib.types.json.createStrictSyntaxError"	Function	"body-parser.lib.types.json.json.parse"	{"arg_count":1,"col":9,"end_col":23,"end_line":156,"kwarg_names":[],"line":156,"resolution":"heuristic"}
 E	CALLS	Function	"body-parser.lib.types.json.createStrictSyntaxError"	Function	"body-parser.lib.types.json.normalizeJsonSyntaxError"	{"arg_count":2,"col":11,"end_col":6,"end_line":163,"kwarg_names":[],"line":158,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json"	Function	"body-parser.lib.utils.normalizeOptions"	{"arg_count":2,"col":48,"end_col":93,"end_line":54,"kwarg_names":[],"line":54,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json.jsonParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":130,"kwarg_names":[],"line":125,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json.jsonParser"	Function	"body-parser.lib.utils.getCharset"	{"arg_count":1,"col":18,"end_col":33,"end_line":114,"kwarg_names":[],"line":114,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json.parse"	Function	"body-parser.lib.types.json.createStrictSyntaxError"	{"arg_count":2,"col":14,"end_col":50,"end_line":71,"kwarg_names":[],"line":71,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json.parse"	Function	"body-parser.lib.types.json.firstchar"	{"arg_count":1,"col":18,"end_col":33,"end_line":67,"kwarg_names":[],"line":67,"resolution":"exact"}
-E	CALLS	Function	"body-parser.lib.types.json.json.parse"	Function	"body-parser.lib.types.json.json.parse"	{"arg_count":2,"col":18,"end_col":38,"end_line":77,"kwarg_names":[],"line":77,"resolution":"heuristic"}
 E	CALLS	Function	"body-parser.lib.types.json.json.parse"	Function	"body-parser.lib.types.json.normalizeJsonSyntaxError"	{"arg_count":2,"col":12,"end_col":8,"end_line":82,"kwarg_names":[],"line":79,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.raw.raw"	Function	"body-parser.lib.utils.normalizeOptions"	{"arg_count":2,"col":48,"end_col":101,"end_line":34,"kwarg_names":[],"line":34,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.raw.raw.rawParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":73,"kwarg_names":[],"line":68,"resolution":"exact"}

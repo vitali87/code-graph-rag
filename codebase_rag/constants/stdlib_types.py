@@ -158,8 +158,9 @@ JS_BUILTIN_PATTERNS: frozenset[str] = frozenset(
 
 # The JS/TS global namespace objects: values, but no call runs on one
 # (Greptile review on PR #3312).
+JS_GLOBAL_THIS = "globalThis"
 JS_GLOBAL_NAMESPACE_NAMES: frozenset[str] = frozenset(
-    {"Math", "JSON", "Reflect", "Intl", "Atomics", "globalThis", "console"}
+    {"Math", "JSON", "Reflect", "Intl", "Atomics", JS_GLOBAL_THIS, "console"}
 )
 # The JS/TS global values a module can name with no declaration or import:
 # `export default String;` exports one, and it outlives any edit to the

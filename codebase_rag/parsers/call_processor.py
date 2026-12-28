@@ -10252,6 +10252,8 @@ class CallProcessor:
         if (func := self._js_member_callee(call_node)) is None:
             return callee_info
         receiver = func.child_by_field_name(cs.FIELD_OBJECT)
+        if self._is_js_global_member(ctx, call_name, receiver):
+            return None
         declared = self._js_receiver_declaration(ctx, receiver)
         if declared is None:
             if target := self._js_imported_static_target(ctx, receiver, func):
@@ -10279,6 +10281,29 @@ class CallProcessor:
         if callee_info is not None and self._js_class_owns(class_qn, callee_info):
             self._resolver.last_resolution = cs.EdgeResolution.EXACT
         return callee_info
+
+    def _is_js_global_member(
+        self, ctx: _CallScanContext, call_name: str, receiver: Node | None
+    ) -> bool:
+        """Whether a call's receiver is a built-in value spelled through the
+        global object (`globalThis.console`), and not a property the project
+        itself adds to it."""
+        if (
+            receiver is None
+            or receiver.type != cs.TS_MEMBER_EXPRESSION
+            or not call_name.startswith(f"{cs.JS_GLOBAL_THIS}.")
+        ):
+            return False
+        root = receiver.child_by_field_name(cs.FIELD_OBJECT)
+        member = safe_decode_text(receiver.child_by_field_name(cs.FIELD_PROPERTY))
+        if (
+            root is None
+            or root.type != cs.TS_IDENTIFIER
+            or member not in cs.JS_GLOBAL_VALUE_NAMES
+        ):
+            return False
+        namespace = self._js_identifier_declaration(ctx, root)
+        return namespace is not None and namespace.foreign
 
     def _js_member_callee(self, call_node: Node) -> Node | None:
         func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
@@ -10546,6 +10571,18 @@ class CallProcessor:
             return None
         intro = self._js_innermost_introduction(ident, name, ctx)
         if intro is None:
+            # Without a lexical binding, Date.now and console.log have
+            # known external receivers. Decide this at the use, outside the
+            # module cache: a sibling caller may take a parameter named console.
+            if (
+                name in cs.JS_GLOBAL_VALUE_NAMES
+                and name
+                not in self._resolver.import_processor.import_mapping.get(
+                    ctx.module_qn, {}
+                )
+                and f"{ctx.module_qn}.{name}" not in self._resolver.function_registry
+            ):
+                return _ReceiverDeclaration(name, foreign=True)
             return None
         kind, value = intro
         if kind == _JS_DECL_PARAM and value is not None:
