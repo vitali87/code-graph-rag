@@ -139,3 +139,45 @@ def unknown(c: Partial): return c.client.headers
 """,
     )
     assert edges == {("p.use.known", _GET, "exact")}
+
+
+def test_an_inline_conditional_receiver_keeps_the_accessor(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    edges = _headers(
+        tmp_path,
+        mock_ingestor,
+        """from client import Client
+def read(flag): return (Client() if flag else Client()).headers
+def write(flag, other: Client): (other or Client()).headers = {}
+def mixed(flag): return (Client() if flag else object()).headers
+""",
+    )
+    assert edges == {("p.use.read", _GET, "exact"), ("p.use.write", _SET, "exact")}
+
+
+def test_a_callback_hides_the_factory_it_is_named_after(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    edges = _headers(
+        tmp_path,
+        mock_ingestor,
+        """from client import Client
+def make_client(name) -> Client: return Client()
+class Own:
+    def __init__(self, flag):
+        self.client = make_client('a') if flag else make_client('b')
+class Given:
+    def __init__(self, make_client, flag):
+        self.client = make_client('a') if flag else make_client('b')
+class Outer:
+    def build(self, make_client):
+        def fill(flag):
+            self.client = make_client('a') if flag else make_client('b')
+        fill(True)
+def own(c: Own): return c.client.headers
+def given(c: Given): return c.client.headers
+def outer(c: Outer): return c.client.headers
+""",
+    )
+    assert edges == {("p.use.own", _GET, "exact")}

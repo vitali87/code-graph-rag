@@ -17622,26 +17622,8 @@ class CallProcessor:
         obj = unparenthesized(node.child_by_field_name(cs.FIELD_OBJECT))
         if obj is None or not (receiver := safe_decode_text(obj)):
             return None
-        property_name = attr_text.rpartition(cs.SEPARATOR_DOT)[-1]
         resolver = self._resolver
-        engine = resolver.type_inference.python_type_inference
-        through_class = False
-        if (
-            class_context
-            and receiver
-            in PythonTypeInferenceEngine._receiver_parameter_names(caller_node)
-            and not self._python_lambda_rebinds(node, caller_node, receiver)
-        ):
-            receiver_type = (local_var_types or {}).get(receiver)
-            # `cls: type[A]` names the class too.
-            through_class = PythonTypeInferenceEngine.receiver_is_the_class(
-                caller_node
-            ) or (
-                receiver_type is not None
-                and resolver.is_class_object_type(receiver_type, module_qn)
-            )
-            owner = class_context
-        elif obj.type == cs.TS_PY_CALL:
+        if obj.type == cs.TS_PY_CALL:
             # A construction or factory result is not a local. Retain its
             # return-type lookup, but never a unique method-name guess.
             target = resolver.resolve_function_call(
@@ -17653,33 +17635,75 @@ class CallProcessor:
                 cs.SupportedLanguage.PYTHON,
                 call_point=node.start_byte,
             )
-            if resolver.last_resolution == cs.EdgeResolution.EXACT:
-                return target
+            is_exact = resolver.last_resolution == cs.EdgeResolution.EXACT
+            return target if is_exact else None
+        if (
+            class_context
+            and receiver
+            in PythonTypeInferenceEngine._receiver_parameter_names(caller_node)
+            and not self._python_lambda_rebinds(node, caller_node, receiver)
+        ):
+            owner: str | None = class_context
+            through_class = self._python_receiver_is_class(
+                caller_node, (local_var_types or {}).get(receiver), module_qn
+            )
+        elif resolver._receiver_typed_by_name(attr_text, caller_qn):
             return None
         else:
-            type_name = (local_var_types or {}).get(receiver)
-            if resolver._receiver_typed_by_name(attr_text, caller_qn):
-                return None
-            through_class = type_name is None or (
-                obj.type == cs.TS_PY_IDENTIFIER
-                and self._python_class_parameter(caller_node, receiver, module_qn)
+            owner, through_class = self._python_property_receiver(
+                caller_node, obj, receiver, module_qn, local_var_types
             )
-            owner = self._python_property_owner(type_name or receiver, module_qn)
-            if owner is None:
-                return None
-        target = resolver._method_by_mro(owner, property_name)
-        if target is None or not resolver.function_registry.is_property(target[1]):
+        if owner is None:
             return None
-        if through_class:
-            # Client.headers returns an ordinary property object. A
-            # classproperty, in contrast, invokes its getter on the class.
-            method = engine._find_method_ast_node(target[1])
-            if not method or not engine._has_decorator(
-                method, cs.PY_CLASS_PROPERTY_DECORATORS
-            ):
-                return None
+        property_name = attr_text.rpartition(cs.SEPARATOR_DOT)[-1]
+        target = resolver._method_by_mro(owner, property_name)
+        if target is None or not self._python_property_runs(target[1], through_class):
+            return None
         resolver.last_resolution = cs.EdgeResolution.EXACT
         return target
+
+    def _python_receiver_is_class(
+        self, caller_node: Node, receiver_type: str | None, module_qn: str
+    ) -> bool:
+        """Whether a method's own first parameter is its class, not an
+        instance. `cls: type[A]` names the class too."""
+        return PythonTypeInferenceEngine.receiver_is_the_class(caller_node) or (
+            receiver_type is not None
+            and self._resolver.is_class_object_type(receiver_type, module_qn)
+        )
+
+    def _python_property_receiver(
+        self,
+        caller_node: Node,
+        obj: Node,
+        receiver: str,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+    ) -> tuple[str | None, bool]:
+        """(the class of `obj`, whether `obj` is that class itself)."""
+        engine = self._resolver.type_inference.python_type_inference
+        # `(Client() if flag else Client()).headers` has no name to look up.
+        type_name = (local_var_types or {}).get(
+            receiver
+        ) or engine._get_inline_expression_type(receiver, module_qn, local_var_types)
+        owner = self._python_property_owner(type_name or receiver, module_qn)
+        return owner, type_name is None or (
+            obj.type == cs.TS_PY_IDENTIFIER
+            and self._python_class_parameter(caller_node, receiver, module_qn)
+        )
+
+    def _python_property_runs(self, qn: str, through_class: bool) -> bool:
+        if not self._resolver.function_registry.is_property(qn):
+            return False
+        if not through_class:
+            return True
+        # Client.headers returns an ordinary property object. A
+        # classproperty, in contrast, invokes its getter on the class.
+        engine = self._resolver.type_inference.python_type_inference
+        method = engine._find_method_ast_node(qn)
+        return bool(method) and engine._has_decorator(
+            method, cs.PY_CLASS_PROPERTY_DECORATORS
+        )
 
     def _python_class_parameter(
         self, caller_node: Node, receiver: str, module_qn: str
