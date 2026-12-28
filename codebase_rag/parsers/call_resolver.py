@@ -4059,6 +4059,24 @@ class CallResolver:
         ]
         return (self.function_registry[own[0]], own[0]) if len(own) == 1 else None
 
+    def _js_binding_cut_short(
+        self, entries: list[js_ts_utils.JsBareBinding], point: int
+    ) -> tuple[str, str] | None:
+        """The one function a name was bound to before this point, in a file
+        whose scopes a syntax error may have closed too early: a Flow type in
+        a `describe` callback leaves the tests below it outside the callback
+        that declares their helpers. A guess."""
+        targets = {
+            entry.target
+            for entry in entries
+            if entry.target and entry.may_end_early and entry.end <= point
+        }
+        if len(targets) != 1:
+            return None
+        target = targets.pop()
+        self.last_resolution = cs.EdgeResolution.HEURISTIC
+        return self.function_registry[target], target
+
     def _resolve_js_bare_binding(
         self, call: _CallSite
     ) -> tuple[bool, tuple[str, str] | None]:
@@ -4091,7 +4109,9 @@ class CallResolver:
                 call.local_var_types,
                 call.language,
                 call.caller_qn,
-            ) or self._js_module_definition(module, call.call_name, hidden)
+            ) or self._js_module_definition(
+                module, call.call_name, hidden
+            ) or self._js_binding_cut_short(entries, point)
         if visible.target is None:
             return True, None
         self.last_bound_member = visible.target
@@ -5149,7 +5169,7 @@ class CallResolver:
         if call.language == cs.SupportedLanguage.PYTHON:
             return self._python_module_var_call(call)
         if call.language == cs.SupportedLanguage.GO:
-            return self._go_package_var_call(call.call_name, call.module_qn)
+            return self.go_package_var_call(call.call_name, call.module_qn)
         return None
 
     def _python_module_var_call(self, call: _CallSite) -> tuple[str, str] | None:
@@ -5257,7 +5277,7 @@ class CallResolver:
             self._go_package_functions[package_qn] = held
         return held
 
-    def _go_package_var_call(
+    def go_package_var_call(
         self, call_name: str, module_qn: str
     ) -> tuple[str, str] | None:
         """The function a call through a package variable runs, followed from

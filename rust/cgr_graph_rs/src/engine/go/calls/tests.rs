@@ -352,6 +352,29 @@ fn the_type_checker_names_the_callee_and_the_external_site() {
 }
 
 #[test]
+fn a_package_variable_the_type_checker_names_reaches_its_function() {
+    let files = [(
+        "t.go",
+        "package t\n\nfunc help() {}\nvar show = help\n\n\
+         func run() {\n\tshow()\n}\nfunc local(show func()) {\n\tshow()\n}\n",
+    )];
+    // The compiler says only that both calls go through a variable.
+    let mut facts = SiteFacts::default();
+    for line in [7, 10] {
+        facts
+            .externals
+            .insert(("t.go".to_owned(), line, 1, "show".to_owned()));
+    }
+    let found = calls_on(2, "held_function", &files, &facts);
+    assert!(
+        has(&found, "proj.t.run -CALLS-> proj.t.help [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!has(&found, "proj.t.local -CALLS-> proj.t.help [exact]"));
+}
+
+#[test]
 fn the_type_checker_names_an_interface_method_by_its_name_token() {
     // A range over a package variable leaves the walk no type: only the
     // fact, which names the interface method's name token, binds the call.
