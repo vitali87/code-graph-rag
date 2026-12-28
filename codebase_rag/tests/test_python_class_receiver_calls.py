@@ -130,3 +130,35 @@ class Child(Mixin, Base): pass
     assert {
         dst for src, rel, dst, *_ in edges if src == "Base.make" and rel == "CALLS"
     } == {"Base.__init__", "Mixin.__init__"}
+
+
+def test_a_closure_reads_the_nearest_binding_of_the_receivers_name(
+    tmp_path: Path,
+) -> None:
+    edges = _edges(
+        tmp_path,
+        """class Base:
+    def __init__(self): pass
+    @classmethod
+    def between(owner, callback):
+        def middle():
+            owner = callback
+            def late(): return owner()
+            return late
+        return middle
+    @classmethod
+    def shared(owner, callback):
+        def write():
+            nonlocal owner
+            owner = callback
+        def read(): return owner()
+        return write, read
+    @classmethod
+    def kept(owner):
+        def fine(): return owner()
+        return fine
+""",
+    )
+    assert {src for src, rel, *_ in edges if rel == "INSTANTIATES"} == {
+        "Base.kept.fine"
+    }

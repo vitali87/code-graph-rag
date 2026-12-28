@@ -1610,16 +1610,40 @@ def _dart_collection_values(node: Node) -> list[Node]:
 
 
 def _python_collection_owns_value(node: Node) -> bool:
+    """Whether the collection walk of the scope around `node` reaches it."""
     if node.type != cs.TS_PY_DICTIONARY and node.type not in _PY_SEQUENCE_LITERAL_TYPES:
         return False
-    # A decorator or default executes in the enclosing scope. Its collection
-    # walk stops at the definition, so let the call argument supply the site.
-    parent = node.parent
-    while parent is not None and parent.type != cs.TS_PY_BLOCK:
-        if parent.type in _PY_SCOPE_BOUNDARY_TYPES:
+    # A decorator, a default or a base executes in the enclosing scope, whose
+    # collection walk stops at the definition: let the call argument supply
+    # the site. The module's walk reads class bodies, a function's does not.
+    inner, holder = node, node.parent
+    in_class = False
+    while holder is not None:
+        if holder.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_CLASS_DEFINITION):
+            if inner.type != cs.TS_PY_BLOCK:
+                return False
+            if holder.type == cs.TS_PY_FUNCTION_DEFINITION:
+                return not in_class
+            in_class = True
+        elif inner.type == cs.TS_PY_DECORATOR:
             return False
-        parent = parent.parent
+        inner, holder = holder, holder.parent
     return True
+
+
+def _decorated_class(node: Node, boundary_types: frozenset[str]) -> Node | None:
+    """The class a decorator wraps, where the walk reads class bodies. The
+    decorator's own arguments belong to its call."""
+    if node.type != cs.TS_PY_DECORATED_DEFINITION:
+        return None
+    definition = node.child_by_field_name(cs.FIELD_DEFINITION)
+    if (
+        definition is None
+        or definition.type != cs.TS_PY_CLASS_DEFINITION
+        or definition.type in boundary_types
+    ):
+        return None
+    return definition
 
 
 def _py_dict_values(node: Node) -> list[Node]:
@@ -4940,9 +4964,8 @@ class CallProcessor:
             # as a class ATTRIBUTE (django's `data_types = {"CharField":
             # _get_varchar_...}`; a JS `opts = { retryStrategy }`), which
             # is construction-load wiring like a module-level table; the
-            # scan descends through classes but still stops at function
-            # scopes. ponytail: decorated classes stay boundaries
-            # (decorated_definition also wraps functions).
+            # scan descends through classes, decorated ones too, but still
+            # stops at function scopes.
             collection_boundaries = collection_boundaries - frozenset(
                 queries[language][cs.QUERY_CONFIG].class_node_types
             )
@@ -14437,6 +14460,8 @@ class CallProcessor:
             if node.type in boundary_types and not self._is_unowned_js_scope(
                 node, module_qn
             ):
+                if (body := _decorated_class(node, boundary_types)) is not None:
+                    stack.append(body)
                 continue
             if node.type in _DICT_LIKE_COLLECTION_TYPES:
                 for pair in node.named_children:
