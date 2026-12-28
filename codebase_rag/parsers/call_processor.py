@@ -2376,7 +2376,7 @@ class _JsFileBindingCollector:
             # require(...)` clause, and the namespace alias `import x =
             # Other.thing` (whose aliased path identifiers over-collect,
             # which can only suppress). The module path is a string.
-            self._add_pattern(node, None)
+            self._add_imported_names(node)
             return False, frame
         elif node_type in (
             cs.TS_JS_ASSIGNMENT_EXPRESSION,
@@ -2553,29 +2553,17 @@ class _JsFileBindingCollector:
             self._bindings.setdefault(name, []).append((fn_node, container))
 
     def _add_pattern(self, pattern: Node, container: Node | None) -> None:
-        # Binding-side only: a default value (assignment_pattern right, or
-        # the TS grammar's wrapperless parameter default outside the pattern
-        # field) or a type annotation READS names, it does not introduce them.
-        stack = [pattern]
+        # Binding-side only: a default value, a computed key or a type
+        # annotation READS names, it does not introduce them.
+        for name in sorted(js_ts_utils.js_ts_pattern_names(pattern)):
+            self._add(name, None, container)
+
+    def _add_imported_names(self, node: Node) -> None:
+        stack = [node]
         while stack:
             part = stack.pop()
-            if part.type == cs.TS_ASSIGNMENT_PATTERN:
-                left = part.child_by_field_name(cs.FIELD_LEFT)
-                if left is not None:
-                    stack.append(left)
-                continue
-            if part.type in (cs.TS_REQUIRED_PARAMETER, cs.TS_OPTIONAL_PARAMETER):
-                ts_pattern = part.child_by_field_name(cs.TS_FIELD_PATTERN)
-                if ts_pattern is not None:
-                    stack.append(ts_pattern)
-                continue
-            if part.type == cs.TS_TYPE_ANNOTATION:
-                continue
-            if part.type in (
-                cs.TS_IDENTIFIER,
-                cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN,
-            ):
-                self._add(safe_decode_text(part), None, container)
+            if part.type == cs.TS_IDENTIFIER:
+                self._add(safe_decode_text(part), None, None)
             stack.extend(part.named_children)
 
     @staticmethod
@@ -5201,7 +5189,7 @@ class CallProcessor:
             root,
             module_qn,
             language,
-            self._js_namespace_aliases(root, module_qn, language),
+            self._js_import_aliases(root, module_qn, language),
             self._resolver.import_processor.import_mapping.get(module_qn, {}),
             collector.declarators,
         )
@@ -5268,18 +5256,15 @@ class CallProcessor:
             for holder, declarator in declared
         )
 
-    def _js_namespace_aliases(
+    def _js_import_aliases(
         self, root: Node, module_qn: str, language: cs.SupportedLanguage
     ) -> dict[str, str]:
-        # A local shorthand such as VS Code's `const $ = dom.$` has a
-        # concrete import path. Resolve it even if another module exports $.
-        imports = self._resolver.import_processor
-        namespaces = {
-            name: qn
-            for name, qn in imports.import_mapping.get(module_qn, {}).items()
-            if imports.binds_js_whole_module(module_qn, name)
-        }
-        if not namespaces:
+        # A top-level `const $ = dom.$` or `const Tabs = TabsView as unknown
+        # as FC` names what the file imports. Resolve it even if another
+        # module exports a `$`.
+        if not (
+            imported := self._resolver.import_processor.import_mapping.get(module_qn)
+        ):
             return {}
         aliases: dict[str, str] = {}
         for declaration in root.named_children:
@@ -5290,25 +5275,54 @@ class CallProcessor:
             ):
                 continue
             for node in declaration.named_children:
-                value = node.child_by_field_name(cs.FIELD_VALUE)
-                if value is None or value.type != cs.TS_MEMBER_EXPRESSION:
-                    continue
                 alias = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
-                receiver = safe_decode_text(value.child_by_field_name(cs.FIELD_OBJECT))
-                member = safe_decode_text(value.child_by_field_name(cs.FIELD_PROPERTY))
+                value = node.child_by_field_name(cs.FIELD_VALUE)
                 if (
                     alias
-                    and receiver
-                    and member
-                    and receiver in namespaces
+                    and value is not None
                     and (
-                        result := self._resolver._try_resolve_js_namespace_member(
-                            namespaces[receiver], member, language
+                        target := self._js_imported_value(
+                            self._unwrap_ts_value(value), imported, module_qn, language
                         )
                     )
                 ):
-                    aliases[alias] = result[1]
+                    aliases[alias] = target
         return aliases
+
+    def _js_imported_value(
+        self,
+        value: Node,
+        imported: Mapping[str, str],
+        module_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> str | None:
+        """The definition an imported name, or a member of an imported
+        namespace, stands for."""
+        if value.type == cs.TS_IDENTIFIER:
+            name = safe_decode_text(value)
+            if name is None or name not in imported:
+                return None
+            result = self._resolver._try_resolve_via_imports(
+                name, module_qn, None, language
+            )
+            return result[1] if result else None
+        if value.type != cs.TS_MEMBER_EXPRESSION:
+            return None
+        receiver = safe_decode_text(value.child_by_field_name(cs.FIELD_OBJECT))
+        member = safe_decode_text(value.child_by_field_name(cs.FIELD_PROPERTY))
+        if (
+            member is None
+            or receiver is None
+            or receiver not in imported
+            or not self._resolver.import_processor.binds_js_whole_module(
+                module_qn, receiver
+            )
+        ):
+            return None
+        result = self._resolver._try_resolve_js_namespace_member(
+            imported[receiver], member, language
+        )
+        return result[1] if result else None
 
     def _module_level_calls(
         self,
@@ -14472,6 +14486,7 @@ class CallProcessor:
             scope.local_var_types,
             scope.class_context,
             scope.caller_qn,
+            call_point=node.start_byte,
         )
         if not resolved or resolved[0] not in _JSX_COMPONENT_TARGET_TYPES:
             return

@@ -652,3 +652,81 @@ helper();
     assert {site[1:] for site in sites if site[2].endswith(".helper")} == {
         (7, "flow.helper", "heuristic")
     }
+
+
+@pytest.mark.parametrize("suffix", ["js", "ts"])
+def test_a_destructured_default_reads_its_import(temp_repo: Path, suffix: str) -> None:
+    # `{ label = t('x') }` binds `label` and reads `t`.
+    main = """import { t, key } from './text';
+export function Button({ label = t('x'), make = () => t('y') }) {
+  return t(label);
+}
+export function Row({ [key()]: value }) {
+  return key();
+}
+export function Hidden({ named: t }) {
+  return t();
+}
+"""
+    text = "export function t(x) {}\nexport function key() {}\n"
+    sites, _ = _index_sites(
+        temp_repo, {f"main.{suffix}": main, "text.js": text}, suffix
+    )
+    assert {site for site in sites if site[0] != "main"} == {
+        ("main.Button", 2, "text.t", "exact"),
+        ("main.Button", 3, "text.t", "exact"),
+        ("main.Row", 5, "text.key", "exact"),
+        ("main.Row", 6, "text.key", "exact"),
+    }
+
+
+def test_a_component_element_reads_its_name_where_it_stands(temp_repo: Path) -> None:
+    main = """import ViewComponent from './View';
+import { Card } from './Card';
+const View = ViewComponent as unknown as React.FC;
+test('renders', () => {
+  render(<View a={1} />);
+});
+function Shown() {
+  return <Card />;
+}
+function Hidden() {
+  const Card = pick();
+  return <Card />;
+}
+function Passed({ Card }) {
+  return <Card />;
+}
+"""
+    files = {
+        "main.tsx": main,
+        "View.tsx": "export default function View() { return null; }\n",
+        "Card.tsx": "export function Card() { return null; }\n",
+    }
+    _, sites = _index_sites(temp_repo, files, "ts")
+    used = {(line, target, how) for _, line, target, how in sites if line > 3}
+    assert {site for site in used if not site[1].startswith("main.")} == {
+        (5, "View.View", "exact"),
+        (8, "Card.Card", "exact"),
+    }
+
+
+def test_a_constant_that_renames_an_import_is_that_import(temp_repo: Path) -> None:
+    main = """import { run as start } from './run';
+import * as tools from './run';
+const go = start;
+const stop = tools.stop;
+let maybe = start;
+function use(stop) {
+  go();
+  maybe();
+  stop();
+}
+stop();
+"""
+    run = "export function run() {}\nexport function stop() {}\n"
+    sites, _ = _index_sites(temp_repo, {"main.js": main, "run.js": run}, "js")
+    assert {site[1:] for site in sites} == {
+        (7, "run.run", "exact"),
+        (11, "run.stop", "exact"),
+    }

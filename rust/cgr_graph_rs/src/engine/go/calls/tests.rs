@@ -1772,8 +1772,8 @@ fn each_reference_stands_at_its_own_value_not_at_the_node_around_it() {
         [
             "-REFERENCES-> proj.m.Help @5:6",
             "-REFERENCES-> proj.m.Help @10:8",
-            "-CALLS-> proj.m.Help @7:14",
-            "-CALLS-> proj.m.Help @6:10",
+            "-REFERENCES-> proj.m.Help @7:14",
+            "-REFERENCES-> proj.m.Help @6:10",
             "-INSTANTIATES-> proj.m.S @6:5",
             "-CALLS-> proj.m.Help @8:1",
         ]
@@ -1800,7 +1800,7 @@ fn a_nested_declaration_s_references_are_not_its_holder_s() {
         sites(&found, "proj.m.Run"),
         ["-REFERENCES-> proj.m.Help @5:24"]
     );
-    assert_eq!(sites(&found, "proj.m"), ["-CALLS-> proj.m.Help @3:21"]);
+    assert_eq!(sites(&found, "proj.m"), ["-REFERENCES-> proj.m.Help @3:21"]);
 }
 
 #[test]

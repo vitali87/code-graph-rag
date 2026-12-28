@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import random
+import time
 import tracemalloc
 from pathlib import Path
 from typing import NamedTuple
@@ -68,6 +69,30 @@ def test_star_export_keeps_resolved_local_alias_terminal() -> None:
     args = ("p.index.Alias", imports, exports, paths, registry)
     assert follow_js_reexports(*args) == "p.a.Item"
     assert follow_js_reexports(*args, require_exported=True) == "p.a.Item"
+
+
+def test_a_barrel_of_missing_files_is_walked_once() -> None:
+    # `export * from "./generated/a"` of files that are not checked in: each
+    # was looked up as a namespace of the barrel, which asked every other.
+    missing = [f"p.src.m{i}" for i in range(8)]
+    barrel = _stars(*missing, "p.src.real")
+    started = time.process_time()
+    imports = {"p.src": barrel}
+    assert _follow("p.src.Found", imports, ("p.src.real.Found",)) == (
+        "p.src.real.Found"
+    )
+    assert _follow("p.src.Other", imports, ("p.src.real.Found",)) == "p.src.Other"
+    assert time.process_time() - started < 2
+
+
+def test_a_starred_name_that_is_no_file_is_no_namespace() -> None:
+    # `export * from "./ops"` without such a file reads nothing, whatever
+    # namespace the barrel exports as `ops`.
+    imports = {"p.lib": _stars("p.lib.ops")}
+    exports = {"p.lib": {"ops": JsNamespaceExport("p.math", local=False)}}
+    args = (imports, ("p.math.add",), exports)
+    assert _follow("p.lib.ops.add", *args) == "p.math.add"
+    assert _follow("p.lib.add", *args) == "p.lib.add"
 
 
 def test_require_exported_rejects_script_globals_while_non_strict_keeps_them() -> None:
