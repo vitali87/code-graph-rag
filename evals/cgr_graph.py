@@ -608,6 +608,8 @@ class _StatefulIngestor:
                     cs.KEY_TO_QN: _result(tv),
                     cs.KEY_TO_PATH: _result(to_path),
                     cs.KEY_RESOLUTION: _result(props.get(cs.KEY_RESOLUTION)),
+                    cs.KEY_CANDIDATES: _result(props.get(cs.KEY_CANDIDATES)),
+                    cs.KEY_HEURISTIC_KIND: _result(props.get(cs.KEY_HEURISTIC_KIND)),
                     cs.KEY_SPREAD_ARGS: _result(props.get(cs.KEY_SPREAD_ARGS)),
                     cs.KEY_CALL_QUALIFIER: _result(props.get(cs.KEY_CALL_QUALIFIER)),
                     cs.KEY_LINE: _result(props.get(cs.KEY_LINE)),
@@ -945,6 +947,8 @@ class _StatefulIngestor:
         cs.KEY_RESOLUTION,
         cs.KEY_VIA,
         cs.KEY_REQUESTED_AS,
+        cs.KEY_CANDIDATES,
+        cs.KEY_HEURISTIC_KIND,
     )
     # A reference read also names the parameter a callback is invoked
     # through (issue #2459).
@@ -1661,9 +1665,14 @@ class _StatefulIngestor:
                     cs.KEY_REL_TYPE: _result(rel),
                     cs.KEY_TO_LABEL: _result(tl),
                     cs.KEY_TO_QN: _result(tv),
+                    cs.KEY_RESOLUTION: _result(props.get(cs.KEY_RESOLUTION)),
+                    cs.KEY_CANDIDATES: _result(props.get(cs.KEY_CANDIDATES)),
+                    cs.KEY_HEURISTIC_KIND: _result(props.get(cs.KEY_HEURISTIC_KIND)),
                 }
-                for (fl, fv, rel, tl, tv) in self.edges
+                for edge in self.keyed_edges
+                for fl, fv, rel, tl, tv, _ in (edge,)
                 if _str(fv).startswith(prefix)
+                for props in (self.edge_props.get(edge, {}),)
             ]
         # Both reports need generated module paths alongside the definitions,
         # including root `__init__.py`/`mod.rs` modules whose qualified_name

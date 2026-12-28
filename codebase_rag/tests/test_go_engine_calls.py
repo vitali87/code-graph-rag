@@ -85,6 +85,20 @@ def _nested_redeclarations(depth: int) -> str:
 
 
 CALL_CORNERS: dict[str, dict[str, str]] = {
+    "name_choices": {
+        "w/w.go": """package w
+type First struct{}
+func (First) Solo(){}
+func (First) Draw(){}
+type Second struct{}
+func (Second) Draw(){}
+func use(x interface{}) {
+    x.Solo()
+    x.Draw()
+    x.Solo()
+}
+"""
+    },
     "type_arguments": TYPE_ARGUMENT_CALLS,
     "external_callbacks": EXTERNAL_CALLBACKS,
     "struct_promotion": STRUCT_PROMOTION,
@@ -887,6 +901,13 @@ class TestTheNames:
             "KEY_KWARG_NAMES": cs.KEY_KWARG_NAMES,
             "KEY_SPREAD_ARGS": cs.KEY_SPREAD_ARGS,
             "KEY_RESOLUTION": cs.KEY_RESOLUTION,
+            "KEY_CANDIDATES": cs.KEY_CANDIDATES,
+            "KEY_HEURISTIC_KIND": cs.KEY_HEURISTIC_KIND,
+            "UNIQUE_NAME": cs.HeuristicKind.UNIQUE_NAME,
+            "RANKED": cs.HeuristicKind.RANKED,
+            "BUILD_VARIANT": cs.HeuristicKind.BUILD_VARIANT,
+            "DISPATCH": cs.HeuristicKind.DISPATCH,
+            "REDIRECTED": cs.HeuristicKind.REDIRECTED,
             "KEY_VIA_PARAM": cs.KEY_VIA_PARAM,
             "EXACT": cs.EdgeResolution.EXACT,
             "HEURISTIC": cs.EdgeResolution.HEURISTIC,

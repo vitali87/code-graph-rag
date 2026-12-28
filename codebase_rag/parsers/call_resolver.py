@@ -469,6 +469,28 @@ class PythonFunctionScope(NamedTuple):
     module_names: frozenset[str]
 
 
+class NameMatch(NamedTuple):
+    """The winner and number of eligible names at the point of selection.
+
+    A downstream pass can redirect the call to a different target. The
+    original count describes only the winner, never a redirected edge.
+    """
+
+    target: str
+    candidates: int
+
+
+type CallVerdict = str | NameMatch
+
+
+def resolution_label(verdict: CallVerdict) -> str:
+    return (
+        cs.EdgeResolution.HEURISTIC
+        if isinstance(verdict, (NameMatch, cs.HeuristicKind))
+        else verdict
+    )
+
+
 class CallResolver:
     __slots__ = (
         "_py_rel_to_module",
@@ -503,7 +525,7 @@ class CallResolver:
         "_interface_impl_cache",
         "_rust_traits_by_type",
         "_simple_resolution_cache",
-        "last_resolution",
+        "last_verdict",
         "last_bound_member",
         "cpp_typed_member",
         "go_engine_callees",
@@ -698,7 +720,7 @@ class CallResolver:
         self._simple_resolution_cache: dict[_ResolutionKey, tuple[str, str] | None] = {}
         # The branch that produced the last answer (issue #1526), memoised
         # beside the cache so a hit reports the same confidence as the miss.
-        self.last_resolution: str = cs.EdgeResolution.EXACT
+        self.last_verdict: CallVerdict = cs.EdgeResolution.EXACT
         # The object member the last call named through its literal's binding
         # (`a.go()` -> a's `go`, issue #2763): that one member, not the
         # same-key members of other objects that share its `@line` group.
@@ -709,7 +731,7 @@ class CallResolver:
         # the Rust engine walks Go's calls (engine_io_view.py): a Go call is
         # answered from them, not from Go's analysis here.
         self.go_engine_callees: Mapping[CallSiteKey, GoCallee] | None = None
-        self._resolution_labels: dict[_ResolutionKey, str] = {}
+        self._resolution_labels: dict[_ResolutionKey, CallVerdict] = {}
         self._wildcard_cache: dict[int, list[tuple[str, str]]] = {}
         self._protocol_impl_cache: dict[str, str] | None = None
         self._field_bindings: dict[tuple[str, str], set[str]] = {}
@@ -984,7 +1006,9 @@ class CallResolver:
             return None
         return self._resolve_type_to_class_qn(name, module_qn)
 
-    def cpp_class_resolution(self, class_qn: str, module_qn: str) -> cs.EdgeResolution:
+    def cpp_class_resolution(
+        self, class_qn: str, module_qn: str
+    ) -> cs.EdgeResolution | cs.HeuristicKind:
         owner = module_qn_for_entity(
             class_qn, self.type_inference.module_qn_to_file_path
         )
@@ -993,7 +1017,7 @@ class CallResolver:
         return (
             cs.EdgeResolution.EXACT
             if owner in self._cpp_unit(module_qn)
-            else cs.EdgeResolution.HEURISTIC
+            else cs.HeuristicKind.MISSING_INCLUDE
         )
 
     def _cpp_type_candidates(self, name: str, module_qn: str) -> list[str] | None:
@@ -1302,6 +1326,14 @@ class CallResolver:
             self._try_resolve_method(class_qn, name) is not None
         )
 
+    @property
+    def last_resolution(self) -> str:
+        return resolution_label(self.last_verdict)
+
+    @last_resolution.setter
+    def last_resolution(self, label: str) -> None:
+        self.last_verdict = label
+
     def reset_resolution_caches(self) -> None:
         # The watch pass deletes EVERY CALLS edge and recomputes them
         # against re-parsed state; answers cached from the previous pass
@@ -1312,6 +1344,7 @@ class CallResolver:
         # fresh full run would.
         self._simple_resolution_cache.clear()
         self.type_inference.reset_resolution_caches()
+        self._resolution_labels.clear()
         self._wildcard_cache.clear()
         self._rust_traits_by_type = None
         self._interface_impl_cache = None
@@ -1459,7 +1492,7 @@ class CallResolver:
         if result is not None and self._receiver_typed_by_name(call_name, caller_qn):
             # The receiver's class is only what its parameter's name spells
             # (`payload` -> `Payload`): a guess, never an exact binding (#2608).
-            self.last_resolution = cs.EdgeResolution.HEURISTIC
+            self.last_verdict = cs.HeuristicKind.RECEIVER_NAME
         return result
 
     def _go_engine_callee(
@@ -2882,7 +2915,7 @@ class CallResolver:
         if not owners or len(owners) != 1:
             return None
         owner = owners[0]
-        self.last_resolution = self.cpp_class_resolution(owner, module_qn)
+        self.last_verdict = self.cpp_class_resolution(owner, module_qn)
         return self._cpp_unique_member_method(
             self._cpp_member_definers(owner, name), name
         )
@@ -2922,8 +2955,9 @@ class CallResolver:
         }
         if len(methods) != 1:
             return None
-        self.last_resolution = cs.EdgeResolution.HEURISTIC
-        return cs.NodeLabel.METHOD, methods.pop()
+        found = methods.pop()
+        self.last_verdict = NameMatch(found, 1)
+        return cs.NodeLabel.METHOD, found
 
     def cpp_stored_target(self, suffix: str, module_qn: str) -> str | None:
         """Resolve the written owner of a stored C++ function pointer."""
@@ -2989,12 +3023,13 @@ class CallResolver:
                 return None
         # Pass the natural name on so the usual arity check sees each overload.
         matches = sorted(by_path[paths.pop()])
-        self.last_resolution = (
+        best = self._best_trie_candidate(matches, module_qn)
+        self.last_verdict = (
             cs.EdgeResolution.EXACT
             if len(matches) == 1
-            else cs.EdgeResolution.HEURISTIC
+            else NameMatch(best, len(matches))
         )
-        return cs.NodeLabel.FUNCTION, self._best_trie_candidate(matches, module_qn)
+        return cs.NodeLabel.FUNCTION, best
 
     def _cpp_recovered_callee(
         self, lookup: Lookup, by_path: Mapping[str, Collection[str]], module_qn: str
@@ -3008,10 +3043,10 @@ class CallResolver:
         recovered = [path for path in by_path if path.endswith(suffix)]
         if len(recovered) != 1:
             return None
-        self.last_resolution = cs.EdgeResolution.HEURISTIC
-        return cs.NodeLabel.FUNCTION, self._best_trie_candidate(
-            sorted(by_path[recovered[0]]), module_qn
-        )
+        matches = sorted(by_path[recovered[0]])
+        best = self._best_trie_candidate(matches, module_qn)
+        self.last_verdict = NameMatch(best, len(matches))
+        return cs.NodeLabel.FUNCTION, best
 
     def _cpp_functions_by_path(
         self, name: str, module_qn: str, point: int
@@ -3592,7 +3627,7 @@ class CallResolver:
         # Never reuse a call's guess at a same-named method for a tear-off.
         cache_key = None if require_bound_receiver else self._resolution_cache_key(call)
         if cache_key is not None and cache_key in self._simple_resolution_cache:
-            self.last_resolution = self._resolution_labels.get(
+            self.last_verdict = self._resolution_labels.get(
                 cache_key, cs.EdgeResolution.EXACT
             )
             return self._simple_resolution_cache[cache_key]
@@ -5545,7 +5580,9 @@ class CallResolver:
                 # view, which an imported alias of it may alone name (issue
                 # #3276), so no pick is judged too; this caller-independent
                 # verdict is what caches.
-                self.last_resolution = cs.EdgeResolution.HEURISTIC
+                self.last_verdict = (
+                    NameMatch(result[1], 1) if result else cs.EdgeResolution.HEURISTIC
+                )
             self._remember_cacheable(cache_key, result)
             return True, result
 
@@ -5572,7 +5609,7 @@ class CallResolver:
         self, cache_key: _ResolutionKey, result: tuple[str, str] | None
     ) -> None:
         self._simple_resolution_cache[cache_key] = result
-        self._resolution_labels[cache_key] = self.last_resolution
+        self._resolution_labels[cache_key] = self.last_verdict
 
     def _rust_name_maps_unresolvable(
         self, call_name: str, module_qn: str, caller_qn: str | None
@@ -5672,7 +5709,7 @@ class CallResolver:
         if not methods:
             return None
         best = self._best_trie_candidate(methods, call.module_qn)
-        self.last_resolution = cs.EdgeResolution.HEURISTIC
+        self.last_verdict = NameMatch(best, len(methods))
         return self.function_registry[best], best
 
     def _rust_qualifier_types(
@@ -5852,11 +5889,11 @@ class CallResolver:
             return None
         best = self._best_trie_candidate(candidates, call.module_qn)
         owner = best.rpartition(cs.SEPARATOR_DOT)[0]
-        self.last_resolution = (
+        self.last_verdict = (
             cs.EdgeResolution.EXACT
             if owner in owners
             or (self_type is not None and owner not in self.function_registry)
-            else cs.EdgeResolution.HEURISTIC
+            else NameMatch(best, len(candidates))
         )
         return self.function_registry[best], best
 
@@ -7147,7 +7184,7 @@ class CallResolver:
         if not candidates:
             return None
         best = self._best_trie_candidate(candidates, module_qn)
-        self.last_resolution = cs.EdgeResolution.HEURISTIC
+        self.last_verdict = NameMatch(best, len(candidates))
         return self.function_registry[best], best
 
     def _php_class_candidates(self, symbol: str) -> list[str]:
@@ -9344,7 +9381,7 @@ class CallResolver:
         )
         if scope_kind == "wildcard":
             if scoped_target is not None and scoped_target in self.function_registry:
-                self.last_resolution = cs.EdgeResolution.HEURISTIC
+                self.last_verdict = cs.HeuristicKind.WILDCARD_IMPORT
                 return True, (self.function_registry[scoped_target], scoped_target)
             return True, None
         return scope_kind != "fallback", None
@@ -9382,7 +9419,7 @@ class CallResolver:
                 return py_result
         for _, imported_qn in wildcards:
             if result := self._try_wildcard_qns(call_name, imported_qn):
-                self.last_resolution = cs.EdgeResolution.HEURISTIC
+                self.last_verdict = cs.HeuristicKind.WILDCARD_IMPORT
                 return result
         return None
 
@@ -9405,8 +9442,8 @@ class CallResolver:
             return None
         visible = [hit for hit, sees in hits.items() if sees]
         certain = len(visible) == 1 and None not in hits.values()
-        self.last_resolution = (
-            cs.EdgeResolution.EXACT if certain else cs.EdgeResolution.HEURISTIC
+        self.last_verdict = (
+            cs.EdgeResolution.EXACT if certain else cs.HeuristicKind.WILDCARD_IMPORT
         )
         return (visible or list(hits))[0]
 
@@ -10772,7 +10809,7 @@ class CallResolver:
             call_name=call_name,
             qn=best_candidate_qn,
         )
-        self.last_resolution = cs.EdgeResolution.HEURISTIC
+        self.last_verdict = NameMatch(best_candidate_qn, len(possible_matches))
         return self.function_registry[best_candidate_qn], best_candidate_qn
 
     def _unbound_js_name(
@@ -11139,7 +11176,7 @@ class CallResolver:
             return None
         resolved = self._try_resolve_module_method(method_name, call_name, module_qn)
         if resolved is not None:
-            self.last_resolution = cs.EdgeResolution.HEURISTIC
+            self.last_verdict = cs.HeuristicKind.MODULE_MEMBER
         return resolved
 
     def _python_inherited_class_member(
@@ -11336,9 +11373,7 @@ class CallResolver:
                     # even when no header this file includes is known to
                     # declare it.
                     self.cpp_typed_member = result[1]
-                    self.last_resolution = self.cpp_class_resolution(
-                        class_qn, module_qn
-                    )
+                    self.last_verdict = self.cpp_class_resolution(class_qn, module_qn)
                 return result
             if found := self._method_beside_class(
                 class_qn, method_name, module_qn, language
@@ -11842,7 +11877,7 @@ class CallResolver:
             return None
         member_qn = min(candidates)
         if len(candidates) > 1:
-            self.last_resolution = cs.EdgeResolution.HEURISTIC
+            self.last_verdict = NameMatch(member_qn, len(candidates))
         logger.debug(
             "Package-member resolved call: {member} -> {qn}",
             member=member_name,
@@ -13195,7 +13230,7 @@ class CallResolver:
         # The callee of the chain's first hop, bound exactly or not at all: a
         # callee bound only by name is a guess, and typing the rest of the
         # chain from its return would build every later hop on that guess.
-        chain_verdict = self.last_resolution
+        chain_verdict = self.last_verdict
         resolved = self.resolve_function_call(
             call.call_name,
             call.module_qn,
@@ -13210,7 +13245,7 @@ class CallResolver:
         # an arrow misses by name, which is a heuristic verdict, and the
         # class-anchored hop below types it exactly; left behind, that miss
         # labelled the exact `this.make().done()` heuristic (issue #3276).
-        self.last_resolution = chain_verdict
+        self.last_verdict = chain_verdict
         if resolved is not None:
             return resolved[1] if hop_exact else None
         # `this.m()` in an arrow: name resolution climbs from the arrow to its

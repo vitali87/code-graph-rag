@@ -14,7 +14,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...types_defs import NodeType
-from ..call_resolver import CallResolver, _php_fold
+from ..call_resolver import CallResolver, CallVerdict, _php_fold
 from . import callables as php_callables
 from . import class_names as php_class_names
 
@@ -34,9 +34,7 @@ _TRAIT_USERS = frozenset(
 
 class _PhpEmitter(Protocol):
     _resolver: CallResolver
-    # The processor annotates this as str. The stored values are
-    # EdgeResolution members, which are strings.
-    _resolution: str
+    _resolution: CallVerdict
     _site_node: Node | None
 
     def _emit_rel(

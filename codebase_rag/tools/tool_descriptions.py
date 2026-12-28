@@ -53,12 +53,17 @@ MCP_DEFINITION = (
     "`start_line` and `source` open at the first decorator; `name_line` is "
     "the line of its name (the `def`/`class` line). " + _MCP_DETERMINISTIC_NOTE
 )
+_MCP_HEURISTIC_NOTE = (
+    "Name-based heuristic sites include `candidates` and `heuristic_kind` "
+    "(`unique_name` or `ranked`). Other guesses have no count. "
+)
 MCP_CALLERS = (
     "Call sites that invoke a qualified name or unique source name (bare or dotted "
     "suffix; ambiguous names are refused), one row per site with the "
     "caller, file, line, column, argument count and keyword names taken from "
     "the CALLS edges; `depth` > 1 follows the callers' callers (`through` "
     "names the callee each site invokes, `callee_path` its file). "
+    + _MCP_HEURISTIC_NOTE
     + _MCP_COLUMNS_NOTE
     + _MCP_DETERMINISTIC_NOTE
 )
@@ -67,6 +72,7 @@ MCP_CALLEES = (
     "the location of the call: `path` is the file holding the site's `line` "
     "and `col` (the caller's, named by `through`) and `callee_path` the file "
     "defining the callee; `depth` > 1 follows the callees' callees. "
+    + _MCP_HEURISTIC_NOTE
     + _MCP_COLUMNS_NOTE
     + _MCP_DETERMINISTIC_NOTE
 )
@@ -193,6 +199,11 @@ MCP_PARAM_TARGET = (
     "A qualified name, a bare name (`helper`, `Store.get`), or `path:line` "
     "(the path relative to the repository root, or absolute inside it; a "
     "trailing `:col` is ignored)."
+)
+MCP_PARAM_MIN_RESOLUTION = (
+    "Ignore weaker edges at every hop. From weakest to strongest, heuristic, "
+    "unique_name (one recorded name match), overload, exact, trace_confirmed "
+    "(dynamic counts as confirmed). Omit to follow every edge."
 )
 MCP_PARAM_DEPTH = "How many hops to follow (1 to 5; default 1)."
 MCP_PARAM_GRAPH_LIMIT = (
@@ -330,6 +341,11 @@ MCP_PARAM_RENAME_INCLUDE_DETAILS = (
     "receipt. Omit to keep full previews and compact oversized apply replies."
 )
 MCP_PARAM_NEW_NAME = "The new identifier."
+MCP_PARAM_RENAME_ALLOW_HEURISTIC = (
+    'Set to "unique_name" to accept only guesses with one eligible name match. '
+    "True also permits ranked guesses, overloads, trace-only sites and "
+    "unplanned occurrences. False (the default) refuses guesses."
+)
 MCP_PARAM_ALLOW_HEURISTIC = (
     "Rewrite through heuristic, overload and trace-only sites, and the unplanned "
     "occurrences the graph has no site for, too (default false)."

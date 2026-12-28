@@ -39,6 +39,7 @@ from .dead_code import (
     _rust_test_modules_from_nodes,
     normalize_decorator_root,
 )
+from .edge_resolution import passes_resolution
 from .source_freshness import changed_since_sync
 from .types_defs import PropertyDict, PropertyParams, ResultRow
 from .utils import qn_markers
@@ -146,6 +147,8 @@ class CallSiteRow(TypedDict):
     # name the caller requests the fixture by.
     via: NotRequired[str]
     requested_as: NotRequired[str]
+    candidates: NotRequired[int]
+    heuristic_kind: NotRequired[str]
     depth: int
     through: str
 
@@ -948,6 +951,11 @@ def _site_row(
         site["via"] = via
     if requested_as := _opt_str(row.get(cs.KEY_REQUESTED_AS)):
         site["requested_as"] = requested_as
+    if site["resolution"] == cs.EdgeResolution.HEURISTIC:
+        if (count := _opt_int(row.get(cs.KEY_CANDIDATES))) is not None and count > 0:
+            site["candidates"] = count
+        if kind := _opt_str(row.get(cs.KEY_HEURISTIC_KIND)):
+            site["heuristic_kind"] = kind
     return site
 
 
@@ -990,6 +998,7 @@ def _walk_sites(
     chars: CharColumns,
     *,
     owner_check: OwnerCheck | None = None,
+    min_resolution: str | None = None,
 ) -> list[CallSiteRow]:
     # Breadth-first over endpoints, one query per LEVEL: one per frontier
     # node was 886 round trips for a depth-2 walk on django (issue #2597).
@@ -1018,7 +1027,7 @@ def _walk_sites(
         for through, row in hops:
             # A foreign row is neither reported nor a hop the walk continues
             # through (issue #1982).
-            if not owns(_text_qn(row)):
+            if not owns(_text_qn(row)) or not passes_resolution(row, min_resolution):
                 continue
             site = _site_row(row, level, through, chars)
             out.append(site)
@@ -1040,6 +1049,7 @@ def callers(
     repo_root: Path | None = None,
     *,
     owner_check: OwnerCheck | None = None,
+    min_resolution: str | None = None,
 ) -> list[CallSiteRow]:
     """Call sites that reach `qualified_name`, one row per site.
 
@@ -1056,6 +1066,7 @@ def callers(
         depth,
         CharColumns(repo_root),
         owner_check=owner_check,
+        min_resolution=min_resolution,
     )
 
 
@@ -1065,6 +1076,8 @@ def callees(
     qualified_name: str,
     depth: int = 1,
     repo_root: Path | None = None,
+    *,
+    min_resolution: str | None = None,
 ) -> list[CallSiteRow]:
     """Call sites inside `qualified_name`, one row per site (`through` = caller).
 
@@ -1079,6 +1092,7 @@ def callees(
         qualified_name,
         depth,
         CharColumns(repo_root),
+        min_resolution,
     )
 
 
@@ -1586,6 +1600,8 @@ class ReachIndex:
         project_name: str,
         qualified_name: str,
         max_depth: int | None = None,
+        *,
+        min_resolution: str | None = None,
     ) -> ReachIndex:
         owns = _owner_check(fetch_all, project_name)
         nodes: dict[_NodeId, PropertyDict] = {}
@@ -1600,6 +1616,8 @@ class ReachIndex:
             rows = _callers_of(fetch_all, project_name, frontier)
             fixtures |= requested_fixtures(rows)
             for row in rows:
+                if not passes_resolution(row, min_resolution):
+                    continue
                 caller = _text_qn(row)
                 # A foreign caller must neither be reported nor be a hop the
                 # walk continues through (issue #1982).
@@ -1686,6 +1704,8 @@ def tests_reaching(
     project_name: str,
     qualified_name: str,
     max_depth: int | None = None,
+    *,
+    min_resolution: str | None = None,
 ) -> list[TestReachRow]:
     """Test symbols from which `qualified_name` is reachable, with distance.
 
@@ -1694,7 +1714,13 @@ def tests_reaching(
     so Rust `#[cfg(test)]` modules count exactly as they do there. `max_depth`
     stops the walk that many hops out; None walks the whole closure.
     """
-    index = ReachIndex.build(fetch_all, project_name, qualified_name, max_depth)
+    index = ReachIndex.build(
+        fetch_all,
+        project_name,
+        qualified_name,
+        max_depth,
+        min_resolution=min_resolution,
+    )
     return index.tests_reaching(qualified_name, max_depth)
 
 

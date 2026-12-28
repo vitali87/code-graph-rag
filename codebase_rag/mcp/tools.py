@@ -18,7 +18,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Unpack
+from typing import TYPE_CHECKING, Literal, Unpack
 
 import anyio
 from anyio.lowlevel import checkpoint_if_cancelled
@@ -622,6 +622,10 @@ def _str_array(description: str) -> MCPInputSchemaProperty:
     return _prop(description, cs.MCPSchemaType.ARRAY, items=dict(_STR_ITEMS))
 
 
+# asyncio.to_thread carries the request's confidence floor into the graph read.
+_RESOLUTION_FLOOR: ContextVar[str | None] = ContextVar(
+    "mcp_resolution_floor", default=None
+)
 _SERVICE_SCOPE: ContextVar[str | None] = ContextVar("mcp_service", default=None)
 
 
@@ -749,11 +753,17 @@ class MCPToolsRegistry:
         T = cs.MCPToolName
         S = cs.MCPSchemaType
         proj_default = self._project_default_description()
+        resolution_floor = MCPInputSchemaProperty(
+            type=S.STRING,
+            description=td.MCP_PARAM_MIN_RESOLUTION,
+            enum=[floor.value for floor in cs.ResolutionFloor],
+        )
         depth_limit_props = {
             P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
             P.DEPTH: _prop(td.MCP_PARAM_DEPTH, S.INTEGER),
             P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER),
         }
+        call_props = {**depth_limit_props, P.MIN_RESOLUTION: resolution_floor}
         tools: dict[str, ToolMetadata] = {
             T.LIST_PROJECTS: self._tool(T.LIST_PROJECTS, self.list_projects),
             T.DELETE_PROJECT: self._tool(
@@ -802,7 +812,7 @@ class MCPToolsRegistry:
                 T.CALLERS,
                 self.callers,
                 {
-                    **depth_limit_props,
+                    **call_props,
                     P.QUALIFIED_NAME: _prop(td.MCP_PARAM_UNIQUE_NAME),
                 },
                 [P.QUALIFIED_NAME],
@@ -811,7 +821,7 @@ class MCPToolsRegistry:
             T.CALLEES: self._tool(
                 T.CALLEES,
                 self.callees,
-                depth_limit_props,
+                call_props,
                 [P.QUALIFIED_NAME],
                 with_project=True,
             ),
@@ -868,6 +878,7 @@ class MCPToolsRegistry:
                     ),
                     P.INCLUDE_TESTS: _prop(td.MCP_PARAM_INCLUDE_TESTS, S.BOOLEAN),
                     P.INCLUDE_CLASSES: _prop(td.MCP_PARAM_INCLUDE_CLASSES, S.BOOLEAN),
+                    P.MIN_RESOLUTION: resolution_floor,
                     P.PUBLIC_ROOTS: _prop(td.MCP_PARAM_PUBLIC_ROOTS, S.BOOLEAN),
                     P.EXCLUDE: _str_array(td.MCP_PARAM_EXCLUDE_GLOBS),
                     P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER, minimum=1),
@@ -965,6 +976,7 @@ class MCPToolsRegistry:
                 self.tests_reaching,
                 {
                     P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.MIN_RESOLUTION: resolution_floor,
                     P.MAX_DEPTH: _prop(td.MCP_PARAM_MAX_DEPTH, S.INTEGER),
                     P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER),
                 },
@@ -1061,7 +1073,10 @@ class MCPToolsRegistry:
                 {
                     P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
                     P.NEW_NAME: _prop(td.MCP_PARAM_NEW_NAME),
-                    P.ALLOW_HEURISTIC: _prop(td.MCP_PARAM_ALLOW_HEURISTIC, S.BOOLEAN),
+                    P.ALLOW_HEURISTIC: MCPInputSchemaProperty(
+                        enum=[False, True, cs.HeuristicKind.UNIQUE_NAME.value],
+                        description=td.MCP_PARAM_RENAME_ALLOW_HEURISTIC,
+                    ),
                     P.ALLOW_EXTERNAL_OVERRIDE: _prop(
                         td.MCP_PARAM_ALLOW_EXTERNAL_OVERRIDE, S.BOOLEAN
                     ),
@@ -3116,6 +3131,8 @@ class MCPToolsRegistry:
         project: str | None,
         run: Callable[[str], T],
         target: str | None = None,
+        *,
+        min_resolution: str | None = None,
     ) -> T | dict[str, JsonValue]:
         # Every path that reads the graph, the project check included, runs
         # under the ingestor lock so an index/update rebuild cannot tear the
@@ -3126,6 +3143,15 @@ class MCPToolsRegistry:
         # not returned as "nothing calls it" (issue #2461).
         try:
             async with self._ingestor_lock:
+                if (
+                    min_resolution is not None
+                    and min_resolution not in cs.ResolutionFloor
+                ):
+                    return {
+                        cs.DICT_KEY_ERROR: cs.MCP_RESOLUTION_INVALID.format(
+                            choices=cs.SEPARATOR_COMMA_SPACE.join(cs.ResolutionFloor)
+                        )
+                    }
                 service = (
                     run.service
                     if isinstance(run, _DeploymentRead)
@@ -3193,7 +3219,11 @@ class MCPToolsRegistry:
                     )
                 ):
                     return {cs.DICT_KEY_ERROR: refusal}
-                result = await _run_in_thread(run, project_name)
+                token = _RESOLUTION_FLOOR.set(min_resolution)
+                try:
+                    result = await _run_in_thread(run, project_name)
+                finally:
+                    _RESOLUTION_FLOOR.reset(token)
                 if target is not None and _found_nothing(result):
                     return await _run_in_thread(
                         lambda: self._checked_target_result(
@@ -4108,6 +4138,7 @@ class MCPToolsRegistry:
         depth: int | None = None,
         project: str | None = None,
         limit: int | None = None,
+        min_resolution: str | None = None,
     ) -> object:
         return await self._graph_query(
             cs.MCPToolName.CALLERS,
@@ -4123,10 +4154,12 @@ class MCPToolsRegistry:
                         self._depth(depth),
                         self._source_root_for(name),
                         owner_check=owner_check,
+                        min_resolution=_RESOLUTION_FLOOR.get(),
                     ),
                     limit,
                 ),
             ),
+            min_resolution=min_resolution,
         )
 
     async def callees(
@@ -4135,6 +4168,7 @@ class MCPToolsRegistry:
         depth: int | None = None,
         project: str | None = None,
         limit: int | None = None,
+        min_resolution: str | None = None,
     ) -> object:
         return await self._graph_query(
             cs.MCPToolName.CALLEES,
@@ -4146,10 +4180,12 @@ class MCPToolsRegistry:
                     qualified_name,
                     self._depth(depth),
                     self._source_root_for(name),
+                    min_resolution=_RESOLUTION_FLOOR.get(),
                 ),
                 limit,
             ),
             target=qualified_name,
+            min_resolution=min_resolution,
         )
 
     async def implementors(
@@ -4218,6 +4254,7 @@ class MCPToolsRegistry:
         project: str | None = None,
         max_depth: int | None = None,
         limit: int | None = None,
+        min_resolution: str | None = None,
     ) -> object:
         return await self._graph_query(
             cs.MCPToolName.TESTS_REACHING,
@@ -4228,10 +4265,12 @@ class MCPToolsRegistry:
                     name,
                     qualified_name,
                     None if max_depth is None else max(1, int(max_depth)),
+                    min_resolution=_RESOLUTION_FLOOR.get(),
                 ),
                 limit,
             ),
             target=qualified_name,
+            min_resolution=min_resolution,
         )
 
     # --- graph-driven edit operations (issue #1532) ------------------------------
@@ -4341,6 +4380,7 @@ class MCPToolsRegistry:
             include_classes=include_classes,
             root_decorators=frozenset(d.lower() for d in cs.DEFAULT_ROOT_DECORATORS),
             entry_points=(),
+            min_resolution=_RESOLUTION_FLOOR.get(),
             public_roots=public_roots,
             include_generated=include_generated,
         )
@@ -4393,6 +4433,7 @@ class MCPToolsRegistry:
         public_roots: bool = True,
         exclude: list[str] | None = None,
         limit: int = cs.MCP_GRAPH_ROW_LIMIT,
+        min_resolution: str | None = None,
         project: str | None = None,
         include_generated: bool = False,
     ) -> object:
@@ -4408,6 +4449,7 @@ class MCPToolsRegistry:
                 limit,
                 include_generated,
             ),
+            min_resolution=min_resolution,
         )
 
     def _resolve_check_target(
@@ -5354,7 +5396,7 @@ class MCPToolsRegistry:
         self,
         qualified_name: str,
         new_name: str,
-        allow_heuristic: bool = False,
+        allow_heuristic: bool | Literal["unique_name"] = False,
         dry_run: bool = False,
         project: str | None = None,
         allow_external_override: bool = False,
@@ -5527,7 +5569,7 @@ class MCPToolsRegistry:
         project_name: str,
         qualified_name: str,
         new_name: str,
-        allow_heuristic: bool,
+        allow_heuristic: bool | Literal["unique_name"],
         dry_run: bool,
         allow_external_override: bool = False,
     ) -> object:
@@ -5587,9 +5629,10 @@ class MCPToolsRegistry:
                 project_name,
                 qualified_name,
                 new_name,
-                allow_heuristic=allow_heuristic,
+                allow_heuristic=allow_heuristic is True,
                 dry_run=dry_run,
                 reingest=reingest,
+                allow_unique_heuristic=allow_heuristic == cs.HeuristicKind.UNIQUE_NAME,
                 heuristic_opt_in=cs.MCPParamName.ALLOW_HEURISTIC,
                 allow_external_override=allow_external_override,
             )

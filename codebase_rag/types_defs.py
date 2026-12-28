@@ -1503,6 +1503,7 @@ class MCPInputSchemaProperty(TypedDict, total=False):
     type: str
     description: str
     default: str | int | float | bool
+    enum: list[str | bool]
     # JSON Schema's lower bound for a number, enforced by the MCP layer.
     minimum: int
     maximum: int
@@ -2639,7 +2640,8 @@ RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
         ),
         "{line: int?, col: int?, end_line: int?, end_col: int?, "
         "arg_count: int?, kwarg_names: list[string]?, star_args: boolean?, star_kwargs: boolean?, "
-        "resolution: string?, unlocatable: boolean?, dispatch_literal: boolean?}",
+        "resolution: string?, candidates: int?, heuristic_kind: string?, "
+        "unlocatable: boolean?, dispatch_literal: boolean?}",
     ),
     # A call pytest makes to a fixture some test or fixture requests.
     RelationshipPropertySchema(

@@ -80,10 +80,12 @@ status: 0
   {
     "arg_count": 2,
     "callee_path": "src/LongestCommonSubsequenceCalculator.php",
+    "candidates": 3,
     "col": 24,
     "depth": 1,
     "end_col": 73,
     "end_line": 76,
+    "heuristic_kind": "ranked",
     "kwarg_names": [],
     "label": "Method",
     "line": 76,

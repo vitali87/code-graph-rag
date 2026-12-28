@@ -180,6 +180,19 @@ same arguments and follows subscriptions back to the publishing sites.
 These read-only tools require `+io`. See [Messaging](messaging.md) for
 the scope of a lookup and the meaning of `async_hops` in `flow_verdict`.
 
+### Filtering guesses
+
+The `callers`, `callees`, `tests_reaching` and `dead_code` tools accept
+`"min_resolution": "unique_name"`. At each hop this keeps heuristic edges
+with one eligible name match, overloads, exact matches and confirmed calls.
+Omit the filter to follow every edge. Reindex older graphs to record
+`candidates` and `heuristic_kind` on new guesses.
+
+For `rename`, pass `"allow_heuristic": "unique_name"` to accept only those
+single-match guesses. The default still refuses guesses. Passing `true`
+also accepts ranked guesses and unplanned occurrences. Use `"dry_run": true`
+to review the sites first.
+
 ### Read-only mode and tool annotations
 
 Each tool tells the client whether it writes: `readOnlyHint` on the tools that

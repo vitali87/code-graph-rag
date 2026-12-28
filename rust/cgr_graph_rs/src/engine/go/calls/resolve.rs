@@ -25,7 +25,8 @@ pub type Locals = Vec<(String, String)>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
     Exact,
-    Heuristic,
+    Heuristic(&'static str),
+    ByName(usize),
     Overload,
 }
 
@@ -37,7 +38,7 @@ impl Resolution {
     pub fn name(self) -> &'static str {
         match self {
             Resolution::Exact => EXACT,
-            Resolution::Heuristic => HEURISTIC,
+            Resolution::Heuristic(_) | Resolution::ByName(_) => HEURISTIC,
             Resolution::Overload => OVERLOAD,
         }
     }
@@ -80,7 +81,7 @@ pub struct Resolver<'v, 'a> {
     /// The nearest definition of each name a call asked for by name alone,
     /// selectors' apart from bare names' (`via_trie`): of the file's module,
     /// whatever the caller and its locals.
-    nearest: [HashMap<String, Option<&'a str>>; 2],
+    nearest: [HashMap<String, Option<(&'a str, usize)>>; 2],
     /// `go_local_scopes`: each caller's local names and their spans.
     pub local_scopes: HashMap<String, HashMap<String, Vec<(usize, usize)>>>,
 }
@@ -902,7 +903,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
         }
         let (member_qn, holders) = self.view.package_member(package_qn, member_name)?;
         if holders > 1 {
-            self.last_resolution = Resolution::Heuristic;
+            self.last_resolution = Resolution::ByName(holders);
         }
         self.registered(member_qn)
     }
@@ -1158,7 +1159,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
         }
         // A bare Go name names no method (`BARE_CALL_NO_METHOD_LANGUAGES`).
         let bare = receiverless || search_name == call_name;
-        let nearest = match self.nearest[usize::from(bare)].get(search_name) {
+        let (nearest, eligible) = match self.nearest[usize::from(bare)].get(search_name) {
             Some(nearest) => *nearest,
             None => {
                 let nearest = self.nearest_named(search_name, module_qn, bare);
@@ -1166,11 +1167,11 @@ impl<'v, 'a> Resolver<'v, 'a> {
                 nearest
             }
         }?;
-        self.last_resolution = Resolution::Heuristic;
+        self.last_resolution = Resolution::ByName(eligible);
         self.registered(nearest)
     }
 
-    fn nearest_named(&self, name: &str, module_qn: &str, bare: bool) -> Option<&'a str> {
+    fn nearest_named(&self, name: &str, module_qn: &str, bare: bool) -> Option<(&'a str, usize)> {
         #[cfg(test)]
         NAMES_CHOSEN
             .lock()
@@ -2395,11 +2396,19 @@ fn split_receiver_chain(expr: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
-/// `_best_trie_candidate`: the nearest by import distance, then by name.
-fn nearest<'n>(names: impl Iterator<Item = &'n str>, module_qn: &str) -> Option<&'n str> {
+/// `_best_trie_candidate`: the nearest by import distance, then by name, and
+/// how many there were to choose from.
+fn nearest<'n>(
+    names: impl Iterator<Item = &'n str>,
+    module_qn: &str,
+) -> Option<(&'n str, usize)> {
     let caller_parts: Vec<&str> = module_qn.split(DOT).collect();
     let caller_parent = &module_qn[..module_qn.rfind(DOT).map_or(0, |at| at + 1)];
-    names.min_by_key(|name| (import_distance(name, &caller_parts, caller_parent), *name))
+    let mut eligible = 0;
+    names
+        .inspect(|_| eligible += 1)
+        .min_by_key(|name| (import_distance(name, &caller_parts, caller_parent), *name))
+        .map(|name| (name, eligible))
 }
 
 fn import_distance(candidate: &str, caller_parts: &[&str], caller_parent_prefix: &str) -> i64 {
