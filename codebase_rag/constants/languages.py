@@ -399,6 +399,11 @@ CRATE_GRAMMAR_LANGUAGES = frozenset(
     {SupportedLanguage.C, SupportedLanguage.CPP, SupportedLanguage.LEAN}
 )
 
+# The languages whose modifiers come from cgr's own query alone
+# (queries/highlights). tree-sitter-c-sharp packages one since 0.25 that also
+# names a property's `get` and `set`, and an attribute without its arguments.
+OWN_HIGHLIGHTS_LANGUAGES = frozenset({SupportedLanguage.CSHARP})
+
 # The languages py-tree-sitter parses with the extension's copy of the Python
 # package's grammar whose external scanner cannot write past the runtime's
 # buffer (crate_grammars.py): tree-sitter-python's overruns it 511

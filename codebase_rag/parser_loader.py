@@ -400,6 +400,8 @@ def _highlights_source(lang_name: cs.SupportedLanguage) -> str:
         # reads: modifiers come from it, so it must be the same on every
         # install, with or without that package.
         query_str = highlights_query(query_lang_name) or ""
+    elif query_lang_name in cs.OWN_HIGHLIGHTS_LANGUAGES:
+        query_str = ""
     else:
         query_str = _package_highlights(query_lang_name)
 
