@@ -15,7 +15,7 @@ from .manifest import (
     named_rows,
 )
 
-_TEMPLATE = re.compile(r"\{\{-?\s*([^{}\n]+?)\s*-?\}\}")
+_TEMPLATE = re.compile(r"\{\{([^{}\n]+)\}\}")
 _VALUE = re.compile(
     r"\.Values\.([a-zA-Z_][\w.-]*)(?:\s*\|\s*(?:quote|squote|toString))?"
 )
@@ -156,7 +156,9 @@ def values(plan: Plan, chart: str, path: str, source: str) -> dict[str, Config]:
 def templates(path: str, source: str) -> list[Manifest]:
     # Replace an expression by its field path, never by the configured value.
     def placeholder(token: re.Match[str]) -> str:
-        match = _VALUE.fullmatch(token[1])
+        # `{{-` and `-}}` trim the text around the expression.
+        written = token[1].removeprefix("-").removesuffix("-").strip()
+        match = _VALUE.fullmatch(written)
         return f"{VALUE_PREFIX}{match[1]}>" if match else DYNAMIC
 
     rows = [

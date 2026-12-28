@@ -59,7 +59,7 @@ def _lexeme(sql: str) -> re.Pattern[str]:
 _SINGLE_BIND = re.compile(
     r"(?:INSERT INTO [\w.]+\(\w+\)VALUES\(#\)|UPDATE [\w.]+ SET \w+=#);?", re.I
 )
-_PUNCTUATION = re.compile(r"\s*([(),;=#])\s*")
+_PUNCTUATION = re.compile(r" ?([(),;=#]) ?")
 
 
 def _single_bind(sql: str) -> bool:

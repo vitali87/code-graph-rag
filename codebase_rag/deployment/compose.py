@@ -26,7 +26,7 @@ from .settings import Stages
 _ASSIGNMENT = re.compile(r"\s*(?:export\s+)?([a-zA-Z_][a-zA-Z0-9_.-]*)\s*=\s*")
 _REFERENCE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 _COMPOSE = re.compile(r"(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml")
-_PORT = re.compile(r"[0-9]+(?:-[0-9]+)?")
+_PORT = re.compile(r"\d+(?:-\d+)?", re.ASCII)
 _DEFAULT = "default"
 _DEFAULT_FILES = frozenset(
     {"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
