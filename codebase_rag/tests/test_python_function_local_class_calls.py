@@ -5,6 +5,8 @@ that function's class, not to a same-named class of another function
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from codebase_rag.tests.conftest import get_relationships, run_updater
 
 
@@ -187,3 +189,37 @@ class Box:
     )
     assert ("shapes.Box.show", "shapes.Item.name") in calls
     assert ("shapes.Box.show", "shapes.Box.show.Item.name") in calls
+
+
+@pytest.mark.parametrize(
+    ("annotation", "body"),
+    [
+        ("Item", "other = item\n    return other.name()"),
+        ("Item", "other = item\n    last = other\n    return last.name()"),
+        ("Item | None", "other = item\n    return other.name()"),
+        ("list[Item]", "for other in item:\n        other.name()"),
+        ("list[Item]", "return [other.name() for other in item]"),
+        ("dict[str, Item]", "return item['a'].name()"),
+    ],
+)
+def test_a_copy_of_a_parameter_keeps_the_parameters_class(
+    temp_repo: Path, mock_ingestor: MagicMock, annotation: str, body: str
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        f"""class Item:
+    def name(self):
+        return "module"
+
+
+def second(item: {annotation}):
+    class Item:
+        def name(self):
+            return "second"
+
+    {body}
+""",
+    )
+    assert ("shapes.second", "shapes.Item.name") in calls
+    assert ("shapes.second", "shapes.second.Item.name") not in calls
