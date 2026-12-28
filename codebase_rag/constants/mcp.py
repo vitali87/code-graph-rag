@@ -27,6 +27,9 @@ class MCPToolName(StrEnum):
     CONFIG_READERS = "config_readers"
     CONFIG_DEFINITIONS = "config_definitions"
     UNRESOLVED_CONFIG = "unresolved_config"
+    TOPICS = "topics"
+    TOPIC_CONSUMERS = "topic_consumers"
+    TOPIC_PUBLISHERS = "topic_publishers"
     TOPOLOGY = "topology"
     TABLES = "tables"
     COLUMNS = "columns"
@@ -92,6 +95,14 @@ MCP_DEPLOYMENT_TOOLS = frozenset(
     }
 )
 
+MCP_TOPIC_TOOLS = frozenset(
+    {
+        MCPToolName.TOPICS,
+        MCPToolName.TOPIC_CONSUMERS,
+        MCPToolName.TOPIC_PUBLISHERS,
+    }
+)
+
 MCP_SCHEMA_TOOLS = frozenset(
     {
         MCPToolName.TABLES,
@@ -116,6 +127,7 @@ MCP_SERVICE_SCOPED_TOOLS = frozenset(
         MCPToolName.IMPORTERS,
         MCPToolName.TESTS_REACHING,
         *MCP_DEPLOYMENT_TOOLS,
+        *MCP_TOPIC_TOOLS,
         *MCP_SCHEMA_TOOLS,
         MCPToolName.ENDPOINTS,
         MCPToolName.ENDPOINT_CALLERS,
@@ -246,6 +258,7 @@ class MCPParamName(StrEnum):
     SERVICE = "service"
     ENVIRONMENT = "environment"
     KEY = "key"
+    BROKER_TOPIC = "topic"
     TABLE = "table"
     COLUMN = "column"
     PATH = "path"

@@ -40,6 +40,7 @@ class ResourceKind(StrEnum):
     # canonical node every generated artefact of that operation resolves to,
     # keyed `<contract>.<operation>`.
     CONTRACT = "CONTRACT"
+    TOPIC = "TOPIC"
 
 
 # Dispatch registrar decorators (`@flow(name=...)`, `@task`) and the producer

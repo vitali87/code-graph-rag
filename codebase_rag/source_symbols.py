@@ -81,6 +81,16 @@ class SourceSymbols:
         modules = [s for s in symbols if s.label == cs.NodeLabel.MODULE]
         return modules[0] if len(modules) == 1 else None
 
+    def function(self, path: str, name: str, line: int) -> Symbol | None:
+        matches = [
+            s
+            for s in self._paths.get(path, ())
+            if s.label in _CALLABLE and s.name == name
+        ]
+        if len(matches) > 1 and line:
+            matches = [s for s in matches if s.start <= line <= s.end]
+        return matches[0] if len(matches) == 1 else None
+
     def model(self, path: str, name: str, line: int) -> Symbol | None:
         matches = [
             s for s in self._paths.get(path, ()) if s.label in _MODEL and s.name == name

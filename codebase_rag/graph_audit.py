@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from . import constants as cs
 from . import cypher_queries as cq
 from .types_defs import (
+    INDEX_NODE_SCHEMAS,
     NODE_SCHEMAS,
     RELATIONSHIP_SCHEMAS,
     AuditViolation,
@@ -21,7 +22,7 @@ from .types_defs import (
 def documented_node_properties() -> dict[str, dict[str, bool]]:
     """Parse NODE_SCHEMAS property strings into {label: {prop: required}}."""
     parsed: dict[str, dict[str, bool]] = {}
-    for schema in NODE_SCHEMAS:
+    for schema in (*NODE_SCHEMAS, *INDEX_NODE_SCHEMAS):
         props: dict[str, bool] = {}
         for entry in schema.properties.strip("{}").split(cs.CHAR_COMMA):
             # A trailing comma or stray whitespace in a schema string must
@@ -30,7 +31,7 @@ def documented_node_properties() -> dict[str, dict[str, bool]]:
                 continue
             name, _, type_part = entry.partition(cs.CHAR_COLON)
             props[name.strip()] = not type_part.strip().endswith("?")
-        parsed[schema.label.value] = props
+        parsed.setdefault(schema.label.value, {}).update(props)
     return parsed
 
 

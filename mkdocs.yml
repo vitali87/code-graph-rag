@@ -83,6 +83,7 @@ nav:
   - User Guide:
     - CLI Reference: guide/cli-reference.md
     - Dead Code Detection: guide/dead-code.md
+    - Messaging: guide/messaging.md
     - Deployment: guide/deployment.md
     - Database Schema: guide/schema.md
     - Duplicate Code Detection: guide/duplicates.md

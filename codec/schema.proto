@@ -208,6 +208,8 @@ message GraphCodeIndex {
       INJECTS = 52;
       DEFINES_ENV = 53;
       MAY_REACH = 54;
+      PUBLISHES_TO = 55;
+      CONSUMES_FROM = 56;
     }
 
     RelationshipType type = 1;
