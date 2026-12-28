@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace CsharpFrontend;
 
-public static class Frontend
+public static partial class Frontend
 {
     private const string KindClass = "class";
     private const string KindInterface = "interface";
@@ -64,14 +64,22 @@ public static class Frontend
         // caches these compilations behind its solution snapshot, so holding
         // the list adds little over building them one at a time.
         // GetCompilationAsync runs source generators, so symbols that resolve
-        // only through generated members still bind; the generated trees
-        // themselves have no first-party path and never become facts.
+        // only through generated members still bind. Track those trees by
+        // identity: their hint paths are virtual, even inside the repo.
         var compilations = new List<Compilation>();
+        var generated = new HashSet<SyntaxTree>();
         foreach (var project in projects)
         {
             if (await project.GetCompilationAsync() is { } built)
             {
                 compilations.Add(built);
+                foreach (var document in await project.GetSourceGeneratedDocumentsAsync())
+                {
+                    if (await document.GetSyntaxTreeAsync() is { } tree)
+                    {
+                        generated.Add(tree);
+                    }
+                }
             }
         }
         var treeOwners = new Dictionary<SyntaxTree, Compilation>();
@@ -83,11 +91,16 @@ public static class Frontend
             }
         }
         var collector = new FactCollector(
-            rootFull, IgnoredDirs(), firstPartyAssemblies, treeOwners);
+            rootFull, IgnoredDirs(), firstPartyAssemblies, treeOwners, generated);
         foreach (var compilation in compilations)
         {
             foreach (var tree in compilation.SyntaxTrees)
             {
+                if (generated.Contains(tree))
+                {
+                    collector.CollectGenerated(compilation.GetSemanticModel(tree));
+                    continue;
+                }
                 var path = tree.FilePath;
                 if (string.IsNullOrEmpty(path) || !collector.IsFirstParty(path))
                 {
@@ -95,6 +108,7 @@ public static class Frontend
                 }
                 collector.CollectTree(compilation.GetSemanticModel(tree), tree);
             }
+            await collector.CollectDispatchAsync(compilation, workspace.CurrentSolution);
         }
 
         var options = new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.Never };
@@ -105,7 +119,7 @@ public static class Frontend
     // Collects the four fact kinds over every first-party tree of every loaded
     // compilation, deduplicating across compilations (a file shared by
     // multi-targeted projects visits once per target framework).
-    private sealed class FactCollector
+    private sealed partial class FactCollector
     {
         private readonly string _rootFull;
         private readonly HashSet<string> _ignoredDirs;
@@ -132,12 +146,14 @@ public static class Frontend
             string rootFull,
             HashSet<string> ignoredDirs,
             HashSet<string> firstPartyAssemblies,
-            IReadOnlyDictionary<SyntaxTree, Compilation> treeOwners)
+            IReadOnlyDictionary<SyntaxTree, Compilation> treeOwners,
+            HashSet<SyntaxTree> generated)
         {
             _rootFull = rootFull;
             _ignoredDirs = ignoredDirs;
             _firstPartyAssemblies = firstPartyAssemblies;
             _treeOwners = treeOwners;
+            _generatedTrees = generated;
         }
 
         public bool IsFirstParty(string path)
@@ -177,6 +193,15 @@ public static class Frontend
                     case QueryExpressionSyntax query:
                         CollectQuery(model, query, rel);
                         break;
+                    case CasePatternSwitchLabelSyntax label when label.Parent?.Parent is SwitchStatementSyntax choice:
+                        foreach (var variable in label.Pattern.DescendantNodesAndSelf().OfType<SingleVariableDesignationSyntax>())
+                        {
+                            CollectBinding(model, variable.Identifier, choice.Expression, rel);
+                        }
+                        break;
+                    case ForEachStatementSyntax iteration:
+                        CollectBinding(model, iteration.Identifier, iteration.Expression, rel);
+                        break;
                     case VariableDeclaratorSyntax declarator:
                         CollectBindFlow(model, declarator, rel);
                         break;
@@ -186,7 +211,8 @@ public static class Frontend
             }
         }
 
-        public Payload ToPayload() => new(_types, _calls, _partials.Values.ToList(), _queries, _externals, _argFlows, _bindFlows, _outWrites);
+        public Payload ToPayload() => new(_types, _calls, _partials.Values.ToList(), _queries, _externals, _argFlows, _bindFlows, _outWrites,
+            _generatedMethods.Values.ToList(), _overrides, _implements);
 
         private string Rel(string path) =>
             Path.GetRelativePath(_rootFull, path).Replace(Path.DirectorySeparatorChar, '/');
@@ -260,10 +286,15 @@ public static class Frontend
             // Console.WriteLine is external, and that is exactly where knowing
             // which locals reach an argument matters (issue #1187).
             CollectArgFlows(model, invocation, rel, pos.Line + 1, col, name);
-            CollectOutWrites(model, invocation, rel, pos.Line + 1, col, name);
+            var outputs = CollectOutWrites(model, invocation, symbol, rel, pos.Line + 1, col, name);
             var declared = DeclaredMethod(symbol);
             if (FirstPartyDecl(declared) is not { } target)
             {
+                if (GeneratedMethod(declared) is { } generated)
+                {
+                    generated.Sites.Add(new ExternalFact(rel, pos.Line + 1, col, name));
+                    return;
+                }
                 // A successfully resolved symbol with no first-party declaration
                 // lives in metadata: the call provably leaves the repo, and the
                 // Python side must suppress its heuristic fallback there. Only
@@ -290,7 +321,7 @@ public static class Frontend
             {
                 return;
             }
-            _calls.Add(new CallFact(rel, pos.Line + 1, col, name, target.File, target.Line, target.Col));
+            _calls.Add(new CallFact(rel, pos.Line + 1, col, name, target.File, target.Line, target.Col, outputs));
         }
 
         // Which locals/parameters reach a local's INITIALIZER, per the same
@@ -304,15 +335,20 @@ public static class Frontend
             {
                 return;
             }
+            CollectBinding(model, declarator.Identifier, value, rel);
+        }
+
+        private void CollectBinding(SemanticModel model, SyntaxToken identifier, ExpressionSyntax value, string rel)
+        {
             var symbols = FlowSymbols(model, value);
             if (symbols.Count == 0)
             {
                 return;
             }
-            var location = declarator.Identifier.GetLocation();
+            var location = identifier.GetLocation();
             var pos = location.GetLineSpan().StartLinePosition;
             var col = ByteCol(location, pos);
-            var name = declarator.Identifier.ValueText;
+            var name = identifier.ValueText;
             if (!_seenBindFlows.Add((rel, pos.Line + 1, col, name)))
             {
                 return;
@@ -342,6 +378,11 @@ public static class Frontend
             DataFlowAnalysis analysis;
             try
             {
+                if (region is QueryExpressionSyntax or InvocationExpressionSyntax or SwitchExpressionSyntax
+                    && ValueFlow.TryInputs(model.GetOperation(region)) is { } inputs)
+                {
+                    return inputs;
+                }
                 analysis = model.AnalyzeDataFlow(region);
             }
             catch (ArgumentException)
@@ -410,9 +451,10 @@ public static class Frontend
         // produced. Without this `TryParse(s, out var n)` leaves n untouched and
         // a sink fed from n has no edge. Emitted for external callees too --
         // int.TryParse is external and still writes its out parameter.
-        private void CollectOutWrites(
+        private int[]? CollectOutWrites(
             SemanticModel model,
             InvocationExpressionSyntax invocation,
+            IMethodSymbol invoked,
             string rel,
             int line,
             int col,
@@ -421,8 +463,9 @@ public static class Frontend
             var arguments = invocation.ArgumentList?.Arguments;
             if (arguments is null)
             {
-                return;
+                return null;
             }
+            int[]? outputs = null;
             for (var index = 0; index < arguments.Value.Count; index++)
             {
                 var argument = arguments.Value[index];
@@ -451,7 +494,13 @@ public static class Frontend
                     continue;
                 }
                 _outWrites.Add(new OutWriteFact(rel, line, col, name, index, symbol));
+                if (BoundParameter(invoked, argument, index) is { } parameter)
+                {
+                    outputs ??= Enumerable.Repeat(-1, arguments.Value.Count).ToArray();
+                    outputs[index] = parameter.Ordinal + (invoked.ReducedFrom is null ? 0 : 1);
+                }
             }
+            return outputs;
         }
 
         // Does the callee actually assign this `ref` parameter? Answerable only
@@ -942,7 +991,7 @@ public static class Frontend
         private DeclLoc? FirstPartyDecl(SyntaxReference reference)
         {
             var path = reference.SyntaxTree.FilePath;
-            if (string.IsNullOrEmpty(path) || !IsFirstParty(path))
+            if (_generatedTrees.Contains(reference.SyntaxTree) || string.IsNullOrEmpty(path) || !IsFirstParty(path))
             {
                 return null;
             }
@@ -1190,7 +1239,8 @@ public static class Frontend
         [property: JsonPropertyName("name")] string Name,
         [property: JsonPropertyName("tfile")] string TargetFile,
         [property: JsonPropertyName("tline")] int TargetLine,
-        [property: JsonPropertyName("tcol")] int TargetCol);
+        [property: JsonPropertyName("tcol")] int TargetCol,
+        [property: JsonPropertyName("outputs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Outputs);
 
     private record QueryFact(
         [property: JsonPropertyName("file")] string File,
@@ -1238,5 +1288,8 @@ public static class Frontend
         [property: JsonPropertyName("externals")] List<ExternalFact> Externals,
         [property: JsonPropertyName("arg_flows")] List<ArgFlowFact> ArgFlows,
         [property: JsonPropertyName("bind_flows")] List<BindFlowFact> BindFlows,
-        [property: JsonPropertyName("out_writes")] List<OutWriteFact> OutWrites);
+        [property: JsonPropertyName("out_writes")] List<OutWriteFact> OutWrites,
+        [property: JsonPropertyName("invisible_constructs")] List<GeneratedFact> Generated,
+        [property: JsonPropertyName("overrides")] HashSet<MemberPair> Overrides,
+        [property: JsonPropertyName("implements")] HashSet<MemberPair> Implements);
 }

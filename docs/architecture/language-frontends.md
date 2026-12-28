@@ -102,7 +102,8 @@ Tree-sitter heuristics.
 | `base_kinds` | Base types, distinguishing `INHERITS` from `IMPLEMENTS` |
 | `implements_pairs` | `IMPLEMENTS` for structurally-typed languages with no base list |
 | `arg_flows`, `bind_flows`, `out_writes` | Data-flow facts backing `FLOWS_TO` |
-| `partial_groups`, `query_calls` | C#-specific today |
+| `partial_groups`, `query_calls` | C# partial types and implicit LINQ operator calls |
+| `members` | Roslyn dispatch pairs and generated methods on source types |
 
 ### Three states, not two
 

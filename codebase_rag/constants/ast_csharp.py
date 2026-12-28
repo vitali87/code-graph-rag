@@ -214,6 +214,7 @@ TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE = "primary_constructor_base_type"
 # (`override`) from an explicit `new` hide (which must not become OVERRIDES).
 TS_CSHARP_MODIFIER = "modifier"
 TS_CSHARP_MODIFIER_OVERRIDE = "override"
+TS_CSHARP_MODIFIER_PUBLIC = "public"
 TS_CSHARP_MODIFIER_STATIC = "static"
 TS_CSHARP_MODIFIER_PUBLIC = "public"
 TS_CSHARP_MODIFIER_PROTECTED = "protected"
@@ -498,7 +499,7 @@ CSHARP_RESERVED_KEYWORDS = frozenset(
         "params",
         "private",
         "protected",
-        "public",
+        TS_CSHARP_MODIFIER_PUBLIC,
         "readonly",
         "ref",
         "return",
@@ -547,6 +548,7 @@ CSHARP_TAINT_TRANSPARENT_METHODS = frozenset(
 
 # Deconstructing declaration: `var (a, b) = (x, y)` binds through a pattern
 # child and a tuple child rather than the usual name/value fields.
+TS_CSHARP_SWITCH_SECTION = "switch_section"
 TS_CSHARP_TUPLE_PATTERN = "tuple_pattern"
 TS_CSHARP_DECLARATION_EXPRESSION = "declaration_expression"
 TS_CSHARP_DECLARATION_PATTERN = "declaration_pattern"

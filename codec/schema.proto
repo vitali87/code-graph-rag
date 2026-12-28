@@ -567,6 +567,9 @@ message GraphCodeIndex {
     repeated string positional_params = 26;
     bool is_property = 27;
     bool overrides_external = 28;
+    // Compiler-generated methods share their owner's source file.
+    bool generated = 30;
+    string generator = 31;
   }
 
   message Class {

@@ -105,6 +105,8 @@ def resolve_call_site(
         return None
     fact = call_sites.get(key)
     if fact is not None:
+        if fact.generated_target is not None:
+            return fact.generated_target
         return declared_location(
             fact.target_file,
             fact.target_line,

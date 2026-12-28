@@ -69,7 +69,7 @@ _JAVA_PUBLIC_MODIFIERS = frozenset(
 )
 _CSHARP_PUBLIC_MODIFIERS = frozenset(
     {
-        "public",
+        cs.TS_CSHARP_MODIFIER_PUBLIC,
         "internal",
         "protected",
     }
