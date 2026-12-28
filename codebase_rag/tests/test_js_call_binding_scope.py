@@ -630,3 +630,25 @@ suite(() => {{
         for _, line, target, resolution in sites
         if target.endswith(".helper")
     } == {(5, "use.helper", "exact"), (7, outside, "exact")}
+
+
+def test_a_syntax_error_does_not_cost_the_calls_below_it(temp_repo: Path) -> None:
+    # The JavaScript grammar cannot read the Flow return type, and closes the
+    # callback there: `helper` and the tests end up in different scopes.
+    suite = """describe('x', () => {
+  function helper() {}
+  function tracked(node: Node): [mixed, mixed] {
+    return [1, 2];
+  }
+  it('one', async () => {
+    helper();
+  });
+});
+"""
+    whole = """suite(() => { function helper() {} });
+helper();
+"""
+    sites = _call_sites(temp_repo, {"flow.js": suite, "whole.js": whole}, "js")
+    assert {site[1:] for site in sites if site[2].endswith(".helper")} == {
+        (7, "flow.helper", "heuristic")
+    }

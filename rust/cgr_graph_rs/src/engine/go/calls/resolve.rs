@@ -1548,7 +1548,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
     }
 
     /// Follow unambiguous package variables to their originating function.
-    fn package_var_call(&self, call_name: &str, module_qn: &str) -> Option<Callee> {
+    pub fn package_var_call(&self, call_name: &str, module_qn: &str) -> Option<Callee> {
         let bindings = &self.view.index.go.package_bindings;
         if bindings.is_empty() {
             return None;

@@ -5015,7 +5015,9 @@ class CallProcessor:
                 return None
             js = self._resolver.type_inference.js_type_inference
             span = js.function_binding_span(fn, scope, file.root, file.language)
-            return js_ts_utils.JsBareBinding(*span, record.qualified_name)
+            return js_ts_utils.JsBareBinding(
+                *span, record.qualified_name, may_end_early=file.root.has_error
+            )
         target = None
         if scope == file.root:
             if name in file.imported:
@@ -11351,7 +11353,7 @@ class CallProcessor:
         # today's Go resolver with call_point preserved.
         callee_info = self._resolver.resolve_go_call_site(call_node, ctx.module_qn)
         if callee_info == go_ti.GO_EXTERNAL_TARGET:
-            callee_info = None
+            callee_info = self._go_held_function(ctx, call_node, call_name)
         elif (
             callee_info is None
             and (
@@ -11383,6 +11385,19 @@ class CallProcessor:
                 call_point=call_node.start_byte,
             )
         return callee_info
+
+    def _go_held_function(
+        self, ctx: _CallScanContext, call_node: Node, call_name: str
+    ) -> tuple[str, str] | None:
+        """The function a package variable holds, for a call the compiler says
+        names no function: `ShowHelp()` after `var ShowHelp = DefaultShowHelp`.
+        A local of that name hides the variable."""
+        head = call_name.partition(cs.SEPARATOR_DOT)[0]
+        scopes = self._resolver.go_local_scopes.get(ctx.caller_qn, {})
+        if go_utils.bound_at(scopes, head, call_node.start_byte):
+            return None
+        self._resolver.last_resolution = cs.EdgeResolution.EXACT
+        return self._resolver.go_package_var_call(call_name, ctx.module_qn)
 
     def _go_value_receiver_callee(
         self,

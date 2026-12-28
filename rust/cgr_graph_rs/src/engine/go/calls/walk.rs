@@ -1582,7 +1582,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         locals: Option<&Locals>,
     ) -> Option<Callee> {
         match self.call_site(call) {
-            Some(SiteFact::External) => None,
+            Some(SiteFact::External) => self.held_function(caller, call, call_name),
             Some(SiteFact::Target(callee)) => Some(callee),
             None => {
                 let indexed = indexed_receiver(call);
@@ -1625,6 +1625,26 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     .filter(|(_, qn)| indexed.is_none() || *qn != caller.qn)
             }
         }
+    }
+
+    /// `_go_held_function`: the function a package variable holds, for a call
+    /// the compiler says names no function. A local of that name hides it.
+    fn held_function(
+        &self,
+        caller: &Caller<'_>,
+        call: Node<'_>,
+        call_name: &str,
+    ) -> Option<Callee> {
+        let head = call_name.split(DOT).next().unwrap_or(call_name);
+        let hidden = self.resolver.local_in_scope(
+            head,
+            caller.resolve_as.as_deref(),
+            Some(call.start_byte()),
+        );
+        if hidden {
+            return None;
+        }
+        self.resolver.package_var_call(call_name, &self.module_qn)
     }
 
     /// `resolve_go_call_site`: the type checker's fact for the call.
