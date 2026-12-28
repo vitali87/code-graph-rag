@@ -102,7 +102,12 @@ from .php import references as php_references
 from .php import utils as php_utils
 from .php.callables import declared_receiver as php_declared_receiver
 from .py import utils as py_utils
-from .py.ast_analyzer import class_method_at, module_instance_class, scope_facts
+from .py.ast_analyzer import (
+    class_method_at,
+    module_instance_class,
+    scope_facts,
+    type_scope_depth,
+)
 from .py.class_aliases import scan_class_body_aliases
 from .py.constructor_fields import constructor_fields
 from .py.flow_bindings import Binding, BindingKind, FlowBindings, call_base
@@ -7849,7 +7854,7 @@ class CallProcessor:
                 span_bindings.extend(self._dart_pattern_types(caller_node, module_qn))
             if language == cs.SupportedLanguage.PYTHON and local_var_types:
                 local_var_types = self._py_function_local_class_types(
-                    local_var_types, caller_qn, module_qn
+                    caller_node, local_var_types, caller_qn, module_qn
                 )
         except Exception as e:
             # A walk that still fails on some shape costs this caller its local
@@ -7863,7 +7868,11 @@ class CallProcessor:
         return local_var_types, span_bindings, cpp_spans
 
     def _py_function_local_class_types(
-        self, local_var_types: dict[str, str], caller_qn: str, module_qn: str
+        self,
+        caller_node: Node,
+        local_var_types: dict[str, str],
+        caller_qn: str,
+        module_qn: str,
     ) -> dict[str, str]:
         """`local_var_types` with each bare type name that a class defined in
         the caller, or in a function around it, binds replaced by that class.
@@ -7886,10 +7895,16 @@ class CallProcessor:
         for var, type_name in local_var_types.items():
             if not type_name.isidentifier():
                 continue
-            for scope in scopes:
-                local = f"{scope}{cs.SEPARATOR_DOT}{type_name}"
-                if registry.get(local) == NodeType.CLASS:
-                    resolved[var] = local
+            candidates = [f"{scope}{cs.SEPARATOR_DOT}{type_name}" for scope in scopes]
+            if not any(registry.get(qn) == NodeType.CLASS for qn in candidates):
+                continue
+            # A parameter's annotation and a captured variable name their
+            # class from further out, where the caller's own `Item` is not
+            # the one meant.
+            start = type_scope_depth(caller_node, var.partition(cs.SEPARATOR_DOT)[0])
+            for qn in candidates[start:]:
+                if registry.get(qn) == NodeType.CLASS:
+                    resolved[var] = qn
                     break
         return resolved
 
