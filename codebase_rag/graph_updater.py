@@ -219,6 +219,8 @@ from .parsers.notebook import (
     read_notebook,
 )
 from .parsers.parameter_nodes import PendingParameterType
+from .parsers.php import class_names as php_class_names
+from .parsers.php.namespaces import enclosing_namespace
 from .parsers.php.routes import collect_php_routes
 from .parsers.py.ast_analyzer import clear_scope_facts
 from .parsers.rs import utils as rs_utils
@@ -1730,8 +1732,31 @@ def _cache_lists_under(cache: Path, root: Path, checkout: Path) -> bool:
     return isinstance(entries, dict) and any(key.startswith(prefix) for key in entries)
 
 
+# What PHP finds by its declared name in any file, as syntax and as nodes.
+_PHP_DECLARED_BY_NAME = frozenset(
+    {cs.TS_PHP_FUNCTION_DEFINITION, *cs.SPEC_PHP_CLASS_TYPES}
+) - {cs.TS_PHP_ANONYMOUS_CLASS}
+_PHP_DECLARED_LABELS = frozenset(
+    {
+        cs.NodeLabel.FUNCTION,
+        cs.NodeLabel.CLASS,
+        cs.NodeLabel.INTERFACE,
+        cs.NodeLabel.ENUM,
+    }
+)
+
+
+def _php_declared_name(namespace: str | None, name: str) -> str:
+    path = (*namespace.split(cs.SEPARATOR_DOT), name) if namespace else (name,)
+    return php_class_names.declared_name(path)
+
+
 def _offered_names(node: Node, language: cs.SupportedLanguage) -> set[str]:
     """The simple names a captured definition offers waiting modules."""
+    if language == cs.SupportedLanguage.PHP and node.type in _PHP_DECLARED_BY_NAME:
+        names = _definition_names(node)
+        namespace = enclosing_namespace(node)
+        return names | {_php_declared_name(namespace, name) for name in names}
     if language == cs.SupportedLanguage.SQL:
         # A SQL caller waits on the normalized name it wrote: `fee` (any
         # schema) or `billing.fee` (that schema only). The raw identifier
@@ -1946,6 +1971,8 @@ def _semantic_frontend_languages(
     languages: set[cs.SupportedLanguage] = set()
     if python_frontend != cs.PythonFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.PYTHON)
+    if settings.PHP_FRONTEND != cs.PhpFrontend.TREESITTER:
+        languages.add(cs.SupportedLanguage.PHP)
     if settings.JAVA_FRONTEND != cs.JavaFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.JAVA)
     return frozenset(languages)
@@ -3238,6 +3265,40 @@ class GraphUpdater:
             return frontend.run(self.repo_path, files)
         return frontend.run(self.repo_path, (), rescued_files=self._rescued_files())
 
+    def _run_php_frontend(self) -> None:
+        imports = self.factory.import_processor
+        imports.php_names.clear()
+        if settings.PHP_FRONTEND == cs.PhpFrontend.TREESITTER:
+            return
+        paths = {
+            path: module
+            for module, path in self.factory.definition_processor.module_qn_to_file_path.items()
+            if path.suffix in cs.PHP_EXTENSIONS
+        }
+        if not paths:
+            return
+        frontend = FRONTENDS.get(cs.SupportedLanguage.PHP)
+        if (
+            not frontend
+            or not frontend.applies(self.repo_path)
+            or not frontend.available()
+        ):
+            logger.warning("PHP frontend unavailable, using tree-sitter")
+            return
+        facts = frontend.run(self.repo_path, sorted(paths))
+        modules = {
+            cached_relative_path(path, self.repo_path).as_posix(): module
+            for path, module in paths.items()
+        }
+        for (key, line, col), names in facts.php_names.items():
+            if module := modules.get(key):
+                imports.php_names[module, line, col] = names
+        logger.info(
+            "PHP frontend resolved {sites} names across {files} files",
+            sites=len(imports.php_names),
+            files=len(facts.checked_files),
+        )
+
     def _run_call_sites_frontend(
         self,
         language: cs.SupportedLanguage,
@@ -3731,6 +3792,7 @@ class GraphUpdater:
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
+        self._run_php_frontend()
         self.factory.import_processor.point_imports_at_own_language_siblings(
             self.factory.definition_processor.module_qn_to_file_path
         )
@@ -7983,12 +8045,31 @@ class GraphUpdater:
         # class ingest would otherwise forget them and a re-parsed file's
         # `App\\Resolver::m` would miss (issue #3117). Freshly parsed classes
         # are already in the registry and never reach here.
-        if node_type not in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM):
+        if node_type not in (
+            NodeType.FUNCTION,
+            NodeType.CLASS,
+            NodeType.INTERFACE,
+            NodeType.ENUM,
+        ):
             return
         path = row.get(cs.KEY_PATH)
         if not isinstance(path, str) or not path.endswith(cs.EXT_PHP):
             return
         namespace = row.get(cs.KEY_NAMESPACE)
+        if node_type == NodeType.FUNCTION:
+            name = row.get(cs.KEY_NAME)
+            if (
+                isinstance(name, str)
+                and name
+                and not name.startswith(cs.PREFIX_ANONYMOUS)
+            ):
+                self.factory.import_processor.php_functions.register(
+                    self._recorded_module_qn(path),
+                    qn,
+                    namespace if isinstance(namespace, str) else None,
+                    name,
+                )
+            return
         simple = qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         self.factory.import_processor.register_php_class(
             namespace if isinstance(namespace, str) else None,
@@ -9286,6 +9367,7 @@ class GraphUpdater:
         self,
         added: list[tuple[str, bytes]],
         modified: list[tuple[str, bytes]] | None = None,
+        deleted: Collection[str] = (),
     ) -> list[str]:
         """Files whose recorded unresolved references an ADDED file, or a
         definition a MODIFIED file gained, satisfies.
@@ -9298,8 +9380,9 @@ class GraphUpdater:
         the module qn as a prefix. A modified file offers only the simple
         names it defines now and did not before (a Go or Java caller of a
         same-package function has no edge into the file that gains it; bot
-        review on PR #1979). A failed read degrades to the previous
-        behaviour, never worse (issue #1568).
+        review on PR #1979). A PHP name also moves when a declaration of it
+        goes: one of two leaves the other to bind (PR #4234 review). A failed
+        read degrades to the previous behaviour, never worse (issue #1568).
         """
         if not isinstance(self.ingestor, QueryProtocol):
             return []
@@ -9312,8 +9395,9 @@ class GraphUpdater:
             parts = PurePosixPath(key).parts
             names.update(cs.SEPARATOR_SLASH.join(parts[i:]) for i in range(len(parts)))
             names.update(self._defined_simple_names(key, file_bytes))
-        if modified:
-            self._add_gained_simple_names(names, modified)
+        gone = [key for key in deleted if key.endswith(cs.PHP_EXTENSIONS)]
+        if modified or gone:
+            self._add_moved_names(names, modified or [], gone)
         return self._waiters_of(names, prefixes)
 
     def _waiters_of(
@@ -9410,16 +9494,23 @@ class GraphUpdater:
             owner_key,
         )
 
-    def _add_gained_simple_names(
-        self, names: set[str], modified: list[tuple[str, bytes]]
+    def _add_moved_names(
+        self, names: set[str], modified: list[tuple[str, bytes]], gone: list[str]
     ) -> None:
-        """Offer the simple names each modified file defines and did not before."""
-        known = self._known_simple_names_by_path([key for key, _b in modified])
+        """Offer the names each modified file defines and did not before, and
+        the PHP declared names it or one of the `gone` files no longer does."""
+        known = self._known_simple_names_by_path(
+            [*(key for key, _b in modified), *gone]
+        )
+        lost: set[str] = set().union(*(known.get(key, ()) for key in gone))
         for key, file_bytes in modified:
             had = known.get(key, set())
             if "*" in had:
                 continue
-            names.update(self._defined_simple_names(key, file_bytes) - had)
+            defined = self._defined_simple_names(key, file_bytes)
+            names |= defined - had
+            lost |= had - defined
+        names.update(name for name in lost if name.startswith(cs.SEPARATOR_BACKSLASH))
 
     def _known_simple_names_by_path(self, keys: list[str]) -> dict[str, set[str]]:
         """The simple names of the definitions the graph holds per file, so a
@@ -9447,12 +9538,20 @@ class GraphUpdater:
             return {key: {"*"} for key in keys}
         for row in rows:
             qn, path = row.get(cs.KEY_QUALIFIED_NAME), row.get(cs.KEY_PATH)
-            if isinstance(qn, str) and isinstance(path, str):
-                known.setdefault(path, set()).add(
-                    qn_markers.strip_dup_marker(
-                        qn.rsplit(cs.SEPARATOR_DOT, 1)[-1].split(cs.CHAR_PAREN_OPEN, 1)[
-                            0
-                        ]
+            if not isinstance(qn, str) or not isinstance(path, str):
+                continue
+            simple = qn.rsplit(cs.SEPARATOR_DOT, 1)[-1].split(cs.CHAR_PAREN_OPEN, 1)[0]
+            held = known.setdefault(path, set())
+            held.add(qn_markers.strip_dup_marker(simple))
+            if (
+                path.endswith(cs.PHP_EXTENSIONS)
+                and row.get(cs.KEY_LABEL) in _PHP_DECLARED_LABELS
+                and isinstance(name := row.get(cs.KEY_NAME), str)
+            ):
+                namespace = row.get(cs.KEY_NAMESPACE)
+                held.add(
+                    _php_declared_name(
+                        namespace if isinstance(namespace, str) else None, name
                     )
                 )
         return known
@@ -10971,6 +11070,7 @@ class GraphUpdater:
         """Drop the import-side state a removed file's module qns recorded."""
         imports = self.factory.import_processor
         for prefix in module_qn_prefixes:
+            imports.php_functions.drop(prefix)
             imports.commonjs_direct_exports.pop(prefix, None)
             imports.esm_default_exports.pop(prefix, None)
         # A deleted file is no writer: its mod-scope registry entries must
@@ -12337,7 +12437,9 @@ class GraphUpdater:
             ),
             *structural_waiters,
             *self._unresolved_importer_keys(added_keys),
-            *self._unresolved_reference_waiters(added_entries, modified_entries),
+            *self._unresolved_reference_waiters(
+                added_entries, modified_entries, deleted_before_parse
+            ),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
             *self._lean_lakefile_waiters({*present, *deleted_before_parse}),
             *self._julia_nested_scope_waiters(deleted_before_parse),
@@ -16650,7 +16752,9 @@ class GraphUpdater:
         waiters = {
             *config_waiters,
             *self._unresolved_importer_keys(sorted(present)),
-            *self._unresolved_reference_waiters(created_entries, modified_entries),
+            *self._unresolved_reference_waiters(
+                created_entries, modified_entries, gone
+            ),
             *self._dart_package_waiters(keys),
             *self._lean_lakefile_waiters(keys),
             *self._julia_nested_scope_waiters(sorted(gone)),

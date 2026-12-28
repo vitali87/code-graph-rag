@@ -99,6 +99,7 @@ Tree-sitter heuristics.
 |---|---|
 | `resolved_call_sites` | The declaration a call binds to |
 | `external_sites` | Sites proven to leave the repository |
+| `php_names` | Declared type names and function candidates in PHP lookup order |
 | `base_kinds` | Base types, distinguishing `INHERITS` from `IMPLEMENTS` |
 | `implements_pairs` | `IMPLEMENTS` for structurally-typed languages with no base list |
 | `arg_flows`, `bind_flows`, `out_writes` | Data-flow facts backing `FLOWS_TO` |
@@ -182,6 +183,44 @@ x = plain_var.method()  # both are 14 -- this line proves nothing
 Put it there, then deliberately break the conversion and
 confirm the test fails. If it stays green, the fixture is not positioned to
 catch anything.
+
+## PHP
+
+The default `PHP_FRONTEND=treesitter` needs no PHP installation. A function
+keeps its file-based graph ID and records its declared namespace. Calls use
+the imports in their own namespace block. An unqualified call such as
+`format()` in `App` tries `App\format` first, then the global function.
+An explicit `use function` selects only its target. A unique declaration
+also gives the importing module an `IMPORTS` edge to the file that owns it.
+
+To enable PHP's name resolver, install PHP 8.1 or newer and Composer, then
+install the helper's dependencies outside the indexed repository.
+
+```sh
+tools="${CGR_HOME:-$HOME/.cgr}/php"
+mkdir -p "$tools"
+composer --working-dir="$tools" require --no-plugins --no-scripts 'nikic/php-parser:^5'
+PHP_FRONTEND=php-parser cgr start --repo-path /path/to/app --update-graph
+```
+
+The bundled visitor uses `NameResolver` to qualify function calls, static
+receivers, `new`, `instanceof`, parent classes, interfaces and traits. The
+indexer joins each name to the declaration in the graph at the written
+name's UTF-8 byte column. A missing tool or syntax error leaves the
+tree-sitter result in place for the affected files.
+
+For receivers inferred from assignments, PHPDoc or flow analysis, add PHPStan.
+
+```sh
+composer --working-dir="$tools" require --no-plugins --no-scripts 'phpstan/phpstan:^2'
+PHP_FRONTEND=phpstan cgr start --repo-path /path/to/app --update-graph
+```
+
+PHPStan can use installed dependency declarations from the app's `vendor`
+directory. Install those separately for a trusted app. The indexer never
+runs Composer. The collector accepts a single known receiver type and leaves
+conflicting answers undecided. If analysis fails, the name resolver still
+runs. See [toolchain trust](security.md) before enabling either mode.
 
 ## Availability and enablement
 

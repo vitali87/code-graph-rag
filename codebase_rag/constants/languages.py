@@ -140,6 +140,12 @@ class CSharpFrontend(StrEnum):
     HYBRID = "hybrid"
 
 
+class PhpFrontend(StrEnum):
+    TREESITTER = "treesitter"
+    PHP_PARSER = "php-parser"
+    PHPSTAN = "phpstan"
+
+
 class JavaFrontend(StrEnum):
     # HEURISTIC is the default: the tree-sitter walkers plus the name trie.
     # JAVAC layers the Compiler Tree API's attributed facts on top (issue

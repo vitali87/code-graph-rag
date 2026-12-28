@@ -273,7 +273,14 @@ def test_optional_frontends_listing_toolchain_status_and_single_probe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rows = _by_name(_table(_invoke().output, _FRONTEND_HEADERS), "Frontend")
-    assert set(rows) == {"libclang", "go/types", "Roslyn", "javac", "Jedi"}
+    assert set(rows) == {
+        "libclang",
+        "go/types",
+        "Roslyn",
+        "javac",
+        "php-parser",
+        "Jedi",
+    }
     assert rows["libclang"]["Languages"] == "C, C++"
 
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)

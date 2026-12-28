@@ -82,6 +82,7 @@ class FrontendName(StrEnum):
     GO_TYPES = "go/types"
     ROSLYN = "Roslyn"
     JAVAC = "javac"
+    PHP_PARSER = "php-parser"
     JEDI = "Jedi"
 
 
@@ -93,6 +94,7 @@ SETTING_CPP_FRONTEND = "CPP_FRONTEND"
 SETTING_CSHARP_FRONTEND = "CSHARP_FRONTEND"
 SETTING_GO_FRONTEND = "GO_FRONTEND"
 SETTING_JAVA_FRONTEND = "JAVA_FRONTEND"
+SETTING_PHP_FRONTEND = "PHP_FRONTEND"
 SETTING_PYTHON_FRONTEND = "PYTHON_FRONTEND"
 
 # The extra that installs each tier's grammars.

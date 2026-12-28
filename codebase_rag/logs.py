@@ -623,6 +623,8 @@ TSCONFIG_EXTENDS_UNPROVEN = (
     "to which reads the rules again"
 )
 
+PHP_FRONTEND_FAILED = "PHP {mode} returned no usable facts: {error}"
+
 SYNC_LOCK_UNGUARDED = (
     "Cannot create the sync lock {path} ({error}); this sync of {repo} runs "
     "without it, so concurrent syncs of this checkout are not excluded. Point "
