@@ -117,10 +117,22 @@ impl Files {
         {
             return found.clone();
         }
+        let bytes = self.read_recorded(path, canonical.as_deref());
+        let text = bytes.and_then(|raw| super::jsonc::read_text(&raw));
+        let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
+        texts.entry(cache_key.to_path_buf()).or_insert(text).clone()
+    }
+
+    /// The bytes of the file at `path`, recorded as `read_text` records what
+    /// it reads: a config that is a script, not JSON.
+    pub fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        self.read_recorded(path, fs::canonicalize(path).ok().as_deref())
+    }
+
+    fn read_recorded(&self, path: &Path, canonical: Option<&Path>) -> Option<Vec<u8>> {
         let bytes = fs::read(path).ok();
         let digest = bytes.as_deref().map(md5_bytes);
         let record_key = canonical
-            .as_deref()
             .and_then(|resolved| from_root(resolved, &self.real_root))
             .filter(|key| key != ".")
             .or_else(|| from_root(path, &self.root).filter(|key| key != "."));
@@ -131,12 +143,10 @@ impl Files {
                 .entry(key)
                 .or_insert(digest);
         }
-        let text = bytes.and_then(|raw| super::jsonc::read_text(&raw));
-        let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
-        texts.entry(cache_key.to_path_buf()).or_insert(text).clone()
+        bytes
     }
 
-    /// Each manifest and tsconfig read, by its resolved in-repository path
+    /// Each manifest and config read, by its resolved in-repository path
     /// from the root, with the md5 of the bytes read, None where it could
     /// not be read; in path order.
     pub fn reads(&self) -> Vec<(String, Option<String>)> {

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Collection
 from pathlib import Path
 
 import pytest
@@ -448,9 +449,10 @@ def test_the_batch_path_asks_both_added_file_lookups(
         self: GraphUpdater,
         added: list[tuple[str, bytes]],
         modified: list[tuple[str, bytes]] | None = None,
+        deleted: Collection[str] = (),
     ) -> list[str]:
         asked["waiters"] = [key for key, _b in added]
-        return waiters(self, added, modified)
+        return waiters(self, added, modified, deleted)
 
     monkeypatch.setattr(GraphUpdater, "_unresolved_importer_keys", spy_importers)
     monkeypatch.setattr(GraphUpdater, "_unresolved_reference_waiters", spy_waiters)
@@ -495,9 +497,10 @@ def test_the_scoped_path_offers_created_files_only(
         self: GraphUpdater,
         added: list[tuple[str, bytes]],
         modified: list[tuple[str, bytes]] | None = None,
+        deleted: Collection[str] = (),
     ) -> list[str]:
         asked.append([key for key, _b in added])
-        return waiters(self, added, modified)
+        return waiters(self, added, modified, deleted)
 
     monkeypatch.setattr(GraphUpdater, "_unresolved_reference_waiters", spy)
     (root / "pkg/derived.py").write_text(

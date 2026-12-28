@@ -409,6 +409,65 @@ class TestTheEngineResolvesAsPython:
             "x",
         ]
 
+    def test_components_and_the_aliases_of_vite_configs(self, tmp_path: Path) -> None:
+        _engine_or_skip()
+        config = (
+            "import {{ defineConfig }} from 'vite';\n"
+            "export default defineConfig({{ resolve: {{ alias: {{\n"
+            "  '@': fileURLToPath(new URL('{0}', import.meta.url)),\n"
+            "  /* a file */ '@card': path.resolve(__dirname, '{0}/Card.vue'),\n"
+            "  'no': process.cwd(), 'abs/': path.join(__dirname, '/etc'),\n"
+            "}} }} }});\n"
+        )
+        files = {
+            "vite.config.ts": config.format("./src"),
+            "vite.config.cts": config.format("./ignored"),
+            "tsconfig.json": '{"compilerOptions": {"paths": {"@/fmt": ["./lib/fmt.ts"]}}}',
+            "main.ts": "",
+            "lib/fmt.ts": "",
+            "src/fmt.ts": "",
+            "src/Card.vue": "<script>export default {}</script>",
+            "src/Both.ts": "",
+            "src/Both.svelte": "",
+            "src/pages/index.astro": "",
+            "app/main.js": "",
+            # A config of its own: the project's above it adds nothing.
+            "app/vite.config.js": (
+                "const shared = {};\n"
+                "export default { resolve: { alias: { '~': resolve(__dirname, 'lib'),"
+                " ...shared, '~/': resolve(__dirname, 'web') } } };\n"
+            ),
+            "app/web/Panel.astro": "",
+            "app/lib/x.js": "",
+        }
+        repo = _write(tmp_path / "repo", files)
+        specifiers = [
+            *("./src/Card", "./src/Card.vue", "./src/Card.js", "./src/Both"),
+            *("./src/Both.svelte", "./src/pages", "./src/pages/index", "./src/No.vue"),
+            *("@/fmt", "@/Card", "@/Card.vue", "@/Both", "@card", "@", "no", "abs/x"),
+            *("~", "~/Panel", "~/x", "../src/Card", "./web/Panel.astro"),
+        ]
+
+        _assert_resolved_alike(repo, _every_request(files, specifiers))
+
+        answers, _lines = _python(
+            repo,
+            [
+                ("main.ts", specifier, False)
+                for specifier in ("./src/Card", "@/fmt", "@/Card", "@card", "@/Both")
+            ]
+            + [("app/main.js", "~/Panel", False), ("app/main.js", "@/Card", False)],
+        )
+        assert [answer.module_qn for answer in answers] == [
+            f"{_PROJECT}.src.Card.vue",
+            f"{_PROJECT}.lib.fmt",
+            f"{_PROJECT}.src.Card.vue",
+            f"{_PROJECT}.src.Card.vue",
+            f"{_PROJECT}.src.Both",
+            f"{_PROJECT}.app.web.Panel.astro",
+            "@.Card",
+        ]
+
     def test_each_file_read_carries_the_md5_of_its_bytes(self, tmp_path: Path) -> None:
         _engine_or_skip()
         made = workspace(random.Random(_SEED), _REQUESTS)

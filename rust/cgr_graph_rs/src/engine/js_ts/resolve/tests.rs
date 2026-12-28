@@ -268,6 +268,41 @@ fn a_relative_specifier_names_a_file_or_a_folders_index() {
 }
 
 #[test]
+fn a_component_keeps_its_extension_and_a_vite_config_names_folders() {
+    let scratch = tree(
+        "components",
+        &[
+            (
+                "vite.config.mts",
+                "export default defineConfig({ resolve: { alias: {\n\
+                 '@': fileURLToPath(new URL('./src', import.meta.url)) } } });\n",
+            ),
+            ("tsconfig.json", r#"{"compilerOptions": {"baseUrl": "."}}"#),
+            ("src/Card.vue", ""),
+            ("src/Both.ts", ""),
+            ("src/Both.vue", ""),
+            ("web/vite.config.js", "export default { plugins: [] };\n"),
+        ],
+    );
+    let root = scratch.0.as_path();
+    for (specifier, expected) in [
+        ("./src/Card", "demo.src.Card.vue"),
+        ("./src/Card.vue", "demo.src.Card.vue"),
+        ("./src/Both", "demo.src.Both"),
+        ("@/Card", "demo.src.Card.vue"),
+        ("@/Both.vue", "demo.src.Both.vue"),
+        ("src/Card", "demo.src.Card.vue"),
+    ] {
+        assert_eq!(module(root, "main.ts", specifier), expected, "{specifier}");
+    }
+    assert!(resolved(root, "main.ts", "./src/Card.js", false).missing);
+    // The nearest Vite config sets no alias, and the one above it is not read.
+    assert_eq!(module(root, "web/main.ts", "@/Card"), "@.Card");
+    let read = Resolver::load(root, PROJECT).reads();
+    assert!(read.iter().any(|(path, _)| path == "vite.config.mts"));
+}
+
+#[test]
 fn a_bare_specifier_is_an_alias_a_base_url_name_a_package_or_external() {
     let scratch = tree(
         "bare",
