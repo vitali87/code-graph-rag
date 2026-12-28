@@ -30,6 +30,7 @@ MAX_VERSION_LENGTH = 4096
 DOLLAR = "$"
 XML_DTD = "Document type declarations are not supported in Maven manifests"
 
+UNCLOSED = "unclosed"
 # Keep comments and string literals opaque, including multiline decoys.
 SCRIPT_TOKEN = re.compile(
     "|".join(
@@ -40,6 +41,10 @@ SCRIPT_TOKEN = re.compile(
             r"'{3}.*?(?:'{3}|\Z)",
             r'"(?:\\.|[^"\\\n])*+"',
             r"'(?:\\.|[^'\\\n])*+'",
+            # One token for a string nobody closes, to the end of its line. Read
+            # from each of its escaped quotes again, it would cost the square
+            # of its length.
+            rf"(?P<{UNCLOSED}>\"(?:\\.|[^\"\\\n])*+|'(?:\\.|[^'\\\n])*+)",
             r"\w+",
             r"%{1,3}|\+{1,2}=|:=",
             r"\S",

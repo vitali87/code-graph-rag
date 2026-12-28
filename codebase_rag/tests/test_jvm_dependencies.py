@@ -606,6 +606,9 @@ def helper() = { val local = "wrong"; val v = "wrong" }
         ("build.gradle", 'val a = "$a$a" + a + '),
         ("build.gradle", "fun f(a: "),
         ("build.gradle", "{ a, b, "),
+        # A string nobody closes, full of escaped quotes.
+        ("build.gradle", '\\"'),
+        ("build.gradle", "\\'"),
     ],
 )
 def test_nested_scripts_are_read_in_linear_time(
@@ -624,3 +627,18 @@ def test_nested_scripts_are_read_in_linear_time(
     short = min(seconds(2_000, 8) for _ in range(3))
     long = min(seconds(16_000, 1) for _ in range(3))
     assert long < 3 * short + 0.05
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_an_unclosed_string_hides_only_its_own_line(tmp_path: Path, quote: str) -> None:
+    path = _write(
+        tmp_path / "build.gradle",
+        f"dependencies {{\n"
+        f"  implementation {quote}g:cut:1.0\n"
+        f"  implementation {quote}g:escaped:1.0\\{quote}\n"
+        f"  implementation {quote}g:whole:2{quote}\n"
+        f"}}\n",
+    )
+    assert parse_dependencies(path) == [
+        Dependency("g:whole", "2", {"group": "implementation"})
+    ]

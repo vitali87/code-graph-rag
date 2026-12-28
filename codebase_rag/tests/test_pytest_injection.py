@@ -604,6 +604,35 @@ def test_a_fixture_its_tests_name_is_not_renamed_under_them(tmp_path: Path) -> N
     assert (root / "conftest.py").read_text(encoding="utf-8") == _NAMED
 
 
+@pytest.mark.parametrize(
+    ("decorators", "renamed"),
+    [
+        ('@label(name="x")\n@pytest.fixture', False),
+        ('@label(name="x")\n@pytest.fixture(name="shop")', True),
+        ('@made(name="shop")', True),
+    ],
+)
+def test_only_the_fixture_decorator_names_a_fixture(
+    tmp_path: Path, decorators: str, renamed: bool
+) -> None:
+    """The `name` of another decorator says nothing about what tests request."""
+    root = tmp_path / "project"
+    _write(
+        root,
+        "conftest.py",
+        "import pytest\nfrom pytest import fixture as made\n"
+        "from labels import label\n"
+        f"{decorators}\ndef store(): return 1\n",
+    )
+    _write(root, "test_it.py", "def test_store(store, shop): pass\n")
+    if renamed:
+        assert _rename(root, "conftest.store", "make_store").applied
+        return
+    with pytest.raises(RenameRefused) as refused:
+        _rename(root, "conftest.store", "make_store")
+    assert "project.test_it.test_store" in str(refused.value)
+
+
 def test_a_fixtures_parameters_change_without_its_tests(tmp_path: Path) -> None:
     root = tmp_path / "project"
     _write(root, "conftest.py", _NAMED)
