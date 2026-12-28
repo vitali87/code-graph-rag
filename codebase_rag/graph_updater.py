@@ -41,7 +41,7 @@ from . import engine_frame, go_engine, js_ts_engine
 from . import exceptions as ex
 from . import logs as ls
 from .analyzers import FindingAnalyzer
-from .ast_cache import BoundedASTCache
+from .ast_cache import BoundedASTCache, tree_bytes
 from .capture import CaptureSelection, default_capture
 from .checkout_state import prepare_state_dir, state_dir
 from .config import settings
@@ -14037,7 +14037,7 @@ class GraphUpdater:
         # Every changed file parses here, before any stale subtree is
         # deleted, so a parse failure leaves the old graph in place. Only
         # trees within the AST cache's bounds (entry count AND its memory
-        # measure, source bytes spanned) are KEPT for the loop to consume:
+        # measure, `tree_bytes`) are KEPT for the loop to consume:
         # holding all of them pinned every tree of a first index for the
         # whole pass (microsoft/vscode: OOM at 11.5 GB, issue #2926). The
         # rest parse again when the loop reaches them.
@@ -14063,7 +14063,7 @@ class GraphUpdater:
                 parser, grammar_bytes(file_bytes, language, filepath), language
             )
             root_node = tree.root_node
-            size = root_node.end_byte
+            size = tree_bytes(root_node)
             if (
                 len(result) >= retain
                 or retained_bytes + size > self.ast_cache.max_memory_bytes
@@ -14788,6 +14788,10 @@ class GraphUpdater:
                 self.queries,
                 func_class_captures_cache=captures_cache,
             )
+            # This was the last pass over the file, and its nodes take more
+            # than its tree. The tree stays: another file's types may read it.
+            captures_cache.pop(file_path, None)
+            self.ast_cache.release_nodes(file_path)
         if go_on_the_engine is not None:
             self._run_go_calls_on_the_engine(go_on_the_engine)
         self.factory.call_processor.finalize_callable_param_flow()
