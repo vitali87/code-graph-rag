@@ -1004,6 +1004,30 @@ def contains_node(parent: ASTNode, target: ASTNode) -> bool:
     )
 
 
+class NameBinding(NamedTuple):
+    """Where a local declaration says what a name is: a value, or a function
+    of that name declared nearer than one."""
+
+    start: int
+    end: int
+    is_value: bool = True
+
+
+type NameBindings = dict[str, list[NameBinding]]
+
+
+def names_a_value(bindings: NameBindings, name: str, at: int) -> bool:
+    """Whether `name` read at byte `at` is a local value.
+
+    The nearest declaration decides, and of two in one scope the later
+    starts later. A block's own function hides the parameter whose scope
+    starts where the block does.
+    """
+    covering = [b for b in bindings.get(name, ()) if b.start <= at < b.end]
+    nearest = max(covering, key=lambda b: (b.start, not b.is_value), default=None)
+    return nearest is not None and nearest.is_value
+
+
 def unparenthesized(node: Node | None) -> Node | None:
     """The expression under any parentheses: `(fn)()` still calls `fn`.
 

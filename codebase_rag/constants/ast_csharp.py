@@ -967,3 +967,33 @@ CSHARP_NULLABLE_VALUE_TYPES = frozenset(
         "Half",
     }
 )
+
+# What gives a local name its value: `Each = ...`, a parameter, `out var Each`,
+# `is Func<int> Each`, `catch (Error each)`. A `foreach` names its own apart.
+CSHARP_VALUE_DECLARATIONS = frozenset(
+    {
+        TS_CSHARP_VARIABLE_DECLARATOR,
+        TS_CSHARP_PARAMETER,
+        TS_CSHARP_DECLARATION_EXPRESSION,
+        TS_CSHARP_DECLARATION_PATTERN,
+        TS_CSHARP_RECURSIVE_PATTERN,
+        "var_pattern",
+        TS_CSHARP_CATCH_DECLARATION,
+    }
+)
+CSHARP_FIELD_DECLARATIONS = frozenset(
+    {TS_CSHARP_FIELD_DECLARATION, TS_CSHARP_EVENT_FIELD_DECLARATION}
+)
+# A local ends with the nearest of these around it.
+CSHARP_LOCAL_SCOPE_TYPES = frozenset(
+    {
+        TS_CSHARP_BLOCK,
+        *TS_CSHARP_NESTED_SCOPE_TYPES,
+        TS_CSHARP_FOREACH_STATEMENT,
+        "for_statement",
+        "using_statement",
+        "fixed_statement",
+        "switch_body",
+        "catch_clause",
+    }
+)

@@ -16,7 +16,7 @@ from ..cpp.utils import (
     iterated_type,
     std_receiver_type,
 )
-from ..utils import safe_decode_text
+from ..utils import NameBinding, NameBindings, safe_decode_text
 from . import local_types
 from .utils import cpp_enclosing_function_value_names
 
@@ -861,31 +861,47 @@ class CppTypeInferenceEngine:
             )
             yield bound.end_byte, block_end, name, qualified
 
-    def value_binding_spans(self, caller: Node) -> dict[str, list[tuple[int, int]]]:
+    def callback_bindings(self, caller: Node) -> NameBindings:
+        """What each local declaration in `caller` makes of the names it calls."""
         body = caller.child_by_field_name(cs.FIELD_BODY)
         if body is None:
             return {}
         result = {
-            name: [(body.start_byte, body.end_byte)]
+            name: [NameBinding(body.start_byte, body.end_byte)]
             for name in cpp_enclosing_function_value_names(body)
         }
-        # A block-scope function prototype names the real function. A
-        # pointer declarator and a lambda initializer both bind values.
         for node, end in _scope_declarations(body):
-            if node.type != cs.CppNodeType.DECLARATION:
-                continue
-            for decl in node.children_by_field_name(cs.FIELD_DECLARATOR):
+            for name, start, is_value in self._declared_callables(node):
+                result.setdefault(name, []).append(NameBinding(start, end, is_value))
+        return result
+
+    def _declared_callables(self, node: Node) -> Iterator[tuple[str, int, bool]]:
+        """(name, start, whether it is a value) of each name `node` declares.
+
+        A block-scope prototype (`int each(int);`) and `using ns::each;`
+        name a real function, also where an outer value has that name. A
+        pointer declarator and a lambda initializer both bind values.
+        """
+        if node.type == cs.TS_CPP_USING_DECLARATION:
+            for name in self._used_names(node):
+                yield name, node.end_byte, False
+        if node.type != cs.CppNodeType.DECLARATION:
+            return
+        for decl in node.children_by_field_name(cs.FIELD_DECLARATOR):
+            if name := self._declarator_name(decl):
                 inner = decl.child_by_field_name(cs.FIELD_DECLARATOR)
-                if (
+                is_prototype = (
                     decl.type == cs.CppNodeType.FUNCTION_DECLARATOR
                     and inner is not None
                     and inner.type == cs.TS_IDENTIFIER
-                ):
-                    continue
-                if name := self._declarator_name(decl):
-                    start = inner.end_byte if inner is not None else decl.end_byte
-                    result.setdefault(name, []).append((start, end))
-        return result
+                )
+                yield name, (inner or decl).end_byte, not is_prototype
+
+    @staticmethod
+    def _used_names(using: Node) -> Iterator[str]:
+        for part in using.named_children:
+            if name := safe_decode_text(part.child_by_field_name(cs.FIELD_NAME)):
+                yield name
 
     def _record_declaration(self, node: Node, decls: list[tuple[str, str]]) -> None:
         type_node = node.child_by_field_name(cs.FIELD_TYPE)

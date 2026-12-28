@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import re
 from bisect import bisect_left, bisect_right, insort_left
 from collections import defaultdict
@@ -109,6 +110,8 @@ from .string_call import load_string_call_specs, string_call_target
 from .type_guards import dart_patterns
 from .type_inference import TypeInferenceEngine
 from .utils import (
+    NameBinding,
+    NameBindings,
     call_site_start,
     callable_parameter_invocations,
     cpp_parameter_names,
@@ -120,6 +123,7 @@ from .utils import (
     go_parameter_names,
     js_ts_parameter_names,
     module_qn_for_entity,
+    names_a_value,
     node_site_properties,
     python_parameter_names,
     safe_decode_text,
@@ -343,7 +347,10 @@ class _CallScanContext:
     resolve_cpp_op: Callable[[str, str], tuple[str, str] | None] | None
     ensure_rel: Callable[..., None]
     scala_bindings: dict[str, list[ScalaBinding]] | None = None
-    callback_spans: dict[str, list[tuple[int, int]]] | None = None
+    # The names each scope's own declarations bind, read when first asked for.
+    callback_bindings: dict[Node, NameBindings] = dataclasses.field(
+        default_factory=dict
+    )
     alias_map: dict[str, str] | None = None
     # local -> (factory qn, whether the factory resolved exactly)
     factory_aliases: dict[str, tuple[str, bool]] | None = None
@@ -1346,6 +1353,11 @@ _JS_LEXICAL_HOISTED_DECLARATIONS = frozenset(
 # Inline values that ARE callables when held by a declarator; generators
 # included (a `const gen = function* () {...}` receiver is invocable).
 _JS_INLINE_CALLABLE_VALUE_TYPES = _INLINE_FUNC_VALUE_TYPES | {cs.TS_GENERATOR_FUNCTION}
+# A call of these with an identifier for its function names no receiver.
+_BARE_CALL_TYPES = {
+    cs.SupportedLanguage.CSHARP: cs.TS_CSHARP_INVOCATION_EXPRESSION,
+    cs.SupportedLanguage.RUST: cs.TS_RS_CALL_EXPRESSION,
+}
 # A PHP closure and a Lua function expression are inline function values
 # only in their own language: the same node type names a DECLARATION in
 # Python, C++ and Scala, which can never sit in argument position.
@@ -1418,6 +1430,52 @@ def _is_inline_func_value(node: Node, language: cs.SupportedLanguage | None) -> 
         language is not None
         and node.type in _LANG_INLINE_FUNC_VALUE_TYPES.get(language, frozenset())
     )
+
+
+def _csharp_binding_scope(caller: Node, call: Node) -> Node:
+    """The node whose declarations a bare call in `caller` can read."""
+    if caller.type in cs.TS_CSHARP_NESTED_SCOPE_TYPES:
+        # A local function can capture its declaring method's delegate.
+        scope, holder = caller, caller.parent
+        while holder is not None:
+            if holder.type in cs.CSHARP_LOCAL_FN_HOST_TYPES:
+                scope = holder
+            holder = holder.parent
+        return scope
+    # A field's initializer runs for the file or its type, whose other
+    # members bind nothing here: read the field alone.
+    node = call
+    while node != caller and node.parent is not None:
+        if node.parent.type == cs.TS_CSHARP_DECLARATION_LIST:
+            return node
+        node = node.parent
+    return caller
+
+
+def _csharp_declared_value(node: Node, scope: Node) -> str | None:
+    """The name of the local, parameter or pattern variable `node` declares."""
+    if node.type == cs.TS_CSHARP_IMPLICIT_PARAMETER:
+        return safe_decode_text(node)
+    if node.type == cs.TS_CSHARP_FOREACH_STATEMENT:
+        left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+        is_name = left is not None and left.type == cs.TS_CSHARP_IDENTIFIER
+        return safe_decode_text(left) if is_name else None
+    if node.type not in cs.CSHARP_VALUE_DECLARATIONS or (
+        scope.type in cs.CSHARP_FIELD_DECLARATIONS
+        and node.parent is not None
+        and node.parent.parent == scope
+    ):
+        return None
+    return safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+
+
+def _csharp_declaring_scope(decl: Node, root: Node) -> tuple[int, int]:
+    scope = decl
+    while scope != root and scope.type not in cs.CSHARP_LOCAL_SCOPE_TYPES:
+        if scope.parent is None:
+            break
+        scope = scope.parent
+    return scope.start_byte, scope.end_byte
 
 
 def _callback_reference(
@@ -11103,6 +11161,7 @@ class CallProcessor:
             self._resolution = prev_resolution
 
     def _is_callback_value(self, ctx: _CallScanContext, call: Node, name: str) -> bool:
+        """Whether a bare call runs a local value, not the function it names."""
         if ctx.language == cs.SupportedLanguage.LUA:
             ident = call.child_by_field_name(cs.FIELD_NAME)
             return (
@@ -11111,43 +11170,36 @@ class CallProcessor:
                 and ident.type == cs.TS_LUA_IDENTIFIER
                 and lua_utils.is_callback_value(ident)
             )
-        if ctx.is_cpp and _has_no_receiver(call, ctx.language):
-            if ctx.callback_spans is None:
-                ctx.callback_spans = CppTypeInferenceEngine().value_binding_spans(
-                    ctx.caller_node
-                )
-            return any(
-                start <= call.start_byte < end
-                for start, end in ctx.callback_spans.get(name, ())
-            )
-        if not (
-            (ctx.is_csharp and call.type == cs.TS_CSHARP_INVOCATION_EXPRESSION)
-            or (
-                ctx.language == cs.SupportedLanguage.RUST
-                and call.type == cs.TS_RS_CALL_EXPRESSION
-            )
-        ):
+        if not self._is_bare_call(ctx, call):
+            return False
+        scope = ctx.caller_node
+        if ctx.is_csharp:
+            scope = _csharp_binding_scope(scope, call)
+        if scope not in ctx.callback_bindings:
+            ctx.callback_bindings[scope] = self._local_callback_bindings(ctx, scope)
+        return names_a_value(ctx.callback_bindings[scope], name, call.start_byte)
+
+    @staticmethod
+    def _is_bare_call(ctx: _CallScanContext, call: Node) -> bool:
+        if ctx.is_cpp:
+            return _has_no_receiver(call, ctx.language)
+        if call.type != _BARE_CALL_TYPES.get(ctx.language):
             return False
         func = call.child_by_field_name(cs.TS_FIELD_FUNCTION)
-        if func is None or func.type != cs.TS_IDENTIFIER:
-            return False
-        if ctx.callback_spans is None:
-            if ctx.is_csharp:
-                # A local function can capture its declaring method's delegate.
-                root = ctx.caller_node
-                if root.type in cs.TS_CSHARP_NESTED_SCOPE_TYPES:
-                    current = root.parent
-                    while current is not None:
-                        if current.type in cs.CSHARP_LOCAL_FN_HOST_TYPES:
-                            root = current
-                        current = current.parent
-                ctx.callback_spans = self._csharp_shadow_spans(root, (), ())
-            else:
-                ctx.callback_spans = rs_utils.callback_binding_spans(ctx.caller_node)
-        return any(
-            start <= call.start_byte < end
-            for start, end in ctx.callback_spans.get(name, ())
-        )
+        return func is not None and func.type == cs.TS_IDENTIFIER
+
+    def _local_callback_bindings(
+        self, ctx: _CallScanContext, scope: Node
+    ) -> NameBindings:
+        if ctx.is_cpp:
+            return CppTypeInferenceEngine().callback_bindings(scope)
+        if ctx.is_csharp:
+            spans = self._csharp_shadow_spans(scope, (), cs.SPEC_CSHARP_CLASS_TYPES)
+            return {
+                name: [NameBinding(*span) for span in found]
+                for name, found in spans.items()
+            }
+        return rs_utils.callback_bindings(scope)
 
     def _resolve_csharp_callee(
         self,
@@ -18058,17 +18110,6 @@ class CallProcessor:
         # read, while an in-lambda shadowed read must not fabricate a
         # property reference. The two walks skip the SAME nested
         # function/class scopes (each has its own pass).
-        def scope_span(decl: Node) -> tuple[int, int]:
-            anc = decl.parent
-            while anc is not None and anc != caller_node:
-                if (
-                    anc.type == cs.TS_CSHARP_BLOCK
-                    or anc.type in cs.TS_CSHARP_NESTED_SCOPE_TYPES
-                ):
-                    return (anc.start_byte, anc.end_byte)
-                anc = anc.parent
-            return (caller_node.start_byte, caller_node.end_byte)
-
         spans: dict[str, list[tuple[int, int]]] = {}
         stack = list(caller_node.children)
         while stack:
@@ -18076,13 +18117,10 @@ class CallProcessor:
             node_type = node.type
             if node_type in function_types or node_type in class_types:
                 continue
-            name = None
-            if node_type in (cs.TS_CSHARP_VARIABLE_DECLARATOR, cs.TS_CSHARP_PARAMETER):
-                name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
-            elif node_type == cs.TS_CSHARP_IMPLICIT_PARAMETER:
-                name = safe_decode_text(node)
-            if name:
-                spans.setdefault(name, []).append(scope_span(node))
+            if name := _csharp_declared_value(node, caller_node):
+                spans.setdefault(name, []).append(
+                    _csharp_declaring_scope(node, caller_node)
+                )
             stack.extend(node.children)
         return spans
 

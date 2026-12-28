@@ -1,13 +1,13 @@
 import ntpath
 import posixpath
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 
 from tree_sitter import Node, Parser
 
 from ... import constants as cs
 from ...types_defs import FunctionRegistryTrieProtocol, PropertyDict
-from ..utils import safe_decode_text
+from ..utils import NameBinding, NameBindings, safe_decode_text
 
 # `#[path = "support/helpers.rs"]` redirects the mod declaration it sits on
 # to an arbitrary file. Only the plain string form is read: a cfg_attr
@@ -633,7 +633,9 @@ def _control_pattern_binds(parent: Node, child: Node, name: str) -> bool:
     # Pattern variables are bound only in the successful branch, never
     # in the expression being matched or in the else block.
     body = (
-        cs.FIELD_CONSEQUENCE if parent.type == cs.TS_RS_IF_EXPRESSION else cs.FIELD_BODY
+        cs.TS_FIELD_CONSEQUENCE
+        if parent.type == cs.TS_RS_IF_EXPRESSION
+        else cs.FIELD_BODY
     )
     condition = parent.child_by_field_name(cs.TS_FIELD_CONDITION)
     if child != parent.child_by_field_name(body) or condition is None:
@@ -1208,44 +1210,120 @@ def _is_raw_attribute_group(group: Node) -> bool:
     return marker is not None and marker.type == "#"
 
 
-def callback_binding_spans(caller: Node) -> dict[str, list[tuple[int, int]]]:
-    """Function and closure parameters and let patterns visible at a call.
+# A path or a type in a pattern names what it matches, and binds nothing.
+_PATTERN_PATH_TYPES = frozenset(
+    {cs.TS_SCOPED_IDENTIFIER, cs.TS_RS_SCOPED_TYPE_IDENTIFIER}
+)
+_PATTERN_NAME_TYPES = frozenset({cs.TS_IDENTIFIER, cs.TS_RS_SHORTHAND_FIELD_IDENTIFIER})
+# Whose pattern binds names for its own body alone, and the body's field.
+_PATTERN_BODY_FIELDS = {
+    cs.TS_RS_FOR_EXPRESSION: cs.FIELD_BODY,
+    cs.TS_RS_MATCH_ARM: cs.FIELD_VALUE,
+}
+_CONDITION_BODY_FIELDS = {
+    cs.TS_RS_IF_EXPRESSION: cs.FIELD_CONSEQUENCE,
+    cs.TS_RS_WHILE_EXPRESSION: cs.FIELD_BODY,
+}
+
+
+def _pattern_names(pattern: Node | None) -> Iterator[str]:
+    pending = [pattern] if pattern is not None else []
+    while pending:
+        part = pending.pop()
+        if part.type in _PATTERN_NAME_TYPES:
+            if name := safe_decode_text(part):
+                yield name
+        elif part.type not in _PATTERN_PATH_TYPES:
+            # `Some(n) if ready(n)`: the guard reads names.
+            apart = (
+                part.child_by_field_name(cs.FIELD_TYPE),
+                part.child_by_field_name(cs.TS_FIELD_CONDITION),
+            )
+            pending.extend(c for c in part.named_children if c not in apart)
+
+
+def _parameter_names(function: Node) -> Iterator[str]:
+    parameters = function.child_by_field_name(cs.FIELD_PARAMETERS)
+    for param in parameters.named_children if parameters is not None else ():
+        yield from _pattern_names(
+            param.child_by_field_name(cs.FIELD_PATTERN)
+            if param.type == cs.TS_RS_PARAMETER
+            else param
+        )
+
+
+def _body_bindings(node: Node) -> Iterator[tuple[str, NameBinding]]:
+    """What a function, a closure, a loop, a match arm or an `if let` binds
+    for its body."""
+    if node.type in (cs.TS_RS_FUNCTION_ITEM, cs.TS_RS_CLOSURE_EXPRESSION):
+        body, names = node.child_by_field_name(cs.FIELD_BODY), _parameter_names(node)
+        start = body.start_byte if body is not None else 0
+    elif field := _PATTERN_BODY_FIELDS.get(node.type):
+        body = node.child_by_field_name(field)
+        pattern = node.child_by_field_name(cs.FIELD_PATTERN)
+        names = _pattern_names(pattern)
+        start = pattern.end_byte if pattern is not None else 0
+        if node.type == cs.TS_RS_FOR_EXPRESSION and body is not None:
+            start = body.start_byte
+    elif field := _CONDITION_BODY_FIELDS.get(node.type):
+        yield from _condition_bindings(node, node.child_by_field_name(field))
+        return
+    else:
+        return
+    if body is not None:
+        yield from ((name, NameBinding(start, body.end_byte)) for name in names)
+
+
+def _condition_bindings(
+    node: Node, body: Node | None
+) -> Iterator[tuple[str, NameBinding]]:
+    condition = node.child_by_field_name(cs.TS_FIELD_CONDITION)
+    if condition is None or body is None:
+        return
+    # `if let Some(f) = x && f()`: a name is there for the rest of the chain.
+    lets = (
+        condition.named_children
+        if condition.type == cs.TS_RS_LET_CHAIN
+        else [condition]
+    )
+    for part in lets:
+        if part.type == cs.TS_RS_LET_CONDITION:
+            for name in _pattern_names(part.child_by_field_name(cs.FIELD_PATTERN)):
+                yield name, NameBinding(part.end_byte, body.end_byte)
+
+
+def _block_functions(block: Node) -> Iterator[str]:
+    # An item is in scope in all of its block, and hides an outer value.
+    for item in block.named_children:
+        if item.type == cs.TS_RS_FUNCTION_ITEM:
+            if name := safe_decode_text(item.child_by_field_name(cs.FIELD_NAME)):
+                yield name
+        elif item.type == cs.TS_USE_DECLARATION:
+            yield from extract_use_imports(item)
+
+
+def callback_bindings(caller: Node) -> NameBindings:
+    """What each local declaration in `caller` makes of the names it calls.
 
     An initializer still sees the outer binding. Closures capture it, but
     an inner fn item has its own environment and is scanned separately.
     """
-    spans: dict[str, list[tuple[int, int]]] = {}
-
-    def bind(pattern: Node | None, start: int, end: int) -> None:
-        pending = [pattern] if pattern is not None else []
-        while pending:
-            part = pending.pop()
-            if part.type == cs.TS_IDENTIFIER:
-                if name := safe_decode_text(part):
-                    spans.setdefault(name, []).append((start, end))
-            else:
-                typ = part.child_by_field_name(cs.FIELD_TYPE)
-                pending.extend(child for child in part.named_children if child != typ)
-
+    bindings: NameBindings = {}
     stack = [(caller, caller.end_byte)]
     while stack:
         node, end = stack.pop()
         if node.type == cs.TS_RS_FUNCTION_ITEM and node != caller:
             continue
-        if node.type in (cs.TS_RS_FUNCTION_ITEM, cs.TS_RS_CLOSURE_EXPRESSION):
-            params = node.child_by_field_name(cs.FIELD_PARAMETERS)
-            body = node.child_by_field_name(cs.FIELD_BODY)
-            if params is not None and body is not None:
-                for param in params.named_children:
-                    pattern = (
-                        param.child_by_field_name(cs.FIELD_PATTERN)
-                        if param.type == cs.TS_RS_PARAMETER
-                        else param
-                    )
-                    bind(pattern, body.start_byte, body.end_byte)
-        elif node.type == cs.TS_RS_BLOCK:
+        for name, binding in _body_bindings(node):
+            bindings.setdefault(name, []).append(binding)
+        if node.type == cs.TS_RS_BLOCK:
             end = node.end_byte
+            for name in _block_functions(node):
+                bindings.setdefault(name, []).append(
+                    NameBinding(node.start_byte, end, is_value=False)
+                )
         elif node.type == cs.TS_RS_LET_DECLARATION:
-            bind(node.child_by_field_name(cs.FIELD_PATTERN), node.end_byte, end)
+            for name in _pattern_names(node.child_by_field_name(cs.FIELD_PATTERN)):
+                bindings.setdefault(name, []).append(NameBinding(node.end_byte, end))
         stack.extend((child, end) for child in node.named_children)
-    return spans
+    return bindings
