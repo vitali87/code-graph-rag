@@ -754,6 +754,10 @@ PY_MAYBE_SKIPPED_TYPES = (
 # tree stays alive outside the AST cache's memory cap, so the cache holds a
 # few trees, all of whose scopes it keeps, rather than a number of scopes.
 PY_SCOPE_CACHE_TREES = 8
+# Modules whose `ast` trees stay for call resolution
+# (`CallResolver._python_module_ast`), which reads them mostly one file's calls
+# at a time. Django's 1,879 held 572 MB together.
+PY_MODULE_TREES_KEPT = 64
 # Trees whose definition indexes stay cached (`PythonDefinitionIndexes`), for
 # the same reason. Lookups cluster by file: indexing code-graph-rag's own tree
 # made 12,944 lookups into 1,375 files, and keeping 8 trees answered 83% of
