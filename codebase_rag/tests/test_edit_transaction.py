@@ -11,6 +11,7 @@ import itertools
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -28,6 +29,7 @@ from codebase_rag.editing import (
 )
 from codebase_rag.editing.cli import cli as edits_cli
 from codebase_rag.editing.transaction import load_history
+from codebase_rag.secure_files import ProjectFiles
 
 
 def _tree_digest(root: Path) -> dict[str, str]:
@@ -186,11 +188,13 @@ def test_a_write_failure_midway_restores_what_already_landed(
     original = module._write_file
     calls: list[str] = []
 
-    def flaky(path: Path, content: bytes | None, mode: int | None = None) -> None:
+    def flaky(
+        files: ProjectFiles, path: Path, content: bytes | None, mode: int | None
+    ) -> None:
         calls.append(path.name)
         if path.name == "b.py":
             raise OSError("disk full")
-        original(path, content, mode)
+        original(files, path, content, mode)
 
     monkeypatch.setattr(module, "_write_file", flaky)
     before = _tree_digest(repo)
@@ -203,6 +207,113 @@ def test_a_write_failure_midway_restores_what_already_landed(
     assert calls[:2] == ["a.py", "b.py"]
     assert _tree_digest(repo) == before
     assert load_history(repo) == []
+
+
+def test_an_edit_and_its_undo_keep_a_file_beside_the_edited_one(repo: Path) -> None:
+    beside = repo / "pkg" / "a.py.tmp"
+    beside.write_bytes(b"mine\n")
+    before = _tree_digest(repo)
+    tx = EditTransaction(repo)
+    tx.stage("pkg/a.py", "changed\n")
+    tx.commit()
+
+    assert (repo / "pkg" / "a.py").read_text(encoding="utf-8") == "changed\n"
+    assert beside.read_bytes() == b"mine\n"
+    undo_last(repo)
+    assert _tree_digest(repo) == before
+
+
+# --- a folder replaced while the edit is written -----------------------------
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.fixture
+def outside(tmp_path: Path) -> Path:
+    folder = tmp_path / "outside"
+    folder.mkdir()
+    for name in ("a.py", "b.py", "a.py.tmp"):
+        (folder / name).write_bytes(b"outside\n")
+    return folder
+
+
+def _swap_pkg_at_write(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, outside: Path, number: int
+) -> None:
+    """Point `pkg` outside the project once the `number`th path is checked."""
+    module = importlib.import_module("codebase_rag.editing.transaction")
+    original = module._write_file
+    writes = itertools.count(1)
+
+    def swapped(*args: Any) -> None:
+        if next(writes) == number:
+            (repo / "pkg").rename(repo / "moved")
+            _link_folder(repo / "pkg", outside)
+        original(*args)
+
+    monkeypatch.setattr(module, "_write_file", swapped)
+
+
+@pytest.mark.parametrize("content", ["changed\n", None])
+def test_a_folder_swapped_after_the_check_sends_no_write_outside(
+    repo: Path, outside: Path, monkeypatch: pytest.MonkeyPatch, content: str | None
+) -> None:
+    kept = _tree_digest(outside)
+    tx = EditTransaction(repo)
+    tx.stage("pkg/a.py", content)
+    _swap_pkg_at_write(monkeypatch, repo, outside, 1)
+
+    with pytest.raises(OSError):
+        tx.commit()
+
+    assert _tree_digest(outside) == kept
+    assert (repo / "moved" / "a.py").read_bytes() == b"def a():\n    return 1\n"
+    assert load_history(repo) == []
+
+
+def test_a_folder_swapped_midway_sends_no_restore_outside(
+    repo: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = _tree_digest(outside)
+    tx = EditTransaction(repo)
+    tx.stage("README.md", "changed\n")
+    tx.stage("pkg/a.py", "changed\n")
+    tx.stage("pkg/b.py", "changed\n")
+    _swap_pkg_at_write(monkeypatch, repo, outside, 3)
+
+    with pytest.raises(OSError):
+        tx.commit()
+
+    assert _tree_digest(outside) == kept
+    # What can be put back is, and the edit stays on record for the rest.
+    assert (repo / "README.md").read_bytes() == b"# repo\n"
+    assert [entry[cs.EDIT_KEY_ID] for entry in load_history(repo)] == [
+        tx.transaction_id
+    ]
+
+
+def test_a_root_replaced_after_staging_is_not_written_through(
+    repo: Path, outside: Path
+) -> None:
+    (outside / "pkg").mkdir()
+    (outside / "pkg" / "a.py").write_bytes(b"def a():\n    return 1\n")
+    kept = _tree_digest(outside)
+    tx = EditTransaction(repo)
+    tx.stage("pkg/a.py", "changed\n")
+    repo.rename(repo.with_name("saved"))
+    _link_folder(repo, outside)
+
+    with pytest.raises((OSError, TransactionError)):
+        tx.commit()
+
+    assert _tree_digest(outside) == kept
 
 
 # --- history and undo ---------------------------------------------------------
@@ -246,10 +357,12 @@ def _kill_at_write(monkeypatch: pytest.MonkeyPatch, number: int) -> None:
     original = module._write_file
     writes = itertools.count(1)
 
-    def killed(path: Path, content: bytes | None, mode: int | None = None) -> None:
+    def killed(
+        files: ProjectFiles, path: Path, content: bytes | None, mode: int | None
+    ) -> None:
         if next(writes) == number:
             raise _Killed
-        original(path, content, mode)
+        original(files, path, content, mode)
 
     monkeypatch.setattr(module, "_write_file", killed)
 

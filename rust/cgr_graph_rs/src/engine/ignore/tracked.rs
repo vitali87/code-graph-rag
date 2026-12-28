@@ -7,7 +7,9 @@
 //! its first ambiguous directory is one of them, no other built-in
 //! directory is on its path, and the path holds no pattern character and
 //! does not end in whitespace. The same command Python runs, `git ls-files
-//! -z` in the root with a 30 s limit, read as Python reads it; any failure
+//! -z` in the root with a 30 s limit and the settings that keep git from
+//! starting what the repository's own config names
+//! (`codebase_rag/project_git.py`), read as Python reads it; any failure
 //! rescues nothing.
 
 use std::collections::BTreeSet;
@@ -32,6 +34,23 @@ pub const GIT_LS_FILES_TIMEOUT: Duration = Duration::from_secs(30);
 /// `cs.SHELL_CMD_GIT` and its arguments.
 const GIT: &str = "git";
 const LS_FILES: [&str; 2] = ["ls-files", "-z"];
+#[cfg(windows)]
+const NO_HOOKS: &str = "core.hooksPath=nul";
+#[cfg(not(windows))]
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+/// `cs.GIT_RUN_NOTHING_ARGS`.
+pub const GIT_RUN_NOTHING_ARGS: [&str; 7] = [
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    NO_HOOKS,
+    "-c",
+    "safe.bareRepository=explicit",
+];
+/// `cs.GIT_RUN_NOTHING_ENV`.
+pub const GIT_RUN_NOTHING_ENV: [(&str, &str); 2] =
+    [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
 const ENTRY_SEPARATOR: char = '\0';
 const SLASH: char = '/';
 const LINE_FEED: &str = "\n";
@@ -79,13 +98,15 @@ pub(crate) fn rescue(listing: &str) -> TrackedRescue {
     found
 }
 
-/// What `subprocess.run(["git", *args], cwd=root,
-/// capture_output=True, encoding="utf-8", errors="replace", timeout=30)`
-/// gives as `stdout`, or `None` where Python gets no answer: git missing,
-/// failing or too slow.
+/// What `subprocess.run(command, cwd=root, env=env, capture_output=True,
+/// encoding="utf-8", errors="replace", timeout=30)` gives as `stdout` for
+/// `command, env = project_git(root, *args)`, or `None` where Python gets no
+/// answer: git missing, failing or too slow.
 pub(super) fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     let mut child = Command::new(GIT)
+        .args(GIT_RUN_NOTHING_ARGS)
         .args(args)
+        .envs(GIT_RUN_NOTHING_ENV)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

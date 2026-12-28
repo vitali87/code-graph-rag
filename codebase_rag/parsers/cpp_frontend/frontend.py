@@ -27,6 +27,7 @@ from ..definition_docstring import libclang_docstring
 from ..emissions import EdgeFact, FrontendEmitResult, NodeFact
 from ..module_names import build_module_qn_map
 from . import constants as fc
+from .compdb_args import parse_arguments
 from .cursors import CppQnResolver
 from .units import UnitCache, UnitFacts
 
@@ -1214,7 +1215,10 @@ def run_cpp_frontend_hybrid(
 def _command_args(
     collector: _Collector, command: CompileCommand, compdb_root: Path
 ) -> list[str]:
-    args = list(command.arguments)[1:]
+    # Only the options that change how the source parses reach libclang,
+    # which would otherwise also write the build's dependency and output
+    # files named in the entry.
+    args = parse_arguments(list(command.arguments)[1:], command.filename)
     # An entry's relative paths (source, -I, -include) are relative to its
     # `directory`, per the JSON Compilation Database spec; libclang would
     # resolve them against cgr's cwd, failing every TU of a `bear -- make`

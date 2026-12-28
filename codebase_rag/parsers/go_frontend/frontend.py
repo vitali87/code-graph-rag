@@ -32,7 +32,7 @@ from loguru import logger
 
 from ... import constants as cs
 from ... import logs as ls
-from ...config import settings
+from ...config import operator_cgr_home, settings
 from ...utils.path_utils import (
     is_junction_left_out,
     is_regular_file,
@@ -237,7 +237,7 @@ def _cache_dir() -> Path:
     key = _dotted(required) if required is not None else _UNKNOWN_FLOOR
     # Absolute: `go build` runs in the cache's `src` folder, so a relative
     # CGR_HOME's `-o` would put the helper under it, where nothing looks.
-    return (settings.CGR_HOME.expanduser() / f"{_CACHE_DIR_PREFIX}-{key}").absolute()
+    return (operator_cgr_home() / f"{_CACHE_DIR_PREFIX}-{key}").absolute()
 
 
 def _newest_source_mtime() -> float:

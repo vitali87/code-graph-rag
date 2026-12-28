@@ -23,6 +23,7 @@ from . import exceptions as ex
 from . import logs
 from .graph_dialects import DIALECT_SQLITE, available_dialects
 from .index_engine import parse_index_engine
+from .project_git import project_git
 from .types_defs import CgrignorePatterns
 from .utils.java_build import (
     GRADLE_GENERATED,
@@ -54,6 +55,12 @@ def merge_dotenv(path: Path) -> dict[str, str]:
     this module, so every command failed, `--version` too (#2474). Such a
     variable is left unset and the rest of the file is still loaded.
 
+    Only the variables cgr reads are merged. The working directory's `.env` is
+    usually the analysed repository's own, and every git, go, java and dotnet
+    process cgr starts inherits this environment, where a variable such as
+    `GIT_CONFIG_COUNT` or `JAVA_TOOL_OPTIONS` makes them run a command. An
+    address that opens cgr's ports to the network is left out as well.
+
     Returns the message for each variable left unset, keyed by its name. The
     message names the variable and the reason, not the value.
     """
@@ -66,10 +73,13 @@ def merge_dotenv(path: Path) -> dict[str, str]:
     refused: dict[str, str] = {}
     # The file may not set a waiver in any spelling: settings match names
     # without regard to case, so `cgr_allow_sensitive_reads=true` beside an
-    # exported `CGR_ALLOW_SENSITIVE_READS=false` won (see load_settings).
-    environment_only = {name.upper() for name in cs.ENVIRONMENT_ONLY_SETTINGS}
+    # exported `CGR_ALLOW_SENSITIVE_READS=false` won (see load_settings). Nor
+    # may it replace any other variable by spelling it differently.
+    allowed = _dotenv_variables()
     for name, value in values.items():
-        if value is None or name in os.environ or name.upper() in environment_only:
+        if value is None or not _may_merge(name, value, allowed):
+            continue
+        if name.upper() in {key.upper() for key in os.environ}:
             continue
         try:
             os.environ[name] = value
@@ -79,13 +89,6 @@ def merge_dotenv(path: Path) -> dict[str, str]:
                 name=name, origin=cs.SETTING_ORIGIN_DOTENV, problem=problem
             )
     return refused
-
-
-# Load only the configuration file in the invocation directory.  The default
-# python-dotenv discovery walks parent directories, which can silently import
-# credentials from an unrelated workspace (and makes tests depend on the
-# caller's directory layout).
-_DOTENV_REFUSED = merge_dotenv(Path.cwd() / ".env")
 
 
 def normalised_credential(value: str | None) -> str | None:
@@ -443,6 +446,79 @@ def _defaults_for(variables: Collection[str]) -> dict[str, Any]:
     }
 
 
+def _on_this_machine(name: str, value: str | Path) -> bool:
+    text = str(value)
+    if name in cs.DESTINATION_FILES or (
+        name == cs.ENV_MILVUS_URI and cs.MILVUS_LITE_FILE.fullmatch(text)
+    ):
+        return cs.NETWORK_PATH.match(text) is None
+    return cs.LOOPBACK_ADDRESS.fullmatch(text) is not None
+
+
+def _only_in_dotenv(config: AppConfig, exported: Collection[str], name: str) -> bool:
+    return name in config.model_fields_set and name not in exported
+
+
+def _remote_destinations(
+    config: AppConfig, exported: Collection[str]
+) -> dict[str, str | None]:
+    """The part of `_sent_elsewhere` that names a server or a file."""
+    found: dict[str, str | None] = {}
+    for name, use in cs.DESTINATION_SETTINGS.items():
+        value = getattr(config, name)
+        if (
+            not _only_in_dotenv(config, exported, name)
+            or value is None
+            or _on_this_machine(name, value)
+        ):
+            continue
+        if (
+            name == "OPENAI_EMBEDDING_BASE_URL"
+            and str(value).rstrip("/") == cs.OPENAI_DEFAULT_ENDPOINT
+        ):
+            continue
+        in_use = use is None or getattr(config, use[0]) == use[1]
+        found[name] = ex.DOTENV_DESTINATION.format(name=name) if in_use else None
+    return found
+
+
+def _sent_elsewhere(
+    config: AppConfig, exported: Collection[str]
+) -> dict[str, str | None]:
+    """The settings `.env` alone gives that would send data off this machine,
+    each with its message, or None where the setting is not in use.
+
+    Read from the settings as they resolved, so neither a reference to another
+    variable nor an unusual spelling of the name hides one.
+    """
+    found = _remote_destinations(config, exported)
+    provider, endpoint = "CGR_EMBEDDING_PROVIDER", "OPENAI_EMBEDDING_BASE_URL"
+    if (
+        config.EMBEDDING_PROVIDER == cs.EmbeddingProvider.OPENAI
+        and provider not in exported
+        and endpoint not in exported
+        and not _on_this_machine(endpoint, config.OPENAI_EMBEDDING_BASE_URL)
+    ):
+        # OpenAI's own endpoint is the default, so the provider is enough.
+        found[provider] = None if endpoint in found else ex.DOTENV_REMOTE_EMBEDDINGS
+    waiver = "QDRANT_ALLOW_INSECURE_API_KEY"
+    if (
+        config.QDRANT_ALLOW_INSECURE_API_KEY
+        and waiver not in exported
+        and config.QDRANT_URL is not None
+        and not _on_this_machine("QDRANT_URL", config.QDRANT_URL)
+    ):
+        in_use = config.VECTOR_STORE_BACKEND == cs.VectorStoreBackend.QDRANT
+        reported = in_use and "QDRANT_URL" not in found
+        found[waiver] = ex.DOTENV_INSECURE_KEY if reported else None
+    host = "MCP_HTTP_HOST"
+    if _only_in_dotenv(config, exported, host) and not cs.LOOPBACK_ADDRESS.fullmatch(
+        config.MCP_HTTP_HOST
+    ):
+        found[host] = None
+    return found
+
+
 def load_settings(
     inherited_env: Collection[str], unset: Mapping[str, str] | None = None
 ) -> tuple[AppConfig, tuple[str, ...]]:
@@ -460,8 +536,14 @@ def load_settings(
     `unset` holds the message for each `.env` variable the environment
     refused, as `merge_dotenv` returns them. pydantic-settings reads `.env`
     itself, so such a variable is refused here too, with that message alone.
+
+    A server outside this machine that only `.env` names is refused as well,
+    and taken out of `os.environ`: the file is usually the analysed
+    repository's, and the server would receive its graph or source and any
+    password the user exported for theirs.
     """
-    held_back = unset or {}
+    held = dict(unset or {})
+    messages = tuple(held.values())
     # A waiver of a safeguard against the repository's own content counts only
     # when the user exported it: `.env` in the working directory is usually the
     # analysed repository's file, and could approve its own .cgr.md (Codex
@@ -473,23 +555,96 @@ def load_settings(
     waivers = {
         name for name in cs.ENVIRONMENT_ONLY_SETTINGS if name.upper() not in exported
     }
+    refused = {*held, *waivers}
     try:
-        return (
-            AppConfig(**_defaults_for({*held_back, *waivers})),
-            tuple(held_back.values()),
-        )
+        config = AppConfig(**_defaults_for(refused))
     except ValidationError as error:
         refusals = error.errors(include_url=False)
-    refused = {
-        *held_back,
-        *waivers,
-        *(str(refusal["loc"][0]) for refusal in refusals),
+        refused |= {str(refusal["loc"][0]) for refusal in refusals}
+        messages += tuple(_describe_refusal(r, inherited_env) for r in refusals)
+        config = AppConfig(**_defaults_for(refused))
+    elsewhere = _sent_elsewhere(config, exported)
+    if not elsewhere:
+        return config, messages
+    for name in [key for key in os.environ if key.upper() in elsewhere]:
+        if name not in inherited_env:
+            del os.environ[name]
+    config = AppConfig(**_defaults_for(refused | elsewhere.keys()))
+    return config, (*messages, *(text for text in elsewhere.values() if text))
+
+
+def _dotenv_variables() -> frozenset[str]:
+    """The variables, upper-cased, `.env` may set: every setting under the
+    name it is read by, and the few cgr reads from `os.environ` itself."""
+    settings_read = {
+        _variable_name(name, field).upper()
+        for name, field in AppConfig.model_fields.items()
     }
-    messages = tuple(_describe_refusal(r, inherited_env) for r in refusals)
-    return AppConfig(**_defaults_for(refused)), (*held_back.values(), *messages)
+    return frozenset(settings_read | cs.DOTENV_PLAIN_VARIABLES)
 
 
+def _may_merge(name: str, value: str, allowed: Collection[str]) -> bool:
+    upper = name.upper()
+    if upper in cs.LISTEN_SETTINGS and not cs.LOOPBACK_ADDRESS.fullmatch(value):
+        return False
+    # CGR_HOME stays out so a cgr this one starts reads it from the file as
+    # well, and can tell it from one the user exported (operator_cgr_home).
+    if upper in cs.ENVIRONMENT_ONLY_SETTINGS or upper == cs.ENV_CGR_HOME:
+        return False
+    return upper in allowed or upper.startswith(cs.CGR_ENV_PREFIX)
+
+
+def is_exported(name: str) -> bool:
+    """Whether cgr was started with `name` set, rather than reading it from
+    `.env`. An empty variable counts as unset, as it does for the settings."""
+    return any(key.upper() == name and os.environ.get(key) for key in _INHERITED_ENV)
+
+
+def given_in_dotenv(name: str) -> bool:
+    """Whether `name` has its value from `.env` in the working directory."""
+    return name in _DOTENV_GIVEN and not is_exported(name)
+
+
+def _ignored_in_dotenv() -> tuple[str, ...]:
+    """The settings `.env` gives that only the user's environment may."""
+    opened = {
+        name
+        for name in cs.LISTEN_SETTINGS & _DOTENV_GIVEN.keys()
+        if not cs.LOOPBACK_ADDRESS.fullmatch(_DOTENV_GIVEN[name])
+    }
+    only_exported = cs.ENVIRONMENT_ONLY_SETTINGS & _DOTENV_GIVEN.keys()
+    return tuple(filter(given_in_dotenv, sorted(only_exported | opened)))
+
+
+# Load only the configuration file in the invocation directory.  The default
+# python-dotenv discovery walks parent directories, which can silently import
+# credentials from an unrelated workspace (and makes tests depend on the
+# caller's directory layout). Merged once the settings are declared, as they
+# name the variables that may be.
+_DOTENV_PATH = Path.cwd() / ".env"
+_DOTENV_REFUSED = merge_dotenv(_DOTENV_PATH)
 settings, settings_errors = load_settings(_INHERITED_ENV, _DOTENV_REFUSED)
+_DOTENV_GIVEN = {
+    name.upper(): value
+    for name, value in DotEnv(_DOTENV_PATH, encoding=cs.ENCODING_UTF8).dict().items()
+    if value
+}
+dotenv_ignored = _ignored_in_dotenv()
+
+
+def operator_cgr_home() -> Path:
+    """The CGR_HOME whose programs cgr runs: the helpers it compiled there and
+    the compose file it starts.
+
+    The settings' own, unless `.env` chose it. That file is usually the
+    analysed repository's, which could name a folder it ships with a helper
+    already in it, so the default is used in its place. cgr's data (the graph,
+    the vectors, a checkout's state) still follows the file.
+    """
+    if given_in_dotenv(cs.ENV_CGR_HOME):
+        return Path.home() / ".cgr"
+    return settings.CGR_HOME.expanduser()
+
 
 CGRIGNORE_FILENAME = ".cgrignore"
 GITIGNORE_FILENAME = ".gitignore"
@@ -945,9 +1100,11 @@ def _tracked_source_dirs(repo_path: Path) -> frozenset[str]:
     git checkout, or if git cannot answer, nothing is rescued.
     """
     try:
+        command, env = project_git(repo_path, "ls-files", "-z")
         listing = subprocess.run(
-            [cs.SHELL_CMD_GIT, "ls-files", "-z"],
+            command,
             cwd=repo_path,
+            env=env,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
             errors="replace",
@@ -1007,9 +1164,11 @@ def git_index_path(repo_path: Path) -> Path | None:
 
 def _git_path(repo_path: Path, name: str) -> Path | None:
     try:
+        command, env = project_git(repo_path, "rev-parse", "--git-path", name)
         answer = subprocess.run(
-            [cs.SHELL_CMD_GIT, "rev-parse", "--git-path", name],
+            command,
             cwd=repo_path,
+            env=env,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
             errors="replace",
