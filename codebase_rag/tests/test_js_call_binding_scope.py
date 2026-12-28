@@ -813,3 +813,29 @@ stop();
         (7, "run.run", "exact"),
         (11, "run.stop", "exact"),
     }
+
+
+@pytest.mark.parametrize("suffix", ["js", "ts"])
+def test_an_object_literal_holds_its_own_functions(
+    temp_repo: Path, suffix: str
+) -> None:
+    # A function on a prototype object is its constructor's, and of three
+    # `onError` each literal holds one.
+    main = """function draw() {}
+function Calendar() {}
+Calendar.prototype = {
+  draw: function () {},
+  unused: function () {},
+};
+go({ onError(e) { log(e); } });
+go({ onError(e) {} });
+go({ onError: (e) => {} });
+"""
+    _, references = _index_sites(temp_repo, {f"main.{suffix}": main}, suffix)
+    held = {site[1:3] for site in references}
+    assert {site for site in held if site[0] in (4, 5)} == {
+        (4, "main.Calendar.draw"),
+        (5, "main.Calendar.unused"),
+    }
+    each = [target for line, target in held if line in (7, 8, 9)]
+    assert len(each) == len(set(each)) == 3

@@ -222,3 +222,22 @@ def test_a_result_type_imported_through_another_module_keeps_its_property(
         (edge.args[0][2], edge.args[2][2])
         for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
     }
+
+
+def test_a_class_declared_in_the_function_keeps_its_property(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    # Django's form tests declare the form in the test method.
+    assert _headers(
+        tmp_path,
+        mock_ingestor,
+        """from client import Client
+class Case:
+    def test(self):
+        class Own(Client): pass
+        own = Own()
+        def inner(): return own.headers
+        return own.headers
+def other(own): return own.headers
+""",
+    ) >= {("p.use.Case.test", _GET, "exact")}
