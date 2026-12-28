@@ -8,6 +8,10 @@ from ... import constants as cs
 # (which trips ty's unresolved-attribute). Same as the eval oracle
 # (evals/oracles/cpp_oracle.py).
 
+TEMPLATE_INTEGRAL = "INTEGRAL"
+TU_BUDGET_SECONDS = 60.0
+KIND_CONSTRUCTOR = "CONSTRUCTOR"
+KIND_CONVERSION = "CONVERSION_FUNCTION"
 KIND_NAMESPACE = "NAMESPACE"
 KIND_DESTRUCTOR = "DESTRUCTOR"
 KIND_BASE_SPECIFIER = "CXX_BASE_SPECIFIER"
@@ -30,7 +34,7 @@ CLASS_KIND_NAMES: frozenset[str] = frozenset(
 FUNCTION_KIND_NAMES: frozenset[str] = frozenset({"FUNCTION_DECL", "FUNCTION_TEMPLATE"})
 # members -> a Method node.
 METHOD_KIND_NAMES: frozenset[str] = frozenset(
-    {"CXX_METHOD", "CONSTRUCTOR", "DESTRUCTOR", "CONVERSION_FUNCTION"}
+    {"CXX_METHOD", KIND_CONSTRUCTOR, "DESTRUCTOR", KIND_CONVERSION}
 )
 # `using Alias = T;` (TYPE_ALIAS_DECL) and `typedef T Alias;` (TYPEDEF_DECL)
 # -> a Type node, matching how the tree-sitter path maps C++ alias/typedef

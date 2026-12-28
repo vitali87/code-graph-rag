@@ -267,3 +267,28 @@ files when incremental cleanup starts. A watch event runs without that pass
 and withdraws just the changed file's registrations. A shared name survives
 while another file still defines it. See `test_frontend_emissions.py` for
 the two modes and the cleanup cases.
+
+### Compiler-selected C++ calls
+
+In hybrid mode the full byte range identifies a call. For example, the
+calls in `out << a << b` begin at the same byte but end at different
+columns. The compiler supplies the position of the declaration. After
+restoring unchanged files and matching out-of-line methods, the builder
+looks up the definition that contains that position. A project definition
+in another translation unit takes precedence over a prototype in a header.
+
+An exact call has one target. Two implicit instantiations of `Box<T>::put`
+share the same method node and carry `specialization` values such as
+`Box<int>` and `Box<double>` on their respective edges. A handwritten
+`Box<char>` specialization has its own definition. A conversion or copy
+that runs at an argument can add a separate `CALLS` edge marked
+`implicit`. A confirmed external call suppresses a same-named local match.
+Missing tools, uncertain positions and conflicting answers from different
+translation units leave the regular resolver in control.
+
+The checkout's `cpp-units` cache stores compiler facts before joining
+them to definitions. This lets a cached caller find a moved definition.
+Changing a source, an included header, the compile flags or the parser
+fingerprint invalidates the affected entries. The collector checks a
+60-second budget per translation unit after native parsing returns and
+during traversal. An overrun discards that unit's partial results.
