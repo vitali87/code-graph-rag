@@ -10,6 +10,7 @@ from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
 from codebase_rag.parsers.cpp_calls import Declaration, Invocation, _Spans, bind
 from codebase_rag.parsers.cpp_frontend import cpp_frontend_available
+from codebase_rag.parsers.cpp_frontend.headers import resource_dir
 from codebase_rag.parsers.emissions import FrontendEmitResult
 from codebase_rag.tests.conftest import run_updater
 from codebase_rag.types_defs import CppDefinitionSpan, PropertyDict
@@ -44,6 +45,18 @@ void use() {
 
 type Calls = list[tuple[str, PropertyDict]]
 type Edge = tuple[str, str, str]
+
+
+@pytest.fixture
+def compiler(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """libclang, with the files it parses counted."""
+    import clang.cindex as ci
+
+    # Asking whether it has its own headers parses a file too, once a process.
+    resource_dir()
+    counted = MagicMock(wraps=ci.Index.create())
+    monkeypatch.setattr(ci.Index, "create", lambda: counted)
+    return counted
 
 
 def _commands(root: Path, *files: str, flags: tuple[str, ...] = ()) -> None:
@@ -195,10 +208,8 @@ def test_a_timed_out_unit_leaves_no_false_proof(
 
 
 def test_cache_replays_macros_and_cross_unit_calls_and_checks_all_inputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, compiler: MagicMock
 ) -> None:
-    import clang.cindex as ci
-
     from codebase_rag.parsers.cpp_frontend.frontend import collect_cpp_facts
     from codebase_rag.parsers.module_names import build_module_qn_map
 
@@ -214,8 +225,6 @@ def test_cache_replays_macros_and_cross_unit_calls_and_checks_all_inputs(
     _commands(root, "box.cpp", "impl.cpp")
     modules = build_module_qn_map(root, "demo")
     state = tmp_path / "state"
-    compiler = MagicMock(wraps=ci.Index.create())
-    monkeypatch.setattr(ci.Index, "create", lambda: compiler)
 
     def run(fingerprint: str = "current") -> FrontendEmitResult:
         return collect_cpp_facts(
@@ -597,11 +606,9 @@ def test_a_header_of_many_definitions_joins_in_one_pass() -> None:
     ("asks", "cached"), [("<extra/pick.h>", True), ("PICK_HEADER", False)]
 )
 def test_a_cached_unit_notices_a_header_that_appears(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asks: str, cached: bool
+    tmp_path: Path, compiler: MagicMock, asks: str, cached: bool
 ) -> None:
     # PR #4232 review: `__has_include` read a header that was not there yet.
-    import clang.cindex as ci
-
     from codebase_rag.parsers.cpp_frontend.frontend import collect_cpp_facts
     from codebase_rag.parsers.module_names import build_module_qn_map
 
@@ -616,8 +623,6 @@ def test_a_cached_unit_notices_a_header_that_appears(
     )
     _commands(root, "box.cpp", flags=("-isystem", str(external)))
     modules = build_module_qn_map(root, "demo")
-    compiler = MagicMock(wraps=ci.Index.create())
-    monkeypatch.setattr(ci.Index, "create", lambda: compiler)
 
     def picked() -> int:
         facts = collect_cpp_facts(
