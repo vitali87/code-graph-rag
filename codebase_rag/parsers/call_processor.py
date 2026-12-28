@@ -3175,6 +3175,25 @@ def _js_nearest_function(node: Node | None) -> Node | None:
     return node
 
 
+def _is_plain_function_this(receiver: Node | None) -> bool:
+    """Whether `receiver` is the `this` of a function no class or object
+    literal holds."""
+    if receiver is None or receiver.type != cs.TS_THIS:
+        return False
+    owner = receiver.parent
+    while owner is not None and (
+        owner.type not in cs.JS_TS_FUNCTION_NODES or owner.type == cs.TS_ARROW_FUNCTION
+    ):
+        if owner.type in _JS_TS_ANY_CLASS_NODES:
+            return False
+        owner = owner.parent
+    return (
+        owner is not None
+        and owner.type != cs.TS_METHOD_DEFINITION
+        and (owner.parent is None or owner.parent.type != cs.TS_PAIR)
+    )
+
+
 def _js_member_chain(receiver: Node | None) -> tuple[Node, list[str]] | None:
     """What a member chain (`h.store.client`) starts from and its fields, the
     last one written first; None when a part has no plain name."""
@@ -15887,9 +15906,14 @@ class CallProcessor:
                 or self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
             )
         ):
+            receiver = node.child_by_field_name(cs.FIELD_OBJECT)
+            if _is_plain_function_this(receiver):
+                # `function run() { return this.go }` runs as the method of
+                # whatever it is assigned to, so a member of that name stays
+                # a guess.
+                return resolved
             declared = self._js_receiver_declaration(
-                _JsValueContext(module_qn, language, class_context),
-                node.child_by_field_name(cs.FIELD_OBJECT),
+                _JsValueContext(module_qn, language, class_context), receiver
             )
             if declared is None or declared.foreign:
                 return None
