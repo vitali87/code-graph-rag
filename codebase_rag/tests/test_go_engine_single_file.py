@@ -81,8 +81,13 @@ class Indexed:
             ).run(force=force)
             assert isinstance(ingestor, MemgraphIngestor)
             ingestor.flush_all()
+        self.graph = self.stored()
+
+    def stored(self) -> list[str]:
+        """The graph as the store holds it."""
+        with _embedded_graph(self.scratch / "graph.sqlite") as ingestor:
             export = json.loads(json.dumps(ingestor.export_graph_to_dict()))
-        self.graph = canonical(export, self.repo)
+        return canonical(export, self.repo)
 
     def assert_fresh(self) -> None:
         fresh = Indexed(self.repo, self.scratch.with_name("fresh"))
@@ -228,6 +233,32 @@ def test_a_declared_dispatchers_string_names_its_target(tmp_path: Path) -> None:
 
     assert indexed.calls("demo.p.p.F", '"demo.p.p.callSp"')
     assert indexed.calls("demo.p.p.F", '"demo.q.usp_get_user"')
+    indexed.assert_fresh()
+
+
+def test_a_graph_that_cannot_say_which_files_it_holds_is_left_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Read alone, p/b.go would hang its method off its own module, and the
+    # next sync would skip the file: the run stops before it writes.
+    method = "package p\n\nfunc (t *T) M() {}\n"
+    repo = _repo(
+        tmp_path / "repo",
+        {"p/a.go": "package p\n\ntype T struct{}\n", "p/b.go": method},
+    )
+    indexed = Indexed(repo, tmp_path / "scratch")
+    indexed.run(force=True)
+    before = indexed.graph
+    _write(repo, {"p/b.go": f"{method}\nfunc (t *T) N() {{}}\n"})
+    monkeypatch.setattr(GraphUpdater, "_existing_module_paths", lambda _self: None)
+
+    with pytest.raises(RuntimeError, match="module paths"):
+        indexed.run("p/b.go")
+
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+    assert indexed.stored() == before
+    indexed.run()
     indexed.assert_fresh()
 
 
