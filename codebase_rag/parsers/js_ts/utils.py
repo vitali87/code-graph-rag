@@ -3,10 +3,10 @@ from collections.abc import Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
-from tree_sitter import Language, Node, QueryCursor
+from tree_sitter import Language, Node
 
 from ... import constants as cs
-from ..utils import get_cached_query, safe_decode_text, sorted_captures
+from ..utils import safe_decode_text
 from .commonjs_exports import LocalBindings
 
 if TYPE_CHECKING:
@@ -432,21 +432,10 @@ def _class_declaration_named(root_node: Node, class_name: str) -> Node | None:
     return None
 
 
-_JS_RETURN_QUERY = "(return_statement) @return_stmt"
-
-
-def find_return_statements(
-    node: Node, return_nodes: list[Node], language_obj=None
-) -> None:
-    if language_obj is not None:
-        try:
-            q = get_cached_query(language_obj, _JS_RETURN_QUERY)
-            cursor = QueryCursor(q)
-            captures = sorted_captures(cursor, node)
-            return_nodes.extend(captures.get("return_stmt", []))
-            return
-        except Exception:  # noqa: S110 - a failed query falls back to the walk below
-            pass
+def find_return_statements(node: Node, return_nodes: list[Node]) -> None:
+    """Every `return` under `node`, in source order. A walk, not a query: a
+    query holds one grammar's node ids, and `node` may be of any of the
+    three."""
     stack: list[Node] = [node]
     while stack:
         current = stack.pop()

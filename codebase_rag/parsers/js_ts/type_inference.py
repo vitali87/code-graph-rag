@@ -2197,20 +2197,11 @@ class JsTypeInferenceEngine:
 
         return None
 
-    def _get_language_obj(self) -> object | None:
-        if self._queries is None:
-            return None
-        for lang in sorted(cs.JS_TS_LANGUAGES):
-            lang_queries = self._queries.get(lang)
-            if lang_queries and "language" in lang_queries:
-                return lang_queries["language"]
-        return None
-
     def _analyze_return_statements(
         self, method_node: ASTNode, method_qn: str, module_qn: str
     ) -> str | None:
         return_nodes: list[ASTNode] = []
-        ut.find_return_statements(method_node, return_nodes, self._get_language_obj())
+        ut.find_return_statements(method_node, return_nodes)
 
         # One O(body) scan shared by every `return <identifier>` in this
         # method, built on first use; deliberately NOT stored on the engine: a
