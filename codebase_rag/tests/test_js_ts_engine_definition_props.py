@@ -181,7 +181,7 @@ _RUN_KEYS = frozenset(
         cs.KEY_GENERATOR,
     }
 )
-_JS_TS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+_JS_TS_SUFFIXES = cs.JS_TS_ALL_EXTENSIONS
 # Every member group on, as `--capture +parameters,+fields,+enum_variants`
 # sets them, so the engine's members are held to Python's too (step 4c).
 MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants"])
@@ -400,6 +400,74 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
         "Core/Util.ts": (
             "export function Helper() {}\nexport interface Helper2 {}\n"
             "class K extends Helper {}\n"
+        ),
+    },
+    # Issue #4322: the base a name means is the one of the subclass's own
+    # language, whichever language's file took the plain name.
+    "base_named_as_another_languages_class": {
+        "util.py": (
+            "class x:\n    class Greeter:\n        pass\n    class Only:\n"
+            "        pass\n    def Base(self):\n        pass\n"
+        ),
+        "util/x.ts": (
+            "export class Greeter {}\nexport class Greeter {}\n"
+            "export class Loud extends Greeter {}\n"
+            "export class Quiet extends Only {}\n"
+        ),
+        "app.ts": (
+            "import { Greeter, Only } from './util/x';\nimport * as x from './util/x';\n"
+            "class A extends Greeter {}\nclass B extends Only {}\n"
+            "class C extends x.Greeter implements x.Only {}\n"
+        ),
+    },
+    "constructor_named_as_another_languages_method": {
+        "util.py": "class x:\n    def Base(self):\n        pass\n",
+        "util/x.js": (
+            "function Base() {}\nclass Loud extends Base {}\nmodule.exports = { Base };\n"
+        ),
+        "app.js": "const { Base } = require('./util/x');\nclass A extends Base {}\n",
+    },
+    # Issue #4324: an import reaches a file JavaScript can load, or nothing.
+    "own_language_only_python": {
+        "util/x.py": "class Greeter:\n    pass\n",
+        "app.ts": (
+            "import { Greeter } from './util/x';\nimport * as x from './util/x';\n"
+            "export { Greeter as Again } from './util/x';\n"
+            "export class Loud extends Greeter {}\nexport class Soft extends x.Greeter {}\n"
+        ),
+        "more.ts": "import { Again } from './app';\nclass M extends Again {}\n",
+    },
+    "own_language_shared_stem": {
+        "util.py": "class Greeter:\n    pass\n",
+        "util.d.ts": "export declare class Greeter {}\n",
+        "util.js": "class Greeter {}\nmodule.exports = { Greeter };\n",
+        "app.js": (
+            "const { Greeter } = require('./util');\nconst util = require('./util');\n"
+            "class A extends Greeter {}\nclass B extends util.Greeter {}\n"
+        ),
+        "app.ts": "import { Greeter } from './util';\nexport class C extends Greeter {}\n",
+    },
+    "own_language_folder_index": {
+        "pkg.py": "class Greeter:\n    pass\n",
+        "pkg/index.js": "class Greeter {}\nmodule.exports = { Greeter };\n",
+        "lib.py": "class Greeter:\n    pass\n",
+        "lib/init.js": "class Greeter {}\nmodule.exports = { Greeter };\n",
+        "util.js": "exports.helper = class {};\n",
+        "util/helper.py": "y = 1\n",
+        "util/helper/index.js": "module.exports = class Helper {};\n",
+        "app.js": (
+            "const { Greeter } = require('./pkg');\nconst lib = require('./lib');\n"
+            "const { helper } = require('./util');\nconst whole = require('./util/helper');\n"
+            "class A extends Greeter {}\nclass B extends lib.Greeter {}\n"
+            "class C extends helper {}\nclass D extends whole {}\n"
+        ),
+    },
+    "own_language_missing_file": {
+        "fmt.py": "def pad():\n    pass\n",
+        "fmt/index.js": "exports.pad = class {};\n",
+        "app.js": (
+            "const { pad } = require('./fmt.js');\nconst gone = require('./gone.js');\n"
+            "class A extends pad {}\nclass B extends gone.Base {}\n"
         ),
     },
     "bases_in_other_languages": {
@@ -1585,28 +1653,18 @@ def _js_export_kind(export: JsExport) -> str:
 
 
 def _fold_table_differences(read: Read) -> list[str]:
-    """The fold's tables keyed by module against Python's: the import maps,
-    the export tables, the workspace package imports, the folded overloads
-    and the Symbol constants."""
+    """The fold's tables keyed by module against Python's: the export tables,
+    the workspace package imports, the folded overloads and the Symbol
+    constants. A file's import map is held to what pass 2 left
+    (`_import_differences`), and the index's, which stage 6 points at modules
+    JS/TS can load, to the `index.txt` Python's run wrote
+    (`_index_differences`)."""
     updater = read.updater
     imports = read.import_processor
     js_ts = _js_ts_modules(read)
     files = read.index.files
     return (
         _keyed_differences(
-            "import map",
-            {
-                m: dict(mapping)
-                for m, mapping in imports.import_mapping.items()
-                if m in js_ts
-            },
-            {
-                folded.module_qn: dict(folded.file.imports.mapping)
-                for folded in files
-                if folded.file.imports
-            },
-        )
-        + _keyed_differences(
             "exports",
             {
                 m: {

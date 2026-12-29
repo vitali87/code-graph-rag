@@ -51,6 +51,7 @@ use workspace::{Package, Selecting};
 
 use super::fold::Read;
 use super::imports::{Request, Step, Target};
+use super::own_language;
 use crate::engine::Engine;
 
 /// `cs.JS_TS_MODULE_EXTENSIONS`: what a module's file ends with, in the
@@ -100,6 +101,11 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("JS_PATH_RESOLVE", vite::JS_PATH_RESOLVE.to_vec()),
         ("JS_EXTERNAL_IMPORT_SCHEMES", EXTERNAL_SCHEMES.to_vec()),
         ("JS_INDEX_STEM", vec![INDEX_STEM]),
+        ("IMPORT_TARGET_UNREACHABLE", vec![own_language::UNREACHABLE]),
+        (
+            "MODULE_INDEX_FILE_STEMS",
+            own_language::INDEX_STEMS.to_vec(),
+        ),
         ("TSCONFIG_FILENAMES", tsconfig::TSCONFIG_FILENAMES.to_vec()),
         ("TS_ALIAS_SKIP_DIRS", tsconfig::TS_ALIAS_SKIP_DIRS.to_vec()),
         (

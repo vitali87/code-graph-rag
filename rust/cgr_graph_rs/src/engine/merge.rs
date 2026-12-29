@@ -451,6 +451,33 @@ pub struct NamingInputs<'a> {
     pub dot_suffix: bool,
 }
 
+impl NamingInputs<'_> {
+    /// `get_language_for_extension` for the file at `path`'s suffix.
+    pub fn language_of(&self, path: &str) -> Option<&str> {
+        let extension = suffix(FilePath::new(path).name, self.dot_suffix);
+        self.naming.languages.get(extension).map(String::as_str)
+    }
+
+    /// The bare name of the stem the file at `path` shares with another
+    /// language's, when its module `qn` keeps its extension, and whether the
+    /// file is a declaration (`stem_sibling_modules`).
+    pub fn own_extension_base(&self, qn: &str, path: &str) -> Option<(String, bool)> {
+        self.language_of(path)?;
+        let file = FilePath::new(path);
+        let extension = &file.name[self.naming.module_stem(file.name, self.dot_suffix).len()..];
+        // Most modules carry no extension: no name is made for them.
+        if !qn.ends_with(extension) {
+            return None;
+        }
+        let base = self
+            .naming
+            .base_name(self.project_name, &file, self.dot_suffix);
+        let own = self.naming.own_extension(&base, file.name, self.dot_suffix);
+        let declaration = self.naming.declaration_extension(file.name).is_some();
+        (qn == own).then_some((base, declaration))
+    }
+}
+
 /// The names a folder's listing holds, or none when it cannot be listed.
 type Listing = Option<HashSet<OsString>>;
 

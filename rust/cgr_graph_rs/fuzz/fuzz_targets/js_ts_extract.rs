@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Fuzz target: the JS/TS engine's read and extraction (`engine::js_ts`) on
-//! any bytes as a `.js`, `.ts` or `.tsx` file.
+//! any bytes as a `.js`, `.ts` or `.tsx` file, or as a component's.
 //!
 //! A JS/TS file is read whole from the disk, so any bytes reach each of the
 //! three grammars and every walk over the tree: the captures, the names and
@@ -9,16 +9,20 @@
 //! variants with every capture group on. A panic is a bug, and so is a summary that
 //! differs between one thread and four: the three files are read on the
 //! calling thread, as a batch too small to share is, and on a pool of four
-//! that takes every batch, as a repository's many files are. The input is
-//! up to 4,096 bytes of source, raw or a run of the fragments JS/TS
-//! declarations are made of, written once under each of the family's
-//! languages.
+//! that takes every batch, as a repository's many files are. A component's
+//! markup is blanked first (`engine::js_ts::component`), and its view must
+//! be as long as the file, with the same line ends. The input is up to
+//! 4,096 bytes of source, raw or a run of the fragments JS/TS declarations
+//! and components are made of, written once under each of the family's
+//! languages and each component's extension.
 #![no_main]
 
 use std::fs;
 use std::path::PathBuf;
 
+use cgr_graph_rs::engine::js_ts::component::component_source;
 use cgr_graph_rs::engine::js_ts::facts::Groups;
+use cgr_graph_rs::engine::js_ts::resolve::COMPONENT_EXTENSIONS;
 use cgr_graph_rs::engine::js_ts::{Claim, JsTsFile, WalkRules};
 use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs::trees::{NodeTypes, Rules};
@@ -27,11 +31,15 @@ use libfuzzer_sys::fuzz_target;
 
 const MAX_SOURCE_BYTES: usize = 4096;
 const MAX_FRAGMENTS: usize = 256;
-/// The fuzzed source's file under each language of the family.
-const FILES: [(&str, &str); 3] = [
+/// The fuzzed source's file under each language of the family, and as each
+/// kind of component.
+const FILES: [(&str, &str); 6] = [
     ("a.js", "javascript"),
     ("a.ts", "typescript"),
     ("a.tsx", "tsx"),
+    ("a.vue", "tsx"),
+    ("a.svelte", "tsx"),
+    ("a.astro", "tsx"),
 ];
 const FRAGMENTS: &[&str] = &[
     "function ",
@@ -91,6 +99,25 @@ const FRAGMENTS: &[&str] = &[
     "#!/usr/bin/env node\n",
     "<div onClick={() => f()} />",
     "`",
+    "<script>",
+    "<script lang=\"ts\">",
+    "</script>",
+    "<style>",
+    "</style>",
+    "<template>",
+    "</template>",
+    "<Card :a=\"f()\" v-for=\"x of g\" ",
+    "<!--",
+    "-->",
+    "{{",
+    "}}",
+    "{#each f() as x (",
+    "{#await f() then ",
+    "---\n",
+    "'",
+    "\"",
+    "/[/]/",
+    "\r\n",
     "\u{ff}",
 ];
 
@@ -175,10 +202,27 @@ fn run(root: &PathBuf, claims: &[Claim], rules: &Rules, engine: &Engine) -> Vec<
     engine.js_ts_read(root, claims, &walk)
 }
 
+/// Whether a component's view of `source` keeps its every line end in place.
+fn keeps_sites(source: &[u8], suffix: &str) -> bool {
+    let view = component_source(source, suffix);
+    let ends = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    view.len() == source.len()
+        && view
+            .iter()
+            .zip(source)
+            .all(|(shown, written)| ends(shown) == ends(written))
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut input = Input::new(data);
     let scratch = Scratch::new();
     let source = source(&mut input);
+    for suffix in COMPONENT_EXTENSIONS {
+        require!(
+            keeps_sites(&source, suffix),
+            "a component's view moved a site"
+        );
+    }
     let claims: Vec<Claim> = FILES
         .iter()
         .map(|(path, language)| {

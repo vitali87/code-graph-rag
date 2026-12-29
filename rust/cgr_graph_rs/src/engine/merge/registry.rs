@@ -110,6 +110,9 @@ pub struct Registry {
     variant_columns: HashMap<String, usize>,
     /// Each variant a file claimed -> that file.
     variant_origins: HashMap<String, String>,
+    /// The `@line` names JS/TS's definitions took of each natural name
+    /// (`register_js_ts`), each with where it starts.
+    js_ts_variants: HashMap<String, Vec<(usize, usize, String)>>,
 }
 
 impl Registry {
@@ -190,6 +193,12 @@ impl Registry {
         } else {
             self.unique(&natural, line, column, None)
         };
+        if qualified_name != natural {
+            self.js_ts_variants
+                .entry(natural.clone())
+                .or_default()
+                .push((line, column, qualified_name.clone()));
+        }
         let kept_by_value = self
             .entry(&qualified_name)
             .is_some_and(|held| held != label && self.twins.get(&qualified_name) == Some(&label));
@@ -261,6 +270,19 @@ impl Registry {
     /// Whether `qualified_name` is a name another language holds.
     pub fn is_held(&self, qualified_name: &str) -> bool {
         self.held.contains_key(qualified_name)
+    }
+
+    /// The names JS/TS's definitions took beside the holder of `natural`,
+    /// the first written first.
+    pub fn js_ts_variants(&self, natural: &str) -> Vec<&str> {
+        let mut found: Vec<_> = self
+            .js_ts_variants
+            .get(natural)
+            .into_iter()
+            .flatten()
+            .collect();
+        found.sort();
+        found.iter().map(|(_, _, name)| name.as_str()).collect()
     }
 
     /// `register_unique_qn(natural, line, column, origin=origin)`.

@@ -458,6 +458,81 @@ jobs:
         run: |
           uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }}
 
+  js-ts-engines:
+    name: JS/TS Engine Comparison (shard ${{ matrix.shard }})
+    runs-on: *linux-runner
+    # The Rust engine reads JavaScript and TypeScript under a preview until
+    # their default moves (docs/reports/PHASE4_JSTS.md, section 11), and no
+    # cell above names it, so a change to Python's side alone parted the two
+    # unseen (#4322, #4324, #4227). Every test file that writes such a file
+    # runs here with each repository it indexes also indexed on both engines.
+    # Goes when the family joins the `both` cells (step 10).
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          # No later step performs authenticated Git operations, and pytest
+          # runs repository-controlled code, so the token must not persist
+          # into the local Git config.
+          persist-credentials: false
+
+      - name: Set up Go
+        # The go/types helper's tests build it with the Go on PATH, and the
+        # runner image's Go is older than the floor in gotypes/go.mod.
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ">=1.27.2"
+          cache-dependency-path: codebase_rag/parsers/go_frontend/gotypes/go.sum
+
+      - name: Key the uv cache on dependencies, not the project version
+        shell: bash
+        run: |
+          awk 'skip && /^version = / { skip = 0; next }
+               { skip = /^name = "code-graph-rag"\r?$/; print }' \
+            uv.lock > "$RUNNER_TEMP/uv-deps.lock"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra test --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
+
+      - name: Run the JavaScript and TypeScript tests on both engines
+        run: |
+          mapfile -t files < <(grep -rlE \
+            '\.(jsx?|mjs|cjs|tsx?|mts|cts|vue|svelte|astro)\b|package\.json|SupportedLanguage\.(JS|TS|TSX)\b' \
+            codebase_rag/tests --include='test_*.py' | sort)
+          echo "${#files[@]} test files"
+          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} \
+            --engine-mode both --engine-preview javascript,typescript,tsx "${files[@]}"
+
   test-integration:
     name: Integration Tests (ubuntu-latest, shard ${{ matrix.shard }})
     runs-on: >-
@@ -974,6 +1049,45 @@ jobs:
             diff "$RUNNER_TEMP/go-evals-python/$scores" "$RUNNER_TEMP/go-evals-rust/$scores"
           done
 
+      # Keyed as in the reference-graphs job, whose checkouts these are.
+      - name: Cache the pinned repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cgr-reference-repos
+          key: reference-repos-${{ hashFiles('fixtures/reference_graphs/repos.json') }}
+
+      # The four JavaScript and TypeScript evaluations, scored against tsc on
+      # pinned checkouts: the Rust engine, under the preview, scores as Python.
+      - name: Run the JavaScript and TypeScript evaluations on Python and on the Rust engine
+        run: |
+          checkout() {
+            uv run --no-sync python -c '
+          import sys
+          from scripts.reference_graphs import DEFAULT_CACHE, fetch, load_manifest
+          print(*(fetch(r, DEFAULT_CACHE) for r in load_manifest() if r["name"] == sys.argv[1]))
+          ' "$1"
+          }
+          js="$(checkout body-parser)"
+          ts="$(checkout zustand)"
+          for engine in python rust; do
+            out="$RUNNER_TEMP/js-ts-evals-$engine"
+            mkdir -p "$out"
+            preview=()
+            if [[ "$engine" == rust ]]; then preview=(--preview javascript,typescript,tsx); fi
+            for language in js ts; do
+              for evaluation in l1 retrieval; do
+                CGR_INDEX_ENGINE="javascript=$engine,typescript=$engine,tsx=$engine" \
+                  uv run --no-sync python -m "evals.${language}_${evaluation}" \
+                  --target "${!language}" --out-dir "$out" "${preview[@]}"
+              done
+            done
+          done
+          for scores in js_scores.csv js_retrieval_scores.csv ts_scores.csv ts_retrieval_scores.csv; do
+            echo "== $scores"
+            cat "$RUNNER_TEMP/js-ts-evals-rust/$scores"
+            diff "$RUNNER_TEMP/js-ts-evals-python/$scores" "$RUNNER_TEMP/js-ts-evals-rust/$scores"
+          done
+
   # The graphs of pinned public repositories, one or more per language
   # (fixtures/reference_graphs, issue #3629). A change to what the indexer
   # records must come with the regenerated graph, so it shows in the pull
@@ -1084,6 +1198,15 @@ jobs:
       - name: Compare the Python and Rust engines
         if: ${{ !cancelled() }}
         run: uv run --no-sync python -m scripts.handoff compare --engines python,go=rust
+
+      # The same for JavaScript and TypeScript, whose port is under way: the
+      # preview puts them on Rust (docs/reports/PHASE4_JSTS.md).
+      - name: Compare the engines on JavaScript and TypeScript
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run --no-sync python -m scripts.handoff compare
+          --engines 'python,go=python;javascript=rust;typescript=rust;tsx=rust'
+          --preview javascript,typescript,tsx
 
       # Every CGR_INDEX_ENGINE value must index the pinned repositories to
       # the same graphs (docs/reports/PHASE1_SEAMS.md, exit criteria). The
@@ -1314,6 +1437,7 @@ jobs:
         typecheck,
         test-unit,
         test-unit-base,
+        js-ts-engines,
         test-integration,
         binary-smoke,
         wheel-fresh-resolution,
@@ -1332,6 +1456,7 @@ jobs:
           echo "Lint: ${{ needs.lint.result }}"
           echo "Typecheck: ${{ needs.typecheck.result }}"
           echo "Unit Tests: ${{ needs.test-unit.result }}"
+          echo "JS/TS Engine Comparison: ${{ needs.js-ts-engines.result }}"
           echo "Integration Tests: ${{ needs.test-integration.result }}"
           echo "Binary Smoke: ${{ needs.binary-smoke.result }}"
           echo "Wheel Smoke: ${{ needs.wheel-fresh-resolution.result }}"
@@ -1354,6 +1479,10 @@ jobs:
           fi
           if [[ "${{ needs.test-unit-base.result }}" != "success" ]]; then
             echo "❌ Base-install unit tests failed"
+            exit 1
+          fi
+          if [[ "${{ needs.js-ts-engines.result }}" != "success" ]]; then
+            echo "❌ The Python and Rust engines differ on JavaScript or TypeScript"
             exit 1
           fi
           if [[ "${{ needs.test-integration.result }}" != "success" ]]; then

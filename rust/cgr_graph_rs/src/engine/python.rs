@@ -52,10 +52,10 @@ use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::js_ts::{
-    bases as js_ts_bases, facts as js_ts_facts, fold as js_ts_fold, imports as js_ts_imports,
-    index_lines as js_ts_index_lines, parents as js_ts_parents, props as js_ts_props,
-    queries as js_ts_queries, resolve as js_ts_resolve, rows as js_ts_rows, syntax as js_ts_syntax,
-    tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
+    bases as js_ts_bases, component as js_ts_component, facts as js_ts_facts, fold as js_ts_fold,
+    imports as js_ts_imports, index_lines as js_ts_index_lines, parents as js_ts_parents,
+    props as js_ts_props, queries as js_ts_queries, resolve as js_ts_resolve, rows as js_ts_rows,
+    syntax as js_ts_syntax, tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -1014,7 +1014,7 @@ impl PyEngine {
                     held,
                     others: &others,
                     missing: &resolved.missing,
-                    project_name: &project_name,
+                    naming: &inputs,
                     rules: &walk_rules,
                 };
                 let (index, files) = js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs)
@@ -1070,6 +1070,18 @@ impl PyEngine {
             lines.sort();
             (answers, lines, resolver.reads())
         })
+    }
+
+    /// A component's source as the TSX grammar reads it, `suffix` one of
+    /// `cs.COMPONENT_EXTENSIONS` (`engine::js_ts::component`), for a test to
+    /// hold to Python's `component_source`.
+    #[staticmethod]
+    fn js_ts_component_source<'py>(
+        py: Python<'py>,
+        source: &[u8],
+        suffix: &str,
+    ) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &js_ts_component::component_source(source, suffix))
     }
 
     /// Python's constants module resolution holds a copy of, each `(name in

@@ -69,7 +69,7 @@ def test_all_treesitter_full_install_steps_retry_once_and_propagate_failure() ->
         if step.get("name") == "Install dependencies"
         and "--extra treesitter-full" in (step.get("run") or "")
     ]
-    assert len(install_steps) == 8
+    assert len(install_steps) == 9
     if not (bash := shutil.which("bash")):
         pytest.skip("bash unavailable")
     for label, step in install_steps:

@@ -178,7 +178,7 @@ def test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters() -> None:
         for step in job.get("steps", [])
         if "pytest -n " in (step.get("run") or "")
     ]
-    assert len(xdist_steps) == 6
+    assert len(xdist_steps) == 7
     limited = [script for _, script in xdist_steps if "pytest -n auto" not in script]
     assert len(limited) == 1
     assert (

@@ -267,8 +267,11 @@ def test_ci_workflow_checks_handoffs_and_compares_with_go() -> None:
     assert [step["run"] for step in checks] == [
         "uv run --no-sync python -m scripts.handoff check --runs 2",
         "uv run --no-sync python -m scripts.handoff compare --engines python,go=rust",
+        "uv run --no-sync python -m scripts.handoff compare"
+        " --engines 'python,go=python;javascript=rust;typescript=rust;tsx=rust'"
+        " --preview javascript,typescript,tsx",
     ]
-    assert [step["if"] for step in checks] == ["${{ !cancelled() }}"] * 2
+    assert [step["if"] for step in checks] == ["${{ !cancelled() }}"] * 3
     go_steps = [
         i
         for i, s in enumerate(steps)
