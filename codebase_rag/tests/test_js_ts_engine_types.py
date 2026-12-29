@@ -710,8 +710,17 @@ class TestTheEngineIsAsked:
                 asked.append(kwargs)
                 return real.js_ts_index(*args, **kwargs)
 
+        class Frame:
+            """The engine's frame as the JS/TS engine sees it: the rest of the
+            run asks the real engine, whose class a comparison reads."""
+
+            engine = Asked
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(engine_frame, name)
+
         monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-        monkeypatch.setattr(engine_frame, "engine", Asked)
+        monkeypatch.setattr(js_ts_engine, "engine_frame", Frame())
         parsers, queries = load_parsers()
         updater = GraphUpdater(
             ingestor=_StatefulIngestor(),
@@ -728,8 +737,10 @@ class TestTheEngineIsAsked:
 
         assert updater.js_ts_engine_index is not None
         assert updater.js_ts_engine_index.linked is None
-        # An extension from before step 7 knows no such argument.
-        assert [cs.EG_RUST_JS_TS_CALLS in kwargs for kwargs in asked] == [False]
+        # An extension from before step 7 knows no such argument. Comparing the
+        # engines indexes twice.
+        assert asked
+        assert not any(cs.EG_RUST_JS_TS_CALLS in kwargs for kwargs in asked)
 
     def test_an_extension_without_it_is_named(
         self, generated: Typed, monkeypatch: pytest.MonkeyPatch
