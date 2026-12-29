@@ -702,3 +702,26 @@ fn each_use_of_one_of_many_type_parameters_is_found_by_its_name() {
     assert!(!masked.contains('T'));
     assert_eq!(masked.matches(',').count(), MANY - 1);
 }
+
+#[test]
+fn a_type_parameter_of_a_class_the_parser_gave_up_on_is_no_class() {
+    // The class is an error here: its `type_parameters` are in no field.
+    let source = "class Gen<T> implements (Router<T> { add(p: string, h: T): U {} }\n\
+                  export class Other { run() {} }\n";
+
+    let found = extracted(Grammar::TypeScript, source, Groups::default());
+
+    let facts = &found.pending.type_facts;
+    let add = facts
+        .iter()
+        .find(|fact| fact.qualified_name == "proj.m.add")
+        .unwrap();
+    let spans = add.facts.param_spans.as_ref().unwrap();
+    // The span of `h: T` is blank: `T` names nothing outside.
+    let written: Vec<&str> = spans
+        .iter()
+        .flatten()
+        .map(|span| span.text.trim_matches([':', ' ']))
+        .collect();
+    assert_eq!(written, ["string", ""]);
+}
