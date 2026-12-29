@@ -78,11 +78,12 @@ silent, that one's rules hold.
   `new` expressions, casts, returns, JSDoc tags (section 2). `tsc` and Node
   appear only as test oracles: the evaluations' `evals/oracles/ts_oracle`
   and the edit tests that check an edit still compiles (#3628).
-- **No embedded languages.** No Vue, Svelte or Astro: `.vue`, `.svelte` and
-  `.astro` map to no language and keep their File node alone. `.json` is no
-  module either; `package.json` and the tsconfig files are read by module
-  resolution (section 4), and `package.json` is also a dependency manifest
-  (the `manifest` route).
+- **One embedded view.** A Vue, Svelte or Astro file is read as TSX with its
+  markup and styles blanked, byte for byte in place (#4227, after this plan
+  was written: `utils/component_source.py`, `engine::js_ts::component`), and
+  its module keeps its extension. `.json` is no module; `package.json` and
+  the tsconfig files are read by module resolution (section 4), and
+  `package.json` is also a dependency manifest (the `manifest` route).
 - **JS/TS's tests.** 374 test files hold JS/TS: they name a JS/TS language,
   write a JS/TS file, a `package.json` or a tsconfig. They define 6,094
   test functions, many about other languages too. 1,437 of them write

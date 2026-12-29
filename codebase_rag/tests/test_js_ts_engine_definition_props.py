@@ -181,7 +181,7 @@ _RUN_KEYS = frozenset(
         cs.KEY_GENERATOR,
     }
 )
-_JS_TS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+_JS_TS_SUFFIXES = cs.JS_TS_ALL_EXTENSIONS
 # Every member group on, as `--capture +parameters,+fields,+enum_variants`
 # sets them, so the engine's members are held to Python's too (step 4c).
 MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants"])

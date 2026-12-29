@@ -62,6 +62,7 @@ pub mod ancestry;
 pub mod bases;
 pub mod bindings;
 pub mod commonjs;
+pub mod component;
 pub mod docs;
 pub mod exports;
 pub mod extract;
@@ -360,11 +361,13 @@ impl Drop for Held<'_> {
 }
 
 /// A file's bytes read from the disk, with their md5, decoded as pass 2
-/// decodes them; None when it cannot be read.
+/// decodes them, a component's markup and styles blanked
+/// (`grammar_bytes`); None when it cannot be read.
 fn read_source(root: &Path, path: &str) -> Option<(Vec<u8>, String)> {
     let read = read_head(&joined(root, path), usize::MAX)?;
     let digest = md5_bytes(&read);
-    Some((wide_source(&read).unwrap_or(read), digest))
+    let source = wide_source(&read).unwrap_or(read);
+    Some((component::viewed(source, path), digest))
 }
 
 /// A JS/TS file a run claims: its place in the walk, its path from the
