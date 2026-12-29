@@ -1,0 +1,49 @@
+# cgr handoff index.txt 3
+definition	demo.p.ext_test.TestExt	{"label":"Function"}
+definition	demo.p.x.S	{"label":"Class"}
+definition	demo.p.x.S.Do	{"label":"Method"}
+definition	demo.p.x_test.TestDo	{"label":"Function"}
+definition	demo.p.x_test.helper	{"label":"Function"}
+go_method	demo.p.x.S.Do	{"file":"p/x.go","package":"p:p","params":[],"results":["int"]}
+go_package	demo.p.ext_test	{"clause":"p_test"}
+go_package	demo.p.x	{"clause":"p"}
+go_package	demo.p.x_test	{"clause":"p"}
+go_return_type	demo.p.x_test.helper	{"type":"S"}
+imports	demo.p.ext_test	{"p":"demo.p","testing":"testing"}
+imports	demo.p.x_test	{"testing":"testing"}
+module	demo.p.ext_test	{"language":"go","path":"p/ext_test.go"}
+module	demo.p.x	{"language":"go","path":"p/x.go"}
+module	demo.p.x_test	{"language":"go","path":"p/x_test.go"}
+simple_name	Do	["demo.p.x.S.Do"]
+simple_name	S	["demo.p.x.S"]
+simple_name	TestDo	["demo.p.x_test.TestDo"]
+simple_name	TestExt	["demo.p.ext_test.TestExt"]
+simple_name	helper	["demo.p.x_test.helper"]
+E	CALLS	Function	"demo.p.ext_test.TestExt"	Method	"demo.p.x.S.Do"	{"arg_count":0,"candidates":1,"col":35,"end_col":39,"end_line":9,"heuristic_kind":"unique_name","kwarg_names":[],"line":9,"resolution":"heuristic"}
+E	CALLS	Function	"demo.p.x_test.TestDo"	Function	"demo.p.x_test.helper"	{"arg_count":0,"col":28,"end_col":36,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.p.x_test.TestDo"	Method	"demo.p.x.S.Do"	{"arg_count":0,"col":37,"end_col":41,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.ext_test"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.x"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.x_test"	{}
+E	DEFINES	Module	"demo.p.ext_test"	Function	"demo.p.ext_test.TestExt"	{}
+E	DEFINES	Module	"demo.p.x"	Class	"demo.p.x.S"	{}
+E	DEFINES	Module	"demo.p.x_test"	Function	"demo.p.x_test.TestDo"	{}
+E	DEFINES	Module	"demo.p.x_test"	Function	"demo.p.x_test.helper"	{}
+E	DEFINES_METHOD	Class	"demo.p.x.S"	Method	"demo.p.x.S.Do"	{}
+E	HAS_PARAMETER	Function	"demo.p.ext_test.TestExt"	Parameter	"demo.p.ext_test.TestExt.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.x_test.TestDo"	Parameter	"demo.p.x_test.TestDo.0"	{"index":0}
+E	IMPORTS	Module	"demo.p.ext_test"	ExternalModule	"testing"	{"alias":"testing","col":1,"end_col":10,"end_line":4,"line":4}
+E	IMPORTS	Module	"demo.p.x_test"	ExternalModule	"testing"	{"alias":"testing","col":7,"end_col":16,"end_line":3,"line":3}
+E	INSTANTIATES	Function	"demo.p.x_test.helper"	Class	"demo.p.x.S"	{"col":25,"end_col":28,"end_line":5,"line":5,"resolution":"exact"}
+E	RETURNS	Function	"demo.p.x_test.helper"	Class	"demo.p.x.S"	{"col":14,"end_col":15,"end_line":5,"line":5}
+N	Class	"demo.p.x.S"	{"absolute_path":"<root>/p/x.go","anchor_hash":"ah1:8a651319a01ffb9faf04335b6e187b7575ebc6c324bc1a739de4b20737a7df65","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"S","path":"p/x.go","start_col":5,"start_line":3}
+N	ExternalModule	"testing"	{"name":"testing","path":"testing"}
+N	Function	"demo.p.ext_test.TestExt"	{"absolute_path":"<root>/p/ext_test.go","anchor_hash":"ah1:d9808c8ec6c60ad38d95b81be1e3fcdfbc6a160b9153514c9c036d0e026921ee","ast_branch_fingerprints":["4f837666534f3c71","847309d984c5c999"],"ast_fingerprint":"5fa692afb1b95afb","ast_fingerprint_nodes":8,"decorators":[],"end_line":9,"is_exported":true,"modifiers":["func"],"name":"TestExt","name_start_col":5,"name_start_line":9,"param_types":["*testing.T"],"path":"p/ext_test.go","positional_params":["t"],"start_col":0,"start_line":9}
+N	Function	"demo.p.x_test.TestDo"	{"absolute_path":"<root>/p/x_test.go","anchor_hash":"ah1:faca04ff704b22085f52e6e4a67ee65f442633b53f6ecdd85edc7a452afcbe2a","ast_branch_fingerprints":["9f9fe885db53d306","a93db67b22030827"],"ast_fingerprint":"0d3f79f106e63d0f","ast_fingerprint_nodes":10,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["func"],"name":"TestDo","name_start_col":5,"name_start_line":7,"param_types":["*testing.T"],"path":"p/x_test.go","positional_params":["t"],"start_col":0,"start_line":7}
+N	Function	"demo.p.x_test.helper"	{"absolute_path":"<root>/p/x_test.go","anchor_hash":"ah1:3fa5654a21ab45e5bda97852ffb291c2a4c9a72216147a61af9ecb5af8f72980","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"S","decorators":[],"end_line":5,"first_return_type":"S","is_exported":false,"modifiers":["func"],"name":"helper","name_start_col":5,"name_start_line":5,"param_types":[],"path":"p/x_test.go","positional_params":[],"return_type":"S","start_col":0,"start_line":5}
+N	Method	"demo.p.x.S.Do"	{"absolute_path":"<root>/p/x.go","anchor_hash":"ah1:07ee51d7067fa3a9c7eb613f21df3e508ce72f168f8c4311e2ef23e6fb42c277","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Do","name_start_col":9,"name_start_line":5,"param_types":[],"path":"p/x.go","positional_params":[],"return_type":"int","start_col":0,"start_line":5}
+N	Module	"demo.p.ext_test"	{"absolute_path":"<root>/p/ext_test.go","flow_covered":true,"go_package":"p_test","name":"ext_test.go","path":"p/ext_test.go","unresolved_references":["demo.p"]}
+N	Module	"demo.p.x"	{"absolute_path":"<root>/p/x.go","flow_covered":true,"go_package":"p","name":"x.go","path":"p/x.go","unresolved_references":[]}
+N	Module	"demo.p.x_test"	{"absolute_path":"<root>/p/x_test.go","flow_covered":true,"go_package":"p","name":"x_test.go","path":"p/x_test.go","unresolved_references":[]}
+N	Parameter	"demo.p.ext_test.TestExt.0"	{"absolute_path":"<root>/p/ext_test.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"p/ext_test.go","start_col":13,"start_line":9,"type_name":"*testing.T"}
+N	Parameter	"demo.p.x_test.TestDo.0"	{"absolute_path":"<root>/p/x_test.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"p/x_test.go","start_col":12,"start_line":7,"type_name":"*testing.T"}

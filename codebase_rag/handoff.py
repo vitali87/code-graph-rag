@@ -26,10 +26,9 @@ From format version 2 the project index also holds Go's own tables
 the shared registries: each module's package clause, each method's
 signature, each interface's embeds as written, each implementation pair with
 who paired it and the builds it holds in, each free function's first result,
-and each file's build constraint, written in the canonical text
-`parsers/go/builds.py` gives it. A file that every build compiles states no
-constraint and gets no line. The Rust engine writes the same from its index,
-so a difference names the stage at which the two part.
+and each file's build constraint, written in the `//go:build` grammar
+(`_constraint_text`). A file that every build compiles states no constraint
+and gets no line.
 
 From format version 3 it also holds JS/TS's own tables
 (docs/reports/PHASE4_JSTS.md, section 7): what each module exports under each
@@ -60,10 +59,10 @@ from pathlib import Path
 from . import constants as cs
 from .canonical_graph import canonical_json
 from .language_spec import get_language_for_extension, parser_extension
-from .parsers.go.builds import ALWAYS, canonical_text
 from .parsers.js_ts.reexports import JsExport, JsMemberExport, JsNamespaceExport
 from .parsers.notebook import is_notebook_path
 from .types_defs import (
+    GoBuildConstraint,
     GoProjectIndex,
     JsonValue,
     JsProjectIndex,
@@ -72,6 +71,41 @@ from .types_defs import (
     TsconfigRules,
 )
 from .utils.path_utils import cached_relative_path
+
+# What a file or a pair no constraint is held of has: an all-of of nothing.
+_EVERY_BUILD = GoBuildConstraint("and")
+_NO_BUILD = GoBuildConstraint("or")
+# The three constraints the `//go:build` grammar has no words for get words no
+# tag can be.
+_TEXT_EVERY_BUILD = "<always>"
+_TEXT_NO_BUILD = "<never>"
+_TEXT_UNKNOWN = "<unknown>"
+
+
+def _constraint_text(constraint: GoBuildConstraint) -> str:
+    """`constraint` as a `//go:build` line writes it, the same for the same
+    one: its operands in the order it holds them, each compound one of a
+    compound in parentheses."""
+    if constraint == _EVERY_BUILD:
+        return _TEXT_EVERY_BUILD
+    if constraint == _NO_BUILD:
+        return _TEXT_NO_BUILD
+    match constraint.op:
+        case "unknown":
+            return _TEXT_UNKNOWN
+        case "tag":
+            return constraint.name
+        case "not":
+            return f"!{_operand_text(constraint.parts[0])}"
+        case "and":
+            return " && ".join(_operand_text(part) for part in constraint.parts)
+        case _:
+            return " || ".join(_operand_text(part) for part in constraint.parts)
+
+
+def _operand_text(part: GoBuildConstraint) -> str:
+    text = _constraint_text(part)
+    return f"({text})" if part.op in ("and", "or") and part.parts else text
 
 
 def _line(kind: cs.HandoffKind, key: str, value: JsonValue) -> str:
@@ -209,8 +243,8 @@ def _go_lines(
             cs.HandoffKind.GO_IMPLEMENTS,
             implementer,
             {
-                "builds": canonical_text(
-                    go.pair_builds.get((interface_qn, implementer), ALWAYS)
+                "builds": _constraint_text(
+                    go.pair_builds.get((interface_qn, implementer), _EVERY_BUILD)
                 ),
                 "interface": interface_qn,
                 "source": source,
@@ -230,12 +264,12 @@ def _go_lines(
         if module_language(path) == cs.SupportedLanguage.GO
     }
     for rel_path in go_files:
-        if (constraint := go.builds.constraint(rel_path)) != ALWAYS:
+        if (constraint := go.builds.get(rel_path, _EVERY_BUILD)) != _EVERY_BUILD:
             lines.append(
                 _line(
                     cs.HandoffKind.GO_BUILD,
                     rel_path,
-                    {"constraint": canonical_text(constraint)},
+                    {"constraint": _constraint_text(constraint)},
                 )
             )
     return lines

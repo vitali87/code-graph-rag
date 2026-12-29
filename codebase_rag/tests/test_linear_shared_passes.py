@@ -21,8 +21,6 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import call_resolver, type_facts
 from codebase_rag.parsers import utils as parser_utils
 from codebase_rag.parsers.call_resolver import CallResolver
-from codebase_rag.parsers.go import interfaces as go_ifaces
-from codebase_rag.parsers.go.builds import ALWAYS
 from codebase_rag.parsers.import_processor import DeferredImportEdge, ImportProcessor
 from codebase_rag.parsers.js_ts import utils as js_ts_utils
 from codebase_rag.parsers.js_ts.type_inference import JsTypeInferenceEngine
@@ -179,7 +177,7 @@ def test_js_scope_memoization_and_own_scope_skip(
     assert written_checks == 0
 
 
-def test_registry_trie_imports_callable_scan_and_go_interfaces(
+def test_registry_trie_imports_and_callable_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 1. Dotted suffix lookup uses tail index without scanning _entries.
@@ -294,36 +292,6 @@ def test_registry_trie_imports_callable_scan_and_go_interfaces(
         )
     assert indices == {"cb": 0}
     assert bare_calls <= 15
-
-    # 6. Go interface covering intersects from rarest method bucket.
-    sig = (go_ifaces.GoSignature((), ()),)
-    common_key = ("", "AlphaCommon")
-    rare_key = ("", "ZetaRare")
-    types: dict[str, go_ifaces.GoMethodSet] = {
-        f"proj.p.T{i}": {common_key: sig} for i in range(200)
-    }
-    types["proj.p.Match"] = {common_key: sig, rare_key: sig}
-    interfaces = {
-        "proj.p.Iface": (
-            go_ifaces.GoBuildSet({common_key: sig, rare_key: sig}, ALWAYS),
-        )
-    }
-    cover_checks = 0
-    orig_covers = go_ifaces._covers
-
-    def counted_covers(
-        methods: go_ifaces.GoMethodSet, required: go_ifaces.GoMethodSet
-    ) -> bool:
-        nonlocal cover_checks
-        cover_checks += 1
-        return orig_covers(methods, required)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(go_ifaces, "_covers", counted_covers)
-        found = list(go_ifaces.covering(interfaces, types))
-    assert len(found) == 1
-    assert found[0][0] == "proj.p.Match"
-    assert cover_checks <= 2
 
 
 def test_emit_type_edges_memoization_and_revalidation(

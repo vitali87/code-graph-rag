@@ -222,18 +222,10 @@ GO_FRONTEND_BUILD_FAILURE_TTL_S = 60 * 60
 GO_TOOLCHAIN_COMMAND = "go"
 GO_HELPER_SOURCE_PARTS = ("parsers", "go_frontend", "gotypes")
 
-# The go/types helper's loads read a replaced module's source from the folder
-# a local `replace` names (issue #3744), and in a workspace also every module
-# the go.work uses and the folders its own `replace` names. `go mod edit
-# -json` and `go work edit -json` print a file as Go's own parser reads it,
-# quoted paths and `replace ( ... )` blocks included, and a target that
-# carries a version is a module path, not a folder. `go env GOWORK`, run in
-# a module's folder, names the go.work its loads use: the one GOWORK names,
-# none when GOWORK is `off`, else the first one in a folder above. Each of
-# these reads a file or two and fetches nothing, so each is bounded tightly.
-GO_MOD_EDIT_JSON_ARGS = ("mod", "edit", "-json")
-GO_WORK_EDIT_JSON_ARGS = ("work", "edit", "-json")
-GO_ENV_GOWORK_ARGS = ("env", "GOWORK")
+# The engine's driver asks Go for the folders a local `replace` names, which
+# the helper's loads read sources from (issue #3744), and for the go.work they
+# use. Each question reads a file or two and fetches nothing, so each is
+# bounded tightly.
 GO_QUERY_TIMEOUT_S = 30
 GO_ENV_GOWORK = "GOWORK"
 GO_WORK_FILENAME = "go.work"
@@ -241,15 +233,8 @@ GO_WORK_OFF = "off"
 # The GOWORK values that have Go look for a go.work in the folders above.
 GO_WORK_SEARCH = frozenset({"", "auto"})
 # A -modfile in GOFLAGS has the loads read that module file in place of the
-# module's go.mod (issue #3797). Go takes a flag there only as `-name=value`
-# or `--name=value`, and the last one given wins.
+# module's go.mod (issue #3797).
 GO_ENV_GOFLAGS = "GOFLAGS"
-GO_FLAG_MODFILE = frozenset({"-modfile", "--modfile"})
-GO_FLAG_VALUE_SEPARATOR = "="
-# The one GOFLAGS flag the go/types helper's own build keeps (issue #3806):
-# it leaves the module cache the build fills writable, so a shared cache
-# stays deletable. Every other flag is meant for the indexed module.
-GO_FLAG_MODCACHERW = frozenset({"-modcacherw", "--modcacherw"})
 # Go's own settings file, where `go env -w` keeps a setting (PR #3804
 # review). GOENV names it, and `off` turns it off; unset or empty, it is
 # `go/env` in the user's config folder: %AppData% on Windows, $HOME/Library/

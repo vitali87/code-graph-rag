@@ -1,0 +1,44 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util.New	{"label":"Function"}
+definition	demo.Core.Util.T	{"label":"Class"}
+definition	demo.Core.Util.T@3	{"label":"Class"}
+definition	demo.Core.Util.Use	{"label":"Function"}
+definition	demo.Core.x.Other	{"label":"Function"}
+go_package	demo.Core.Util	{"clause":"util"}
+go_package	demo.Core.x	{"clause":"util"}
+go_return_type	demo.Core.Util.New	{"type":"T"}
+go_return_type	demo.Core.Util.Use	{"type":"T"}
+go_return_type	demo.Core.x.Other	{"type":"T"}
+module	demo.Core	{"language":"c_sharp","path":"Core.cs"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+module	demo.Core.x	{"language":"go","path":"Core/x.go"}
+simple_name	New	["demo.Core.Util.New"]
+simple_name	Other	["demo.Core.x.Other"]
+simple_name	T	["demo.Core.Util.T","demo.Core.Util.T@3"]
+simple_name	T@3	["demo.Core.Util.T@3"]
+simple_name	Use	["demo.Core.Util.Use"]
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Class	"demo.Core.Util.T"	{}
+E	DEFINES	Module	"demo.Core.Util"	Class	"demo.Core.Util.T@3"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.New"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Use"	{}
+E	DEFINES	Module	"demo.Core.x"	Function	"demo.Core.x.Other"	{}
+E	HAS_FIELD	Class	"demo.Core.Util.T@3"	Field	"demo.Core.Util.T@3.N"	{}
+E	HAS_SMELL	Module	"demo.Core.Util"	CodeSmell	"demo.Core.Util.9.1.ignored_error_assign"	{}
+E	INSTANTIATES	Function	"demo.Core.Util.New"	Class	"demo.Core.Util.T@3"	{"col":22,"end_col":25,"end_line":5,"line":5,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.Core.Util.Use"	Class	"demo.Core.Util.T@3"	{"col":9,"end_col":16,"end_line":10,"line":10,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.Core.x.Other"	Class	"demo.Core.Util.T@3"	{"col":24,"end_col":31,"end_line":3,"line":3,"resolution":"exact"}
+E	RETURNS	Function	"demo.Core.Util.New"	Class	"demo.Core.Util.T"	{"col":11,"end_col":12,"end_line":5,"line":5}
+E	RETURNS	Function	"demo.Core.Util.Use"	Class	"demo.Core.Util.T"	{"col":12,"end_col":13,"end_line":7,"line":7}
+N	Class	"demo.Core.Util.T"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:c56d48d6db48fc17fa546d551ad86202128420abb44fbb100199a537bedc1fae","decorators":[],"end_line":2,"is_exported":true,"modifiers":["public"],"name":"T","namespace":"Util","path":"Core.cs","start_col":4,"start_line":2}
+N	Class	"demo.Core.Util.T@3"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:04b11406722fa048a4662675962e01b6435340af559b2b50494bea4ca1930564","decorators":[],"end_line":3,"field_types":["N\tint"],"is_exported":true,"modifiers":[],"name":"T","path":"Core/Util.go","start_col":5,"start_line":3}
+N	CodeSmell	"demo.Core.Util.9.1.ignored_error_assign"	{"end_line":9,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"Core/Util.go","snippet":"_ = t","start_line":9}
+N	Field	"demo.Core.Util.T@3.N"	{"absolute_path":"<root>/Core/Util.go","is_static":false,"modifiers":[],"name":"N","path":"Core/Util.go","start_col":15,"start_line":3,"type_name":"int"}
+N	Function	"demo.Core.Util.New"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:53a4617d2ecf92fa3420e8dce664a574b1ced54f04a44e950c29dae7c6bf0eb8","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T","decorators":[],"end_line":5,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"New","name_start_col":5,"name_start_line":5,"param_types":[],"path":"Core/Util.go","positional_params":[],"return_type":"T","start_col":0,"start_line":5}
+N	Function	"demo.Core.Util.Use"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:29a0623e134fa6088b5e04be8596584e022e68afde8febe1b27e013d405c05fa","ast_branch_fingerprints":["132f70359ce512bc","7c840a7ebb366953","935891080aad67a2","ab7157c52244315b"],"ast_fingerprint":"c4926f7fe559c6e6","ast_fingerprint_nodes":19,"chain_return_type":"T","decorators":[],"end_line":11,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":7,"param_types":[],"path":"Core/Util.go","positional_params":[],"return_type":"*T","start_col":0,"start_line":7}
+N	Function	"demo.Core.x.Other"	{"absolute_path":"<root>/Core/x.go","anchor_hash":"ah1:5552333e92beb839bb695693e335725498a6a67d90b9ec2a11a7fda1738fa45b","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T","decorators":[],"end_line":3,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"Other","name_start_col":5,"name_start_line":3,"param_types":[],"path":"Core/x.go","positional_params":[],"return_type":"T","start_col":0,"start_line":3}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.cs","flow_covered":true,"name":"Core.cs","path":"Core.cs","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":[]}
+N	Module	"demo.Core.x"	{"absolute_path":"<root>/Core/x.go","flow_covered":true,"go_package":"util","name":"x.go","path":"Core/x.go","unresolved_references":[]}

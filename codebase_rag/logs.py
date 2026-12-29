@@ -597,6 +597,10 @@ INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"
 )
+INDEX_ENGINE_ONLY_ON_RUST = (
+    "CGR_INDEX_ENGINE asks for {language} on Python, which no longer indexes "
+    "it; {language} indexes on Rust"
+)
 
 DELOMBOK_RUN_FAILED = "delombok run failed ({error}); parsing raw source"
 JAVA_FRONTEND_BUILD_FAILED = (

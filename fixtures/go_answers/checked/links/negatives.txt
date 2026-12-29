@@ -1,0 +1,144 @@
+# cgr handoff index.txt 3
+definition	demo.shapes.shapes.Anything	{"label":"Interface"}
+definition	demo.shapes.shapes.Failure	{"label":"Class"}
+definition	demo.shapes.shapes.Failure.Code	{"label":"Method"}
+definition	demo.shapes.shapes.Failure.Error	{"label":"Method"}
+definition	demo.shapes.shapes.Fault	{"label":"Interface"}
+definition	demo.shapes.shapes.Fault.Code	{"label":"Method"}
+definition	demo.shapes.shapes.Named	{"label":"Interface"}
+definition	demo.shapes.shapes.Named.Name	{"label":"Method"}
+definition	demo.shapes.shapes.Number	{"label":"Interface"}
+definition	demo.shapes.shapes.Number.String	{"label":"Method"}
+definition	demo.shapes.shapes.Painter	{"label":"Class"}
+definition	demo.shapes.shapes.Painter.Area	{"label":"Method"}
+definition	demo.shapes.shapes.Painter.Perimeter	{"label":"Method"}
+definition	demo.shapes.shapes.Scaler	{"label":"Interface"}
+definition	demo.shapes.shapes.Scaler.Scale	{"label":"Method"}
+definition	demo.shapes.shapes.Shape	{"label":"Interface"}
+definition	demo.shapes.shapes.Shape.Area	{"label":"Method"}
+definition	demo.shapes.shapes.Shape.Perimeter	{"label":"Method"}
+definition	demo.shapes.shapes.Square	{"label":"Class"}
+definition	demo.shapes.shapes.Square.Area	{"label":"Method"}
+definition	demo.shapes.shapes.Square.Name	{"label":"Method"}
+definition	demo.shapes.shapes.Square.Perimeter	{"label":"Method"}
+definition	demo.shapes.shapes.Square.String	{"label":"Method"}
+definition	demo.shapes.shapes.Whatever	{"label":"Interface"}
+definition	demo.shapes.shapes.Zoom	{"label":"Class"}
+definition	demo.shapes.shapes.Zoom.Scale	{"label":"Method"}
+go_implements	demo.shapes.shapes.Failure	{"builds":"<always>","interface":"demo.shapes.shapes.Fault","source":"proven"}
+go_implements	demo.shapes.shapes.Square	{"builds":"<always>","interface":"demo.shapes.shapes.Named","source":"proven"}
+go_implements	demo.shapes.shapes.Square	{"builds":"<always>","interface":"demo.shapes.shapes.Shape","source":"proven"}
+go_interface	demo.shapes.shapes.Anything	{"embeds":[],"file":"shapes/shapes.go","package":"shapes:shapes"}
+go_interface	demo.shapes.shapes.Fault	{"embeds":["error"],"file":"shapes/shapes.go","package":"shapes:shapes"}
+go_interface	demo.shapes.shapes.Named	{"embeds":["fmt.Stringer"],"file":"shapes/shapes.go","package":"shapes:shapes"}
+go_interface	demo.shapes.shapes.Number	{"embeds":["~int | ~float64"],"file":"shapes/shapes.go","package":"shapes:shapes"}
+go_interface	demo.shapes.shapes.Scaler	{"embeds":[],"file":"shapes/shapes.go","package":"shapes:shapes"}
+go_interface	demo.shapes.shapes.Shape	{"embeds":[],"file":"shapes/shapes.go","package":"shapes:shapes"}
+go_interface	demo.shapes.shapes.Whatever	{"embeds":["any"],"file":"shapes/shapes.go","package":"shapes:shapes"}
+go_method	demo.shapes.shapes.Failure.Code	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["int"]}
+go_method	demo.shapes.shapes.Failure.Error	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["string"]}
+go_method	demo.shapes.shapes.Fault.Code	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["int"]}
+go_method	demo.shapes.shapes.Named.Name	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["string"]}
+go_method	demo.shapes.shapes.Number.String	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["string"]}
+go_method	demo.shapes.shapes.Painter.Area	{"file":"shapes/shapes.go","package":"shapes:shapes","params":["int"],"results":["float64"]}
+go_method	demo.shapes.shapes.Painter.Perimeter	{"file":"shapes/shapes.go","package":"shapes:shapes","params":["int"],"results":["float64"]}
+go_method	demo.shapes.shapes.Scaler.Scale	{"file":"shapes/shapes.go","package":"shapes:shapes","params":["float64"],"results":[]}
+go_method	demo.shapes.shapes.Shape.Area	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["float64"]}
+go_method	demo.shapes.shapes.Shape.Perimeter	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["float64"]}
+go_method	demo.shapes.shapes.Square.Area	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["float64"]}
+go_method	demo.shapes.shapes.Square.Name	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["string"]}
+go_method	demo.shapes.shapes.Square.Perimeter	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["float64"]}
+go_method	demo.shapes.shapes.Square.String	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["string"]}
+go_method	demo.shapes.shapes.Zoom.Scale	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":[]}
+go_package	demo.shapes.shapes	{"clause":"shapes"}
+imports	demo.shapes.shapes	{"fmt":"fmt"}
+module	demo.shapes.shapes	{"language":"go","path":"shapes/shapes.go"}
+simple_name	Anything	["demo.shapes.shapes.Anything"]
+simple_name	Area	["demo.shapes.shapes.Painter.Area","demo.shapes.shapes.Shape.Area","demo.shapes.shapes.Square.Area"]
+simple_name	Code	["demo.shapes.shapes.Failure.Code","demo.shapes.shapes.Fault.Code"]
+simple_name	Error	["demo.shapes.shapes.Failure.Error"]
+simple_name	Failure	["demo.shapes.shapes.Failure"]
+simple_name	Fault	["demo.shapes.shapes.Fault"]
+simple_name	Name	["demo.shapes.shapes.Named.Name","demo.shapes.shapes.Square.Name"]
+simple_name	Named	["demo.shapes.shapes.Named"]
+simple_name	Number	["demo.shapes.shapes.Number"]
+simple_name	Painter	["demo.shapes.shapes.Painter"]
+simple_name	Perimeter	["demo.shapes.shapes.Painter.Perimeter","demo.shapes.shapes.Shape.Perimeter","demo.shapes.shapes.Square.Perimeter"]
+simple_name	Scale	["demo.shapes.shapes.Scaler.Scale","demo.shapes.shapes.Zoom.Scale"]
+simple_name	Scaler	["demo.shapes.shapes.Scaler"]
+simple_name	Shape	["demo.shapes.shapes.Shape"]
+simple_name	Square	["demo.shapes.shapes.Square"]
+simple_name	String	["demo.shapes.shapes.Number.String","demo.shapes.shapes.Square.String"]
+simple_name	Whatever	["demo.shapes.shapes.Whatever"]
+simple_name	Zoom	["demo.shapes.shapes.Zoom"]
+E	CONTAINS_MODULE	Folder	"<root>/shapes"	Module	"demo.shapes.shapes"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Class	"demo.shapes.shapes.Failure"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Class	"demo.shapes.shapes.Painter"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Class	"demo.shapes.shapes.Square"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Class	"demo.shapes.shapes.Zoom"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Interface	"demo.shapes.shapes.Anything"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Interface	"demo.shapes.shapes.Fault"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Interface	"demo.shapes.shapes.Named"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Interface	"demo.shapes.shapes.Number"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Interface	"demo.shapes.shapes.Scaler"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Interface	"demo.shapes.shapes.Shape"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Interface	"demo.shapes.shapes.Whatever"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Failure"	Method	"demo.shapes.shapes.Failure.Code"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Failure"	Method	"demo.shapes.shapes.Failure.Error"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Painter"	Method	"demo.shapes.shapes.Painter.Area"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Painter"	Method	"demo.shapes.shapes.Painter.Perimeter"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Square"	Method	"demo.shapes.shapes.Square.Area"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Square"	Method	"demo.shapes.shapes.Square.Name"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Square"	Method	"demo.shapes.shapes.Square.Perimeter"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Square"	Method	"demo.shapes.shapes.Square.String"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Zoom"	Method	"demo.shapes.shapes.Zoom.Scale"	{}
+E	DEFINES_METHOD	Interface	"demo.shapes.shapes.Fault"	Method	"demo.shapes.shapes.Fault.Code"	{}
+E	DEFINES_METHOD	Interface	"demo.shapes.shapes.Named"	Method	"demo.shapes.shapes.Named.Name"	{}
+E	DEFINES_METHOD	Interface	"demo.shapes.shapes.Number"	Method	"demo.shapes.shapes.Number.String"	{}
+E	DEFINES_METHOD	Interface	"demo.shapes.shapes.Scaler"	Method	"demo.shapes.shapes.Scaler.Scale"	{}
+E	DEFINES_METHOD	Interface	"demo.shapes.shapes.Shape"	Method	"demo.shapes.shapes.Shape.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.shapes.shapes.Shape"	Method	"demo.shapes.shapes.Shape.Perimeter"	{}
+E	HAS_FIELD	Class	"demo.shapes.shapes.Square"	Field	"demo.shapes.shapes.Square.S"	{}
+E	HAS_PARAMETER	Method	"demo.shapes.shapes.Painter.Area"	Parameter	"demo.shapes.shapes.Painter.Area.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.shapes.shapes.Painter.Perimeter"	Parameter	"demo.shapes.shapes.Painter.Perimeter.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.shapes.shapes.Scaler.Scale"	Parameter	"demo.shapes.shapes.Scaler.Scale.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.shapes.shapes.Failure"	Interface	"demo.shapes.shapes.Fault"	{}
+E	IMPLEMENTS	Class	"demo.shapes.shapes.Square"	Interface	"demo.shapes.shapes.Named"	{}
+E	IMPLEMENTS	Class	"demo.shapes.shapes.Square"	Interface	"demo.shapes.shapes.Shape"	{}
+E	IMPORTS	Module	"demo.shapes.shapes"	ExternalModule	"fmt"	{"alias":"fmt","col":7,"end_col":12,"end_line":3,"line":3}
+E	OVERRIDES	Method	"demo.shapes.shapes.Failure.Code"	Method	"demo.shapes.shapes.Fault.Code"	{}
+E	OVERRIDES	Method	"demo.shapes.shapes.Square.Area"	Method	"demo.shapes.shapes.Shape.Area"	{}
+E	OVERRIDES	Method	"demo.shapes.shapes.Square.Name"	Method	"demo.shapes.shapes.Named.Name"	{}
+E	OVERRIDES	Method	"demo.shapes.shapes.Square.Perimeter"	Method	"demo.shapes.shapes.Shape.Perimeter"	{}
+N	Class	"demo.shapes.shapes.Failure"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:709e7b5d0533d0fd0a9d19d5f5cf9818cf515c1fb1a7cd0375b1e2e462bf95ab","decorators":[],"end_line":51,"is_exported":true,"modifiers":[],"name":"Failure","path":"shapes/shapes.go","start_col":5,"start_line":51}
+N	Class	"demo.shapes.shapes.Painter"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:5c798d36e9783b56615fd9ca9423b3b105fbb52b438619c23594e2a9fb0f4c35","decorators":[],"end_line":46,"is_exported":true,"modifiers":[],"name":"Painter","path":"shapes/shapes.go","start_col":5,"start_line":46}
+N	Class	"demo.shapes.shapes.Square"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:81b9d1f8d0667563df03b0c2d3a67e34234777bb5e626850ce259513ca3104ea","decorators":[],"end_line":35,"field_types":["S\tfloat64"],"is_exported":true,"modifiers":[],"name":"Square","path":"shapes/shapes.go","start_col":5,"start_line":35}
+N	Class	"demo.shapes.shapes.Zoom"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:196755d1c230fd66c7664656e64a71e29eeb54ce48e095476625097d86f68af8","decorators":[],"end_line":42,"is_exported":true,"modifiers":[],"name":"Zoom","path":"shapes/shapes.go","start_col":5,"start_line":42}
+N	ExternalModule	"fmt"	{"name":"fmt","path":"fmt"}
+N	Field	"demo.shapes.shapes.Square.S"	{"absolute_path":"<root>/shapes/shapes.go","is_static":false,"modifiers":[],"name":"S","path":"shapes/shapes.go","start_col":20,"start_line":35,"type_name":"float64"}
+N	Interface	"demo.shapes.shapes.Anything"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:280140e699ab9472c6d77a3659dc3255f92b15946663492f9ae11f06425c1812","decorators":[],"embeds":[],"end_line":14,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Anything","path":"shapes/shapes.go","start_col":5,"start_line":14}
+N	Interface	"demo.shapes.shapes.Fault"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:114d3a89c1c542151d5d6e21c2037e3975703a8916ef8f0b5f9951ece3912507","decorators":[],"embeds":["error"],"end_line":33,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Fault","path":"shapes/shapes.go","start_col":5,"start_line":30}
+N	Interface	"demo.shapes.shapes.Named"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:ca3954971e066bde1db1c3d92bf41e0ad974ccd2e0972565f40f6099465e4743","decorators":[],"embeds":["fmt.Stringer"],"end_line":23,"implementers_unknown":"embeds","is_exported":true,"modifiers":[],"name":"Named","path":"shapes/shapes.go","start_col":5,"start_line":20}
+N	Interface	"demo.shapes.shapes.Number"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:adcb4b7d556c9e6c8308e2e9bb639c2f865ef8e6d5153902e2425714c06d59af","decorators":[],"embeds":["~int | ~float64"],"end_line":28,"implementers_unknown":"embeds","is_exported":true,"modifiers":[],"name":"Number","path":"shapes/shapes.go","start_col":5,"start_line":25}
+N	Interface	"demo.shapes.shapes.Scaler"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:bff8255fd49696af3e79fd66461d80fd35cef0253241d483c8afac8a33353bd9","decorators":[],"embeds":[],"end_line":12,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Scaler","path":"shapes/shapes.go","start_col":5,"start_line":10}
+N	Interface	"demo.shapes.shapes.Shape"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:cbb03a163bbbe81280ce0f26c5c510fb7247a98cd05f0fc26e3c6d9f9ba15f2b","decorators":[],"embeds":[],"end_line":8,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Shape","path":"shapes/shapes.go","start_col":5,"start_line":5}
+N	Interface	"demo.shapes.shapes.Whatever"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:6cb89ea8d448abe37dc083cc520adfca33ce10a6b6ff68307da672d9ea9094f0","decorators":[],"embeds":["any"],"end_line":18,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Whatever","path":"shapes/shapes.go","start_col":5,"start_line":16}
+N	Method	"demo.shapes.shapes.Failure.Code"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:cd7481acf498245269c1f3137528ab03732963c2469055c6511f8d413285e1aa","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":54,"is_exported":true,"modifiers":[],"name":"Code","name_start_col":17,"name_start_line":54,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"int","start_col":0,"start_line":54}
+N	Method	"demo.shapes.shapes.Failure.Error"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:9d8e0e0f674a2bc800dc665224a9cc9ac20f82753cef9b98e6d1e849bcf1b6e6","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":53,"is_exported":true,"modifiers":[],"name":"Error","name_start_col":17,"name_start_line":53,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"string","start_col":0,"start_line":53}
+N	Method	"demo.shapes.shapes.Fault.Code"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:eb13daa2bf152f5a8759a5aae8bb9beeb773e963d2fb3a329697dd01c41f5c15","chain_return_type":"int","decorators":[],"end_line":32,"is_exported":true,"modifiers":[],"name":"Code","name_start_col":1,"name_start_line":32,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"int","start_col":1,"start_line":32}
+N	Method	"demo.shapes.shapes.Named.Name"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:6e53bf91b6af4d5907e17937ede34fbfcaa8339e3ad0914ac0a36c8dc5fb36ec","chain_return_type":"string","decorators":[],"end_line":22,"is_exported":true,"modifiers":[],"name":"Name","name_start_col":1,"name_start_line":22,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"string","start_col":1,"start_line":22}
+N	Method	"demo.shapes.shapes.Number.String"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:9349eb94271919067ad4460314499dfcd213b14530306ed847d2b608ee0655dc","chain_return_type":"string","decorators":[],"end_line":27,"is_exported":true,"modifiers":[],"name":"String","name_start_col":1,"name_start_line":27,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"string","start_col":1,"start_line":27}
+N	Method	"demo.shapes.shapes.Painter.Area"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:54fd654bfe7fdde687412f0899910550ba95aae2df15d579108db750fb2cf1b0","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":48,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":17,"name_start_line":48,"param_types":["int"],"path":"shapes/shapes.go","positional_params":["layers"],"return_type":"float64","start_col":0,"start_line":48}
+N	Method	"demo.shapes.shapes.Painter.Perimeter"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:405e2ffabbc230325817428f9ea6a980907a8e510cf1f26b52f03f4ddcf8c642","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":49,"is_exported":true,"modifiers":[],"name":"Perimeter","name_start_col":17,"name_start_line":49,"param_types":["int"],"path":"shapes/shapes.go","positional_params":["dash"],"return_type":"float64","start_col":0,"start_line":49}
+N	Method	"demo.shapes.shapes.Scaler.Scale"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:6f26bb72c20289139dc326b2cc689b1f11ed344ec5103cce5cbeb9d4ea93a64e","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Scale","name_start_col":1,"name_start_line":11,"param_types":["float64"],"path":"shapes/shapes.go","positional_params":["f"],"start_col":1,"start_line":11}
+N	Method	"demo.shapes.shapes.Shape.Area"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:898de22a3ce456a601bd63fb7dd524500fde2005de345eb026c6e2eeba6cfd34","chain_return_type":"float64","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":1,"name_start_line":6,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"float64","start_col":1,"start_line":6}
+N	Method	"demo.shapes.shapes.Shape.Perimeter"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:9942b1a53f8277dbb8348aef74df9ce19176c6caa8c7223024c8ec9d0680178d","chain_return_type":"float64","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Perimeter","name_start_col":1,"name_start_line":7,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"float64","start_col":1,"start_line":7}
+N	Method	"demo.shapes.shapes.Square.Area"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:e214102dd0202fd427eaea4d94463bbf1f48c7db4ee72fd518cbfe0e8f3a9a57","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":37,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":16,"name_start_line":37,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":37}
+N	Method	"demo.shapes.shapes.Square.Name"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:754d03d3ba494d586fc2c3592edd54adb547f6ebf1b785e17e0374ffa7e20c60","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":39,"is_exported":true,"modifiers":[],"name":"Name","name_start_col":16,"name_start_line":39,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"string","start_col":0,"start_line":39}
+N	Method	"demo.shapes.shapes.Square.Perimeter"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:3e9d2fab03f5177d4b2e09ed2a1d594ad8640ca0320aef1ed494ea3c53e5b4c5","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":38,"is_exported":true,"modifiers":[],"name":"Perimeter","name_start_col":16,"name_start_line":38,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":38}
+N	Method	"demo.shapes.shapes.Square.String"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:a49d4e7094d61409bc0cce6f822491f7b4f6799798fe910c2d5578cac7f15530","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":40,"is_exported":true,"modifiers":[],"name":"String","name_start_col":16,"name_start_line":40,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"string","start_col":0,"start_line":40}
+N	Method	"demo.shapes.shapes.Zoom.Scale"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:099b49660c8a8085715021fc01052555e9441be7a04026dd6b130d5cc09188cc","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":44,"is_exported":true,"modifiers":[],"name":"Scale","name_start_col":14,"name_start_line":44,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"start_col":0,"start_line":44}
+N	Module	"demo.shapes.shapes"	{"absolute_path":"<root>/shapes/shapes.go","flow_covered":true,"go_package":"shapes","name":"shapes.go","path":"shapes/shapes.go","unresolved_references":[]}
+N	Parameter	"demo.shapes.shapes.Painter.Area.0"	{"absolute_path":"<root>/shapes/shapes.go","has_default":false,"index":0,"is_variadic":false,"name":"layers","path":"shapes/shapes.go","start_col":22,"start_line":48,"type_name":"int"}
+N	Parameter	"demo.shapes.shapes.Painter.Perimeter.0"	{"absolute_path":"<root>/shapes/shapes.go","has_default":false,"index":0,"is_variadic":false,"name":"dash","path":"shapes/shapes.go","start_col":27,"start_line":49,"type_name":"int"}
+N	Parameter	"demo.shapes.shapes.Scaler.Scale.0"	{"absolute_path":"<root>/shapes/shapes.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"shapes/shapes.go","start_col":7,"start_line":11,"type_name":"float64"}

@@ -1,6 +1,5 @@
 import itertools
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -15,7 +14,6 @@ from ..types_defs import (
     LanguageQueries,
     NodeType,
     SimpleNameLookup,
-    SpanBinding,
 )
 from ..utils.qn_markers import strip_dup_marker
 from .cpp import CppTypeInferenceEngine
@@ -24,10 +22,6 @@ from .csharp_frontend import CallSiteKey
 from .dart.type_inference import DartTypeInferenceEngine
 from .dart.utils import dart_member_signature, dart_return_type_name
 from .frontends.protocol import ResolvedCallSite
-from .go import GoTypeInferenceEngine
-from .go import type_inference as go_ti
-from .go import utils as go_utils
-from .go.interfaces import GoMethodSpec
 from .import_processor import ImportProcessor
 from .java import JavaTypeInferenceEngine
 from .js_ts import JsTypeInferenceEngine, prototypes
@@ -38,7 +32,6 @@ from .py.ast_analyzer import names_bound_more_than_once, own_scope_names
 from .rs import RustTypeInferenceEngine
 from .rs import utils as rs_utils
 from .rs.type_inference import is_constructor_guess
-from .semantic_call_join import module_qn_for_rel_file
 from .utils import (
     follow_reexports,
     function_span_key,
@@ -284,13 +277,6 @@ class TypeInferenceEngine:
         "class_field_element_types",
         "rust_variant_payload_types",
         "method_return_types",
-        "go_function_return_types",
-        "go_methods",
-        "go_struct_embeds",
-        "go_package_names",
-        "go_declaration_variants",
-        "go_call_sites",
-        "go_external_sites",
         "java_call_sites",
         "java_external_sites",
         "python_call_sites",
@@ -320,13 +306,6 @@ class TypeInferenceEngine:
         "_lua_type_inference",
         "_js_type_inference",
         "_python_type_inference",
-        "_go_type_inference",
-        "_go_free_fn_index",
-        "_go_free_fn_index_size",
-        "_go_types_named",
-        "_go_one_types",
-        "_go_types_size",
-        "_go_file_aliases",
         "_rust_type_inference",
         "_cpp_type_inference",
         "_dart_type_inference",
@@ -355,12 +334,6 @@ class TypeInferenceEngine:
         class_field_element_types: dict[str, dict[str, str]] | None = None,
         rust_variant_payload_types: dict[str, dict[str, str]] | None = None,
         method_return_types: dict[str, str] | None = None,
-        go_function_return_types: dict[str, str] | None = None,
-        go_package_names: dict[str, str] | None = None,
-        go_struct_embeds: dict[str, tuple[str, ...]] | None = None,
-        go_declaration_variants: dict[str, tuple[str, ...]] | None = None,
-        go_call_sites: dict[CallSiteKey, ResolvedCallSite] | None = None,
-        go_external_sites: set[CallSiteKey] | None = None,
         java_call_sites: dict[CallSiteKey, ResolvedCallSite] | None = None,
         java_external_sites: set[CallSiteKey] | None = None,
         python_call_sites: dict[CallSiteKey, ResolvedCallSite] | None = None,
@@ -390,7 +363,6 @@ class TypeInferenceEngine:
         dart_extends_type_args: dict[str, list[str]] | None = None,
         dart_constructor_qns: set[str] | None = None,
         dart_extension_on_types: dict[str, str] | None = None,
-        go_methods: dict[str, GoMethodSpec] | None = None,
     ):
         self.import_processor = import_processor
         self.function_registry = function_registry
@@ -422,40 +394,12 @@ class TypeInferenceEngine:
         # func_qn -> return-type map, populated during ingestion and read by the
         # resolver's chained-call path.
         self.method_return_types = _shared(method_return_types, dict)
-        # Shared reference (as with class_field_types): Go free-fn qn ->
-        # FIRST return type, read only by the single-segment binding path.
-        self.go_function_return_types = _shared(go_function_return_types, dict)
-        self.go_methods = _shared(go_methods, dict)
-        # Shared reference (as with class_field_types): each Go file module's
-        # `package` clause, recorded as the file is parsed. A directory can
-        # hold two packages, `p` and the external test package `p_test`, so
-        # the free-function index keys by both (#2616 review).
-        self.go_package_names = _shared(go_package_names, dict)
-        self.go_struct_embeds = _shared(go_struct_embeds, dict)
-        # Go interface -> the declarations of its name each build makes
-        # (shared, filled by the interface link before any call is typed).
-        self.go_declaration_variants = _shared(go_declaration_variants, dict)
-        # Shared references (as with csharp_call_sites): the go/types call-site
-        # facts and external sites, populated after construction and read by the
-        # Go resolver's semantic path (issue #1179).
-        self.go_call_sites = _shared(go_call_sites, dict)
-        self.go_external_sites = _shared(go_external_sites, set)
         self.java_call_sites = _shared(java_call_sites, dict)
         self.java_external_sites = _shared(java_external_sites, set)
         # Shared references, same discipline: the Jedi call-site facts and
         # external proofs (issue #1183), populated after construction.
         self.python_call_sites = _shared(python_call_sites, dict)
         self.python_external_sites = _shared(python_external_sites, set)
-        # Keep the declaring file with each result. Two build variants
-        # spelling the same alias may import different packages.
-        self._go_free_fn_index: dict[tuple[str, str], list[tuple[str, str]]] = {}
-        self._go_free_fn_index_size = -1
-        # {name: {package: types}}, the one type a (package, name, clause)
-        # is, and the size of the registry both were read at.
-        self._go_types_named: dict[str, dict[str, list[str]]] = {}
-        self._go_one_types: dict[tuple[str, str, str | None], str | None] = {}
-        self._go_types_size = -1
-        self._go_file_aliases: dict[str, dict[str, str]] = {}
         # The own-scope types of each enclosing function, for the module
         # whose callers are being walked: every nested caller of a function
         # reads the same map, which would otherwise be rebuilt per caller.
@@ -545,21 +489,8 @@ class TypeInferenceEngine:
         self._lua_type_inference: LuaTypeInferenceEngine | None = None
         self._js_type_inference: JsTypeInferenceEngine | None = None
         self._python_type_inference: PythonTypeInferenceEngine | None = None
-        self._go_type_inference: GoTypeInferenceEngine | None = None
         self._rust_type_inference: RustTypeInferenceEngine | None = None
         self._cpp_type_inference: CppTypeInferenceEngine | None = None
-
-    @property
-    def go_type_inference(self) -> GoTypeInferenceEngine:
-        if self._go_type_inference is None:
-            self._go_type_inference = GoTypeInferenceEngine(
-                go_call_sites=self.go_call_sites,
-                go_external_sites=self.go_external_sites,
-                function_locations=self.function_locations,
-                module_qn_to_file_path=self.module_qn_to_file_path,
-                repo_path=self.repo_path,
-            )
-        return self._go_type_inference
 
     @property
     def rust_type_inference(self) -> RustTypeInferenceEngine:
@@ -649,13 +580,12 @@ class TypeInferenceEngine:
         return self._dart_type_inference
 
     def reset_semantic_join_memos(self) -> None:
-        # The Go, Java and C# engines each memoise rel-path -> module qn for
+        # The Java and C# engines each memoise rel-path -> module qn for
         # the semantic join and rebuild it only when module_qn_to_file_path
         # changes SIZE. A rename on a reused updater removes one qn and adds
         # one, so the size holds and the memo would keep the old path; it
         # is cleared with the resolver's other memos at the start of Pass 3.
         for engine in (
-            self._go_type_inference,
             self._java_type_inference,
             self._csharp_type_inference,
         ):
@@ -740,8 +670,6 @@ class TypeInferenceEngine:
                 caller_node, module_qn, language, class_context
             ):
                 local = {**captured, **local}
-        if language == cs.SupportedLanguage.GO:
-            self._resolve_go_qualified_locals(module_qn, local)
         # When the caller is a method, overlay its class's member-field types as a
         # base so a bare `field_.method()` receiver resolves; a same-named parameter
         # or local shadows a field, so the local map wins on conflict.
@@ -753,9 +681,7 @@ class TypeInferenceEngine:
                     for name, t in fields.items()
                 }
             local = {**fields, **local}
-        if language == cs.SupportedLanguage.GO:
-            self._enrich_go_call_locals(caller_node, module_qn, local)
-        elif language == cs.SupportedLanguage.RUST:
+        if language == cs.SupportedLanguage.RUST:
             if class_context:
                 self._type_rust_self(local, class_context, fields)
             # Substitute BEFORE enrichment: params, lets, and fields spell
@@ -903,104 +829,6 @@ class TypeInferenceEngine:
             )
         self._scope_types_memo[key] = bindings
         return bindings
-
-    def collect_go_span_bindings(
-        self,
-        caller_node: ASTNode,
-        module_qn: str,
-        var_types: dict[str, str] | None = None,
-    ) -> list[SpanBinding]:
-        """Go range variables and the locals shadowing them (issue #2483),
-        and the declarations of a name declared with different types (issue
-        #3332), each typed as the resolver reads it in `module_qn`. A local
-        bound to a call (`s := makeOther()`) takes the call's return type, as
-        the flat map's does. A qualified `geo.Shape` is the type of the
-        package this file imports as `geo`. One naming no indexed type (an
-        external package's), or no type at all, stays a binding, untyped: its
-        bare name would bind whatever this package calls Shape, and dropping it
-        would let an outer declaration of the name answer for it."""
-        engine = self.go_type_inference
-        bindings = go_utils.local_bindings(caller_node)
-        resolved: dict[str, list[tuple[int, int, str]]] = {}
-
-        @cache
-        def value_type(value: ASTNode) -> str | None:
-            return self._go_scoped_value_type(value, module_qn, var_types, resolved)
-
-        def span_type(type_name: str) -> str:
-            return self._go_span_type(type_name, module_qn)
-
-        for start, end, name, typed in go_ti.typed_redeclarations(bindings, value_type):
-            resolved.setdefault(name, []).append((start, end, typed))
-        return engine.collect_local_span_bindings(caller_node, value_type, span_type)
-
-    def _go_scoped_value_type(
-        self,
-        value: ASTNode,
-        module_qn: str,
-        var_types: dict[str, str] | None,
-        resolved: dict[str, list[tuple[int, int, str]]],
-    ) -> str | None:
-        engine = self.go_type_inference
-        if (typed := engine.infer_value_type(value)) is not None:
-            return typed
-        if value.type != cs.TS_GO_CALL_EXPRESSION:
-            return None
-        segments = engine.callee_segments(value)
-        if not segments:
-            return None
-        receiver_types = dict(var_types or {})
-        # `x := src.Make()` calls the `src` declared where the call is;
-        # the flat map may hold another block's `src`.
-        if len(segments) > 1 and (
-            in_scope := self._go_scoped_receiver_type(
-                segments[0], value.start_byte, module_qn, resolved
-            )
-        ):
-            receiver_types[segments[0]] = in_scope
-        return self._infer_go_call_return_type(segments, module_qn, receiver_types)
-
-    def _go_scoped_receiver_type(
-        self,
-        name: str,
-        site: int,
-        module_qn: str,
-        resolved: dict[str, list[tuple[int, int, str]]],
-    ) -> str | None:
-        for start, end, declared in reversed(resolved.get(name, ())):
-            if start <= site < end:
-                return self._go_span_type(declared, module_qn)
-        return None
-
-    def _go_span_type(self, type_name: str, module_qn: str) -> str:
-        # A qn a call's return type resolved to already is one; a written type
-        # resolves through this file's imports.
-        if not type_name:
-            return cs.UNTYPED_SPAN_BINDING
-        if type_name in self.function_registry:
-            return type_name
-        return self._go_written_type(type_name, module_qn) or cs.UNTYPED_SPAN_BINDING
-
-    def _resolve_go_qualified_locals(
-        self, module_qn: str, var_types: dict[str, str]
-    ) -> None:
-        # A local declared with another package's type (`s geo.Shape`) is that
-        # package's type, not whatever this package calls Shape (issue #2483).
-        # One this index cannot place (an external package's) keeps the bare
-        # name the walker gave it before.
-        for name, type_name in var_types.items():
-            if cs.SEPARATOR_DOT in type_name:
-                var_types[name] = (
-                    self._go_written_type(type_name, module_qn)
-                    or type_name.rpartition(cs.SEPARATOR_DOT)[2]
-                )
-
-    def _go_written_type(self, type_name: str, module_qn: str) -> str | None:
-        qualifier, _, name = type_name.rpartition(cs.SEPARATOR_DOT)
-        if not qualifier:
-            return type_name
-        package_qn = self._go_imported_package(qualifier, module_qn)
-        return self._go_type_in_package(package_qn, name) if package_qn else None
 
     def collect_rust_span_bindings(
         self,
@@ -1384,252 +1212,6 @@ class TypeInferenceEngine:
             return matches[0]
         return None
 
-    def _enrich_go_call_locals(
-        self, caller_node: ASTNode, module_qn: str, var_types: dict[str, str]
-    ) -> None:
-        # Type a Go local bound from a method call (`root := engine.trees.get(m)`)
-        # with the call's return type, so a later `root.addRoute()` resolves to the
-        # real type (node) instead of the enclosing class's same-named method.
-        # Resolves the callee selector hop by hop: base local type, struct-field
-        # types for middle hops, then the final method's recorded return type. Only
-        # fills names not already typed.
-        scopes: go_utils.GoLocalScopes | None = None
-        for (
-            name,
-            segments,
-            call_point,
-        ) in self.go_type_inference.collect_call_var_bindings(caller_node):
-            if name in var_types:
-                continue
-            if len(segments) == 2 and not var_types.get(segments[0]):
-                # `r := router.New()` where a local `router` the walker could
-                # not type is in scope calls that local's method: the import it
-                # hides says nothing about `r` (#2616 review). A local declared
-                # only after the call, or in a block already closed, hides
-                # nothing there.
-                scopes = scopes or go_utils.local_binding_scopes(caller_node)
-                if go_utils.bound_at(scopes, segments[0], call_point):
-                    continue
-            if return_type := self._infer_go_call_return_type(
-                segments, module_qn, var_types
-            ):
-                var_types[name] = return_type
-
-    def go_embedded_type(self, owner: str, written: str) -> str | None:
-        """The type a struct embeds, whatever alias it is written by."""
-        module_qn = owner.rpartition(cs.SEPARATOR_DOT)[0]
-        type_qn = self._go_type_named(module_qn, written)
-        seen: set[str] = set()
-        while (
-            type_qn
-            and type_qn not in seen
-            and self.function_registry.get(type_qn) == NodeType.TYPE
-        ):
-            seen.add(type_qn)
-            module_qn, _, name = type_qn.rpartition(cs.SEPARATOR_DOT)
-            aliased = self._go_aliases_in(module_qn).get(strip_dup_marker(name))
-            if aliased is None:
-                break
-            type_qn = self._go_type_named(module_qn, aliased)
-        return type_qn
-
-    def _go_aliases_in(self, module_qn: str) -> dict[str, str]:
-        """{alias: type written for it} of a Go file's package block."""
-        if (aliases := self._go_file_aliases.get(module_qn)) is None:
-            path = self.module_qn_to_file_path.get(module_qn)
-            entry = self.ast_cache.load(path) if path else None
-            aliases = (
-                go_utils.type_aliases(entry[0])
-                if entry and entry[1] == cs.SupportedLanguage.GO
-                else {}
-            )
-            self._go_file_aliases[module_qn] = aliases
-        return aliases
-
-    def go_promoted_method(self, owner: str, name: str) -> str | None:
-        # Go selects the unique shallowest path to a field or method.
-        # Count paths even when a diamond reaches the same declaration.
-        # Collapse each layer to distinct owners so a repeated diamond
-        # cannot make the walk exponential. A pointer cycle ends at seen.
-        fields = self.class_field_types
-        if name in fields.get(owner, {}):
-            return None
-        layer = {owner: 1}
-        seen = {owner}
-        while layer:
-            layer = self._go_embedded_layer(layer, seen)
-            if any(name in fields.get(target, {}) for target in layer):
-                return None
-            found = [
-                (method, paths)
-                for target, paths in layer.items()
-                if (method := self._go_declared_method(target, name))
-            ]
-            if found:
-                method, paths = found[0]
-                return method if len(found) == 1 and paths == 1 else None
-            seen.update(layer)
-        return None
-
-    def _go_embedded_layer(
-        self, layer: dict[str, int], seen: set[str]
-    ) -> dict[str, int]:
-        """The types a layer's structs embed, each with its paths up to two."""
-        following: dict[str, int] = {}
-        for current, paths in layer.items():
-            for written in self.go_struct_embeds.get(current, ()):
-                target = self.go_embedded_type(current, written)
-                if target and target not in seen:
-                    following[target] = min(2, following.get(target, 0) + paths)
-        return following
-
-    def _go_declared_method(self, type_qn: str, name: str) -> str | None:
-        """A type's method, or the one an interface takes from another: its
-        method set holds those of the interfaces it embeds."""
-        pending = [type_qn]
-        seen = {type_qn}
-        for current in pending:
-            method = f"{current}{cs.SEPARATOR_DOT}{name}"
-            if self.function_registry.get(method) == NodeType.METHOD:
-                return method
-            if self.function_registry.get(current) != NodeType.INTERFACE:
-                continue
-            parents = self.class_inheritance.get(current, ())
-            pending.extend(parent for parent in parents if parent not in seen)
-            seen.update(parents)
-        return None
-
-    def _infer_go_call_return_type(
-        self, segments: list[str], module_qn: str, var_types: dict[str, str]
-    ) -> str | None:
-        # `['e','trees','get']`: base `e` -> Engine (a typed local), field `trees`
-        # -> its struct-field type, then method `get` -> its recorded return type.
-        # A plain function (`['f']`) types from the free-fn return map: same-module
-        # first, then a same-package sibling file (Go package scope spans the
-        # directory, viper's remote.go shape).
-        if not segments:
-            return None
-        base, *hops = segments
-        if not hops:
-            return self._go_free_fn_return_type(base, module_qn)
-        *fields, method = hops
-        if not (base_type := var_types.get(base)):
-            return (
-                None
-                if fields
-                else self._go_package_call_return_type(base, method, module_qn)
-            )
-        # A package type outranks an arbitrary namesake, even a method
-        # with the same name in a subpackage (Gin's StructValidator.Engine).
-        class_qn: str | None = self._go_class(base_type, module_qn)
-        for field in fields:
-            if not (class_qn := self._go_field_class(class_qn, field, module_qn)):
-                return None
-        method_qn = f"{class_qn}{cs.SEPARATOR_DOT}{method}"
-        if (
-            class_qn in self.go_struct_embeds
-            and method_qn not in self.function_registry
-        ):
-            if not (promoted := self.go_promoted_method(class_qn, method)):
-                return None
-            method_qn = promoted
-        return self._go_method_result(method_qn)
-
-    def _go_class(self, type_name: str, module_qn: str) -> str:
-        own = (
-            None
-            if cs.SEPARATOR_DOT in type_name
-            else self._go_type_in_scope(module_qn, type_name)
-        )
-        return own or self._resolve_class_name(type_name, module_qn) or type_name
-
-    def _go_field_class(self, class_qn: str, field: str, module_qn: str) -> str | None:
-        field_type = self.class_field_types.get(class_qn, {}).get(field)
-        if not field_type:
-            return None
-        if field_type in self.go_struct_embeds.get(class_qn, ()):
-            return self.go_embedded_type(class_qn, field_type)
-        return self._resolve_class_name(field_type, module_qn) or field_type
-
-    def _go_method_result(self, method_qn: str) -> str | None:
-        """What a Go method returns, read where it is declared.
-
-        Methods are filed under the receiver, which can live in a file with
-        entirely different import aliases, and a build variant's result under
-        the first one's name: each is read with its own file's imports, and
-        no result stands where the builds disagree.
-        """
-        if not (written := self.method_return_types.get(method_qn)):
-            return None
-        owner_module = method_qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
-        builds = [
-            spec
-            for qn in self.function_registry.variants(method_qn)
-            if (spec := self.go_methods.get(qn))
-        ]
-        if len(builds) < 2:
-            declaring = self._go_spec_module(builds[0]) if builds else None
-            return self._go_result_type(written, declaring or owner_module)
-        results = {
-            self._go_result_type(name, self._go_spec_module(spec) or owner_module)
-            if (name := go_utils.single_result_name(spec.signature.results))
-            else None
-            for spec in builds
-        }
-        return results.pop() if len(results) == 1 else None
-
-    def _go_spec_module(self, spec: GoMethodSpec) -> str | None:
-        return module_qn_for_rel_file(
-            spec.file,
-            self.module_qn_to_file_path,
-            self.repo_path,
-            self.go_type_inference._rel_to_module,
-        )
-
-    def _go_result_type(self, written: str, declaring: str) -> str | None:
-        """A method's result: a bare name is its own package's type, which
-        the caller's file can hold another of."""
-        if cs.SEPARATOR_DOT in written:
-            return self._go_declared_result(written, declaring)
-        return self._go_type_in_scope(declaring, written) or written
-
-    def _go_external_package(self, package_qn: str) -> bool:
-        # Only imports resolved through a local go.mod have a project qn.
-        return package_qn != self.project_name and (
-            cs.SEPARATOR_SLASH in package_qn
-            or not package_qn.startswith(f"{self.project_name}{cs.SEPARATOR_DOT}")
-        )
-
-    def _go_declared_result(self, written: str, declaring: str) -> str | None:
-        qualifier, _, name = written.rpartition(cs.SEPARATOR_DOT)
-        if not qualifier:
-            return written
-        package_qn = self._go_imported_package(qualifier, declaring)
-        if not package_qn:
-            return None
-        if self._go_external_package(package_qn):
-            return cs.GO_EXTERNAL_RESULT
-        return self._go_type_in_package(package_qn, name)
-
-    def drop_go_return_types(self, qns: Collection[str]) -> None:
-        """Forget the Go return types recorded under `qns` and drop the index.
-
-        `GraphUpdater.remove_file_from_state` calls this for a deleted or
-        re-parsed file's definitions. The map used to keep them (issue #1668),
-        and the `(package, name)` index below is filled with `setdefault`, so a
-        surviving or new sibling defining a free function of the same name lost
-        to the stale entry and its return type was never recorded.
-
-        The index is invalidated outright rather than left to the size check:
-        one deletion followed by one addition leaves the size unchanged, and
-        the check would then serve the stale index over a map that no longer
-        holds the entry.
-        """
-        for qn in qns:
-            self.go_function_return_types.pop(qn, None)
-        self._go_free_fn_index = {}
-        self._go_free_fn_index_size = -1
-
     def drop_csharp_side_tables(
         self, function_qns: Collection[str], class_qns: Collection[str]
     ) -> None:
@@ -1682,7 +1264,7 @@ class TypeInferenceEngine:
         """Forget the return types recorded under `qns` (issues #1738, #1753).
 
         `GraphUpdater.remove_file_from_state` calls this for a deleted or
-        re-parsed file's definitions, beside `drop_go_return_types`. Both
+        re-parsed file's definitions. Both
         maps, the general one and the C# `(type, arity)` one, are read
         directly, with no derived index to invalidate.
         """
@@ -1786,173 +1368,6 @@ class TypeInferenceEngine:
             path = qualified_name[len(module_qn) + 1 :].split(cs.SEPARATOR_DOT)
             return entry[0], entry[1], module_qn, path
         return None
-
-    def _go_free_fn_return_type(self, name: str, module_qn: str) -> str | None:
-        # Same module (file) first; then the enclosing package's sibling files
-        # (same parent dir), since Go free functions are package-scoped, not
-        # file-scoped. The sibling lookup goes through a lazily rebuilt (package,
-        # name) index: the shared map fills DURING ingestion, so an init-time index
-        # would be empty; the size check rebuilds only when entries were added.
-        if hit := self.go_function_return_types.get(
-            f"{module_qn}{cs.SEPARATOR_DOT}{name}"
-        ):
-            return self._go_declared_result(hit, module_qn)
-        if cs.SEPARATOR_DOT not in module_qn:
-            return None
-        clause = self.go_package_names.get(module_qn)
-        return self._go_package_fn_return_type(
-            self._go_file_package(module_qn),
-            name,
-            lambda other, _external: go_utils.shares_package_clause(clause, other),
-        )
-
-    def _go_file_package(self, module_qn: str) -> str:
-        return go_utils.file_package_qn(
-            module_qn,
-            self.module_qn_to_file_path.get(module_qn),
-            self.repo_path,
-            self.project_name,
-        )
-
-    def _go_package_fn_return_type(
-        self,
-        package_qn: str,
-        name: str,
-        admits: Callable[[str | None, bool], bool],
-    ) -> str | None:
-        # The one return type the package's functions named `name` declare, or
-        # None when they disagree: build-tag variants (`router_linux.go`,
-        # `router_windows.go`) each declare it, and neither variant's type is
-        # the call's in every build. The directory alone is not the package:
-        # `p_test`'s `NewRouter` beside `p`'s is another package's function,
-        # no variant of it. Resolve each spelling in its declaring file
-        # before comparing results across variants.
-        if len(self.go_function_return_types) != self._go_free_fn_index_size:
-            self._go_free_fn_index = {}
-            for qn, return_type in self.go_function_return_types.items():
-                module_qn, _, fn_name = qn.rpartition(cs.SEPARATOR_DOT)
-                if package := self._go_file_package(module_qn):
-                    self._go_free_fn_index.setdefault((package, fn_name), []).append(
-                        (module_qn, return_type)
-                    )
-            self._go_free_fn_index_size = len(self.go_function_return_types)
-        returns = {
-            self._go_declared_result(written, declaring)
-            for declaring, written in self._go_free_fn_index.get((package_qn, name), ())
-            if admits(
-                self.go_package_names.get(declaring), self._go_external_test(declaring)
-            )
-        }
-        return next(iter(returns)) if len(returns) == 1 else None
-
-    def _go_package_call_return_type(
-        self, qualifier: str, name: str, module_qn: str
-    ) -> str | None:
-        # `r := gotest.NewRouter()`: the callee's bare `*Mux` names a type of
-        # the package the import binds `gotest` to, not of the caller's, so it
-        # is qualified here to that package's one type of that name. Left
-        # bare, it resolved against the caller's package (an external
-        # `_test` package has no Mux) and `r.Get` fell to the name trie
-        # (#2571). A qualified result is already resolved in its own file.
-        package_qn = self._go_imported_package(qualifier, module_qn)
-        if not package_qn:
-            return None
-        if self._go_external_package(package_qn):
-            return cs.GO_EXTERNAL_RESULT
-        return_type = self._go_package_fn_return_type(
-            package_qn, name, lambda _clause, external: not external
-        )
-        if (
-            not return_type
-            or return_type == cs.GO_EXTERNAL_RESULT
-            or cs.SEPARATOR_DOT in return_type
-        ):
-            return return_type
-        return self._go_type_in_package(package_qn, return_type)
-
-    def _go_imported_package(self, qualifier: str, module_qn: str) -> str | None:
-        # The package Go file `module_qn` imports as `qualifier`.
-        return (self.import_processor.import_mapping.get(module_qn) or {}).get(
-            qualifier
-        )
-
-    def _go_type_named(self, module_qn: str, written: str) -> str | None:
-        """The type Go file `module_qn` names by `written`."""
-        if cs.SEPARATOR_DOT in written:
-            return self._go_written_type(written, module_qn)
-        return self._go_type_in_scope(module_qn, written)
-
-    def _go_type_in_scope(self, module_qn: str, name: str) -> str | None:
-        """The one type a bare `name` is in Go file `module_qn`: its own
-        package's, which for an external test file is `p_test`."""
-        return self._go_one_type(
-            self._go_file_package(module_qn), name, self.go_package_names.get(module_qn)
-        )
-
-    def _go_type_in_package(self, package_qn: str, name: str) -> str | None:
-        # The one type `name` of the package an import binds `package_qn`
-        # names: a type whose file sits in its directory and is no external
-        # test file, the same test its functions pass.
-        return self._go_one_type(package_qn, name, None)
-
-    def _go_one_type(
-        self, package_qn: str, name: str, clause: str | None
-    ) -> str | None:
-        """The one type `name` a directory's files under `clause` declare, or
-        with none, its files an import reaches.
-
-        Kept, with every type of a name by its package: a call into N files
-        that each return an N times declared type asked N times about each.
-        """
-        size = len(self.function_registry)
-        if size != self._go_types_size:
-            self._forget_go_types()
-            self._go_types_size = size
-        key = (package_qn, name, clause)
-        if key in self._go_one_types:
-            return self._go_one_types[key]
-        if (packages := self._go_types_named.get(name)) is None:
-            packages = self._go_types_named[name] = {}
-            for qn in self.function_registry.find_ending_with(name):
-                if self.function_registry.get(qn) in go_utils.TYPE_DECLARATION_TYPES:
-                    package = self._go_file_package(qn.rpartition(cs.SEPARATOR_DOT)[0])
-                    packages.setdefault(package, []).append(qn)
-        declared = [
-            qn
-            for qn in packages.get(package_qn, ())
-            if self._go_file_admitted(qn.rpartition(cs.SEPARATOR_DOT)[0], clause)
-        ]
-        found = go_utils.one_declaration(declared, self.go_declaration_variants)
-        self._go_one_types[key] = found
-        return found
-
-    def _go_file_admitted(self, module_qn: str, clause: str | None) -> bool:
-        if clause is None:
-            return not self._go_external_test(module_qn)
-        return go_utils.shares_package_clause(
-            clause, self.go_package_names.get(module_qn)
-        )
-
-    def _forget_go_types(self) -> None:
-        self._go_types_named.clear()
-        self._go_one_types.clear()
-
-    def reset_resolution_caches(self) -> None:
-        """Forget what was read off the registry and the parsed files."""
-        self._forget_go_types()
-        self._go_file_aliases.clear()
-
-    def _go_external_test(self, module_qn: str) -> bool:
-        # Whether Go file `module_qn` is in its directory's external test
-        # package, judged by its `_test.go` file name and `_test` clause
-        # together. A module with no recorded file (an unchanged file on an
-        # incremental run) is judged by its qn's last segment, the stem.
-        path = self.module_qn_to_file_path.get(module_qn)
-        stem = path.stem if path else module_qn.rpartition(cs.SEPARATOR_DOT)[2]
-        return go_utils.is_external_test(
-            self.go_package_names.get(module_qn),
-            stem.endswith(cs.GO_TEST_FILE_SUFFIX),
-        )
 
     def _enrich_rust_call_locals(
         self, caller_node: ASTNode, module_qn: str, var_types: dict[str, str]
@@ -2536,8 +1951,6 @@ class TypeInferenceEngine:
                 return self.lua_type_inference.build_local_variable_type_map(
                     caller_node, module_qn
                 )
-            case cs.SupportedLanguage.GO:
-                return self.go_type_inference.build_local_variable_type_map(caller_node)
             case cs.SupportedLanguage.RUST:
                 return self.rust_type_inference.build_local_variable_type_map(
                     caller_node,

@@ -698,11 +698,11 @@ class Engine(Protocol):
         case_table: Sequence[tuple[str, str]] | None = None,
     ) -> list[str]: ...
 
-    # The Go engine's skeleton (docs/reports/PHASE3_GO.md, section 10, step
-    # 3), which nothing a user runs calls yet: each file parsed and
-    # described, `GoBuilds(root).constraint`, whether each group of files
-    # builds together (True), apart (False) or neither (None), and
-    # `read_package_clause`, each in its input's order.
+    # What Python asks of single Go files (go_sources.py; docs/reports/
+    # PHASE3_GO.md, section 10, step 3), each in its input's order: each file
+    # parsed and described, the build constraint it is under, whether each
+    # group of files builds together (True), apart (False) or neither
+    # (None), and its package clause.
     def go_parse(self, paths: Sequence[Path]) -> list[list[DescribedNode] | None]: ...
 
     def go_build_constraints(
@@ -716,14 +716,13 @@ class Engine(Protocol):
     def go_package_clauses(self, paths: Sequence[Path]) -> list[str | None]: ...
 
     # What the callable-flow closure of a sync reads of each Go file's bytes
-    # (go_engine.py), which only a run with Go on the engine asks for.
+    # (go_engine.py).
     def go_flow_scans(self, sources: Sequence[bytes]) -> list[GoFlowScan | None]: ...
 
-    # Go's definitions (phase 3, step 4; go_engine.py), which only a run
-    # under the preview asks for: the project index of a run's files with
-    # Go's part filled, read on the pool and folded in walk order, the Go
-    # files it could not read, and the handle that holds it for the
-    # interface link. With the tree walks' `rules`, each Go file is also
+    # Go's definitions (phase 3, step 4; go_engine.py): the project index of
+    # a run's files with Go's part filled, read on the pool and folded in
+    # walk order, the Go files it could not read, and the handle that holds
+    # it for the interface link. With the tree walks' `rules`, each Go file is also
     # read for its node rows, which the handle hands back; the graph's names
     # those rows carry, by their names in `constants`, and the keywords that
     # are never a modifier are `GO_DEFINITION_NAMES`, and those the
@@ -882,11 +881,11 @@ class Engine(Protocol):
         walked: Sequence[str],
     ) -> list[str]: ...
 
-    # The Go type checker's driver (phase 3, step 5; go_type_checker.py),
-    # which nothing a user runs calls yet: `run_go_frontend` once `go` is
-    # found, and `_parse_payload` on one run's raw output, each with the
-    # events Python logs. `GO_TYPES_LIMITS` holds the bounds `limits`
-    # overrides, `GO_TYPES_EVENTS` every template an event names.
+    # The Go type checker's driver (phase 3, step 5; go_type_checker.py):
+    # the facts of a repository once `go` is found, and those of one run's
+    # raw output, each with the events Python logs. `GO_TYPES_LIMITS` holds
+    # the bounds `limits` overrides, `GO_TYPES_EVENTS` every template an
+    # event names.
     GO_TYPES_LIMITS: dict[str, float | int]
     GO_TYPES_EVENTS: list[str]
 

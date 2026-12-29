@@ -128,9 +128,10 @@ GO_RUN = "run"
 GO_MODULE_ENV = "GO111MODULE"
 GO_MODULE_OFF = "off"
 GO_DEFAULT_TARGET = "."
-# `--preview LANGUAGES` on the Go evaluations: the languages run on the Rust
-# engine while their port is under way (docs/reports/PHASE3_GO.md, section
-# 9), so Toolchain Tests compares the engine's scores with Python's.
+# `--preview LANGUAGES` on the JavaScript and TypeScript evaluations: the
+# languages run on the Rust engine while their port is under way
+# (docs/reports/PHASE4_JSTS.md), so Toolchain Tests compares the engine's
+# scores with Python's.
 PREVIEW_HELP = (
     "Languages to index on the Rust engine while their port is under way "
     "(index_engine.PREVIEW), with CGR_INDEX_ENGINE putting them on Rust."

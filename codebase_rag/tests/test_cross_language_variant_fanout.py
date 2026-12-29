@@ -20,14 +20,11 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine
 from codebase_rag.checkout_state import state_file
 from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_incremental_interface_skip import (
-    PROJECT,
     _diff,
     _materialise,
     _snapshot,
@@ -377,73 +374,6 @@ def test_a_sync_beside_a_holder_fans_out_as_a_fresh_index_does(
 
     assert _edges_from(store, caller) == _without_holder(temp_repo, name)
     synced, clean = _snapshot(store), _snapshot(_index(root))
-    assert synced == clean, _diff(synced, clean)
-
-
-# Go's index, link and calls on the Rust engine, which the Go preview puts
-# there (docs/reports/PHASE3_GO.md, section 10): its call pass fans a Go call
-# out over Go's own variants, and step 8 runs a sync there too, re-reading
-# every Go file, so its sync must answer as its fresh index and Python do.
-@pytest.fixture
-def _go_on_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({cs.SupportedLanguage.GO}))
-
-
-def _engine_updater(store: _StatefulIngestor, root: Path) -> GraphUpdater:
-    parsers, queries = load_parsers()
-    updater = GraphUpdater(
-        ingestor=store,
-        repo_path=root,
-        parsers=parsers,
-        queries=queries,
-        project_name=PROJECT,
-        index_engine=parse_index_engine(f"{cs.SupportedLanguage.GO}=rust"),
-    )
-    assert cs.SupportedLanguage.GO in updater.rust_languages
-    return updater
-
-
-@pytest.mark.usefixtures("_needs_parsers", "_go_on_the_engine")
-@pytest.mark.parametrize(("name", "edited"), SYNCS)
-def test_a_sync_on_the_engine_fans_out_as_a_fresh_index_does(
-    temp_repo: Path, name: str, edited: str
-) -> None:
-    files, expected = SCENARIOS[name]
-    root = temp_repo / "proj"
-    _materialise(root, files)
-    store = _index(root, _engine_updater)
-    assert _edges_into_helper(store) == expected
-
-    _sync_after_editing(store, root, files, edited, _engine_updater)
-
-    assert _edges_into_helper(store) == expected
-    synced, clean = _snapshot(store), _snapshot(_index(root, _engine_updater))
-    assert synced == clean, _diff(synced, clean)
-    pythons = _snapshot(_index(root))
-    assert synced == pythons, _diff(synced, pythons)
-
-
-@pytest.mark.usefixtures("_needs_parsers", "_go_on_the_engine")
-@pytest.mark.parametrize(
-    ("name", "edited"),
-    [
-        (name, edited)
-        for name, edited in HOLDER_SYNCS
-        if any(rel.endswith(cs.EXT_GO) for rel in BESIDE_A_HOLDER[name][0])
-    ],
-)
-def test_a_sync_on_the_engine_beside_a_holder_fans_out_as_a_fresh_index_does(
-    temp_repo: Path, name: str, edited: str
-) -> None:
-    files, _holder, caller, _calls = BESIDE_A_HOLDER[name]
-    root = temp_repo / "proj"
-    _materialise(root, files)
-    store = _index(root, _engine_updater)
-
-    _sync_after_editing(store, root, files, edited, _engine_updater)
-
-    assert _edges_from(store, caller) == _without_holder(temp_repo, name)
-    synced, clean = _snapshot(store), _snapshot(_index(root, _engine_updater))
     assert synced == clean, _diff(synced, clean)
 
 

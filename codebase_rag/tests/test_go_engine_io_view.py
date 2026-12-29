@@ -1,23 +1,21 @@
-"""The I/O group's view of Go on the Rust engine against Python's.
+"""The I/O group's view of Go on the Rust engine.
 
 docs/reports/PHASE3_GO.md, section 10 (step 9). With the `io` capture group
-on, under a preview that puts Go on Rust, the engine walks Go's calls as it
-does with the group off, and lists each Go caller where Python's call pass
-would reach it: its node's span, its local variable types, its positional
+on, the engine walks Go's calls as it does with the group off, and lists
+each Go caller: its node's span, its local variable types, its positional
 parameter slots and the callee of each call under it. Python's I/O access,
 RPC exposure and flow walks run on those callers (`engine_io_view.py`), the
-flow walk's `resolve_function_call` answered for a Go call from the
-engine's table, and Python's call pass walks no Go file and reads nothing of
-Go back from the graph. These tests index the same repository with Go on
-Python and on the engine, every capture group on, and compare the project
-index hand-offs and the stored graphs line for line: reads and writes
-through the standard library and through handles, flows through helpers,
-returns, parameters (variadic and unnamed ones too), methods, closures and
-module-scope values, connect-go clients and servers, call-registered
-routes, a sync after an edit, and every Go snippet the tests write, on one
-thread, two and every core. Under the preview py-tree-sitter reads Go with
+flow walk's `resolve_function_call` answered for a Go call from the engine's
+table. `IO_CORNERS` holds reads and writes through the standard library and
+through handles, flows through helpers, returns, parameters (variadic and
+unnamed ones too), methods, closures and module-scope values, connect-go
+clients and servers and call-registered routes, and
+`test_go_engine_recorded.py` holds cgr to the index and the graph recorded
+for each. These tests check what the corners decide, a sync and a re-ingest
+after an edit against a fresh index, one thread, two and every core, and
+that the walks read Go from the engine alone. py-tree-sitter reads Go with
 the grammar the extension compiles, as the engine does, and the RPC pass
-reads Go's trees without Go's analysis.
+reads Go's trees without the engine's analysis.
 """
 
 from __future__ import annotations
@@ -31,14 +29,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
-from tree_sitter import Language, Node
+from tree_sitter import Node
 
 from codebase_rag import constants as cs
 from codebase_rag import (
     engine_frame,
     go_engine,
     graph_updater,
-    index_engine,
     parser_loader,
 )
 from codebase_rag.capture import ALL_ENABLED
@@ -49,19 +46,16 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.call_resolver import CallResolver
 from codebase_rag.tests import test_go_engine_incremental as incremental
-from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_index import _write
 from codebase_rag.tests.test_go_engine_interfaces import (
     Indexed,
-    _assert_same,
-    _both,
 )
 from codebase_rag.types_defs import GoCaller, GoCallParts
 from evals.cgr_graph import _StatefulIngestor
 
 L = cs.SupportedLanguage
 _RPC_EXPOSURE = Path(__file__).resolve().parents[1] / "parsers" / "rpc_exposure.py"
-_GO_ANALYSIS = "codebase_rag.parsers.go"
+_GO_ANALYSIS = "go_engine"
 _IO_RELATIONSHIPS = tuple(
     f"\t{rel}\t" for rel in cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.IO]
 )
@@ -283,9 +277,8 @@ def _every_group_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class Calls:
     """The call passes the engine's runs handed back, by the run's
-    unresolved-references map: a run that never asked would compare Python
-    with itself, and `--engine-mode both` indexes a compared repository
-    twice more, with updaters of its own."""
+    unresolved-references map: `--engine-mode both` indexes a compared
+    repository twice more, with updaters of its own."""
 
     def __init__(self) -> None:
         self.made: list[tuple[dict[str, set[str]], GoCallParts]] = []
@@ -333,25 +326,25 @@ def _flows_through(lines: list[str], written: str, through: str) -> bool:
     )
 
 
-@pytest.mark.usefixtures("go_previewed")
-class TestTheIoGroupsViewIsPythons:
+class TestTheIoGroupsView:
     @pytest.mark.parametrize("corner", sorted(IO_CORNERS))
-    def test_on_each_corner(self, corner: str, tmp_path: Path, called: Calls) -> None:
+    def test_each_corner_exercises_the_group(
+        self, corner: str, tmp_path: Path, called: Calls
+    ) -> None:
+        # The recorded answers hold each corner's lines.
         repo = _write(tmp_path / "repo", IO_CORNERS[corner])
 
-        python, rust = _both(repo, tmp_path)
+        rust = Indexed(repo, tmp_path / "rust")
 
         assert called.callers(rust.updater)
-        # The corner must keep exercising the group.
-        assert _io_lines(python.graph)
-        _assert_same(python, rust)
+        assert _io_lines(rust.graph)
 
-    def test_a_held_name_is_listed_and_keyed_as_pythons_call_pass_names_it(
+    def test_a_held_name_is_listed_and_keyed_as_the_call_pass_names_it(
         self, tmp_path: Path, called: Calls
     ) -> None:
         repo = _write(tmp_path / "repo", IO_CORNERS["held_names"])
 
-        python, rust = _both(repo, tmp_path)
+        rust = Indexed(repo, tmp_path / "rust")
 
         listed = {
             caller.qualified_name: {
@@ -363,15 +356,12 @@ class TestTheIoGroupsViewIsPythons:
         assert listed["demo.Core.Util.Use"] >= {(cs.NodeLabel.CLASS, _HELD_CLASS)}
         assert listed["demo.Core.x.Other"] >= {(cs.NodeLabel.FUNCTION, _HELD_FUNCTION)}
         # The writer's edge, and the value `Other` hands it, are keyed by
-        # the name Python's call pass gives `Helper`.
-        held = [
-            line for line in _io_lines(python.graph) if f'"{_HELD_FUNCTION}"' in line
-        ]
+        # the name the call pass gives `Helper`.
+        held = [line for line in _io_lines(rust.graph) if f'"{_HELD_FUNCTION}"' in line]
         assert {line.split("\t")[1] for line in held} == {
             cs.RelationshipType.WRITES_TO,
             cs.RelationshipType.FLOWS_TO,
-        }, _io_lines(python.graph)
-        _assert_same(python, rust)
+        }, _io_lines(rust.graph)
 
     @pytest.mark.parametrize("corner", sorted(_HELD_CORNERS))
     def test_a_go_call_of_a_held_name_flows_into_gos_own_first_definition(
@@ -384,13 +374,11 @@ class TestTheIoGroupsViewIsPythons:
         holder, own, written = _HELD_CORNERS[corner]
         repo = _write(tmp_path / "repo", IO_CORNERS[corner])
 
-        python, rust = _both(repo, tmp_path)
+        rust = Indexed(repo, tmp_path / "rust")
 
-        for indexed in (python, rust):
-            lines = _io_lines(indexed.graph)
-            assert not [line for line in lines if f'"{holder}"' in line], lines
-            assert _flows_through(lines, written, own), lines
-        _assert_same(python, rust)
+        lines = _io_lines(rust.graph)
+        assert not [line for line in lines if f'"{holder}"' in line], lines
+        assert _flows_through(lines, written, own), lines
 
     @pytest.mark.parametrize("how", ["sync", "reingest"])
     @pytest.mark.parametrize(("corner", "edited"), _EDITED_BESIDE_A_HOLDER)
@@ -402,48 +390,21 @@ class TestTheIoGroupsViewIsPythons:
         _holder, own, written = _HELD_CORNERS[corner]
         files = IO_CORNERS[corner]
         repo = incremental._repo(tmp_path / "repo", files)
-        python, rust = incremental._synced(repo, tmp_path)
+        rust = incremental.Synced(repo, tmp_path / "rust")
         comment = "# edited\n" if edited.endswith(cs.EXT_PY) else "// edited\n"
 
         incremental._write(repo, {edited: files[edited] + comment})
-        for synced in (python, rust):
-            if how == "sync":
-                synced.run()
-            else:
-                synced.reingest([edited], [])
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest([edited], [])
 
         assert _flows_through(_io_lines(rust.graph), written, own)
-        incremental._assert_engines_agree(python, rust)
         incremental._assert_fresh(rust, tmp_path / "fresh")
 
-    def test_on_every_go_snippet_the_tests_write(
+    def test_on_one_thread_two_and_every_core(
         self, tmp_path: Path, called: Calls
     ) -> None:
-        snippets = _go_snippets()
-        files = {
-            f"s{index:04d}/s.go": source.decode(cs.ENCODING_UTF8, errors="replace")
-            for index, source in enumerate(snippets)
-        }
-        repo = _write(tmp_path / "repo", files)
-
-        python, rust = _both(repo, tmp_path)
-
-        assert len(snippets) > 400
-        assert len(called.callers(rust.updater)) > 1000
-        assert len(_io_lines(python.graph)) > 50
-        _assert_same(python, rust)
-
-    @pytest.mark.parametrize("threads", [1, 2, 0])
-    def test_on_one_thread_two_and_every_core(
-        self,
-        threads: int,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        called: Calls,
-    ) -> None:
-        made = engine_frame.new_engine(threads)
-        assert made is not None, "the extension lacks the engine; rebuild the crate"
-        monkeypatch.setattr(engine_frame, "engine", lambda: made)
         files = {
             f"{corner}/{rel}": text
             for corner, corner_files in IO_CORNERS.items()
@@ -452,10 +413,19 @@ class TestTheIoGroupsViewIsPythons:
         }
         repo = _write(tmp_path / "repo", files)
 
-        python, rust = _both(repo, tmp_path)
+        indexed: list[Indexed] = []
+        for threads in (1, 2, 0):
+            made = engine_frame.new_engine(threads)
+            assert made is not None, "the extension lacks the engine; rebuild the crate"
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(engine_frame, "engine", lambda made=made: made)
+                indexed.append(Indexed(repo, tmp_path / f"t{threads}"))
 
-        assert called.callers(rust.updater)
-        _assert_same(python, rust)
+        one, *others = indexed
+        assert called.callers(one.updater)
+        for other in others:
+            assert other.index == one.index
+            assert other.graph == one.graph
 
     @pytest.mark.parametrize("how", ["sync", "reingest"])
     def test_after_an_edit(self, how: str, tmp_path: Path, called: Calls) -> None:
@@ -465,24 +435,28 @@ class TestTheIoGroupsViewIsPythons:
             for rel, text in IO_CORNERS[corner].items()
         }
         repo = incremental._repo(tmp_path / "repo", files)
-        python, rust = incremental._synced(repo, tmp_path)
+        rust = incremental.Synced(repo, tmp_path / "rust")
         edited = "flows_through_helpers/f/f.go"
 
         incremental._write(
             repo, {edited: files[edited].replace("API_KEY", "OTHER_KEY")}
         )
-        for synced in (python, rust):
-            if how == "sync":
-                synced.run()
-            else:
-                synced.reingest([edited], [])
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest([edited], [])
 
         assert called.callers(rust.held)
-        incremental._assert_engines_agree(python, rust)
         assert any("OTHER_KEY" in line for line in _io_lines(rust.graph))
+        # A re-ingest leaves the resource nothing reads any more to the next
+        # sync, which takes it away.
+        unread = 'N\tResource\t"resource::ENV::API_KEY"\t'
+        left = [line for line in rust.graph if line.startswith(unread)]
+        assert len(left) == (how == "reingest")
+        rust.graph = [line for line in rust.graph if line not in left]
+        incremental._assert_fresh(rust, tmp_path / "fresh")
 
 
-@pytest.mark.usefixtures("go_previewed")
 class TestTheRunReadsGoFromTheEngine:
     def test_pythons_call_pass_walks_no_go_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
@@ -497,10 +471,10 @@ class TestTheRunReadsGoFromTheEngine:
         monkeypatch.setattr(CallProcessor, "process_calls_in_file", counted)
         repo = _write(tmp_path / "repo", IO_CORNERS["flows_through_helpers"])
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         # This run's own walks: `--engine-mode both` indexes the repository
-        # twice more, once all on Python.
+        # twice more.
         processor = rust.updater.factory.call_processor
         assert [language for walker, language in walked if walker is processor] == []
         assert called.callers(rust.updater)
@@ -516,21 +490,21 @@ class TestTheRunReadsGoFromTheEngine:
             self: CallResolver, call_name: str, *args, **kwargs
         ) -> tuple[str, str] | None:
             found = real(self, call_name, *args, **kwargs)
-            if self.go_engine_callees is not None:
+            if self.go_engine_callees:
                 answered.append((self, call_name, found))
             return found
 
         monkeypatch.setattr(CallResolver, "resolve_function_call", watched)
         repo = _write(tmp_path / "repo", IO_CORNERS["flows_through_helpers"])
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         resolver = rust.updater.factory.call_processor._resolver
         found = {name: callee for held, name, callee in answered if held is resolver}
         assert found["pass"] == (cs.NodeLabel.FUNCTION, "demo.f.f.pass")
         assert found["write"] == (cs.NodeLabel.FUNCTION, "demo.f.f.write")
         # Nothing is left held once the walks are done.
-        assert resolver.go_engine_callees is None
+        assert not resolver.go_engine_callees
 
     def test_a_caller_the_engine_leaves_out_is_not_walked(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -568,7 +542,7 @@ class TestTheRunReadsGoFromTheEngine:
         monkeypatch.setattr(go_engine, "go_calls", without_run)
         repo = _write(tmp_path / "repo", IO_CORNERS["across_packages"])
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         assert not any("demo.p.p.Run" in line for line in _io_lines(rust.graph))
         assert any("demo.q.q.Write" in line for line in _io_lines(rust.graph))
@@ -599,7 +573,7 @@ class TestTheRunReadsGoFromTheEngine:
 
         with monkeypatch.context() as failing:
             failing.setattr(GraphUpdater, "_go_tree", unloadable)
-            rust = incremental.Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+            rust = incremental.Synced(repo, tmp_path / "rust")
         hashes = json.loads(
             (own_state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
         )
@@ -608,8 +582,7 @@ class TestTheRunReadsGoFromTheEngine:
 
         rust.run()
 
-        python = incremental.Synced(repo, tmp_path / "python", L.PYTHON)
-        incremental._assert_same(python.graph, rust.graph, "graph")
+        incremental._assert_fresh(rust, tmp_path / "fresh")
         assert _io_lines(rust.graph)
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX named pipes")
@@ -692,7 +665,7 @@ class TestTheRunReadsGoFromTheEngine:
 
         with monkeypatch.context() as racing:
             racing.setattr(GraphUpdater, "_walk_go_io_on_the_engine", edited_first)
-            rust = incremental.Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+            rust = incremental.Synced(repo, tmp_path / "rust")
         path.write_text(save, encoding=cs.ENCODING_UTF8)
         hashes = json.loads(
             (own_state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
@@ -701,8 +674,7 @@ class TestTheRunReadsGoFromTheEngine:
 
         rust.run()
 
-        python = incremental.Synced(repo, tmp_path / "python", L.PYTHON)
-        incremental._assert_same(python.graph, rust.graph, "graph")
+        incremental._assert_fresh(rust, tmp_path / "fresh")
         assert _io_lines(rust.graph)
 
     def test_a_caller_the_tree_holds_no_node_for_is_counted(
@@ -712,7 +684,7 @@ class TestTheRunReadsGoFromTheEngine:
         # caller's span: the walk says how many it missed, which marks the
         # file for the next sync.
         repo = _write(tmp_path / "repo", {"app/app.go": self._SAVE})
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
         callers = called.callers(rust.updater)
         assert callers
         parser = rust.updater.queries[L.GO][cs.KEY_PARSER]
@@ -739,12 +711,11 @@ class TestTheTrees:
         ):
             monkeypatch.setattr(parser_loader, name, {})
 
-    def test_under_the_preview_python_reads_go_with_the_crates_grammar(
+    def test_python_reads_go_with_the_crates_grammar(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         pytest.importorskip("tree_sitter_go")
         self._fresh_grammars(monkeypatch)
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
         _, queries = parser_loader.load_parsers()
 
         compiled = crate_language(L.GO)
@@ -752,38 +723,10 @@ class TestTheTrees:
         assert compiled is not None
         assert queries[L.GO][cs.QUERY_LANGUAGE] == compiled
 
-    def test_on_this_build_python_reads_go_with_the_crates_grammar(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # No preview: the engine lists Go since phase 3's step 10.
-        pytest.importorskip("tree_sitter_go")
-        self._fresh_grammars(monkeypatch)
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
-        _, queries = parser_loader.load_parsers()
-
-        compiled = crate_language(L.GO)
-
-        assert compiled is not None
-        assert queries[L.GO][cs.QUERY_LANGUAGE] == compiled
-
-    # On a build that lists no language, as every build before step 10.
-    @pytest.mark.usefixtures("engine_lists_nothing")
-    def test_without_it_python_reads_go_with_its_package(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        tree_sitter_go = pytest.importorskip("tree_sitter_go")
-        self._fresh_grammars(monkeypatch)
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
-        _, queries = parser_loader.load_parsers()
-
-        assert queries[L.GO][cs.QUERY_LANGUAGE] == Language(tree_sitter_go.language())
-        assert queries[L.GO][cs.QUERY_LANGUAGE] != crate_language(L.GO)
-
-    def test_the_preview_makes_no_grammar_of_a_missing_package(
+    def test_the_crate_makes_no_grammar_of_a_missing_package(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Whether Go is installed stays its package's until phase 5.
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
         monkeypatch.setattr(parser_loader, "_loader_cache", {})
         monkeypatch.setattr(parser_loader, "_try_import_language", lambda *_args: None)
 
@@ -797,5 +740,4 @@ def test_the_rpc_pass_reads_go_without_gos_analysis() -> None:
     ]
 
     assert imported
-    assert not [name for name in imported if name == "go" or name.startswith("go.")]
-    assert _GO_ANALYSIS not in _RPC_EXPOSURE.read_text(encoding=cs.ENCODING_UTF8)
+    assert not [name for name in imported if name.endswith(_GO_ANALYSIS)]

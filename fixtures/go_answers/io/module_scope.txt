@@ -1,0 +1,18 @@
+# cgr handoff index.txt 3
+definition	demo.g.g.Dump	{"label":"Function"}
+go_package	demo.g.g	{"clause":"g"}
+imports	demo.g.g	{"os":"os"}
+module	demo.g.g	{"language":"go","path":"g/g.go"}
+simple_name	Dump	["demo.g.g.Dump"]
+E	CONTAINS_MODULE	Folder	"<root>/g"	Module	"demo.g.g"	{}
+E	DEFINES	Module	"demo.g.g"	Function	"demo.g.g.Dump"	{}
+E	IMPORTS	Module	"demo.g.g"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	READS_FROM	Module	"demo.g.g"	Resource	"resource::ENV::HOME"	{}
+E	READS_FROM	Module	"demo.g.g"	Resource	"resource::FILE::config.yaml"	{}
+E	WRITES_TO	Function	"demo.g.g.Dump"	Resource	"resource::FILE::home.txt"	{}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Function	"demo.g.g.Dump"	{"absolute_path":"<root>/g/g.go","anchor_hash":"ah1:0497cca55c99dee7be5e772bc908b531334abcee02e6c28c956be43faa5dfab8","ast_branch_fingerprints":["31faab18b4f1caa0","77606332685500c3"],"ast_fingerprint":"f41c2d933fc9f1db","ast_fingerprint_nodes":14,"decorators":[],"end_line":11,"is_exported":true,"modifiers":["func"],"name":"Dump","name_start_col":5,"name_start_line":9,"param_types":[],"path":"g/g.go","positional_params":[],"start_col":0,"start_line":9}
+N	Module	"demo.g.g"	{"absolute_path":"<root>/g/g.go","flow_covered":true,"go_package":"g","name":"g.go","path":"g/g.go","unresolved_references":["Getenv","ReadFile","WriteFile"]}
+N	Resource	"resource::ENV::HOME"	{"kind":"ENV","name":"HOME"}
+N	Resource	"resource::FILE::config.yaml"	{"kind":"FILE","name":"config.yaml"}
+N	Resource	"resource::FILE::home.txt"	{"kind":"FILE","name":"home.txt"}

@@ -1,0 +1,36 @@
+# cgr handoff index.txt 3
+definition	demo.w.w.First	{"label":"Class"}
+definition	demo.w.w.First.Draw	{"label":"Method"}
+definition	demo.w.w.First.Solo	{"label":"Method"}
+definition	demo.w.w.Second	{"label":"Class"}
+definition	demo.w.w.Second.Draw	{"label":"Method"}
+definition	demo.w.w.use	{"label":"Function"}
+go_method	demo.w.w.First.Draw	{"file":"w/w.go","package":"w:w","params":[],"results":[]}
+go_method	demo.w.w.First.Solo	{"file":"w/w.go","package":"w:w","params":[],"results":[]}
+go_method	demo.w.w.Second.Draw	{"file":"w/w.go","package":"w:w","params":[],"results":[]}
+go_package	demo.w.w	{"clause":"w"}
+module	demo.w.w	{"language":"go","path":"w/w.go"}
+simple_name	Draw	["demo.w.w.First.Draw","demo.w.w.Second.Draw"]
+simple_name	First	["demo.w.w.First"]
+simple_name	Second	["demo.w.w.Second"]
+simple_name	Solo	["demo.w.w.First.Solo"]
+simple_name	use	["demo.w.w.use"]
+E	CALLS	Function	"demo.w.w.use"	Method	"demo.w.w.First.Draw"	{"arg_count":0,"candidates":2,"col":6,"end_col":12,"end_line":9,"heuristic_kind":"ranked","kwarg_names":[],"line":9,"resolution":"heuristic"}
+E	CALLS	Function	"demo.w.w.use"	Method	"demo.w.w.First.Solo"	{"arg_count":0,"candidates":1,"col":6,"end_col":12,"end_line":10,"heuristic_kind":"unique_name","kwarg_names":[],"line":10,"resolution":"heuristic"}
+E	CALLS	Function	"demo.w.w.use"	Method	"demo.w.w.First.Solo"	{"arg_count":0,"candidates":1,"col":6,"end_col":12,"end_line":8,"heuristic_kind":"unique_name","kwarg_names":[],"line":8,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Folder	"<root>/w"	Module	"demo.w.w"	{}
+E	DEFINES	Module	"demo.w.w"	Class	"demo.w.w.First"	{}
+E	DEFINES	Module	"demo.w.w"	Class	"demo.w.w.Second"	{}
+E	DEFINES	Module	"demo.w.w"	Function	"demo.w.w.use"	{}
+E	DEFINES_METHOD	Class	"demo.w.w.First"	Method	"demo.w.w.First.Draw"	{}
+E	DEFINES_METHOD	Class	"demo.w.w.First"	Method	"demo.w.w.First.Solo"	{}
+E	DEFINES_METHOD	Class	"demo.w.w.Second"	Method	"demo.w.w.Second.Draw"	{}
+E	HAS_PARAMETER	Function	"demo.w.w.use"	Parameter	"demo.w.w.use.0"	{"index":0}
+N	Class	"demo.w.w.First"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:0d3313f8b7cbde6bfef341212e0aa569bfd1fdb0a45fa51b0d95e5cb5cd1f75c","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"First","path":"w/w.go","start_col":5,"start_line":2}
+N	Class	"demo.w.w.Second"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:0336c3588e717e850c3c6920d531fa5e9d420a71edbb02ef304f2898e4c58616","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Second","path":"w/w.go","start_col":5,"start_line":5}
+N	Function	"demo.w.w.use"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:4ac452ad1c65c76a42708d63ee16f20d07114b29f99145b6184a54fcfa8e35eb","ast_branch_fingerprints":["2e44b42e7cef6da2","d70977ef6a2f5ea1"],"ast_fingerprint":"0a870a7dcfbabdc3","ast_fingerprint_nodes":20,"decorators":[],"end_line":11,"is_exported":false,"modifiers":["func"],"name":"use","name_start_col":5,"name_start_line":7,"param_types":["interface{}"],"path":"w/w.go","positional_params":["x"],"start_col":0,"start_line":7}
+N	Method	"demo.w.w.First.Draw"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:34d1b0b1c536930539468a0b2f4217b30f419458f113f31df9bd5ba3c30fed5e","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Draw","name_start_col":13,"name_start_line":4,"param_types":[],"path":"w/w.go","positional_params":[],"start_col":0,"start_line":4}
+N	Method	"demo.w.w.First.Solo"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:a5a43e92c91a74cc35b0ea711c6bbfccd1bbb2de4a378ad95589ed9b2458f41f","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Solo","name_start_col":13,"name_start_line":3,"param_types":[],"path":"w/w.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.w.w.Second.Draw"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:c9b8e8e7b11145f07a93fe840fde08e01eb5eda6174c2bdfcf5f177bf8ab3d9f","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Draw","name_start_col":14,"name_start_line":6,"param_types":[],"path":"w/w.go","positional_params":[],"start_col":0,"start_line":6}
+N	Module	"demo.w.w"	{"absolute_path":"<root>/w/w.go","flow_covered":true,"go_package":"w","name":"w.go","path":"w/w.go","unresolved_references":[]}
+N	Parameter	"demo.w.w.use.0"	{"absolute_path":"<root>/w/w.go","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"w/w.go","start_col":9,"start_line":7,"type_name":"interface{}"}

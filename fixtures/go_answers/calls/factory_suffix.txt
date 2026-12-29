@@ -1,0 +1,62 @@
+# cgr handoff index.txt 3
+definition	demo.q.f.Factory	{"label":"Function"}
+definition	demo.q.f.T	{"label":"Class"}
+definition	demo.q.f.T.Run	{"label":"Method"}
+definition	demo.q.f.W	{"label":"Class"}
+definition	demo.q.f.W.Factory	{"label":"Method"}
+definition	demo.q.f.W.Run	{"label":"Method"}
+definition	demo.q.sub.f.Factory	{"label":"Function"}
+definition	demo.q.sub.f.V	{"label":"Class"}
+definition	demo.q.sub.f.V.Run	{"label":"Method"}
+definition	demo.q.use.Use	{"label":"Function"}
+go_method	demo.q.f.T.Run	{"file":"q/f.go","package":"q:q","params":[],"results":[]}
+go_method	demo.q.f.W.Factory	{"file":"q/f.go","package":"q:q","params":[],"results":["*W"]}
+go_method	demo.q.f.W.Run	{"file":"q/f.go","package":"q:q","params":[],"results":[]}
+go_method	demo.q.sub.f.V.Run	{"file":"q/sub/f.go","package":"q/sub:sub","params":[],"results":[]}
+go_package	demo.q.f	{"clause":"q"}
+go_package	demo.q.sub.f	{"clause":"sub"}
+go_package	demo.q.use	{"clause":"q"}
+go_return_type	demo.q.f.Factory	{"type":"T"}
+go_return_type	demo.q.sub.f.Factory	{"type":"V"}
+module	demo.q.f	{"language":"go","path":"q/f.go"}
+module	demo.q.sub.f	{"language":"go","path":"q/sub/f.go"}
+module	demo.q.use	{"language":"go","path":"q/use.go"}
+simple_name	Factory	["demo.q.f.Factory","demo.q.f.W.Factory","demo.q.sub.f.Factory"]
+simple_name	Run	["demo.q.f.T.Run","demo.q.f.W.Run","demo.q.sub.f.V.Run"]
+simple_name	T	["demo.q.f.T"]
+simple_name	Use	["demo.q.use.Use"]
+simple_name	V	["demo.q.sub.f.V"]
+simple_name	W	["demo.q.f.W"]
+E	CALLS	Function	"demo.q.use.Use"	Function	"demo.q.f.Factory"	{"arg_count":0,"col":1,"end_col":10,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.q.use.Use"	Method	"demo.q.f.T.Run"	{"arg_count":0,"col":11,"end_col":16,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/q"	Module	"demo.q.f"	{}
+E	CONTAINS_MODULE	Folder	"<root>/q"	Module	"demo.q.use"	{}
+E	CONTAINS_MODULE	Folder	"<root>/q/sub"	Module	"demo.q.sub.f"	{}
+E	DEFINES	Module	"demo.q.f"	Class	"demo.q.f.T"	{}
+E	DEFINES	Module	"demo.q.f"	Class	"demo.q.f.W"	{}
+E	DEFINES	Module	"demo.q.f"	Function	"demo.q.f.Factory"	{}
+E	DEFINES	Module	"demo.q.sub.f"	Class	"demo.q.sub.f.V"	{}
+E	DEFINES	Module	"demo.q.sub.f"	Function	"demo.q.sub.f.Factory"	{}
+E	DEFINES	Module	"demo.q.use"	Function	"demo.q.use.Use"	{}
+E	DEFINES_METHOD	Class	"demo.q.f.T"	Method	"demo.q.f.T.Run"	{}
+E	DEFINES_METHOD	Class	"demo.q.f.W"	Method	"demo.q.f.W.Factory"	{}
+E	DEFINES_METHOD	Class	"demo.q.f.W"	Method	"demo.q.f.W.Run"	{}
+E	DEFINES_METHOD	Class	"demo.q.sub.f.V"	Method	"demo.q.sub.f.V.Run"	{}
+E	INSTANTIATES	Function	"demo.q.f.Factory"	Class	"demo.q.f.T"	{"col":28,"end_col":31,"end_line":7,"line":7,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.q.sub.f.Factory"	Class	"demo.q.sub.f.V"	{"col":28,"end_col":31,"end_line":7,"line":7,"resolution":"exact"}
+E	RETURNS	Function	"demo.q.f.Factory"	Class	"demo.q.f.T"	{"col":16,"end_col":17,"end_line":7,"line":7}
+E	RETURNS	Function	"demo.q.sub.f.Factory"	Class	"demo.q.sub.f.V"	{"col":16,"end_col":17,"end_line":7,"line":7}
+E	RETURNS	Method	"demo.q.f.W.Factory"	Class	"demo.q.f.W"	{"col":23,"end_col":24,"end_line":13,"line":13}
+N	Class	"demo.q.f.T"	{"absolute_path":"<root>/q/f.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T","path":"q/f.go","start_col":5,"start_line":3}
+N	Class	"demo.q.f.W"	{"absolute_path":"<root>/q/f.go","anchor_hash":"ah1:d97d0987f99c3afefea3c744b95e428374d22940a98a891c5103fc108fa31c62","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"W","path":"q/f.go","start_col":5,"start_line":9}
+N	Class	"demo.q.sub.f.V"	{"absolute_path":"<root>/q/sub/f.go","anchor_hash":"ah1:606b432fdf48022fc529278a39c7a90de9b9991830cafb18db83a93b583eb34f","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"V","path":"q/sub/f.go","start_col":5,"start_line":3}
+N	Function	"demo.q.f.Factory"	{"absolute_path":"<root>/q/f.go","anchor_hash":"ah1:8063b42ad383c80926a9a0290c1ed96c1b443a227706fc8c3de62363bac5ea8d","ast_branch_fingerprints":["0fc3fc5174a62965","132f70359ce512bc"],"ast_fingerprint":"79c877c43795f875","ast_fingerprint_nodes":8,"chain_return_type":"T","decorators":[],"end_line":7,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"Factory","name_start_col":5,"name_start_line":7,"param_types":[],"path":"q/f.go","positional_params":[],"return_type":"*T","start_col":0,"start_line":7}
+N	Function	"demo.q.sub.f.Factory"	{"absolute_path":"<root>/q/sub/f.go","anchor_hash":"ah1:96d3165a9fb246bf80f8d470115ad2141e5b7119f410ef8a8f1f188a84db8fa9","ast_branch_fingerprints":["0fc3fc5174a62965","132f70359ce512bc"],"ast_fingerprint":"79c877c43795f875","ast_fingerprint_nodes":8,"chain_return_type":"V","decorators":[],"end_line":7,"first_return_type":"V","is_exported":true,"modifiers":["func"],"name":"Factory","name_start_col":5,"name_start_line":7,"param_types":[],"path":"q/sub/f.go","positional_params":[],"return_type":"*V","start_col":0,"start_line":7}
+N	Function	"demo.q.use.Use"	{"absolute_path":"<root>/q/use.go","anchor_hash":"ah1:b243e713aec372c513e0ee3377d0723b88568fc4db0588d2e9083d2a031ef961","ast_branch_fingerprints":["9f9fe885db53d306","a93db67b22030827"],"ast_fingerprint":"0d3f79f106e63d0f","ast_fingerprint_nodes":10,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":3,"param_types":[],"path":"q/use.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.q.f.T.Run"	{"absolute_path":"<root>/q/f.go","anchor_hash":"ah1:3c11ce8f15ece5e54302f1589dced905351e45311c6f75bd80dedd8ac76bb5f3","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":12,"name_start_line":5,"param_types":[],"path":"q/f.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.q.f.W.Factory"	{"absolute_path":"<root>/q/f.go","anchor_hash":"ah1:c06e15f63e1f60c24f8e9bc84291c174a102ff98cb89940958e275dc1800b76a","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"W","decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Factory","name_start_col":12,"name_start_line":13,"param_types":[],"path":"q/f.go","positional_params":[],"return_type":"*W","start_col":0,"start_line":13}
+N	Method	"demo.q.f.W.Run"	{"absolute_path":"<root>/q/f.go","anchor_hash":"ah1:c8e9403f406e37afd8ac42ba9995a986b92ff701b6aba85e4c06c0ccc48097d6","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":12,"name_start_line":11,"param_types":[],"path":"q/f.go","positional_params":[],"start_col":0,"start_line":11}
+N	Method	"demo.q.sub.f.V.Run"	{"absolute_path":"<root>/q/sub/f.go","anchor_hash":"ah1:04a5db708f3d66ad40bc40ff958c99576d669e145a84095a61195c48c278b6d2","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":12,"name_start_line":5,"param_types":[],"path":"q/sub/f.go","positional_params":[],"start_col":0,"start_line":5}
+N	Module	"demo.q.f"	{"absolute_path":"<root>/q/f.go","flow_covered":true,"go_package":"q","name":"f.go","path":"q/f.go","unresolved_references":[]}
+N	Module	"demo.q.sub.f"	{"absolute_path":"<root>/q/sub/f.go","flow_covered":true,"go_package":"sub","name":"f.go","path":"q/sub/f.go","unresolved_references":[]}
+N	Module	"demo.q.use"	{"absolute_path":"<root>/q/use.go","flow_covered":true,"go_package":"q","name":"use.go","path":"q/use.go","unresolved_references":[]}

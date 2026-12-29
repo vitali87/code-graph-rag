@@ -1,0 +1,9 @@
+# cgr handoff index.txt 3
+definition	demo.m.m.F	{"label":"Function"}
+go_package	demo.m.m	{"clause":"m"}
+module	demo.m.m	{"language":"go","path":"m/m.go"}
+simple_name	F	["demo.m.m.F"]
+E	CONTAINS_MODULE	Folder	"<root>/m"	Module	"demo.m.m"	{}
+E	DEFINES	Module	"demo.m.m"	Function	"demo.m.m.F"	{}
+N	Function	"demo.m.m.F"	{"absolute_path":"<root>/m/m.go","anchor_hash":"ah1:199f374adb6adbc625431c58b2a7cd79c1d901b605cac99da0d9920a2e32b820","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"docstring":"F","end_line":6,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":6,"param_types":[],"path":"m/m.go","positional_params":[],"start_col":0,"start_line":6}
+N	Module	"demo.m.m"	{"absolute_path":"<root>/m/m.go","flow_covered":true,"go_package":"m","name":"m.go","path":"m/m.go","unresolved_references":[]}

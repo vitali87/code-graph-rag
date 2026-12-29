@@ -1,0 +1,9 @@
+# cgr handoff index.txt 3
+definition	demo.b.b.F	{"label":"Function"}
+go_package	demo.b.b	{"clause":"b"}
+module	demo.b.b	{"language":"go","path":"b/b.go"}
+simple_name	F	["demo.b.b.F"]
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.b"	{}
+E	DEFINES	Module	"demo.b.b"	Function	"demo.b.b.F"	{}
+N	Function	"demo.b.b.F"	{"absolute_path":"<root>/b/b.go","anchor_hash":"ah1:199f374adb6adbc625431c58b2a7cd79c1d901b605cac99da0d9920a2e32b820","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":5,"param_types":[],"path":"b/b.go","positional_params":[],"start_col":0,"start_line":5}
+N	Module	"demo.b.b"	{"absolute_path":"<root>/b/b.go","flow_covered":true,"go_package":"b","name":"b.go","path":"b/b.go","unresolved_references":[]}

@@ -1,0 +1,48 @@
+# cgr handoff index.txt 3
+definition	demo.c.c.All	{"label":"Function"}
+definition	demo.c.c.positive	{"label":"Function"}
+definition	demo.d.d.Base	{"label":"Function"}
+definition	demo.it.it.Every	{"label":"Function"}
+go_package	demo.c.c	{"clause":"c"}
+go_package	demo.d.d	{"clause":"d"}
+go_package	demo.it.it	{"clause":"it"}
+go_return_type	demo.c.c.All	{"type":"bool"}
+go_return_type	demo.c.c.positive	{"type":"bool"}
+go_return_type	demo.d.d.Base	{"type":"int"}
+go_return_type	demo.it.it.Every	{"type":"bool"}
+imports	demo.c.c	{"d":"demo.d","it":"demo.it"}
+module	demo.c.c	{"language":"go","path":"c/c.go"}
+module	demo.d.d	{"language":"go","path":"d/d.go"}
+module	demo.it.it	{"language":"go","path":"it/it.go"}
+simple_name	All	["demo.c.c.All"]
+simple_name	Base	["demo.d.d.Base"]
+simple_name	Every	["demo.it.it.Every"]
+simple_name	positive	["demo.c.c.positive"]
+E	CALLS	Function	"demo.c.c.All"	Function	"demo.it.it.Every"	{"arg_count":2,"col":36,"end_col":55,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.c.c.positive"	Function	"demo.d.d.Base"	{"arg_count":0,"col":41,"end_col":47,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Function	"demo.it.it.Every"	Function	"demo.c.c.positive"	{"col":6,"end_col":13,"end_line":5,"line":5,"resolution":"exact","via_param":"pred"}
+E	CONTAINS_MODULE	Folder	"<root>/c"	Module	"demo.c.c"	{}
+E	CONTAINS_MODULE	Folder	"<root>/d"	Module	"demo.d.d"	{}
+E	CONTAINS_MODULE	Folder	"<root>/it"	Module	"demo.it.it"	{}
+E	DEFINES	Module	"demo.c.c"	Function	"demo.c.c.All"	{}
+E	DEFINES	Module	"demo.c.c"	Function	"demo.c.c.positive"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.Base"	{}
+E	DEFINES	Module	"demo.it.it"	Function	"demo.it.it.Every"	{}
+E	HAS_PARAMETER	Function	"demo.c.c.All"	Parameter	"demo.c.c.All.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.c.c.positive"	Parameter	"demo.c.c.positive.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.it.it.Every"	Parameter	"demo.it.it.Every.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.it.it.Every"	Parameter	"demo.it.it.Every.1"	{"index":1}
+E	IMPORTS	Module	"demo.c.c"	Module	"demo.d.d"	{"alias":"d","col":1,"end_col":18,"end_line":4,"line":4}
+E	IMPORTS	Module	"demo.c.c"	Module	"demo.it.it"	{"alias":"it","col":1,"end_col":19,"end_line":5,"line":5}
+E	REFERENCES	Function	"demo.c.c.All"	Function	"demo.c.c.positive"	{"col":46,"end_col":54,"end_line":10,"line":10,"resolution":"exact"}
+N	Function	"demo.c.c.All"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:473109bca41191419d9fddd94abf37cc42431297746232ff727832472614c95f","ast_branch_fingerprints":["5a754a140a80c845","bf0d3946c2e29a5b"],"ast_fingerprint":"3ff05db5a4249a16","ast_fingerprint_nodes":12,"chain_return_type":"bool","decorators":[],"end_line":10,"first_return_type":"bool","is_exported":true,"modifiers":["func"],"name":"All","name_start_col":5,"name_start_line":10,"param_types":["[]int"],"path":"c/c.go","positional_params":["xs"],"return_type":"bool","start_col":0,"start_line":10}
+N	Function	"demo.c.c.positive"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:8b040f5cfe79335b68ec02caf9a63179e98b0e0f9a0382a126e5763377094b38","ast_branch_fingerprints":["0b01f5565826fc24","f819c9e1f2b35bfb"],"ast_fingerprint":"3decdde417adb0ce","ast_fingerprint_nodes":13,"chain_return_type":"bool","decorators":[],"end_line":8,"first_return_type":"bool","is_exported":false,"modifiers":["func"],"name":"positive","name_start_col":5,"name_start_line":8,"param_types":["int"],"path":"c/c.go","positional_params":["x"],"return_type":"bool","start_col":0,"start_line":8}
+N	Function	"demo.d.d.Base"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:ed57bb43578288681eab157dfb1bd5c2bc9b315a227b2c37cebca0be25ed0e0b","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Base","name_start_col":5,"name_start_line":3,"param_types":[],"path":"d/d.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Function	"demo.it.it.Every"	{"absolute_path":"<root>/it/it.go","anchor_hash":"ah1:429fb080547ab18d2abe5b02287ec5348a1408192a0c346e4a5960fb6327b785","ast_branch_fingerprints":["5f280af13dbe6713","6eaa18a10c483c8a","76107ff9d6b8185e","cf45794466929a14","d410fad3a76c2d42"],"ast_fingerprint":"e315efac77b2872f","ast_fingerprint_nodes":31,"chain_return_type":"bool","decorators":[],"end_line":10,"first_return_type":"bool","is_exported":true,"modifiers":["func"],"name":"Every","name_start_col":5,"name_start_line":3,"param_types":["[]int","func(int) bool"],"path":"it/it.go","positional_params":["xs","pred"],"return_type":"bool","start_col":0,"start_line":3}
+N	Module	"demo.c.c"	{"absolute_path":"<root>/c/c.go","flow_covered":true,"go_package":"c","name":"c.go","path":"c/c.go","unresolved_references":[]}
+N	Module	"demo.d.d"	{"absolute_path":"<root>/d/d.go","flow_covered":true,"go_package":"d","name":"d.go","path":"d/d.go","unresolved_references":[]}
+N	Module	"demo.it.it"	{"absolute_path":"<root>/it/it.go","flow_covered":true,"go_package":"it","name":"it.go","path":"it/it.go","unresolved_references":["pred"]}
+N	Parameter	"demo.c.c.All.0"	{"absolute_path":"<root>/c/c.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"c/c.go","start_col":9,"start_line":10,"type_name":"[]int"}
+N	Parameter	"demo.c.c.positive.0"	{"absolute_path":"<root>/c/c.go","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"c/c.go","start_col":14,"start_line":8,"type_name":"int"}
+N	Parameter	"demo.it.it.Every.0"	{"absolute_path":"<root>/it/it.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"it/it.go","start_col":11,"start_line":3,"type_name":"[]int"}
+N	Parameter	"demo.it.it.Every.1"	{"absolute_path":"<root>/it/it.go","has_default":false,"index":1,"is_variadic":false,"name":"pred","path":"it/it.go","start_col":21,"start_line":3,"type_name":"func(int) bool"}

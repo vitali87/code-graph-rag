@@ -1,0 +1,89 @@
+# cgr handoff index.txt 3
+definition	demo.a.a.Item	{"label":"Class"}
+definition	demo.a.a.Item.Add	{"label":"Method"}
+definition	demo.b.b.Item	{"label":"Class"}
+definition	demo.b.b.Item.Add	{"label":"Method"}
+definition	demo.f.f.Factory	{"label":"Class"}
+definition	demo.f.f.Factory.Make	{"label":"Method"}
+definition	demo.f.f.Factory.Make@6	{"label":"Method"}
+definition	demo.f.f.Factory.Split	{"label":"Method"}
+definition	demo.f.f.Factory.Split@7	{"label":"Method"}
+definition	demo.f.f.same	{"label":"Function"}
+definition	demo.f.f.split	{"label":"Function"}
+go_build	f/make_linux.go	{"constraint":"linux"}
+go_build	f/make_windows.go	{"constraint":"windows"}
+go_method	demo.a.a.Item.Add	{"file":"a/a.go","package":"a:a","params":[],"results":[]}
+go_method	demo.b.b.Item.Add	{"file":"b/b.go","package":"b:b","params":[],"results":[]}
+go_method	demo.f.f.Factory.Make	{"file":"f/make_linux.go","package":"f:f","params":[],"results":["*model.Item"]}
+go_method	demo.f.f.Factory.Make@6	{"file":"f/make_windows.go","package":"f:f","params":[],"results":["*other.Item"]}
+go_method	demo.f.f.Factory.Split	{"file":"f/make_linux.go","package":"f:f","params":[],"results":["*model.Item"]}
+go_method	demo.f.f.Factory.Split@7	{"file":"f/make_windows.go","package":"f:f","params":[],"results":["*model.Item"]}
+go_package	demo.a.a	{"clause":"a"}
+go_package	demo.b.b	{"clause":"b"}
+go_package	demo.f.f	{"clause":"f"}
+go_package	demo.f.make_linux	{"clause":"f"}
+go_package	demo.f.make_windows	{"clause":"f"}
+imports	demo.f.make_linux	{"model":"demo.a"}
+imports	demo.f.make_windows	{"model":"demo.b","other":"demo.a"}
+module	demo.a.a	{"language":"go","path":"a/a.go"}
+module	demo.b.b	{"language":"go","path":"b/b.go"}
+module	demo.f.f	{"language":"go","path":"f/f.go"}
+module	demo.f.make_linux	{"language":"go","path":"f/make_linux.go"}
+module	demo.f.make_windows	{"language":"go","path":"f/make_windows.go"}
+simple_name	Add	["demo.a.a.Item.Add","demo.b.b.Item.Add"]
+simple_name	Factory	["demo.f.f.Factory"]
+simple_name	Item	["demo.a.a.Item","demo.b.b.Item"]
+simple_name	Make	["demo.f.f.Factory.Make","demo.f.f.Factory.Make@6"]
+simple_name	Make@6	["demo.f.f.Factory.Make@6"]
+simple_name	Split	["demo.f.f.Factory.Split","demo.f.f.Factory.Split@7"]
+simple_name	Split@7	["demo.f.f.Factory.Split@7"]
+simple_name	same	["demo.f.f.same"]
+simple_name	split	["demo.f.f.split"]
+E	ACCEPTS	Function	"demo.f.f.same"	Class	"demo.f.f.Factory"	{"col":12,"end_col":19,"end_line":3,"line":3}
+E	ACCEPTS	Function	"demo.f.f.split"	Class	"demo.f.f.Factory"	{"col":13,"end_col":20,"end_line":4,"line":4}
+E	CALLS	Function	"demo.f.f.same"	Method	"demo.a.a.Item.Add"	{"arg_count":0,"col":40,"end_col":45,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.f.f.same"	Method	"demo.f.f.Factory.Make"	{"arg_count":0,"col":30,"end_col":36,"end_line":3,"heuristic_kind":"build_variant","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CALLS	Function	"demo.f.f.same"	Method	"demo.f.f.Factory.Make@6"	{"arg_count":0,"col":30,"end_col":36,"end_line":3,"heuristic_kind":"build_variant","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CALLS	Function	"demo.f.f.split"	Method	"demo.f.f.Factory.Split"	{"arg_count":0,"col":31,"end_col":38,"end_line":4,"heuristic_kind":"build_variant","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CALLS	Function	"demo.f.f.split"	Method	"demo.f.f.Factory.Split@7"	{"arg_count":0,"col":31,"end_col":38,"end_line":4,"heuristic_kind":"build_variant","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/f"	Module	"demo.f.f"	{}
+E	CONTAINS_MODULE	Folder	"<root>/f"	Module	"demo.f.make_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/f"	Module	"demo.f.make_windows"	{}
+E	DEFINES	Module	"demo.a.a"	Class	"demo.a.a.Item"	{}
+E	DEFINES	Module	"demo.b.b"	Class	"demo.b.b.Item"	{}
+E	DEFINES	Module	"demo.f.f"	Class	"demo.f.f.Factory"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.same"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.split"	{}
+E	DEFINES_METHOD	Class	"demo.a.a.Item"	Method	"demo.a.a.Item.Add"	{}
+E	DEFINES_METHOD	Class	"demo.b.b.Item"	Method	"demo.b.b.Item.Add"	{}
+E	DEFINES_METHOD	Class	"demo.f.f.Factory"	Method	"demo.f.f.Factory.Make"	{}
+E	DEFINES_METHOD	Class	"demo.f.f.Factory"	Method	"demo.f.f.Factory.Make@6"	{}
+E	DEFINES_METHOD	Class	"demo.f.f.Factory"	Method	"demo.f.f.Factory.Split"	{}
+E	DEFINES_METHOD	Class	"demo.f.f.Factory"	Method	"demo.f.f.Factory.Split@7"	{}
+E	HAS_PARAMETER	Function	"demo.f.f.same"	Parameter	"demo.f.f.same.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.f.f.split"	Parameter	"demo.f.f.split.0"	{"index":0}
+E	IMPORTS	Module	"demo.f.make_linux"	Module	"demo.a.a"	{"alias":"model","col":7,"end_col":21,"end_line":2,"line":2}
+E	IMPORTS	Module	"demo.f.make_windows"	Module	"demo.a.a"	{"alias":"other","col":4,"end_col":18,"end_line":3,"line":3}
+E	IMPORTS	Module	"demo.f.make_windows"	Module	"demo.b.b"	{"alias":"model","col":4,"end_col":18,"end_line":4,"line":4}
+E	OF_TYPE	Parameter	"demo.f.f.same.0"	Class	"demo.f.f.Factory"	{}
+E	OF_TYPE	Parameter	"demo.f.f.split.0"	Class	"demo.f.f.Factory"	{}
+N	Class	"demo.a.a.Item"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:b715b7d8e577dcf437af3ec21702278855cff8af49d1acf68fbb1e48c41a132c","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Item","path":"a/a.go","start_col":5,"start_line":2}
+N	Class	"demo.b.b.Item"	{"absolute_path":"<root>/b/b.go","anchor_hash":"ah1:b715b7d8e577dcf437af3ec21702278855cff8af49d1acf68fbb1e48c41a132c","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Item","path":"b/b.go","start_col":5,"start_line":2}
+N	Class	"demo.f.f.Factory"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:fae808b77e82c5d6a73393bc20b25fddd3257e602005146a7866188d8697972a","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Factory","path":"f/f.go","start_col":5,"start_line":2}
+N	Function	"demo.f.f.same"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:09d14aa4a2ebe1c02adc4b69641894b2d4b1176b473561905e0e4ad1a03467ea","ast_branch_fingerprints":["056839f73f55b3ae","2e44b42e7cef6da2","49c15ff72cf93c0e"],"ast_fingerprint":"096e1ef001453d6e","ast_fingerprint_nodes":18,"decorators":[],"end_line":3,"is_exported":false,"modifiers":["func"],"name":"same","name_start_col":5,"name_start_line":3,"param_types":["Factory"],"path":"f/f.go","positional_params":["f"],"start_col":0,"start_line":3}
+N	Function	"demo.f.f.split"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:f3e0b39ac2f40551e05bde96733e5b73c249b5e31620d97448504eb60d92dfc5","ast_branch_fingerprints":["056839f73f55b3ae","2e44b42e7cef6da2","49c15ff72cf93c0e"],"ast_fingerprint":"096e1ef001453d6e","ast_fingerprint_nodes":18,"decorators":[],"end_line":4,"is_exported":false,"modifiers":["func"],"name":"split","name_start_col":5,"name_start_line":4,"param_types":["Factory"],"path":"f/f.go","positional_params":["f"],"start_col":0,"start_line":4}
+N	Method	"demo.a.a.Item.Add"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:a893a781def8674a0dbab7e2f3311d8500ac7b2d06de964c83b778ff0c14392e","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Add","name_start_col":13,"name_start_line":3,"param_types":[],"path":"a/a.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.b.b.Item.Add"	{"absolute_path":"<root>/b/b.go","anchor_hash":"ah1:a893a781def8674a0dbab7e2f3311d8500ac7b2d06de964c83b778ff0c14392e","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Add","name_start_col":13,"name_start_line":3,"param_types":[],"path":"b/b.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.f.f.Factory.Make"	{"absolute_path":"<root>/f/make_linux.go","anchor_hash":"ah1:78b6ba491d08e6a1a63d4f1f77f0cad36a64fd4efc4cd0db825302f1ced9805a","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"model.Item","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Make","name_start_col":15,"name_start_line":3,"param_types":[],"path":"f/make_linux.go","positional_params":[],"return_type":"*model.Item","start_col":0,"start_line":3}
+N	Method	"demo.f.f.Factory.Make@6"	{"absolute_path":"<root>/f/make_windows.go","anchor_hash":"ah1:d1af2615d4e4fee11b104943806d713cfc7857267e4f8a938cd6588e2263c169","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"other.Item","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Make","name_start_col":15,"name_start_line":6,"param_types":[],"path":"f/make_windows.go","positional_params":[],"return_type":"*other.Item","start_col":0,"start_line":6}
+N	Method	"demo.f.f.Factory.Split"	{"absolute_path":"<root>/f/make_linux.go","anchor_hash":"ah1:4cfe3485a5a76977477f785956f261d8fa70678958e6ca6df0756a9830f2d07e","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"model.Item","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Split","name_start_col":15,"name_start_line":4,"param_types":[],"path":"f/make_linux.go","positional_params":[],"return_type":"*model.Item","start_col":0,"start_line":4}
+N	Method	"demo.f.f.Factory.Split@7"	{"absolute_path":"<root>/f/make_windows.go","anchor_hash":"ah1:4cfe3485a5a76977477f785956f261d8fa70678958e6ca6df0756a9830f2d07e","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"model.Item","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Split","name_start_col":15,"name_start_line":7,"param_types":[],"path":"f/make_windows.go","positional_params":[],"return_type":"*model.Item","start_col":0,"start_line":7}
+N	Module	"demo.a.a"	{"absolute_path":"<root>/a/a.go","flow_covered":true,"go_package":"a","name":"a.go","path":"a/a.go","unresolved_references":[]}
+N	Module	"demo.b.b"	{"absolute_path":"<root>/b/b.go","flow_covered":true,"go_package":"b","name":"b.go","path":"b/b.go","unresolved_references":[]}
+N	Module	"demo.f.f"	{"absolute_path":"<root>/f/f.go","flow_covered":true,"go_package":"f","name":"f.go","path":"f/f.go","unresolved_references":["Add"]}
+N	Module	"demo.f.make_linux"	{"absolute_path":"<root>/f/make_linux.go","flow_covered":true,"go_package":"f","name":"make_linux.go","path":"f/make_linux.go","unresolved_references":[]}
+N	Module	"demo.f.make_windows"	{"absolute_path":"<root>/f/make_windows.go","flow_covered":true,"go_package":"f","name":"make_windows.go","path":"f/make_windows.go","unresolved_references":[]}
+N	Parameter	"demo.f.f.same.0"	{"absolute_path":"<root>/f/f.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"f/f.go","start_col":10,"start_line":3,"type_name":"Factory"}
+N	Parameter	"demo.f.f.split.0"	{"absolute_path":"<root>/f/f.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"f/f.go","start_col":11,"start_line":4,"type_name":"Factory"}

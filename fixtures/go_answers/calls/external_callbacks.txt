@@ -1,0 +1,48 @@
+# cgr handoff index.txt 3
+definition	demo.main.Ints	{"label":"Type"}
+definition	demo.main.List	{"label":"Type"}
+definition	demo.main.compare	{"label":"Function"}
+definition	demo.main.converted	{"label":"Function"}
+definition	demo.main.sorted	{"label":"Function"}
+definition	demo.main.wrapped	{"label":"Function"}
+go_package	demo.main	{"clause":"main"}
+go_return_type	demo.main.compare	{"type":"int"}
+go_return_type	demo.main.wrapped	{"type":"any"}
+imports	demo.main	{"slices":"slices"}
+module	demo.main	{"language":"go","path":"main.go"}
+simple_name	Ints	["demo.main.Ints"]
+simple_name	List	["demo.main.List"]
+simple_name	compare	["demo.main.compare"]
+simple_name	converted	["demo.main.converted"]
+simple_name	sorted	["demo.main.sorted"]
+simple_name	wrapped	["demo.main.wrapped"]
+E	ACCEPTS	Function	"demo.main.sorted"	Type	"demo.main.Ints"	{"col":15,"end_col":19,"end_line":10,"line":10}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.compare"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.converted"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.sorted"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.wrapped"	{}
+E	DEFINES	Module	"demo.main"	Type	"demo.main.Ints"	{}
+E	DEFINES	Module	"demo.main"	Type	"demo.main.List"	{}
+E	HAS_PARAMETER	Function	"demo.main.compare"	Parameter	"demo.main.compare.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.main.compare"	Parameter	"demo.main.compare.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.main.converted"	Parameter	"demo.main.converted.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.main.sorted"	Parameter	"demo.main.sorted.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.12.27.ignored_error_assign"	{}
+E	IMPORTS	Module	"demo.main"	ExternalModule	"slices"	{"alias":"slices","col":7,"end_col":15,"end_line":3,"line":3}
+E	OF_TYPE	Parameter	"demo.main.sorted.0"	Type	"demo.main.Ints"	{}
+E	REFERENCES	Function	"demo.main.sorted"	Function	"demo.main.compare"	{"col":53,"end_col":60,"end_line":10,"line":10,"resolution":"exact"}
+E	REFERENCES	Function	"demo.main.wrapped"	Function	"demo.main.compare"	{"col":53,"end_col":60,"end_line":11,"line":11,"resolution":"exact"}
+N	CodeSmell	"demo.main.12.27.ignored_error_assign"	{"end_line":12,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = List[int](xs)","start_line":12}
+N	ExternalModule	"slices"	{"name":"slices","path":"slices"}
+N	Function	"demo.main.compare"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:d7a08b8f90741a19900f48e791c3efa7ba24cac862abd759826eeec37709f78d","ast_branch_fingerprints":["9f7dda47ef1e0281","e2a94acd6b66209a"],"ast_fingerprint":"e85f1623f637df4a","ast_fingerprint_nodes":9,"chain_return_type":"int","decorators":[],"end_line":8,"first_return_type":"int","is_exported":false,"modifiers":["func"],"name":"compare","name_start_col":5,"name_start_line":8,"param_types":["int","int"],"path":"main.go","positional_params":["a","b"],"return_type":"int","start_col":0,"start_line":8}
+N	Function	"demo.main.converted"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:e2fdc605a526747b9ddeb18be67b6bd7f29f38261568b1daf1f11a41516da6f4","ast_branch_fingerprints":["40d15a52de34168d","6f89159d2427cdba"],"ast_fingerprint":"0889cb52b2bb153b","ast_fingerprint_nodes":14,"decorators":[],"end_line":12,"is_exported":false,"modifiers":["func"],"name":"converted","name_start_col":5,"name_start_line":12,"param_types":["[]int"],"path":"main.go","positional_params":["xs"],"start_col":0,"start_line":12}
+N	Function	"demo.main.sorted"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:45146400cf2bd43ab4b1543194a5ab48cbf9888f8a11a806020aea9b3f2136a3","ast_branch_fingerprints":["553107b4fdbb13cc","95e4af512e4822ff"],"ast_fingerprint":"77f374f035f5b2c1","ast_fingerprint_nodes":12,"decorators":[],"end_line":10,"is_exported":false,"modifiers":["func"],"name":"sorted","name_start_col":5,"name_start_line":10,"param_types":["Ints"],"path":"main.go","positional_params":["xs"],"start_col":0,"start_line":10}
+N	Function	"demo.main.wrapped"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:7d6bcc7a99d957a61037f797d9426a5608b61e0b0d93437fa33dc39bf2180f34","ast_branch_fingerprints":["4f498c077073e047","f2cf1b478014ab44"],"ast_fingerprint":"3d04a5bf3950e677","ast_fingerprint_nodes":14,"chain_return_type":"any","decorators":[],"end_line":11,"first_return_type":"any","is_exported":false,"modifiers":["func"],"name":"wrapped","name_start_col":5,"name_start_line":11,"param_types":[],"path":"main.go","positional_params":[],"return_type":"any","start_col":0,"start_line":11}
+N	Module	"demo.main"	{"absolute_path":"<root>/main.go","flow_covered":true,"go_package":"main","name":"main.go","path":"main.go","unresolved_references":[]}
+N	Parameter	"demo.main.compare.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"main.go","start_col":13,"start_line":8,"type_name":"int"}
+N	Parameter	"demo.main.compare.1"	{"absolute_path":"<root>/main.go","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"main.go","start_col":16,"start_line":8,"type_name":"int"}
+N	Parameter	"demo.main.converted.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"main.go","start_col":15,"start_line":12,"type_name":"[]int"}
+N	Parameter	"demo.main.sorted.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"main.go","start_col":12,"start_line":10,"type_name":"Ints"}
+N	Type	"demo.main.Ints"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:2c8c8201e1908eecd0d5e8c7c2ce8f1ec0a2aed862798e15f5c91fb49ff6f6e1","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Ints","path":"main.go","start_col":5,"start_line":6}
+N	Type	"demo.main.List"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:769365c65931eacfb7811a5a1abf9e6809d93d77875efe95f135083a2d54d5f2","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"List","path":"main.go","start_col":5,"start_line":5}

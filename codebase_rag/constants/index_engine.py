@@ -46,6 +46,10 @@ INDEX_ENGINE_DEFAULTS: dict[frozenset[SupportedLanguage], IndexEngine] = {
     frozenset({SupportedLanguage.LEAN}): IndexEngine.PYTHON,
 }
 
+# The languages Python no longer indexes: their analysis was ported to the
+# Rust engine and deleted, so they run there whatever the setting asks.
+RUST_ONLY_LANGUAGES: frozenset[SupportedLanguage] = frozenset({SupportedLanguage.GO})
+
 
 # The tier `GraphUpdater._route` sends a file to, which is how it is indexed:
 # libclang already emitted it, a loaded tree-sitter grammar parses it, it is a
@@ -62,9 +66,10 @@ class FileTier(StrEnum):
     NONE = "none"
 
 
-# What Python's pass 2 and stage 6 write for a Go file that the Rust engine's
-# rows replace while Go is on the engine (go_engine.py): the file's Module,
-# each definition's node, and what contains each of them.
+# The definition rows the Rust engine writes for a Go file (go_engine.py): the
+# file's Module, each definition's node, and what contains each of them. The
+# run's own rows of these labels and types, held back while pass 2 walks,
+# give way to them.
 GO_ENGINE_DEFINITION_LABELS = frozenset(
     {
         NodeLabel.MODULE,
@@ -82,8 +87,7 @@ GO_ENGINE_DEFINITION_RELATIONSHIPS = frozenset(
         RelationshipType.DEFINES_METHOD,
     }
 )
-# And the members the `parameters` and `fields` capture groups ask pass 2
-# for, which the engine's rows replace too when it writes them: each
+# And the members the `parameters` and `fields` capture groups ask for: each
 # callable's Parameter nodes and each struct's Field nodes, and what declares
 # each.
 GO_ENGINE_MEMBER_LABELS = frozenset({NodeLabel.PARAMETER, NodeLabel.FIELD})

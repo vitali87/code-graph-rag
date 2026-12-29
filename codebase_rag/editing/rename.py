@@ -45,6 +45,7 @@ from .. import graph_query
 from ..config import load_ignore_patterns
 from ..edge_resolution import unique_name
 from ..function_registry import TYPE_SPACE_KINDS
+from ..go_sources import built_apart, package_clause
 from ..language_spec import (
     LANGUAGE_SPECS,
     csharp_namespaced_from_graph,
@@ -53,9 +54,6 @@ from ..language_spec import (
 )
 from ..parser_loader import load_parsers
 from ..parsers.csharp import utils as csharp_utils
-from ..parsers.go import utils as go_utils
-from ..parsers.go.builds import GoBuilds
-from ..parsers.go.module_paths import read_package_clause
 from ..parsers.java import utils as java_utils
 from ..parsers.js_ts.overloads import overload_signatures
 from ..parsers.py.overloads import overload_stub_names
@@ -845,7 +843,6 @@ def _go_build_variants(
     place = _go_declaration_place(repo_root, path, qn, label)
     if place is None:
         return []
-    builds = GoBuilds(repo_root)
     return sorted(
         other
         for symbol in graph_query.resolve(fetch_all, project, name)
@@ -855,7 +852,7 @@ def _go_build_variants(
         and other_path != path
         and _is_go_path(other_path)
         and _go_declaration_place(repo_root, other_path, other, label) == place
-        and builds.apart((path, other_path))
+        and built_apart(repo_root, path, other_path)
     )
 
 
@@ -909,7 +906,7 @@ def _go_declaration_place(
     # The files that see it (its package, `dir:clause`, or that package's
     # test files) and the name of its receiver type (a method's) or "" (a
     # function's). None when its `package` clause cannot be read.
-    clause = read_package_clause(repo_root / path)
+    clause = package_clause(repo_root / path)
     if clause is None:
         return None
     owner = (
@@ -919,8 +916,19 @@ def _go_declaration_place(
         if label == cs.NodeLabel.METHOD
         else ""
     )
-    package = go_utils.package_key(path, clause)
-    return go_utils.declaration_scope(path, package), owner
+    package = _go_package_key(path, clause)
+    # `go build` compiles no `_test.go` file, so what one declares is seen
+    # from the package's test files alone.
+    in_test = PurePosixPath(path).stem.endswith(cs.GO_TEST_FILE_SUFFIX)
+    return f"{package}{cs.GO_TEST_SCOPE_SUFFIX}" if in_test else package, owner
+
+
+def _go_package_key(path: str, clause: str | None) -> str:
+    """`dir:clause` for the Go file at `path`: a package is its directory and
+    `package` clause together, so `p` and its external test package `p_test`
+    in one directory stay apart."""
+    directory = PurePosixPath(path).parent.as_posix()
+    return f"{directory}{cs.CHAR_COLON}{clause or ''}"
 
 
 def _csharp_partial_parts(fetch_all: QueryFn, project: str, qn: str) -> list[str]:
@@ -3404,9 +3412,7 @@ class Renamer:
         ]
 
     def _go_package(self, rel_path: str) -> str:
-        return go_utils.package_key(
-            rel_path, read_package_clause(self.repo_root / rel_path)
-        )
+        return _go_package_key(rel_path, package_clause(self.repo_root / rel_path))
 
     def _python_decorator_reexports(
         self, imports: list[ImportSite], definition: str, old_name: str

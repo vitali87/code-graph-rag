@@ -1,0 +1,51 @@
+# cgr handoff index.txt 3
+definition	demo.app.app.run	{"label":"Function"}
+definition	demo.ssa.ssa.CallCommon	{"label":"Class"}
+definition	demo.ssa.ssa.CallCommon.StaticCallee	{"label":"Method"}
+definition	demo.ssa.ssa.CallInstruction	{"label":"Interface"}
+definition	demo.ssa.ssa.CallInstruction.Common	{"label":"Method"}
+definition	demo.util.util.Log	{"label":"Function"}
+go_interface	demo.ssa.ssa.CallInstruction	{"embeds":[],"file":"ssa/ssa.go","package":"ssa:ssa"}
+go_method	demo.ssa.ssa.CallCommon.StaticCallee	{"file":"ssa/ssa.go","package":"ssa:ssa","params":[],"results":["int"]}
+go_method	demo.ssa.ssa.CallInstruction.Common	{"file":"ssa/ssa.go","package":"ssa:ssa","params":[],"results":["*CallCommon"]}
+go_package	demo.app.app	{"clause":"app"}
+go_package	demo.ssa.ssa	{"clause":"ssa"}
+go_package	demo.util.util	{"clause":"util"}
+go_return_type	demo.app.app.run	{"type":"int"}
+imports	demo.app.app	{"ssa":"demo.ssa","util":"demo.util"}
+module	demo.app.app	{"language":"go","path":"app/app.go"}
+module	demo.ssa.ssa	{"language":"go","path":"ssa/ssa.go"}
+module	demo.util.util	{"language":"go","path":"util/util.go"}
+simple_name	CallCommon	["demo.ssa.ssa.CallCommon"]
+simple_name	CallInstruction	["demo.ssa.ssa.CallInstruction"]
+simple_name	Common	["demo.ssa.ssa.CallInstruction.Common"]
+simple_name	Log	["demo.util.util.Log"]
+simple_name	StaticCallee	["demo.ssa.ssa.CallCommon.StaticCallee"]
+simple_name	run	["demo.app.app.run"]
+E	ACCEPTS	Function	"demo.app.app.run"	Interface	"demo.ssa.ssa.CallInstruction"	{"col":11,"end_col":30,"end_line":8,"line":8}
+E	CALLS	Function	"demo.app.app.run"	Function	"demo.util.util.Log"	{"arg_count":0,"col":6,"end_col":11,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CALLS	Function	"demo.app.app.run"	Method	"demo.ssa.ssa.CallInstruction.Common"	{"arg_count":0,"col":10,"end_col":18,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/app"	Module	"demo.app.app"	{}
+E	CONTAINS_MODULE	Folder	"<root>/ssa"	Module	"demo.ssa.ssa"	{}
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.util"	{}
+E	DEFINES	Module	"demo.app.app"	Function	"demo.app.app.run"	{}
+E	DEFINES	Module	"demo.ssa.ssa"	Class	"demo.ssa.ssa.CallCommon"	{}
+E	DEFINES	Module	"demo.ssa.ssa"	Interface	"demo.ssa.ssa.CallInstruction"	{}
+E	DEFINES	Module	"demo.util.util"	Function	"demo.util.util.Log"	{}
+E	DEFINES_METHOD	Class	"demo.ssa.ssa.CallCommon"	Method	"demo.ssa.ssa.CallCommon.StaticCallee"	{}
+E	DEFINES_METHOD	Interface	"demo.ssa.ssa.CallInstruction"	Method	"demo.ssa.ssa.CallInstruction.Common"	{}
+E	HAS_PARAMETER	Function	"demo.app.app.run"	Parameter	"demo.app.app.run.0"	{"index":0}
+E	IMPORTS	Module	"demo.app.app"	Module	"demo.ssa.ssa"	{"alias":"ssa","col":1,"end_col":20,"end_line":4,"line":4}
+E	IMPORTS	Module	"demo.app.app"	Module	"demo.util.util"	{"alias":"util","col":1,"end_col":21,"end_line":5,"line":5}
+E	OF_TYPE	Parameter	"demo.app.app.run.0"	Interface	"demo.ssa.ssa.CallInstruction"	{}
+E	RETURNS	Method	"demo.ssa.ssa.CallInstruction.Common"	Class	"demo.ssa.ssa.CallCommon"	{"col":11,"end_col":21,"end_line":8,"line":8}
+N	Class	"demo.ssa.ssa.CallCommon"	{"absolute_path":"<root>/ssa/ssa.go","anchor_hash":"ah1:c07dc2060b2d99ba009e0255045e896723cf22ee5a0b7e9706dc346e71a45eb3","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"CallCommon","path":"ssa/ssa.go","start_col":5,"start_line":3}
+N	Function	"demo.app.app.run"	{"absolute_path":"<root>/app/app.go","anchor_hash":"ah1:4dd40ea51854eec56eae0ff0957ccb8fd3fe9309e5223fb9178c13015c031dde","ast_branch_fingerprints":["2e44b42e7cef6da2","3b9967a548bddde4","abbc9b16fcc00a45"],"ast_fingerprint":"721f5e923bb75835","ast_fingerprint_nodes":20,"chain_return_type":"int","decorators":[],"end_line":11,"first_return_type":"int","is_exported":false,"modifiers":["func"],"name":"run","name_start_col":5,"name_start_line":8,"param_types":["ssa.CallInstruction"],"path":"app/app.go","positional_params":["i"],"return_type":"int","start_col":0,"start_line":8}
+N	Function	"demo.util.util.Log"	{"absolute_path":"<root>/util/util.go","anchor_hash":"ah1:dff13fc071119ca7b005ba53dee6babfdba8e2e67bfc5c9d25ceaec71c21ec6d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Log","name_start_col":5,"name_start_line":3,"param_types":[],"path":"util/util.go","positional_params":[],"start_col":0,"start_line":3}
+N	Interface	"demo.ssa.ssa.CallInstruction"	{"absolute_path":"<root>/ssa/ssa.go","anchor_hash":"ah1:8fead5f3c019806244dc8cd859e0745cdbd750160f807f4b58e1cc6dc926e61f","decorators":[],"embeds":[],"end_line":9,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"CallInstruction","path":"ssa/ssa.go","start_col":5,"start_line":7}
+N	Method	"demo.ssa.ssa.CallCommon.StaticCallee"	{"absolute_path":"<root>/ssa/ssa.go","anchor_hash":"ah1:7daece93fbc60794f81820f41e32b0652f68fdd755b3612305ed4359e0cc8262","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"StaticCallee","name_start_col":21,"name_start_line":5,"param_types":[],"path":"ssa/ssa.go","positional_params":[],"return_type":"int","start_col":0,"start_line":5}
+N	Method	"demo.ssa.ssa.CallInstruction.Common"	{"absolute_path":"<root>/ssa/ssa.go","anchor_hash":"ah1:60a58f9816a9a892d0c3d6ca0b09175798f5497c1502d76a6eb4999c93dc7296","chain_return_type":"CallCommon","decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"Common","name_start_col":1,"name_start_line":8,"param_types":[],"path":"ssa/ssa.go","positional_params":[],"return_type":"*CallCommon","start_col":1,"start_line":8}
+N	Module	"demo.app.app"	{"absolute_path":"<root>/app/app.go","flow_covered":true,"go_package":"app","name":"app.go","path":"app/app.go","unresolved_references":["StaticCallee"]}
+N	Module	"demo.ssa.ssa"	{"absolute_path":"<root>/ssa/ssa.go","flow_covered":true,"go_package":"ssa","name":"ssa.go","path":"ssa/ssa.go","unresolved_references":[]}
+N	Module	"demo.util.util"	{"absolute_path":"<root>/util/util.go","flow_covered":true,"go_package":"util","name":"util.go","path":"util/util.go","unresolved_references":[]}
+N	Parameter	"demo.app.app.run.0"	{"absolute_path":"<root>/app/app.go","has_default":false,"index":0,"is_variadic":false,"name":"i","path":"app/app.go","start_col":9,"start_line":8,"type_name":"ssa.CallInstruction"}

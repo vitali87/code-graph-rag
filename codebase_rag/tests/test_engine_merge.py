@@ -11,10 +11,10 @@ extension, a same-stem pair of two language families both with theirs, a
 file in walk order with the bare name. Each rule is held here to Python's
 own, on a pair of files where walk order and sorted path order part. The
 plan is compared, on every run whose map starts empty, with Python's
-names, as `index.txt`'s `module` lines. From phase 3's step 12 a run whose
-selection puts a language on Rust names its modules by the plan, made
-before pass 2, with Python's naming beside it (`TestNamingByThePlan`); any
-other keeps Python's map whatever the comparison finds. The existing
+names, as `index.txt`'s `module` lines. From phase 3's step 13 every run of
+a whole repository names its modules by the plan, made before pass 2, with
+Python's naming beside it (`TestNamingByThePlan`); a single-file run keeps
+Python's map whatever the comparison finds. The existing
 hand-off and naming tests run once more with every module map compared
 (`module_shadow.py`).
 """
@@ -61,8 +61,8 @@ SHADOW_MARKERS = re.compile(
     r"|__init__\.pyi"
 )
 PROJECT = "proj"
-# A selection that puts a language on Rust, whose runs name their modules by
-# the frame's plan, and one that puts none there.
+# The selection that names Go's engine, and the one that asks for Python
+# everywhere, which Go is on Rust under too.
 GO_ON_RUST = parse_index_engine("go=rust")
 ON_PYTHON = parse_index_engine("python")
 needs_links = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links")
@@ -411,17 +411,19 @@ class TestRuns:
     def test_a_run_whose_map_holds_another_run_s_names_is_not_compared(
         self, tmp_path: Path, compared: Compared, checked: _Recorded
     ) -> None:
-        # With every language on Python: a run that names its modules by the
-        # plan compares the files it parsed whatever its map held
+        # A single-file run, which makes no plan: a run that names its modules
+        # by the plan compares the files it parsed whatever its map held
         # (`TestNamingByThePlan`).
         repo = _tree(tmp_path / "repo", ["a.py", "b.py"])
-        updater = _updater(repo, index_engine=ON_PYTHON)
+        updater = _updater(repo / "a.py")
+        modules = updater.factory.definition_processor.module_qn_to_file_path
+        modules["proj.b"] = repo / "b.py"
+
         updater.run()
 
-        updater.run(force=True)
-
-        assert checked.compared == 1
-        assert len(compared.python) == 1
+        assert _module_qns(updater) == ["proj.a", "proj.b"]
+        assert checked.compared == 0
+        assert compared.python == []
 
     def test_a_run_compares_only_the_files_parsed_into_the_map(
         self, tmp_path: Path, compared: Compared, checked: _Recorded
@@ -560,30 +562,41 @@ class TestChoosing:
         assert sum("raised\trefused" in line for line in warned) == 1
         assert _module_qns(updater) == ["proj.a"]
 
-    @pytest.mark.parametrize("enabled", [False, True])
+    @pytest.mark.parametrize(
+        ("enabled", "target", "modules"),
+        [
+            (False, ".", ["proj.a", "proj.b"]),
+            (False, "a.py", ["proj.a"]),
+            (True, "a.py", ["proj.a"]),
+        ],
+    )
     def test_a_check_is_told_of_the_difference_and_python_s_map_is_kept(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         checked: _Recorded,
         enabled: bool,
+        target: str,
+        modules: list[str],
     ) -> None:
         monkeypatch.setattr(engine_frame, "ENABLED", enabled)
         _plant(monkeypatch)
-        updater = _updater(
-            _tree(tmp_path / "repo", ["a.py", "b.py"]), index_engine=ON_PYTHON
-        )
+        repo = _tree(tmp_path / "repo", ["a.py", "b.py"])
+        updater = _updater(repo / target)
 
         updater.run()
 
         (difference,) = checked.modules
-        assert [line[:2] for line in difference] == ["- ", "- ", "+ ", "+ "]
-        assert difference[2] == (
+        assert [line[:2] for line in difference] == [
+            *["- "] * len(modules),
+            *["+ "] * len(modules),
+        ]
+        assert difference[len(modules)] == (
             '+ module\tPROJ.A\t{"language":"python","path":"a.py"}'
         )
-        # With every language on Python the module names stay Python's, even
-        # with the frame on: no run of that selection names them by the plan.
-        assert _module_qns(updater) == ["proj.a", "proj.b"]
+        # A single-file run's names stay Python's even with the frame on: it
+        # makes no plan to name them by.
+        assert _module_qns(updater) == modules
 
     def test_a_check_that_cannot_compare_leaves_the_frame_out(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checked: _Recorded
@@ -643,9 +656,10 @@ def _skewed_line(qn: str, path: str) -> str:
 
 
 class TestNamingByThePlan:
-    """Phase 3's step 12 (docs/reports/PHASE3_GO.md, section 4): a run whose
-    selection puts a language on Rust names every module by the frame's
-    plan, made before pass 2, with Python's naming beside it."""
+    """Phase 3's step 12 (docs/reports/PHASE3_GO.md, section 4): a run with
+    a language on Rust, every whole run since Go's Python code went, names
+    every module by the frame's plan, made before pass 2, with Python's
+    naming beside it."""
 
     def test_the_plan_is_made_before_pass_2_and_names_every_module(
         self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
@@ -785,21 +799,19 @@ class TestNamingByThePlan:
         assert not [line for line in warned if "module names" in line]
         assert _module_qns(updater) == ["proj.a", "proj.b.skewed"]
 
-    def test_a_run_with_every_language_on_python_makes_no_plan(
+    def test_a_run_asked_for_python_alone_still_names_by_the_plan(
         self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # Go is on Rust whatever is asked, so every whole run makes the plan.
         plans = _plans_made(monkeypatch)
-        _skew(monkeypatch, "b.py")
         updater = _updater(
             _tree(tmp_path / "repo", ["a.py", "b.py"]), index_engine=ON_PYTHON
         )
 
-        warned = _warnings(updater.run)
+        updater.run()
 
-        assert plans == []
-        # Compared after pass 2 as before step 12, on Python's map.
-        assert sum("module names" in line for line in warned) == 1
-        assert _module_qns(updater) == ["proj.a", "proj.b.skewed"]
+        assert len(plans) == 1
+        assert _module_qns(updater) == ["proj.a", "proj.b"]
 
     def test_a_single_file_run_keeps_python_s_naming(
         self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch

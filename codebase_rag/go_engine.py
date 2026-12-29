@@ -1,106 +1,58 @@
-"""The Rust engine's Go, while its port is under way (docs/reports/
-PHASE3_GO.md, sections 3 and 10).
+"""The Rust engine's Go: what a run asks the engine for, and where it puts
+the answers (docs/reports/PHASE3_GO.md, sections 3 and 10).
 
-Step 4 of phase 3 moves Go's definitions: the engine reads every Go file of
-a run on its pool (`rust/cgr_graph_rs/src/engine/go`), registers what pass
-2 registers from each, in walk order and by the definition processor's
-rules, and places the receiver methods as stage 6 does. A run whose
-selection puts Go on Rust, which only a preview can
-(`index_engine.PREVIEW`), takes the engine's index in place of what
-Python's passes registered for Go (`hand_back`): the modules, the
-definitions and the names they are found by, the imports, each type's
-parents, and Go's own tables (package clauses, method signatures, free
-functions' first results, build constraints). Everything after reads it:
-the interface link, the call pass and the project index hand-off, whose Go
-lines are then the engine's.
+Go is indexed on the engine alone; Python's code for it went with phase 3's
+step 13. A run or a re-ingest, full or incremental, takes these from it, in
+this order:
 
-Step 6 moves Go's interfaces: the engine keeps the index it read
-(`GoEngineIndex.held`) until stage 6, where it joins the pairs the type
-checker proved by their declaring positions and runs the interface link
-(`go_link`): each interface's embeds, the method sets, the implementations
-matched by name, the overrides, the links between the declarations one
-interface's method set joins, the builds each pair holds in and
-`implementers_unknown`. The run writes the link's rows in place of the ones
-Python's join and link wrote, and takes its tables in place of theirs
-(`hand_back_link`), which the call pass and the project index hand-off then
-read.
+1. `go_read`: the run's Go files, read once on the engine's pool before pass
+   2 (`rust/cgr_graph_rs/src/engine/go`). Pass 2 parses no Go file: each
+   one's place in the walk registers its module and its definitions from that
+   read (`register_slot`), so a file of another language walked after it names
+   its own around them (#3944). `go_package_siblings` answers which files
+   re-parse beside a changed or deleted one: its whole folder, and an
+   unchanged one's method owners, from the pairs the graph holds (#3781).
+2. `go_index`, at stage 6: the same read folded into Go's index, in walk
+   order: the modules, the definitions and the names they are found by, the
+   receiver methods, the imports, each type's parents, and Go's own tables
+   (package clauses, method signatures, free functions' first results, build
+   constraints). `hand_back` and `hand_back_records` put them in the run's
+   registries, which the shared passes and the project index hand-off read.
+3. `go_definition_rows` and `go_definition_facts`: the rows of the files the
+   run re-parsed (their Modules, definitions, parameters and fields, and what
+   contains or declares each), written by `write_definition_rows` with the
+   properties that are the file's rather than its source's, and what the
+   shared passes after stage 6 read (`emit_type_edges`, `emit_of_type_edges`,
+   `flush_deferred_import_edges`). `GoRowsGate` holds back what a Go file's
+   place writes until the engine's Module row is there, and `GoFactsGate`
+   puts the engine's facts at that place in the run's lists.
+4. `go_link`: the interface link. The engine joins the pairs the type checker
+   proved by their declaring positions, then each interface's embeds, the
+   method sets, the implementations matched by name, the overrides, the links
+   between the declarations one interface's method set joins, the builds each
+   pair holds in and `implementers_unknown`. `hand_back_link` writes the
+   link's rows and takes its tables.
+5. `go_calls`, at stage 7: each re-parsed Go file parsed again on the pool and
+   its calls walked: the caller's local types, each call's name resolved, the
+   type checker's exact and external sites (`GoCallFacts`), and the CALLS,
+   INSTANTIATES and REFERENCES rows, with the callable flow's finalize after
+   every file. `hand_back_calls` writes the rows and records the names they
+   left unresolved. With the `io` capture group on, it also lists each Go
+   caller with its local types, its parameter slots and the callee of each
+   call under it (`GoCaller`), which Python's I/O access, RPC exposure and
+   flow walks run on (parsers/engine_io_view.py), over trees Python parses
+   with the grammar the extension compiles (crate_grammars.py).
 
-Step 7 moves Go's calls: the engine keeps the linked index until stage 7,
-where it parses each Go file again on its pool and walks its calls as
-`process_calls_in_file` walks a Go file (`go_calls`): the caller's local
-types, each call's name resolved as `CallResolver` resolves it, the type
-checker's exact and external sites (`GoCallFacts`), and the CALLS,
-INSTANTIATES and REFERENCES rows in the order Python writes them, with the
-callable flow's finalize after every file. The run writes those rows, and
-records the names they left unresolved, in place of Python's call pass,
-which walks no Go file then (`hand_back_calls`).
-
-Step 8 moves Go's incremental runs and the watcher: an incremental run and
-a re-ingest take the engine's index, link and calls as a full build does.
-The engine reads every walked Go file on every run, so nothing of Go is
-read back from the graph (`GraphUpdater._go_read_back`): its index on a
-sync is a fresh index's, and its rows are written for the re-parsed files
-alone. The files a sync re-parses beside each Go file it re-parses or
-deletes are the engine's (`go_package_siblings`), and the run's file plan
-names them as dependents: a changed file's whole folder, and an unchanged
-one's method owners, from the pairs Python reads in the graph (#3781).
-
-Step 9 gives the I/O group its view of Go: with the `io` capture group on,
-the engine's call pass also lists each Go caller where Python's call pass
-would reach it, with its local types, its parameter slots and the callee of
-each call under it (`GoCaller`), and Python's I/O access, RPC exposure and
-flow walks run on those callers (parsers/engine_io_view.py). Python's call
-pass then walks no Go file and reads nothing of Go back, whatever the
-groups; under the preview, Python parses Go with the grammar the extension
-compiles, as the engine does (crate_grammars.py).
-
-Then the engine writes Go's definition rows: asked with `definition_props`,
-`go_index` reads each Go file the run re-parses for what pass 2 writes on its
-Module node and on each definition's, keyed by the names the fold gave them,
-and for what contains each of them (`go_definition_rows`): the Module's
-CONTAINS_MODULE, the DEFINES and DEFINES_METHOD pass 2 writes at once, and
-those stage 6 resolves for receiver methods and for what a function or method
-declares inside it. The run writes those rows at stage 6, once the index is
-handed back, with the properties that are the file's rather than its source's
-(`write_definition_rows`), in place of Python's. Python's pass 2 still runs
-for Go, for the registries and tables it records, so the run's sink holds back
-what it writes for a Go file and its receiver methods (`GoRowsGate`) and lets
-through, once the engine's rows are written, all but what those replace; a run
-that stops before then writes Python's own. The I/O group's walks still read
-Go's trees in Python.
-
-Then the engine supplies the rest of what pass 2 and stage 6 hand on for a Go
-file (`go_definition_facts`): each function's and method's type facts with
-their annotations' spans, each import's IMPORTS entry with its site and alias,
-and, with the `parameters` and `fields` capture groups on, each callable's
-Parameter rows and each struct's Field rows with the types they declare. The
-rows go out with the definitions' (`write_definition_rows`), and the gate drops
-Python's (`GoRowsGate.release` with `members`). The rest are what the shared
-passes after stage 6 read (`emit_type_edges`, `emit_of_type_edges`,
-`flush_deferred_import_edges`), which stay Python's: while pass 2 still runs
-for Go, `GoFactsGate` takes out of the run's lists what it queues for a Go file
-and its receiver methods, and puts the engine's in its place, so each list
-holds the same entries in the same order as with Go on Python.
-
-Then pass 2 stops reading Go wherever the engine's facts are the run's: the
-engine reads the run's Go files on its pool before pass 2 (`go_read`), and
-each Go file's place in pass 2 registers its module and its definitions from
-that read as pass 2 would (`register_slot`), so a file of another language
-walked after it names its own as it does with Go on Python (#3944). Stage 6
-places no receiver method, and the engine's fold takes the same read with the
-names other languages hold (`go_index` with `read`), so the run reads each Go
-file once; the hand-back also writes what pass 2 and stage 6 recorded of Go's
-definitions besides the registry (`hand_back_records`). The gates keep each
-file's place in the run's lists and stream, which hold nothing of Python's
-for Go then. With one read, its rows agree with its index, link and calls,
-and are written whatever the bytes the run's own read hashed: a file read
-apart from those is read again by the next run.
+The engine reads every walked Go file on every run, so nothing of Go is read
+back from the graph: a sync's index is a fresh index's, and its rows are
+written for the re-parsed files alone. With one read, the rows agree with the
+index, the link and the calls, and are written whatever the bytes the run's
+own read hashed: a file read apart from those is read again by the next run.
 
 A single file's run reads its target and the Go files the graph holds, as what
 its calls and types name is in those (`GraphUpdater._go_engine_walk`), and
 writes the target's rows. A `[[string_calls]]` dispatcher's strings are the
-engine's to read too (`string_call_names`), so no run of Go on Rust leaves any
-of its passes to Python.
+engine's to read too (`string_call_names`).
 """
 
 from __future__ import annotations
@@ -148,8 +100,6 @@ from .function_registry import FunctionRegistryTrie
 from .language_spec import get_language_for_extension
 from .parsers.field_nodes import PendingFieldType
 from .parsers.frontends.protocol import ImplementsPair, ResolvedCallSite
-from .parsers.go.builds import Expr, GoBuilds
-from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.import_processor import ImportProcessor
 from .parsers.native_trees import rules as tree_rules
 from .parsers.parameter_nodes import PendingParameterType
@@ -161,6 +111,7 @@ from .types_defs import (
     EngineDefinition,
     FunctionLocation,
     FunctionLocations,
+    GoBuildConstraint,
     GoCaller,
     GoCallParts,
     GoCallRow,
@@ -172,7 +123,10 @@ from .types_defs import (
     GoFileProps,
     GoFlowScan,
     GoIndexParts,
+    GoInterfaceDecl,
     GoLinkParts,
+    GoMethodSpec,
+    GoSignature,
     HeldName,
     NodeIdentifier,
     NodeType,
@@ -200,7 +154,7 @@ class GoRegistries(NamedTuple):
     packages: MutableMapping[str, str]
     methods: MutableMapping[str, GoMethodSpec]
     return_types: MutableMapping[str, str]
-    builds: GoBuilds
+    builds: MutableMapping[str, GoBuildConstraint]
     interfaces: MutableMapping[str, GoInterfaceDecl]
     class_owners: Mapping[str, str]
     locations: FunctionLocations
@@ -208,7 +162,7 @@ class GoRegistries(NamedTuple):
 
 
 class GoEngineIndex(NamedTuple):
-    """What the engine reads for Go at stage 6: its index as Python's
+    """What the engine reads for Go at stage 6: its index as the run's
     registries take it, and the index itself, held for the link."""
 
     parts: GoIndexParts
@@ -230,35 +184,29 @@ class GoFacts(NamedTuple):
 
 # Swaps one source's Go (interface, implementer) pairs in the implementers
 # map for this pass's, keeping the other source's
-# (`GoInterfaceMixin.replace_go_implementers`).
+# (`DefinitionProcessor.replace_go_implementers`).
 type ReplaceImplementers = Callable[
     [set[tuple[str, str]], list[tuple[str, str]], set[tuple[str, str]]], None
 ]
 
 
 class GoLinkRegistries(NamedTuple):
-    """The registries the join and the link fill, which the call resolver
-    holds by reference and so are refilled in place: the implementers of
-    each interface and its swap, the proven and guessed pairs, each
-    interface's parents, the builds of each pair, the predeclared names
-    each package declares, the build variants' methods, the interfaces
-    declared per build, and the interfaces pass 2 parsed, which the link
-    consumes."""
+    """The registries the join and the link fill, refilled in place: the
+    implementers of each interface and its swap, the proven and guessed
+    pairs, each interface's parents and the builds of each pair."""
 
     replace_implementers: ReplaceImplementers
     proven: set[tuple[str, str]]
     guessed: set[tuple[str, str]]
     parents: MutableMapping[str, list[str]]
-    pair_builds: MutableMapping[tuple[str, str], Expr]
-    shadows: MutableMapping[str, frozenset[str]]
-    variant_methods: MutableMapping[str, dict[str, list[str]]]
-    declaration_variants: MutableMapping[str, tuple[str, ...]]
-    parsed: MutableMapping[str, str]
+    pair_builds: MutableMapping[tuple[str, str], GoBuildConstraint]
 
 
-def _expr(raw: RawGoConstraint) -> Expr:
+def _constraint(raw: RawGoConstraint) -> GoBuildConstraint:
     op, name, parts, size, depth = raw
-    return Expr(op, name, tuple(_expr(part) for part in parts), size, depth)
+    return GoBuildConstraint(
+        op, name, tuple(_constraint(part) for part in parts), size, depth
+    )
 
 
 def go_index(
@@ -357,7 +305,7 @@ def go_index(
             if qn in registered
         },
         return_types={qn: kind for qn, kind in results if qn in registered},
-        builds={rel: _expr(raw) for rel, raw in builds},
+        builds={rel: _constraint(raw) for rel, raw in builds},
         interfaces={
             qn: GoInterfaceDecl(tuple(embeds), package, file)
             for qn, embeds, package, file in interfaces
@@ -510,7 +458,6 @@ class GoRecords(NamedTuple):
     locations: FunctionLocations
     return_types: MutableMapping[str, str]
     field_types: MutableMapping[str, dict[str, str]]
-    struct_embeds: MutableMapping[str, tuple[str, ...]]
     registry: FunctionRegistryTrie
 
 
@@ -524,7 +471,7 @@ def hand_back_records(
     handle records none of them."""
     if not hasattr(held, cs.EG_RUST_GO_RECORDS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    locations, returns, fields, params, struct_embeds = held.go_records()
+    locations, returns, fields, params, _embeds = held.go_records()
     for module_qn in go_modules:
         into.locations.drop_module(module_qn)
     for key, (label, qn, container) in locations:
@@ -532,8 +479,6 @@ def hand_back_records(
     into.return_types.update(returns)
     for qn, found in fields:
         into.field_types[qn] = dict(found)
-    for qn, types in struct_embeds:
-        into.struct_embeds[qn] = tuple(types)
     for qn, found in params:
         into.registry.mark_callable_params(qn, dict(found))
 
@@ -663,8 +608,8 @@ def unmatched_reads(
 
 
 class GoPendingFacts(NamedTuple):
-    """What pass 2 or stage 6 holds of Go files for the shared passes after
-    stage 6, each list in the order Python queues it: the type facts
+    """What a run holds of Go files for the shared passes after stage 6,
+    each list in walk order: the type facts
     `emit_type_edges` turns into RETURNS and ACCEPTS edges, the parameters'
     and fields' types `emit_of_type_edges` turns into OF_TYPE edges, and the
     IMPORTS entries `flush_deferred_import_edges` writes. The run's own lists
@@ -847,43 +792,20 @@ class HeldGoFacts:
     queued: GoPendingFacts = field(default_factory=_empty_facts)
 
 
-def _by_file[T: (PendingTypeFact, PendingParameterType)](
-    queued: list[T], engine: Mapping[str, list[T]]
-) -> list[T]:
-    """`queued`, each file's run of entries the engine read the file of
-    replaced by the engine's, where the run stood; the engine's of a file
-    Python queued none for after the rest."""
-    found: list[T] = []
-    placed: set[str] = set()
-    for entry in queued:
-        if entry.path is None or entry.path not in engine:
-            found.append(entry)
-        elif entry.path not in placed:
-            placed.add(entry.path)
-            found.extend(engine[entry.path])
-    for path, entries in engine.items():
-        if path not in placed:
-            found.extend(entries)
-    return found
-
-
 class GoFactsGate:
     """The run's lists of what the shared passes after stage 6 read, while
     Go's part of them is the Rust engine's (`GoPendingFacts`).
 
-    Pass 2 handles each Go file, and stage 6 the receiver methods, inside
-    `holding`: what they queue is taken out of the lists, and the place it
-    stood in each is kept. Where pass 2 reads no Go file, they queue nothing
-    there, and the place is what is kept. Once the engine's are read, `release` puts the
-    engine's for each file it wrote the rows of, and for those files'
-    receiver methods, in those places, in the order they were held, so every
-    list holds what it holds with Go on Python, other languages' and
-    read-back entries around them included. A file whose rows the engine did
-    not write (pass 2 failed on it, or it changed between the two reads)
-    keeps Python's own, as its rows do, and so does a run stopped before
-    then. The lists are asked for each time (`lists`): the import processor
-    replaces its own once it flushes. JS/TS's files go through the same gate
-    while their rows are the engine's (js_ts_engine.py), and one release
+    Pass 2 handles each Go file inside `holding`: it queues nothing there but
+    what the file's place registers, and its place in each list is kept. Once
+    the engine's are read, `release` puts the engine's for each file it wrote
+    the rows of in those places, in the order they were held, so every list
+    is in walk order, other languages' and read-back entries around them
+    included. A file whose rows the engine did not write keeps what was held
+    of it, as its rows do, and so does a run stopped before then. The lists
+    are asked for each time (`lists`): the import processor replaces its own
+    once it flushes. JS/TS's files, which pass 2 does parse, go through the
+    same gate while their rows are the engine's (js_ts_engine.py), and one release
     puts both families' back: two gates' releases would each put a file's
     entries at its place without the other's, and where a JS/TS file and a
     later Go file held one place the later file's would land first."""
@@ -910,6 +832,11 @@ class GoFactsGate:
             batch.queued = lists().cut(batch.marks)
             self._held.append(batch)
 
+    def mark_receivers(self, lists: GoPendingFacts) -> None:
+        """Keep the place in each of `lists` of the receiver methods' facts,
+        which belong after every file's: `release` puts the engine's there."""
+        self._held.append(HeldGoFacts(None, lists.marks()))
+
     def release(
         self,
         lists: GoPendingFacts,
@@ -917,32 +844,19 @@ class GoFactsGate:
     ) -> None:
         """Put back what was held, each where it stood: for each Go file of
         `engine` (by its path from the root, the files whose rows the engine
-        wrote), the engine's in place of Python's, its receiver methods'
-        included; for any other, and for all with no `engine`, Python's
-        own."""
+        wrote), the engine's in place of what was held; for any other, and
+        for all with no `engine`, what was held."""
         engine = engine or {}
         batches, self._held = self._held, []
         placed: list[tuple[tuple[int, int, int, int], GoPendingFacts]] = []
         for batch in batches:
             if batch.path is None:
-                queued = batch.queued
+                receivers = [read.receivers for read in engine.values()]
                 entries = GoPendingFacts(
-                    _by_file(
-                        queued.type_facts,
-                        {
-                            path: read.receivers.type_facts
-                            for path, read in engine.items()
-                        },
-                    ),
-                    _by_file(
-                        queued.parameter_types,
-                        {
-                            path: read.receivers.parameter_types
-                            for path, read in engine.items()
-                        },
-                    ),
-                    queued.field_types,
-                    queued.imports,
+                    [fact for held in receivers for fact in held.type_facts],
+                    [fact for held in receivers for fact in held.parameter_types],
+                    [],
+                    [],
                 )
             elif batch.path in engine:
                 entries = engine[batch.path].pending
@@ -1011,7 +925,8 @@ def write_definition_rows(
     one writes them all again. Such a file is handed to `then` so that what
     Python held back for it, the row of the node that is not there among
     it, is written in its place: the edges the run restores on its way out
-    find their targets (CodeRabbit on PR #3986)."""
+    find their targets (CodeRabbit on PR #3986). JS/TS's rows go through here
+    too (js_ts_engine.py), and Python holds back their nodes."""
     attempts = _Attempts()
     written: set[tuple[str, str]] = set()
     refused = False
@@ -1028,7 +943,7 @@ def write_definition_rows(
     if then is not None:
         # A buffered sink can fail while flushing an earlier file's label group
         # during a later file's ensure_node_batch call; when any node write
-        # raises, keep every file's Python fallback rows rather than discarding
+        # raises, keep every file's held-back rows rather than discarding
         # rows whose flush could not be confirmed (CodeRabbit on PR #3986).
         if refused:
             attempts.run(then, frozenset(), frozenset(file.path for file in found))
@@ -1040,7 +955,7 @@ def write_definition_rows(
         for link in file.relationships
     )
     logger.debug(
-        f"The Rust engine's Go definition rows replaced Python's: {len(found)} files, {len(written)} definitions, {relationships} relationships"
+        f"The Rust engine wrote Go's definition rows: {len(found)} files, {len(written)} definitions, {relationships} relationships"
     )
     attempts.raise_first()
     return frozenset(written)
@@ -1113,9 +1028,8 @@ class HeldGoRows:
         or relationship types `replaced` names: a row of a file the engine
         wrote the rows of (`files`), or, held for no file, one of a
         definition the engine wrote, `(label, qualified name)` in `written`,
-        or what contains one. A file whose rows the engine did not write, as
-        pass 2 failed on it or it changed between the two reads, keeps
-        Python's."""
+        or what contains one. A file whose rows the engine did not write
+        keeps what was held of it."""
         labels, relationships = replaced
         if isinstance(row, _HeldNode):
             if row.label not in labels:
@@ -1132,22 +1046,21 @@ class HeldGoRows:
 
 
 class GoRowsGate(FilteringIngestor):
-    """The run's sink, which holds back what Python writes for Go's files
-    while Go's definition rows are the Rust engine's (docs/reports/
+    """The run's sink, which holds back what a run writes for Go's files
+    until the Rust engine's definition rows are written (docs/reports/
     PHASE3_GO.md, section 3, "The rows").
 
-    Pass 2 handles each Go file, and stage 6 the receiver methods, inside
-    `holding`: every row they write waits, in order (none, where pass 2 reads
-    no Go file). The engine's rows are
+    Pass 2 handles each Go file inside `holding`: every row its place writes
+    (its constants') waits, in order. The engine's rows are
     known only at stage 6, and a batch flush in between would write an edge
-    Python hangs off one of its Go nodes (a parameter's, a field's) before
+    that hangs off one of a file's nodes before
     the engine writes that node, and drop it. Once the engine's rows are
     written, `release` writes the rest, but not the Module, definition,
     CONTAINS_MODULE, DEFINES and DEFINES_METHOD rows the engine's stand in
     for, nor, with `members`, the Parameter, Field, HAS_PARAMETER and
-    HAS_FIELD rows (`HeldGoRows.replaces`). A run stopped before then calls
-    `release()`, which writes Python's own, so the edges it restores on its
-    way out find their targets as they do with Go on Python. Inside
+    HAS_FIELD rows (`HeldGoRows.replaces`): JS/TS's gate, which Python's pass
+    2 still writes them through, holds all of these. A run stopped before then calls
+    `release()`, which writes what was held. Inside
     `replacing`, the deferred containment edges into the engine's
     definitions are dropped: the engine wrote them already. Every other row
     passes straight through, under the capture selection.
@@ -1426,9 +1339,8 @@ def go_link(
         guessed,
         parents,
         pair_builds,
-        shadows,
-        variant_methods,
-        declaration_variants,
+        # What the engine's own call pass reads of the link.
+        *_kept_for_calls,
     ) = made.go_link(
         held,
         [(module_qn, list(mapping.items())) for module_qn, mapping in imports.items()],
@@ -1445,13 +1357,7 @@ def go_link(
         proven=proven,
         guessed=guessed,
         parents=dict(parents),
-        pair_builds={pair: _expr(raw) for pair, raw in pair_builds},
-        shadows={scope: frozenset(names) for scope, names in shadows},
-        variant_methods={
-            type_qn: {name: list(qns) for name, qns in methods}
-            for type_qn, methods in variant_methods
-        },
-        declaration_variants={qn: tuple(group) for qn, group in declaration_variants},
+        pair_builds={pair: _constraint(raw) for pair, raw in pair_builds},
     )
 
 
@@ -1612,8 +1518,8 @@ def hand_back_calls(
     sink: IngestorProtocol,
 ) -> None:
     """Write the engine's call pass into a run: each file's rows through
-    `sink`, file by file in walk order and each file's in the order Python's
-    call pass wrote them, then the callable flow's, and the names each
+    `sink`, file by file in walk order and each file's in the order its
+    calls stand in, then the callable flow's, and the names each
     file's calls left unresolved beside those the run recorded for its
     module."""
     relationships = 0
@@ -1623,22 +1529,15 @@ def hand_back_calls(
             unresolved.setdefault(file.module_qn, set()).update(file.unresolved)
     relationships += _write_call_rows(found.flow_rows, sink)
     logger.debug(
-        f"The Rust engine's Go call pass replaced Python's: {len(found.files)} files, {relationships} relationships"
+        f"The Rust engine wrote Go's calls: {len(found.files)} files, {relationships} relationships"
     )
-
-
-def _refill[K, V](held: MutableMapping[K, V], fresh: Mapping[K, V]) -> None:
-    # In place: the call resolver holds the map.
-    held.clear()
-    held.update(fresh)
 
 
 def hand_back_link(
     link: GoLinkParts, into: GoLinkRegistries, sink: IngestorProtocol
 ) -> None:
     """Write the engine's join and link into a run: their rows through
-    `sink`, in the order Python's join and link wrote them, and their tables
-    in place of what those would have filled."""
+    `sink`, in the order the engine lists them, and their tables."""
     for start_label, start, rel_type, end_label, end, properties in link.relationships:
         source = (cs.NodeLabel(start_label), cs.KEY_QUALIFIED_NAME, start)
         target = (cs.NodeLabel(end_label), cs.KEY_QUALIFIED_NAME, end)
@@ -1650,21 +1549,19 @@ def hand_back_link(
             sink.ensure_relationship_batch(source, relationship, target, written)
     for label, properties in link.nodes:
         sink.ensure_node_batch(cs.NodeLabel(label), dict(properties))
-    # As Python's join swaps the proven pairs, then its link the guessed.
+    # The proven pairs first, then the guessed, which give way to them.
     into.replace_implementers(into.proven, list(link.proven), into.guessed)
     into.replace_implementers(into.guessed, list(link.guessed), into.proven)
     into.parents.update(link.parents)
-    _refill(into.pair_builds, link.pair_builds)
-    _refill(into.shadows, link.shadows)
-    _refill(into.variant_methods, link.variant_methods)
-    _refill(into.declaration_variants, link.declaration_variants)
-    into.parsed.clear()
+    # In place: the project index hand-off reads the run's own map.
+    into.pair_builds.clear()
+    into.pair_builds.update(link.pair_builds)
     if link.proven:
         logger.info(ls.GO_FRONTEND_IMPLEMENTS_JOINED.format(count=len(link.proven)))
     if link.guessed:
         logger.info(ls.GO_IMPLICIT_IMPLEMENTS_LINKED.format(count=len(link.guessed)))
     logger.debug(
-        f"The Rust engine's Go interface link replaced Python's: {len(link.relationships)} relationships, {len(link.nodes)} interfaces"
+        f"The Rust engine linked Go's interfaces: {len(link.relationships)} relationships, {len(link.nodes)} interfaces"
     )
 
 
@@ -1701,7 +1598,7 @@ def go_modules(into: GoRegistries) -> set[str]:
 
 def held_names(into: GoRegistries) -> list[HeldName]:
     """The names other languages' definitions hold under a Go module's
-    name, which the engine must name Go's around as pass 2 does: Python
+    name, which the engine must name Go's around: a run
     registers every language in one registry, so a C# class
     `proj.Core.Util.Helper` of `namespace Util` in `Core.cs` leaves Go's
     `func Helper` of `Core/Util.go` its `@line` (#3944 review). Only a name
@@ -1719,8 +1616,8 @@ def held_names(into: GoRegistries) -> list[HeldName]:
 
 def other_definitions(into: GoRegistries) -> list[tuple[str, str]]:
     """What other languages hold under a Go module's name, each `(qualified
-    name, label)`, as the run's registry holds it at stage 6. Python's link
-    and call pass find a definition by name and read its label in that one
+    name, label)`, as the run's registry holds it at stage 6. The link and
+    the call pass find a definition by name and read its label in that one
     registry, so a C# class `proj.Core.Util.Reader` of `namespace Util` in
     `Core.cs` is a declaration of Go's package of `Core/Util.go` to them: an
     embed `Reader` there means it as well as Go's own, and a call `Reader()`
@@ -1748,13 +1645,13 @@ def _replace_in_place[V](
 
 def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     """Write the engine's index for Go into a run's registries, in place of
-    what Python's passes registered for Go's files."""
+    what each Go file's place in pass 2 registered."""
     own = go_modules(into)
     declared = _declared_in(into, own)
     owned = {qn for qn, _label in into.registry.items() if qn in declared}
     owned_parents = [qn for qn in into.parents if qn in declared]
     _replace_in_place(into.modules, own, parts.modules)
-    # Go's own, as Python's pass would have recorded them (issue #3954).
+    # Recorded as Go's own, as pass 2 records each language's (issue #3954).
     with into.registry.in_language(cs.SupportedLanguage.GO):
         into.registry.replace_definitions(owned, parts.definitions, parts.held)
     imports = into.import_processor
@@ -1780,8 +1677,7 @@ def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     _replace_in_place(into.methods, list(into.methods), parts.methods)
     _replace_in_place(into.return_types, list(into.return_types), parts.return_types)
     _replace_in_place(into.interfaces, list(into.interfaces), parts.interfaces)
-    for rel_path, constraint in parts.builds.items():
-        into.builds.adopt(rel_path, constraint)
+    _replace_in_place(into.builds, list(into.builds), parts.builds)
     logger.debug(
-        f"The Rust engine's Go index replaced Python's: {len(parts.modules)} modules, {len(parts.definitions)} definitions"
+        f"The Rust engine indexed Go: {len(parts.modules)} modules, {len(parts.definitions)} definitions"
     )

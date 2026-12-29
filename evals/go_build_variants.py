@@ -60,7 +60,6 @@ import typer
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_query import QueryFn
-from evals import constants as ec
 from evals.cgr_graph import _StatefulIngestor
 
 if TYPE_CHECKING:
@@ -526,20 +525,17 @@ def _build_env(build: Build) -> dict[str, str]:
 
 
 def ground_truth(root: Path, builds: tuple[Build, ...]) -> dict[str, BuildFacts]:
-    from codebase_rag.parsers.go_frontend import frontend
+    from codebase_rag.go_type_checker import engine_go_run, go_type_event_text
 
-    go = shutil.which("go")
-    if go is None:
+    if shutil.which("go") is None:
         raise RuntimeError("go toolchain not available")
-    binary = frontend._build_tool(go).path
-    if binary is None:
-        raise RuntimeError("go/types helper did not build")
     truth: dict[str, BuildFacts] = {}
     for build in builds:
         with _environment(**_build_env(build)):
-            facts = frontend._run_tool_once(binary, root, cs.IGNORE_PATTERNS)
-        if facts is None:
-            raise RuntimeError(f"go/types helper failed for {build.name}")
+            facts, events = engine_go_run(root)
+        if not facts.checked_files:
+            said = "; ".join(go_type_event_text(event)[1] for event in events)
+            raise RuntimeError(f"go/types checked nothing for {build.name}: {said}")
         truth[build.name] = BuildFacts(
             facts.checked_files,
             {
@@ -1324,6 +1320,15 @@ class Report:
     findings: dict[str, Findings]
     renames: list[RenameResult]
 
+    def failures(self) -> int:
+        """What go/types says is wrong in any mode's graph, and each rename
+        that broke a build, touched a neighbour or changed a file although it
+        refused. 0 is the whole of what the module's docstring asks."""
+        return sum(found.failures() for found in self.findings.values()) + sum(
+            bool(r.changed_on_refusal or r.broke or r.touched or not r.built)
+            for r in self.renames
+        )
+
     def summary(self) -> dict[str, object]:
         return {
             "cases": self.cases,
@@ -1417,14 +1422,9 @@ def main(
         typer.Option(help="Share of cases adding interfaces no type implements."),
     ] = 0.1,
     details: Annotated[bool, typer.Option(help="Print every finding.")] = False,
-    preview: Annotated[str, typer.Option(help=ec.PREVIEW_HELP)] = "",
+    strict: Annotated[bool, typer.Option(help="Exit 1 on any failure.")] = False,
 ) -> None:
     from loguru import logger
-
-    from codebase_rag import index_engine
-
-    if preview:
-        index_engine.PREVIEW = index_engine.parse_preview(preview)
 
     logger.remove()
     with tempfile.TemporaryDirectory() as tmp:
@@ -1443,6 +1443,8 @@ def main(
         for frontend, found in report.findings.items():
             typer.echo(f"== {frontend}")
             _echo_lists(found)
+    if strict and report.failures():
+        raise typer.Exit(1)
 
 
 def _echo_lists(found: Findings) -> None:

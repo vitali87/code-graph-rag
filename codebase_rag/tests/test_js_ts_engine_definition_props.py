@@ -2441,15 +2441,15 @@ class TestThePreviewReadsBesidePass2:
         assert preview_store.edge_props == python_store.edge_props
         assert preview_store.keyed_edges == python_store.keyed_edges
 
-    def test_a_reingest_folds_its_walk_whatever_engine_go_is_on(
+    def test_a_reingest_folds_its_walk(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # A retained updater keeps every file an earlier run parsed in
         # `_parsed_files` (#3989 review). The fold names every module of the
         # repository, so a one-file re-ingest hands it the re-ingest's own
         # walk, each file once and as it is now on disk (with `b.js`, deleted
-        # since, omitted, #3992 review), whatever engine Go is on; and it
-        # builds rows for the file the re-ingest re-parses alone.
+        # since, omitted, #3992 review); and it builds rows for the file the
+        # re-ingest re-parses alone.
         repo = _repo(
             tmp_path / "repo",
             {
@@ -2460,13 +2460,9 @@ class TestThePreviewReadsBesidePass2:
         )
         monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
         selection = ",".join(
-            [
-                *(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)),
-                f"{L.GO}=python",
-            ]
+            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
         )
         updater, _store = _index(repo, tmp_path / "state", selection)
-        assert cs.SupportedLanguage.GO not in updater.rust_languages
         assert updater.js_ts_engine_files is not None
         assert len(updater.js_ts_engine_files) == 3
         fold = js_ts_engine.js_ts_index

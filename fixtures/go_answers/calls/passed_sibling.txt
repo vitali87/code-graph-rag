@@ -1,0 +1,23 @@
+# cgr handoff index.txt 3
+definition	demo.p.a.handler	{"label":"Function"}
+definition	demo.p.b.Use	{"label":"Function"}
+go_package	demo.p.a	{"clause":"p"}
+go_package	demo.p.b	{"clause":"p"}
+imports	demo.p.b	{"sort":"sort"}
+module	demo.p.a	{"language":"go","path":"p/a.go"}
+module	demo.p.b	{"language":"go","path":"p/b.go"}
+simple_name	Use	["demo.p.b.Use"]
+simple_name	handler	["demo.p.a.handler"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.b"	{}
+E	DEFINES	Module	"demo.p.a"	Function	"demo.p.a.handler"	{}
+E	DEFINES	Module	"demo.p.b"	Function	"demo.p.b.Use"	{}
+E	HAS_PARAMETER	Function	"demo.p.b.Use"	Parameter	"demo.p.b.Use.0"	{"index":0}
+E	IMPORTS	Module	"demo.p.b"	ExternalModule	"sort"	{"alias":"sort","col":7,"end_col":13,"end_line":3,"line":3}
+E	REFERENCES	Function	"demo.p.b.Use"	Function	"demo.p.a.handler"	{"col":16,"end_col":23,"end_line":6,"line":6,"resolution":"exact"}
+N	ExternalModule	"sort"	{"name":"sort","path":"sort"}
+N	Function	"demo.p.a.handler"	{"absolute_path":"<root>/p/a.go","anchor_hash":"ah1:1bf808d0442f09e466c47923f8669461be6c322817ab88648402006402b2faeb","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":false,"modifiers":["func"],"name":"handler","name_start_col":5,"name_start_line":3,"param_types":[],"path":"p/a.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.p.b.Use"	{"absolute_path":"<root>/p/b.go","anchor_hash":"ah1:0d3ca0335fbba8c2e14cf432198c88942732d1729a3fa79bfa0224147b2e123d","ast_branch_fingerprints":["7addaace728abff4","b4a74bfb1021dc4d"],"ast_fingerprint":"d36b83b92767e52b","ast_fingerprint_nodes":10,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":5,"param_types":["[]int"],"path":"p/b.go","positional_params":["xs"],"start_col":0,"start_line":5}
+N	Module	"demo.p.a"	{"absolute_path":"<root>/p/a.go","flow_covered":true,"go_package":"p","name":"a.go","path":"p/a.go","unresolved_references":[]}
+N	Module	"demo.p.b"	{"absolute_path":"<root>/p/b.go","flow_covered":true,"go_package":"p","name":"b.go","path":"p/b.go","unresolved_references":["Slice"]}
+N	Parameter	"demo.p.b.Use.0"	{"absolute_path":"<root>/p/b.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"p/b.go","start_col":9,"start_line":5,"type_name":"[]int"}

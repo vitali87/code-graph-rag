@@ -1,0 +1,47 @@
+# cgr handoff index.txt 3
+definition	demo.store.item.Item	{"label":"Class"}
+definition	demo.store.item.Item.Name	{"label":"Method"}
+definition	demo.store.item.Item.Size	{"label":"Method"}
+definition	demo.store.item.New	{"label":"Function"}
+definition	demo.store.item_test.helper	{"label":"Function"}
+go_method	demo.store.item.Item.Name	{"file":"store/methods.go","package":"store:store","params":[],"results":["string"]}
+go_method	demo.store.item.Item.Size	{"file":"store/methods.go","package":"store:store","params":["int","string"],"results":["int","bool"]}
+go_package	demo.store.item	{"clause":"store"}
+go_package	demo.store.item_test	{"clause":"store_test"}
+go_package	demo.store.methods	{"clause":"store"}
+go_return_type	demo.store.item.New	{"type":"Item"}
+go_return_type	demo.store.item_test.helper	{"type":"int"}
+module	demo.store.item	{"language":"go","path":"store/item.go"}
+module	demo.store.item_test	{"language":"go","path":"store/item_test.go"}
+module	demo.store.methods	{"language":"go","path":"store/methods.go"}
+simple_name	Item	["demo.store.item.Item"]
+simple_name	Name	["demo.store.item.Item.Name"]
+simple_name	New	["demo.store.item.New"]
+simple_name	Size	["demo.store.item.Item.Size"]
+simple_name	helper	["demo.store.item_test.helper"]
+E	CONTAINS_MODULE	Folder	"<root>/store"	Module	"demo.store.item"	{}
+E	CONTAINS_MODULE	Folder	"<root>/store"	Module	"demo.store.item_test"	{}
+E	CONTAINS_MODULE	Folder	"<root>/store"	Module	"demo.store.methods"	{}
+E	DEFINES	Module	"demo.store.item"	Class	"demo.store.item.Item"	{}
+E	DEFINES	Module	"demo.store.item"	Function	"demo.store.item.New"	{}
+E	DEFINES	Module	"demo.store.item_test"	Function	"demo.store.item_test.helper"	{}
+E	DEFINES_METHOD	Class	"demo.store.item.Item"	Method	"demo.store.item.Item.Name"	{}
+E	DEFINES_METHOD	Class	"demo.store.item.Item"	Method	"demo.store.item.Item.Size"	{}
+E	HAS_FIELD	Class	"demo.store.item.Item"	Field	"demo.store.item.Item.Key"	{}
+E	HAS_PARAMETER	Function	"demo.store.item.New"	Parameter	"demo.store.item.New.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.store.item.Item.Size"	Parameter	"demo.store.item.Item.Size.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.store.item.Item.Size"	Parameter	"demo.store.item.Item.Size.1"	{"index":1}
+E	INSTANTIATES	Function	"demo.store.item.New"	Class	"demo.store.item.Item"	{"col":9,"end_col":23,"end_line":8,"line":8,"resolution":"exact"}
+E	RETURNS	Function	"demo.store.item.New"	Class	"demo.store.item.Item"	{"col":23,"end_col":27,"end_line":7,"line":7}
+N	Class	"demo.store.item.Item"	{"absolute_path":"<root>/store/item.go","anchor_hash":"ah1:e3cabea2bd0f8c623e69baf0f7b80592d2d86c76261356da68dc22d58c12dd57","decorators":[],"end_line":5,"field_types":["Key\tstring"],"is_exported":true,"modifiers":[],"name":"Item","path":"store/item.go","start_col":5,"start_line":3}
+N	Field	"demo.store.item.Item.Key"	{"absolute_path":"<root>/store/item.go","is_static":false,"modifiers":[],"name":"Key","path":"store/item.go","start_col":1,"start_line":4,"type_name":"string"}
+N	Function	"demo.store.item.New"	{"absolute_path":"<root>/store/item.go","anchor_hash":"ah1:eafe597a4fe71ed5c4c512b2e40b3307be8fd2951bea0d3957329c60102b4a80","ast_branch_fingerprints":["26328b7dc8a43666","c5af9b66380f8053"],"ast_fingerprint":"8cf9a07ed832e39e","ast_fingerprint_nodes":9,"decorators":[],"end_line":9,"first_return_type":"Item","is_exported":true,"modifiers":["func"],"name":"New","name_start_col":5,"name_start_line":7,"param_types":["string"],"path":"store/item.go","positional_params":["key"],"return_type":"(*Item, error)","start_col":0,"start_line":7}
+N	Function	"demo.store.item_test.helper"	{"absolute_path":"<root>/store/item_test.go","anchor_hash":"ah1:f69142e3f515cfb6378aca9847035e0030f644a6e66058f07f316f2a321641d6","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":5,"first_return_type":"int","is_exported":false,"modifiers":["func"],"name":"helper","name_start_col":5,"name_start_line":3,"param_types":[],"path":"store/item_test.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Method	"demo.store.item.Item.Name"	{"absolute_path":"<root>/store/methods.go","anchor_hash":"ah1:15a3a59593082ec97f78c3455b4b091c1810f4ff897ffeae8869c18f6c3c00e0","ast_branch_fingerprints":["929f3171dee1e018","c71a01945a23ea65"],"ast_fingerprint":"989da84ad4fe59f7","ast_fingerprint_nodes":8,"chain_return_type":"string","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Name","name_start_col":15,"name_start_line":3,"param_types":[],"path":"store/methods.go","positional_params":[],"return_type":"string","start_col":0,"start_line":3}
+N	Method	"demo.store.item.Item.Size"	{"absolute_path":"<root>/store/methods.go","anchor_hash":"ah1:6d24fb641637c95c05e97bac1fd33a2f51fe31c6443bfea0e8e24bfdc2176aa0","ast_branch_fingerprints":["1a02990262366555","4c3da96acb12fd6b"],"ast_fingerprint":"1e7f64ec50e7cd91","ast_fingerprint_nodes":18,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Size","name_start_col":14,"name_start_line":7,"param_types":["int","string"],"path":"store/methods.go","positional_params":["scale","unit"],"return_type":"(int, bool)","start_col":0,"start_line":7}
+N	Module	"demo.store.item"	{"absolute_path":"<root>/store/item.go","flow_covered":true,"go_package":"store","name":"item.go","path":"store/item.go","unresolved_references":[]}
+N	Module	"demo.store.item_test"	{"absolute_path":"<root>/store/item_test.go","flow_covered":true,"go_package":"store_test","name":"item_test.go","path":"store/item_test.go","unresolved_references":[]}
+N	Module	"demo.store.methods"	{"absolute_path":"<root>/store/methods.go","flow_covered":true,"go_package":"store","name":"methods.go","path":"store/methods.go","unresolved_references":["len"]}
+N	Parameter	"demo.store.item.Item.Size.0"	{"absolute_path":"<root>/store/methods.go","has_default":false,"index":0,"is_variadic":false,"name":"scale","path":"store/methods.go","start_col":19,"start_line":7,"type_name":"int"}
+N	Parameter	"demo.store.item.Item.Size.1"	{"absolute_path":"<root>/store/methods.go","has_default":false,"index":1,"is_variadic":false,"name":"unit","path":"store/methods.go","start_col":30,"start_line":7,"type_name":"string"}
+N	Parameter	"demo.store.item.New.0"	{"absolute_path":"<root>/store/item.go","has_default":false,"index":0,"is_variadic":false,"name":"key","path":"store/item.go","start_col":9,"start_line":7,"type_name":"string"}

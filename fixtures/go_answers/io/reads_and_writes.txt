@@ -1,0 +1,34 @@
+# cgr handoff index.txt 3
+definition	demo.s.s.Fetch	{"label":"Function"}
+definition	demo.s.s.Load	{"label":"Function"}
+definition	demo.s.s.Save	{"label":"Function"}
+go_package	demo.s.s	{"clause":"s"}
+go_return_type	demo.s.s.Fetch	{"type":"http.Response"}
+go_return_type	demo.s.s.Save	{"type":"error"}
+imports	demo.s.s	{"http":"net/http","os":"os"}
+module	demo.s.s	{"language":"go","path":"s/s.go"}
+simple_name	Fetch	["demo.s.s.Fetch"]
+simple_name	Load	["demo.s.s.Load"]
+simple_name	Save	["demo.s.s.Save"]
+E	CONTAINS_MODULE	Folder	"<root>/s"	Module	"demo.s.s"	{}
+E	DEFINES	Module	"demo.s.s"	Function	"demo.s.s.Fetch"	{}
+E	DEFINES	Module	"demo.s.s"	Function	"demo.s.s.Load"	{}
+E	DEFINES	Module	"demo.s.s"	Function	"demo.s.s.Save"	{}
+E	HAS_PARAMETER	Function	"demo.s.s.Load"	Parameter	"demo.s.s.Load.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.s.s.Save"	Parameter	"demo.s.s.Save.0"	{"index":0}
+E	IMPORTS	Module	"demo.s.s"	ExternalModule	"net/http"	{"alias":"http","col":1,"end_col":11,"end_line":4,"line":4}
+E	IMPORTS	Module	"demo.s.s"	ExternalModule	"os"	{"alias":"os","col":1,"end_col":5,"end_line":5,"line":5}
+E	READS_FROM	Function	"demo.s.s.Fetch"	Resource	"resource::NETWORK::https://example.com/items"	{"method":"GET"}
+E	READS_FROM	Function	"demo.s.s.Load"	Resource	"resource::FILE::<dynamic>"	{}
+E	WRITES_TO	Function	"demo.s.s.Save"	Resource	"resource::FILE::out.json"	{}
+N	ExternalModule	"net/http"	{"name":"net/http","path":"net/http"}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Function	"demo.s.s.Fetch"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:5d0f237dabde87c0198de71e0080b67110f8667a9d6e272e271740431442fca9","ast_branch_fingerprints":["8fa6a3bb55e1bfa4","e080b119954ec885"],"ast_fingerprint":"f433d63c38b65b25","ast_fingerprint_nodes":11,"decorators":[],"end_line":18,"first_return_type":"http.Response","is_exported":true,"modifiers":["func"],"name":"Fetch","name_start_col":5,"name_start_line":16,"param_types":[],"path":"s/s.go","positional_params":[],"return_type":"(*http.Response, error)","start_col":0,"start_line":16}
+N	Function	"demo.s.s.Load"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:953257762a1d307448e8310dedf830bca119b0c79d8db66f9f85df5e8adac19a","ast_branch_fingerprints":["231faea3f73f462a","8e33612e339ae8f8"],"ast_fingerprint":"3c3d6890be68dddf","ast_fingerprint_nodes":11,"decorators":[],"end_line":10,"is_exported":true,"modifiers":["func"],"name":"Load","name_start_col":5,"name_start_line":8,"param_types":["string"],"path":"s/s.go","positional_params":["path"],"return_type":"([]byte, error)","start_col":0,"start_line":8}
+N	Function	"demo.s.s.Save"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:ec69a2c20265164a22af289ccc1c34e8508e112ad17501978bf94ed99a8c23ee","ast_branch_fingerprints":["e712b4e8b5522534","fc62ff3923d878b7"],"ast_fingerprint":"1fca6073d10b86e4","ast_fingerprint_nodes":13,"chain_return_type":"error","decorators":[],"end_line":14,"first_return_type":"error","is_exported":true,"modifiers":["func"],"name":"Save","name_start_col":5,"name_start_line":12,"param_types":["[]byte"],"path":"s/s.go","positional_params":["data"],"return_type":"error","start_col":0,"start_line":12}
+N	Module	"demo.s.s"	{"absolute_path":"<root>/s/s.go","flow_covered":true,"go_package":"s","name":"s.go","path":"s/s.go","unresolved_references":["Get","ReadFile","WriteFile"]}
+N	Parameter	"demo.s.s.Load.0"	{"absolute_path":"<root>/s/s.go","has_default":false,"index":0,"is_variadic":false,"name":"path","path":"s/s.go","start_col":10,"start_line":8,"type_name":"string"}
+N	Parameter	"demo.s.s.Save.0"	{"absolute_path":"<root>/s/s.go","has_default":false,"index":0,"is_variadic":false,"name":"data","path":"s/s.go","start_col":10,"start_line":12,"type_name":"[]byte"}
+N	Resource	"resource::FILE::<dynamic>"	{"kind":"FILE","name":"<dynamic>"}
+N	Resource	"resource::FILE::out.json"	{"kind":"FILE","name":"out.json"}
+N	Resource	"resource::NETWORK::https://example.com/items"	{"kind":"NETWORK","name":"https://example.com/items"}

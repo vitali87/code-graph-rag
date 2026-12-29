@@ -1,0 +1,136 @@
+# cgr handoff index.txt 3
+definition	demo.p.p.A	{"label":"Function"}
+definition	demo.p.p.B	{"label":"Function"}
+definition	demo.p.p.C	{"label":"Function"}
+definition	demo.p.p.D	{"label":"Function"}
+definition	demo.p.p.E	{"label":"Function"}
+definition	demo.p.p.F	{"label":"Function"}
+definition	demo.p.p.G	{"label":"Function"}
+definition	demo.p.p.H	{"label":"Function"}
+definition	demo.p.p.I	{"label":"Function"}
+definition	demo.p.p.J	{"label":"Function"}
+definition	demo.p.p.K	{"label":"Function"}
+definition	demo.p.p.L	{"label":"Function"}
+definition	demo.p.p.M	{"label":"Function"}
+definition	demo.p.p.N	{"label":"Function"}
+definition	demo.p.p.O	{"label":"Function"}
+definition	demo.p.p.P	{"label":"Function"}
+definition	demo.p.p.Q	{"label":"Function"}
+definition	demo.p.p.R	{"label":"Function"}
+definition	demo.p.p.S	{"label":"Function"}
+definition	demo.p.p.T	{"label":"Function"}
+definition	demo.p.p.U	{"label":"Function"}
+definition	demo.p.p.V	{"label":"Function"}
+go_package	demo.p.p	{"clause":"p"}
+go_return_type	demo.p.p.F	{"type":"int"}
+go_return_type	demo.p.p.H	{"type":"int"}
+go_return_type	demo.p.p.I	{"type":"string"}
+go_return_type	demo.p.p.K	{"type":"T"}
+go_return_type	demo.p.p.L	{"type":"pkg.Item"}
+go_return_type	demo.p.p.M	{"type":"pkg.Item"}
+go_return_type	demo.p.p.O	{"type":"Box"}
+go_return_type	demo.p.p.P	{"type":"T"}
+go_return_type	demo.p.p.Q	{"type":"int"}
+go_return_type	demo.p.p.R	{"type":"int"}
+go_return_type	demo.p.p.S	{"type":"int"}
+go_return_type	demo.p.p.V	{"type":"Item"}
+imports	demo.p.p	{"pkg":"demo.pkg"}
+module	demo.p.p	{"language":"go","path":"p/p.go"}
+simple_name	A	["demo.p.p.A"]
+simple_name	B	["demo.p.p.B"]
+simple_name	C	["demo.p.p.C"]
+simple_name	D	["demo.p.p.D"]
+simple_name	E	["demo.p.p.E"]
+simple_name	F	["demo.p.p.F"]
+simple_name	G	["demo.p.p.G"]
+simple_name	H	["demo.p.p.H"]
+simple_name	I	["demo.p.p.I"]
+simple_name	J	["demo.p.p.J"]
+simple_name	K	["demo.p.p.K"]
+simple_name	L	["demo.p.p.L"]
+simple_name	M	["demo.p.p.M"]
+simple_name	N	["demo.p.p.N"]
+simple_name	O	["demo.p.p.O"]
+simple_name	P	["demo.p.p.P"]
+simple_name	Q	["demo.p.p.Q"]
+simple_name	R	["demo.p.p.R"]
+simple_name	S	["demo.p.p.S"]
+simple_name	T	["demo.p.p.T"]
+simple_name	U	["demo.p.p.U"]
+simple_name	V	["demo.p.p.V"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.p"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.A"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.B"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.C"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.D"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.E"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.F"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.G"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.H"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.I"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.J"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.K"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.L"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.M"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.N"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.O"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.P"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.Q"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.R"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.S"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.T"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.U"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.V"	{}
+E	HAS_PARAMETER	Function	"demo.p.p.A"	Parameter	"demo.p.p.A.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.A"	Parameter	"demo.p.p.A.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.p.p.A"	Parameter	"demo.p.p.A.2"	{"index":2}
+E	HAS_PARAMETER	Function	"demo.p.p.C"	Parameter	"demo.p.p.C.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.E"	Parameter	"demo.p.p.E.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.E"	Parameter	"demo.p.p.E.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.p.p.E"	Parameter	"demo.p.p.E.2"	{"index":2}
+E	HAS_PARAMETER	Function	"demo.p.p.I"	Parameter	"demo.p.p.I.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.I"	Parameter	"demo.p.p.I.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.p.p.J"	Parameter	"demo.p.p.J.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.J"	Parameter	"demo.p.p.J.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.p.p.K"	Parameter	"demo.p.p.K.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.K"	Parameter	"demo.p.p.K.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.p.p.Q"	Parameter	"demo.p.p.Q.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.Q"	Parameter	"demo.p.p.Q.1"	{"index":1}
+N	Function	"demo.p.p.A"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:975681101914edd48a66a64364f7ce6ccc0a2e4ca5f7209f934ac6f4d5584aaa","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["func"],"name":"A","name_start_col":5,"name_start_line":5,"param_types":["int","int","string"],"path":"p/p.go","positional_params":["a","b","c"],"start_col":0,"start_line":5}
+N	Function	"demo.p.p.B"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:f4b11d47c851be08c1692e5d13c387821eca8763c735d30cef9c8b3dd32c58f9","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["func"],"name":"B","name_start_col":5,"name_start_line":7,"param_types":["int","string"],"path":"p/p.go","positional_params":["_","_"],"start_col":0,"start_line":7}
+N	Function	"demo.p.p.C"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:8ec43af45a0a13d9cfce7f2e5dd04fd39ae7179f02b2cde87a9ce3c868568e18","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":true,"modifiers":["func"],"name":"C","name_start_col":5,"name_start_line":9,"param_types":["...int"],"path":"p/p.go","positional_params":["...xs"],"start_col":0,"start_line":9}
+N	Function	"demo.p.p.D"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:76684021952862441227cef6a91a6d385e0a512d43afa16a33c8429336eb71cd","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":11,"is_exported":true,"modifiers":["func"],"name":"D","name_start_col":5,"name_start_line":11,"param_types":["...int"],"path":"p/p.go","positional_params":["..._"],"start_col":0,"start_line":11}
+N	Function	"demo.p.p.E"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:2b8972682750e3a196dc6598e7c841571d110f62105b126e7c83a13e5b58a88e","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":14,"is_exported":true,"modifiers":["func"],"name":"E","name_start_col":5,"name_start_line":13,"param_types":["int","int","int"],"path":"p/p.go","positional_params":["a","b","c"],"start_col":0,"start_line":13}
+N	Function	"demo.p.p.F"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:69385e7d6a9c4fe08bc7cb6818a4f03e158f379663fb092c45757a801856ab07","ast_branch_fingerprints":[],"ast_fingerprint":"0279fed8d80ce0d9","ast_fingerprint_nodes":4,"decorators":[],"end_line":16,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":16,"param_types":["int","string"],"path":"p/p.go","positional_params":["_","_"],"return_type":"(n int, err error)","start_col":0,"start_line":16}
+N	Function	"demo.p.p.G"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:e119f5c0ff012b5e84ee906307a0f01a1fb27c92d18f1a7fed31d707bbfc4ea2","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":18,"is_exported":true,"modifiers":["func"],"name":"G","name_start_col":5,"name_start_line":18,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"()","start_col":0,"start_line":18}
+N	Function	"demo.p.p.H"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:eb78e52056c98940183cd18bf6c150a663b3dded7c052d15a71337b6d65f8ded","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"decorators":[],"end_line":20,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"H","name_start_col":5,"name_start_line":20,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"(int)","start_col":0,"start_line":20}
+N	Function	"demo.p.p.I"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:408da2caeeff0a0becd01eda42c17f8264efbda39d266d646c0ea7f835a855c4","ast_branch_fingerprints":[],"ast_fingerprint":"0279fed8d80ce0d9","ast_fingerprint_nodes":4,"decorators":[],"end_line":22,"first_return_type":"string","is_exported":true,"modifiers":["func"],"name":"I","name_start_col":5,"name_start_line":22,"param_types":["int","int"],"path":"p/p.go","positional_params":["a","b"],"return_type":"(x, y string,)","start_col":0,"start_line":22}
+N	Function	"demo.p.p.J"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:8640854f592794aa585239ae5f26f12f5423884681784e0ca69b813ea5c7fab9","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":24,"is_exported":true,"modifiers":["func","map"],"name":"J","name_start_col":5,"name_start_line":24,"param_types":["func(a, b int) int","...[]map[string]int"],"path":"p/p.go","positional_params":["f","...xs"],"start_col":0,"start_line":24}
+N	Function	"demo.p.p.K"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:9faa902b62c0ea0201edb75d4dde24c2daec43411924e8f645455114f8ea4da0","ast_branch_fingerprints":["14c056da558f2aac","935891080aad67a2","acdc7995a6c05dee"],"ast_fingerprint":"4f2f1f8ad82e58b9","ast_fingerprint_nodes":12,"decorators":[],"end_line":26,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"K","name_start_col":5,"name_start_line":26,"param_types":["T","...U"],"path":"p/p.go","positional_params":["t","...u"],"return_type":"(T, error)","start_col":0,"start_line":26}
+N	Function	"demo.p.p.L"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:fb7bf21bb486720f33bea3b4fedee65b0a379dd3463de0dd433f90fa8368b015","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"pkg.Item","decorators":[],"end_line":28,"first_return_type":"pkg.Item","is_exported":true,"modifiers":["func"],"name":"L","name_start_col":5,"name_start_line":28,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"*pkg.Item","start_col":0,"start_line":28}
+N	Function	"demo.p.p.M"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:9148f4276a635d4a12ed5134d871f7d456d5f97796bc5016f6d99ceb7bd6a949","ast_branch_fingerprints":["4cdc5b02f53dbe96","9e9ab02e3618d7ce"],"ast_fingerprint":"552469ee2f868083","ast_fingerprint_nodes":7,"decorators":[],"end_line":30,"first_return_type":"pkg.Item","is_exported":true,"modifiers":["func"],"name":"M","name_start_col":5,"name_start_line":30,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"(*pkg.Item, error)","start_col":0,"start_line":30}
+N	Function	"demo.p.p.N"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:0fd4cd1a35bd61e3ac4658c6d775349b09712c6a315b0a1b0ce630d837598a50","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"decorators":[],"end_line":32,"is_exported":true,"modifiers":["func"],"name":"N","name_start_col":5,"name_start_line":32,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"[]Item","start_col":0,"start_line":32}
+N	Function	"demo.p.p.O"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:b647bc09d0f38eba69f372c3f156f358c5193ac8d5ea11d27c09f57900e648fa","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"Box","decorators":[],"end_line":34,"first_return_type":"Box","is_exported":true,"modifiers":["func"],"name":"O","name_start_col":5,"name_start_line":34,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"Box[int]","start_col":0,"start_line":34}
+N	Function	"demo.p.p.P"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:bead919d4c641f03e77701c7ab930e6113e06ab61c285ecd6c1262cc6a29ae36","ast_branch_fingerprints":["35a09fab427dfcd7","935891080aad67a2"],"ast_fingerprint":"34e8e7f276eeabd9","ast_fingerprint_nodes":11,"decorators":[],"end_line":36,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"P","name_start_col":5,"name_start_line":36,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"T","start_col":0,"start_line":36}
+N	Function	"demo.p.p.Q"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:d088b660e7651b6aeeeb1cff8a9491ce523055356e11f4a92e14ce234aa8fa5b","ast_branch_fingerprints":["4cdc5b02f53dbe96","9e9ab02e3618d7ce"],"ast_fingerprint":"552469ee2f868083","ast_fingerprint_nodes":7,"decorators":[],"end_line":44,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Q","name_start_col":5,"name_start_line":38,"param_types":["int","string"],"path":"p/p.go","positional_params":["a","b"],"return_type":"(\n\tint,\n\terror,\n)","start_col":0,"start_line":38}
+N	Function	"demo.p.p.R"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:4f60c709a91e90f30dc715a9d4cf181b7fb0c7eaac6bcc95465f9c8d8b0c540d","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"decorators":[],"end_line":46,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"R","name_start_col":5,"name_start_line":46,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"(  int  )","start_col":0,"start_line":46}
+N	Function	"demo.p.p.S"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:94eafdcd582ff09929f6eaa2f24ea879c77e2d0432f0f44fdef9cec2f87b888e","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":48,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"S","name_start_col":5,"name_start_line":48,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"int","start_col":0,"start_line":48}
+N	Function	"demo.p.p.T"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:f03183d4cbe6cf2ca3c1cdc7828e2c132ef0ac302aa6acad2aa383232f1cf485","ast_branch_fingerprints":[],"ast_fingerprint":"0279fed8d80ce0d9","ast_fingerprint_nodes":4,"decorators":[],"end_line":50,"is_exported":true,"modifiers":["func","chan"],"name":"T","name_start_col":5,"name_start_line":50,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"(ch <-chan int)","start_col":0,"start_line":50}
+N	Function	"demo.p.p.U"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:ebed4c59986a1a1435e463ba79789bb76819364ab97ae3e0acd1e5a3a8090231","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"decorators":[],"end_line":52,"is_exported":true,"modifiers":["func"],"name":"U","name_start_col":5,"name_start_line":52,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"func() int","start_col":0,"start_line":52}
+N	Function	"demo.p.p.V"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:a59d0e25ecd81945f7ad67d4054bc7422d16c1c81b826e238c3e214cee713ce0","ast_branch_fingerprints":["4cdc5b02f53dbe96","9e9ab02e3618d7ce"],"ast_fingerprint":"552469ee2f868083","ast_fingerprint_nodes":7,"decorators":[],"end_line":54,"first_return_type":"Item","is_exported":true,"modifiers":["func"],"name":"V","name_start_col":5,"name_start_line":54,"param_types":[],"path":"p/p.go","positional_params":[],"return_type":"(Item, *pkg.Item)","start_col":0,"start_line":54}
+N	Module	"demo.p.p"	{"absolute_path":"<root>/p/p.go","flow_covered":true,"go_package":"p","name":"p.go","path":"p/p.go","unresolved_references":["demo.pkg"]}
+N	Parameter	"demo.p.p.A.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"p/p.go","start_col":7,"start_line":5,"type_name":"int"}
+N	Parameter	"demo.p.p.A.1"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"p/p.go","start_col":10,"start_line":5,"type_name":"int"}
+N	Parameter	"demo.p.p.A.2"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":2,"is_variadic":false,"name":"c","path":"p/p.go","start_col":17,"start_line":5,"type_name":"string"}
+N	Parameter	"demo.p.p.C.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":true,"name":"xs","path":"p/p.go","start_col":7,"start_line":9,"type_name":"...int"}
+N	Parameter	"demo.p.p.E.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"p/p.go","start_col":7,"start_line":13,"type_name":"int"}
+N	Parameter	"demo.p.p.E.1"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"p/p.go","start_col":26,"start_line":13,"type_name":"int"}
+N	Parameter	"demo.p.p.E.2"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":2,"is_variadic":false,"name":"c","path":"p/p.go","start_col":1,"start_line":14,"type_name":"int"}
+N	Parameter	"demo.p.p.I.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"p/p.go","start_col":7,"start_line":22,"type_name":"int"}
+N	Parameter	"demo.p.p.I.1"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"p/p.go","start_col":10,"start_line":22,"type_name":"int"}
+N	Parameter	"demo.p.p.J.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"p/p.go","start_col":7,"start_line":24,"type_name":"func(a, b int) int"}
+N	Parameter	"demo.p.p.J.1"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":1,"is_variadic":true,"name":"xs","path":"p/p.go","start_col":29,"start_line":24,"type_name":"...[]map[string]int"}
+N	Parameter	"demo.p.p.K.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"p/p.go","start_col":28,"start_line":26,"type_name":"T"}
+N	Parameter	"demo.p.p.K.1"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":1,"is_variadic":true,"name":"u","path":"p/p.go","start_col":33,"start_line":26,"type_name":"...U"}
+N	Parameter	"demo.p.p.Q.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"p/p.go","start_col":1,"start_line":39,"type_name":"int"}
+N	Parameter	"demo.p.p.Q.1"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"p/p.go","start_col":1,"start_line":40,"type_name":"string"}

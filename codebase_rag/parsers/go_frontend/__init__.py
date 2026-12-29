@@ -1,6 +1,6 @@
 """Go semantic frontend (issue #1179): a bundled go/packages tool projected onto
 the generic `LanguageFrontend` contract. Re-exports the public surface so callers
-import from the package, not the build/run module."""
+import from the package, not its module."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from .frontend import (
     go_frontend_available,
     go_module_roots,
     resolve_go_frontend,
-    run_go_frontend,
 )
 
 __all__ = [
@@ -25,5 +24,4 @@ __all__ = [
     "go_frontend_available",
     "go_module_roots",
     "resolve_go_frontend",
-    "run_go_frontend",
 ]

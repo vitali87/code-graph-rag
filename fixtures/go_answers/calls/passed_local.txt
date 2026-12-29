@@ -1,0 +1,12 @@
+# cgr handoff index.txt 3
+definition	demo.p.p.authors	{"label":"Function"}
+go_package	demo.p.p	{"clause":"p"}
+go_return_type	demo.p.p.authors	{"type":"int"}
+module	demo.p.p	{"language":"go","path":"p/p.go"}
+simple_name	authors	["demo.p.p.authors"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.p"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.authors"	{}
+E	HAS_PARAMETER	Function	"demo.p.p.authors"	Parameter	"demo.p.p.authors.0"	{"index":0}
+N	Function	"demo.p.p.authors"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:60e816b13640e6934b50d075a88611848b26787eed599b59630954f21925cad3","ast_branch_fingerprints":["3955ad2fab831b0e","9cdda470f44e1bbf"],"ast_fingerprint":"8c699124ad3d6a0f","ast_fingerprint_nodes":9,"chain_return_type":"int","decorators":[],"end_line":5,"first_return_type":"int","is_exported":false,"modifiers":["func"],"name":"authors","name_start_col":5,"name_start_line":3,"param_types":["[]string"],"path":"p/p.go","positional_params":["authors"],"return_type":"int","start_col":0,"start_line":3}
+N	Module	"demo.p.p"	{"absolute_path":"<root>/p/p.go","flow_covered":true,"go_package":"p","name":"p.go","path":"p/p.go","unresolved_references":["len"]}
+N	Parameter	"demo.p.p.authors.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"authors","path":"p/p.go","start_col":13,"start_line":3,"type_name":"[]string"}

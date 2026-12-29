@@ -95120,3 +95120,579 @@ test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_
 replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheGate::test_what_is_held_is_named_by_file"]
 reason = "Checked `GoRowsGate.held_definitions`, which only the comparison with pass 2's Go rows used and which went with it. The replacement checks the sibling that is left, `held_by_file`: the definitions held for each file asked for, and none of another's."
 pull_request = 4366
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go.py::test_go_constraints_decisions_and_clauses_match_python"
+replaced_by = ["codebase_rag/tests/test_engine_go.py::test_go_constraints_decisions_and_clauses_are_the_recorded_ones"]
+reason = "Asked parsers/go/builds.py and the engine for the same constraints, decisions and clauses. The replacement asks the engine for them on the same corpus and compares them with what builds.py answered, recorded in fixtures/go_answers/builds.json before it was deleted."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go.py::test_go_reader_limits_and_unread_files_match_python"
+replaced_by = ["codebase_rag/tests/test_engine_go.py::test_go_reader_limits_and_unread_files_are_the_recorded_ones"]
+reason = "The same corpus, limits and assertions; the expected answers are Python's recorded ones, as its reader is deleted."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_props.py::TestTheEnginesPropertiesArePythons::test_on_each_corner_of_a_property"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed on Python with Go on Python and compared the engine's node properties with what its pass 2 wrote. The engine's properties for the same sources are part of the stored graph recorded in fixtures/go_answers (from Python's Go code, before it was deleted), which the replacement holds the engine to line for line."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_props.py::TestTheEnginesPropertiesArePythons::test_on_each_corner_of_pass_2"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed on Python with Go on Python and compared the engine's node properties with what its pass 2 wrote. The engine's properties for the same sources are part of the stored graph recorded in fixtures/go_answers (from Python's Go code, before it was deleted), which the replacement holds the engine to line for line."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_props.py::TestTheEnginesPropertiesArePythons::test_on_every_go_snippet_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed on Python with Go on Python and compared the engine's node properties with what its pass 2 wrote. The engine's properties for the same sources are part of the stored graph recorded in fixtures/go_answers (from Python's Go code, before it was deleted), which the replacement holds the engine to line for line."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_props.py::TestTheEnginesPropertiesArePythons::test_on_generated_declarations"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed on Python with Go on Python and compared the engine's node properties with what its pass 2 wrote. The engine's properties for the same sources are part of the stored graph recorded in fixtures/go_answers (from Python's Go code, before it was deleted), which the replacement holds the engine to line for line."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_props.py::TestTheEnginesPropertiesArePythons::test_on_wide_and_undecodable_sources"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed on Python with Go on Python and compared the engine's node properties with what its pass 2 wrote. The engine's properties for the same sources are part of the stored graph recorded in fixtures/go_answers (from Python's Go code, before it was deleted), which the replacement holds the engine to line for line."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_index.py::TestTheEnginesIndexIsPythons::test_on_each_corner_of_pass_2"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the two `index.txt`. The replacement indexes the same repository on the engine and compares its `index.txt` and stored graph with those recorded from Python's Go code before it was deleted."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_index.py::TestTheEnginesIndexIsPythons::test_on_every_go_snippet_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the two `index.txt`. The replacement indexes the same repository on the engine and compares its `index.txt` and stored graph with those recorded from Python's Go code before it was deleted.(the `corpus` repository holds the snippets)"
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_index.py::TestTheEnginesIndexIsPythons::test_on_wide_sources"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the two `index.txt`. The replacement indexes the same repository on the engine and compares its `index.txt` and stored graph with those recorded from Python's Go code before it was deleted. The `corpus` repository holds the sources that are not UTF-8."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_index.py::TestTheEnginesIndexIsPythons::test_a_name_another_language_holds_keeps_its_duplicates"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones", "codebase_rag/tests/test_go_engine_index.py::TestTheHandBack::test_the_registry_numbers_a_later_duplicate_as_its_own_would"]
+reason = "Compared the variants each registry held after an index on Python and on the engine, and how each would name one more. The first replacement holds the engine to the recorded names of the same repositories; the second checks how a registry the engine filled names later duplicates."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_without_a_preview_no_run_asks_the_engine"
+obsolete = "codebase_rag/parsers/go/utils.py"
+reason = "Checked that a build that lists no language indexes Go on Python. Go has no other index than the engine's any more."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_handoff_go_sections.py::TestTheConstraintText::test_it_reads_back_as_the_same_constraint"
+replaced_by = ["rust/cgr_graph_rs/src/engine/go/builds/tests.rs::the_canonical_text_reads_back_as_the_same_constraint"]
+reason = "Tested the constraint's canonical text of parsers/go/builds.py, deleted here; the replacement checks the same cases on the engine's reader, which writes the hand-off now."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_handoff_go_sections.py::TestTheConstraintText::test_it_reads_back_only_within_the_reader_s_limits"
+replaced_by = ["rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_canonical_text_past_the_readers_limits_is_refused_for_them"]
+reason = "Tested the constraint's canonical text of parsers/go/builds.py, deleted here; the replacement checks the same cases on the engine's reader, which writes the hand-off now."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_handoff_go_sections.py::TestTheConstraintText::test_a_file_name_reads_as_its_build"
+replaced_by = ["rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_file_name_reads_as_its_build"]
+reason = "Tested the constraint's canonical text of parsers/go/builds.py, deleted here; the replacement checks the same cases on the engine's reader, which writes the hand-off now."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_handoff_go_sections.py::TestTheConstraintText::test_what_the_grammar_cannot_spell_has_words_no_tag_can_be"
+replaced_by = ["rust/cgr_graph_rs/src/engine/go/builds/tests.rs::what_the_grammar_cannot_spell_has_words_no_tag_can_be"]
+reason = "Tested the constraint's canonical text of parsers/go/builds.py, deleted here; the replacement checks the same cases on the engine's reader, which writes the hand-off now."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsPythons::test_on_each_corner_of_change_detection"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_on_each_corner_of_change_detection"]
+reason = "Synced the same repository and edit with Go on Python and on the engine and compared the plans, indexes and graphs. Python no longer indexes Go; the replacement compares the engine's sync with a fresh index of the edited repository, and the plan with the one Python's sync made (`_DEPENDENTS`)."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsPythons::test_the_plan_names_the_engines_siblings_as_dependents"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_the_plan_names_the_engines_siblings_as_dependents"]
+reason = "The same test under the class's new name: it checks the engine alone, and there is no Python side left to name the class after."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsPythons::test_an_unchanged_go_file_brings_only_the_file_it_pairs_with"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_an_unchanged_go_file_brings_only_the_file_it_pairs_with"]
+reason = "The same test under the class's new name: it checks the engine alone, and there is no Python side left to name the class after."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsPythons::test_a_sync_with_nothing_of_go_changed_writes_no_go_call"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_a_sync_with_nothing_of_go_changed_writes_no_go_call"]
+reason = "The same test under the class's new name: it checks the engine alone, and there is no Python side left to name the class after."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsPythons::test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index"]
+reason = "The same test under the class's new name: it checks the engine alone, and there is no Python side left to name the class after."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsPythons::test_with_the_type_checker"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_with_the_type_checker"]
+reason = "Compared a sync with the type checker's facts on Python and on the engine, and the engine's with a fresh index. The replacement keeps the comparison with a fresh index."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsPythons::test_a_forced_run_after_a_sync"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_on_each_corner_of_change_detection"]
+reason = "Compared a forced run after a sync on the two engines. A forced run is the fresh index every sync is compared with in the replacement."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsPythons::test_a_callback_changed_for_an_unchanged_holder_is_pythons"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index"]
+reason = "The same edit, compared with Python's sync. The replacement compares it with a fresh index."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestAReingestIsPythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestAReingestIsAFreshIndex::test_on_each_corner"]
+reason = "Re-ingested the same edit with Go on Python and on the engine and compared the graphs. The replacement compares the engine's graph with a fresh index of the edited repository."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestAReingestIsPythons::test_a_go_file_reruns_the_type_checker"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestAReingestIsAFreshIndex::test_a_go_file_reruns_the_type_checker"]
+reason = "The same test under the class's new name: it checks the engine alone, and there is no Python side left to name the class after."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestNothingOfGoIsReadBack::test_on_the_engine"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_on_each_corner_of_change_detection", "codebase_rag/tests/test_go_engine_incremental.py::TestAReingestIsAFreshIndex::test_on_each_corner"]
+reason = "Watched the methods that read Go's tables back from the graph for Python's sync. They are deleted with Python's Go code; the replacement checks that a sync with the same edit, which reads none of them, leaves a fresh index's graph."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestNothingOfGoIsReadBack::test_on_python"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_on_each_corner_of_change_detection"]
+reason = "Watched the methods that read Go's tables back from the graph for Python's sync. They are deleted with Python's Go code; the replacement checks that a sync with the same edit, which reads none of them, leaves a fresh index's graph."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestNothingOfGoIsReadBack::test_with_the_io_group_on_neither"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_with_the_io_group_on"]
+reason = "Watched the methods that read Go's tables back from the graph for Python's sync. They are deleted with Python's Go code; the replacement checks that a sync with the same edit, which reads none of them, leaves a fresh index's graph."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestNothingOfGoIsReadBack::test_whether_to_read_back_builds_no_call_processor"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_clearing_a_go_files_state_builds_no_call_processor"]
+reason = "Checked that clearing a changed Go file's state builds no call processor, and that the engine's run reads nothing of Go back. The read-back is deleted with Python's Go code; the replacement keeps the first check."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestGosSyncFixesOnTheEngine::test_an_interface_methods_chain_is_not_read_back"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_on_each_corner_of_change_detection"]
+reason = "Checked that the engine's sync of this corner skips a read-back Python's sync needed, and equals Python's and a fresh index. The read-back is deleted with Python's Go code; the replacement compares the same corner with a fresh index."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestGosSyncFixesOnTheEngine::test_an_unchanged_files_import_map_is_the_engines"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_on_each_corner_of_change_detection"]
+reason = "Checked that the engine's sync of this corner skips a read-back Python's sync needed, and equals Python's and a fresh index. The read-back is deleted with Python's Go code; the replacement compares the same corner with a fresh index."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestGosSyncFixesOnTheEngine::test_with_the_io_group_on"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_with_the_io_group_on"]
+reason = "Checked that the engine's sync of this corner skips a read-back Python's sync needed, and equals Python's and a fresh index. The read-back is deleted with Python's Go code; the replacement compares the same corner with a fresh index."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestGosSyncFixesOnTheEngine::test_with_a_string_dispatcher_declared"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_with_a_string_dispatcher_declared"]
+reason = "The same corners, compared with Python's sync and a fresh index. The replacement compares them with a fresh index."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestTheSameFolderRule::test_is_pythons_on_a_generated_corpus"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestTheSameFolderRule::test_on_a_generated_corpus"]
+reason = "Compared the engine's same-folder rule with `_go_package_siblings`, deleted with Python's Go code. The replacement compares it on the same corpus with the rule written out in the test."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestTheSameFolderRule::test_a_run_takes_the_engines"
+replaced_by = ["codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_on_each_corner_of_change_detection", "codebase_rag/tests/test_go_engine_incremental.py::TestASyncIsAFreshIndex::test_an_unchanged_go_file_brings_only_the_file_it_pairs_with"]
+reason = "Compared the files the engine named in a run with what Python's two rules, now deleted, named. The replacements hold the plans of the same corners to the files Python's sync named."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_interfaces.py::TestTheEnginesLinkIsPythons::test_on_each_shape_of_the_link"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the index hand-offs and the stored graphs. The replacement indexes the same repository on the engine and compares both with those recorded from Python's Go code before it was deleted."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_interfaces.py::TestTheEnginesLinkIsPythons::test_on_every_go_snippet_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the index hand-offs and the stored graphs. The replacement indexes the same repository on the engine and compares both with those recorded from Python's Go code before it was deleted. The `corpus` repository holds the snippets."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_interfaces.py::TestTheEnginesLinkIsPythons::test_the_shapes_hold_what_the_link_decides"
+replaced_by = ["codebase_rag/tests/test_go_engine_interfaces.py::TestTheEnginesLink::test_the_shapes_hold_what_the_link_decides"]
+reason = "The same test under the class's new name: it checks the engine alone."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_interfaces.py::TestTheEnginesLinkIsPythons::test_what_another_language_holds_under_a_go_module_counts_as_in_python"
+replaced_by = ["codebase_rag/tests/test_go_engine_interfaces.py::TestTheEnginesLink::test_what_another_language_holds_under_a_go_module_counts", "codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the link's tables with Python's on three repositories where C# holds a name of a Go package. The first replacement holds the interfaces each repository's types implement to Python's answers, the second the whole index and graph."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_interfaces.py::TestWithTheTypeChecker::test_its_proven_pairs_join_as_pythons_do"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_with_the_type_checker_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the index hand-offs and the stored graphs. The replacement indexes the same repository on the engine and compares both with those recorded from Python's Go code before it was deleted. The type checker's facts are on."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_interfaces.py::TestWithTheTypeChecker::test_a_module_it_failed_on_keeps_the_name_match"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_with_the_type_checker_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the index hand-offs and the stored graphs. The replacement indexes the same repository on the engine and compares both with those recorded from Python's Go code before it was deleted. The type checker's facts are on, and the `checked/links/broken` repository does not type-check."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_interfaces.py::TestTheRunTakesTheEnginesLink::test_pythons_join_and_link_do_not_run"
+obsolete = "codebase_rag/parsers/go/interface_ingest.py"
+reason = "Checked that `GoInterfaceMixin.link_go_interfaces` never runs on the engine's run. The mixin is deleted."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_interfaces.py::TestTheRunTakesTheEnginesLink::test_without_a_preview_no_run_asks_the_engine"
+obsolete = "codebase_rag/parsers/go/interface_ingest.py"
+reason = "Checked that a build that lists no language links Go on Python. Go has no other link than the engine's any more."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_calls.py::TestTheEnginesCallsArePythons::test_on_each_corner_of_the_resolution"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the index hand-offs and the stored graphs. The replacement indexes the same repository on the engine and compares both with those recorded from Python's Go code before it was deleted."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_calls.py::TestTheEnginesCallsArePythons::test_on_every_go_snippet_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the index hand-offs and the stored graphs. The replacement indexes the same repository on the engine and compares both with those recorded from Python's Go code before it was deleted. The `corpus` repository holds the snippets."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_calls.py::TestTheEnginesCallsArePythons::test_the_corners_hold_what_the_resolution_decides"
+replaced_by = ["codebase_rag/tests/test_go_engine_calls.py::TestTheEnginesCalls::test_the_corners_hold_what_the_resolution_decides"]
+reason = "The same test under the class's new name: it checks the engine alone."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_calls.py::TestWithTheTypeChecker::test_its_sites_resolve_as_pythons_do"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_with_the_type_checker_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine and compared the index hand-offs and the stored graphs. The replacement indexes the same repository on the engine and compares both with those recorded from Python's Go code before it was deleted. The type checker's facts are on."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_calls.py::TestTheRunTakesTheEnginesCalls::test_without_a_preview_no_run_asks_the_engine"
+obsolete = "codebase_rag/parsers/go/type_inference.py"
+reason = "Checked that a build that lists no language resolves Go's calls on Python. Go has no other call pass than the engine's any more."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsViewIsPythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones", "codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsView::test_each_corner_exercises_the_group"]
+reason = "Indexed the repository with Go on Python and on the engine, every capture group on, and compared the index hand-offs and the stored graphs. The replacement compares the engine's with those recorded from Python's Go code before it was deleted. The second keeps the checks that the corner lists callers and writes I/O edges."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsViewIsPythons::test_on_every_go_snippet_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Indexed the repository with Go on Python and on the engine, every capture group on, and compared the index hand-offs and the stored graphs. The replacement compares the engine's with those recorded from Python's Go code before it was deleted. The `corpus` repository holds the snippets."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsViewIsPythons::test_a_held_name_is_listed_and_keyed_as_pythons_call_pass_names_it"
+replaced_by = ["codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsView::test_a_held_name_is_listed_and_keyed_as_the_call_pass_names_it", "codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "The same assertions without the Python side; the recorded answers hold the repository's whole graph."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsViewIsPythons::test_a_go_call_of_a_held_name_flows_into_gos_own_first_definition"
+replaced_by = ["codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsView::test_a_go_call_of_a_held_name_flows_into_gos_own_first_definition", "codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "The same assertions without the Python side; the recorded answers hold the repository's whole graph."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsViewIsPythons::test_after_an_edit_beside_a_holder"
+replaced_by = ["codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsView::test_after_an_edit_beside_a_holder"]
+reason = "The same edits, compared with Python's sync and a fresh index. The replacement compares them with a fresh index."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsViewIsPythons::test_on_one_thread_two_and_every_core"
+replaced_by = ["codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsView::test_on_one_thread_two_and_every_core"]
+reason = "Compared each thread count with Python. The replacement compares the thread counts with each other."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsViewIsPythons::test_after_an_edit"
+replaced_by = ["codebase_rag/tests/test_go_engine_io_view.py::TestTheIoGroupsView::test_after_an_edit"]
+reason = "The same edit, compared with Python's sync. The replacement compares it with a fresh index."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheTrees::test_under_the_preview_python_reads_go_with_the_crates_grammar"
+replaced_by = ["codebase_rag/tests/test_go_engine_io_view.py::TestTheTrees::test_python_reads_go_with_the_crates_grammar"]
+reason = "Checked under a preview of Go what holds on every run since the engine lists Go, which the replacement checks."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheTrees::test_on_this_build_python_reads_go_with_the_crates_grammar"
+replaced_by = ["codebase_rag/tests/test_go_engine_io_view.py::TestTheTrees::test_python_reads_go_with_the_crates_grammar"]
+reason = "The same check under a name that no longer tells this build from one that indexes Go on Python."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheTrees::test_the_preview_makes_no_grammar_of_a_missing_package"
+replaced_by = ["codebase_rag/tests/test_go_engine_io_view.py::TestTheTrees::test_the_crate_makes_no_grammar_of_a_missing_package"]
+reason = "The same check without a preview, which Go no longer needs."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_io_view.py::TestTheTrees::test_without_it_python_reads_go_with_its_package"
+replaced_by = ["codebase_rag/tests/test_grammar_pins.py::TestLoader::test_a_language_python_indexes_stays_on_its_package"]
+reason = "On a build that lists no language Python read Go with its package. Go is on the engine on every build now; the replacement checks the rule on JavaScript, whose grammar is compiled in and which the engine does not list."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_grammar_pins.py::TestLoader::test_go_stays_on_its_python_package"
+replaced_by = ["codebase_rag/tests/test_grammar_pins.py::TestLoader::test_a_language_python_indexes_stays_on_its_package"]
+reason = "Checked on Go, on a build that lists no language, that a compiled grammar the engine does not index with leaves Python on the package's. Go is on the engine on every build now; the replacement checks it on JavaScript, which the engine does not list."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheEnginesRowsArePythons::test_on_each_corner_of_what_contains_what"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones", "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheEnginesRows::test_no_containment_edge_is_handed_over_twice"]
+reason = "Compared the containment edges the engine writes with those of Python's Go passes, deleted here. The recorded graphs hold the same edges of the same corners, snippets and generated declarations, and the other test checks what a graph cannot show, that none is written twice."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheEnginesRowsArePythons::test_on_each_corner_of_pass_2"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones", "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheEnginesRows::test_no_containment_edge_is_handed_over_twice"]
+reason = "Compared the containment edges the engine writes with those of Python's Go passes, deleted here. The recorded graphs hold the same edges of the same corners, snippets and generated declarations, and the other test checks what a graph cannot show, that none is written twice."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheEnginesRowsArePythons::test_on_every_go_snippet_and_generated_declarations"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones", "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheEnginesRows::test_no_containment_edge_is_handed_over_twice"]
+reason = "Compared the containment edges the engine writes with those of Python's Go passes, deleted here. The recorded graphs hold the same edges of the same corners, snippets and generated declarations, and the other test checks what a graph cannot show, that none is written twice."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_run_stopped_before_the_engines_rows_keeps_pythons_own"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_run_stopped_before_its_rows_writes_them_on_its_way_out"]
+reason = "Renamed: a stopped run writes the engine's rows on its way out, as Python holds none of its own any more. The checks are the same."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_facts.py::TestTheEnginesFactsArePythons::test_on_each_corner_of_a_fact"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the type facts, IMPORTS entries, parameters and fields the engine reads with those Python's Go passes, deleted here, queued. The recorded graphs hold the RETURNS, ACCEPTS, IMPORTS and OF_TYPE edges, the Parameter and Field rows and every property they become, on the same corners, snippets and generated declarations."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_facts.py::TestTheEnginesFactsArePythons::test_on_each_corner_of_pass_2_and_of_a_property"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the type facts, IMPORTS entries, parameters and fields the engine reads with those Python's Go passes, deleted here, queued. The recorded graphs hold the RETURNS, ACCEPTS, IMPORTS and OF_TYPE edges, the Parameter and Field rows and every property they become, on the same corners, snippets and generated declarations."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_facts.py::TestTheEnginesFactsArePythons::test_on_every_go_snippet_and_generated_declarations"
+replaced_by = ["codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the type facts, IMPORTS entries, parameters and fields the engine reads with those Python's Go passes, deleted here, queued. The recorded graphs hold the RETURNS, ACCEPTS, IMPORTS and OF_TYPE edges, the Parameter and Field rows and every property they become, on the same corners, snippets and generated declarations."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_the_lists_are_pythons_fresh_on_a_sync_and_on_a_re_ingest"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_each_files_entries_stand_at_its_place_in_the_walk", "codebase_rag/tests/test_go_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the lists of a run with Go on the engine with those of one with Go on Python, whose Go passes are deleted here. The replacement holds the lists to the order Python's run left them in, recorded, and each graph to a fresh index's."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_run_stopped_before_the_engines_keeps_pythons_own"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_run_stopped_before_its_rows_leaves_none_of_gos_in_the_lists"]
+reason = "Checked that a stopped run's lists hold what Python's pass 2 queued for Go. It queues nothing for Go any more; the replacement checks that nothing of Go's is in the lists at the stop, and that the engine's are there, in the recorded order, once the run wrote its rows on its way out."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_the_engines_bounds_and_templates_are_frontend_pys"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_the_engines_bounds_and_templates"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave: the bounds by value, and that each event has its template."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_the_reader_accepts_and_refuses_what_run_tool_once_does"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_the_reader_answers_each_payload_by_hand", "codebase_rag/tests/test_engine_go_types.py::test_the_reader_answers_the_recorded_corpus_as_recorded"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave: the payloads by hand, and 177 of the generated ones, whose facts and messages were recorded from Python (fixtures/go_answers/payloads.json)."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_old_go_failed_timed_out_and_stale_builds_match_python"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_an_old_go_a_failed_a_timed_out_and_a_stale_build"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_each_way_a_run_ends_gives_the_same_events"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_each_way_a_run_ends_gives_its_events"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave, each event's text and the facts kept of the other module among them."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_shared_helper_cache_and_build_lock_parity"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_two_runs_share_the_helpers_cache_and_its_build_lock"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave. The cache is shared by two runs of the engine, as no other driver writes it."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_overlay_parity_across_layouts_and_workspaces"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_the_overlay_across_layouts_and_workspaces"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave: the pipes each layout's overlay hides."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_overlay_listing_limits_and_symlink_root_cut_parity"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_the_overlay_stops_at_its_listing_limit_and_at_a_link_to_the_root"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_run_build_and_modfile_scan_goflags_gowork_parity"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_the_goflags_and_gowork_each_run_and_each_build_is_handed"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave: the GOFLAGS, GOWORK and module file of each run and build."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_failed_build_marker_settings_digest_and_goenv_parity"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_a_failed_build_is_remembered_for_its_go_settings"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave: which change of a setting builds again and which does not. The digest's own bytes are held by the_go_settings_digest_is_pythons in Rust."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_go_settings_file_goflags_gowork_and_lossy_utf8_parity"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_the_goflags_and_gowork_kept_in_gos_settings_file_are_read"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_real_helper_facts_graph_and_vendoring_parity"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_the_real_helper_under_module_settings_and_vendoring"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_go_types.py::test_the_pinned_repositories_get_the_same_facts"
+replaced_by = ["codebase_rag/tests/test_engine_go_types.py::test_the_pinned_repositories_give_the_recorded_facts"]
+reason = "Held the engine's driver to frontend.py's, deleted here, on the same input. The replacement holds the engine to the literal outcome both gave: how many facts of each kind the pinned uuid and afero give, recorded from Python."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_linear_shared_passes.py::test_registry_trie_imports_callable_scan_and_go_interfaces"
+replaced_by = ["codebase_rag/tests/test_linear_shared_passes.py::test_registry_trie_imports_and_callable_scan", "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::only_the_types_defining_a_sets_rarest_method_are_asked_whether_they_cover_it"]
+reason = "Its last part counted the checks Python's Go interface matching made, which is deleted; the Rust test holds the engine's matching to the same bound. The other parts are unchanged under the new name."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_index_engine_preview.py::TestThePreview::test_without_it_go_on_rust_is_warned_about_and_runs_on_python"
+replaced_by = ["codebase_rag/tests/test_index_engine_preview.py::TestThePreview::test_without_it_a_language_on_rust_is_warned_about_and_runs_on_python"]
+reason = "The same test, on JavaScript and TypeScript: Go always runs on Rust now, so it is no longer a language a preview can add."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_index_engine_preview.py::TestAnIndexOnThePreview::test_go_is_on_rust_and_indexed_as_python_indexes_it"
+replaced_by = ["codebase_rag/tests/test_index_engine_preview.py::TestAnIndexOnThePreview::test_a_language_is_on_rust_and_indexed_as_python_indexes_it"]
+reason = "The same test, on JavaScript: Python no longer indexes Go, so there is nothing to compare Go's preview with."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_every_language_runs_on_python_in_this_build"
+replaced_by = ["codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_alone_runs_on_rust_whatever_is_asked_in_this_build"]
+reason = "Go runs on Rust whatever the setting asks, so the two tests' settings, on Python and on Rust, now give one answer and are one test."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_alone_runs_on_rust_where_asked_in_this_build"
+replaced_by = ["codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_alone_runs_on_rust_whatever_is_asked_in_this_build"]
+reason = "Go runs on Rust whatever the setting asks, so the two tests' settings, on Python and on Rust, now give one answer and are one test."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_handoff_compare.py::test_compare_go_type_checker_enforcement"
+obsolete = "codebase_rag/parsers/go/__init__.py"
+reason = "It held `scripts/handoff.py compare` to having run the Go type checker on both engines of a Go repository. Python no longer indexes Go, so no Go repository is compared and the enforcement is deleted with it."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_handoff_script.py::test_ci_workflow_checks_handoffs_and_compares_with_go"
+replaced_by = ["codebase_rag/tests/test_handoff_script.py::test_ci_workflow_checks_handoffs_and_compares_the_engines"]
+reason = "The same test, without the comparison of Go's two engines, which is gone with Python's Go code."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_merge.py::TestNamingByThePlan::test_a_run_with_every_language_on_python_makes_no_plan"
+replaced_by = ["codebase_rag/tests/test_engine_merge.py::TestNamingByThePlan::test_a_run_asked_for_python_alone_still_names_by_the_plan", "codebase_rag/tests/test_engine_merge.py::TestNamingByThePlan::test_a_single_file_run_keeps_python_s_naming"]
+reason = "Go is on Rust under every selection, so no whole run is without a plan; the first test holds that, and the second that a run without one keeps Python's names."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_cross_language_variant_fanout.py::test_a_sync_on_the_engine_fans_out_as_a_fresh_index_does"
+replaced_by = ["codebase_rag/tests/test_cross_language_variant_fanout.py::test_a_sync_fans_out_as_a_fresh_index_does"]
+reason = "Go runs on Rust in every run, so the plain test runs the same syncs on the engine."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_cross_language_variant_fanout.py::test_a_sync_on_the_engine_beside_a_holder_fans_out_as_a_fresh_index_does"
+replaced_by = ["codebase_rag/tests/test_cross_language_variant_fanout.py::test_a_sync_beside_a_holder_fans_out_as_a_fresh_index_does"]
+reason = "Go runs on Rust in every run, so the plain test runs the same syncs on the engine."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk_whatever_engine_go_is_on"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk"]
+reason = "Renamed: Go has one engine left."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_col_keyed_location_rehydration.py::test_go_implements_joins_across_an_unchanged_file"
+replaced_by = ["codebase_rag/tests/test_go_implicit_interfaces.py::test_incremental_sync_preserves_interfaces_embeds_and_drops_stale", "codebase_rag/tests/test_go_implicit_interfaces.py::test_sync_source_swap_and_rehydrated_pairs_match_clean_index"]
+reason = "Go's IMPLEMENTS edges come from the engine's index, which reads every Go file, so no type location is read back; the named tests hold that a sync keeps the edges into an unchanged file."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_col_keyed_location_rehydration.py::test_go_type_rehydration_guards_old_graphs_and_fresh_entries"
+obsolete = "codebase_rag/parsers/go/interface_ingest.py"
+reason = "Checked the guards of the read-back of Go type locations from the graph, which only Python's Go interface join used; both are deleted."
+pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_go_passed_function_language.py::test_the_cache_keeps_answers_with_and_without_a_language_apart"
+replaced_by = ["codebase_rag/tests/test_c_static_linkage.py::test_the_cache_keeps_answers_with_and_without_a_language_apart", "codebase_rag/tests/test_go_passed_function_language.py::test_a_passed_function_of_a_sibling_file_is_exact"]
+reason = "Resolved one bare name with no language and then for a Go caller, both in call_resolver.py, which Go no longer goes through. C asks the same cache the same question, and the graph test holds the Go call made after the function is passed."
+pull_request = 4371

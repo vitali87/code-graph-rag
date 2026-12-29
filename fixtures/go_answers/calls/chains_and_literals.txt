@@ -1,0 +1,71 @@
+# cgr handoff index.txt 3
+definition	demo.c.c.Make	{"label":"Function"}
+definition	demo.c.c.Point	{"label":"Class"}
+definition	demo.c.c.Point.Add	{"label":"Method"}
+definition	demo.c.c.Point.Scale	{"label":"Method"}
+definition	demo.c.c.Run	{"label":"Function"}
+definition	demo.c.c.Shape	{"label":"Interface"}
+definition	demo.c.c.Shape.Area	{"label":"Method"}
+definition	demo.c.c.helper	{"label":"Function"}
+go_interface	demo.c.c.Shape	{"embeds":[],"file":"c/c.go","package":"c:c"}
+go_method	demo.c.c.Point.Add	{"file":"c/c.go","package":"c:c","params":["Point"],"results":["Point"]}
+go_method	demo.c.c.Point.Scale	{"file":"c/c.go","package":"c:c","params":["int"],"results":["*Point"]}
+go_method	demo.c.c.Shape.Area	{"file":"c/c.go","package":"c:c","params":[],"results":["float64"]}
+go_package	demo.c.c	{"clause":"c"}
+go_return_type	demo.c.c.Make	{"type":"Point"}
+module	demo.c.c	{"language":"go","path":"c/c.go"}
+simple_name	Add	["demo.c.c.Point.Add"]
+simple_name	Area	["demo.c.c.Shape.Area"]
+simple_name	Make	["demo.c.c.Make"]
+simple_name	Point	["demo.c.c.Point"]
+simple_name	Run	["demo.c.c.Run"]
+simple_name	Scale	["demo.c.c.Point.Scale"]
+simple_name	Shape	["demo.c.c.Shape"]
+simple_name	helper	["demo.c.c.helper"]
+E	ACCEPTS	Method	"demo.c.c.Point.Add"	Class	"demo.c.c.Point"	{"col":21,"end_col":26,"end_line":5,"line":5}
+E	CALLS	Function	"demo.c.c.Run"	Function	"demo.c.c.Make"	{"arg_count":0,"col":1,"end_col":7,"end_line":26,"kwarg_names":[],"line":26,"resolution":"exact"}
+E	CALLS	Function	"demo.c.c.Run"	Function	"demo.c.c.Make"	{"arg_count":0,"col":7,"end_col":13,"end_line":23,"kwarg_names":[],"line":23,"resolution":"exact"}
+E	CALLS	Function	"demo.c.c.Run"	Method	"demo.c.c.Point.Add"	{"arg_count":1,"col":15,"end_col":26,"end_line":23,"kwarg_names":[],"line":23,"resolution":"exact"}
+E	CALLS	Function	"demo.c.c.Run"	Method	"demo.c.c.Point.Add"	{"arg_count":1,"col":3,"end_col":14,"end_line":23,"kwarg_names":[],"line":23,"resolution":"exact","spread_args":true}
+E	CALLS	Function	"demo.c.c.Run"	Method	"demo.c.c.Point.Add"	{"arg_count":1,"col":8,"end_col":14,"end_line":26,"kwarg_names":[],"line":26,"resolution":"exact"}
+E	CALLS	Function	"demo.c.c.Run"	Method	"demo.c.c.Point.Scale"	{"arg_count":1,"col":12,"end_col":20,"end_line":24,"kwarg_names":[],"line":24,"resolution":"exact"}
+E	CALLS	Function	"demo.c.c.Run"	Method	"demo.c.c.Point.Scale"	{"arg_count":1,"col":21,"end_col":29,"end_line":24,"kwarg_names":[],"line":24,"resolution":"exact"}
+E	CALLS	Function	"demo.c.c.Run"	Method	"demo.c.c.Shape.Area"	{"arg_count":0,"col":11,"end_col":17,"end_line":25,"kwarg_names":[],"line":25,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/c"	Module	"demo.c.c"	{}
+E	DEFINES	Module	"demo.c.c"	Class	"demo.c.c.Point"	{}
+E	DEFINES	Module	"demo.c.c"	Function	"demo.c.c.Make"	{}
+E	DEFINES	Module	"demo.c.c"	Function	"demo.c.c.Run"	{}
+E	DEFINES	Module	"demo.c.c"	Function	"demo.c.c.helper"	{}
+E	DEFINES	Module	"demo.c.c"	Interface	"demo.c.c.Shape"	{}
+E	DEFINES_METHOD	Class	"demo.c.c.Point"	Method	"demo.c.c.Point.Add"	{}
+E	DEFINES_METHOD	Class	"demo.c.c.Point"	Method	"demo.c.c.Point.Scale"	{}
+E	DEFINES_METHOD	Interface	"demo.c.c.Shape"	Method	"demo.c.c.Shape.Area"	{}
+E	HAS_FIELD	Class	"demo.c.c.Point"	Field	"demo.c.c.Point.X"	{}
+E	HAS_FIELD	Class	"demo.c.c.Point"	Field	"demo.c.c.Point.Y"	{}
+E	HAS_PARAMETER	Function	"demo.c.c.Run"	Parameter	"demo.c.c.Run.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.c.c.Point.Add"	Parameter	"demo.c.c.Point.Add.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.c.c.Point.Scale"	Parameter	"demo.c.c.Point.Scale.0"	{"index":0}
+E	INSTANTIATES	Function	"demo.c.c.Make"	Class	"demo.c.c.Point"	{"col":27,"end_col":34,"end_line":11,"line":11,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.c.c.Run"	Class	"demo.c.c.Point"	{"col":3,"end_col":10,"end_line":24,"line":24,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.c.c.Run"	Class	"demo.c.c.Point"	{"col":6,"end_col":17,"end_line":22,"line":22,"resolution":"exact"}
+E	INSTANTIATES	Module	"demo.c.c"	Class	"demo.c.c.Point"	{"col":13,"end_col":20,"end_line":13,"line":13,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.c.c.Point.Add.0"	Class	"demo.c.c.Point"	{}
+E	REFERENCES	Function	"demo.c.c.Run"	Function	"demo.c.c.helper"	{"col":7,"end_col":13,"end_line":27,"line":27,"resolution":"exact"}
+E	REFERENCES	Module	"demo.c.c"	Function	"demo.c.c.helper"	{"col":6,"end_col":12,"end_line":16,"line":16,"resolution":"exact"}
+E	RETURNS	Function	"demo.c.c.Make"	Class	"demo.c.c.Point"	{"col":12,"end_col":17,"end_line":11,"line":11}
+E	RETURNS	Method	"demo.c.c.Point.Add"	Class	"demo.c.c.Point"	{"col":28,"end_col":33,"end_line":5,"line":5}
+E	RETURNS	Method	"demo.c.c.Point.Scale"	Class	"demo.c.c.Point"	{"col":30,"end_col":35,"end_line":7,"line":7}
+N	Class	"demo.c.c.Point"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:82caac30c82c68e0e36ba29fba352747d96b4f9ddd58ada3795f6b820c6a1607","decorators":[],"end_line":3,"field_types":["X\tint","Y\tint"],"is_exported":true,"modifiers":[],"name":"Point","path":"c/c.go","start_col":5,"start_line":3}
+N	Field	"demo.c.c.Point.X"	{"absolute_path":"<root>/c/c.go","is_static":false,"modifiers":[],"name":"X","path":"c/c.go","start_col":19,"start_line":3,"type_name":"int"}
+N	Field	"demo.c.c.Point.Y"	{"absolute_path":"<root>/c/c.go","is_static":false,"modifiers":[],"name":"Y","path":"c/c.go","start_col":22,"start_line":3,"type_name":"int"}
+N	Function	"demo.c.c.Make"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:dee1f448e7500ccb0937548100a8cc80963a119160e4cc2d263edfaaa4ab40bd","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"Point","decorators":[],"end_line":11,"first_return_type":"Point","is_exported":true,"modifiers":["func"],"name":"Make","name_start_col":5,"name_start_line":11,"param_types":[],"path":"c/c.go","positional_params":[],"return_type":"Point","start_col":0,"start_line":11}
+N	Function	"demo.c.c.Run"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:8fd719b3578534b98068e07f71b4f0f0dfd883331752bf53064097ea0514ce70","ast_branch_fingerprints":["2e838eadbe32448d","4a57a70e7ff41f23","60b171c9cd0ca25b","674d3756a91474c9","9e24024812f45e89","aaee90a18a9b4e7f","e2a06b0f486701ee"],"ast_fingerprint":"c974b39456cf816b","ast_fingerprint_nodes":64,"decorators":[],"end_line":29,"is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":21,"param_types":["interface{}"],"path":"c/c.go","positional_params":["s"],"start_col":0,"start_line":21}
+N	Function	"demo.c.c.helper"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:0f152e4939e2d69549e4e575ff1c336e57b846d5f65d61a84a7d0237a0318e10","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":19,"is_exported":false,"modifiers":["func"],"name":"helper","name_start_col":5,"name_start_line":19,"param_types":[],"path":"c/c.go","positional_params":[],"start_col":0,"start_line":19}
+N	Interface	"demo.c.c.Shape"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:90ee1e91239823a125b2ee4e92521f2b818c1782d5bd3ff350e06d32c78570d8","decorators":[],"embeds":[],"end_line":9,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Shape","path":"c/c.go","start_col":5,"start_line":9}
+N	Method	"demo.c.c.Point.Add"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:3c91e4b8ee4b4ada3a4921abd61085a6b596fc89f1a98bb5aeb5b7eae10cc877","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"Point","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Add","name_start_col":15,"name_start_line":5,"param_types":["Point"],"path":"c/c.go","positional_params":["q"],"return_type":"Point","start_col":0,"start_line":5}
+N	Method	"demo.c.c.Point.Scale"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:735a36e3935cf233bb0833c88a94c40afc699a3f128d32ebb4b3bea15a6a668a","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"Point","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Scale","name_start_col":16,"name_start_line":7,"param_types":["int"],"path":"c/c.go","positional_params":["k"],"return_type":"*Point","start_col":0,"start_line":7}
+N	Method	"demo.c.c.Shape.Area"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:898de22a3ce456a601bd63fb7dd524500fde2005de345eb026c6e2eeba6cfd34","chain_return_type":"float64","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":22,"name_start_line":9,"param_types":[],"path":"c/c.go","positional_params":[],"return_type":"float64","start_col":22,"start_line":9}
+N	Module	"demo.c.c"	{"absolute_path":"<root>/c/c.go","flow_covered":true,"go_package":"c","name":"c.go","path":"c/c.go","unresolved_references":["fn"]}
+N	Parameter	"demo.c.c.Point.Add.0"	{"absolute_path":"<root>/c/c.go","has_default":false,"index":0,"is_variadic":false,"name":"q","path":"c/c.go","start_col":19,"start_line":5,"type_name":"Point"}
+N	Parameter	"demo.c.c.Point.Scale.0"	{"absolute_path":"<root>/c/c.go","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"c/c.go","start_col":22,"start_line":7,"type_name":"int"}
+N	Parameter	"demo.c.c.Run.0"	{"absolute_path":"<root>/c/c.go","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"c/c.go","start_col":9,"start_line":21,"type_name":"interface{}"}

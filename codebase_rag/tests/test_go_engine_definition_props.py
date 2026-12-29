@@ -1,26 +1,21 @@
-"""Go's definition node properties on the Rust engine against Python's pass 2.
+"""Go's definition node properties on the Rust engine.
 
-docs/reports/PHASE3_GO.md, section 3, stage 4: Python's pass 2 still writes
-every Go Module, Function, Method, Class, Interface and Type node, and a
-later step writes those rows from the engine instead. Read with the tree
-walks' rules (`go_engine.go_index` with `definition_props`), the engine
-computes, while it extracts each file, the properties pass 2 writes on each
-of those nodes and hands them back by qualified name
-(`go_engine.go_definition_props`). These tests index the same repository on
-Python, with Go on Python, record every property its pass 2 wrote, and hold
-the engine's to them key by key, absent keys included: the corners of each
-property (doc comments and their neighbours, package comments, modifiers
-from the highlights query, unnamed and variadic parameters, comments between
-tokens, results, receivers, grouped `type (...)` declarations, generics,
-recovered parses, text that is not ASCII or not UTF-8), every Go snippet the
-Go tests write, and declarations generated from all of those pieces. The
-rows are the same on one thread, two and every core, and asking for them
-changes nothing else the index holds.
+docs/reports/PHASE3_GO.md, section 3, stage 4: read with the tree walks'
+rules (`go_engine.go_index` with `definition_props`), the engine computes,
+while it extracts each file, the properties of every Go Module, Function,
+Method, Class, Interface and Type node and hands them back by qualified name
+(`go_engine.go_definition_props`). The corners of each property here (doc
+comments and their neighbours, package comments, modifiers from the
+highlights query, unnamed and variadic parameters, comments between tokens,
+results, receivers, grouped `type (...)` declarations, generics, recovered
+parses, text that is not ASCII or not UTF-8) are indexed and held to the
+recorded answers by `test_go_engine_recorded.py`. The tests here hold the
+rows to be the same on one thread, two and every core, and asking for them
+to change nothing else the index holds.
 """
 
 from __future__ import annotations
 
-import codecs
 import random
 from collections.abc import Mapping
 from pathlib import Path
@@ -29,30 +24,20 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, go_engine, parser_loader
-from codebase_rag.config import settings
 from codebase_rag.crate_grammars import highlights_query
-from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
-from codebase_rag.parser_loader import load_parsers
+from codebase_rag.go_sources import discover_go_module_paths
 from codebase_rag.tests.go_engine_corpus import generated_definition_sources
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_index import CORNERS, _write
-from codebase_rag.types_defs import GoDefinitionFile, PropertyDict, PropertyValue
-from codebase_rag.utils.path_utils import cached_relative_path
-from evals.cgr_graph import _StatefulIngestor
+from codebase_rag.types_defs import GoDefinitionFile
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
-_SHOWN = 20
 _SEED = 4073
 _GENERATED = 400
-# What a key Python leaves off reads as, so a missing key differs from None.
-_ABSENT = "<absent>"
 
-# The keys this port covers on a definition's node: every one pass 2 writes
-# there but the file's path and absolute path. One list for every label, so
-# a key pass 2 writes on some labels only (a function's first result, an
-# interface's embeds, a struct's fields) must stay absent on the others.
+# The keys the engine writes on a definition's node: every one but the file's
+# path and absolute path.
 _DEFINITION_KEYS = (
     cs.KEY_QUALIFIED_NAME,
     cs.KEY_NAME,
@@ -85,31 +70,6 @@ _MODULE_KEYS = (
     cs.KEY_DOCSTRING,
     cs.KEY_GO_PACKAGE,
 )
-_KEYS: dict[str, tuple[str, ...]] = {
-    cs.NodeLabel.MODULE: _MODULE_KEYS,
-    cs.NodeLabel.FUNCTION: _DEFINITION_KEYS,
-    cs.NodeLabel.METHOD: _DEFINITION_KEYS,
-    cs.NodeLabel.CLASS: _DEFINITION_KEYS,
-    cs.NodeLabel.INTERFACE: _DEFINITION_KEYS,
-    cs.NodeLabel.TYPE: _DEFINITION_KEYS,
-}
-# The keys the engine leaves to Python, as they are the file's.
-_FILE_KEYS = frozenset({cs.KEY_PATH, cs.KEY_ABSOLUTE_PATH})
-# What the engine leaves to Python on the same nodes: a Module's flow and
-# generator marks, which the run's settings and the file's path decide; the
-# names its calls left unresolved, which the call pass writes (stage 8); and
-# an interface's `implementers_unknown`, which the link writes (stage 6).
-_OTHER_STAGES: dict[str, frozenset[str]] = {
-    cs.NodeLabel.MODULE: frozenset(
-        {
-            cs.KEY_FLOW_COVERED,
-            cs.KEY_GENERATED,
-            cs.KEY_GENERATOR,
-            cs.KEY_UNRESOLVED_REFERENCES,
-        }
-    ),
-    cs.NodeLabel.INTERFACE: frozenset({cs.KEY_IMPLEMENTERS_UNKNOWN}),
-}
 
 # The corners of each property, each a repository of its own.
 PROPS_CORNERS: dict[str, dict[str, str]] = {
@@ -276,57 +236,19 @@ PROPS_CORNERS: dict[str, dict[str, str]] = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The properties come from pass 2; the helper adds nothing to them.
-    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-
-
-def _typed(value: PropertyValue) -> tuple[str, PropertyValue]:
-    # `True == 1` in Python: the type is part of what the row writes.
-    return type(value).__name__, value
-
-
 class Read:
-    """A repository Python indexed, with Go on Python: what its pass 2 wrote
-    on each Go node, and what the engine reads for the same files, in the
-    order the run parsed them."""
+    """The Go files of a repository, as the engine is asked for them."""
 
-    def __init__(self, repo: Path, scratch: Path) -> None:
-        parsers, queries = load_parsers()
-        if L.GO not in parsers:
-            pytest.skip("go parser not available")
-        store = _StatefulIngestor()
-        updater = GraphUpdater(
-            ingestor=store,
-            repo_path=repo,
-            parsers=parsers,
-            queries=queries,
-            project_name=_PROJECT,
-            skip_embeddings=True,
-            state_dir=scratch / "state",
-            index_engine=parse_index_engine(L.PYTHON),
+    def __init__(self, repo: Path) -> None:
+        self.paths = sorted(
+            path.relative_to(repo).as_posix() for path in repo.rglob("*.go")
         )
-        updater.run(force=True)
-        self.python: dict[tuple[str, str], PropertyDict] = {
-            (label, str(uid)): props
-            for (label, uid), props in store.nodes.items()
-            if label in _KEYS and str(props.get(cs.KEY_PATH, "")).endswith(cs.EXT_GO)
-        }
-        # The order pass 2 registered the files in: the engine's fold must
-        # register in the same order to name duplicates alike.
-        walked = [
-            (cached_relative_path(path, repo).as_posix(), path)
-            for path, language in updater._parsed_files
-            if language == L.GO
-        ]
-        self.paths = [key for key, _path in walked]
         self.claims = [
             engine_frame.ModuleClaim(index, key, L.GO)
             for index, key in enumerate(self.paths)
         ]
-        self.files = dict(walked)
-        self.module_paths = updater.factory.import_processor.go_module_paths
+        self.files = {key: repo / key for key in self.paths}
+        self.module_paths = discover_go_module_paths(repo)
         self.repo = repo
 
     def index(self, definition_props: bool = True) -> go_engine.GoEngineIndex:
@@ -341,46 +263,6 @@ class Read:
             definition_props=definition_props,
         )
 
-    def engine(self) -> dict[tuple[str, str], PropertyDict]:
-        found = go_engine.go_definition_props(self.index().held, self.paths)
-        return {
-            (row.label, row.qualified_name): row.properties
-            for file in found
-            for row in file.rows
-        }
-
-
-def _differences(
-    python: Mapping[tuple[str, str], PropertyDict],
-    engine: Mapping[tuple[str, str], PropertyDict],
-) -> list[str]:
-    differences = [f"-{node}" for node in sorted(set(python) - set(engine))]
-    differences += [f"+{node}" for node in sorted(set(engine) - set(python))]
-    for node in sorted(set(python) & set(engine)):
-        keys = _KEYS[node[0]]
-        written, read = python[node], engine[node]
-        for key in keys:
-            expected = _typed(written.get(key, _ABSENT))
-            found = _typed(read.get(key, _ABSENT))
-            if expected != found:
-                differences.append(f"{node} {key}: - {expected!r} + {found!r}")
-        if extra := set(read) - set(keys):
-            differences.append(f"{node} carries keys no port covers: {sorted(extra)}")
-        other = _OTHER_STAGES.get(node[0], frozenset())
-        if missing := set(written) - set(keys) - _FILE_KEYS - other:
-            differences.append(f"{node} lacks Python's {sorted(missing)}")
-    return differences
-
-
-def _assert_same(read: Read) -> int:
-    engine = read.engine()
-    differences = _differences(read.python, engine)
-    assert not differences, (
-        f"{len(differences)} differences, - Python's, + the engine's:\n"
-        + "\n".join(differences[:_SHOWN])
-    )
-    return len(engine)
-
 
 def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
     texts = {rel: text for rel, text in files.items() if isinstance(text, str)}
@@ -391,69 +273,6 @@ def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
     return repo
-
-
-class TestTheEnginesPropertiesArePythons:
-    @pytest.mark.parametrize("corner", sorted(PROPS_CORNERS))
-    def test_on_each_corner_of_a_property(self, corner: str, tmp_path: Path) -> None:
-        repo = _repo(tmp_path / "repo", PROPS_CORNERS[corner])
-
-        assert _assert_same(Read(repo, tmp_path)) >= 1
-
-    @pytest.mark.parametrize("corner", sorted(CORNERS))
-    def test_on_each_corner_of_pass_2(self, corner: str, tmp_path: Path) -> None:
-        go_only = {
-            rel: text
-            for rel, text in CORNERS[corner].items()
-            if rel.endswith(cs.EXT_GO)
-        }
-        repo = _repo(tmp_path / "repo", go_only)
-
-        assert _assert_same(Read(repo, tmp_path)) >= 1
-
-    def test_on_every_go_snippet_the_tests_write(self, tmp_path: Path) -> None:
-        snippets = _go_snippets()
-        files: dict[str, str | bytes] = {
-            f"s{index:04d}/s.go": source for index, source in enumerate(snippets)
-        }
-        repo = _repo(tmp_path / "repo", files)
-
-        rows = _assert_same(Read(repo, tmp_path))
-
-        # The corpus must not shrink unnoticed.
-        assert len(snippets) > 400
-        assert rows > 2000
-
-    def test_on_generated_declarations(self, tmp_path: Path) -> None:
-        rng = random.Random(_SEED)  # noqa: S311 - a reproducible corpus, not a secret
-        files: dict[str, str | bytes] = {
-            f"g{index:04d}/g.go": source
-            for index, source in enumerate(
-                generated_definition_sources(rng, _GENERATED)
-            )
-        }
-        repo = _repo(tmp_path / "repo", files)
-
-        assert _assert_same(Read(repo, tmp_path)) > 2000
-
-    def test_on_wide_and_undecodable_sources(self, tmp_path: Path) -> None:
-        # A UTF-16 or UTF-32 file with its mark is read as the UTF-8 it
-        # holds (#3153); bytes that are not UTF-8 are read replaced.
-        text = (
-            "// Package w.\npackage w\n\n// Caf\u00e9 is.\n"
-            "func Caf\u00e9(\u00e9 int) int { return 1 }\n"
-        )
-        files: dict[str, str | bytes] = {
-            "a/a.go": codecs.BOM_UTF16_LE + text.encode("utf-16-le"),
-            "b/b.go": codecs.BOM_UTF32_BE + text.encode("utf-32-be"),
-            "c/c.go": (
-                b"// Package c \xff\xfe.\npackage c\n\n// F \xed\xa0\x80 does.\n"
-                b"func F(a \xc3 int) \xe2\x82 {}\n\ntype T struct{ x \xff }\n"
-            ),
-        }
-        repo = _repo(tmp_path / "repo", files)
-
-        assert _assert_same(Read(repo, tmp_path)) > 4
 
 
 @pytest.fixture(scope="module")
@@ -485,10 +304,8 @@ def _rows_on(read: Read, threads: int) -> list[GoDefinitionFile]:
 
 
 class TestTheRowsAreTheSameEverywhere:
-    def test_on_one_thread_two_and_every_core(
-        self, corpus_repo: Path, tmp_path: Path
-    ) -> None:
-        read = Read(corpus_repo, tmp_path)
+    def test_on_one_thread_two_and_every_core(self, corpus_repo: Path) -> None:
+        read = Read(corpus_repo)
         one = _rows_on(read, 1)
 
         assert sum(len(file.rows) for file in one) > 2000
@@ -496,16 +313,14 @@ class TestTheRowsAreTheSameEverywhere:
         assert _rows_on(read, 0) == one
 
     def test_reading_them_changes_nothing_else_the_index_holds(
-        self, corpus_repo: Path, tmp_path: Path
+        self, corpus_repo: Path
     ) -> None:
-        read = Read(corpus_repo, tmp_path)
+        read = Read(corpus_repo)
 
-        assert read.index(definition_props=True).parts == read.index().parts
+        assert read.index().parts == read.index(definition_props=False).parts
 
-    def test_an_index_read_without_them_refuses(
-        self, corpus_repo: Path, tmp_path: Path
-    ) -> None:
-        held = Read(corpus_repo, tmp_path).index(definition_props=False).held
+    def test_an_index_read_without_them_refuses(self, corpus_repo: Path) -> None:
+        held = Read(corpus_repo).index(definition_props=False).held
 
         with pytest.raises(RuntimeError):
             go_engine.go_definition_props(held, [])

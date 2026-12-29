@@ -1,0 +1,70 @@
+# cgr handoff index.txt 3
+definition	demo.inspector.cursor.Cursor	{"label":"Class"}
+definition	demo.inspector.cursor.Cursor.Preorder	{"label":"Method"}
+definition	demo.parsego.file.File	{"label":"Class"}
+definition	demo.parsego.file.File.Cursor	{"label":"Method"}
+definition	demo.server.helper.first	{"label":"Function"}
+definition	demo.server.link.links	{"label":"Function"}
+definition	demo.util.util.Log	{"label":"Function"}
+go_method	demo.inspector.cursor.Cursor.Preorder	{"file":"inspector/cursor.go","package":"inspector:inspector","params":["...int"],"results":["int"]}
+go_method	demo.parsego.file.File.Cursor	{"file":"parsego/file.go","package":"parsego:parsego","params":[],"results":["inspector.Cursor"]}
+go_package	demo.inspector.cursor	{"clause":"inspector"}
+go_package	demo.parsego.file	{"clause":"parsego"}
+go_package	demo.server.helper	{"clause":"server"}
+go_package	demo.server.link	{"clause":"server"}
+go_package	demo.util.util	{"clause":"util"}
+go_return_type	demo.server.helper.first	{"type":"inspector.Cursor"}
+go_return_type	demo.server.link.links	{"type":"int"}
+imports	demo.parsego.file	{"inspector":"demo.inspector"}
+imports	demo.server.helper	{"inspector":"demo.inspector"}
+imports	demo.server.link	{"parsego":"demo.parsego","util":"demo.util"}
+module	demo.inspector.cursor	{"language":"go","path":"inspector/cursor.go"}
+module	demo.parsego.file	{"language":"go","path":"parsego/file.go"}
+module	demo.server.helper	{"language":"go","path":"server/helper.go"}
+module	demo.server.link	{"language":"go","path":"server/link.go"}
+module	demo.util.util	{"language":"go","path":"util/util.go"}
+simple_name	Cursor	["demo.inspector.cursor.Cursor","demo.parsego.file.File.Cursor"]
+simple_name	File	["demo.parsego.file.File"]
+simple_name	Log	["demo.util.util.Log"]
+simple_name	Preorder	["demo.inspector.cursor.Cursor.Preorder"]
+simple_name	first	["demo.server.helper.first"]
+simple_name	links	["demo.server.link.links"]
+E	CALLS	Function	"demo.server.link.links"	Function	"demo.server.helper.first"	{"arg_count":0,"col":35,"end_col":42,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.server.link.links"	Function	"demo.util.util.Log"	{"arg_count":0,"col":6,"end_col":11,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CALLS	Function	"demo.server.link.links"	Method	"demo.inspector.cursor.Cursor.Preorder"	{"arg_count":1,"col":21,"end_col":32,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.server.link.links"	Method	"demo.inspector.cursor.Cursor.Preorder"	{"arg_count":1,"col":43,"end_col":54,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.server.link.links"	Method	"demo.parsego.file.File.Cursor"	{"arg_count":0,"col":12,"end_col":20,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/inspector"	Module	"demo.inspector.cursor"	{}
+E	CONTAINS_MODULE	Folder	"<root>/parsego"	Module	"demo.parsego.file"	{}
+E	CONTAINS_MODULE	Folder	"<root>/server"	Module	"demo.server.helper"	{}
+E	CONTAINS_MODULE	Folder	"<root>/server"	Module	"demo.server.link"	{}
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.util"	{}
+E	DEFINES	Module	"demo.inspector.cursor"	Class	"demo.inspector.cursor.Cursor"	{}
+E	DEFINES	Module	"demo.parsego.file"	Class	"demo.parsego.file.File"	{}
+E	DEFINES	Module	"demo.server.helper"	Function	"demo.server.helper.first"	{}
+E	DEFINES	Module	"demo.server.link"	Function	"demo.server.link.links"	{}
+E	DEFINES	Module	"demo.util.util"	Function	"demo.util.util.Log"	{}
+E	DEFINES_METHOD	Class	"demo.inspector.cursor.Cursor"	Method	"demo.inspector.cursor.Cursor.Preorder"	{}
+E	DEFINES_METHOD	Class	"demo.parsego.file.File"	Method	"demo.parsego.file.File.Cursor"	{}
+E	HAS_FIELD	Class	"demo.inspector.cursor.Cursor"	Field	"demo.inspector.cursor.Cursor.n"	{}
+E	HAS_FIELD	Class	"demo.parsego.file.File"	Field	"demo.parsego.file.File.cursor"	{}
+E	HAS_PARAMETER	Function	"demo.server.link.links"	Parameter	"demo.server.link.links.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.inspector.cursor.Cursor.Preorder"	Parameter	"demo.inspector.cursor.Cursor.Preorder.0"	{"index":0}
+E	IMPORTS	Module	"demo.server.link"	Module	"demo.util.util"	{"alias":"util","col":1,"end_col":21,"end_line":5,"line":5}
+E	INSTANTIATES	Function	"demo.server.helper.first"	Class	"demo.inspector.cursor.Cursor"	{"col":39,"end_col":57,"end_line":5,"line":5,"resolution":"exact"}
+N	Class	"demo.inspector.cursor.Cursor"	{"absolute_path":"<root>/inspector/cursor.go","anchor_hash":"ah1:b73ebb797505329ab710e3036588db748def1401bbd4f0fcd52025b55691fcfe","decorators":[],"end_line":3,"field_types":["n\tint"],"is_exported":true,"modifiers":[],"name":"Cursor","path":"inspector/cursor.go","start_col":5,"start_line":3}
+N	Class	"demo.parsego.file.File"	{"absolute_path":"<root>/parsego/file.go","anchor_hash":"ah1:04985f5c15986baee826a4ff9f0e834e16638f9f508afb8e539587010e6b87cf","decorators":[],"end_line":5,"field_types":["cursor\tCursor"],"is_exported":true,"modifiers":[],"name":"File","path":"parsego/file.go","start_col":5,"start_line":5}
+N	Field	"demo.inspector.cursor.Cursor.n"	{"absolute_path":"<root>/inspector/cursor.go","is_static":false,"modifiers":[],"name":"n","path":"inspector/cursor.go","start_col":20,"start_line":3,"type_name":"int"}
+N	Field	"demo.parsego.file.File.cursor"	{"absolute_path":"<root>/parsego/file.go","is_static":false,"modifiers":[],"name":"cursor","path":"parsego/file.go","start_col":18,"start_line":5,"type_name":"inspector.Cursor"}
+N	Function	"demo.server.helper.first"	{"absolute_path":"<root>/server/helper.go","anchor_hash":"ah1:2c7aee39a63bbb47a0cb72180c23cce0c262abb1ba185e89924fa44e0456c5d2","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"inspector.Cursor","decorators":[],"end_line":5,"first_return_type":"inspector.Cursor","is_exported":false,"modifiers":["func"],"name":"first","name_start_col":5,"name_start_line":5,"param_types":[],"path":"server/helper.go","positional_params":[],"return_type":"inspector.Cursor","start_col":0,"start_line":5}
+N	Function	"demo.server.link.links"	{"absolute_path":"<root>/server/link.go","anchor_hash":"ah1:592b9562a86c94ef6c9c6e090963daee511b1390e7395298b5f04c66de26eadb","ast_branch_fingerprints":["24cea14719095e5e","2e44b42e7cef6da2","417bd9f4fa512e82"],"ast_fingerprint":"d7608d911c9e8ebb","ast_fingerprint_nodes":31,"chain_return_type":"int","decorators":[],"end_line":11,"first_return_type":"int","is_exported":false,"modifiers":["func"],"name":"links","name_start_col":5,"name_start_line":8,"param_types":["*parsego.File"],"path":"server/link.go","positional_params":["pgf"],"return_type":"int","start_col":0,"start_line":8}
+N	Function	"demo.util.util.Log"	{"absolute_path":"<root>/util/util.go","anchor_hash":"ah1:dff13fc071119ca7b005ba53dee6babfdba8e2e67bfc5c9d25ceaec71c21ec6d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Log","name_start_col":5,"name_start_line":3,"param_types":[],"path":"util/util.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.inspector.cursor.Cursor.Preorder"	{"absolute_path":"<root>/inspector/cursor.go","anchor_hash":"ah1:c047615512c12cf0685f8a7956b81796628b21a171cae478cde5f1d2fc775fd6","ast_branch_fingerprints":["929f3171dee1e018","c71a01945a23ea65"],"ast_fingerprint":"989da84ad4fe59f7","ast_fingerprint_nodes":8,"chain_return_type":"int","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Preorder","name_start_col":16,"name_start_line":5,"param_types":["...int"],"path":"inspector/cursor.go","positional_params":["...types"],"return_type":"int","start_col":0,"start_line":5}
+N	Method	"demo.parsego.file.File.Cursor"	{"absolute_path":"<root>/parsego/file.go","anchor_hash":"ah1:cb640731da6407c8fd32d1a1d2a923df061cd39669302f86ad88a8d8729c98c1","ast_branch_fingerprints":["929f3171dee1e018","c71a01945a23ea65"],"ast_fingerprint":"989da84ad4fe59f7","ast_fingerprint_nodes":8,"chain_return_type":"inspector.Cursor","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Cursor","name_start_col":17,"name_start_line":7,"param_types":[],"path":"parsego/file.go","positional_params":[],"return_type":"inspector.Cursor","start_col":0,"start_line":7}
+N	Module	"demo.inspector.cursor"	{"absolute_path":"<root>/inspector/cursor.go","flow_covered":true,"go_package":"inspector","name":"cursor.go","path":"inspector/cursor.go","unresolved_references":[]}
+N	Module	"demo.parsego.file"	{"absolute_path":"<root>/parsego/file.go","flow_covered":true,"go_package":"parsego","name":"file.go","path":"parsego/file.go","unresolved_references":["demo.inspector"]}
+N	Module	"demo.server.helper"	{"absolute_path":"<root>/server/helper.go","flow_covered":true,"go_package":"server","name":"helper.go","path":"server/helper.go","unresolved_references":["demo.inspector"]}
+N	Module	"demo.server.link"	{"absolute_path":"<root>/server/link.go","flow_covered":true,"go_package":"server","name":"link.go","path":"server/link.go","unresolved_references":["demo.parsego"]}
+N	Module	"demo.util.util"	{"absolute_path":"<root>/util/util.go","flow_covered":true,"go_package":"util","name":"util.go","path":"util/util.go","unresolved_references":[]}
+N	Parameter	"demo.inspector.cursor.Cursor.Preorder.0"	{"absolute_path":"<root>/inspector/cursor.go","has_default":false,"index":0,"is_variadic":true,"name":"types","path":"inspector/cursor.go","start_col":25,"start_line":5,"type_name":"...int"}
+N	Parameter	"demo.server.link.links.0"	{"absolute_path":"<root>/server/link.go","has_default":false,"index":0,"is_variadic":false,"name":"pgf","path":"server/link.go","start_col":11,"start_line":8,"type_name":"*parsego.File"}

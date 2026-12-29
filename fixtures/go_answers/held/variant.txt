@@ -1,0 +1,49 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util.Shape	{"label":"Interface"}
+definition	demo.Core.Util.Shape.Area	{"label":"Method"}
+definition	demo.Core.Util.Use	{"label":"Function"}
+definition	demo.Core.shape_windows.Shape	{"label":"Interface"}
+definition	demo.Core.shape_windows.Shape.Area	{"label":"Method"}
+definition	demo.Core.sq.Square	{"label":"Class"}
+definition	demo.Core.sq.Square.Area	{"label":"Method"}
+go_build	Core/Util.go	{"constraint":"linux"}
+go_build	Core/shape_windows.go	{"constraint":"windows"}
+go_implements	demo.Core.sq.Square	{"builds":"windows","interface":"demo.Core.shape_windows.Shape","source":"guessed"}
+go_interface	demo.Core.shape_windows.Shape	{"embeds":[],"file":"Core/shape_windows.go","package":"Core:util"}
+go_method	demo.Core.shape_windows.Shape.Area	{"file":"Core/shape_windows.go","package":"Core:util","params":[],"results":["float64"]}
+go_method	demo.Core.sq.Square.Area	{"file":"Core/sq.go","package":"Core:util","params":[],"results":["float64"]}
+go_package	demo.Core.Util	{"clause":"util"}
+go_package	demo.Core.shape_windows	{"clause":"util"}
+go_package	demo.Core.sq	{"clause":"util"}
+module	demo.Core	{"language":"c_sharp","path":"Core.cs"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+module	demo.Core.shape_windows	{"language":"go","path":"Core/shape_windows.go"}
+module	demo.Core.sq	{"language":"go","path":"Core/sq.go"}
+simple_name	Area	["demo.Core.Util.Shape.Area","demo.Core.shape_windows.Shape.Area","demo.Core.sq.Square.Area"]
+simple_name	Shape	["demo.Core.Util.Shape","demo.Core.shape_windows.Shape"]
+simple_name	Square	["demo.Core.sq.Square"]
+simple_name	Use	["demo.Core.Util.Use"]
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.shape_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.sq"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Interface	"demo.Core.Util.Shape"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Use"	{}
+E	DEFINES	Module	"demo.Core.shape_windows"	Interface	"demo.Core.shape_windows.Shape"	{}
+E	DEFINES	Module	"demo.Core.sq"	Class	"demo.Core.sq.Square"	{}
+E	DEFINES_METHOD	Class	"demo.Core.sq.Square"	Method	"demo.Core.sq.Square.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.Core.Util.Shape"	Method	"demo.Core.Util.Shape.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.Core.shape_windows.Shape"	Method	"demo.Core.shape_windows.Shape.Area"	{}
+E	IMPLEMENTS	Class	"demo.Core.sq.Square"	Interface	"demo.Core.shape_windows.Shape"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.Core.sq.Square.Area"	Method	"demo.Core.shape_windows.Shape.Area"	{"resolution":"heuristic"}
+N	Class	"demo.Core.sq.Square"	{"absolute_path":"<root>/Core/sq.go","anchor_hash":"ah1:fab0e536a333eb96d4b319d1f98365bba5f18a9a6b0a1fd3a99f1bff58d5e825","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Square","path":"Core/sq.go","start_col":5,"start_line":3}
+N	Function	"demo.Core.Util.Use"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:c18a07814ad4dadc74c899655b2212a84074e7e3fc9338275753b0bdd0426286","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":5,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":0,"start_line":5}
+N	Interface	"demo.Core.Util.Shape"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:12100cd6ecf4dbff4958e245afd10eeb802d9502e0c57681642fab5afce43153","decorators":[],"end_line":4,"is_exported":true,"modifiers":["public"],"name":"Shape","namespace":"Util","path":"Core.cs","start_col":4,"start_line":2}
+N	Interface	"demo.Core.shape_windows.Shape"	{"absolute_path":"<root>/Core/shape_windows.go","anchor_hash":"ah1:90ee1e91239823a125b2ee4e92521f2b818c1782d5bd3ff350e06d32c78570d8","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Shape","path":"Core/shape_windows.go","start_col":5,"start_line":3}
+N	Method	"demo.Core.Util.Shape.Area"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:2063083c8d173158690f1885450d43fcf0310d7a289ee144c3648f1985117e6e","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":15,"name_start_line":3,"param_types":[],"path":"Core.cs","positional_params":[],"return_type":"double","start_col":8,"start_line":3}
+N	Method	"demo.Core.shape_windows.Shape.Area"	{"absolute_path":"<root>/Core/shape_windows.go","anchor_hash":"ah1:898de22a3ce456a601bd63fb7dd524500fde2005de345eb026c6e2eeba6cfd34","chain_return_type":"float64","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":1,"name_start_line":4,"param_types":[],"path":"Core/shape_windows.go","positional_params":[],"return_type":"float64","start_col":1,"start_line":4}
+N	Method	"demo.Core.sq.Square.Area"	{"absolute_path":"<root>/Core/sq.go","anchor_hash":"ah1:6c32f577440c141299843adc7a8a04d0c29c28fb31f97a4cbd527f660b59749e","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":14,"name_start_line":5,"param_types":[],"path":"Core/sq.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":5}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.cs","flow_covered":true,"name":"Core.cs","path":"Core.cs","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":[]}
+N	Module	"demo.Core.shape_windows"	{"absolute_path":"<root>/Core/shape_windows.go","flow_covered":true,"go_package":"util","name":"shape_windows.go","path":"Core/shape_windows.go","unresolved_references":[]}
+N	Module	"demo.Core.sq"	{"absolute_path":"<root>/Core/sq.go","flow_covered":true,"go_package":"util","name":"sq.go","path":"Core/sq.go","unresolved_references":[]}

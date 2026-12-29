@@ -1,0 +1,28 @@
+# cgr handoff index.txt 3
+definition	demo.p.p.A	{"label":"Function"}
+definition	demo.p.p.Apply	{"label":"Function"}
+definition	demo.q.q.Use	{"label":"Function"}
+go_package	demo.p.p	{"clause":"p"}
+go_package	demo.q.q	{"clause":"q"}
+imports	demo.q.q	{"p":"demo.p"}
+module	demo.p.p	{"language":"go","path":"p/p.go"}
+module	demo.q.q	{"language":"go","path":"q/q.go"}
+simple_name	A	["demo.p.p.A"]
+simple_name	Apply	["demo.p.p.Apply"]
+simple_name	Use	["demo.q.q.Use"]
+E	CALLS	Function	"demo.p.p.Apply"	Function	"demo.p.p.A"	{"col":23,"end_col":26,"end_line":3,"line":3,"resolution":"exact","via_param":"f"}
+E	CALLS	Function	"demo.q.q.Use"	Function	"demo.p.p.Apply"	{"arg_count":1,"col":15,"end_col":25,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.p"	{}
+E	CONTAINS_MODULE	Folder	"<root>/q"	Module	"demo.q.q"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.A"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.Apply"	{}
+E	DEFINES	Module	"demo.q.q"	Function	"demo.q.q.Use"	{}
+E	HAS_PARAMETER	Function	"demo.p.p.Apply"	Parameter	"demo.p.p.Apply.0"	{"index":0}
+E	IMPORTS	Module	"demo.q.q"	Module	"demo.p.p"	{"alias":"p","col":7,"end_col":24,"end_line":3,"line":3}
+E	REFERENCES	Function	"demo.q.q.Use"	Function	"demo.p.p.A"	{"col":21,"end_col":24,"end_line":5,"line":5,"resolution":"exact"}
+N	Function	"demo.p.p.A"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:051e96e8b9a0967c1b28b18660d1968d0266afbccdb63d0807f02bbabdfb8e7c","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["func"],"name":"A","name_start_col":5,"name_start_line":5,"param_types":[],"path":"p/p.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.p.p.Apply"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:02b34e088eb7b05c6b28e316301cb934fbdb4238145f139cc4fc2c02c60f2dad","ast_branch_fingerprints":["b9275f9464990985"],"ast_fingerprint":"d0d59cac2b82b638","ast_fingerprint_nodes":6,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Apply","name_start_col":5,"name_start_line":3,"param_types":["func()"],"path":"p/p.go","positional_params":["f"],"start_col":0,"start_line":3}
+N	Function	"demo.q.q.Use"	{"absolute_path":"<root>/q/q.go","anchor_hash":"ah1:934bf6f20dab7153f89cdcd38ff6e74b26d95b02863a11683601c932e6bd2695","ast_branch_fingerprints":["1b9f88f962566ff5","f4f443263e2397b6"],"ast_fingerprint":"a33f422364062b02","ast_fingerprint_nodes":11,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":5,"param_types":[],"path":"q/q.go","positional_params":[],"start_col":0,"start_line":5}
+N	Module	"demo.p.p"	{"absolute_path":"<root>/p/p.go","flow_covered":true,"go_package":"p","name":"p.go","path":"p/p.go","unresolved_references":["f"]}
+N	Module	"demo.q.q"	{"absolute_path":"<root>/q/q.go","flow_covered":true,"go_package":"q","name":"q.go","path":"q/q.go","unresolved_references":[]}
+N	Parameter	"demo.p.p.Apply.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"p/p.go","start_col":11,"start_line":3,"type_name":"func()"}

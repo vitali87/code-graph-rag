@@ -1,0 +1,67 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util.T	{"label":"Class"}
+definition	demo.Core.Util.T.M	{"label":"Function"}
+definition	demo.Core.Util.T.M@7	{"label":"Method"}
+definition	demo.Core.Util.T.M@7_10000	{"label":"Method"}
+definition	demo.Core.Util.Use	{"label":"Function"}
+go_build	Core/t_linux.go	{"constraint":"linux"}
+go_build	Core/t_windows.go	{"constraint":"windows"}
+go_method	demo.Core.Util.T.M@7	{"file":"Core/t_linux.go","package":"Core:util","params":["string"],"results":[]}
+go_method	demo.Core.Util.T.M@7_10000	{"file":"Core/t_windows.go","package":"Core:util","params":["string"],"results":[]}
+go_package	demo.Core.Util	{"clause":"util"}
+go_package	demo.Core.t_linux	{"clause":"util"}
+go_package	demo.Core.t_windows	{"clause":"util"}
+imports	demo.Core.Util	{"os":"os"}
+imports	demo.Core.t_linux	{"os":"os"}
+imports	demo.Core.t_windows	{"os":"os"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+module	demo.Core.Util.T	{"language":"python","path":"Core/Util/T.py"}
+module	demo.Core.t_linux	{"language":"go","path":"Core/t_linux.go"}
+module	demo.Core.t_windows	{"language":"go","path":"Core/t_windows.go"}
+simple_name	M	["demo.Core.Util.T.M","demo.Core.Util.T.M@7","demo.Core.Util.T.M@7_10000"]
+simple_name	M@7	["demo.Core.Util.T.M@7"]
+simple_name	M@7_10000	["demo.Core.Util.T.M@7_10000"]
+simple_name	T	["demo.Core.Util.T"]
+simple_name	Use	["demo.Core.Util.Use"]
+E	ACCEPTS	Function	"demo.Core.Util.Use"	Class	"demo.Core.Util.T"	{"col":11,"end_col":12,"end_line":7,"line":7}
+E	CALLS	Function	"demo.Core.Util.Use"	Method	"demo.Core.Util.T.M@7"	{"arg_count":1,"col":3,"end_col":20,"end_line":8,"heuristic_kind":"build_variant","kwarg_names":[],"line":8,"resolution":"heuristic","spread_args":true}
+E	CALLS	Function	"demo.Core.Util.Use"	Method	"demo.Core.Util.T.M@7_10000"	{"arg_count":1,"col":3,"end_col":20,"end_line":8,"heuristic_kind":"build_variant","kwarg_names":[],"line":8,"resolution":"heuristic","spread_args":true}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.t_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.t_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/Core/Util"	Module	"demo.Core.Util.T"	{}
+E	DEFINES	Module	"demo.Core.Util"	Class	"demo.Core.Util.T"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Use"	{}
+E	DEFINES	Module	"demo.Core.Util.T"	Function	"demo.Core.Util.T.M"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util.T"	Method	"demo.Core.Util.T.M@7"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util.T"	Method	"demo.Core.Util.T.M@7_10000"	{}
+E	FLOWS_TO	Function	"demo.Core.Util.Use"	Method	"demo.Core.Util.T.M@7"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::A"	Resource	"resource::FILE::linux.txt"	{"kind":"resource","scope":"demo.Core.Util.Use","through":["demo.Core.Util.T.M@7"]}
+E	HAS_PARAMETER	Function	"demo.Core.Util.T.M"	Parameter	"demo.Core.Util.T.M.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.Core.Util.Use"	Parameter	"demo.Core.Util.Use.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.Core.Util.T.M@7"	Parameter	"demo.Core.Util.T.M@7.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.Core.Util.T.M@7_10000"	Parameter	"demo.Core.Util.T.M@7_10000.0"	{"index":0}
+E	IMPORTS	Module	"demo.Core.Util"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	IMPORTS	Module	"demo.Core.t_linux"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":5,"line":5}
+E	IMPORTS	Module	"demo.Core.t_windows"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":5,"line":5}
+E	OF_TYPE	Parameter	"demo.Core.Util.Use.0"	Class	"demo.Core.Util.T"	{}
+E	READS_FROM	Function	"demo.Core.Util.Use"	Resource	"resource::ENV::A"	{}
+E	WRITES_TO	Method	"demo.Core.Util.T.M@7"	Resource	"resource::FILE::linux.txt"	{}
+E	WRITES_TO	Method	"demo.Core.Util.T.M@7_10000"	Resource	"resource::FILE::windows.txt"	{}
+N	Class	"demo.Core.Util.T"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"T","path":"Core/Util.go","start_col":5,"start_line":5}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Function	"demo.Core.Util.T.M"	{"absolute_path":"<root>/Core/Util/T.py","anchor_hash":"ah1:e394ac97d24efedef29e83a4c03ed2182b47df6faee2b5eb96628c9761b8d0e1","ast_branch_fingerprints":[],"ast_fingerprint":"7d6099200e1c9903","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"M","name_start_col":4,"name_start_line":1,"param_types":[""],"path":"Core/Util/T.py","positional_params":["s"],"start_col":0,"start_line":1}
+N	Function	"demo.Core.Util.Use"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:9fcb64a5c2ee97e6b6c2006ec70996cfe69e3c07a59837dea7decc4d5ecbdfc5","ast_branch_fingerprints":["1690edda620cfefe","822144cb4d4e4418"],"ast_fingerprint":"4a97db8be39614b3","ast_fingerprint_nodes":14,"decorators":[],"end_line":9,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":7,"param_types":["T"],"path":"Core/Util.go","positional_params":["t"],"start_col":0,"start_line":7}
+N	Method	"demo.Core.Util.T.M@7"	{"absolute_path":"<root>/Core/t_linux.go","anchor_hash":"ah1:bfeb411945c8df52b9c558f300c4b5a5005e4c029429ec9a96f169e732c45df1","ast_branch_fingerprints":["31faab18b4f1caa0","77606332685500c3"],"ast_fingerprint":"f41c2d933fc9f1db","ast_fingerprint_nodes":14,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":7,"param_types":["string"],"path":"Core/t_linux.go","positional_params":["s"],"start_col":0,"start_line":7}
+N	Method	"demo.Core.Util.T.M@7_10000"	{"absolute_path":"<root>/Core/t_windows.go","anchor_hash":"ah1:88d85a62d028b2f4416c85d7fa2f23862bd1dc935bf3d0822a21c8ad389fd64f","ast_branch_fingerprints":["31faab18b4f1caa0","77606332685500c3"],"ast_fingerprint":"f41c2d933fc9f1db","ast_fingerprint_nodes":14,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":7,"param_types":["string"],"path":"Core/t_windows.go","positional_params":["s"],"start_col":0,"start_line":7}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":["Getenv"]}
+N	Module	"demo.Core.Util.T"	{"absolute_path":"<root>/Core/Util/T.py","flow_covered":true,"interface_fingerprint":"77d5d6b5bb3601b12f9709e2319a4ba9b277749fed8fb1dbaa6d87bb47a3eb7c","name":"T.py","path":"Core/Util/T.py","unresolved_references":[]}
+N	Module	"demo.Core.t_linux"	{"absolute_path":"<root>/Core/t_linux.go","flow_covered":true,"go_package":"util","name":"t_linux.go","path":"Core/t_linux.go","unresolved_references":["WriteFile"]}
+N	Module	"demo.Core.t_windows"	{"absolute_path":"<root>/Core/t_windows.go","flow_covered":true,"go_package":"util","name":"t_windows.go","path":"Core/t_windows.go","unresolved_references":["WriteFile"]}
+N	Parameter	"demo.Core.Util.T.M.0"	{"absolute_path":"<root>/Core/Util/T.py","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"Core/Util/T.py","start_col":6,"start_line":1}
+N	Parameter	"demo.Core.Util.T.M@7.0"	{"absolute_path":"<root>/Core/t_linux.go","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"Core/t_linux.go","start_col":11,"start_line":7,"type_name":"string"}
+N	Parameter	"demo.Core.Util.T.M@7_10000.0"	{"absolute_path":"<root>/Core/t_windows.go","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"Core/t_windows.go","start_col":11,"start_line":7,"type_name":"string"}
+N	Parameter	"demo.Core.Util.Use.0"	{"absolute_path":"<root>/Core/Util.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"Core/Util.go","start_col":9,"start_line":7,"type_name":"T"}
+N	Resource	"resource::ENV::A"	{"kind":"ENV","name":"A"}
+N	Resource	"resource::FILE::linux.txt"	{"kind":"FILE","name":"linux.txt"}
+N	Resource	"resource::FILE::windows.txt"	{"kind":"FILE","name":"windows.txt"}

@@ -1,0 +1,10 @@
+# cgr handoff index.txt 3
+definition	demo.analysis.ipynb.Plot	{"label":"Function"}
+go_package	demo.analysis.ipynb	{"clause":"m"}
+go_return_type	demo.analysis.ipynb.Plot	{"type":"int"}
+module	demo.analysis.ipynb	{"language":"go","path":"analysis.ipynb.go"}
+simple_name	Plot	["demo.analysis.ipynb.Plot"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.analysis.ipynb"	{}
+E	DEFINES	Module	"demo.analysis.ipynb"	Function	"demo.analysis.ipynb.Plot"	{}
+N	Function	"demo.analysis.ipynb.Plot"	{"absolute_path":"<root>/analysis.ipynb.go","anchor_hash":"ah1:51d10ddc9431f839fd5882395ee7db1663f1d195e23e8f4227e4f4107a7e0ba0","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Plot","name_start_col":5,"name_start_line":3,"param_types":[],"path":"analysis.ipynb.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Module	"demo.analysis.ipynb"	{"absolute_path":"<root>/analysis.ipynb.go","flow_covered":true,"go_package":"m","name":"analysis.ipynb.go","path":"analysis.ipynb.go","unresolved_references":[]}

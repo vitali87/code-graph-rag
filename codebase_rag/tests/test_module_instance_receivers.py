@@ -333,13 +333,13 @@ def test_a_sync_moves_the_call_as_a_fresh_index_does(edit: str, tmp_path: Path) 
         folder.mkdir()
     for name, source in files.items():
         (repo / name).write_text(source, encoding=cs.ENCODING_UTF8)
-    synced = Synced(repo, tmp_path / "synced", cs.IndexEngine.PYTHON)
+    synced = Synced(repo, tmp_path / "synced")
     before = set(synced.graph)
     for name, source in after.items():
         (repo / name).write_text(source, encoding=cs.ENCODING_UTF8)
     synced.run()
 
-    fresh = Synced(repo, tmp_path / "fresh", cs.IndexEngine.PYTHON)
+    fresh = Synced(repo, tmp_path / "fresh")
 
     assert synced.graph == fresh.graph
     assert {line for line in fresh.graph if _calls_boot(line)} - before

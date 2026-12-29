@@ -1,26 +1,22 @@
-"""Go's type facts, IMPORTS entries, parameters and fields on the Rust engine
-against Python's pass 2 and stage 6.
+"""Go's type facts, IMPORTS entries, parameters and fields, from the Rust
+engine.
 
 docs/reports/PHASE3_GO.md, section 3: besides each definition's node and
-what contains it, pass 2 hands three things on for a Go file, which the
-engine now reads while it extracts the file (`go_engine.go_definition_facts`,
-`go_definition_rows`): each function's and method's type facts with the spans
-of its annotations, which the shared pass after stage 6 turns into RETURNS and
-ACCEPTS edges; each import's IMPORTS entry with its site and alias, which the
-flush writes; and, with the `parameters` and `fields` capture groups on, each
-callable's Parameter rows and each struct's Field rows, with the types the
-OF_TYPE pass resolves. These tests index the same repository on Python, with
-Go on Python and both groups on, record what its pass 2 and stage 6 queued and
-wrote, and hold the engine's to it entry by entry and in order: on the corners
-of each (masked annotation names, type parameters, blank and unnamed
-parameters, embedded fields, documented fields, dot, blank and aliased
-imports, repeated names), every Go snippet the Go tests write and generated
-declarations. A run with Go on the engine then holds exactly the lists a run
-with Go on Python holds when the shared passes read them, other languages'
-entries around Go's included, fresh, on a sync and on a re-ingest
-(`go_engine.GoFactsGate`), and the graphs agree. The facts are the same on one
-thread, two and every core, and asking for them, or for the members, changes
-nothing else the index holds.
+what contains it, the engine reads three things for a Go file while it
+extracts it (`go_engine.go_definition_facts`, `go_definition_rows`): each
+function's and method's type facts with the spans of its annotations, which
+the shared pass after stage 6 turns into RETURNS and ACCEPTS edges; each
+import's IMPORTS entry with its site and alias, which the flush writes; and,
+with the `parameters` and `fields` capture groups on, each callable's
+Parameter rows and each struct's Field rows, with the types the OF_TYPE pass
+resolves. test_go_engine_recorded.py holds what they become to the graphs
+Python's Go code wrote before it was deleted, on the corners below, every Go
+snippet the tests write and generated declarations. These tests check that a
+run's lists hold each Go file's entries at the file's place in the walk,
+between the other languages' (`go_engine.GoFactsGate`), fresh, on a sync and
+on a re-ingest, and that the graph is a fresh index's after each; that the
+facts are the same on one thread, two and every core; and that asking for
+them, or for the members, changes nothing else the index holds.
 """
 
 from __future__ import annotations
@@ -28,6 +24,7 @@ from __future__ import annotations
 import random
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
+from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
 
@@ -37,8 +34,8 @@ from codebase_rag import constants as cs
 from codebase_rag import engine_frame, go_engine, graph_updater
 from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.config import settings
+from codebase_rag.go_sources import discover_go_module_paths
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.field_nodes import PendingFieldType
@@ -48,35 +45,25 @@ from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONF
 from codebase_rag.parsers.type_facts import TypeFacts
 from codebase_rag.tests.go_engine_corpus import generated_definition_sources
 from codebase_rag.tests.test_engine_go import _go_snippets
-from codebase_rag.tests.test_go_engine_definition_props import PROPS_CORNERS
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
-    _assert_engines_agree,
-    _assert_same,
+    _assert_fresh,
 )
-from codebase_rag.tests.test_go_engine_index import CORNERS, _write
+from codebase_rag.tests.test_go_engine_index import _write
 from codebase_rag.types_defs import (
     DeferredImportEdge,
     PendingTypeFact,
     PropertyDict,
     PropertyValue,
 )
-from codebase_rag.utils.path_utils import cached_relative_path, cached_resolve_posix
 from evals.cgr_graph import _StatefulIngestor
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
-_SHOWN = 20
 _SEED = 4073
 _GENERATED = 400
-_MEMBER_LABELS = cs.GO_ENGINE_MEMBER_LABELS
-_MEMBER_RELATIONSHIPS = cs.GO_ENGINE_MEMBER_RELATIONSHIPS
 # Both groups on, as `--capture +parameters,+fields` sets them.
 _MEMBERS = resolve_capture(["+parameters", "+fields"])
-# A member's edge as `(start label, start qn, rel_type, end label, end qn,
-# properties)`.
-type MemberEdge = tuple[str, PropertyValue, str, str, PropertyValue, str]
-
 # The corners of each fact, each a repository of its own.
 FACTS_CORNERS: dict[str, dict[str, str]] = {
     # What an annotation's masking blanks: a field's and a method spec's
@@ -249,42 +236,18 @@ def _go_only(found: Pending) -> Pending:
 
 
 class Read:
-    """A repository Python indexed, with Go on Python and both groups on:
-    what its pass 2 and stage 6 queued for Go's files, in order, and the
-    Parameter and Field rows they wrote; and the engine's reading of the
-    same files, in the order the run parsed them."""
+    """The Go files of a repository, as the engine is asked for them."""
 
-    def __init__(self, repo: Path, scratch: Path, recorder: Recorder) -> None:
-        parsers, queries = load_parsers()
-        if L.GO not in parsers:
-            pytest.skip("go parser not available")
-        store = _StatefulIngestor()
-        updater = GraphUpdater(
-            ingestor=store,
-            repo_path=repo,
-            parsers=parsers,
-            queries=queries,
-            project_name=_PROJECT,
-            skip_embeddings=True,
-            state_dir=scratch / "state",
-            capture=_MEMBERS,
-            index_engine=parse_index_engine(L.PYTHON),
+    def __init__(self, repo: Path) -> None:
+        self.paths = sorted(
+            path.relative_to(repo).as_posix() for path in repo.rglob("*.go")
         )
-        updater.run(force=True)
-        self.python = _go_only(recorder.last(updater))
-        self.store = store
-        walked = [
-            (cached_relative_path(path, repo).as_posix(), path)
-            for path, language in updater._parsed_files
-            if language == L.GO
-        ]
-        self.paths = [key for key, _path in walked]
         self.claims = [
             engine_frame.ModuleClaim(index, key, L.GO)
             for index, key in enumerate(self.paths)
         ]
-        self.files = dict(walked)
-        self.module_paths = updater.factory.import_processor.go_module_paths
+        self.files = {key: repo / key for key in self.paths}
+        self.module_paths = discover_go_module_paths(repo)
         self.repo = repo
 
     def index(
@@ -304,8 +267,8 @@ class Read:
         )
 
     def engine(self, held: engine_frame.GoIndexHandle | None = None) -> Pending:
-        """The engine's lists as the run puts them together: each file's
-        pass 2 entries in walk order, then every receiver method's."""
+        """The engine's lists as a run puts them together: each file's
+        entries in walk order, then every receiver method's."""
         found = go_engine.go_definition_facts(
             held if held is not None else self.index().held, self.paths
         )
@@ -320,109 +283,6 @@ class Read:
             pending.parameter_types.extend(file.receivers.parameter_types)
         return pending
 
-    def python_members(self) -> tuple[dict[tuple[str, str], PropertyDict], set]:
-        nodes = {
-            (label, str(uid)): props
-            for (label, uid), props in self.store.nodes.items()
-            if label in _MEMBER_LABELS
-            and str(props.get(cs.KEY_PATH, "")).endswith(cs.EXT_GO)
-        }
-        edges = {
-            (*edge[:5], repr(sorted(self.store.props_for(edge).items())))
-            for edge in self.store.keyed_edges
-            if edge[2] in _MEMBER_RELATIONSHIPS and (edge[3], str(edge[4])) in nodes
-        }
-        return nodes, edges
-
-    def engine_members(self) -> tuple[dict[tuple[str, str], PropertyDict], set]:
-        found = go_engine.go_definition_rows(self.index().held, self.paths, [], [])
-        nodes: dict[tuple[str, str], PropertyDict] = {}
-        edges: set[MemberEdge] = set()
-        for file in found:
-            file_props: PropertyDict = {
-                cs.KEY_PATH: file.path,
-                cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(self.files[file.path]),
-            }
-            for row in file.nodes:
-                if row.label in _MEMBER_LABELS:
-                    # Last wins, as the store merges a field named twice.
-                    nodes.setdefault((row.label, row.qualified_name), {}).update(
-                        {**row.properties, **file_props}
-                    )
-            for link in file.relationships:
-                if link.rel_type in _MEMBER_RELATIONSHIPS:
-                    edges.add(
-                        (
-                            link.start[0],
-                            link.start[2],
-                            link.rel_type,
-                            link.end[0],
-                            link.end[2],
-                            repr(sorted((link.properties or {}).items())),
-                        )
-                    )
-        return nodes, edges
-
-
-def _list_differences[T](
-    name: str, python: Sequence[T], engine: Sequence[T]
-) -> list[str]:
-    differences = [
-        f"{name}[{at}]: - {expected!r}\n  + {found!r}"
-        for at, (expected, found) in enumerate(zip(python, engine, strict=False))
-        if expected != found
-    ]
-    if len(python) != len(engine):
-        differences.append(
-            f"{name}: {len(python)} entries - Python's, {len(engine)} + the engine's;"
-            f" past the shorter: - {list(python[len(engine) :])[:3]!r}"
-            f" + {list(engine[len(python) :])[:3]!r}"
-        )
-    return differences
-
-
-def _member_differences(read: Read) -> list[str]:
-    python_nodes, python_edges = read.python_members()
-    engine_nodes, engine_edges = read.engine_members()
-    differences = [f"-{node}" for node in sorted(set(python_nodes) - set(engine_nodes))]
-    differences += [
-        f"+{node}" for node in sorted(set(engine_nodes) - set(python_nodes))
-    ]
-    for node in sorted(set(python_nodes) & set(engine_nodes)):
-        written, found = python_nodes[node], engine_nodes[node]
-        for key in sorted({*written, *found}):
-            expected = _typed(written.get(key))
-            got = _typed(found.get(key))
-            if expected != got:
-                differences.append(f"{node} {key}: - {expected!r} + {got!r}")
-    differences += [
-        f"-{edge}" for edge in sorted(python_edges - engine_edges, key=repr)
-    ]
-    differences += [
-        f"+{edge}" for edge in sorted(engine_edges - python_edges, key=repr)
-    ]
-    return differences
-
-
-def _typed(value: PropertyValue) -> tuple[str, PropertyValue]:
-    # `True == 1` in Python: the type is part of what the row writes.
-    return type(value).__name__, value
-
-
-def _assert_same_facts(read: Read) -> Pending:
-    engine = read.engine()
-    differences: list[str] = []
-    for name, python_list, engine_list in zip(
-        Pending._fields, read.python, engine, strict=True
-    ):
-        differences += _list_differences(name, python_list, engine_list)
-    differences += _member_differences(read)
-    assert not differences, (
-        f"{len(differences)} differences, - Python's, + the engine's:\n"
-        + "\n".join(differences[:_SHOWN])
-    )
-    return engine
-
 
 def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
     repo = _write(
@@ -434,61 +294,6 @@ def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
     return repo
-
-
-def _sizes(found: Pending) -> tuple[int, int, int, int]:
-    return (
-        len(found.type_facts),
-        len(found.parameter_types),
-        len(found.field_types),
-        len(found.imports),
-    )
-
-
-class TestTheEnginesFactsArePythons:
-    @pytest.mark.parametrize("corner", sorted(FACTS_CORNERS))
-    def test_on_each_corner_of_a_fact(
-        self, corner: str, tmp_path: Path, recorder: Recorder
-    ) -> None:
-        repo = _repo(tmp_path / "repo", FACTS_CORNERS[corner])
-
-        found = _assert_same_facts(Read(repo, tmp_path, recorder))
-
-        assert sum(_sizes(found)) >= 3
-
-    @pytest.mark.parametrize("corner", sorted({**CORNERS, **PROPS_CORNERS}))
-    def test_on_each_corner_of_pass_2_and_of_a_property(
-        self, corner: str, tmp_path: Path, recorder: Recorder
-    ) -> None:
-        files = {**CORNERS, **PROPS_CORNERS}[corner]
-        go_only = {rel: text for rel, text in files.items() if rel.endswith(cs.EXT_GO)}
-        repo = _repo(tmp_path / "repo", go_only)
-
-        _assert_same_facts(Read(repo, tmp_path, recorder))
-
-    def test_on_every_go_snippet_and_generated_declarations(
-        self, tmp_path: Path, recorder: Recorder
-    ) -> None:
-        files: dict[str, str | bytes] = {
-            f"s{index:04d}/s.go": source for index, source in enumerate(_go_snippets())
-        }
-        rng = random.Random(_SEED)  # noqa: S311 - a reproducible corpus, not a secret
-        files.update(
-            (f"g{index:04d}/g.go", source)
-            for index, source in enumerate(
-                generated_definition_sources(rng, _GENERATED)
-            )
-        )
-        repo = _repo(tmp_path / "repo", files)
-
-        found = _assert_same_facts(Read(repo, tmp_path, recorder))
-
-        # The corpus must not shrink unnoticed.
-        facts, parameters, fields, imports = _sizes(found)
-        assert facts > 1800
-        assert parameters > 1500
-        assert fields > 500
-        assert imports > 150
 
 
 @pytest.fixture(scope="module")
@@ -518,10 +323,8 @@ def _facts_on(read: Read, threads: int) -> Pending:
 
 
 class TestTheFactsAreTheSameEverywhere:
-    def test_on_one_thread_two_and_every_core(
-        self, corpus_repo: Path, tmp_path: Path, recorder: Recorder
-    ) -> None:
-        read = Read(corpus_repo, tmp_path, recorder)
+    def test_on_one_thread_two_and_every_core(self, corpus_repo: Path) -> None:
+        read = Read(corpus_repo)
         one = _facts_on(read, 1)
 
         assert len(one.type_facts) > 1800
@@ -529,9 +332,9 @@ class TestTheFactsAreTheSameEverywhere:
         assert _facts_on(read, 0) == one
 
     def test_asking_for_members_changes_nothing_else_the_index_holds(
-        self, corpus_repo: Path, tmp_path: Path, recorder: Recorder
+        self, corpus_repo: Path
     ) -> None:
-        read = Read(corpus_repo, tmp_path, recorder)
+        read = Read(corpus_repo)
         with_members = read.index(members=True)
         without = read.index(members=False)
 
@@ -544,10 +347,8 @@ class TestTheFactsAreTheSameEverywhere:
         assert found.parameter_types == []
         assert found.field_types == []
 
-    def test_an_index_read_without_its_rows_refuses(
-        self, corpus_repo: Path, tmp_path: Path, recorder: Recorder
-    ) -> None:
-        read = Read(corpus_repo, tmp_path, recorder)
+    def test_an_index_read_without_its_rows_refuses(self, corpus_repo: Path) -> None:
+        read = Read(corpus_repo)
         held = read.index(definition_props=False).held
 
         with pytest.raises(RuntimeError):
@@ -558,8 +359,8 @@ class TestTheFactsAreTheSameEverywhere:
 # file's entries stand between theirs, as a sync re-parses some of each.
 _MIXED = {
     "a/a.py": (
-        "from b.b import B\n\n\ndef f(x: B, y: int) -> B:\n    return x\n\n\n"
-        "class A:\n    n: int = 0\n"
+        "from b.b import g\n\n\nclass A:\n    n: int = g(0)\n\n\n"
+        "def f(x: A, y: int) -> A:\n    return x\n"
     ),
     "b/b.go": (
         'package b\n\nimport (\n\t"fmt"\n\tc "example.com/m/c"\n)\n\n'
@@ -598,30 +399,58 @@ def _edited(repo: Path, files: Mapping[str, str]) -> None:
         (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
 
 
-def _assert_same_lists(python: Pending, rust: Pending) -> None:
-    differences: list[str] = []
-    for name, python_list, rust_list in zip(Pending._fields, python, rust, strict=True):
-        differences += _list_differences(name, python_list, rust_list)
-    assert not differences, (
-        f"{len(differences)} differences, - Go on Python, + Go on the engine:\n"
-        + "\n".join(differences[:_SHOWN])
-    )
+def _places(found: Pending) -> list[list[str]]:
+    """The file each run of entries is of, in each list's order; an import's
+    by its module."""
+    return [
+        [file for file, _run in groupby(files)]
+        for files in (
+            [fact.path for fact in found.type_facts],
+            [fact.path for fact in found.parameter_types],
+            [fact.path for fact in found.field_types],
+            [entry.module_qn for entry in found.imports],
+        )
+    ]
+
+
+# The files whose entries each list of a run held on `_MIXED`, in order, when
+# Python's Go code filled Go's: each file's at its place in the walk, then the
+# receiver methods', then what a sync reads back of the files it left alone.
+_FILES_WALKED = ["a/a.py", "b/b.go", "b/b.py", "c/c.go", "c/c.py"]
+_WALKED = [*_FILES_WALKED, "b/b.go", "c/c.go"]
+_IMPORTING = ["demo.a.a", "demo.b.b.go", "demo.b.b.py"]
+_SYNCED = ["c/c.go", "c/c.py", "c/c.go"]
+_PLACES: dict[str, dict[str, list[list[str]]]] = {
+    "default": {
+        "fresh": [_WALKED, [], [], _IMPORTING],
+        "sync": [_SYNCED, [], [], []],
+        "reingest": [["b/b.go"], [], [], ["demo.b.b.go"]],
+    },
+    "members": {
+        "fresh": [_WALKED, _WALKED, ["a/a.py", "b/b.go", "c/c.go"], _IMPORTING],
+        "sync": [
+            _SYNCED,
+            [*_SYNCED, "a/a.py", "b/b.go", "b/b.py"],
+            ["c/c.go", "a/a.py", "b/b.go"],
+            [],
+        ],
+        "reingest": [["b/b.go"], ["b/b.go"], ["b/b.go"], ["demo.b.b.go"]],
+    },
+}
 
 
 class TestTheRunTakesTheEnginesFacts:
-    @pytest.mark.parametrize(
-        "groups",
-        [[], ["+parameters", "+fields"]],
-        ids=["default", "members"],
-    )
-    def test_the_lists_are_pythons_fresh_on_a_sync_and_on_a_re_ingest(
+    @pytest.mark.parametrize("groups", sorted(_PLACES))
+    def test_each_files_entries_stand_at_its_place_in_the_walk(
         self,
-        groups: list[str],
+        groups: str,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         recorder: Recorder,
     ) -> None:
-        captured = resolve_capture(groups)
+        members = groups == "members"
+        captured = _MEMBERS if members else resolve_capture([])
+        places = _PLACES[groups]
 
         def with_groups() -> CaptureSelection:
             return captured
@@ -629,26 +458,19 @@ class TestTheRunTakesTheEnginesFacts:
         monkeypatch.setattr(graph_updater, "default_capture", with_groups)
         repo = _repo(tmp_path / "repo", _MIXED)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
-            fresh = recorder.last(rust.held)
-            assert any(fact.path == "b/b.go" for fact in fresh.type_facts)
-            assert any(entry.language == L.GO for entry in fresh.imports)
-            _assert_same_lists(recorder.last(python.held), fresh)
-            _assert_engines_agree(python, rust, fresh=True)
+            rust = Synced(repo, tmp_path / "rust", held_open)
+            assert _places(recorder.last(rust.held)) == places["fresh"]
 
             _edited(repo, _MIXED_EDIT)
-            for synced in (python, rust):
-                synced.run()
-            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
-            _assert_engines_agree(python, rust)
+            rust.run()
+            assert _places(recorder.last(rust.held)) == places["sync"]
+            _assert_fresh(rust, tmp_path / "synced")
 
             _edited(repo, _MIXED_REINGESTED)
-            for synced in (python, rust):
-                synced.reingest(["b/b.go"], [])
-            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
-            _assert_same(python.graph, rust.graph, "graph")
-        if groups:
+            rust.reingest(["b/b.go"], [])
+            assert _places(recorder.last(rust.held)) == places["reingest"]
+            _assert_fresh(rust, tmp_path / "reingested")
+        if members:
             # A same-stem file of another language keeps its extension.
             assert any(
                 "HAS_PARAMETER" in line and "b.b.go.New" in line for line in rust.graph
@@ -660,9 +482,9 @@ class TestTheRunTakesTheEnginesFacts:
     def test_pythons_own_never_reach_the_lists(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
     ) -> None:
-        # Pass 2 and the receiver methods' stage read no Go file, so they
-        # queue nothing for Go in their places in the lists, and every Go
-        # entry the shared passes read is the engine's.
+        # Pass 2 reads no Go file, so it queues nothing for Go in the files'
+        # places in the lists, and every Go entry the shared passes read is
+        # the engine's.
         held: list[go_engine.HeldGoFacts] = []
         real_holding = go_engine.GoFactsGate.holding
 
@@ -680,14 +502,13 @@ class TestTheRunTakesTheEnginesFacts:
         monkeypatch.setattr(go_engine.GoFactsGate, "holding", holding)
         monkeypatch.setattr(graph_updater, "default_capture", lambda: _MEMBERS)
         repo = _repo(tmp_path / "repo", _MIXED)
-        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Synced(repo, tmp_path / "rust")
 
-        # Every run's scopes, a run with Go on Python holding none.
         pythons = Pending([], [], [], [])
         for batch in held:
             for into, queued in zip(pythons, batch.queued, strict=True):
                 into.extend(queued)
-        assert {batch.path for batch in held} >= {"b/b.go", "c/c.go", None}
+        assert {batch.path for batch in held} >= {"b/b.go", "c/c.go"}
         assert not any(pythons), "Python queued Go's"
         assert all(_go_only(recorder.last(rust.held)))
 
@@ -695,7 +516,7 @@ class TestTheRunTakesTheEnginesFacts:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
     ) -> None:
         # The engine reads what a dispatcher's string names, so a declared
-        # one takes none of Go's facts back to Python's passes.
+        # one changes nothing about where Go's facts come from.
         asked: list[Sequence[str]] = []
         real = go_engine.go_definition_facts
 
@@ -713,19 +534,16 @@ class TestTheRunTakesTheEnginesFacts:
         }
         repo = _repo(tmp_path / "repo", files)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
             # `--engine-mode both` asks for its scratch graph's facts too.
             assert asked
             assert _go_only(recorder.last(rust.held)).type_facts
-            _assert_engines_agree(python, rust, fresh=True)
 
             _edited(repo, _MIXED_EDIT)
             asked.clear()
-            for synced in (python, rust):
-                synced.run()
+            rust.run()
             assert asked
-            _assert_engines_agree(python, rust)
+            _assert_fresh(rust, tmp_path / "fresh")
 
     def test_a_file_edited_before_the_engines_read_is_read_again(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
@@ -756,7 +574,7 @@ class TestTheRunTakesTheEnginesFacts:
         with ExitStack() as held_open:
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_go_ahead", edited_first)
-                rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+                rust = Synced(repo, tmp_path / "rust", held_open)
             found = _go_only(recorder.last(rust.held))
             assert [fact.qualified_name for fact in found.type_facts] == [
                 f"{_PROJECT}.p.a.G"
@@ -769,50 +587,47 @@ class TestTheRunTakesTheEnginesFacts:
 
             rust.run()
 
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(rust, tmp_path / "fresh")
             assert any(f'"{_PROJECT}.p.a.G.0"' in line for line in rust.graph)
 
-    def test_a_run_stopped_before_the_engines_keeps_pythons_own(
+    def test_a_run_stopped_before_its_rows_leaves_none_of_gos_in_the_lists(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Stopped between pass 2 and stage 6, the run's lists hold what its
-        # pass 2 queued for Go, where it queued it, as with Go on Python.
+        # Stopped between pass 2 and stage 6: the lists hold the other
+        # languages' entries alone, until the run writes the rows due by then
+        # on its way out, and their facts with them.
         held: list[Pending] = []
 
         def fail(updater: GraphUpdater) -> None:
-            held.append(_go_only(Pending(*updater._go_pending())))
+            held.append(Pending(*map(list, updater._go_pending())))
             raise RuntimeError("stage failed")
-
-        def stopped(updater: GraphUpdater) -> Pending:
-            with pytest.raises(RuntimeError, match="stage failed"):
-                updater.run(force=True)
-            return Pending(*updater._go_pending())
 
         monkeypatch.setattr(GraphUpdater, "_run_java_frontend", fail)
         repo = _repo(tmp_path / "repo", _MIXED)
         parsers, queries = load_parsers()
-        found = {
-            spec: stopped(
-                GraphUpdater(
-                    ingestor=_StatefulIngestor(),
-                    repo_path=repo,
-                    parsers=parsers,
-                    queries=queries,
-                    project_name=_PROJECT,
-                    skip_embeddings=True,
-                    state_dir=tmp_path / spec / "state",
-                    capture=_MEMBERS,
-                    index_engine=parse_index_engine(spec),
-                )
-            )
-            for spec in (L.PYTHON, f"{L.GO}=rust")
-        }
+        updater = GraphUpdater(
+            ingestor=_StatefulIngestor(),
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=_PROJECT,
+            skip_embeddings=True,
+            state_dir=tmp_path / "state",
+            capture=_MEMBERS,
+        )
 
-        # While held, Go's are out of the lists.
-        assert _go_only(held[1]) == Pending([], [], [], [])
-        assert _go_only(held[0]).type_facts
-        _assert_same_lists(found[L.PYTHON], found[f"{L.GO}=rust"])
+        with pytest.raises(RuntimeError, match="stage failed"):
+            updater.run(force=True)
+
+        assert _go_only(held[0]) == Pending([], [], [], [])
+        assert held[0].type_facts
+        # The receiver methods' facts come of a later stage, so none is there.
+        assert _places(Pending(*updater._go_pending())) == [
+            _FILES_WALKED,
+            _FILES_WALKED,
+            ["a/a.py", "b/b.go", "c/c.go"],
+            _IMPORTING,
+        ]
 
 
 class TestTheGate:
@@ -907,9 +722,7 @@ class TestTheGate:
         with gate.holding(lambda: lists, "d.go"):
             lists.type_facts.append(self._fact("d.G", "d.go"))
         lists.type_facts.append(self._fact("py.g", "c.py"))
-        with gate.holding(lambda: lists, None):
-            lists.type_facts.append(self._fact("b.T.M", "b.go"))
-            lists.type_facts.append(self._fact("d.U.N", "d.go"))
+        gate.mark_receivers(lists)
         lists.type_facts.append(self._fact("read.back", "e.go"))
         engine = {
             "b.go": self._read(
@@ -938,17 +751,15 @@ class TestTheGate:
     def test_a_file_pass_2_failed_on_and_a_stopped_run_keep_pythons_own(
         self,
     ) -> None:
-        # Pass 2 failed on `d.go`, or it changed between the two reads: its
-        # entries and its receiver methods' stay Python's, where they were.
+        # The engine wrote no rows for `d.go`: its entries stay what pass 2
+        # queued, where they were, as a JS/TS file's do.
         lists = self._lists()
         gate = go_engine.GoFactsGate()
         with gate.holding(lambda: lists, "b.go"):
             lists.type_facts.append(self._fact("b.F", "b.go"))
         with gate.holding(lambda: lists, "d.go"):
             lists.type_facts.append(self._fact("d.G", "d.go"))
-        with gate.holding(lambda: lists, None):
-            lists.type_facts.append(self._fact("b.T.M", "b.go"))
-            lists.type_facts.append(self._fact("d.U.N", "d.go"))
+        gate.mark_receivers(lists)
 
         gate.release(
             lists,
@@ -959,7 +770,6 @@ class TestTheGate:
             "py.f",
             "d.G",
             "b.T.M2",
-            "d.U.N",
         ]
         stopped = self._lists()
         gate = go_engine.GoFactsGate()

@@ -1,0 +1,26 @@
+# cgr handoff index.txt 3
+definition	demo.main.main	{"label":"Function"}
+definition	demo.util.u.Helper	{"label":"Function"}
+definition	demo.util.u.Thing	{"label":"Class"}
+go_package	demo.main	{"clause":"main"}
+go_package	demo.util.u	{"clause":"util"}
+imports	demo.main	{".util":"demo.util"}
+module	demo.main	{"language":"go","path":"main.go"}
+module	demo.util.u	{"language":"go","path":"util/u.go"}
+simple_name	Helper	["demo.util.u.Helper"]
+simple_name	Thing	["demo.util.u.Thing"]
+simple_name	main	["demo.main.main"]
+E	CALLS	Function	"demo.main.main"	Function	"demo.util.u.Helper"	{"arg_count":0,"candidates":1,"col":1,"end_col":9,"end_line":6,"heuristic_kind":"unique_name","kwarg_names":[],"line":6,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.u"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.main"	{}
+E	DEFINES	Module	"demo.util.u"	Class	"demo.util.u.Thing"	{}
+E	DEFINES	Module	"demo.util.u"	Function	"demo.util.u.Helper"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.7.1.ignored_error_assign"	{}
+E	INSTANTIATES	Function	"demo.main.main"	Class	"demo.util.u.Thing"	{"col":5,"end_col":12,"end_line":7,"line":7,"resolution":"exact"}
+N	Class	"demo.util.u.Thing"	{"absolute_path":"<root>/util/u.go","anchor_hash":"ah1:3deeadd76a4f17f50c033e4974b660dabb26777afca847ec3cf60c2cebbc7632","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Thing","path":"util/u.go","start_col":5,"start_line":5}
+N	CodeSmell	"demo.main.7.1.ignored_error_assign"	{"end_line":7,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = Thing{}","start_line":7}
+N	Function	"demo.main.main"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:a5c1a1e5d3f0c7615bcaa23f23788ed7be400e17ba6090d06030237060b40868","ast_branch_fingerprints":["0f1c3a6c81ea230a","49fef6c6bf14ba4c"],"ast_fingerprint":"c0a5d2652b307397","ast_fingerprint_nodes":12,"decorators":[],"end_line":8,"is_exported":false,"modifiers":["func"],"name":"main","name_start_col":5,"name_start_line":5,"param_types":[],"path":"main.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.util.u.Helper"	{"absolute_path":"<root>/util/u.go","anchor_hash":"ah1:829344c860b00c98273d57d3df37f077fc0a591f75c9e3d8259a35ae3ef0da84","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Helper","name_start_col":5,"name_start_line":3,"param_types":[],"path":"util/u.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.main"	{"absolute_path":"<root>/main.go","flow_covered":true,"go_package":"main","name":"main.go","path":"main.go","unresolved_references":["demo.util"]}
+N	Module	"demo.util.u"	{"absolute_path":"<root>/util/u.go","flow_covered":true,"go_package":"util","name":"u.go","path":"util/u.go","unresolved_references":[]}

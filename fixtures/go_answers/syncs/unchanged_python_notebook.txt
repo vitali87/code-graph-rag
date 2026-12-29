@@ -1,0 +1,17 @@
+# cgr handoff index.txt 3
+definition	demo.analysis.ipynb.go.Plot	{"label":"Function"}
+definition	demo.analysis.ipynb.summarize	{"label":"Function"}
+go_package	demo.analysis.ipynb.go	{"clause":"m"}
+go_return_type	demo.analysis.ipynb.go.Plot	{"type":"int"}
+module	demo.analysis.ipynb	{"language":"python","path":"analysis.ipynb"}
+module	demo.analysis.ipynb.go	{"language":"go","path":"analysis.ipynb.go"}
+simple_name	Plot	["demo.analysis.ipynb.go.Plot"]
+simple_name	summarize	["demo.analysis.ipynb.summarize"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.analysis.ipynb"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.analysis.ipynb.go"	{}
+E	DEFINES	Module	"demo.analysis.ipynb"	Function	"demo.analysis.ipynb.summarize"	{}
+E	DEFINES	Module	"demo.analysis.ipynb.go"	Function	"demo.analysis.ipynb.go.Plot"	{}
+N	Function	"demo.analysis.ipynb.go.Plot"	{"absolute_path":"<root>/analysis.ipynb.go","anchor_hash":"ah1:51d10ddc9431f839fd5882395ee7db1663f1d195e23e8f4227e4f4107a7e0ba0","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Plot","name_start_col":5,"name_start_line":3,"param_types":[],"path":"analysis.ipynb.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Function	"demo.analysis.ipynb.summarize"	{"absolute_path":"<root>/analysis.ipynb","anchor_hash":"ah1:468b5ef8decea7282fba799d1f1efb0564dc7776ac6b5510f0f077d7b3190fa2","ast_branch_fingerprints":[],"ast_fingerprint":"809f6986684111cb","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"summarize","name_start_col":4,"name_start_line":1,"param_types":[],"path":"analysis.ipynb","positional_params":[],"start_col":0,"start_line":1}
+N	Module	"demo.analysis.ipynb"	{"absolute_path":"<root>/analysis.ipynb","flow_covered":true,"interface_fingerprint":"e8f45cc589c866dd331b735699f5bf5304504e24eed8f059c10f3dd5c4430539","name":"analysis.ipynb","path":"analysis.ipynb","unresolved_references":[]}
+N	Module	"demo.analysis.ipynb.go"	{"absolute_path":"<root>/analysis.ipynb.go","flow_covered":true,"go_package":"m","name":"analysis.ipynb.go","path":"analysis.ipynb.go","unresolved_references":[]}

@@ -1,0 +1,56 @@
+# cgr handoff index.txt 3
+definition	demo.a.new.New	{"label":"Function"}
+definition	demo.a.new.T	{"label":"Class"}
+definition	demo.a.new.T.Run	{"label":"Method"}
+definition	demo.a.use.Use	{"label":"Function"}
+definition	demo.b.new.New	{"label":"Function"}
+definition	demo.b.new.U	{"label":"Class"}
+definition	demo.b.new.U.Run	{"label":"Method"}
+definition	demo.b.use.Use	{"label":"Function"}
+go_method	demo.a.new.T.Run	{"file":"a/new.go","package":"a:a","params":[],"results":[]}
+go_method	demo.b.new.U.Run	{"file":"b/new.go","package":"b:b","params":[],"results":[]}
+go_package	demo.a.new	{"clause":"a"}
+go_package	demo.a.use	{"clause":"a"}
+go_package	demo.b.new	{"clause":"b"}
+go_package	demo.b.use	{"clause":"b"}
+go_return_type	demo.a.new.New	{"type":"T"}
+go_return_type	demo.b.new.New	{"type":"U"}
+module	demo.a.new	{"language":"go","path":"a/new.go"}
+module	demo.a.use	{"language":"go","path":"a/use.go"}
+module	demo.b.new	{"language":"go","path":"b/new.go"}
+module	demo.b.use	{"language":"go","path":"b/use.go"}
+simple_name	New	["demo.a.new.New","demo.b.new.New"]
+simple_name	Run	["demo.a.new.T.Run","demo.b.new.U.Run"]
+simple_name	T	["demo.a.new.T"]
+simple_name	U	["demo.b.new.U"]
+simple_name	Use	["demo.a.use.Use","demo.b.use.Use"]
+E	CALLS	Function	"demo.a.use.Use"	Function	"demo.a.new.New"	{"arg_count":0,"col":6,"end_col":11,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.use.Use"	Method	"demo.a.new.T.Run"	{"arg_count":0,"col":3,"end_col":8,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.b.use.Use"	Function	"demo.b.new.New"	{"arg_count":0,"col":6,"end_col":11,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.b.use.Use"	Method	"demo.b.new.U.Run"	{"arg_count":0,"col":3,"end_col":8,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.new"	{}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.use"	{}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.new"	{}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.use"	{}
+E	DEFINES	Module	"demo.a.new"	Class	"demo.a.new.T"	{}
+E	DEFINES	Module	"demo.a.new"	Function	"demo.a.new.New"	{}
+E	DEFINES	Module	"demo.a.use"	Function	"demo.a.use.Use"	{}
+E	DEFINES	Module	"demo.b.new"	Class	"demo.b.new.U"	{}
+E	DEFINES	Module	"demo.b.new"	Function	"demo.b.new.New"	{}
+E	DEFINES	Module	"demo.b.use"	Function	"demo.b.use.Use"	{}
+E	DEFINES_METHOD	Class	"demo.a.new.T"	Method	"demo.a.new.T.Run"	{}
+E	DEFINES_METHOD	Class	"demo.b.new.U"	Method	"demo.b.new.U.Run"	{}
+E	RETURNS	Function	"demo.a.new.New"	Class	"demo.a.new.T"	{"col":12,"end_col":13,"end_line":7,"line":7}
+E	RETURNS	Function	"demo.b.new.New"	Class	"demo.b.new.U"	{"col":12,"end_col":13,"end_line":7,"line":7}
+N	Class	"demo.a.new.T"	{"absolute_path":"<root>/a/new.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T","path":"a/new.go","start_col":5,"start_line":3}
+N	Class	"demo.b.new.U"	{"absolute_path":"<root>/b/new.go","anchor_hash":"ah1:70510e61b0977d5fbb5d449abcf8a717bc562c0299d668dd86b0efb7bb402c93","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"U","path":"b/new.go","start_col":5,"start_line":3}
+N	Function	"demo.a.new.New"	{"absolute_path":"<root>/a/new.go","anchor_hash":"ah1:6f1e36c1f83e5146e51c43e53b085edd6f30366b058d95272a0b3521e9c1289d","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T","decorators":[],"end_line":7,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"New","name_start_col":5,"name_start_line":7,"param_types":[],"path":"a/new.go","positional_params":[],"return_type":"*T","start_col":0,"start_line":7}
+N	Function	"demo.a.use.Use"	{"absolute_path":"<root>/a/use.go","anchor_hash":"ah1:e9ddd8980d7eed71186dbe75021c1764f535cd632664bc858ee6292731ce1666","ast_branch_fingerprints":["07dc652cdf459317","2e44b42e7cef6da2","5bf23f03afa47322"],"ast_fingerprint":"3ad5a7710de8ade5","ast_fingerprint_nodes":16,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":3,"param_types":[],"path":"a/use.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.b.new.New"	{"absolute_path":"<root>/b/new.go","anchor_hash":"ah1:d441e2c540199bf8eba965cf85acc8585abcfac27e0cfa6866c99c2a9e2877b3","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"U","decorators":[],"end_line":7,"first_return_type":"U","is_exported":true,"modifiers":["func"],"name":"New","name_start_col":5,"name_start_line":7,"param_types":[],"path":"b/new.go","positional_params":[],"return_type":"*U","start_col":0,"start_line":7}
+N	Function	"demo.b.use.Use"	{"absolute_path":"<root>/b/use.go","anchor_hash":"ah1:e9ddd8980d7eed71186dbe75021c1764f535cd632664bc858ee6292731ce1666","ast_branch_fingerprints":["07dc652cdf459317","2e44b42e7cef6da2","5bf23f03afa47322"],"ast_fingerprint":"3ad5a7710de8ade5","ast_fingerprint_nodes":16,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":3,"param_types":[],"path":"b/use.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.a.new.T.Run"	{"absolute_path":"<root>/a/new.go","anchor_hash":"ah1:3c11ce8f15ece5e54302f1589dced905351e45311c6f75bd80dedd8ac76bb5f3","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":12,"name_start_line":5,"param_types":[],"path":"a/new.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.b.new.U.Run"	{"absolute_path":"<root>/b/new.go","anchor_hash":"ah1:46070c831e569e1568baa6460d52f6b606bf71629d56f57a3e8126b2ae7a321a","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":12,"name_start_line":5,"param_types":[],"path":"b/new.go","positional_params":[],"start_col":0,"start_line":5}
+N	Module	"demo.a.new"	{"absolute_path":"<root>/a/new.go","flow_covered":true,"go_package":"a","name":"new.go","path":"a/new.go","unresolved_references":[]}
+N	Module	"demo.a.use"	{"absolute_path":"<root>/a/use.go","flow_covered":true,"go_package":"a","name":"use.go","path":"a/use.go","unresolved_references":[]}
+N	Module	"demo.b.new"	{"absolute_path":"<root>/b/new.go","flow_covered":true,"go_package":"b","name":"new.go","path":"b/new.go","unresolved_references":[]}
+N	Module	"demo.b.use"	{"absolute_path":"<root>/b/use.go","flow_covered":true,"go_package":"b","name":"use.go","path":"b/use.go","unresolved_references":[]}

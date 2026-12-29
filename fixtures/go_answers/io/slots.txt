@@ -1,0 +1,47 @@
+# cgr handoff index.txt 3
+definition	demo.v.v.Run	{"label":"Function"}
+definition	demo.v.v.drop	{"label":"Function"}
+definition	demo.v.v.log	{"label":"Function"}
+go_package	demo.v.v	{"clause":"v"}
+imports	demo.v.v	{"os":"os"}
+module	demo.v.v	{"language":"go","path":"v/v.go"}
+simple_name	Run	["demo.v.v.Run"]
+simple_name	drop	["demo.v.v.drop"]
+simple_name	log	["demo.v.v.log"]
+E	CALLS	Function	"demo.v.v.Run"	Function	"demo.v.v.drop"	{"arg_count":2,"col":1,"end_col":37,"end_line":15,"kwarg_names":[],"line":15,"resolution":"exact"}
+E	CALLS	Function	"demo.v.v.Run"	Function	"demo.v.v.log"	{"arg_count":4,"col":1,"end_col":48,"end_line":14,"kwarg_names":[],"line":14,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.v"	{}
+E	DEFINES	Module	"demo.v.v"	Function	"demo.v.v.Run"	{}
+E	DEFINES	Module	"demo.v.v"	Function	"demo.v.v.drop"	{}
+E	DEFINES	Module	"demo.v.v"	Function	"demo.v.v.log"	{}
+E	FLOWS_TO	Function	"demo.v.v.Run"	Function	"demo.v.v.drop"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Function	"demo.v.v.Run"	Function	"demo.v.v.drop"	{"kind":"arg","via":"arg:1"}
+E	FLOWS_TO	Function	"demo.v.v.Run"	Function	"demo.v.v.log"	{"kind":"arg","via":"arg:2"}
+E	FLOWS_TO	Function	"demo.v.v.Run"	Function	"demo.v.v.log"	{"kind":"arg","via":"arg:3"}
+E	FLOWS_TO	Resource	"resource::ENV::D"	Resource	"resource::FILE::drop.txt"	{"kind":"resource","scope":"demo.v.v.Run","through":["demo.v.v.drop"]}
+E	HAS_PARAMETER	Function	"demo.v.v.drop"	Parameter	"demo.v.v.drop.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.v.v.drop"	Parameter	"demo.v.v.drop.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.v.v.log"	Parameter	"demo.v.v.log.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.v.v.log"	Parameter	"demo.v.v.log.2"	{"index":2}
+E	IMPORTS	Module	"demo.v.v"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	READS_FROM	Function	"demo.v.v.Run"	Resource	"resource::ENV::A"	{}
+E	READS_FROM	Function	"demo.v.v.Run"	Resource	"resource::ENV::B"	{}
+E	READS_FROM	Function	"demo.v.v.Run"	Resource	"resource::ENV::C"	{}
+E	READS_FROM	Function	"demo.v.v.Run"	Resource	"resource::ENV::D"	{}
+E	WRITES_TO	Function	"demo.v.v.drop"	Resource	"resource::FILE::drop.txt"	{}
+E	WRITES_TO	Function	"demo.v.v.log"	Resource	"resource::FILE::<dynamic>"	{}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Function	"demo.v.v.Run"	{"absolute_path":"<root>/v/v.go","anchor_hash":"ah1:9f3e5026e7b7e9cab24e4fdd9669c1f25c16c934f7cef0d104fede82655a04b4","ast_branch_fingerprints":["1ea4edd77a51e619","6ca209e9381661a0","a30dcf95248ec15d"],"ast_fingerprint":"92f4102f1878be91","ast_fingerprint_nodes":36,"decorators":[],"end_line":16,"is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":13,"param_types":[],"path":"v/v.go","positional_params":[],"start_col":0,"start_line":13}
+N	Function	"demo.v.v.drop"	{"absolute_path":"<root>/v/v.go","anchor_hash":"ah1:d02c2d27642ffb66bf23232b99b988c8ea932fef37157cff6c5da5bbc4b2a0f6","ast_branch_fingerprints":["31faab18b4f1caa0","77606332685500c3"],"ast_fingerprint":"f41c2d933fc9f1db","ast_fingerprint_nodes":14,"decorators":[],"end_line":11,"is_exported":false,"modifiers":["func"],"name":"drop","name_start_col":5,"name_start_line":9,"param_types":["string","string"],"path":"v/v.go","positional_params":["string","data"],"start_col":0,"start_line":9}
+N	Function	"demo.v.v.log"	{"absolute_path":"<root>/v/v.go","anchor_hash":"ah1:58c918730746b4a0d19e19aad2b543a20832b5f985a3b24fe87e360e488f8be0","ast_branch_fingerprints":["909d5b0b9b0a803d","959843a3a3f684ae"],"ast_fingerprint":"f805f4a010a9fedc","ast_fingerprint_nodes":16,"decorators":[],"end_line":7,"is_exported":false,"modifiers":["func"],"name":"log","name_start_col":5,"name_start_line":5,"param_types":["string","int","...string"],"path":"v/v.go","positional_params":["prefix","_","...parts"],"start_col":0,"start_line":5}
+N	Module	"demo.v.v"	{"absolute_path":"<root>/v/v.go","flow_covered":true,"go_package":"v","name":"v.go","path":"v/v.go","unresolved_references":["Getenv","WriteFile"]}
+N	Parameter	"demo.v.v.drop.0"	{"absolute_path":"<root>/v/v.go","has_default":false,"index":0,"is_variadic":false,"name":"string","path":"v/v.go","start_col":10,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.v.v.drop.1"	{"absolute_path":"<root>/v/v.go","has_default":false,"index":1,"is_variadic":false,"name":"data","path":"v/v.go","start_col":18,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.v.v.log.0"	{"absolute_path":"<root>/v/v.go","has_default":false,"index":0,"is_variadic":false,"name":"prefix","path":"v/v.go","start_col":9,"start_line":5,"type_name":"string"}
+N	Parameter	"demo.v.v.log.2"	{"absolute_path":"<root>/v/v.go","has_default":false,"index":2,"is_variadic":true,"name":"parts","path":"v/v.go","start_col":31,"start_line":5,"type_name":"...string"}
+N	Resource	"resource::ENV::A"	{"kind":"ENV","name":"A"}
+N	Resource	"resource::ENV::B"	{"kind":"ENV","name":"B"}
+N	Resource	"resource::ENV::C"	{"kind":"ENV","name":"C"}
+N	Resource	"resource::ENV::D"	{"kind":"ENV","name":"D"}
+N	Resource	"resource::FILE::<dynamic>"	{"kind":"FILE","name":"<dynamic>"}
+N	Resource	"resource::FILE::drop.txt"	{"kind":"FILE","name":"drop.txt"}

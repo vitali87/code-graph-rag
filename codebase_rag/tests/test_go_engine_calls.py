@@ -1,23 +1,20 @@
-"""Go's calls on the Rust engine against Python's call pass.
+"""Go's calls on the Rust engine.
 
-docs/reports/PHASE3_GO.md, section 10 (step 7). Under a preview that puts Go
-on Rust, a full build keeps the index the engine read and linked until
-stage 7, where the engine parses each Go file again and walks its calls as
-`process_calls_in_file` walks a Go file: the caller's local types, each
-call's name resolved as `CallResolver` resolves it, the type checker's exact
-and external sites, and the CALLS, INSTANTIATES and REFERENCES rows, with
-the callable flow's finalize after every file. The run writes those rows
-and records the names they left unresolved in place of Python's call pass
-(`go_engine.py`). These tests index the same repository with Go on Python
-and on the engine and compare the project index hand-offs and the stored
-graphs line for line: every corner of the resolution (method values,
-embedded promotion, generics, dot imports, the rule that a bare call never
-names a method, chains, literals, closures, ranges, shadowing, build
-variants, interface dispatch, factories, callable parameters and functions
-passed by name), the type checker's facts on and off, and every Go snippet
-the Go tests write. The rows are the same on one thread, two and every core,
-at another path and under another hash seed; without a preview no run asks
-for them.
+docs/reports/PHASE3_GO.md, section 10 (step 7). The engine keeps the index it
+read and linked until stage 7, where it parses each Go file again and walks
+its calls: the caller's local types, each call's name resolved, the type
+checker's exact and external sites, and the CALLS, INSTANTIATES and
+REFERENCES rows, with the callable flow's finalize after every file. The run
+writes those rows and records the names they left unresolved
+(`go_engine.py`). `CALL_CORNERS` holds every corner of the resolution
+(method values, embedded promotion, generics, dot imports, the rule that a
+bare call never names a method, chains, literals, closures, ranges,
+shadowing, build variants, interface dispatch, factories, callable
+parameters and functions passed by name), and `test_go_engine_recorded.py`
+holds the engine to the index and the graph recorded for each, with the type
+checker's facts on and off. These tests check what the corners decide, that
+the run takes the engine's rows, and that they are the same on one thread,
+two and every core, at another path and under another hash seed.
 """
 
 from __future__ import annotations
@@ -33,23 +30,19 @@ from typing import NamedTuple
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, go_engine, index_engine
+from codebase_rag import engine_frame, go_engine
 from codebase_rag.canonical_graph import canonical
 from codebase_rag.capture import ALL_ENABLED
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
-from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_call_result_receivers import VARIANT_RESULTS
 from codebase_rag.tests.test_go_engine_index import _embedded_graph, _write
 from codebase_rag.tests.test_go_engine_interfaces import (
     Indexed,
-    _assert_same,
-    _both,
 )
 from codebase_rag.tests.test_go_promoted_struct_methods import EMBEDDED_KINDS
 from codebase_rag.tests.test_go_promoted_struct_methods import FILES as STRUCT_PROMOTION
@@ -383,8 +376,7 @@ def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class Calls:
     """Each call pass a test's runs took from the engine, by the run's
-    unresolved-references map: a run that never asked would compare Python
-    with itself."""
+    unresolved-references map."""
 
     def __init__(self) -> None:
         self.made: list[tuple[dict[str, set[str]], GoCallParts]] = []
@@ -417,24 +409,11 @@ def _rows(found: GoCallParts) -> list[tuple[str, str, str, str, str]]:
     ]
 
 
-@pytest.mark.usefixtures("go_previewed")
-class TestTheEnginesCallsArePythons:
-    @pytest.mark.parametrize("corner", sorted(CALL_CORNERS))
-    def test_on_each_corner_of_the_resolution(
-        self, corner: str, tmp_path: Path, called: Calls
-    ) -> None:
-        repo = _write(tmp_path / "repo", CALL_CORNERS[corner])
-
-        python, rust = _both(repo, tmp_path)
-
-        (found,) = called.of(rust)
-        assert found.files
-        _assert_same(python, rust)
-
+class TestTheEnginesCalls:
     def test_the_corners_hold_what_the_resolution_decides(
         self, tmp_path: Path, called: Calls
     ) -> None:
-        # The comparison above would pass on two empty passes: these do not.
+        # The recorded answers hold each corner; these say what they decide.
         files = {
             f"{name}/{rel}": text
             for name in (
@@ -447,7 +426,7 @@ class TestTheEnginesCallsArePythons:
         }
         repo = _write(tmp_path / "repo", files)
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         (found,) = called.of(rust)
         rows = _rows(found)
@@ -483,62 +462,7 @@ class TestTheEnginesCallsArePythons:
             (f"{variants}.T.M@3", f"{variants}.b"),
         }
 
-    def test_on_every_go_snippet_the_tests_write(
-        self, tmp_path: Path, called: Calls
-    ) -> None:
-        snippets = _go_snippets()
-        files = {
-            f"s{index:04d}/s.go": source.decode(cs.ENCODING_UTF8, errors="replace")
-            for index, source in enumerate(snippets)
-        }
-        repo = _write(tmp_path / "repo", files)
 
-        python, rust = _both(repo, tmp_path)
-
-        assert len(snippets) > 400
-        (found,) = called.of(rust)
-        # The corpus must keep exercising the pass.
-        assert sum(len(file.rows) for file in found.files) > 1000
-        assert found.flow_rows
-        _assert_same(python, rust)
-
-
-@pytest.mark.usefixtures("go_previewed")
-class TestWithTheTypeChecker:
-    @pytest.mark.parametrize(
-        "corner",
-        ["imports", "embedded", "dispatch", "chains_and_literals", "type_arguments"],
-    )
-    def test_its_sites_resolve_as_pythons_do(
-        self,
-        corner: str,
-        tmp_path: Path,
-        called: Calls,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        needs_go_type_checker()
-        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-        # Without the module the type checker would have to fetch.
-        files = {
-            rel: "".join(
-                line
-                for line in text.splitlines(keepends=True)
-                if _UNFETCHED not in line
-            )
-            for rel, text in CALL_CORNERS[corner].items()
-        }
-        repo = _write(tmp_path / "repo", {**files, "go.mod": _GO_TYPES_MODULE})
-
-        python, rust = _both(repo, tmp_path)
-
-        (found,) = called.of(rust)
-        if not rust.updater.factory.definition_processor.go_call_sites:
-            pytest.skip("the go/types helper could not build here")
-        assert found.files
-        _assert_same(python, rust)
-
-
-@pytest.mark.usefixtures("go_previewed")
 class TestTheRunTakesTheEnginesCalls:
     def test_pythons_call_pass_walks_no_go_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
@@ -553,11 +477,11 @@ class TestTheRunTakesTheEnginesCalls:
         monkeypatch.setattr(CallProcessor, "process_calls_in_file", counted)
         repo = _write(tmp_path / "repo", CALL_CORNERS["imports"])
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         assert called.of(rust)
         # This run's own walks: `--engine-mode both` indexes the repository
-        # twice more, once all on Python.
+        # twice more.
         processor = rust.updater.factory.call_processor
         assert [
             path
@@ -568,7 +492,7 @@ class TestTheRunTakesTheEnginesCalls:
     def test_a_row_the_engine_leaves_out_leaves_the_graph(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Python's own call pass never walks a Go file: only the engine's rows
+        # Python's call pass never walks a Go file: only the engine's rows
         # reach the run, so a row dropped from them is gone. Only from this
         # test's own run: `--engine-mode both` indexes the repository again.
         real = go_engine.hand_back_calls
@@ -591,35 +515,23 @@ class TestTheRunTakesTheEnginesCalls:
         monkeypatch.setattr(go_engine, "hand_back_calls", without_helper)
         repo = _write(tmp_path / "repo", CALL_CORNERS["imports"])
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         assert any(row[2] == cs.RelationshipType.CALLS for row in dropped)
         assert any("\tCALLS\t" in line and "New" in line for line in rust.graph)
         assert not any("\tCALLS\t" in line and "Helper" in line for line in rust.graph)
 
-    # On a build that lists no language: Go's own lists it since step 10.
-    @pytest.mark.usefixtures("engine_lists_nothing")
-    def test_without_a_preview_no_run_asks_the_engine(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
-    ) -> None:
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
-        repo = _write(tmp_path / "repo", CALL_CORNERS["dispatch"])
-
-        Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
-
-        assert called.made == []
-
     def test_with_the_io_group_on_the_engine_walks_them_too(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
     ) -> None:
-        # Since step 9 the I/O group's walks read Go's callers from the
-        # engine (test_go_engine_io_view.py), so its call pass runs with them.
+        # The I/O group's walks read Go's callers from the engine
+        # (test_go_engine_io_view.py), so its call pass lists them.
         monkeypatch.setattr(
             "codebase_rag.graph_updater.default_capture", lambda: ALL_ENABLED
         )
         repo = _write(tmp_path / "repo", CALL_CORNERS["dispatch"])
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         (found,) = called.of(rust)
         assert all(file.callers for file in found.files)
@@ -631,15 +543,14 @@ class TestTheRunTakesTheEnginesCalls:
         # dispatcher, whatever language the routine is in.
         repo = _write(tmp_path / "repo", STRING_DISPATCH)
 
-        python, rust = _both(repo, tmp_path)
+        rust = Indexed(repo, tmp_path / "rust")
 
         caller = '"demo.w.w.Run"'
         for routine in ('"demo.db.app.app.refresh"', '"demo.w.w.reload"'):
             assert any(
                 "\tCALLS\t" in line and caller in line and routine in line
-                for line in python.graph
+                for line in rust.graph
             )
-        _assert_same(python, rust)
         assert len(called.of(rust)) == 1
 
     def test_a_file_it_cannot_read_again_is_marked_for_the_next_sync(
@@ -653,7 +564,7 @@ class TestTheRunTakesTheEnginesCalls:
             monkeypatch, repo / "p" / "b.go", as_folder=True, back=True
         )
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         hashes = json.loads(
             (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
@@ -750,8 +661,7 @@ class Synced(NamedTuple):
 
 
 def _two_syncs(repo: Path, scratch: Path) -> tuple[Synced, Synced]:
-    """`repo` indexed afresh with Go on the engine, then synced again by a
-    new updater on the same graph and state, as `cgr` syncs it."""
+    """`repo` indexed afresh, then synced again by a new updater on the same graph and state, as `cgr` syncs it."""
     parsers, queries = load_parsers()
     if L.GO not in parsers:
         pytest.skip("go parser not available")
@@ -766,7 +676,6 @@ def _two_syncs(repo: Path, scratch: Path) -> tuple[Synced, Synced]:
                 project_name=_PROJECT,
                 skip_embeddings=True,
                 state_dir=scratch / "state",
-                index_engine=parse_index_engine(f"{L.GO}=rust"),
             ).run(force=force)
             export = json.loads(
                 json.dumps(ingestor.export_graph_to_dict(), ensure_ascii=False)

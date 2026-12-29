@@ -1,0 +1,30 @@
+# cgr handoff index.txt 3
+definition	demo.v.v.S	{"label":"Class"}
+definition	demo.v.v.S.Handle	{"label":"Method"}
+definition	demo.v.v.Wire	{"label":"Function"}
+definition	demo.v.v.register	{"label":"Function"}
+go_method	demo.v.v.S.Handle	{"file":"v/v.go","package":"v:v","params":[],"results":[]}
+go_package	demo.v.v	{"clause":"v"}
+module	demo.v.v	{"language":"go","path":"v/v.go"}
+simple_name	Handle	["demo.v.v.S.Handle"]
+simple_name	S	["demo.v.v.S"]
+simple_name	Wire	["demo.v.v.Wire"]
+simple_name	register	["demo.v.v.register"]
+E	CALLS	Function	"demo.v.v.Wire"	Function	"demo.v.v.register"	{"arg_count":1,"col":1,"end_col":19,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.v"	{}
+E	DEFINES	Module	"demo.v.v"	Class	"demo.v.v.S"	{}
+E	DEFINES	Module	"demo.v.v"	Function	"demo.v.v.Wire"	{}
+E	DEFINES	Module	"demo.v.v"	Function	"demo.v.v.register"	{}
+E	DEFINES_METHOD	Class	"demo.v.v.S"	Method	"demo.v.v.S.Handle"	{}
+E	HAS_PARAMETER	Function	"demo.v.v.register"	Parameter	"demo.v.v.register.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.v.v"	CodeSmell	"demo.v.v.13.1.ignored_error_assign"	{}
+E	INSTANTIATES	Function	"demo.v.v.Wire"	Class	"demo.v.v.S"	{"col":7,"end_col":10,"end_line":10,"line":10,"resolution":"exact"}
+E	REFERENCES	Function	"demo.v.v.Wire"	Method	"demo.v.v.S.Handle"	{"col":10,"end_col":18,"end_line":12,"line":12,"resolution":"exact"}
+E	REFERENCES	Function	"demo.v.v.Wire"	Method	"demo.v.v.S.Handle"	{"col":6,"end_col":14,"end_line":11,"line":11,"resolution":"exact"}
+N	Class	"demo.v.v.S"	{"absolute_path":"<root>/v/v.go","anchor_hash":"ah1:8a651319a01ffb9faf04335b6e187b7575ebc6c324bc1a739de4b20737a7df65","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"S","path":"v/v.go","start_col":5,"start_line":3}
+N	CodeSmell	"demo.v.v.13.1.ignored_error_assign"	{"end_line":13,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"v/v.go","snippet":"_ = h","start_line":13}
+N	Function	"demo.v.v.Wire"	{"absolute_path":"<root>/v/v.go","anchor_hash":"ah1:a113c8ad12e36dc9bc3e75f08ab84ba7c431b1f5391d4820569afb6ca715269e","ast_branch_fingerprints":["1323e8e8a1ae819e","58475b29150cf0b3","7c840a7ebb366953","9febedbaf9349a15","eafde045eddc0f0e"],"ast_fingerprint":"fe325d6b4f6b3287","ast_fingerprint_nodes":31,"decorators":[],"end_line":14,"is_exported":true,"modifiers":["func"],"name":"Wire","name_start_col":5,"name_start_line":9,"param_types":[],"path":"v/v.go","positional_params":[],"start_col":0,"start_line":9}
+N	Function	"demo.v.v.register"	{"absolute_path":"<root>/v/v.go","anchor_hash":"ah1:9db92cd6d7d7938956ff640963a00bc47ef691d42958753f69fb009f1a4aa59d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":["func"],"name":"register","name_start_col":5,"name_start_line":7,"param_types":["func()"],"path":"v/v.go","positional_params":["f"],"start_col":0,"start_line":7}
+N	Method	"demo.v.v.S.Handle"	{"absolute_path":"<root>/v/v.go","anchor_hash":"ah1:98e97188ceaf82eeb150851689b5e1174123e09a990e837bc3d4d8a7945b8a7a","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Handle","name_start_col":12,"name_start_line":5,"param_types":[],"path":"v/v.go","positional_params":[],"start_col":0,"start_line":5}
+N	Module	"demo.v.v"	{"absolute_path":"<root>/v/v.go","flow_covered":true,"go_package":"v","name":"v.go","path":"v/v.go","unresolved_references":[]}
+N	Parameter	"demo.v.v.register.0"	{"absolute_path":"<root>/v/v.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"v/v.go","start_col":14,"start_line":7,"type_name":"func()"}
