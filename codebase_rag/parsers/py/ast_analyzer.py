@@ -2773,6 +2773,11 @@ class PythonAstAnalyzerMixin(_AstBase):
         if left is None or right is None:
             return
         elements = self._unpacked_elements(right, caller, bound, reads, module_qn)
+        if not elements and right.type in cs.PY_UNPACKING_VALUE_TYPES:
+            # `r, w = Reader(), Writer()`: nothing annotates the right-hand
+            # side, so each position takes the type of its own value (issue
+            # #4369).
+            elements = self._unpacked_value_elements(right, reads, module_qn)
         targets = [t for t in left.named_children if t.type != cs.TS_COMMENT]
         if len(elements) == 1 and elements[0][1]:
             elements = [elements[0]] * len(targets)  # `tuple[T, ...]`
@@ -2790,8 +2795,36 @@ class PythonAstAnalyzerMixin(_AstBase):
             name = (
                 safe_decode_text(target) if target.type == cs.TS_PY_IDENTIFIER else None
             )
-            if name and (not nested or name in declared):
+            if name and element and (not nested or name in declared):
                 local_var_types.setdefault(name, element)
+
+    def _unpacked_value_elements(
+        self, right: Node, reads: dict[str, str], module_qn: str
+    ) -> list[tuple[str, bool]]:
+        """(element type, False) per position of a literal sequence RHS
+        (`r, w = Reader(), Writer()`). A position whose value cannot be typed
+        keeps `""`, so the positions that can be typed still are. A splat in a
+        value (`r, w = *xs, Writer()`, `r, w = (*xs,), Writer()`) shifts the
+        positions, so the value gives no positional type at all."""
+        values = [
+            child for child in right.named_children if child.type != cs.TS_COMMENT
+        ]
+        if any(
+            node.type in (cs.TS_PY_LIST_SPLAT, cs.TS_PY_DICTIONARY_SPLAT)
+            for value in values
+            for node in (value, *value.named_children)
+        ):
+            return []
+        return [
+            (
+                self._infer_type_from_expression_simple(value, module_qn)
+                or self._infer_type_from_expression_complex(value, module_qn, reads)
+                or _identifier_type(value, reads)
+                or "",
+                False,
+            )
+            for value in values
+        ]
 
     def _unpacked_elements(
         self,
