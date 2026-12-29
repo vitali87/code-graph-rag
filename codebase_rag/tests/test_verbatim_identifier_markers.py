@@ -104,13 +104,17 @@ def test_dead_code_root_recognizes_marked_and_unmarked_go_init() -> None:
 
 
 def test_variant_span_suffix_reader_handles_verbatim_and_marked_names() -> None:
-    from codebase_rag.parsers.call_processor import _go_variant_spans
+    # The registry hands each name to the Rust engine as its natural name and
+    # the line a marker gives it. The LAST `@` starts the marker: the first
+    # one of `@event@12` is part of the name.
+    from codebase_rag.function_registry import FunctionRegistryTrie
 
-    assert _go_variant_spans(["pkg.Box", "pkg.Box@12"], [(0, None), (12, (12, 4))]) == [
-        None,
-        (12, 4),
-    ]
-    assert _go_variant_spans(
-        ["pkg.@event", "pkg.@event@12"], [(0, None), (12, (12, 4))]
-    ) == [None, (12, 4)]
-    assert _go_variant_spans(["pkg.@event"], [(0, (3, 0))]) == [(3, 0)]
+    registry = FunctionRegistryTrie()
+    for qn, natural, line in (
+        ("pkg.Box", "pkg.Box", 0),
+        ("pkg.Box@12", "pkg.Box", 12),
+        ("pkg.@event", "pkg.@event", 0),
+        ("pkg.@event@12", "pkg.@event", 12),
+    ):
+        held = registry.held_name(qn)
+        assert (held.natural, held.line) == (natural, line), qn

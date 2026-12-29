@@ -1,0 +1,20 @@
+# cgr handoff index.txt 3
+definition	demo.c.c.F	{"label":"Function"}
+definition	demo.c.c.T	{"label":"Class"}
+go_package	demo.c.c	{"clause":"c"}
+go_return_type	demo.c.c.F	{"type":"int"}
+module	demo.c.c	{"language":"go","path":"c/c.go"}
+simple_name	F	["demo.c.c.F"]
+simple_name	T	["demo.c.c.T"]
+E	CONTAINS_MODULE	Folder	"<root>/c"	Module	"demo.c.c"	{}
+E	DEFINES	Module	"demo.c.c"	Class	"demo.c.c.T"	{}
+E	DEFINES	Module	"demo.c.c"	Function	"demo.c.c.F"	{}
+E	HAS_FIELD	Class	"demo.c.c.T"	Field	"demo.c.c.T.x"	{}
+E	HAS_PARAMETER	Function	"demo.c.c.F"	Parameter	"demo.c.c.F.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.c.c.F"	Parameter	"demo.c.c.F.1"	{"index":1}
+N	Class	"demo.c.c.T"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:1158ec8c92ecb27c994c34a976c9f1e4983bb6792a11a46289df3a284eafa314","decorators":[],"docstring":"T","end_line":13,"field_types":["x\tint"],"is_exported":true,"modifiers":["chan"],"name":"T","path":"c/c.go","start_col":5,"start_line":11}
+N	Field	"demo.c.c.T.x"	{"absolute_path":"<root>/c/c.go","is_static":false,"modifiers":[],"name":"x","path":"c/c.go","start_col":1,"start_line":12,"type_name":"chan int"}
+N	Function	"demo.c.c.F"	{"absolute_path":"<root>/c/c.go","anchor_hash":"ah1:6234a7d41e4a9db701a69c1d8fbcf333f865264f3eb0677f64fa2e9ab0b8de0a","ast_branch_fingerprints":["4cdc5b02f53dbe96","9e9ab02e3618d7ce"],"ast_fingerprint":"552469ee2f868083","ast_fingerprint_nodes":7,"decorators":[],"docstring":"F does","end_line":8,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":6,"param_types":["int","...string"],"path":"c/c.go","positional_params":["a","...b"],"return_type":"(int, error)","start_col":0,"start_line":6}
+N	Module	"demo.c.c"	{"absolute_path":"<root>/c/c.go","docstring":"Package c\ndocs","flow_covered":true,"go_package":"c","name":"c.go","path":"c/c.go","unresolved_references":[]}
+N	Parameter	"demo.c.c.F.0"	{"absolute_path":"<root>/c/c.go","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"c/c.go","start_col":7,"start_line":6,"type_name":"int"}
+N	Parameter	"demo.c.c.F.1"	{"absolute_path":"<root>/c/c.go","has_default":false,"index":1,"is_variadic":true,"name":"b","path":"c/c.go","start_col":14,"start_line":6,"type_name":"...string"}

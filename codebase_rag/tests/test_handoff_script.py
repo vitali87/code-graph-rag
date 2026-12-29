@@ -260,23 +260,14 @@ def test_handoff_engine_selection_cli_dispatch_and_validation(
         assert refusal in capsys.readouterr().err
 
 
-def test_ci_workflow_checks_handoffs_and_compares_with_go() -> None:
+def test_ci_workflow_checks_handoffs_and_compares_the_engines() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding=cs.ENCODING_UTF8))
     steps = workflow["jobs"]["reference-graphs"]["steps"]
     checks = [step for step in steps if "scripts.handoff" in step.get("run", "")]
     assert [step["run"] for step in checks] == [
         "uv run --no-sync python -m scripts.handoff check --runs 2",
-        "uv run --no-sync python -m scripts.handoff compare --engines python,go=rust",
         "uv run --no-sync python -m scripts.handoff compare"
-        " --engines 'python,go=python;javascript=rust;typescript=rust;tsx=rust'"
+        " --engines 'python,javascript=rust;typescript=rust;tsx=rust'"
         " --preview javascript,typescript,tsx",
     ]
-    assert [step["if"] for step in checks] == ["${{ !cancelled() }}"] * 3
-    go_steps = [
-        i
-        for i, s in enumerate(steps)
-        if s.get("uses", "").startswith("actions/setup-go@")
-    ]
-    assert len(go_steps) == 1
-    assert go_steps[0] < steps.index(checks[1])
-    assert steps[go_steps[0]]["with"]["go-version"] == ">=1.27.2"
+    assert [step["if"] for step in checks] == ["${{ !cancelled() }}"] * 2

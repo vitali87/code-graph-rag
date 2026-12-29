@@ -172,40 +172,56 @@ def test_resolution_fallbacks_and_warnings(
 ) -> None:
     assert rust_engine_languages() == frozenset()
 
+    # Python no longer indexes Go, so it runs on Rust whatever is listed.
+    go_alone = {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
     for spec in ("auto", "python", "rust"):
         records.clear()
         engines = resolve_index_engines(parse_index_engine(spec))
-        assert engines == dict.fromkeys(L, E.PYTHON)
+        assert engines == go_alone
         assert [m for lvl, m in records if lvl == "WARNING"] == []
     assert [lvl for lvl, _ in records] == ["DEBUG"]
 
     # Explicit language on unavailable Rust warns once per language.
     records.clear()
-    resolve_index_engines(parse_index_engine("go=rust"))
-    resolve_index_engines(parse_index_engine("go=rust,java=rust"))
+    resolve_index_engines(parse_index_engine("php=rust"))
+    resolve_index_engines(parse_index_engine("php=rust,java=rust"))
     warnings = [m for lvl, m in records if lvl == "WARNING"]
     assert len(warnings) == 2
-    assert re.search(r"\bgo\b", warnings[0])
+    assert re.search(r"\bphp\b", warnings[0])
     assert re.search(r"\bjava\b", warnings[1])
 
     # Default unavailable Rust falls back quietly.
     records.clear()
-    monkeypatch.setitem(cs.INDEX_ENGINE_DEFAULTS, frozenset({L.GO}), E.RUST)
-    assert resolve_index_engines(parse_index_engine("go=auto"))[L.GO] == E.PYTHON
+    monkeypatch.setitem(cs.INDEX_ENGINE_DEFAULTS, frozenset({L.PHP}), E.RUST)
+    assert resolve_index_engines(parse_index_engine("php=auto"))[L.PHP] == E.PYTHON
     assert [m for lvl, m in records if lvl == "WARNING"] == []
 
-    # When build supports Go on Rust, explicit, bare rust, and auto defaults select it.
+    # When build supports PHP on Rust, explicit, bare rust, and auto defaults select it.
     monkeypatch.setattr(
-        index_engine, "rust_engine_languages", lambda: frozenset({L.GO})
+        index_engine, "rust_engine_languages", lambda: frozenset({L.GO, L.PHP})
     )
-    assert resolve_index_engines(parse_index_engine("python,go=rust"))[L.GO] == E.RUST
+    assert resolve_index_engines(parse_index_engine("python,php=rust"))[L.PHP] == E.RUST
     assert {
         lang
         for lang, e in resolve_index_engines(parse_index_engine("rust")).items()
         if e == E.RUST
-    } == {L.GO}
-    assert resolve_index_engines(parse_index_engine("auto"))[L.GO] == E.RUST
-    assert resolve_index_engines(parse_index_engine("go=python"))[L.GO] == E.PYTHON
+    } == {L.GO, L.PHP}
+    assert resolve_index_engines(parse_index_engine("auto"))[L.PHP] == E.RUST
+    assert resolve_index_engines(parse_index_engine("php=python"))[L.PHP] == E.PYTHON
+
+
+def test_go_on_python_is_warned_about_once_and_runs_on_rust(
+    records: list[tuple[str, str]],
+) -> None:
+    # Python's Go code is gone; a value that kept Go on it goes on working.
+    for spec in ("go=python", "auto,go=python", "python"):
+        engines = resolve_index_engines(parse_index_engine(spec))
+        assert engines[L.GO] == E.RUST, spec
+    warnings = [message for level, message in records if level == "WARNING"]
+    assert warnings == [
+        "CGR_INDEX_ENGINE asks for go on Python, which no longer indexes it; "
+        "go indexes on Rust"
+    ]
 
 
 def test_default_selection_and_startup_validation(

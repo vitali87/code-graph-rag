@@ -508,6 +508,8 @@ PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     "ast_cache.py",
     "language_spec.py",
     "parser_loader.py",
+    # A Go module's folders, which name the packages an import path reaches.
+    "go_sources.py",
     # `base_module_qn` lives here, and the whole graph keys on the names it
     # derives: change the rule and every module node should be re-keyed. It
     # was absent, so a change touching ONLY this file left existing indexes on

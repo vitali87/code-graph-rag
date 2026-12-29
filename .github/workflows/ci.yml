@@ -901,13 +901,14 @@ jobs:
         run: go build ./...
 
       # The Rust engine's driver of the type checker (phase 3, step 5) is held
-      # to frontend.py here: test_engine_go_types.py on fakes, the overlay
-      # layouts and the pinned uuid and afero, and, with --go-types-parity,
-      # every run of the type checker the Go tests below make, compared.
+      # to what frontend.py answered before it was deleted:
+      # test_engine_go_types.py on fakes and the overlay layouts, and, with
+      # CGR_TEST_PINNED_GO, on the pinned uuid and afero, which it fetches.
       - name: Run Go frontend tests
+        env:
+          CGR_TEST_PINNED_GO: "1"
         run: |
           uv run --no-sync pytest -n auto --dist=load --tb=short -rs \
-            -p codebase_rag.tests.go_types_parity --go-types-parity \
             codebase_rag/tests/test_engine_go_types.py \
             codebase_rag/tests/test_go_*.py \
             codebase_rag/tests/test_gotypes_test_packages.py \
@@ -1022,32 +1023,32 @@ jobs:
           echo "${#files[@]} test files"
           uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short -rs "${files[@]}"
 
-      # The three Go evaluations (docs/reports/PHASE3_GO.md, section 9), on
-      # Python and on the Rust engine under the preview: each scores the
-      # same on both, so no step of the port can lose what they measure.
-      # The build variants at a small case count; the default move runs
-      # them at 400 (gate 5).
-      - name: Run the Go evaluations on Python and on the Rust engine
+      # The three Go evaluations (docs/reports/PHASE3_GO.md, section 9),
+      # against go/ast and go/types. Both engines scored 1.0 on every line
+      # of the first two and found nothing on the third while Go had two, so
+      # anything less is a regression. The build variants run at a small
+      # case count; the default move ran them at 400 (gate 5).
+      - name: Run the Go evaluations
         env:
           GO_EVAL_TARGET: codebase_rag/parsers/go_frontend/gotypes
         run: |
-          for engine in python rust; do
-            out="$RUNNER_TEMP/go-evals-$engine"
-            mkdir -p "$out"
-            preview=()
-            if [[ "$engine" == rust ]]; then preview=(--preview go); fi
-            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_l1 \
-              --target "$GO_EVAL_TARGET" --out-dir "$out" "${preview[@]}"
-            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_retrieval \
-              --target "$GO_EVAL_TARGET" --out-dir "$out" "${preview[@]}"
-            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_build_variants \
-              --cases 40 --seed 7 --renames 4 "${preview[@]}" > "$out/go_build_variants.json"
-          done
-          for scores in go_scores.csv go_retrieval_scores.csv go_build_variants.json; do
+          out="$RUNNER_TEMP/go-evals"
+          mkdir -p "$out"
+          uv run --no-sync python -m evals.go_l1 \
+            --target "$GO_EVAL_TARGET" --out-dir "$out"
+          uv run --no-sync python -m evals.go_retrieval \
+            --target "$GO_EVAL_TARGET" --out-dir "$out"
+          uv run --no-sync python -m evals.go_build_variants \
+            --cases 40 --seed 7 --renames 4 --strict > "$out/go_build_variants.json" \
+            || { cat "$out/go_build_variants.json"; exit 1; }
+          for scores in go_scores.csv go_retrieval_scores.csv; do
             echo "== $scores"
-            cat "$RUNNER_TEMP/go-evals-rust/$scores"
-            diff "$RUNNER_TEMP/go-evals-python/$scores" "$RUNNER_TEMP/go-evals-rust/$scores"
+            cat "$out/$scores"
+            # category,label,tp,fp,fn,precision,recall,f1
+            awk -F, 'NR > 1 { rows++; if ($3 == 0 || $4 != 0 || $5 != 0) bad = 1 }
+                     END { exit bad || !rows }' "$out/$scores"
           done
+          cat "$out/go_build_variants.json"
 
       # Keyed as in the reference-graphs job, whose checkouts these are.
       - name: Cache the pinned repositories
@@ -1099,8 +1100,8 @@ jobs:
   reference-graphs:
     name: Reference Graphs
     runs-on: *linux-runner
-    # All three engine runs share this budget. A cold worker still needs
-    # time for the final Rust comparison and cache cleanup at 30 minutes.
+    # Every engine run shares this budget. A cold worker still needs time
+    # for the final Rust check and cache cleanup at 30 minutes.
     timeout-minutes: >-
       ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
@@ -1114,15 +1115,6 @@ jobs:
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
-
-      # For the engine comparison below, which runs the Go type checker; the
-      # runner image's Go is older than the floor in gotypes/go.mod. Every
-      # other check indexes Go with tree-sitter alone, whatever is on PATH.
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ">=1.27.2"
-          cache-dependency-path: codebase_rag/parsers/go_frontend/gotypes/go.sum
 
       - name: Key the uv cache on dependencies, not the project version
         shell: bash
@@ -1191,21 +1183,16 @@ jobs:
         run: uv run --no-sync python -m scripts.handoff check --runs 2
 
       # The two engine selections each index every pinned repository whose
-      # language they part on, with the Go type checker on, and the file
-      # plans, project indexes and graphs must be the same
-      # (docs/reports/PHASE3_GO.md, section 6). Both sides run live, so
-      # nothing of the type checker's path is recorded.
-      - name: Compare the Python and Rust engines
-        if: ${{ !cancelled() }}
-        run: uv run --no-sync python -m scripts.handoff compare --engines python,go=rust
-
-      # The same for JavaScript and TypeScript, whose port is under way: the
-      # preview puts them on Rust (docs/reports/PHASE4_JSTS.md).
+      # language they part on, and the file plans, project indexes and graphs
+      # must be the same (docs/reports/PHASE3_GO.md, section 6): JavaScript's
+      # and TypeScript's, whose port is under way. The preview puts them on
+      # Rust (docs/reports/PHASE4_JSTS.md). Python no longer indexes Go, whose
+      # repositories the reference graphs hold.
       - name: Compare the engines on JavaScript and TypeScript
         if: ${{ !cancelled() }}
         run: >-
           uv run --no-sync python -m scripts.handoff compare
-          --engines 'python,go=python;javascript=rust;typescript=rust;tsx=rust'
+          --engines 'python,javascript=rust;typescript=rust;tsx=rust'
           --preview javascript,typescript,tsx
 
       # Every CGR_INDEX_ENGINE value must index the pinned repositories to

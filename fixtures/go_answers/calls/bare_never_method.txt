@@ -1,0 +1,24 @@
+# cgr handoff index.txt 3
+definition	demo.w.w.Close	{"label":"Function"}
+definition	demo.w.w.T	{"label":"Class"}
+definition	demo.w.w.T.Close	{"label":"Method"}
+definition	demo.w.w.T.Run	{"label":"Method"}
+go_method	demo.w.w.T.Close	{"file":"w/w.go","package":"w:w","params":[],"results":[]}
+go_method	demo.w.w.T.Run	{"file":"w/w.go","package":"w:w","params":[],"results":[]}
+go_package	demo.w.w	{"clause":"w"}
+module	demo.w.w	{"language":"go","path":"w/w.go"}
+simple_name	Close	["demo.w.w.Close","demo.w.w.T.Close"]
+simple_name	Run	["demo.w.w.T.Run"]
+simple_name	T	["demo.w.w.T"]
+E	CALLS	Method	"demo.w.w.T.Run"	Function	"demo.w.w.Close"	{"arg_count":0,"col":1,"end_col":8,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Method	"demo.w.w.T.Run"	Method	"demo.w.w.T.Close"	{"arg_count":0,"col":3,"end_col":10,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/w"	Module	"demo.w.w"	{}
+E	DEFINES	Module	"demo.w.w"	Class	"demo.w.w.T"	{}
+E	DEFINES	Module	"demo.w.w"	Function	"demo.w.w.Close"	{}
+E	DEFINES_METHOD	Class	"demo.w.w.T"	Method	"demo.w.w.T.Close"	{}
+E	DEFINES_METHOD	Class	"demo.w.w.T"	Method	"demo.w.w.T.Run"	{}
+N	Class	"demo.w.w.T"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"T","path":"w/w.go","start_col":5,"start_line":5}
+N	Function	"demo.w.w.Close"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:9a281c724586ef08e489185761f927e335e37bcb3661ea31e3d8bb0a9e7ed92a","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Close","name_start_col":5,"name_start_line":3,"param_types":[],"path":"w/w.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.w.w.T.Close"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:3552fc85f440f30a10fa6591c72ab9f423c4a275a05da78f6a3901a76e72bc58","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Close","name_start_col":11,"name_start_line":7,"param_types":[],"path":"w/w.go","positional_params":[],"start_col":0,"start_line":7}
+N	Method	"demo.w.w.T.Run"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:aeac70ffe3cf923ce88d3cb52ad2cd8b1eea8c0f29a00baa88ab54fe93089b46","ast_branch_fingerprints":["27a57b3e2a3af328","2e44b42e7cef6da2"],"ast_fingerprint":"0fddacc5ceb22edb","ast_fingerprint_nodes":12,"decorators":[],"end_line":12,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":11,"name_start_line":9,"param_types":[],"path":"w/w.go","positional_params":[],"start_col":0,"start_line":9}
+N	Module	"demo.w.w"	{"absolute_path":"<root>/w/w.go","flow_covered":true,"go_package":"w","name":"w.go","path":"w/w.go","unresolved_references":[]}

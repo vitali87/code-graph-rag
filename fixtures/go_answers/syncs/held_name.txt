@@ -1,0 +1,30 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util.Helper	{"label":"Class"}
+definition	demo.Core.Util.Helper@3	{"label":"Function"}
+definition	demo.Core.Util.Use	{"label":"Function"}
+definition	demo.Core.x.Other	{"label":"Function"}
+go_package	demo.Core.Util	{"clause":"util"}
+go_package	demo.Core.x	{"clause":"util"}
+module	demo.Core	{"language":"c_sharp","path":"Core.cs"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+module	demo.Core.x	{"language":"go","path":"Core/x.go"}
+simple_name	Helper	["demo.Core.Util.Helper","demo.Core.Util.Helper@3"]
+simple_name	Helper@3	["demo.Core.Util.Helper@3"]
+simple_name	Other	["demo.Core.x.Other"]
+simple_name	Use	["demo.Core.Util.Use"]
+E	CALLS	Function	"demo.Core.Util.Use"	Function	"demo.Core.Util.Helper@3"	{"arg_count":0,"col":1,"end_col":9,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.Core.x.Other"	Function	"demo.Core.Util.Helper@3"	{"arg_count":0,"col":1,"end_col":9,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Class	"demo.Core.Util.Helper"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Helper@3"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Use"	{}
+E	DEFINES	Module	"demo.Core.x"	Function	"demo.Core.x.Other"	{}
+N	Class	"demo.Core.Util.Helper"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:5c71209cf1a3f85454a9a746d6c44f63300dfb80393fb456b38ddddccdcf3faf","decorators":[],"end_line":2,"is_exported":true,"modifiers":["public"],"name":"Helper","namespace":"Util","path":"Core.cs","start_col":4,"start_line":2}
+N	Function	"demo.Core.Util.Helper@3"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:829344c860b00c98273d57d3df37f077fc0a591f75c9e3d8259a35ae3ef0da84","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Helper","name_start_col":5,"name_start_line":3,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.Core.Util.Use"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:767eba713407e5b5cbff6a06cec37fdb36eb1aca4557c606d34823bf314eb5c3","ast_branch_fingerprints":["b9275f9464990985"],"ast_fingerprint":"d0d59cac2b82b638","ast_fingerprint_nodes":6,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":5,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.Core.x.Other"	{"absolute_path":"<root>/Core/x.go","anchor_hash":"ah1:156e34479746faa6ccf9145d0106b4eb909d0c4918148e9a702464b974b60728","ast_branch_fingerprints":["b9275f9464990985"],"ast_fingerprint":"d0d59cac2b82b638","ast_fingerprint_nodes":6,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["func"],"name":"Other","name_start_col":5,"name_start_line":3,"param_types":[],"path":"Core/x.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.cs","flow_covered":true,"name":"Core.cs","path":"Core.cs","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":[]}
+N	Module	"demo.Core.x"	{"absolute_path":"<root>/Core/x.go","flow_covered":true,"go_package":"util","name":"x.go","path":"Core/x.go","unresolved_references":[]}

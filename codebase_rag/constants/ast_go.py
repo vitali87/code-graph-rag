@@ -1,6 +1,5 @@
 # Go tree-sitter node types.
 
-TS_GO_PACKAGE_CLAUSE = "package_clause"
 TS_GO_PACKAGE_IDENTIFIER = "package_identifier"
 TS_GO_TYPE_DECLARATION = "type_declaration"
 TS_GO_TYPE_SPEC = "type_spec"
@@ -14,16 +13,12 @@ TS_GO_TYPE_ASSERTION_EXPRESSION = "type_assertion_expression"
 # package (`package p_test`) that shares a directory with `package p` but is
 # distinct, so it must be excluded from same-directory fan-out.
 GO_TEST_FILE_SUFFIX = "_test"
-# A known external result needs a type that cannot name a Go declaration.
-GO_EXTERNAL_RESULT = "<external>"
 TS_GO_FIELD_DECLARATION_LIST = "field_declaration_list"
 TS_GO_FIELD_DECLARATION = "field_declaration"
 TS_GO_FIELD_IDENTIFIER = "field_identifier"
 TS_GO_INTERFACE_TYPE = "interface_type"
 TS_GO_PARAMETER_DECLARATION = "parameter_declaration"
 TS_GO_VARIADIC_PARAMETER_DECLARATION = "variadic_parameter_declaration"
-# `f(xs...)`: a slice passed whole to a variadic parameter.
-TS_GO_VARIADIC_ARGUMENT = "variadic_argument"
 TS_GO_FUNC_LITERAL = "func_literal"
 TS_GO_SOURCE_FILE = "source_file"
 TS_GO_FUNCTION_DECLARATION = "function_declaration"
@@ -67,16 +62,12 @@ TS_GO_INTERPRETED_STRING = "interpreted_string_literal"
 TS_GO_INTERPRETED_STRING_CONTENT = "interpreted_string_literal_content"
 TS_GO_RAW_STRING = "raw_string_literal"
 TS_GO_RAW_STRING_CONTENT = "raw_string_literal_content"
-TS_GO_DOT = "dot"
 TS_GO_INDEX_EXPRESSION = "index_expression"
 TS_GO_FIELD_OPERAND = "operand"
 TS_GO_FIELD_FIELD = "field"
 TS_GO_FIELD_INDEX = "index"
 TS_GO_EXPRESSION_LIST = "expression_list"
 TS_GO_COMPOSITE_LITERAL = "composite_literal"
-TS_GO_LITERAL_VALUE = "literal_value"
-TS_GO_KEYED_ELEMENT = "keyed_element"
-TS_GO_LITERAL_ELEMENT = "literal_element"
 TS_GO_UNARY_EXPRESSION = "unary_expression"
 # `[]byte(s)` / `string(b)`: value-preserving conversion, unwrapped by the
 # lean flow walk so the operand's taint carries through (issue #714).
@@ -98,78 +89,13 @@ TS_GO_RECEIVE_STATEMENT = "receive_statement"
 # (`if v := f(); v > 0 {}`, `for i := range xs {}`).
 TS_GO_IF_STATEMENT = "if_statement"
 TS_GO_FOR_STATEMENT = "for_statement"
-# Go composite types a method may return; a chained call lands on the CONTAINER,
-# not its element, so return-type inference must not unwrap these (a `[]Command`
-# return must not resolve `.Run()` to `Command.Run`).
-TS_GO_FUNCTION_TYPE = "function_type"
-TS_GO_CONTAINER_TYPES: frozenset[str] = frozenset(
-    {"slice_type", "array_type", "map_type", "channel_type", TS_GO_FUNCTION_TYPE}
-)
 FIELD_OPERAND = "operand"
-# What `for k, v := range xs` binds depends on the container `xs` is declared
-# as: a slice or array yields (index, element), a map (key, value), a channel
-# its element alone. `element` names the element type of the first two.
-TS_GO_SLICE_TYPE = "slice_type"
-TS_GO_ARRAY_TYPE = "array_type"
-TS_GO_MAP_TYPE = "map_type"
-TS_GO_CHANNEL_TYPE = "channel_type"
-FIELD_GO_ELEMENT = "element"
-# `for k, v := range xs` declares its variables; `for k, v = range xs`
-# assigns ones declared before the loop.
-TS_GO_DECLARE_ASSIGN = ":="
-# A generic declaration's `[T any]` list (`type_parameter_declaration`s naming
-# the parameters) and a generic receiver's `Box[T]` arguments (`type_elem`s):
-# the names a result type can spell without naming any declared type.
-FIELD_GO_TYPE_PARAMETERS = "type_parameters"
 TS_GO_TYPE_PARAMETER_DECLARATION = "type_parameter_declaration"
-FIELD_GO_TYPE_ARGUMENTS = "type_arguments"
-TS_GO_TYPE_ELEM = "type_elem"
-# The predeclared interfaces an interface can embed and the methods they add
-# (issue #2483), as (name, parameter types, result types): `any` adds none,
-# `error` adds `Error() string`. Any other embedded name must resolve to a
-# first-party interface for the method set to be known.
-GO_BUILTIN_INTERFACE_METHODS: dict[
-    str, tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]
-] = {
-    "any": (),
-    "error": (("Error", (), ("string",)),),
-}
-# The predeclared types. A name of one is that type wherever the package does
-# not declare the name itself (`type int = string`), so a method spelling
-# another one in the same place has another signature. The aliases among
-# them name the type they stand for.
-GO_PREDECLARED_TYPES = frozenset(
-    {
-        "any",
-        "bool",
-        "complex64",
-        "complex128",
-        "error",
-        "float32",
-        "float64",
-        "int",
-        "int8",
-        "int16",
-        "int32",
-        "int64",
-        "string",
-        "uint",
-        "uint8",
-        "uint16",
-        "uint32",
-        "uint64",
-        "uintptr",
-    }
-)
-GO_PREDECLARED_ALIASES = {"byte": "uint8", "rune": "int32"}
 # Appended to a package key (`dir:clause`) for what the package's `_test.go`
 # files declare, which only `go test` compiles: no identifier holds a space.
 GO_TEST_SCOPE_SUFFIX = " [test]"
 # `for _, s := range xs` declares `s` alone: `_` binds nothing.
 GO_BLANK_IDENTIFIER = "_"
-# A result list read back from the graph's `return_type` text is parsed again
-# in this stub, so it yields the declarations the file's own parse read.
-GO_RESULT_STUB = "package p\n\nfunc f() {result} {{}}\n"
 # Statements that bind the identifiers in their `left` list (`a, b := ...`,
 # `for k, v := range m`, a select arm's `case v := <-ch`), the declarations
 # whose specs bind names, and a `for` clause's `initializer` (`for i := ...`):

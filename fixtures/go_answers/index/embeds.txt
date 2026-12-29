@@ -1,0 +1,54 @@
+# cgr handoff index.txt 3
+definition	demo.shape.shape.Base	{"label":"Class"}
+definition	demo.shape.shape.Shape	{"label":"Interface"}
+definition	demo.shape.shape.Shape.Area	{"label":"Method"}
+definition	demo.shape.shape.Solid	{"label":"Interface"}
+definition	demo.shape.shape.Solid.Volume	{"label":"Method"}
+definition	demo.shape.shape.Square	{"label":"Class"}
+definition	demo.shape.shape.Square.Area	{"label":"Method"}
+go_implements	demo.shape.shape.Square	{"builds":"<always>","interface":"demo.shape.shape.Shape","source":"guessed"}
+go_interface	demo.shape.shape.Shape	{"embeds":[],"file":"shape/shape.go","package":"shape:shape"}
+go_interface	demo.shape.shape.Solid	{"embeds":["Shape","io.Reader"],"file":"shape/shape.go","package":"shape:shape"}
+go_method	demo.shape.shape.Shape.Area	{"file":"shape/shape.go","package":"shape:shape","params":[],"results":["float64"]}
+go_method	demo.shape.shape.Solid.Volume	{"file":"shape/shape.go","package":"shape:shape","params":[],"results":["float64"]}
+go_method	demo.shape.shape.Square.Area	{"file":"shape/shape.go","package":"shape:shape","params":[],"results":["float64"]}
+go_package	demo.shape.shape	{"clause":"shape"}
+imports	demo.shape.shape	{"io":"io"}
+inherits	demo.shape.shape.Solid	["demo.shape.shape.Shape"]
+module	demo.shape.shape	{"language":"go","path":"shape/shape.go"}
+simple_name	Area	["demo.shape.shape.Shape.Area","demo.shape.shape.Square.Area"]
+simple_name	Base	["demo.shape.shape.Base"]
+simple_name	Shape	["demo.shape.shape.Shape"]
+simple_name	Solid	["demo.shape.shape.Solid"]
+simple_name	Square	["demo.shape.shape.Square"]
+simple_name	Volume	["demo.shape.shape.Solid.Volume"]
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.shape"	{}
+E	DEFINES	Module	"demo.shape.shape"	Class	"demo.shape.shape.Base"	{}
+E	DEFINES	Module	"demo.shape.shape"	Class	"demo.shape.shape.Square"	{}
+E	DEFINES	Module	"demo.shape.shape"	Interface	"demo.shape.shape.Shape"	{}
+E	DEFINES	Module	"demo.shape.shape"	Interface	"demo.shape.shape.Solid"	{}
+E	DEFINES_METHOD	Class	"demo.shape.shape.Square"	Method	"demo.shape.shape.Square.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.shape.shape.Shape"	Method	"demo.shape.shape.Shape.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.shape.shape.Solid"	Method	"demo.shape.shape.Solid.Volume"	{}
+E	HAS_FIELD	Class	"demo.shape.shape.Base"	Field	"demo.shape.shape.Base.ID"	{}
+E	HAS_FIELD	Class	"demo.shape.shape.Square"	Field	"demo.shape.shape.Square.Base"	{}
+E	HAS_FIELD	Class	"demo.shape.shape.Square"	Field	"demo.shape.shape.Square.PipeReader"	{}
+E	HAS_FIELD	Class	"demo.shape.shape.Square"	Field	"demo.shape.shape.Square.Side"	{}
+E	IMPLEMENTS	Class	"demo.shape.shape.Square"	Interface	"demo.shape.shape.Shape"	{"resolution":"heuristic"}
+E	IMPORTS	Module	"demo.shape.shape"	ExternalModule	"io"	{"alias":"io","col":7,"end_col":11,"end_line":3,"line":3}
+E	INHERITS	Interface	"demo.shape.shape.Solid"	Interface	"demo.shape.shape.Shape"	{"base_index":0}
+E	OF_TYPE	Field	"demo.shape.shape.Square.Base"	Class	"demo.shape.shape.Base"	{}
+E	OVERRIDES	Method	"demo.shape.shape.Square.Area"	Method	"demo.shape.shape.Shape.Area"	{"resolution":"heuristic"}
+N	Class	"demo.shape.shape.Base"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:e89b74300ce5402799304c3e77df5db1da77be9142fc670a308bc493f9bfc062","decorators":[],"end_line":5,"field_types":["ID\tint"],"is_exported":true,"modifiers":[],"name":"Base","path":"shape/shape.go","start_col":5,"start_line":5}
+N	Class	"demo.shape.shape.Square"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:7cd31bc6cf62159112e70a7f4232e14358ad6d4fe8cb6726b58abdfd89a25e2c","base_types":["Base","io.PipeReader"],"decorators":[],"end_line":11,"field_types":["Base\tBase","PipeReader\tio.PipeReader","Side\tint"],"is_exported":true,"modifiers":[],"name":"Square","path":"shape/shape.go","start_col":5,"start_line":7}
+N	ExternalModule	"io"	{"name":"io","path":"io"}
+N	Field	"demo.shape.shape.Base.ID"	{"absolute_path":"<root>/shape/shape.go","is_static":false,"modifiers":[],"name":"ID","path":"shape/shape.go","start_col":18,"start_line":5,"type_name":"int"}
+N	Field	"demo.shape.shape.Square.Base"	{"absolute_path":"<root>/shape/shape.go","is_static":false,"modifiers":[],"name":"Base","path":"shape/shape.go","start_col":1,"start_line":8,"type_name":"Base"}
+N	Field	"demo.shape.shape.Square.PipeReader"	{"absolute_path":"<root>/shape/shape.go","is_static":false,"modifiers":[],"name":"PipeReader","path":"shape/shape.go","start_col":2,"start_line":9,"type_name":"io.PipeReader"}
+N	Field	"demo.shape.shape.Square.Side"	{"absolute_path":"<root>/shape/shape.go","is_static":false,"modifiers":[],"name":"Side","path":"shape/shape.go","start_col":1,"start_line":10,"type_name":"int"}
+N	Interface	"demo.shape.shape.Shape"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:90ee1e91239823a125b2ee4e92521f2b818c1782d5bd3ff350e06d32c78570d8","decorators":[],"embeds":[],"end_line":13,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Shape","path":"shape/shape.go","start_col":5,"start_line":13}
+N	Interface	"demo.shape.shape.Solid"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:9d35a4b1785c3e9e17a7a6dc0d4e0860ac4e460224707683d9b13f461425cf11","decorators":[],"embeds":["Shape","io.Reader"],"end_line":19,"implementers_unknown":"embeds","is_exported":true,"modifiers":[],"name":"Solid","path":"shape/shape.go","start_col":5,"start_line":15}
+N	Method	"demo.shape.shape.Shape.Area"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:898de22a3ce456a601bd63fb7dd524500fde2005de345eb026c6e2eeba6cfd34","chain_return_type":"float64","decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":22,"name_start_line":13,"param_types":[],"path":"shape/shape.go","positional_params":[],"return_type":"float64","start_col":22,"start_line":13}
+N	Method	"demo.shape.shape.Solid.Volume"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:41be42b088024702913ab4aa0ae81558e4ad07315a8a3cb342753da3e20f430c","chain_return_type":"float64","decorators":[],"end_line":18,"is_exported":true,"modifiers":[],"name":"Volume","name_start_col":1,"name_start_line":18,"param_types":[],"path":"shape/shape.go","positional_params":[],"return_type":"float64","start_col":1,"start_line":18}
+N	Method	"demo.shape.shape.Square.Area"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:9d7f7c86f815cb551aa813baa59a6c66ea73fef417dcf0fd09532b2a65e22926","ast_branch_fingerprints":["0f637b45610c3477","610eb3fc199907d1"],"ast_fingerprint":"08a018c0d76d33b1","ast_fingerprint_nodes":11,"chain_return_type":"float64","decorators":[],"end_line":21,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":16,"name_start_line":21,"param_types":[],"path":"shape/shape.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":21}
+N	Module	"demo.shape.shape"	{"absolute_path":"<root>/shape/shape.go","flow_covered":true,"go_package":"shape","name":"shape.go","path":"shape/shape.go","unresolved_references":["float64"]}

@@ -1,0 +1,299 @@
+# cgr handoff index.txt 3
+definition	demo.p.e1a.E1	{"label":"Interface"}
+definition	demo.p.e1a.E1.A1	{"label":"Method"}
+definition	demo.p.e1b.E1	{"label":"Interface"}
+definition	demo.p.e1b.E1.B1	{"label":"Method"}
+definition	demo.p.e2a.E2	{"label":"Interface"}
+definition	demo.p.e2a.E2.A2	{"label":"Method"}
+definition	demo.p.e2b.E2	{"label":"Interface"}
+definition	demo.p.e2b.E2.B2	{"label":"Method"}
+definition	demo.p.e3a.E3	{"label":"Interface"}
+definition	demo.p.e3a.E3.A3	{"label":"Method"}
+definition	demo.p.e3b.E3	{"label":"Interface"}
+definition	demo.p.e3b.E3.B3	{"label":"Method"}
+definition	demo.p.e4a.E4	{"label":"Interface"}
+definition	demo.p.e4a.E4.A4	{"label":"Method"}
+definition	demo.p.e4b.E4	{"label":"Interface"}
+definition	demo.p.e4b.E4.B4	{"label":"Method"}
+definition	demo.p.e5a.E5	{"label":"Interface"}
+definition	demo.p.e5a.E5.A5	{"label":"Method"}
+definition	demo.p.e5b.E5	{"label":"Interface"}
+definition	demo.p.e5b.E5.B5	{"label":"Method"}
+definition	demo.p.e6a.E6	{"label":"Interface"}
+definition	demo.p.e6a.E6.A6	{"label":"Method"}
+definition	demo.p.e6b.E6	{"label":"Interface"}
+definition	demo.p.e6b.E6.B6	{"label":"Method"}
+definition	demo.p.e7a.E7	{"label":"Interface"}
+definition	demo.p.e7a.E7.A7	{"label":"Method"}
+definition	demo.p.e7b.E7	{"label":"Interface"}
+definition	demo.p.e7b.E7.B7	{"label":"Method"}
+definition	demo.p.j.J	{"label":"Interface"}
+definition	demo.p.j.J.N	{"label":"Method"}
+definition	demo.p.t.T	{"label":"Class"}
+definition	demo.p.t.T.B1	{"label":"Method"}
+definition	demo.p.t.T.B2	{"label":"Method"}
+definition	demo.p.t.T.B3	{"label":"Method"}
+definition	demo.p.t.T.B4	{"label":"Method"}
+definition	demo.p.t.T.B5	{"label":"Method"}
+definition	demo.p.t.T.B6	{"label":"Method"}
+definition	demo.p.t.T.B7	{"label":"Method"}
+definition	demo.p.t.T.N	{"label":"Method"}
+definition	demo.p.u.U	{"label":"Class"}
+definition	demo.p.u.U.N	{"label":"Method"}
+go_build	p/e1a.go	{"constraint":"t1"}
+go_build	p/e1b.go	{"constraint":"!t1"}
+go_build	p/e2a.go	{"constraint":"t2"}
+go_build	p/e2b.go	{"constraint":"!t2"}
+go_build	p/e3a.go	{"constraint":"t3"}
+go_build	p/e3b.go	{"constraint":"!t3"}
+go_build	p/e4a.go	{"constraint":"t4"}
+go_build	p/e4b.go	{"constraint":"!t4"}
+go_build	p/e5a.go	{"constraint":"t5"}
+go_build	p/e5b.go	{"constraint":"!t5"}
+go_build	p/e6a.go	{"constraint":"t6"}
+go_build	p/e6b.go	{"constraint":"!t6"}
+go_build	p/e7a.go	{"constraint":"t7"}
+go_build	p/e7b.go	{"constraint":"!t7"}
+go_implements	demo.p.t.T	{"builds":"!t1","interface":"demo.p.e1b.E1","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"!t2","interface":"demo.p.e2b.E2","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"!t3","interface":"demo.p.e3b.E3","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"!t4","interface":"demo.p.e4b.E4","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"!t5","interface":"demo.p.e5b.E5","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"!t6","interface":"demo.p.e6b.E6","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"!t7","interface":"demo.p.e7b.E7","source":"guessed"}
+go_interface	demo.p.e1a.E1	{"embeds":[],"file":"p/e1a.go","package":"p:p"}
+go_interface	demo.p.e1b.E1	{"embeds":[],"file":"p/e1b.go","package":"p:p"}
+go_interface	demo.p.e2a.E2	{"embeds":[],"file":"p/e2a.go","package":"p:p"}
+go_interface	demo.p.e2b.E2	{"embeds":[],"file":"p/e2b.go","package":"p:p"}
+go_interface	demo.p.e3a.E3	{"embeds":[],"file":"p/e3a.go","package":"p:p"}
+go_interface	demo.p.e3b.E3	{"embeds":[],"file":"p/e3b.go","package":"p:p"}
+go_interface	demo.p.e4a.E4	{"embeds":[],"file":"p/e4a.go","package":"p:p"}
+go_interface	demo.p.e4b.E4	{"embeds":[],"file":"p/e4b.go","package":"p:p"}
+go_interface	demo.p.e5a.E5	{"embeds":[],"file":"p/e5a.go","package":"p:p"}
+go_interface	demo.p.e5b.E5	{"embeds":[],"file":"p/e5b.go","package":"p:p"}
+go_interface	demo.p.e6a.E6	{"embeds":[],"file":"p/e6a.go","package":"p:p"}
+go_interface	demo.p.e6b.E6	{"embeds":[],"file":"p/e6b.go","package":"p:p"}
+go_interface	demo.p.e7a.E7	{"embeds":[],"file":"p/e7a.go","package":"p:p"}
+go_interface	demo.p.e7b.E7	{"embeds":[],"file":"p/e7b.go","package":"p:p"}
+go_interface	demo.p.j.J	{"embeds":["E1","E2","E3","E4","E5","E6","E7"],"file":"p/j.go","package":"p:p"}
+go_method	demo.p.e1a.E1.A1	{"file":"p/e1a.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e1b.E1.B1	{"file":"p/e1b.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e2a.E2.A2	{"file":"p/e2a.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e2b.E2.B2	{"file":"p/e2b.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e3a.E3.A3	{"file":"p/e3a.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e3b.E3.B3	{"file":"p/e3b.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e4a.E4.A4	{"file":"p/e4a.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e4b.E4.B4	{"file":"p/e4b.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e5a.E5.A5	{"file":"p/e5a.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e5b.E5.B5	{"file":"p/e5b.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e6a.E6.A6	{"file":"p/e6a.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e6b.E6.B6	{"file":"p/e6b.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e7a.E7.A7	{"file":"p/e7a.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e7b.E7.B7	{"file":"p/e7b.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.j.J.N	{"file":"p/j.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.B1	{"file":"p/t.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.B2	{"file":"p/t.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.B3	{"file":"p/t.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.B4	{"file":"p/t.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.B5	{"file":"p/t.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.B6	{"file":"p/t.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.B7	{"file":"p/t.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.N	{"file":"p/t.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.u.U.N	{"file":"p/u.go","package":"p:p","params":[],"results":[]}
+go_package	demo.p.e1a	{"clause":"p"}
+go_package	demo.p.e1b	{"clause":"p"}
+go_package	demo.p.e2a	{"clause":"p"}
+go_package	demo.p.e2b	{"clause":"p"}
+go_package	demo.p.e3a	{"clause":"p"}
+go_package	demo.p.e3b	{"clause":"p"}
+go_package	demo.p.e4a	{"clause":"p"}
+go_package	demo.p.e4b	{"clause":"p"}
+go_package	demo.p.e5a	{"clause":"p"}
+go_package	demo.p.e5b	{"clause":"p"}
+go_package	demo.p.e6a	{"clause":"p"}
+go_package	demo.p.e6b	{"clause":"p"}
+go_package	demo.p.e7a	{"clause":"p"}
+go_package	demo.p.e7b	{"clause":"p"}
+go_package	demo.p.j	{"clause":"p"}
+go_package	demo.p.t	{"clause":"p"}
+go_package	demo.p.u	{"clause":"p"}
+inherits	demo.p.j.J	["demo.p.e1a.E1","demo.p.e2a.E2","demo.p.e3a.E3","demo.p.e4a.E4","demo.p.e5a.E5","demo.p.e6a.E6","demo.p.e7a.E7"]
+module	demo.p.e1a	{"language":"go","path":"p/e1a.go"}
+module	demo.p.e1b	{"language":"go","path":"p/e1b.go"}
+module	demo.p.e2a	{"language":"go","path":"p/e2a.go"}
+module	demo.p.e2b	{"language":"go","path":"p/e2b.go"}
+module	demo.p.e3a	{"language":"go","path":"p/e3a.go"}
+module	demo.p.e3b	{"language":"go","path":"p/e3b.go"}
+module	demo.p.e4a	{"language":"go","path":"p/e4a.go"}
+module	demo.p.e4b	{"language":"go","path":"p/e4b.go"}
+module	demo.p.e5a	{"language":"go","path":"p/e5a.go"}
+module	demo.p.e5b	{"language":"go","path":"p/e5b.go"}
+module	demo.p.e6a	{"language":"go","path":"p/e6a.go"}
+module	demo.p.e6b	{"language":"go","path":"p/e6b.go"}
+module	demo.p.e7a	{"language":"go","path":"p/e7a.go"}
+module	demo.p.e7b	{"language":"go","path":"p/e7b.go"}
+module	demo.p.j	{"language":"go","path":"p/j.go"}
+module	demo.p.t	{"language":"go","path":"p/t.go"}
+module	demo.p.u	{"language":"go","path":"p/u.go"}
+simple_name	A1	["demo.p.e1a.E1.A1"]
+simple_name	A2	["demo.p.e2a.E2.A2"]
+simple_name	A3	["demo.p.e3a.E3.A3"]
+simple_name	A4	["demo.p.e4a.E4.A4"]
+simple_name	A5	["demo.p.e5a.E5.A5"]
+simple_name	A6	["demo.p.e6a.E6.A6"]
+simple_name	A7	["demo.p.e7a.E7.A7"]
+simple_name	B1	["demo.p.e1b.E1.B1","demo.p.t.T.B1"]
+simple_name	B2	["demo.p.e2b.E2.B2","demo.p.t.T.B2"]
+simple_name	B3	["demo.p.e3b.E3.B3","demo.p.t.T.B3"]
+simple_name	B4	["demo.p.e4b.E4.B4","demo.p.t.T.B4"]
+simple_name	B5	["demo.p.e5b.E5.B5","demo.p.t.T.B5"]
+simple_name	B6	["demo.p.e6b.E6.B6","demo.p.t.T.B6"]
+simple_name	B7	["demo.p.e7b.E7.B7","demo.p.t.T.B7"]
+simple_name	E1	["demo.p.e1a.E1","demo.p.e1b.E1"]
+simple_name	E2	["demo.p.e2a.E2","demo.p.e2b.E2"]
+simple_name	E3	["demo.p.e3a.E3","demo.p.e3b.E3"]
+simple_name	E4	["demo.p.e4a.E4","demo.p.e4b.E4"]
+simple_name	E5	["demo.p.e5a.E5","demo.p.e5b.E5"]
+simple_name	E6	["demo.p.e6a.E6","demo.p.e6b.E6"]
+simple_name	E7	["demo.p.e7a.E7","demo.p.e7b.E7"]
+simple_name	J	["demo.p.j.J"]
+simple_name	N	["demo.p.j.J.N","demo.p.t.T.N","demo.p.u.U.N"]
+simple_name	T	["demo.p.t.T"]
+simple_name	U	["demo.p.u.U"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e1a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e1b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e2a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e2b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e3a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e3b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e4a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e4b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e5a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e5b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e6a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e6b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e7a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e7b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.j"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.t"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.u"	{}
+E	DEFINES	Module	"demo.p.e1a"	Interface	"demo.p.e1a.E1"	{}
+E	DEFINES	Module	"demo.p.e1b"	Interface	"demo.p.e1b.E1"	{}
+E	DEFINES	Module	"demo.p.e2a"	Interface	"demo.p.e2a.E2"	{}
+E	DEFINES	Module	"demo.p.e2b"	Interface	"demo.p.e2b.E2"	{}
+E	DEFINES	Module	"demo.p.e3a"	Interface	"demo.p.e3a.E3"	{}
+E	DEFINES	Module	"demo.p.e3b"	Interface	"demo.p.e3b.E3"	{}
+E	DEFINES	Module	"demo.p.e4a"	Interface	"demo.p.e4a.E4"	{}
+E	DEFINES	Module	"demo.p.e4b"	Interface	"demo.p.e4b.E4"	{}
+E	DEFINES	Module	"demo.p.e5a"	Interface	"demo.p.e5a.E5"	{}
+E	DEFINES	Module	"demo.p.e5b"	Interface	"demo.p.e5b.E5"	{}
+E	DEFINES	Module	"demo.p.e6a"	Interface	"demo.p.e6a.E6"	{}
+E	DEFINES	Module	"demo.p.e6b"	Interface	"demo.p.e6b.E6"	{}
+E	DEFINES	Module	"demo.p.e7a"	Interface	"demo.p.e7a.E7"	{}
+E	DEFINES	Module	"demo.p.e7b"	Interface	"demo.p.e7b.E7"	{}
+E	DEFINES	Module	"demo.p.j"	Interface	"demo.p.j.J"	{}
+E	DEFINES	Module	"demo.p.t"	Class	"demo.p.t.T"	{}
+E	DEFINES	Module	"demo.p.u"	Class	"demo.p.u.U"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.B1"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.B2"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.B3"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.B4"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.B5"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.B6"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.B7"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.N"	{}
+E	DEFINES_METHOD	Class	"demo.p.u.U"	Method	"demo.p.u.U.N"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e1a.E1"	Method	"demo.p.e1a.E1.A1"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e1b.E1"	Method	"demo.p.e1b.E1.B1"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e2a.E2"	Method	"demo.p.e2a.E2.A2"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e2b.E2"	Method	"demo.p.e2b.E2.B2"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e3a.E3"	Method	"demo.p.e3a.E3.A3"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e3b.E3"	Method	"demo.p.e3b.E3.B3"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e4a.E4"	Method	"demo.p.e4a.E4.A4"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e4b.E4"	Method	"demo.p.e4b.E4.B4"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e5a.E5"	Method	"demo.p.e5a.E5.A5"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e5b.E5"	Method	"demo.p.e5b.E5.B5"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e6a.E6"	Method	"demo.p.e6a.E6.A6"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e6b.E6"	Method	"demo.p.e6b.E6.B6"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e7a.E7"	Method	"demo.p.e7a.E7.A7"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e7b.E7"	Method	"demo.p.e7b.E7.B7"	{}
+E	DEFINES_METHOD	Interface	"demo.p.j.J"	Method	"demo.p.j.J.N"	{}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.e1b.E1"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.e2b.E2"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.e3b.E3"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.e4b.E4"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.e5b.E5"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.e6b.E6"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.e7b.E7"	{"resolution":"heuristic"}
+E	INHERITS	Interface	"demo.p.j.J"	Interface	"demo.p.e1a.E1"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.j.J"	Interface	"demo.p.e2a.E2"	{"base_index":1}
+E	INHERITS	Interface	"demo.p.j.J"	Interface	"demo.p.e3a.E3"	{"base_index":2}
+E	INHERITS	Interface	"demo.p.j.J"	Interface	"demo.p.e4a.E4"	{"base_index":3}
+E	INHERITS	Interface	"demo.p.j.J"	Interface	"demo.p.e5a.E5"	{"base_index":4}
+E	INHERITS	Interface	"demo.p.j.J"	Interface	"demo.p.e6a.E6"	{"base_index":5}
+E	INHERITS	Interface	"demo.p.j.J"	Interface	"demo.p.e7a.E7"	{"base_index":6}
+E	OVERRIDES	Method	"demo.p.t.T.B1"	Method	"demo.p.e1b.E1.B1"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.t.T.B2"	Method	"demo.p.e2b.E2.B2"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.t.T.B3"	Method	"demo.p.e3b.E3.B3"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.t.T.B4"	Method	"demo.p.e4b.E4.B4"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.t.T.B5"	Method	"demo.p.e5b.E5.B5"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.t.T.B6"	Method	"demo.p.e6b.E6.B6"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.t.T.B7"	Method	"demo.p.e7b.E7.B7"	{"resolution":"heuristic"}
+N	Class	"demo.p.t.T"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T","path":"p/t.go","start_col":5,"start_line":3}
+N	Class	"demo.p.u.U"	{"absolute_path":"<root>/p/u.go","anchor_hash":"ah1:70510e61b0977d5fbb5d449abcf8a717bc562c0299d668dd86b0efb7bb402c93","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"U","path":"p/u.go","start_col":5,"start_line":3}
+N	Interface	"demo.p.e1a.E1"	{"absolute_path":"<root>/p/e1a.go","anchor_hash":"ah1:686320c5756e92a853f41642d8342e2a686cb57df7bbc5412db0476e9ebfa5ed","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E1","path":"p/e1a.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e1b.E1"	{"absolute_path":"<root>/p/e1b.go","anchor_hash":"ah1:6fd3b833b1cad388168c41679b3aa90a716443158c33762f36a2b763f927424c","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E1","path":"p/e1b.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e2a.E2"	{"absolute_path":"<root>/p/e2a.go","anchor_hash":"ah1:2ec1f35fec8c42cf6a14ad2be7fdf730e75c84a553cf50baccb2592ac371e6ae","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E2","path":"p/e2a.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e2b.E2"	{"absolute_path":"<root>/p/e2b.go","anchor_hash":"ah1:d1200c31d464b439922d4ffb0229a5feb4b0348708eb84daddcc764ca11d6b41","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E2","path":"p/e2b.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e3a.E3"	{"absolute_path":"<root>/p/e3a.go","anchor_hash":"ah1:e9e5c97a83e99484a3fdf716463e6b837398d48460fc1a54bb98c200403df1ec","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E3","path":"p/e3a.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e3b.E3"	{"absolute_path":"<root>/p/e3b.go","anchor_hash":"ah1:9e0fc7b2659ba9d2579f6fcdeedb5a6cd39209bdc8cede09d30d2b062ba58b2e","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E3","path":"p/e3b.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e4a.E4"	{"absolute_path":"<root>/p/e4a.go","anchor_hash":"ah1:3c953dc763740c5879f600d9dcffbe5fb7616510382aaf1929ef6c966a3436fe","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E4","path":"p/e4a.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e4b.E4"	{"absolute_path":"<root>/p/e4b.go","anchor_hash":"ah1:fc8552638539032539d23cbc17a86fb4b17e26aad1797f318b30a71100ac7048","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E4","path":"p/e4b.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e5a.E5"	{"absolute_path":"<root>/p/e5a.go","anchor_hash":"ah1:368c2c4a797927b523766dbf0929d72d878c85d06b227207b6a72886c1500408","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E5","path":"p/e5a.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e5b.E5"	{"absolute_path":"<root>/p/e5b.go","anchor_hash":"ah1:6608dd83eb66acbf762cf58c5f9c3a460eb83a08dfe6ef08ae99caa29d870c15","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E5","path":"p/e5b.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e6a.E6"	{"absolute_path":"<root>/p/e6a.go","anchor_hash":"ah1:6b7793b78a69c0ea080dacc450fdbdbb4a79f77bf53d1ae4505f197b24a1c189","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E6","path":"p/e6a.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e6b.E6"	{"absolute_path":"<root>/p/e6b.go","anchor_hash":"ah1:11c168365d12b6bd7a011fe1205d2867fbd846f14aeb066bcc393cc788ead5b8","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E6","path":"p/e6b.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e7a.E7"	{"absolute_path":"<root>/p/e7a.go","anchor_hash":"ah1:e38fc75a072e1513e4b87f37e9dd6d1ec79a95b6fcb00eda3b638cc64e973ee1","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E7","path":"p/e7a.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.e7b.E7"	{"absolute_path":"<root>/p/e7b.go","anchor_hash":"ah1:ce2b60a6f69c1f738d5f61fa76fb817da04757c27247a507647a25e90231ae41","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E7","path":"p/e7b.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.j.J"	{"absolute_path":"<root>/p/j.go","anchor_hash":"ah1:df6374f3993d546471d851126d0681999fd283886e5ff07dd34713fed8ba9dc8","decorators":[],"embeds":["E1","E2","E3","E4","E5","E6","E7"],"end_line":12,"implementers_unknown":"builds","is_exported":true,"modifiers":[],"name":"J","path":"p/j.go","start_col":5,"start_line":3}
+N	Method	"demo.p.e1a.E1.A1"	{"absolute_path":"<root>/p/e1a.go","anchor_hash":"ah1:94688f20aa9375c4abbe79e4bb5e0aa1365731f7377c7d1dbd9aeda7cb605c0f","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"A1","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e1a.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e1b.E1.B1"	{"absolute_path":"<root>/p/e1b.go","anchor_hash":"ah1:3c0922a148a937ab096cc859f6671291e7f2720f5029ff34442de4b55fbc58f7","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B1","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e1b.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e2a.E2.A2"	{"absolute_path":"<root>/p/e2a.go","anchor_hash":"ah1:bd922634c5845f6bf8658255e9fa9adeb1daae9c6f6f7ad57cdfe4f6d8bf6d2b","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"A2","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e2a.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e2b.E2.B2"	{"absolute_path":"<root>/p/e2b.go","anchor_hash":"ah1:fd391410e79c7631a02287d0cbf65d8c58987efd1b821d9a4bec38abe8a8d39d","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B2","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e2b.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e3a.E3.A3"	{"absolute_path":"<root>/p/e3a.go","anchor_hash":"ah1:97dced0537a047a29e08f4741fdeb0112a5f12b3d064159b8837f438aad309fd","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"A3","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e3a.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e3b.E3.B3"	{"absolute_path":"<root>/p/e3b.go","anchor_hash":"ah1:641622eadec88dbb244d2c6068ae793a0afcdffbcb33f4bee6249d0ffc481e55","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B3","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e3b.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e4a.E4.A4"	{"absolute_path":"<root>/p/e4a.go","anchor_hash":"ah1:a73a3831746791172daafad5904f043e3e0ba1efd95c552caecd5beae9d627a3","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"A4","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e4a.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e4b.E4.B4"	{"absolute_path":"<root>/p/e4b.go","anchor_hash":"ah1:2776633cd34594d8c51ad86b9f3f3dfb984e498c251a52de602d1ec0b405a1f5","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B4","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e4b.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e5a.E5.A5"	{"absolute_path":"<root>/p/e5a.go","anchor_hash":"ah1:ab2f1a263181df024f20cd9ffd4a35b7120824c07a50160fdbd53769004b3f0c","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"A5","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e5a.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e5b.E5.B5"	{"absolute_path":"<root>/p/e5b.go","anchor_hash":"ah1:5b2ec5d77dc99a9584ee53e6dac7ef6b73146f0006959acf269f240b0e076aaf","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B5","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e5b.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e6a.E6.A6"	{"absolute_path":"<root>/p/e6a.go","anchor_hash":"ah1:869b2f43dfeb05fdc749afafd7a1425fb5f9f4712d8313c26290914e4e3842bb","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"A6","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e6a.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e6b.E6.B6"	{"absolute_path":"<root>/p/e6b.go","anchor_hash":"ah1:070c17a84b9481e4e732154153fa4c0fab74dc5c9a59e02fd0316af73f84c579","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B6","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e6b.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e7a.E7.A7"	{"absolute_path":"<root>/p/e7a.go","anchor_hash":"ah1:e4ebf68c85f6e23b303656f4de7a9cbe00fda034cdddeffdc2bc81a412755950","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"A7","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e7a.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.e7b.E7.B7"	{"absolute_path":"<root>/p/e7b.go","anchor_hash":"ah1:20b59994e2ec5f94b55c4a36be8d2589049f36bd5c04dfe90ac83c3df9be0ce9","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B7","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/e7b.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.j.J.N"	{"absolute_path":"<root>/p/j.go","anchor_hash":"ah1:e0d4fc5b9591566f30a88f4a60416775ac42edb395125de8a63278a352c837a6","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"N","name_start_col":1,"name_start_line":11,"param_types":[],"path":"p/j.go","positional_params":[],"start_col":1,"start_line":11}
+N	Method	"demo.p.t.T.B1"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:9d54e4b713c3943645f82097b6054c6e1390aed13f4a70ea9d2327f4c266edf1","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"B1","name_start_col":9,"name_start_line":5,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.p.t.T.B2"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:05ccef05e102b9a56af7efd98dbff1ec3e9daa2d8960cf7480230f75034e606c","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B2","name_start_col":9,"name_start_line":6,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":6}
+N	Method	"demo.p.t.T.B3"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:86a50949b8df112e49331e51aba93a2809b3550063bc951f40372c18d662d736","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"B3","name_start_col":9,"name_start_line":7,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":7}
+N	Method	"demo.p.t.T.B4"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:524323c256f5ac047d023f9bd445ff78341675ab57d89b91cb4c19476cd440f5","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"B4","name_start_col":9,"name_start_line":8,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":8}
+N	Method	"demo.p.t.T.B5"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:1cfcfc75ec33180127fe6638de7b2fb028227fe12cad02402495774a6ea82187","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"B5","name_start_col":9,"name_start_line":9,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":9}
+N	Method	"demo.p.t.T.B6"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:e93b33a42957980dc04e869bdd4b828924dd5149e2d504960db7b9ab4fec78be","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"B6","name_start_col":9,"name_start_line":10,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":10}
+N	Method	"demo.p.t.T.B7"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:06b6df256645499008a1d23c4419f2dded09b8935b4d317d3ea0f84b30bf2a1f","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"B7","name_start_col":9,"name_start_line":11,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":11}
+N	Method	"demo.p.t.T.N"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:e691d04a27502010d6f442d3867b28ad8ae3bacf627b665831cd378046086b91","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":12,"is_exported":true,"modifiers":[],"name":"N","name_start_col":9,"name_start_line":12,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":12}
+N	Method	"demo.p.u.U.N"	{"absolute_path":"<root>/p/u.go","anchor_hash":"ah1:14045586523548e4b8a136ed0bd288770a2f65f545291522bf417670a14a1003","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"N","name_start_col":9,"name_start_line":5,"param_types":[],"path":"p/u.go","positional_params":[],"start_col":0,"start_line":5}
+N	Module	"demo.p.e1a"	{"absolute_path":"<root>/p/e1a.go","flow_covered":true,"go_package":"p","name":"e1a.go","path":"p/e1a.go","unresolved_references":[]}
+N	Module	"demo.p.e1b"	{"absolute_path":"<root>/p/e1b.go","flow_covered":true,"go_package":"p","name":"e1b.go","path":"p/e1b.go","unresolved_references":[]}
+N	Module	"demo.p.e2a"	{"absolute_path":"<root>/p/e2a.go","flow_covered":true,"go_package":"p","name":"e2a.go","path":"p/e2a.go","unresolved_references":[]}
+N	Module	"demo.p.e2b"	{"absolute_path":"<root>/p/e2b.go","flow_covered":true,"go_package":"p","name":"e2b.go","path":"p/e2b.go","unresolved_references":[]}
+N	Module	"demo.p.e3a"	{"absolute_path":"<root>/p/e3a.go","flow_covered":true,"go_package":"p","name":"e3a.go","path":"p/e3a.go","unresolved_references":[]}
+N	Module	"demo.p.e3b"	{"absolute_path":"<root>/p/e3b.go","flow_covered":true,"go_package":"p","name":"e3b.go","path":"p/e3b.go","unresolved_references":[]}
+N	Module	"demo.p.e4a"	{"absolute_path":"<root>/p/e4a.go","flow_covered":true,"go_package":"p","name":"e4a.go","path":"p/e4a.go","unresolved_references":[]}
+N	Module	"demo.p.e4b"	{"absolute_path":"<root>/p/e4b.go","flow_covered":true,"go_package":"p","name":"e4b.go","path":"p/e4b.go","unresolved_references":[]}
+N	Module	"demo.p.e5a"	{"absolute_path":"<root>/p/e5a.go","flow_covered":true,"go_package":"p","name":"e5a.go","path":"p/e5a.go","unresolved_references":[]}
+N	Module	"demo.p.e5b"	{"absolute_path":"<root>/p/e5b.go","flow_covered":true,"go_package":"p","name":"e5b.go","path":"p/e5b.go","unresolved_references":[]}
+N	Module	"demo.p.e6a"	{"absolute_path":"<root>/p/e6a.go","flow_covered":true,"go_package":"p","name":"e6a.go","path":"p/e6a.go","unresolved_references":[]}
+N	Module	"demo.p.e6b"	{"absolute_path":"<root>/p/e6b.go","flow_covered":true,"go_package":"p","name":"e6b.go","path":"p/e6b.go","unresolved_references":[]}
+N	Module	"demo.p.e7a"	{"absolute_path":"<root>/p/e7a.go","flow_covered":true,"go_package":"p","name":"e7a.go","path":"p/e7a.go","unresolved_references":[]}
+N	Module	"demo.p.e7b"	{"absolute_path":"<root>/p/e7b.go","flow_covered":true,"go_package":"p","name":"e7b.go","path":"p/e7b.go","unresolved_references":[]}
+N	Module	"demo.p.j"	{"absolute_path":"<root>/p/j.go","flow_covered":true,"go_package":"p","name":"j.go","path":"p/j.go","unresolved_references":[]}
+N	Module	"demo.p.t"	{"absolute_path":"<root>/p/t.go","flow_covered":true,"go_package":"p","name":"t.go","path":"p/t.go","unresolved_references":[]}
+N	Module	"demo.p.u"	{"absolute_path":"<root>/p/u.go","flow_covered":true,"go_package":"p","name":"u.go","path":"p/u.go","unresolved_references":[]}

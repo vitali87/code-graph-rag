@@ -1,0 +1,32 @@
+# cgr handoff index.txt 3
+definition	demo.w.w.Run	{"label":"Function"}
+definition	demo.w.w.fake	{"label":"Class"}
+definition	demo.w.w.fake.WriteFile	{"label":"Method"}
+go_method	demo.w.w.fake.WriteFile	{"file":"w/w.go","package":"w:w","params":["string","[]byte","int"],"results":[]}
+go_package	demo.w.w	{"clause":"w"}
+imports	demo.w.w	{"os":"os"}
+module	demo.w.w	{"language":"go","path":"w/w.go"}
+simple_name	Run	["demo.w.w.Run"]
+simple_name	WriteFile	["demo.w.w.fake.WriteFile"]
+simple_name	fake	["demo.w.w.fake"]
+E	CALLS	Function	"demo.w.w.Run"	Method	"demo.w.w.fake.WriteFile"	{"arg_count":3,"col":4,"end_col":41,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/w"	Module	"demo.w.w"	{}
+E	DEFINES	Module	"demo.w.w"	Class	"demo.w.w.fake"	{}
+E	DEFINES	Module	"demo.w.w"	Function	"demo.w.w.Run"	{}
+E	DEFINES_METHOD	Class	"demo.w.w.fake"	Method	"demo.w.w.fake.WriteFile"	{}
+E	FLOWS_TO	Function	"demo.w.w.Run"	Method	"demo.w.w.fake.WriteFile"	{"kind":"arg","via":"arg:1"}
+E	HAS_PARAMETER	Method	"demo.w.w.fake.WriteFile"	Parameter	"demo.w.w.fake.WriteFile.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.w.w.fake.WriteFile"	Parameter	"demo.w.w.fake.WriteFile.1"	{"index":1}
+E	HAS_PARAMETER	Method	"demo.w.w.fake.WriteFile"	Parameter	"demo.w.w.fake.WriteFile.2"	{"index":2}
+E	IMPORTS	Module	"demo.w.w"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	INSTANTIATES	Function	"demo.w.w.Run"	Class	"demo.w.w.fake"	{"col":7,"end_col":13,"end_line":11,"line":11,"resolution":"exact"}
+E	READS_FROM	Function	"demo.w.w.Run"	Resource	"resource::ENV::S"	{}
+N	Class	"demo.w.w.fake"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:4d0d6bf2d1868f2c88887c79c67d91f1db072017548ba5ee625ae342cdf6576a","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"fake","path":"w/w.go","start_col":5,"start_line":5}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Function	"demo.w.w.Run"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:fa02435c471aef153fcb8d3f8d7f193209593e68be26a7d79e4f23aeb1b2c243","ast_branch_fingerprints":["31faab18b4f1caa0","63f76b10addf7c28","674d3756a91474c9","a82e62a4159c99a6"],"ast_fingerprint":"764c0b6af4a49bf7","ast_fingerprint_nodes":31,"decorators":[],"end_line":13,"is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":9,"param_types":[],"path":"w/w.go","positional_params":[],"start_col":0,"start_line":9}
+N	Method	"demo.w.w.fake.WriteFile"	{"absolute_path":"<root>/w/w.go","anchor_hash":"ah1:028d945e3d2742c20eb82e091d9052225f346b014ed889ad5ce363f9e2245a23","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"WriteFile","name_start_col":12,"name_start_line":7,"param_types":["string","[]byte","int"],"path":"w/w.go","positional_params":["name","data","mode"],"start_col":0,"start_line":7}
+N	Module	"demo.w.w"	{"absolute_path":"<root>/w/w.go","flow_covered":true,"go_package":"w","name":"w.go","path":"w/w.go","unresolved_references":["Getenv"]}
+N	Parameter	"demo.w.w.fake.WriteFile.0"	{"absolute_path":"<root>/w/w.go","has_default":false,"index":0,"is_variadic":false,"name":"name","path":"w/w.go","start_col":22,"start_line":7,"type_name":"string"}
+N	Parameter	"demo.w.w.fake.WriteFile.1"	{"absolute_path":"<root>/w/w.go","has_default":false,"index":1,"is_variadic":false,"name":"data","path":"w/w.go","start_col":35,"start_line":7,"type_name":"[]byte"}
+N	Parameter	"demo.w.w.fake.WriteFile.2"	{"absolute_path":"<root>/w/w.go","has_default":false,"index":2,"is_variadic":false,"name":"mode","path":"w/w.go","start_col":48,"start_line":7,"type_name":"int"}
+N	Resource	"resource::ENV::S"	{"kind":"ENV","name":"S"}

@@ -1,0 +1,35 @@
+# cgr handoff index.txt 3
+definition	demo.p.hook.f	{"label":"Function"}
+definition	demo.p.hook.g	{"label":"Function"}
+definition	demo.p.run.Run	{"label":"Function"}
+definition	demo.q.r.R	{"label":"Function"}
+go_package	demo.p.hook	{"clause":"p"}
+go_package	demo.p.run	{"clause":"p"}
+go_package	demo.q.r	{"clause":"q"}
+imports	demo.q.r	{"p":"demo.p"}
+module	demo.p.hook	{"language":"go","path":"p/hook.go"}
+module	demo.p.run	{"language":"go","path":"p/run.go"}
+module	demo.q.r	{"language":"go","path":"q/r.go"}
+simple_name	R	["demo.q.r.R"]
+simple_name	Run	["demo.p.run.Run"]
+simple_name	f	["demo.p.hook.f"]
+simple_name	g	["demo.p.hook.g"]
+E	CALLS	Function	"demo.p.run.Run"	Function	"demo.p.hook.g"	{"arg_count":0,"col":13,"end_col":19,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.q.r.R"	Function	"demo.p.hook.g"	{"arg_count":0,"col":1,"end_col":8,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CALLS	Function	"demo.q.r.R"	Function	"demo.p.hook.g"	{"arg_count":0,"col":3,"end_col":9,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.hook"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.run"	{}
+E	CONTAINS_MODULE	Folder	"<root>/q"	Module	"demo.q.r"	{}
+E	DEFINES	Module	"demo.p.hook"	Function	"demo.p.hook.f"	{}
+E	DEFINES	Module	"demo.p.hook"	Function	"demo.p.hook.g"	{}
+E	DEFINES	Module	"demo.p.run"	Function	"demo.p.run.Run"	{}
+E	DEFINES	Module	"demo.q.r"	Function	"demo.q.r.R"	{}
+E	REFERENCES	Module	"demo.p.hook"	Function	"demo.p.hook.g"	{"col":11,"end_col":12,"end_line":7,"line":7,"resolution":"exact"}
+E	REFERENCES	Module	"demo.q.r"	Function	"demo.p.hook.g"	{"col":12,"end_col":18,"end_line":5,"line":5,"resolution":"exact"}
+N	Function	"demo.p.hook.f"	{"absolute_path":"<root>/p/hook.go","anchor_hash":"ah1:3b2a02f3b1f47e4db98de931c664c449a82eaba30f308b8c80e6d8b7f62a2dde","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":false,"modifiers":["func"],"name":"f","name_start_col":5,"name_start_line":3,"param_types":[],"path":"p/hook.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.p.hook.g"	{"absolute_path":"<root>/p/hook.go","anchor_hash":"ah1:8dd1d6f69ea863b0be10833bfe46998896f3b061f9f9311d2eb7ad9e752fd738","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":["func"],"name":"g","name_start_col":5,"name_start_line":5,"param_types":[],"path":"p/hook.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.p.run.Run"	{"absolute_path":"<root>/p/run.go","anchor_hash":"ah1:a133bd18d20982e736f8d2839f33ca4969153d41f0f6e198ebe62b9d6c6e85b8","ast_branch_fingerprints":["b9275f9464990985"],"ast_fingerprint":"d0d59cac2b82b638","ast_fingerprint_nodes":6,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":3,"param_types":[],"path":"p/run.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.q.r.R"	{"absolute_path":"<root>/q/r.go","anchor_hash":"ah1:dbeaab4207038f9ba30d9b9358a68bc1b18c9c4bdf663f3f82d6e238b89e7625","ast_branch_fingerprints":["2e44b42e7cef6da2","41ffa77262b5e0df"],"ast_fingerprint":"27837f4851bd215b","ast_fingerprint_nodes":12,"decorators":[],"end_line":10,"is_exported":true,"modifiers":["func"],"name":"R","name_start_col":5,"name_start_line":7,"param_types":[],"path":"q/r.go","positional_params":[],"start_col":0,"start_line":7}
+N	Module	"demo.p.hook"	{"absolute_path":"<root>/p/hook.go","flow_covered":true,"go_package":"p","name":"hook.go","path":"p/hook.go","unresolved_references":[]}
+N	Module	"demo.p.run"	{"absolute_path":"<root>/p/run.go","flow_covered":true,"go_package":"p","name":"run.go","path":"p/run.go","unresolved_references":[]}
+N	Module	"demo.q.r"	{"absolute_path":"<root>/q/r.go","flow_covered":true,"go_package":"q","name":"r.go","path":"q/r.go","unresolved_references":["demo.p"]}

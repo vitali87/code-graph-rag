@@ -1,22 +1,19 @@
-"""Go's definitions on the Rust engine against Python's pass 2.
+"""Go's definitions on the Rust engine.
 
-docs/reports/PHASE3_GO.md, section 10 (step 4). Under a preview that puts Go
-on Rust, the engine reads every Go file of a full build, registers what pass
-2 registers from each and places the receiver methods, and the run takes
-that index in place of Python's (`go_engine.py`). These tests index the same
-repository with Go on Python and on the engine and compare the project
-index hand-offs line for line: every corner pass 2 meets (generics, embeds,
-receivers of either kind, package clauses, build variants, `init` and blank
-names, cgo and the other import forms, first results, a recovered parse,
-another language's names beside Go's), and every Go snippet the Go tests
-write. The engine's index is the same on one thread, two and every core, at
-another path and under another hash seed; without a preview no run asks for
-it.
+docs/reports/PHASE3_GO.md, section 10 (step 4). The engine reads every
+walked Go file, registers its definitions, places the receiver methods and
+hands the run its index (`go_engine.py`). `CORNERS` holds every corner of
+that (generics, embeds, receivers of either kind, package clauses, build
+variants, `init` and blank names, cgo and the other import forms, first
+results, a recovered parse, another language's names beside Go's), and
+`test_go_engine_recorded.py` holds the engine to the index and the graph
+recorded for each. These tests check that the run takes the engine's index
+on a build and a sync, and that it is the same on one thread, two and every
+core, at another path and under another hash seed.
 """
 
 from __future__ import annotations
 
-import codecs
 import hashlib
 import json
 import os
@@ -31,19 +28,17 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, go_engine, index_engine
+from codebase_rag import engine_frame, go_engine
 from codebase_rag.config import settings
 from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.go.builds import ALWAYS, GoBuilds, name_constraint
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_handoff_go_sections import GO_SECTION_FIXTURES
 from codebase_rag.types_defs import EngineDefinition, NodeType
-from codebase_rag.utils import qn_markers
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
@@ -231,7 +226,7 @@ CORNERS: dict[str, dict[str, str]] = {
 
 @pytest.fixture(autouse=True)
 def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Both sides run the same helper; the corners are about pass 2.
+    # The corners are about what the engine reads of the sources.
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
 
 
@@ -281,40 +276,9 @@ def _index(repo: Path, scratch: Path, spec: str) -> bytes:
     return _index_by(repo, scratch, spec)[1]
 
 
-def _difference(python: bytes, rust: bytes) -> list[str]:
-    python_lines = set(python.decode(cs.ENCODING_UTF8).splitlines())
-    rust_lines = set(rust.decode(cs.ENCODING_UTF8).splitlines())
-    return sorted(
-        [f"-{line}" for line in python_lines - rust_lines]
-        + [f"+{line}" for line in rust_lines - python_lines]
-    )
-
-
-def _assert_same(python: bytes, rust: bytes) -> None:
-    difference = _difference(python, rust)
-    assert not difference, (
-        f"{len(difference)} lines differ, - Python's, + the engine's:\n"
-        + "\n".join(difference[:_SHOWN])
-    )
-
-
-# The corners where another language holds a name a Go definition asks for.
-_HELD_CORNERS = (
-    "a_variant_claims_the_line_go_asks_for",
-    "go_method_beside_a_python_function",
-    "python_function_after_a_go_interface_method",
-    "receiver_beside_a_held_class",
-    "same_name_in_a_namespace_and_a_go_module",
-)
-# A column and a file no corner's definitions hold.
-_UNHELD_COLUMN = 77
-_LATER_FILE = "later.go"
-
-
 class HandBacks:
     """Each hand-back of a test, with the registry it wrote into, as how
-    many definitions it carried: a run that never asked the engine would
-    compare Python with itself. Counted by updater: the `both` engine mode
+    many definitions it carried. Counted by updater: the `both` engine mode
     indexes a compared repository twice more, into registries of its own."""
 
     def __init__(self) -> None:
@@ -341,120 +305,13 @@ def handed_back(monkeypatch: pytest.MonkeyPatch) -> HandBacks:
     return made
 
 
-_CORNER_BUCKETS: dict[str, tuple[str, ...]] = {
-    "core": ("generics", "embeds", "receivers", "results", "recovered"),
-    "builds_and_imports": ("build_variants", "init_and_blank", "imports"),
-    "cross_language": (
-        "beside_another_language",
-        "namespace_beside_a_go_module",
-        "same_name_in_a_namespace_and_a_go_module",
-        "go_method_beside_a_python_function",
-        "python_function_after_a_go_interface_method",
-        "a_variant_claims_the_line_go_asks_for",
-        "receiver_beside_a_held_class",
-        "receiver_beside_a_python_class",
-        "notebook_not_python_beside_go",
-    ),
-    "handoff": tuple(sorted(f"handoff_{name}" for name in GO_SECTION_FIXTURES)),
-}
-
-
-@pytest.mark.usefixtures("go_previewed")
-class TestTheEnginesIndexIsPythons:
-    @pytest.mark.parametrize("bucket", sorted(_CORNER_BUCKETS))
-    def test_on_each_corner_of_pass_2(
-        self, bucket: str, tmp_path: Path, handed_back: HandBacks
-    ) -> None:
-        assert {c for cs_ in _CORNER_BUCKETS.values() for c in cs_} == set(CORNERS)
-        for corner in _CORNER_BUCKETS[bucket]:
-            case_dir = tmp_path / corner
-            repo = _write(case_dir / "repo", CORNERS[corner])
-
-            python = _index(repo, case_dir / "python", L.PYTHON)
-            updater, rust = _index_by(repo, case_dir / "rust", f"{L.GO}=rust")
-
-            assert len(handed_back.of(updater)) == 1, corner
-            _assert_same(python, rust)
-
-    def test_a_name_another_language_holds_keeps_its_duplicates(
-        self, tmp_path: Path, handed_back: HandBacks
-    ) -> None:
-        for corner in _HELD_CORNERS:
-            case_dir = tmp_path / corner
-            repo = _write(case_dir / "repo", CORNERS[corner])
-
-            python, _ = _index_by(repo, case_dir / "python", L.PYTHON)
-            rust, _ = _index_by(repo, case_dir / "rust", f"{L.GO}=rust")
-
-            assert len(handed_back.of(rust)) == 1, corner
-            naturals = sorted(
-                {qn_markers.natural_qn(qn) for qn in python.function_registry.keys()}
-            )
-            for natural in naturals:
-                held = python.function_registry.variants(natural)
-                assert rust.function_registry.variants(natural) == held, (
-                    corner,
-                    natural,
-                )
-                # The lines and files claimed are the same: a later definition
-                # of each line, at a column no one holds, is named alike.
-                for qn in held:
-                    line = qn_markers.marker_line(qn) or 1
-                    assert rust.function_registry.register_unique_qn(
-                        natural, line, _UNHELD_COLUMN, origin=_LATER_FILE
-                    ) == python.function_registry.register_unique_qn(
-                        natural, line, _UNHELD_COLUMN, origin=_LATER_FILE
-                    )
-
-    def test_on_every_go_snippet_the_tests_write(
-        self, tmp_path: Path, handed_back: HandBacks
-    ) -> None:
-        snippets = _go_snippets()
-        files = {
-            f"s{index:04d}/s.go": source.decode(cs.ENCODING_UTF8, errors="replace")
-            for index, source in enumerate(snippets)
-        }
-        repo = _write(tmp_path / "repo", files)
-
-        python = _index(repo, tmp_path / "python", L.PYTHON)
-        updater, rust = _index_by(repo, tmp_path / "rust", f"{L.GO}=rust")
-
-        # The corpus must not shrink unnoticed.
-        assert len(snippets) > 400
-        assert handed_back.of(updater)[0] > 1000
-        _assert_same(python, rust)
-
-    def test_on_wide_sources(self, tmp_path: Path, handed_back: HandBacks) -> None:
-        # A UTF-16 or UTF-32 file with its mark is parsed as the UTF-8 it
-        # holds (#3153); one that does not decode, as the bytes it is.
-        text = "package w\n\nfunc Caf\u00e9() int { return 1 }\n"
-        repo = _write(tmp_path / "repo", {})
-        utf16 = codecs.BOM_UTF16_LE + text.encode("utf-16-le")
-        sources = {
-            "a.go": utf16,
-            "b.go": codecs.BOM_UTF32_BE + text.encode("utf-32-be"),
-            "c.go": utf16[:-1],
-            "d.go": codecs.BOM_UTF16_BE + b"\xd8\x00\x00a",
-        }
-        for name, data in sources.items():
-            (repo / name).write_bytes(data)
-
-        python = _index(repo, tmp_path / "python", L.PYTHON)
-        updater, rust = _index_by(repo, tmp_path / "rust", f"{L.GO}=rust")
-
-        assert handed_back.of(updater) == [2]
-        _assert_same(python, rust)
-
-
-@pytest.mark.usefixtures("go_previewed")
 class TestTheRunTakesTheEnginesAnswers:
     def test_a_definition_the_engine_leaves_out_leaves_the_index(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Python registered `New` too: only a hand-back that replaces what
-        # pass 2 registered drops it. The test's own run hands back first;
-        # the `both` engine mode's scratch runs, after it, keep the engine's
-        # answers.
+        # Nothing but the hand-back registers `New`, so without it there the
+        # index lacks it. The test's own run hands back first; the `both`
+        # engine mode's scratch runs, after it, keep the engine's answers.
         real = go_engine.hand_back
         first: list[FunctionRegistryTrie] = []
 
@@ -475,24 +332,11 @@ class TestTheRunTakesTheEnginesAnswers:
         assert not [line for line in lines if "store.item.New" in line]
         assert any("store.item.Item" in line for line in lines)
 
-    # On a build that lists no language: Go's own lists it since step 10.
-    @pytest.mark.usefixtures("engine_lists_nothing")
-    def test_without_a_preview_no_run_asks_the_engine(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handed_back: HandBacks
-    ) -> None:
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
-        repo = _write(tmp_path / "repo", CORNERS["receivers"])
-
-        _index(repo, tmp_path / "rust", f"{L.GO}=rust")
-
-        assert handed_back.made == []
-
     def test_an_incremental_run_takes_the_engines_answers_too(
         self, tmp_path: Path, handed_back: HandBacks
     ) -> None:
-        # The engine reads every walked Go file on a sync as on a full build,
-        # and its index replaces what Python registered and would have read
-        # back (step 8; test_go_engine_incremental.py).
+        # The engine reads every walked Go file on a sync as on a full build
+        # (test_go_engine_incremental.py).
         repo = _write(tmp_path / "repo", CORNERS["receivers"])
         parsers, queries = load_parsers()
         if L.GO not in parsers:
@@ -641,14 +485,6 @@ class TestTheHandBack:
             assert registry.register_unique_qn("p.a.F", 3, 4, origin="z") == (
                 "p.a.F@3_4"
             )
-
-        # A constraint read by the engine is held until the file changes.
-        (tmp_path / "a_linux.go").write_text("package a\n", encoding=cs.ENCODING_UTF8)
-        builds = GoBuilds(tmp_path)
-        builds.adopt("a_linux.go", ALWAYS)
-        assert builds.constraint("a_linux.go") == ALWAYS
-        os.utime(tmp_path / "a_linux.go", ns=(0, 0))
-        assert builds.constraint("a_linux.go") == name_constraint("a_linux.go")
 
 
 class TestTheReadAhead:

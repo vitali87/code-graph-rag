@@ -170,7 +170,7 @@ def test_nested_gomod_module_maps_to_its_directory(tmp_path: Path) -> None:
 
 def test_module_directive_with_trailing_comment_still_maps(tmp_path: Path) -> None:
     # Trailing comment on module directive and invalid UTF-8 go.mod handling.
-    from codebase_rag.parsers.go import discover_go_module_paths
+    from codebase_rag.go_sources import discover_go_module_paths
 
     calls = _calls(
         _run_rels(
@@ -220,7 +220,7 @@ def test_external_import_does_not_misbind_to_local_same_name(tmp_path: Path) -> 
 def test_duplicate_module_directive_resolves_to_dir_with_package(
     tmp_path: Path,
 ) -> None:
-    from codebase_rag.parsers.go import (
+    from codebase_rag.go_sources import (
         discover_go_module_paths,
         resolve_go_import_path,
     )
@@ -282,7 +282,7 @@ def test_duplicate_module_root_import_prefers_importable_package(
 ) -> None:
     # Pipeline regression + unit checks for plain main, block-commented clause,
     # semicolon `package main;`, and inline block comment `package/*doc*/gen`.
-    from codebase_rag.parsers.go import (
+    from codebase_rag.go_sources import (
         discover_go_module_paths,
         resolve_go_import_path,
     )

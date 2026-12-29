@@ -95,10 +95,8 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
     # graph round-tripped through protobuf has no stored fingerprint to
     # compare against, so a sync re-parses every dependent caller, as it did
     # before the property existed, and the re-parse writes it back.
-    # `go_package` (issue #3272) is the Go package clause, read back only by
-    # an incremental run's rehydration; absent reads as "not rehydrated",
-    # which is how every run behaved before #3272, and the next parse of the
-    # file rewrites it.
+    # `go_package` (issue #3272) is the Go package clause. No sync reads it
+    # back: the Rust engine reads every Go file on every run.
     # `php_namespace` (issue #3277) is read back only by an incremental run's
     # rehydration; absent reads as "no namespace recorded", as every run did
     # before #3277, until the file is next parsed.
@@ -167,8 +165,9 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
     "Constant": frozenset({"absolute_path"}),
     # `decorated_start_line`: as on Class (issue #2428).
     # `first_return_type` and `chain_return_type` (issue #3272) are a Go
-    # function's result type names, read back the same way and degrading the
-    # same way as `go_package` on Module.
+    # function's result type names, which no sync reads back, as with
+    # `go_package` on Module. A Dart callable's `chain_return_type` is read
+    # back; absent reads as "no result type", until its file is parsed again.
     "Function": frozenset(
         {
             "absolute_path",
@@ -203,11 +202,8 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
             "type_parameters",
         }
     ),
-    # `embeds` (issue #2483) is read back only by an incremental run's
-    # registry rehydration, to know an unchanged Go interface's method set
-    # whole. A graph round-tripped through protobuf loses it, and an absent
-    # list reads as unknown, so the interface gains no implementer by name
-    # until its file is parsed again.
+    # `embeds` (issue #2483) names what a Go interface embeds. No sync reads
+    # it back, as with `go_package` on Module.
     "Interface": frozenset(
         {
             "absolute_path",

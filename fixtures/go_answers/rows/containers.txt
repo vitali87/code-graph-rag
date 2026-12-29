@@ -1,0 +1,32 @@
+# cgr handoff index.txt 3
+definition	demo.dir.plain.InFolder	{"label":"Function"}
+definition	demo.pkg.inpkg.InPackage	{"label":"Function"}
+definition	demo.root.Root	{"label":"Function"}
+go_package	demo.dir.deeper.deep	{"clause":"deeper"}
+go_package	demo.dir.plain	{"clause":"dir"}
+go_package	demo.pkg.inpkg	{"clause":"pkg"}
+go_package	demo.root	{"clause":"m"}
+module	demo.dir.deeper.deep	{"language":"go","path":"dir/deeper/deep.go"}
+module	demo.dir.plain	{"language":"go","path":"dir/plain.go"}
+module	demo.pkg	{"language":"python","path":"pkg/__init__.py"}
+module	demo.pkg.inpkg	{"language":"go","path":"pkg/inpkg.go"}
+module	demo.root	{"language":"go","path":"root.go"}
+simple_name	InFolder	["demo.dir.plain.InFolder"]
+simple_name	InPackage	["demo.pkg.inpkg.InPackage"]
+simple_name	Root	["demo.root.Root"]
+E	CONTAINS_MODULE	Folder	"<root>/dir"	Module	"demo.dir.plain"	{}
+E	CONTAINS_MODULE	Folder	"<root>/dir/deeper"	Module	"demo.dir.deeper.deep"	{}
+E	CONTAINS_MODULE	Package	"demo.pkg"	Module	"demo.pkg"	{}
+E	CONTAINS_MODULE	Package	"demo.pkg"	Module	"demo.pkg.inpkg"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.root"	{}
+E	DEFINES	Module	"demo.dir.plain"	Function	"demo.dir.plain.InFolder"	{}
+E	DEFINES	Module	"demo.pkg.inpkg"	Function	"demo.pkg.inpkg.InPackage"	{}
+E	DEFINES	Module	"demo.root"	Function	"demo.root.Root"	{}
+N	Function	"demo.dir.plain.InFolder"	{"absolute_path":"<root>/dir/plain.go","anchor_hash":"ah1:3f5a954564e5b02d34b794a1e36ffe1f999ce768cd1d3c256adcf885b5981807","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"InFolder","name_start_col":5,"name_start_line":3,"param_types":[],"path":"dir/plain.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.pkg.inpkg.InPackage"	{"absolute_path":"<root>/pkg/inpkg.go","anchor_hash":"ah1:317090cd0c64fe0047e40c0f3a1f0856d28964372b754b5e7afb57a361cc4c46","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"InPackage","name_start_col":5,"name_start_line":3,"param_types":[],"path":"pkg/inpkg.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.root.Root"	{"absolute_path":"<root>/root.go","anchor_hash":"ah1:bc68af247e9a2c07163b5ccdd0f40e1807e0e6690b000852013b1b0894b15a35","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Root","name_start_col":5,"name_start_line":3,"param_types":[],"path":"root.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.dir.deeper.deep"	{"absolute_path":"<root>/dir/deeper/deep.go","flow_covered":true,"go_package":"deeper","name":"deep.go","path":"dir/deeper/deep.go","unresolved_references":[]}
+N	Module	"demo.dir.plain"	{"absolute_path":"<root>/dir/plain.go","flow_covered":true,"go_package":"dir","name":"plain.go","path":"dir/plain.go","unresolved_references":[]}
+N	Module	"demo.pkg"	{"absolute_path":"<root>/pkg/__init__.py","flow_covered":true,"interface_fingerprint":"7728b2b2d31dddba948ef201570a29c690f89b4ef4f9b54561a9f0f72985f26f","name":"__init__.py","path":"pkg/__init__.py","unresolved_references":[]}
+N	Module	"demo.pkg.inpkg"	{"absolute_path":"<root>/pkg/inpkg.go","flow_covered":true,"go_package":"pkg","name":"inpkg.go","path":"pkg/inpkg.go","unresolved_references":[]}
+N	Module	"demo.root"	{"absolute_path":"<root>/root.go","flow_covered":true,"go_package":"m","name":"root.go","path":"root.go","unresolved_references":[]}

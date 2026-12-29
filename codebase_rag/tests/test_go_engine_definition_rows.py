@@ -1,25 +1,26 @@
-"""Go's definition rows written from the Rust engine in place of Python's.
+"""Go's definition rows, written from the Rust engine.
 
-docs/reports/PHASE3_GO.md, section 3, "The rows": with Go on the engine, a
-run writes each Go file it re-parses as the engine reads it: its Module, its
-definitions and what contains each of them, CONTAINS_MODULE, DEFINES and
-DEFINES_METHOD (`go_engine.go_definition_rows`), the receiver methods' and
-those of what a function declares inside it included. Python's pass 2 reads
-no Go file then. These tests hold the
-engine's containment rows to the edges Python writes into Go's nodes, on
-corners of what contains what, every Go corner and snippet the tests write
-and generated declarations; check that Python's pass 2, its receiver methods
-and its deferred links reach the store with none of Go's definition rows,
-fresh, on a sync and on a re-ingest, which ask the engine only for the files
-they re-parse, while the graph is the all-Python one, with the parameter,
-field and constant groups on too; that a run stopped before the engine's
-rows keeps Python's own; and that the rows carry the graph's names.
+docs/reports/PHASE3_GO.md, section 3, "The rows": a run writes each Go file
+it re-parses as the engine reads it: its Module, its definitions and what
+contains each of them, CONTAINS_MODULE, DEFINES and DEFINES_METHOD
+(`go_engine.go_definition_rows`), the receiver methods' and those of what a
+function declares inside it included. Python's pass 2 reads no Go file.
+test_go_engine_recorded.py holds the rows to the graphs Python's Go code
+wrote before it was deleted, on the corners below, every Go corner and
+snippet the tests write and generated declarations. These tests check that
+no containment edge is handed over twice; that Python's pass 2 and its
+deferred links reach the store with none of Go's definition rows, fresh, on a
+sync and on a re-ingest, which ask the engine only for the files they
+re-parse, while the graph is a fresh index's, with the parameter, field and
+constant groups on too; what a run stopped, raced or refused by the store
+leaves; and that the rows carry the graph's names.
 """
 
 from __future__ import annotations
 
 import json
 import random
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
@@ -32,7 +33,6 @@ from codebase_rag.canonical_graph import canonical
 from codebase_rag.capture import ALL_ENABLED, CaptureSelection, resolve_capture
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
@@ -43,7 +43,7 @@ from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_definition_props import PROPS_CORNERS
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
-    _assert_engines_agree,
+    _assert_fresh,
     _assert_same,
 )
 from codebase_rag.tests.test_go_engine_index import CORNERS, _embedded_graph, _write
@@ -208,7 +208,7 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
     return made
 
 
-def _indexed(repo: Path, scratch: Path, spec: str) -> GraphUpdater:
+def _indexed(repo: Path, scratch: Path) -> GraphUpdater:
     parsers, queries = load_parsers()
     if L.GO not in parsers:
         pytest.skip("go parser not available")
@@ -220,26 +220,9 @@ def _indexed(repo: Path, scratch: Path, spec: str) -> GraphUpdater:
         project_name=_PROJECT,
         skip_embeddings=True,
         state_dir=scratch / "state",
-        index_engine=parse_index_engine(spec),
     )
     updater.run(force=True)
     return updater
-
-
-def _containment(store: IngestorProtocol) -> set[Edge]:
-    """The CONTAINS_MODULE, DEFINES and DEFINES_METHOD edges into a Go
-    file's Module or definitions that `store` holds."""
-    assert isinstance(store, _StatefulIngestor)
-    go_nodes = {
-        node
-        for node, props in store.nodes.items()
-        if node[0] in _LABELS and str(props.get(cs.KEY_PATH, "")).endswith(cs.EXT_GO)
-    }
-    return {
-        edge
-        for edge in store.edges
-        if edge[2] in _RELATIONSHIPS and (edge[3], edge[4]) in go_nodes
-    }
 
 
 def _engine_edges(found: Iterable[GoDefinitionRows]) -> list[Edge]:
@@ -254,21 +237,6 @@ def _engine_edges(found: Iterable[GoDefinitionRows]) -> list[Edge]:
     ]
 
 
-def _assert_rows_are_pythons(repo: Path, scratch: Path, written: Written) -> int:
-    python = _containment(_indexed(repo, scratch / "python", L.PYTHON).ingestor)
-    rust = _engine_edges(written.of(_indexed(repo, scratch / "rust", f"{L.GO}=rust")))
-    differences = [f"-{edge}" for edge in sorted(python - set(rust), key=repr)]
-    differences += [f"+{edge}" for edge in sorted(set(rust) - python, key=repr)]
-    assert not differences, (
-        f"{len(differences)} differences, - Python's, + the engine's:\n"
-        + "\n".join(differences[:_SHOWN])
-    )
-    # Each edge once: the store keeps one of each, and a second is a row
-    # Python never wrote.
-    assert len(rust) == len(set(rust))
-    return len(rust)
-
-
 def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
     repo = _write(
         root, {rel: text for rel, text in files.items() if isinstance(text, str)}
@@ -281,57 +249,43 @@ def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
     return repo
 
 
-class TestTheEnginesRowsArePythons:
-    @pytest.mark.parametrize("corner", sorted(ROWS_CORNERS))
-    def test_on_each_corner_of_what_contains_what(
-        self, corner: str, tmp_path: Path, written: Written
-    ) -> None:
-        repo = _repo(tmp_path / "repo", ROWS_CORNERS[corner])
-
-        assert _assert_rows_are_pythons(repo, tmp_path, written) >= 2
-
-    @pytest.mark.parametrize("corner", sorted(CORNERS))
-    def test_on_each_corner_of_pass_2(
-        self, corner: str, tmp_path: Path, written: Written
-    ) -> None:
-        repo = _repo(tmp_path / "repo", CORNERS[corner])
-
-        assert _assert_rows_are_pythons(repo, tmp_path, written) >= 1
-
-    def test_on_every_go_snippet_and_generated_declarations(
+class TestTheEnginesRows:
+    def test_no_containment_edge_is_handed_over_twice(
         self, tmp_path: Path, written: Written
     ) -> None:
-        files: dict[str, str | bytes] = {
-            f"s{index:04d}/s.go": source for index, source in enumerate(_go_snippets())
-        }
+        # The store keeps one of each, so the graph does not show a second.
         rng = random.Random(_SEED)  # noqa: S311 - a reproducible corpus, not a secret
-        files.update(
-            (f"g{index:04d}/g.go", source)
-            for index, source in enumerate(
-                generated_definition_sources(rng, _GENERATED)
-            )
-        )
-        files.update(
-            (f"p_{corner}/{rel}", text)
-            for corner, corner_files in PROPS_CORNERS.items()
-            for rel, text in corner_files.items()
-        )
+        sources = [*_go_snippets(), *generated_definition_sources(rng, _GENERATED)]
+        files = {f"s{index:04d}/s.go": source for index, source in enumerate(sources)}
+        for name, corners in (
+            ("rows", ROWS_CORNERS),
+            ("pass_2", CORNERS),
+            ("props", PROPS_CORNERS),
+        ):
+            for corner, corner_files in corners.items():
+                files.update(
+                    (f"{name}_{corner}/{rel}", text)
+                    for rel, text in corner_files.items()
+                )
         repo = _repo(tmp_path / "repo", files)
 
+        edges = _engine_edges(written.of(_indexed(repo, tmp_path)))
+
         # The corpus must not shrink unnoticed.
-        assert _assert_rows_are_pythons(repo, tmp_path, written) > 4000
+        assert len(edges) > 4000
+        assert [edge for edge, count in Counter(edges).items() if count > 1] == []
 
 
 class Recorded:
-    """The Go definition rows each store received while Python's pass 2, a
-    re-ingest's re-parse, the receiver methods or the deferred links ran, by
-    the store."""
+    """The definition rows each store received while Python's pass 2, a
+    re-ingest's re-parse or the deferred links ran, each as its kind and the
+    name of the definition it writes or leads to, by the store."""
 
     def __init__(self) -> None:
         self.depth = 0
-        self.rows: list[tuple[MemgraphIngestor, str]] = []
+        self.rows: list[tuple[MemgraphIngestor, tuple[str, str]]] = []
 
-    def of(self, updater: GraphUpdater | None) -> list[str]:
+    def of(self, updater: GraphUpdater | None) -> list[tuple[str, str]]:
         assert updater is not None
         return [row for store, row in self.rows if store is updater.ingestor]
 
@@ -353,7 +307,6 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> Recorded:
     for owner, name in (
         (GraphUpdater, "_process_files"),
         (GraphUpdater, "_reingest_reparse"),
-        (DefinitionProcessor, "resolve_deferred_go_methods"),
         (DefinitionProcessor, "resolve_deferred_parent_links"),
     ):
         monkeypatch.setattr(owner, name, _in_python_passes(made, getattr(owner, name)))
@@ -364,7 +317,8 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> Recorded:
         self: MemgraphIngestor, label: str, properties: dict[str, PropertyValue]
     ) -> None:
         if made.depth and label in _LABELS:
-            made.rows.append((self, label))
+            name = str(properties.get(cs.KEY_QUALIFIED_NAME))
+            made.rows.append((self, (label, name)))
         real_node(self, label, properties)
 
     def relationship(
@@ -375,7 +329,7 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> Recorded:
         properties: PropertyDict | None = None,
     ) -> None:
         if made.depth and rel_type in _RELATIONSHIPS:
-            made.rows.append((self, rel_type))
+            made.rows.append((self, (rel_type, str(to_spec[2]))))
         real_relationship(self, from_spec, rel_type, to_spec, properties)
 
     monkeypatch.setattr(MemgraphIngestor, "ensure_node_batch", node)
@@ -396,38 +350,43 @@ class TestTheRunWritesTheEnginesRows:
     def test_pythons_passes_reach_the_store_with_none_of_gos_rows(
         self, tmp_path: Path, recorded: Recorded
     ) -> None:
-        repo = _repo(tmp_path / "repo", {**_EDITED, **ROWS_CORNERS["declared_inside"]})
+        app = "class App:\n    def run(self):\n        pass\n"
+        repo = _repo(
+            tmp_path / "repo",
+            {**_EDITED, **ROWS_CORNERS["declared_inside"], "app.py": app},
+        )
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
 
-            # The probe sees them where Python writes them.
-            assert set(recorded.of(python.held)) == {*_LABELS, *_RELATIONSHIPS}
-            assert recorded.of(rust.held) == []
-            _assert_engines_agree(python, rust, fresh=True)
+            # The probe sees a language's rows where Python writes them.
+            assert set(recorded.of(rust.held)) == {
+                ("Module", f"{_PROJECT}.app"),
+                ("CONTAINS_MODULE", f"{_PROJECT}.app"),
+                ("Class", f"{_PROJECT}.app.App"),
+                ("DEFINES", f"{_PROJECT}.app.App"),
+                ("Method", f"{_PROJECT}.app.App.run"),
+                ("DEFINES_METHOD", f"{_PROJECT}.app.App.run"),
+            }
 
     def test_a_sync_and_a_re_ingest_write_the_rows_of_what_they_re_parse(
         self, tmp_path: Path, recorded: Recorded, written: Written
     ) -> None:
         repo = _repo(tmp_path / "repo", _EDITED)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
             assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
 
             _edited(repo, _EDIT)
-            for synced in (python, rust):
-                synced.run()
+            rust.run()
             # The edited file's package, by the same-folder rule; not q/q.go.
             assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go"]
-            _assert_engines_agree(python, rust)
+            _assert_fresh(rust, tmp_path / "synced")
 
             _edited(repo, _REINGESTED)
-            for synced in (python, rust):
-                synced.reingest(["p/t.go"], [])
+            rust.reingest(["p/t.go"], [])
             assert "p/t.go" in written.last(rust.held)
             assert "q/q.go" not in written.last(rust.held)
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(rust, tmp_path / "reingested")
 
             assert recorded.of(rust.held) == []
 
@@ -447,11 +406,9 @@ class TestTheRunWritesTheEnginesRows:
         )
         monkeypatch.setattr(graph_updater, "default_capture", with_groups)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
 
             assert recorded.of(rust.held) == []
-            _assert_engines_agree(python, rust, fresh=True)
         assert any("HAS_PARAMETER" in line and "p.t.T.M" in line for line in rust.graph)
         assert any("HAS_FIELD" in line and "p.t.T" in line for line in rust.graph)
 
@@ -462,12 +419,10 @@ class TestTheRunWritesTheEnginesRows:
         self, string_calls: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # The engine reads the run's Go files ahead of pass 2, fresh, on a
-        # sync and on a re-ingest: pass 2 parses none, and stage 6 places no
-        # receiver method, whether a string dispatcher is declared or not.
+        # sync and on a re-ingest: pass 2 parses none, whether a string
+        # dispatcher is declared or not.
         parsed: list[tuple[DefinitionProcessor, cs.SupportedLanguage]] = []
-        placed: list[DefinitionProcessor] = []
         real_parse = DefinitionProcessor.process_file
-        real_place = DefinitionProcessor.resolve_deferred_go_methods
 
         def parsing(
             self: DefinitionProcessor,
@@ -479,31 +434,24 @@ class TestTheRunWritesTheEnginesRows:
             parsed.append((self, language))
             return real_parse(self, file_path, language, *args, **kwargs)
 
-        def placing(self: DefinitionProcessor) -> int:
-            placed.append(self)
-            return real_place(self)
-
         monkeypatch.setattr(DefinitionProcessor, "process_file", parsing)
-        monkeypatch.setattr(DefinitionProcessor, "resolve_deferred_go_methods", placing)
         extra = _STRING_CALLS if string_calls else {}
         repo = _repo(
             tmp_path / "repo", {**_EDITED, "app.py": "def go():\n    pass\n", **extra}
         )
         with ExitStack() as held_open:
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
             _edited(repo, _EDIT)
             rust.run()
             _edited(repo, _REINGESTED)
             rust.reingest(["p/t.go"], [])
             assert rust.held is not None
             processor = rust.held.factory.definition_processor
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(rust, tmp_path / "fresh")
 
         languages = {language for by, language in parsed if by is processor}
         assert L.PYTHON in languages
         assert L.GO not in languages
-        assert processor not in placed
 
     @pytest.mark.parametrize("race", sorted(_RACES))
     def test_a_file_edited_before_the_engines_read_is_read_again(
@@ -534,7 +482,7 @@ class TestTheRunWritesTheEnginesRows:
         with ExitStack() as held_open:
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_go_ahead", edited_first)
-                rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+                rust = Synced(repo, tmp_path / "rust", held_open)
             assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
             assert any(f'"{read}"' in line for line in rust.graph), read
             assert not any(f'"{kept}"' in line for line in rust.graph), kept
@@ -544,8 +492,7 @@ class TestTheRunWritesTheEnginesRows:
             # Every file the run re-parsed, as it marked each to be read
             # again.
             assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(rust, tmp_path / "fresh")
 
     def test_a_name_an_edit_before_the_engines_read_gives_reaches_its_waiting_caller(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -583,7 +530,7 @@ class TestTheRunWritesTheEnginesRows:
             real(updater, walked, set(reparsed), committed)
 
         with ExitStack() as held_open:
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
             _edited(repo, {"p/p.go": "package p\n\n// touched\nfunc Old() {}\n"})
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_go_ahead", gained_first)
@@ -598,8 +545,7 @@ class TestTheRunWritesTheEnginesRows:
 
             rust.run()
 
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(rust, tmp_path / "fresh")
         assert any(
             "CALLS" in line and f"{_PROJECT}.p.p.Helper" in line for line in rust.graph
         )
@@ -647,7 +593,7 @@ class TestTheRunWritesTheEnginesRows:
                 _edited(repo, {"p/p.go": touched})
 
         with ExitStack() as held_open:
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
             _edited(repo, {"p/p.go": touched})
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_go_ahead", gone_meanwhile)
@@ -665,8 +611,7 @@ class TestTheRunWritesTheEnginesRows:
 
             rust.run()
 
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(rust, tmp_path / "fresh")
         assert any(
             "ACCEPTS" in line and f"{_PROJECT}.p.p.Helper" in line
             for line in rust.graph
@@ -705,7 +650,7 @@ class TestTheRunWritesTheEnginesRows:
                 _edited(repo, {"p/u.go": helper})
 
         with ExitStack() as held_open:
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
             _edited(repo, {"q/q.go": caller.replace("func Use", "// q\nfunc Use")})
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_go_ahead", gone_meanwhile)
@@ -720,8 +665,7 @@ class TestTheRunWritesTheEnginesRows:
 
             rust.run()
 
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(rust, tmp_path / "fresh")
         assert any(
             "CALLS" in line and f"{_PROJECT}.p.u.Helper" in line for line in rust.graph
         )
@@ -770,7 +714,7 @@ class TestTheRunWritesTheEnginesRows:
                 _edited(repo, {"q/q.go": caller})
 
         with ExitStack() as held_open:
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
             caller = caller.replace("func Use", "// q\nfunc Use")
             _edited(repo, {"q/q.go": caller})
             with monkeypatch.context() as racing:
@@ -790,8 +734,7 @@ class TestTheRunWritesTheEnginesRows:
 
             rust.run()
 
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(rust, tmp_path / "fresh")
         assert any(
             "CALLS" in line and f"{_PROJECT}.p.p.Helper" in line for line in rust.graph
         )
@@ -855,7 +798,7 @@ class TestTheRunWritesTheEnginesRows:
             )
 
         with ExitStack() as held_open:
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
             assert edge(rust.graph, "Apply", "A")
             caller = caller.replace("func Use", "// q\nfunc Use")
             _edited(repo, {"q/q.go": caller})
@@ -868,15 +811,13 @@ class TestTheRunWritesTheEnginesRows:
 
             rust.run()
 
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(rust, tmp_path / "fresh")
 
-    def test_a_run_stopped_before_the_engines_rows_keeps_pythons_own(
+    def test_a_run_stopped_before_its_rows_writes_them_on_its_way_out(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Stopped between pass 2 and stage 6, the run writes what its pass 2
-        # held back, as with Go on Python, so the edges it restores on its
-        # way out find their targets.
+        # Stopped between pass 2 and stage 6, the run writes the rows due by
+        # then, so the edges it restores on its way out find their targets.
         def fail(_self: GraphUpdater) -> None:
             raise RuntimeError("stage failed")
 
@@ -892,7 +833,6 @@ class TestTheRunWritesTheEnginesRows:
                 project_name=_PROJECT,
                 skip_embeddings=True,
                 state_dir=tmp_path / "state",
-                index_engine=parse_index_engine(f"{L.GO}=rust"),
             )
             with pytest.raises(RuntimeError, match="stage failed"):
                 updater.run(force=True)
@@ -980,13 +920,11 @@ class TestTheRunWritesTheEnginesRows:
         monkeypatch.setattr(go_engine, "write_definition_rows", refusing)
         monkeypatch.setattr(GraphUpdater, "_write_go_definition_rows", stopped_alike)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
-            accepted = Synced(repo, tmp_path / "accepted", f"{L.GO}=rust", held_open)
+            rust = Synced(repo, tmp_path / "rust", held_open)
+            accepted = Synced(repo, tmp_path / "accepted", held_open)
             assert rust.held is not None
             refusing_run.append(rust.held)
             _edited(repo, _EDIT)
-            run(python)
             for synced in (rust, accepted):
                 assert synced.held is not None
                 armed.append(synced.held)
@@ -1004,7 +942,7 @@ class TestTheRunWritesTheEnginesRows:
                 synced.run()
             _assert_same(accepted.graph, rust.graph, "graph")
             if how == "sync":
-                _assert_same(python.graph, rust.graph, "graph")
+                _assert_fresh(rust, tmp_path / "fresh")
 
     def test_a_run_stopped_inside_pass_2_writes_the_go_files_it_registered(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1025,7 +963,6 @@ class TestTheRunWritesTheEnginesRows:
                 project_name=_PROJECT,
                 skip_embeddings=True,
                 state_dir=tmp_path / "state",
-                index_engine=parse_index_engine(f"{L.GO}=rust"),
             )
             registered: list[str | None] = []
 
@@ -1073,7 +1010,6 @@ class TestTheRunWritesTheEnginesRows:
                 project_name=_PROJECT,
                 skip_embeddings=True,
                 state_dir=tmp_path / "state",
-                index_engine=parse_index_engine(f"{L.GO}=rust"),
             )
             stopped: list[bool] = []
 
@@ -1120,7 +1056,6 @@ class TestTheRunWritesTheEnginesRows:
                 project_name=_PROJECT,
                 skip_embeddings=True,
                 state_dir=tmp_path / "state",
-                index_engine=parse_index_engine(f"{L.GO}=rust"),
             )
             ours: list[bool] = []
             stopped: list[bool] = []
@@ -1159,10 +1094,9 @@ class TestTheRunWritesTheEnginesRows:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # A run stopped before stage 6 releases what it held, then what it
-        # queued, then registers the receiver methods, then restores the
-        # edges it captured: each step runs whatever the one before raised,
-        # or an edge into a receiver method is dropped for good.
-        updater = _indexed(_repo(tmp_path / "repo", _EDITED), tmp_path, f"{L.GO}=rust")
+        # queued, then restores the edges it captured: each step runs
+        # whatever the one before raised, or an edge is dropped for good.
+        updater = _indexed(_repo(tmp_path / "repo", _EDITED), tmp_path)
         steps: list[str] = []
 
         def rows_fail() -> None:
@@ -1177,18 +1111,13 @@ class TestTheRunWritesTheEnginesRows:
 
         monkeypatch.setattr(updater._go_rows, "release", rows_fail)
         monkeypatch.setattr(updater._go_facts, "release", step("facts"))
-        monkeypatch.setattr(
-            updater.factory.definition_processor,
-            "resolve_deferred_go_methods",
-            step("receivers"),
-        )
         monkeypatch.setattr(updater, "_restore_inbound_edges", step("edges"))
         updater._pending_inbound_edges = [object()]  # type: ignore[list-item]
 
         with pytest.raises(RuntimeError, match="flush failed"):
             updater._restore_pending_inbound_edges()
 
-        assert steps == ["rows", "facts", "receivers", "edges"]
+        assert steps == ["rows", "facts", "edges"]
 
 
 class _Calls:

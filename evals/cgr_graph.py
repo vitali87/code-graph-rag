@@ -165,7 +165,7 @@ _PROJECT_DEFINED_RELS = _DEFINES_RELS | {
     cs.RelationshipType.HAS_FIELD.value,
     cs.RelationshipType.HAS_VARIANT.value,
 }
-# Labels the C# partial-join and Go col-keyed rehydration queries select on.
+# Labels the C# partial-join query selects on.
 _CSHARP_TYPE_LABELS = frozenset(
     {
         cs.NodeLabel.CLASS.value,
@@ -173,10 +173,6 @@ _CSHARP_TYPE_LABELS = frozenset(
         cs.NodeLabel.ENUM.value,
     }
 )
-_GO_TYPE_LABELS = _CSHARP_TYPE_LABELS | {
-    cs.NodeLabel.TYPE.value,
-    cs.NodeLabel.UNION.value,
-}
 # Queries this double deliberately does NOT model, so `case _` can raise for
 # everything else without pretending these are graph reads (issue #1716).
 #
@@ -2180,9 +2176,6 @@ class _StatefulIngestor:
                             raw_param_types := props.get(cs.KEY_PARAM_TYPES), list
                         )
                         else None,
-                        cs.KEY_FIRST_RETURN_TYPE: _text(
-                            props.get(cs.KEY_FIRST_RETURN_TYPE)
-                        ),
                         cs.KEY_CHAIN_RETURN_TYPE: _text(
                             props.get(cs.KEY_CHAIN_RETURN_TYPE)
                         ),
@@ -2219,7 +2212,6 @@ class _StatefulIngestor:
                         cs.KEY_RUST_VISIBILITY: _text(
                             props.get(cs.KEY_RUST_VISIBILITY)
                         ),
-                        cs.KEY_EMBEDS: _texts(props.get(cs.KEY_EMBEDS)),
                         cs.KEY_CALLABLE_FIELDS: _texts(
                             props.get(cs.KEY_CALLABLE_FIELDS)
                         ),
@@ -2478,7 +2470,6 @@ class _StatefulIngestor:
                     module_row: ResultRow = {
                         cs.KEY_QUALIFIED_NAME: _text(props.get(cs.KEY_QUALIFIED_NAME)),
                         cs.KEY_LABEL: label,
-                        cs.KEY_GO_PACKAGE: _text(props.get(cs.KEY_GO_PACKAGE)),
                         cs.KEY_PHP_NAMESPACE: _text(props.get(cs.KEY_PHP_NAMESPACE)),
                         # The read-back leaves out the modules of files
                         # parsing registers none of, told by this (#3790).
@@ -2737,22 +2728,6 @@ class _StatefulIngestor:
                     for (label, _uid), props in self.nodes.items()
                     if label == cs.NodeLabel.METHOD
                     and props.get(cs.KEY_GENERATOR) == cs.CSharpFrontend.ROSLYN
-                    and (qn := _text(props.get(cs.KEY_QUALIFIED_NAME)) or "")
-                    and prefix
-                    and qn.startswith(prefix)
-                ]
-            case cs.CYPHER_ALL_GO_TYPE_LOCATIONS:
-                prefix = _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None
-                return [
-                    {
-                        cs.KEY_LABEL: label,
-                        cs.KEY_QUALIFIED_NAME: qn,
-                        cs.KEY_PATH: _text(props.get(cs.KEY_PATH)),
-                        cs.KEY_START_LINE: _int(props.get(cs.KEY_START_LINE)),
-                        cs.KEY_START_COL: _int(props.get(cs.KEY_START_COL)),
-                    }
-                    for (label, _uid), props in self.nodes.items()
-                    if label in _GO_TYPE_LABELS
                     and (qn := _text(props.get(cs.KEY_QUALIFIED_NAME)) or "")
                     and prefix
                     and qn.startswith(prefix)

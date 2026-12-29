@@ -1,0 +1,37 @@
+# cgr handoff index.txt 3
+definition	demo.fmt.fmt.Println	{"label":"Function"}
+definition	demo.i.i.F	{"label":"Function"}
+go_package	demo.a.a	{"clause":"a"}
+go_package	demo.a.b.b	{"clause":"b"}
+go_package	demo.fmt.fmt	{"clause":"fmt"}
+go_package	demo.i.i	{"clause":"i"}
+imports	demo.i.i	{".strings":"strings","a":"demo.a","b":"demo.a.b","embed":"embed","fmt":"demo.fmt","http":"net/http"}
+module	demo.a.a	{"language":"go","path":"a/a.go"}
+module	demo.a.b.b	{"language":"go","path":"a/b/b.go"}
+module	demo.fmt.fmt	{"language":"go","path":"fmt/fmt.go"}
+module	demo.i.i	{"language":"go","path":"i/i.go"}
+simple_name	F	["demo.i.i.F"]
+simple_name	Println	["demo.fmt.fmt.Println"]
+E	CALLS	Function	"demo.i.i.F"	Function	"demo.fmt.fmt.Println"	{"arg_count":4,"col":15,"end_col":53,"end_line":15,"kwarg_names":[],"line":15,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/a/b"	Module	"demo.a.b.b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/fmt"	Module	"demo.fmt.fmt"	{}
+E	CONTAINS_MODULE	Folder	"<root>/i"	Module	"demo.i.i"	{}
+E	DEFINES	Module	"demo.fmt.fmt"	Function	"demo.fmt.fmt.Println"	{}
+E	DEFINES	Module	"demo.i.i"	Function	"demo.i.i.F"	{}
+E	HAS_SMELL	Module	"demo.i.i"	CodeSmell	"demo.i.i.15.11.debug_print"	{}
+E	IMPORTS	Module	"demo.i.i"	ExternalModule	"embed"	{"alias":"embed","col":1,"end_col":10,"end_line":9,"line":9}
+E	IMPORTS	Module	"demo.i.i"	ExternalModule	"net/http"	{"alias":"http","col":1,"end_col":11,"end_line":12,"line":12}
+E	IMPORTS	Module	"demo.i.i"	ExternalModule	"strings"	{"col":1,"end_col":12,"end_line":8,"line":8}
+E	IMPORTS	Module	"demo.i.i"	Module	"demo.a.a"	{"alias":"a","col":1,"end_col":18,"end_line":11,"line":11}
+E	IMPORTS	Module	"demo.i.i"	Module	"demo.fmt.fmt"	{"alias":"fmt","col":1,"end_col":24,"end_line":10,"line":10}
+N	CodeSmell	"demo.i.i.15.11.debug_print"	{"end_line":15,"message":"Leftover debug output: fmt.Print/Printf/Println call","name":"debug_print","path":"i/i.go","snippet":"fmt.Println(a.X, b.Y, http.StatusOK, Join)","start_line":15}
+N	ExternalModule	"embed"	{"name":"embed","path":"embed"}
+N	ExternalModule	"net/http"	{"name":"net/http","path":"net/http"}
+N	ExternalModule	"strings"	{"name":"strings","path":"strings"}
+N	Function	"demo.fmt.fmt.Println"	{"absolute_path":"<root>/fmt/fmt.go","anchor_hash":"ah1:57c903049230207849d71463cfc1bd3df18c7809f6d24726c72e443225e5d111","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Println","name_start_col":5,"name_start_line":3,"param_types":["...any"],"path":"fmt/fmt.go","positional_params":["..._"],"start_col":0,"start_line":3}
+N	Function	"demo.i.i.F"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:c13adde601be84ae66d891b3fee792d3bfb02b3bc2f39ace4c3f7a0e4f052cf1","ast_branch_fingerprints":["4bcdeb9b30abeffb","cf467023fb80807f"],"ast_fingerprint":"8a4a628cc17227f3","ast_fingerprint_nodes":18,"decorators":[],"end_line":15,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":15,"param_types":[],"path":"i/i.go","positional_params":[],"start_col":0,"start_line":15}
+N	Module	"demo.a.a"	{"absolute_path":"<root>/a/a.go","flow_covered":true,"go_package":"a","name":"a.go","path":"a/a.go","unresolved_references":[]}
+N	Module	"demo.a.b.b"	{"absolute_path":"<root>/a/b/b.go","flow_covered":true,"go_package":"b","name":"b.go","path":"a/b/b.go","unresolved_references":[]}
+N	Module	"demo.fmt.fmt"	{"absolute_path":"<root>/fmt/fmt.go","flow_covered":true,"go_package":"fmt","name":"fmt.go","path":"fmt/fmt.go","unresolved_references":[]}
+N	Module	"demo.i.i"	{"absolute_path":"<root>/i/i.go","flow_covered":true,"go_package":"i","name":"i.go","path":"i/i.go","unresolved_references":["demo.a.b"]}

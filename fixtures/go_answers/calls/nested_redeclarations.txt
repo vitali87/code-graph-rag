@@ -1,0 +1,153 @@
+# cgr handoff index.txt 3
+definition	demo.n.n.T0	{"label":"Class"}
+definition	demo.n.n.T0.Mark	{"label":"Method"}
+definition	demo.n.n.T0.Next	{"label":"Method"}
+definition	demo.n.n.T1	{"label":"Class"}
+definition	demo.n.n.T1.Mark	{"label":"Method"}
+definition	demo.n.n.T1.Next	{"label":"Method"}
+definition	demo.n.n.T2	{"label":"Class"}
+definition	demo.n.n.T2.Mark	{"label":"Method"}
+definition	demo.n.n.T2.Next	{"label":"Method"}
+definition	demo.n.n.T3	{"label":"Class"}
+definition	demo.n.n.T3.Mark	{"label":"Method"}
+definition	demo.n.n.T3.Next	{"label":"Method"}
+definition	demo.n.n.T4	{"label":"Class"}
+definition	demo.n.n.T4.Mark	{"label":"Method"}
+definition	demo.n.n.T4.Next	{"label":"Method"}
+definition	demo.n.n.T5	{"label":"Class"}
+definition	demo.n.n.T5.Mark	{"label":"Method"}
+definition	demo.n.n.T5.Next	{"label":"Method"}
+definition	demo.n.n.T6	{"label":"Class"}
+definition	demo.n.n.T6.Mark	{"label":"Method"}
+definition	demo.n.n.T6.Next	{"label":"Method"}
+definition	demo.n.n.T7	{"label":"Class"}
+definition	demo.n.n.T7.Mark	{"label":"Method"}
+definition	demo.n.n.T7.Next	{"label":"Method"}
+definition	demo.n.n.T8	{"label":"Class"}
+definition	demo.n.n.T8.Mark	{"label":"Method"}
+definition	demo.n.n.T8.Next	{"label":"Method"}
+definition	demo.n.n.Walk	{"label":"Function"}
+go_method	demo.n.n.T0.Mark	{"file":"n/n.go","package":"n:n","params":[],"results":[]}
+go_method	demo.n.n.T0.Next	{"file":"n/n.go","package":"n:n","params":[],"results":["T1"]}
+go_method	demo.n.n.T1.Mark	{"file":"n/n.go","package":"n:n","params":[],"results":[]}
+go_method	demo.n.n.T1.Next	{"file":"n/n.go","package":"n:n","params":[],"results":["T2"]}
+go_method	demo.n.n.T2.Mark	{"file":"n/n.go","package":"n:n","params":[],"results":[]}
+go_method	demo.n.n.T2.Next	{"file":"n/n.go","package":"n:n","params":[],"results":["T3"]}
+go_method	demo.n.n.T3.Mark	{"file":"n/n.go","package":"n:n","params":[],"results":[]}
+go_method	demo.n.n.T3.Next	{"file":"n/n.go","package":"n:n","params":[],"results":["T4"]}
+go_method	demo.n.n.T4.Mark	{"file":"n/n.go","package":"n:n","params":[],"results":[]}
+go_method	demo.n.n.T4.Next	{"file":"n/n.go","package":"n:n","params":[],"results":["T5"]}
+go_method	demo.n.n.T5.Mark	{"file":"n/n.go","package":"n:n","params":[],"results":[]}
+go_method	demo.n.n.T5.Next	{"file":"n/n.go","package":"n:n","params":[],"results":["T6"]}
+go_method	demo.n.n.T6.Mark	{"file":"n/n.go","package":"n:n","params":[],"results":[]}
+go_method	demo.n.n.T6.Next	{"file":"n/n.go","package":"n:n","params":[],"results":["T7"]}
+go_method	demo.n.n.T7.Mark	{"file":"n/n.go","package":"n:n","params":[],"results":[]}
+go_method	demo.n.n.T7.Next	{"file":"n/n.go","package":"n:n","params":[],"results":["T8"]}
+go_method	demo.n.n.T8.Mark	{"file":"n/n.go","package":"n:n","params":[],"results":[]}
+go_method	demo.n.n.T8.Next	{"file":"n/n.go","package":"n:n","params":[],"results":["T9"]}
+go_package	demo.n.n	{"clause":"n"}
+module	demo.n.n	{"language":"go","path":"n/n.go"}
+simple_name	Mark	["demo.n.n.T0.Mark","demo.n.n.T1.Mark","demo.n.n.T2.Mark","demo.n.n.T3.Mark","demo.n.n.T4.Mark","demo.n.n.T5.Mark","demo.n.n.T6.Mark","demo.n.n.T7.Mark","demo.n.n.T8.Mark"]
+simple_name	Next	["demo.n.n.T0.Next","demo.n.n.T1.Next","demo.n.n.T2.Next","demo.n.n.T3.Next","demo.n.n.T4.Next","demo.n.n.T5.Next","demo.n.n.T6.Next","demo.n.n.T7.Next","demo.n.n.T8.Next"]
+simple_name	T0	["demo.n.n.T0"]
+simple_name	T1	["demo.n.n.T1"]
+simple_name	T2	["demo.n.n.T2"]
+simple_name	T3	["demo.n.n.T3"]
+simple_name	T4	["demo.n.n.T4"]
+simple_name	T5	["demo.n.n.T5"]
+simple_name	T6	["demo.n.n.T6"]
+simple_name	T7	["demo.n.n.T7"]
+simple_name	T8	["demo.n.n.T8"]
+simple_name	Walk	["demo.n.n.Walk"]
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T0.Mark"	{"arg_count":0,"col":3,"end_col":9,"end_line":59,"kwarg_names":[],"line":59,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T0.Next"	{"arg_count":0,"col":9,"end_col":15,"end_line":61,"kwarg_names":[],"line":61,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T1.Mark"	{"arg_count":0,"col":4,"end_col":10,"end_line":62,"kwarg_names":[],"line":62,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T1.Next"	{"arg_count":0,"col":10,"end_col":16,"end_line":64,"kwarg_names":[],"line":64,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T2.Mark"	{"arg_count":0,"col":5,"end_col":11,"end_line":65,"kwarg_names":[],"line":65,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T2.Next"	{"arg_count":0,"col":11,"end_col":17,"end_line":67,"kwarg_names":[],"line":67,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T3.Mark"	{"arg_count":0,"col":6,"end_col":12,"end_line":68,"kwarg_names":[],"line":68,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T3.Next"	{"arg_count":0,"col":12,"end_col":18,"end_line":70,"kwarg_names":[],"line":70,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T4.Mark"	{"arg_count":0,"col":7,"end_col":13,"end_line":71,"kwarg_names":[],"line":71,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T4.Next"	{"arg_count":0,"col":13,"end_col":19,"end_line":73,"kwarg_names":[],"line":73,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T5.Mark"	{"arg_count":0,"col":8,"end_col":14,"end_line":74,"kwarg_names":[],"line":74,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T5.Next"	{"arg_count":0,"col":14,"end_col":20,"end_line":76,"kwarg_names":[],"line":76,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T6.Mark"	{"arg_count":0,"col":9,"end_col":15,"end_line":77,"kwarg_names":[],"line":77,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T6.Next"	{"arg_count":0,"col":15,"end_col":21,"end_line":79,"kwarg_names":[],"line":79,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T7.Mark"	{"arg_count":0,"col":10,"end_col":16,"end_line":80,"kwarg_names":[],"line":80,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T7.Next"	{"arg_count":0,"col":16,"end_col":22,"end_line":82,"kwarg_names":[],"line":82,"resolution":"exact"}
+E	CALLS	Function	"demo.n.n.Walk"	Method	"demo.n.n.T8.Mark"	{"arg_count":0,"col":11,"end_col":17,"end_line":83,"kwarg_names":[],"line":83,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/n"	Module	"demo.n.n"	{}
+E	DEFINES	Module	"demo.n.n"	Class	"demo.n.n.T0"	{}
+E	DEFINES	Module	"demo.n.n"	Class	"demo.n.n.T1"	{}
+E	DEFINES	Module	"demo.n.n"	Class	"demo.n.n.T2"	{}
+E	DEFINES	Module	"demo.n.n"	Class	"demo.n.n.T3"	{}
+E	DEFINES	Module	"demo.n.n"	Class	"demo.n.n.T4"	{}
+E	DEFINES	Module	"demo.n.n"	Class	"demo.n.n.T5"	{}
+E	DEFINES	Module	"demo.n.n"	Class	"demo.n.n.T6"	{}
+E	DEFINES	Module	"demo.n.n"	Class	"demo.n.n.T7"	{}
+E	DEFINES	Module	"demo.n.n"	Class	"demo.n.n.T8"	{}
+E	DEFINES	Module	"demo.n.n"	Function	"demo.n.n.Walk"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T0"	Method	"demo.n.n.T0.Mark"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T0"	Method	"demo.n.n.T0.Next"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T1"	Method	"demo.n.n.T1.Mark"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T1"	Method	"demo.n.n.T1.Next"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T2"	Method	"demo.n.n.T2.Mark"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T2"	Method	"demo.n.n.T2.Next"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T3"	Method	"demo.n.n.T3.Mark"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T3"	Method	"demo.n.n.T3.Next"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T4"	Method	"demo.n.n.T4.Mark"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T4"	Method	"demo.n.n.T4.Next"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T5"	Method	"demo.n.n.T5.Mark"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T5"	Method	"demo.n.n.T5.Next"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T6"	Method	"demo.n.n.T6.Mark"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T6"	Method	"demo.n.n.T6.Next"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T7"	Method	"demo.n.n.T7.Mark"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T7"	Method	"demo.n.n.T7.Next"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T8"	Method	"demo.n.n.T8.Mark"	{}
+E	DEFINES_METHOD	Class	"demo.n.n.T8"	Method	"demo.n.n.T8.Next"	{}
+E	INSTANTIATES	Function	"demo.n.n.Walk"	Class	"demo.n.n.T0"	{"col":6,"end_col":10,"end_line":58,"line":58,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.n.n.T0.Next"	Class	"demo.n.n.T1"	{"col":29,"end_col":33,"end_line":5,"line":5,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.n.n.T1.Next"	Class	"demo.n.n.T2"	{"col":29,"end_col":33,"end_line":11,"line":11,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.n.n.T2.Next"	Class	"demo.n.n.T3"	{"col":29,"end_col":33,"end_line":17,"line":17,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.n.n.T3.Next"	Class	"demo.n.n.T4"	{"col":29,"end_col":33,"end_line":23,"line":23,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.n.n.T4.Next"	Class	"demo.n.n.T5"	{"col":29,"end_col":33,"end_line":29,"line":29,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.n.n.T5.Next"	Class	"demo.n.n.T6"	{"col":29,"end_col":33,"end_line":35,"line":35,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.n.n.T6.Next"	Class	"demo.n.n.T7"	{"col":29,"end_col":33,"end_line":41,"line":41,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.n.n.T7.Next"	Class	"demo.n.n.T8"	{"col":29,"end_col":33,"end_line":47,"line":47,"resolution":"exact"}
+E	RETURNS	Method	"demo.n.n.T0.Next"	Class	"demo.n.n.T1"	{"col":17,"end_col":19,"end_line":5,"line":5}
+E	RETURNS	Method	"demo.n.n.T1.Next"	Class	"demo.n.n.T2"	{"col":17,"end_col":19,"end_line":11,"line":11}
+E	RETURNS	Method	"demo.n.n.T2.Next"	Class	"demo.n.n.T3"	{"col":17,"end_col":19,"end_line":17,"line":17}
+E	RETURNS	Method	"demo.n.n.T3.Next"	Class	"demo.n.n.T4"	{"col":17,"end_col":19,"end_line":23,"line":23}
+E	RETURNS	Method	"demo.n.n.T4.Next"	Class	"demo.n.n.T5"	{"col":17,"end_col":19,"end_line":29,"line":29}
+E	RETURNS	Method	"demo.n.n.T5.Next"	Class	"demo.n.n.T6"	{"col":17,"end_col":19,"end_line":35,"line":35}
+E	RETURNS	Method	"demo.n.n.T6.Next"	Class	"demo.n.n.T7"	{"col":17,"end_col":19,"end_line":41,"line":41}
+E	RETURNS	Method	"demo.n.n.T7.Next"	Class	"demo.n.n.T8"	{"col":17,"end_col":19,"end_line":47,"line":47}
+N	Class	"demo.n.n.T0"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:3528510087d7d661c7c0fb6467b588cd57567d637796f281d6ed818df3cc2c02","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T0","path":"n/n.go","start_col":5,"start_line":3}
+N	Class	"demo.n.n.T1"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:f8251ce96e946d28956f1cf7fae86dd843e3181e5547c76b03da857e25c15c16","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"T1","path":"n/n.go","start_col":5,"start_line":9}
+N	Class	"demo.n.n.T2"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:1566c30166e0bf9485d5cf6adec9436f06bdb7463199f4437b1af9e18cc7bce6","decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"T2","path":"n/n.go","start_col":5,"start_line":15}
+N	Class	"demo.n.n.T3"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:456f9f337c04fcefd65f620a1e4b4431a1c53ee85d217965877388ace52294cd","decorators":[],"end_line":21,"is_exported":true,"modifiers":[],"name":"T3","path":"n/n.go","start_col":5,"start_line":21}
+N	Class	"demo.n.n.T4"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:7a1960b2e336301db5e2d50934308fe761bf583825eacb14c4f9b85ea8fe1f00","decorators":[],"end_line":27,"is_exported":true,"modifiers":[],"name":"T4","path":"n/n.go","start_col":5,"start_line":27}
+N	Class	"demo.n.n.T5"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:ab438ea5e6b312e3d329950e422cdd5e91dcd9da59a68fcc7e2c4131bec51321","decorators":[],"end_line":33,"is_exported":true,"modifiers":[],"name":"T5","path":"n/n.go","start_col":5,"start_line":33}
+N	Class	"demo.n.n.T6"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:297d7a32d109ff41e3848b46b04c6b7af284b4fd9223f7f9ae4c7801ccf5ec7c","decorators":[],"end_line":39,"is_exported":true,"modifiers":[],"name":"T6","path":"n/n.go","start_col":5,"start_line":39}
+N	Class	"demo.n.n.T7"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:e16ca7de29cd10ef96c2e20b1b853386b659c2f267dd8e453afc7bd65631f69d","decorators":[],"end_line":45,"is_exported":true,"modifiers":[],"name":"T7","path":"n/n.go","start_col":5,"start_line":45}
+N	Class	"demo.n.n.T8"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:62c4baa45b6116bbd0c46bb83390ba8f39a88c498a7454547a4c1910927cfded","decorators":[],"end_line":51,"is_exported":true,"modifiers":[],"name":"T8","path":"n/n.go","start_col":5,"start_line":51}
+N	Function	"demo.n.n.Walk"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:11b9ed01090e653dfc0f65eb8b50ee22a119559e32da4bf9b7a286c78cb8c961","ast_branch_fingerprints":["056839f73f55b3ae","096e1ef001453d6e","0c38ca61cdfbe478","2383a53bb795aeb1","2e44b42e7cef6da2","2f8feb724531a65e","3cbb40d8473c0cef","49c15ff72cf93c0e","5bd75aabc2e3da7a","632f6b3624d10934","674d3756a91474c9","6a8722d8ecbbf592","7c11b1adfdc0089c","8743805d16c7a314","97949c3e8eaf2cb6","9f0733f1e9fab32f","b5eeb68f8a2d9c4f","d5ffcfadf2e8dbdb","e05d5bdec040701b","f52534335ddecfcb"],"ast_fingerprint":"75ab96f43a6942b6","ast_fingerprint_nodes":158,"decorators":[],"end_line":92,"is_exported":true,"modifiers":["func"],"name":"Walk","name_start_col":5,"name_start_line":57,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":57}
+N	Method	"demo.n.n.T0.Mark"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:76d7fd3bab1a97b2d69468016569af4f162cdbef9490f0a88f99bf381691d937","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Mark","name_start_col":10,"name_start_line":7,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":7}
+N	Method	"demo.n.n.T0.Next"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:5b9a5b5b680163b9e448c2df4a7bc2665c4286062c3e82292270aa72d046a828","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T1","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Next","name_start_col":10,"name_start_line":5,"param_types":[],"path":"n/n.go","positional_params":[],"return_type":"T1","start_col":0,"start_line":5}
+N	Method	"demo.n.n.T1.Mark"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:ff712980e05f926e7e63c52842c35c71bdbdbb2b0439920b061d17439d998403","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Mark","name_start_col":10,"name_start_line":13,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":13}
+N	Method	"demo.n.n.T1.Next"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:9e59f66cb32c1d5d7e89126d96c4165a3a9688d3de57d49cc1532e364507420b","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T2","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Next","name_start_col":10,"name_start_line":11,"param_types":[],"path":"n/n.go","positional_params":[],"return_type":"T2","start_col":0,"start_line":11}
+N	Method	"demo.n.n.T2.Mark"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:58a79b41360fd75c6dc669dd9b141859f868b4570fedd6cd385d085c7eeb6ade","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":19,"is_exported":true,"modifiers":[],"name":"Mark","name_start_col":10,"name_start_line":19,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":19}
+N	Method	"demo.n.n.T2.Next"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:aa6ff4c0156e9cce60b9060427ea23365102ef93282093e1a935024f24b3b90f","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T3","decorators":[],"end_line":17,"is_exported":true,"modifiers":[],"name":"Next","name_start_col":10,"name_start_line":17,"param_types":[],"path":"n/n.go","positional_params":[],"return_type":"T3","start_col":0,"start_line":17}
+N	Method	"demo.n.n.T3.Mark"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:2711b9665cce8672efc96bd5d5831ca3d4014b1e87bda3df5bd277522f26aef6","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":25,"is_exported":true,"modifiers":[],"name":"Mark","name_start_col":10,"name_start_line":25,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":25}
+N	Method	"demo.n.n.T3.Next"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:b3d8218aef5b6cd6ecd1796a0404122f6180d324fed1ef293e3c4f8b9ef7aa73","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T4","decorators":[],"end_line":23,"is_exported":true,"modifiers":[],"name":"Next","name_start_col":10,"name_start_line":23,"param_types":[],"path":"n/n.go","positional_params":[],"return_type":"T4","start_col":0,"start_line":23}
+N	Method	"demo.n.n.T4.Mark"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:636de2efe6130b23ece5f6a0b901241644012f440f90b9adc6d49f5fb1dd6904","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":31,"is_exported":true,"modifiers":[],"name":"Mark","name_start_col":10,"name_start_line":31,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":31}
+N	Method	"demo.n.n.T4.Next"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:e8257f07b2c5d620b8d4a93a85fb9eab5a529534b2f8d43685d0a37eb27c283a","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T5","decorators":[],"end_line":29,"is_exported":true,"modifiers":[],"name":"Next","name_start_col":10,"name_start_line":29,"param_types":[],"path":"n/n.go","positional_params":[],"return_type":"T5","start_col":0,"start_line":29}
+N	Method	"demo.n.n.T5.Mark"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:cc89acd6b6700bd50c802eeff75d8d145e6c22f6bbb5a0fd06f2824cb198b2da","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":37,"is_exported":true,"modifiers":[],"name":"Mark","name_start_col":10,"name_start_line":37,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":37}
+N	Method	"demo.n.n.T5.Next"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:c55f171139880eaa234865fec8b29cb731bbec27700542368183057fd8320bc7","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T6","decorators":[],"end_line":35,"is_exported":true,"modifiers":[],"name":"Next","name_start_col":10,"name_start_line":35,"param_types":[],"path":"n/n.go","positional_params":[],"return_type":"T6","start_col":0,"start_line":35}
+N	Method	"demo.n.n.T6.Mark"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:f1b6786eda58ff3cd3ae15e765b5895edb4ad051bf5ebc6c3d490eefe56d28c1","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":43,"is_exported":true,"modifiers":[],"name":"Mark","name_start_col":10,"name_start_line":43,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":43}
+N	Method	"demo.n.n.T6.Next"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:7b8c789142cafa78906f75fa7ffc2ae5b2a8f07f26697064dcce5c02caed2ffb","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T7","decorators":[],"end_line":41,"is_exported":true,"modifiers":[],"name":"Next","name_start_col":10,"name_start_line":41,"param_types":[],"path":"n/n.go","positional_params":[],"return_type":"T7","start_col":0,"start_line":41}
+N	Method	"demo.n.n.T7.Mark"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:8437d965d2dee533829ade11771fd99a5dde514a293d51ef2c68760019c8fd22","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":49,"is_exported":true,"modifiers":[],"name":"Mark","name_start_col":10,"name_start_line":49,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":49}
+N	Method	"demo.n.n.T7.Next"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:a5f1d6a625f345aed7cf1dd91d5cf831126bc4c77f847dcdfc2b863b09006ba5","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T8","decorators":[],"end_line":47,"is_exported":true,"modifiers":[],"name":"Next","name_start_col":10,"name_start_line":47,"param_types":[],"path":"n/n.go","positional_params":[],"return_type":"T8","start_col":0,"start_line":47}
+N	Method	"demo.n.n.T8.Mark"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:76fc7f947dde00735e43e2c4107d34791d08f03f59c3e1243ddc57746b2d29ef","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":55,"is_exported":true,"modifiers":[],"name":"Mark","name_start_col":10,"name_start_line":55,"param_types":[],"path":"n/n.go","positional_params":[],"start_col":0,"start_line":55}
+N	Method	"demo.n.n.T8.Next"	{"absolute_path":"<root>/n/n.go","anchor_hash":"ah1:79706a96e61729e547df2a3d23b5215a31ac4585e06108088cbc1cfcc1ac359f","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T9","decorators":[],"end_line":53,"is_exported":true,"modifiers":[],"name":"Next","name_start_col":10,"name_start_line":53,"param_types":[],"path":"n/n.go","positional_params":[],"return_type":"T9","start_col":0,"start_line":53}
+N	Module	"demo.n.n"	{"absolute_path":"<root>/n/n.go","flow_covered":true,"go_package":"n","name":"n.go","path":"n/n.go","unresolved_references":[]}

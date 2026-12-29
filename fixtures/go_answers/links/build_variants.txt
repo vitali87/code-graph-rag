@@ -1,0 +1,182 @@
+# cgr handoff index.txt 3
+definition	demo.shape.i_linux.I	{"label":"Interface"}
+definition	demo.shape.i_linux.I.Area	{"label":"Method"}
+definition	demo.shape.i_windows.I	{"label":"Interface"}
+definition	demo.shape.i_windows.I.Size	{"label":"Method"}
+definition	demo.shape.j.J	{"label":"Interface"}
+definition	demo.shape.shape.Celsius	{"label":"Type"}
+definition	demo.shape.shape.Shape	{"label":"Interface"}
+definition	demo.shape.shape.Shape.Area	{"label":"Method"}
+definition	demo.shape.shape.Square	{"label":"Class"}
+definition	demo.shape.shape.Square.Area	{"label":"Method"}
+definition	demo.shape.shape.T	{"label":"Class"}
+definition	demo.shape.shape.T.Area	{"label":"Method"}
+definition	demo.shape.shape.T.Area@3	{"label":"Method"}
+definition	demo.shape.shape.U	{"label":"Class"}
+definition	demo.shape.shape.U.Area	{"label":"Method"}
+definition	demo.shape.shape.U.Area@5	{"label":"Method"}
+definition	demo.shape.shape.W	{"label":"Class"}
+definition	demo.shape.shape.W.Area	{"label":"Method"}
+definition	demo.shape.shape.W.Area@7	{"label":"Method"}
+definition	demo.shape.v_linux.V	{"label":"Class"}
+definition	demo.shape.v_linux.V.Area	{"label":"Method"}
+definition	demo.shape.v_windows.V	{"label":"Class"}
+go_build	shape/i_linux.go	{"constraint":"linux"}
+go_build	shape/i_windows.go	{"constraint":"windows"}
+go_build	shape/t_other.go	{"constraint":"!windows"}
+go_build	shape/t_windows.go	{"constraint":"windows"}
+go_build	shape/v_linux.go	{"constraint":"linux"}
+go_build	shape/v_windows.go	{"constraint":"windows"}
+go_implements	demo.shape.shape.Square	{"builds":"<always>","interface":"demo.shape.shape.Shape","source":"guessed"}
+go_implements	demo.shape.shape.Square	{"builds":"linux","interface":"demo.shape.i_linux.I","source":"guessed"}
+go_implements	demo.shape.shape.Square	{"builds":"linux","interface":"demo.shape.j.J","source":"guessed"}
+go_implements	demo.shape.shape.T	{"builds":"<always>","interface":"demo.shape.shape.Shape","source":"guessed"}
+go_implements	demo.shape.shape.T	{"builds":"linux","interface":"demo.shape.i_linux.I","source":"guessed"}
+go_implements	demo.shape.shape.T	{"builds":"linux","interface":"demo.shape.j.J","source":"guessed"}
+go_implements	demo.shape.shape.U	{"builds":"windows","interface":"demo.shape.shape.Shape","source":"guessed"}
+go_implements	demo.shape.shape.W	{"builds":"<always>","interface":"demo.shape.shape.Shape","source":"guessed"}
+go_implements	demo.shape.shape.W	{"builds":"linux","interface":"demo.shape.i_linux.I","source":"guessed"}
+go_implements	demo.shape.shape.W	{"builds":"linux","interface":"demo.shape.j.J","source":"guessed"}
+go_implements	demo.shape.v_linux.V	{"builds":"linux","interface":"demo.shape.i_linux.I","source":"guessed"}
+go_implements	demo.shape.v_linux.V	{"builds":"linux","interface":"demo.shape.j.J","source":"guessed"}
+go_implements	demo.shape.v_linux.V	{"builds":"linux","interface":"demo.shape.shape.Shape","source":"guessed"}
+go_implements	demo.shape.v_windows.V	{"builds":"windows","interface":"demo.shape.shape.Shape","source":"guessed"}
+go_interface	demo.shape.i_linux.I	{"embeds":[],"file":"shape/i_linux.go","package":"shape:shape"}
+go_interface	demo.shape.i_windows.I	{"embeds":[],"file":"shape/i_windows.go","package":"shape:shape"}
+go_interface	demo.shape.j.J	{"embeds":["I","Shape"],"file":"shape/j.go","package":"shape:shape"}
+go_interface	demo.shape.shape.Shape	{"embeds":[],"file":"shape/shape.go","package":"shape:shape"}
+go_method	demo.shape.i_linux.I.Area	{"file":"shape/i_linux.go","package":"shape:shape","params":[],"results":["float64"]}
+go_method	demo.shape.i_windows.I.Size	{"file":"shape/i_windows.go","package":"shape:shape","params":[],"results":["int"]}
+go_method	demo.shape.shape.Shape.Area	{"file":"shape/shape.go","package":"shape:shape","params":[],"results":["float64"]}
+go_method	demo.shape.shape.Square.Area	{"file":"shape/shape.go","package":"shape:shape","params":[],"results":["float64"]}
+go_method	demo.shape.shape.T.Area	{"file":"shape/t_other.go","package":"shape:shape","params":[],"results":["float64"]}
+go_method	demo.shape.shape.T.Area@3	{"file":"shape/t_windows.go","package":"shape:shape","params":[],"results":["float64"]}
+go_method	demo.shape.shape.U.Area	{"file":"shape/t_other.go","package":"shape:shape","params":[],"results":["int"]}
+go_method	demo.shape.shape.U.Area@5	{"file":"shape/t_windows.go","package":"shape:shape","params":[],"results":["float64"]}
+go_method	demo.shape.shape.W.Area	{"file":"shape/t_other.go","package":"shape:shape","params":[],"results":["Celsius"]}
+go_method	demo.shape.shape.W.Area@7	{"file":"shape/t_windows.go","package":"shape:shape","params":[],"results":["float64"]}
+go_method	demo.shape.v_linux.V.Area	{"file":"shape/v.go","package":"shape:shape","params":[],"results":["float64"]}
+go_package	demo.shape.i_linux	{"clause":"shape"}
+go_package	demo.shape.i_windows	{"clause":"shape"}
+go_package	demo.shape.j	{"clause":"shape"}
+go_package	demo.shape.shape	{"clause":"shape"}
+go_package	demo.shape.t_other	{"clause":"shape"}
+go_package	demo.shape.t_windows	{"clause":"shape"}
+go_package	demo.shape.v	{"clause":"shape"}
+go_package	demo.shape.v_linux	{"clause":"shape"}
+go_package	demo.shape.v_windows	{"clause":"shape"}
+inherits	demo.shape.j.J	["demo.shape.i_linux.I","demo.shape.shape.Shape"]
+module	demo.shape.i_linux	{"language":"go","path":"shape/i_linux.go"}
+module	demo.shape.i_windows	{"language":"go","path":"shape/i_windows.go"}
+module	demo.shape.j	{"language":"go","path":"shape/j.go"}
+module	demo.shape.shape	{"language":"go","path":"shape/shape.go"}
+module	demo.shape.t_other	{"language":"go","path":"shape/t_other.go"}
+module	demo.shape.t_windows	{"language":"go","path":"shape/t_windows.go"}
+module	demo.shape.v	{"language":"go","path":"shape/v.go"}
+module	demo.shape.v_linux	{"language":"go","path":"shape/v_linux.go"}
+module	demo.shape.v_windows	{"language":"go","path":"shape/v_windows.go"}
+simple_name	Area	["demo.shape.i_linux.I.Area","demo.shape.shape.Shape.Area","demo.shape.shape.Square.Area","demo.shape.shape.T.Area","demo.shape.shape.T.Area@3","demo.shape.shape.U.Area","demo.shape.shape.U.Area@5","demo.shape.shape.W.Area","demo.shape.shape.W.Area@7","demo.shape.v_linux.V.Area"]
+simple_name	Area@3	["demo.shape.shape.T.Area@3"]
+simple_name	Area@5	["demo.shape.shape.U.Area@5"]
+simple_name	Area@7	["demo.shape.shape.W.Area@7"]
+simple_name	Celsius	["demo.shape.shape.Celsius"]
+simple_name	I	["demo.shape.i_linux.I","demo.shape.i_windows.I"]
+simple_name	J	["demo.shape.j.J"]
+simple_name	Shape	["demo.shape.shape.Shape"]
+simple_name	Size	["demo.shape.i_windows.I.Size"]
+simple_name	Square	["demo.shape.shape.Square"]
+simple_name	T	["demo.shape.shape.T"]
+simple_name	U	["demo.shape.shape.U"]
+simple_name	V	["demo.shape.v_linux.V","demo.shape.v_windows.V"]
+simple_name	W	["demo.shape.shape.W"]
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.i_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.i_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.j"	{}
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.shape"	{}
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.t_other"	{}
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.t_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.v"	{}
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.v_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/shape"	Module	"demo.shape.v_windows"	{}
+E	DEFINES	Module	"demo.shape.i_linux"	Interface	"demo.shape.i_linux.I"	{}
+E	DEFINES	Module	"demo.shape.i_windows"	Interface	"demo.shape.i_windows.I"	{}
+E	DEFINES	Module	"demo.shape.j"	Interface	"demo.shape.j.J"	{}
+E	DEFINES	Module	"demo.shape.shape"	Class	"demo.shape.shape.Square"	{}
+E	DEFINES	Module	"demo.shape.shape"	Class	"demo.shape.shape.T"	{}
+E	DEFINES	Module	"demo.shape.shape"	Class	"demo.shape.shape.U"	{}
+E	DEFINES	Module	"demo.shape.shape"	Class	"demo.shape.shape.W"	{}
+E	DEFINES	Module	"demo.shape.shape"	Interface	"demo.shape.shape.Shape"	{}
+E	DEFINES	Module	"demo.shape.shape"	Type	"demo.shape.shape.Celsius"	{}
+E	DEFINES	Module	"demo.shape.v_linux"	Class	"demo.shape.v_linux.V"	{}
+E	DEFINES	Module	"demo.shape.v_windows"	Class	"demo.shape.v_windows.V"	{}
+E	DEFINES_METHOD	Class	"demo.shape.shape.Square"	Method	"demo.shape.shape.Square.Area"	{}
+E	DEFINES_METHOD	Class	"demo.shape.shape.T"	Method	"demo.shape.shape.T.Area"	{}
+E	DEFINES_METHOD	Class	"demo.shape.shape.T"	Method	"demo.shape.shape.T.Area@3"	{}
+E	DEFINES_METHOD	Class	"demo.shape.shape.U"	Method	"demo.shape.shape.U.Area"	{}
+E	DEFINES_METHOD	Class	"demo.shape.shape.U"	Method	"demo.shape.shape.U.Area@5"	{}
+E	DEFINES_METHOD	Class	"demo.shape.shape.W"	Method	"demo.shape.shape.W.Area"	{}
+E	DEFINES_METHOD	Class	"demo.shape.shape.W"	Method	"demo.shape.shape.W.Area@7"	{}
+E	DEFINES_METHOD	Class	"demo.shape.v_linux.V"	Method	"demo.shape.v_linux.V.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.shape.i_linux.I"	Method	"demo.shape.i_linux.I.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.shape.i_windows.I"	Method	"demo.shape.i_windows.I.Size"	{}
+E	DEFINES_METHOD	Interface	"demo.shape.shape.Shape"	Method	"demo.shape.shape.Shape.Area"	{}
+E	IMPLEMENTS	Class	"demo.shape.shape.Square"	Interface	"demo.shape.i_linux.I"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.shape.Square"	Interface	"demo.shape.j.J"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.shape.Square"	Interface	"demo.shape.shape.Shape"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.shape.T"	Interface	"demo.shape.i_linux.I"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.shape.T"	Interface	"demo.shape.j.J"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.shape.T"	Interface	"demo.shape.shape.Shape"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.shape.U"	Interface	"demo.shape.shape.Shape"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.shape.W"	Interface	"demo.shape.i_linux.I"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.shape.W"	Interface	"demo.shape.j.J"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.shape.W"	Interface	"demo.shape.shape.Shape"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.v_linux.V"	Interface	"demo.shape.i_linux.I"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.v_linux.V"	Interface	"demo.shape.j.J"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.v_linux.V"	Interface	"demo.shape.shape.Shape"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shape.v_windows.V"	Interface	"demo.shape.shape.Shape"	{"resolution":"heuristic"}
+E	INHERITS	Interface	"demo.shape.j.J"	Interface	"demo.shape.i_linux.I"	{"base_index":0}
+E	INHERITS	Interface	"demo.shape.j.J"	Interface	"demo.shape.shape.Shape"	{"base_index":1}
+E	OVERRIDES	Method	"demo.shape.i_linux.I.Area"	Method	"demo.shape.shape.Shape.Area"	{}
+E	OVERRIDES	Method	"demo.shape.shape.Square.Area"	Method	"demo.shape.i_linux.I.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.shape.Square.Area"	Method	"demo.shape.shape.Shape.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.shape.T.Area"	Method	"demo.shape.i_linux.I.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.shape.T.Area"	Method	"demo.shape.shape.Shape.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.shape.T.Area@3"	Method	"demo.shape.shape.Shape.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.shape.U.Area@5"	Method	"demo.shape.shape.Shape.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.shape.W.Area"	Method	"demo.shape.i_linux.I.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.shape.W.Area"	Method	"demo.shape.shape.Shape.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.shape.W.Area@7"	Method	"demo.shape.shape.Shape.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.v_linux.V.Area"	Method	"demo.shape.i_linux.I.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shape.v_linux.V.Area"	Method	"demo.shape.shape.Shape.Area"	{"resolution":"heuristic"}
+E	RETURNS	Method	"demo.shape.shape.W.Area"	Type	"demo.shape.shape.Celsius"	{"col":18,"end_col":25,"end_line":9,"line":9}
+N	Class	"demo.shape.shape.Square"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:fab0e536a333eb96d4b319d1f98365bba5f18a9a6b0a1fd3a99f1bff58d5e825","decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"Square","path":"shape/shape.go","start_col":5,"start_line":15}
+N	Class	"demo.shape.shape.T"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"T","path":"shape/shape.go","start_col":5,"start_line":7}
+N	Class	"demo.shape.shape.U"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:70510e61b0977d5fbb5d449abcf8a717bc562c0299d668dd86b0efb7bb402c93","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"U","path":"shape/shape.go","start_col":5,"start_line":9}
+N	Class	"demo.shape.shape.W"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:d97d0987f99c3afefea3c744b95e428374d22940a98a891c5103fc108fa31c62","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"W","path":"shape/shape.go","start_col":5,"start_line":11}
+N	Class	"demo.shape.v_linux.V"	{"absolute_path":"<root>/shape/v_linux.go","anchor_hash":"ah1:606b432fdf48022fc529278a39c7a90de9b9991830cafb18db83a93b583eb34f","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"V","path":"shape/v_linux.go","start_col":5,"start_line":3}
+N	Class	"demo.shape.v_windows.V"	{"absolute_path":"<root>/shape/v_windows.go","anchor_hash":"ah1:606b432fdf48022fc529278a39c7a90de9b9991830cafb18db83a93b583eb34f","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"V","path":"shape/v_windows.go","start_col":5,"start_line":3}
+N	Interface	"demo.shape.i_linux.I"	{"absolute_path":"<root>/shape/i_linux.go","anchor_hash":"ah1:39fd869d9cee69ff5804ce7d7be90ffc45d05896709d679f98cd40e6bfd02c13","decorators":[],"embeds":[],"end_line":3,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I","path":"shape/i_linux.go","start_col":5,"start_line":3}
+N	Interface	"demo.shape.i_windows.I"	{"absolute_path":"<root>/shape/i_windows.go","anchor_hash":"ah1:6b840f68f50fff2a918c80d28f44bfbf020513716a325077450ad0ea63ce082a","decorators":[],"embeds":[],"end_line":3,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I","path":"shape/i_windows.go","start_col":5,"start_line":3}
+N	Interface	"demo.shape.j.J"	{"absolute_path":"<root>/shape/j.go","anchor_hash":"ah1:f552a594e4adffe34e205b26d7c7880d7dde4ae5bd57b57741c3ca8b1d9ba05e","decorators":[],"embeds":["I","Shape"],"end_line":6,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"J","path":"shape/j.go","start_col":5,"start_line":3}
+N	Interface	"demo.shape.shape.Shape"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:90ee1e91239823a125b2ee4e92521f2b818c1782d5bd3ff350e06d32c78570d8","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Shape","path":"shape/shape.go","start_col":5,"start_line":3}
+N	Method	"demo.shape.i_linux.I.Area"	{"absolute_path":"<root>/shape/i_linux.go","anchor_hash":"ah1:898de22a3ce456a601bd63fb7dd524500fde2005de345eb026c6e2eeba6cfd34","chain_return_type":"float64","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":18,"name_start_line":3,"param_types":[],"path":"shape/i_linux.go","positional_params":[],"return_type":"float64","start_col":18,"start_line":3}
+N	Method	"demo.shape.i_windows.I.Size"	{"absolute_path":"<root>/shape/i_windows.go","anchor_hash":"ah1:982bf68fbb165f1c8e855a15281df8862999354f2fdb06ade6711f93aaab5c1b","chain_return_type":"int","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Size","name_start_col":18,"name_start_line":3,"param_types":[],"path":"shape/i_windows.go","positional_params":[],"return_type":"int","start_col":18,"start_line":3}
+N	Method	"demo.shape.shape.Shape.Area"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:898de22a3ce456a601bd63fb7dd524500fde2005de345eb026c6e2eeba6cfd34","chain_return_type":"float64","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":1,"name_start_line":4,"param_types":[],"path":"shape/shape.go","positional_params":[],"return_type":"float64","start_col":1,"start_line":4}
+N	Method	"demo.shape.shape.Square.Area"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:934b56fcec479c4ea9e6ba834d2deb4b83c7bb99bf11bc44e4981a12a839a7c3","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":17,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":16,"name_start_line":17,"param_types":[],"path":"shape/shape.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":17}
+N	Method	"demo.shape.shape.T.Area"	{"absolute_path":"<root>/shape/t_other.go","anchor_hash":"ah1:8e908d488d8431ec0523fd5fa26fe0d7b6d97a621e96fe3ba6096ff52594a5f0","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":11,"name_start_line":5,"param_types":[],"path":"shape/t_other.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":5}
+N	Method	"demo.shape.shape.T.Area@3"	{"absolute_path":"<root>/shape/t_windows.go","anchor_hash":"ah1:121a0583efb7124759df3da91989d567d9035cbca2bc850bee3a54de2bb029b6","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":11,"name_start_line":3,"param_types":[],"path":"shape/t_windows.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":3}
+N	Method	"demo.shape.shape.U.Area"	{"absolute_path":"<root>/shape/t_other.go","anchor_hash":"ah1:b1910d37926ce75fb8f2e1fda6b7a3cb72c97ae1866b01cc8223fc55de6b99b5","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":11,"name_start_line":7,"param_types":[],"path":"shape/t_other.go","positional_params":[],"return_type":"int","start_col":0,"start_line":7}
+N	Method	"demo.shape.shape.U.Area@5"	{"absolute_path":"<root>/shape/t_windows.go","anchor_hash":"ah1:954f280e04c92d8b758b59922d28652dafc9d8e68e6136f26f38a5100eeec860","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":11,"name_start_line":5,"param_types":[],"path":"shape/t_windows.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":5}
+N	Method	"demo.shape.shape.W.Area"	{"absolute_path":"<root>/shape/t_other.go","anchor_hash":"ah1:8ed7621bbae66bfddd98c4d996844336ca3f9fcd84893fdbd16fd60b5a11afd4","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"Celsius","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":11,"name_start_line":9,"param_types":[],"path":"shape/t_other.go","positional_params":[],"return_type":"Celsius","start_col":0,"start_line":9}
+N	Method	"demo.shape.shape.W.Area@7"	{"absolute_path":"<root>/shape/t_windows.go","anchor_hash":"ah1:8c7d3da23d025debbfd8dbddb11774e3245c051c59be36ad42bacb2c83c8a262","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":11,"name_start_line":7,"param_types":[],"path":"shape/t_windows.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":7}
+N	Method	"demo.shape.v_linux.V.Area"	{"absolute_path":"<root>/shape/v.go","anchor_hash":"ah1:89f9a07f23f89aa81db0bf40043487eb957798481f5643b01b481b039fc9890c","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":9,"name_start_line":3,"param_types":[],"path":"shape/v.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":3}
+N	Module	"demo.shape.i_linux"	{"absolute_path":"<root>/shape/i_linux.go","flow_covered":true,"go_package":"shape","name":"i_linux.go","path":"shape/i_linux.go","unresolved_references":[]}
+N	Module	"demo.shape.i_windows"	{"absolute_path":"<root>/shape/i_windows.go","flow_covered":true,"go_package":"shape","name":"i_windows.go","path":"shape/i_windows.go","unresolved_references":[]}
+N	Module	"demo.shape.j"	{"absolute_path":"<root>/shape/j.go","flow_covered":true,"go_package":"shape","name":"j.go","path":"shape/j.go","unresolved_references":[]}
+N	Module	"demo.shape.shape"	{"absolute_path":"<root>/shape/shape.go","flow_covered":true,"go_package":"shape","name":"shape.go","path":"shape/shape.go","unresolved_references":[]}
+N	Module	"demo.shape.t_other"	{"absolute_path":"<root>/shape/t_other.go","flow_covered":true,"go_package":"shape","name":"t_other.go","path":"shape/t_other.go","unresolved_references":[]}
+N	Module	"demo.shape.t_windows"	{"absolute_path":"<root>/shape/t_windows.go","flow_covered":true,"go_package":"shape","name":"t_windows.go","path":"shape/t_windows.go","unresolved_references":[]}
+N	Module	"demo.shape.v"	{"absolute_path":"<root>/shape/v.go","flow_covered":true,"go_package":"shape","name":"v.go","path":"shape/v.go","unresolved_references":[]}
+N	Module	"demo.shape.v_linux"	{"absolute_path":"<root>/shape/v_linux.go","flow_covered":true,"go_package":"shape","name":"v_linux.go","path":"shape/v_linux.go","unresolved_references":[]}
+N	Module	"demo.shape.v_windows"	{"absolute_path":"<root>/shape/v_windows.go","flow_covered":true,"go_package":"shape","name":"v_windows.go","path":"shape/v_windows.go","unresolved_references":[]}
+N	Type	"demo.shape.shape.Celsius"	{"absolute_path":"<root>/shape/shape.go","anchor_hash":"ah1:c93f3f8fc2ce07b647dcfec57adfc0fa1974aafd572d3e7cad4fb2f5a8efcb0a","decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Celsius","path":"shape/shape.go","start_col":5,"start_line":13}

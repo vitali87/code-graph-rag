@@ -1,0 +1,43 @@
+# cgr handoff index.txt 3
+definition	demo.p.c.A	{"label":"Interface"}
+definition	demo.p.c.A.M	{"label":"Method"}
+definition	demo.p.c.B	{"label":"Interface"}
+definition	demo.p.c.B.M	{"label":"Method"}
+definition	demo.p.c.T	{"label":"Class"}
+definition	demo.p.c.T.M	{"label":"Method"}
+go_implements	demo.p.c.T	{"builds":"<always>","interface":"demo.p.c.A","source":"guessed"}
+go_implements	demo.p.c.T	{"builds":"<always>","interface":"demo.p.c.B","source":"guessed"}
+go_interface	demo.p.c.A	{"embeds":["B"],"file":"p/c.go","package":"p:p"}
+go_interface	demo.p.c.B	{"embeds":["A"],"file":"p/c.go","package":"p:p"}
+go_method	demo.p.c.A.M	{"file":"p/c.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.c.B.M	{"file":"p/c.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.c.T.M	{"file":"p/c.go","package":"p:p","params":[],"results":[]}
+go_package	demo.p.c	{"clause":"p"}
+inherits	demo.p.c.A	["demo.p.c.B"]
+inherits	demo.p.c.B	["demo.p.c.A"]
+module	demo.p.c	{"language":"go","path":"p/c.go"}
+simple_name	A	["demo.p.c.A"]
+simple_name	B	["demo.p.c.B"]
+simple_name	M	["demo.p.c.A.M","demo.p.c.B.M","demo.p.c.T.M"]
+simple_name	T	["demo.p.c.T"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.c"	{}
+E	DEFINES	Module	"demo.p.c"	Class	"demo.p.c.T"	{}
+E	DEFINES	Module	"demo.p.c"	Interface	"demo.p.c.A"	{}
+E	DEFINES	Module	"demo.p.c"	Interface	"demo.p.c.B"	{}
+E	DEFINES_METHOD	Class	"demo.p.c.T"	Method	"demo.p.c.T.M"	{}
+E	DEFINES_METHOD	Interface	"demo.p.c.A"	Method	"demo.p.c.A.M"	{}
+E	DEFINES_METHOD	Interface	"demo.p.c.B"	Method	"demo.p.c.B.M"	{}
+E	IMPLEMENTS	Class	"demo.p.c.T"	Interface	"demo.p.c.A"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.c.T"	Interface	"demo.p.c.B"	{"resolution":"heuristic"}
+E	INHERITS	Interface	"demo.p.c.A"	Interface	"demo.p.c.B"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.c.B"	Interface	"demo.p.c.A"	{"base_index":0}
+E	OVERRIDES	Method	"demo.p.c.A.M"	Method	"demo.p.c.B.M"	{}
+E	OVERRIDES	Method	"demo.p.c.T.M"	Method	"demo.p.c.A.M"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.c.T.M"	Method	"demo.p.c.B.M"	{"resolution":"heuristic"}
+N	Class	"demo.p.c.T"	{"absolute_path":"<root>/p/c.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"T","path":"p/c.go","start_col":5,"start_line":13}
+N	Interface	"demo.p.c.A"	{"absolute_path":"<root>/p/c.go","anchor_hash":"ah1:b5ec6866b15875ee4cee20a21c053591a4d3550b100e0602b1c06b3ffc462194","decorators":[],"embeds":["B"],"end_line":6,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"A","path":"p/c.go","start_col":5,"start_line":3}
+N	Interface	"demo.p.c.B"	{"absolute_path":"<root>/p/c.go","anchor_hash":"ah1:8a4814e3da706f3662003e0cda246331317a52e79529bcba4f7505a4a66e71d6","decorators":[],"embeds":["A"],"end_line":11,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"B","path":"p/c.go","start_col":5,"start_line":8}
+N	Method	"demo.p.c.A.M"	{"absolute_path":"<root>/p/c.go","anchor_hash":"ah1:efca18a1ee74cea6d3b7f9c4637639d123e575e04d7c14ce53b67b97cc5ab1f4","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":5,"param_types":[],"path":"p/c.go","positional_params":[],"start_col":1,"start_line":5}
+N	Method	"demo.p.c.B.M"	{"absolute_path":"<root>/p/c.go","anchor_hash":"ah1:efca18a1ee74cea6d3b7f9c4637639d123e575e04d7c14ce53b67b97cc5ab1f4","decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":10,"param_types":[],"path":"p/c.go","positional_params":[],"start_col":1,"start_line":10}
+N	Method	"demo.p.c.T.M"	{"absolute_path":"<root>/p/c.go","anchor_hash":"ah1:58620c05bae4736bfd2bf96dfaf6caaaccb1aa03b694827f377c24b9cb721f5d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":15,"param_types":[],"path":"p/c.go","positional_params":[],"start_col":0,"start_line":15}
+N	Module	"demo.p.c"	{"absolute_path":"<root>/p/c.go","flow_covered":true,"go_package":"p","name":"c.go","path":"p/c.go","unresolved_references":[]}

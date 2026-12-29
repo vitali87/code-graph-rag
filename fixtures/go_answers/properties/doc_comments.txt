@@ -1,0 +1,99 @@
+# cgr handoff index.txt 3
+definition	demo.d.d.A	{"label":"Type"}
+definition	demo.d.d.B	{"label":"Type"}
+definition	demo.d.d.C	{"label":"Type"}
+definition	demo.d.d.D	{"label":"Type"}
+definition	demo.d.d.E	{"label":"Class"}
+definition	demo.d.d.F	{"label":"Function"}
+definition	demo.d.d.G	{"label":"Function"}
+definition	demo.d.d.H	{"label":"Function"}
+definition	demo.d.d.I	{"label":"Function"}
+definition	demo.d.d.Iface	{"label":"Interface"}
+definition	demo.d.d.Iface.Halt	{"label":"Method"}
+definition	demo.d.d.Iface.Run	{"label":"Method"}
+definition	demo.d.d.Iface.Stop	{"label":"Method"}
+definition	demo.d.d.J	{"label":"Function"}
+definition	demo.d.d.K	{"label":"Function"}
+definition	demo.d.d.L	{"label":"Function"}
+definition	demo.d.d.M	{"label":"Function"}
+definition	demo.d.d.N	{"label":"Function"}
+definition	demo.d.d.O	{"label":"Function"}
+definition	demo.d.d.T	{"label":"Class"}
+definition	demo.d.d.T.Meth	{"label":"Method"}
+definition	demo.d.d.T.Pending	{"label":"Method"}
+go_interface	demo.d.d.Iface	{"embeds":[],"file":"d/d.go","package":"d:d"}
+go_method	demo.d.d.Iface.Halt	{"file":"d/d.go","package":"d:d","params":[],"results":[]}
+go_method	demo.d.d.Iface.Run	{"file":"d/d.go","package":"d:d","params":[],"results":[]}
+go_method	demo.d.d.Iface.Stop	{"file":"d/d.go","package":"d:d","params":[],"results":[]}
+go_method	demo.d.d.T.Meth	{"file":"d/d.go","package":"d:d","params":[],"results":[]}
+go_method	demo.d.d.T.Pending	{"file":"d/d.go","package":"d:d","params":[],"results":[]}
+go_package	demo.d.d	{"clause":"d"}
+module	demo.d.d	{"language":"go","path":"d/d.go"}
+simple_name	A	["demo.d.d.A"]
+simple_name	B	["demo.d.d.B"]
+simple_name	C	["demo.d.d.C"]
+simple_name	D	["demo.d.d.D"]
+simple_name	E	["demo.d.d.E"]
+simple_name	F	["demo.d.d.F"]
+simple_name	G	["demo.d.d.G"]
+simple_name	H	["demo.d.d.H"]
+simple_name	Halt	["demo.d.d.Iface.Halt"]
+simple_name	I	["demo.d.d.I"]
+simple_name	Iface	["demo.d.d.Iface"]
+simple_name	J	["demo.d.d.J"]
+simple_name	K	["demo.d.d.K"]
+simple_name	L	["demo.d.d.L"]
+simple_name	M	["demo.d.d.M"]
+simple_name	Meth	["demo.d.d.T.Meth"]
+simple_name	N	["demo.d.d.N"]
+simple_name	O	["demo.d.d.O"]
+simple_name	Pending	["demo.d.d.T.Pending"]
+simple_name	Run	["demo.d.d.Iface.Run"]
+simple_name	Stop	["demo.d.d.Iface.Stop"]
+simple_name	T	["demo.d.d.T"]
+E	CONTAINS_MODULE	Folder	"<root>/d"	Module	"demo.d.d"	{}
+E	DEFINES	Module	"demo.d.d"	Class	"demo.d.d.E"	{}
+E	DEFINES	Module	"demo.d.d"	Class	"demo.d.d.T"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.F"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.G"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.H"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.I"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.J"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.K"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.L"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.M"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.N"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.O"	{}
+E	DEFINES	Module	"demo.d.d"	Interface	"demo.d.d.Iface"	{}
+E	DEFINES	Module	"demo.d.d"	Type	"demo.d.d.A"	{}
+E	DEFINES	Module	"demo.d.d"	Type	"demo.d.d.B"	{}
+E	DEFINES	Module	"demo.d.d"	Type	"demo.d.d.C"	{}
+E	DEFINES	Module	"demo.d.d"	Type	"demo.d.d.D"	{}
+E	DEFINES_METHOD	Class	"demo.d.d.T"	Method	"demo.d.d.T.Meth"	{}
+E	DEFINES_METHOD	Class	"demo.d.d.T"	Method	"demo.d.d.T.Pending"	{}
+E	DEFINES_METHOD	Interface	"demo.d.d.Iface"	Method	"demo.d.d.Iface.Halt"	{}
+E	DEFINES_METHOD	Interface	"demo.d.d.Iface"	Method	"demo.d.d.Iface.Run"	{}
+E	DEFINES_METHOD	Interface	"demo.d.d.Iface"	Method	"demo.d.d.Iface.Stop"	{}
+N	Class	"demo.d.d.E"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:a8b75c9fe9d342ca15772553dac11c7aac128673e15f552a1e63cad5e772a8db","decorators":[],"docstring":"mixed","end_line":65,"is_exported":true,"modifiers":[],"name":"E","path":"d/d.go","start_col":1,"start_line":65}
+N	Class	"demo.d.d.T"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"docstring":"T is a type.","end_line":51,"is_exported":true,"modifiers":[],"name":"T","path":"d/d.go","start_col":5,"start_line":51}
+N	Function	"demo.d.d.F"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:199f374adb6adbc625431c58b2a7cd79c1d901b605cac99da0d9920a2e32b820","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"docstring":"F does things.\nOver two lines.","end_line":8,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":8,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":8}
+N	Function	"demo.d.d.G"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:e44e060b13eb7acf33f1dde02e71e3e60f230535fd2d03acfd65199098312d91","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":12,"is_exported":true,"modifiers":["func"],"name":"G","name_start_col":5,"name_start_line":12,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":12}
+N	Function	"demo.d.d.H"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:52a2be117c1527a9a17090d3930ea5e42b77ebbb38faf1c7108eb7d545052011","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":15,"is_exported":true,"modifiers":["func"],"name":"H","name_start_col":5,"name_start_line":15,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":15}
+N	Function	"demo.d.d.I"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:3406403c8fb54a8d2e11984b3fb718f6b7484ffdae8f4a0a5015278a68be3099","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":18,"is_exported":true,"modifiers":["func"],"name":"I","name_start_col":5,"name_start_line":18,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":18}
+N	Function	"demo.d.d.J"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:0d099464068c2b7661c37628d0df572683a6cddeab898fe789dd1998e15f1636","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"docstring":"J's doc","end_line":23,"is_exported":true,"modifiers":["func"],"name":"J","name_start_col":5,"name_start_line":23,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":23}
+N	Function	"demo.d.d.K"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:c540146686f17186028d2029cca17c4b9351f1a597f7b4f3980f92f36eab2d52","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"docstring":"K's doc","end_line":28,"is_exported":true,"modifiers":["func"],"name":"K","name_start_col":5,"name_start_line":28,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":28}
+N	Function	"demo.d.d.L"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:9c90cf7ac8360d908e41acb3dcf10af9eaf328e966d7d0aa4c5663b597a1a1b1","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"docstring":"L's doc","end_line":34,"is_exported":true,"modifiers":["func"],"name":"L","name_start_col":5,"name_start_line":34,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":34}
+N	Function	"demo.d.d.M"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:1561a5915492c6ca18fc92a9d6ea5ff5c86e0c2143ea21fb9163e3557df457d1","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"docstring":"Code generated by x. DO NOT EDIT.","end_line":37,"is_exported":true,"modifiers":["func"],"name":"M","name_start_col":5,"name_start_line":37,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":37}
+N	Function	"demo.d.d.N"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:7645e40ebd654ed6ab42566a1fb2dcc3f8cfbd5d555eb6f8352670d47dfa1be2","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":44,"is_exported":true,"modifiers":["func"],"name":"N","name_start_col":5,"name_start_line":44,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":44}
+N	Function	"demo.d.d.O"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:cb6f9e30513bc8258d7710991f6fa71d9e916b4cdc0bfb90d5a7fe625e3d63de","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":48,"is_exported":true,"modifiers":["func"],"name":"O","name_start_col":5,"name_start_line":48,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":48}
+N	Interface	"demo.d.d.Iface"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:5a66ef7e8f5ba5b4d07860d876e442fc21731be9ec8d025451bdf7b57bba169f","decorators":[],"docstring":"Iface has methods.","embeds":[],"end_line":76,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Iface","path":"d/d.go","start_col":5,"start_line":69}
+N	Method	"demo.d.d.Iface.Halt"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:40026b61fcf5c1fa5173c81482f3a72bdd0d4b3b303f2960081544cbe7f1f001","decorators":[],"end_line":75,"is_exported":true,"modifiers":[],"name":"Halt","name_start_col":1,"name_start_line":75,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":1,"start_line":75}
+N	Method	"demo.d.d.Iface.Run"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:a4aa47ef6d8cc41243a06f9f7c6ba1c79779f3dd7f4f899229b59933be514d2d","decorators":[],"docstring":"Run runs.","end_line":71,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":1,"name_start_line":71,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":1,"start_line":71}
+N	Method	"demo.d.d.Iface.Stop"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:fd8b5be48c617594763f9c8f427cb690c06942344a0a5d5200d0a1dcfc166384","decorators":[],"end_line":72,"is_exported":true,"modifiers":[],"name":"Stop","name_start_col":1,"name_start_line":72,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":1,"start_line":72}
+N	Method	"demo.d.d.T.Meth"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:cf2f2fc9e32ec59b7e4101f01ad0397fc2cd4edb8fdbf2a5219191fee38ad155","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"docstring":"Meth documents a method.","end_line":79,"is_exported":true,"modifiers":[],"name":"Meth","name_start_col":11,"name_start_line":79,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":79}
+N	Method	"demo.d.d.T.Pending"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:6e8efa35c47e1996d469154b041d037a47c24f8b13819e879a21deabde3547bd","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"docstring":"Pending is right below Meth.","end_line":81,"is_exported":true,"modifiers":[],"name":"Pending","name_start_col":11,"name_start_line":81,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":81}
+N	Module	"demo.d.d"	{"absolute_path":"<root>/d/d.go","docstring":"Package d is documented.\n\nMore about it.","flow_covered":true,"go_package":"d","name":"d.go","path":"d/d.go","unresolved_references":[]}
+N	Type	"demo.d.d.A"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:3ee1a11a313df00876fe1776c2bc30a17e0bf63ae27c5d0f0f3d112db3ff90e7","decorators":[],"docstring":"A is in a group.","end_line":56,"is_exported":true,"modifiers":[],"name":"A","path":"d/d.go","start_col":1,"start_line":56}
+N	Type	"demo.d.d.B"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:5d31e2e5b89e855714810336a7c9ec74e8b588ce4dc5ad086cad521569861505","decorators":[],"end_line":57,"is_exported":true,"modifiers":[],"name":"B","path":"d/d.go","start_col":1,"start_line":57}
+N	Type	"demo.d.d.C"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:4a41fb9b3e8e9afc8127da0ccbc5a5c7910ec98893daeb04ca1feb5e94155296","decorators":[],"docstring":"grouped","end_line":59,"is_exported":true,"modifiers":[],"name":"C","path":"d/d.go","start_col":1,"start_line":59}
+N	Type	"demo.d.d.D"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:ea93a025a2c908f42d90669ff03a1a958fe950b8142ac1f88d07ab5eb84b870a","decorators":[],"docstring":"mixed","end_line":64,"is_exported":true,"modifiers":[],"name":"D","path":"d/d.go","start_col":1,"start_line":64}

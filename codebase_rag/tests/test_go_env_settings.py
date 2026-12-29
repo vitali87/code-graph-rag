@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.parsers.go_frontend import frontend, go_env
+from codebase_rag.parsers.go_frontend import go_env
 
 _SETTING = "GOFLAGS"
 
@@ -97,24 +97,17 @@ def test_a_line_of_the_file_reads_as_go_reads_it(
         "GOMODCACHE": "/cache",
         "UNRELATED": "1",
     }
-    effective = go_env.go_settings(str(tmp_path), env, prefix="GO")
-    assert effective == {
+    effective = {
         "GOENV": str(env_file),
         "GOMODCACHE": "/cache",
         "GOPRIVATE": "corp.internal",
         "GOPROXY": "https://proxy.golang.org",
         "GOSUMDB": "off",
+        "EMPTY": "",
+        "GOABSENT": "",
     }
-    for name in (
-        "GOENV",
-        "GOMODCACHE",
-        "GOPRIVATE",
-        "GOPROXY",
-        "GOSUMDB",
-        "EMPTY",
-        "GOABSENT",
-    ):
-        assert effective.get(name, "") == go_env.go_setting(name, str(tmp_path), env)
+    for name, value in effective.items():
+        assert go_env.go_setting(name, str(tmp_path), env) == value, name
 
 
 def test_go_reads_each_line_so_too(
@@ -278,12 +271,3 @@ def test_non_utf8_bytes_decode_with_replacement_and_keep_other_settings(
         clean_env.setenv("GOENV", str(env_file))
         assert go_env.go_setting(_SETTING, str(tmp_path)) == expected_goflags, raw
         assert go_env.go_setting("OTHER", str(tmp_path)) == expected_other, raw
-
-    # Frontend reads settings file with non-UTF-8 bytes without crashing.
-    fe_file = tmp_path / "fe_env"
-    fe_file.write_bytes(
-        b"OTHER=\x80\xff\nGOFLAGS=-tags=\xff -modfile=alt.mod -modcacherw\n"
-    )
-    clean_env.setenv("GOENV", str(fe_file))
-    assert frontend._modfile_flag(str(tmp_path)) == "alt.mod"
-    assert frontend._host_build_env()[cs.GO_ENV_GOFLAGS] == "-modcacherw"

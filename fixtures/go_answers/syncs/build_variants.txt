@@ -1,0 +1,62 @@
+# cgr handoff index.txt 3
+definition	demo.p.a_linux.T	{"label":"Class"}
+definition	demo.p.a_linux.T.D	{"label":"Method"}
+definition	demo.p.a_linux.T.M	{"label":"Method"}
+definition	demo.p.a_linux.impl	{"label":"Function"}
+definition	demo.p.a_windows.T	{"label":"Class"}
+definition	demo.p.a_windows.impl	{"label":"Function"}
+definition	demo.p.run.Run	{"label":"Function"}
+go_build	p/a_linux.go	{"constraint":"linux"}
+go_build	p/a_windows.go	{"constraint":"windows"}
+go_build	p/c.go	{"constraint":"darwin"}
+go_method	demo.p.a_linux.T.D	{"file":"p/c.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.a_linux.T.M	{"file":"p/b.go","package":"p:p","params":[],"results":["int"]}
+go_package	demo.p.a_linux	{"clause":"p"}
+go_package	demo.p.a_windows	{"clause":"p"}
+go_package	demo.p.b	{"clause":"p"}
+go_package	demo.p.c	{"clause":"p"}
+go_package	demo.p.run	{"clause":"p"}
+go_return_type	demo.p.a_linux.impl	{"type":"int"}
+go_return_type	demo.p.a_windows.impl	{"type":"int"}
+go_return_type	demo.p.run.Run	{"type":"int"}
+module	demo.p.a_linux	{"language":"go","path":"p/a_linux.go"}
+module	demo.p.a_windows	{"language":"go","path":"p/a_windows.go"}
+module	demo.p.b	{"language":"go","path":"p/b.go"}
+module	demo.p.c	{"language":"go","path":"p/c.go"}
+module	demo.p.run	{"language":"go","path":"p/run.go"}
+simple_name	D	["demo.p.a_linux.T.D"]
+simple_name	M	["demo.p.a_linux.T.M"]
+simple_name	Run	["demo.p.run.Run"]
+simple_name	T	["demo.p.a_linux.T","demo.p.a_windows.T"]
+simple_name	impl	["demo.p.a_linux.impl","demo.p.a_windows.impl"]
+E	CALLS	Function	"demo.p.run.Run"	Function	"demo.p.a_linux.impl"	{"arg_count":0,"col":35,"end_col":41,"end_line":3,"heuristic_kind":"build_variant","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CALLS	Function	"demo.p.run.Run"	Function	"demo.p.a_windows.impl"	{"arg_count":0,"col":35,"end_col":41,"end_line":3,"heuristic_kind":"build_variant","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CALLS	Function	"demo.p.run.Run"	Method	"demo.p.a_linux.T.M"	{"arg_count":0,"col":29,"end_col":32,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.p.a_linux.T.M"	Function	"demo.p.a_linux.impl"	{"arg_count":0,"col":26,"end_col":32,"end_line":3,"heuristic_kind":"build_variant","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CALLS	Method	"demo.p.a_linux.T.M"	Function	"demo.p.a_windows.impl"	{"arg_count":0,"col":26,"end_col":32,"end_line":3,"heuristic_kind":"build_variant","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.c"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.run"	{}
+E	DEFINES	Module	"demo.p.a_linux"	Class	"demo.p.a_linux.T"	{}
+E	DEFINES	Module	"demo.p.a_linux"	Function	"demo.p.a_linux.impl"	{}
+E	DEFINES	Module	"demo.p.a_windows"	Class	"demo.p.a_windows.T"	{}
+E	DEFINES	Module	"demo.p.a_windows"	Function	"demo.p.a_windows.impl"	{}
+E	DEFINES	Module	"demo.p.run"	Function	"demo.p.run.Run"	{}
+E	DEFINES_METHOD	Class	"demo.p.a_linux.T"	Method	"demo.p.a_linux.T.D"	{}
+E	DEFINES_METHOD	Class	"demo.p.a_linux.T"	Method	"demo.p.a_linux.T.M"	{}
+E	HAS_PARAMETER	Function	"demo.p.run.Run"	Parameter	"demo.p.run.Run.0"	{"index":0}
+N	Class	"demo.p.a_linux.T"	{"absolute_path":"<root>/p/a_linux.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"T","path":"p/a_linux.go","start_col":5,"start_line":5}
+N	Class	"demo.p.a_windows.T"	{"absolute_path":"<root>/p/a_windows.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"T","path":"p/a_windows.go","start_col":5,"start_line":5}
+N	Function	"demo.p.a_linux.impl"	{"absolute_path":"<root>/p/a_linux.go","anchor_hash":"ah1:a310deb94e72a2d3bbcd09a5d729ef02e84a04dcc0b719a4916debcf5c3773b0","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":false,"modifiers":["func"],"name":"impl","name_start_col":5,"name_start_line":3,"param_types":[],"path":"p/a_linux.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Function	"demo.p.a_windows.impl"	{"absolute_path":"<root>/p/a_windows.go","anchor_hash":"ah1:43cca52f34c6515c2cce1a8aa3fc5aa685971b7cd128059eb5773e24d57be43e","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":false,"modifiers":["func"],"name":"impl","name_start_col":5,"name_start_line":3,"param_types":[],"path":"p/a_windows.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Function	"demo.p.run.Run"	{"absolute_path":"<root>/p/run.go","anchor_hash":"ah1:9b3129482f37cf39f0c1d243b8d23a0b10bdcb78000843ca70043f9f7e44c1c5","ast_branch_fingerprints":["4a965d22b4e18c0a","83bf6591a40c9bd5"],"ast_fingerprint":"1b8b0cf47964391c","ast_fingerprint_nodes":15,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":3,"param_types":["T"],"path":"p/run.go","positional_params":["t"],"return_type":"int","start_col":0,"start_line":3}
+N	Method	"demo.p.a_linux.T.D"	{"absolute_path":"<root>/p/c.go","anchor_hash":"ah1:fee0988d4972ed151e6a3dffd0b32d684b793d3b9bf7cb3b263a1cc325bf3d44","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"D","name_start_col":9,"name_start_line":5,"param_types":[],"path":"p/c.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.p.a_linux.T.M"	{"absolute_path":"<root>/p/b.go","anchor_hash":"ah1:b914996000a39bc18d65ae7a1aff999f91efffeef576973025adc81bf8051b94","ast_branch_fingerprints":["2eddf85bd76a3fe9","df9c6f55060bf1b5"],"ast_fingerprint":"609f49d536602b51","ast_fingerprint_nodes":8,"chain_return_type":"int","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":3,"param_types":[],"path":"p/b.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Module	"demo.p.a_linux"	{"absolute_path":"<root>/p/a_linux.go","flow_covered":true,"go_package":"p","name":"a_linux.go","path":"p/a_linux.go","unresolved_references":[]}
+N	Module	"demo.p.a_windows"	{"absolute_path":"<root>/p/a_windows.go","flow_covered":true,"go_package":"p","name":"a_windows.go","path":"p/a_windows.go","unresolved_references":[]}
+N	Module	"demo.p.b"	{"absolute_path":"<root>/p/b.go","flow_covered":true,"go_package":"p","name":"b.go","path":"p/b.go","unresolved_references":[]}
+N	Module	"demo.p.c"	{"absolute_path":"<root>/p/c.go","flow_covered":true,"go_package":"p","name":"c.go","path":"p/c.go","unresolved_references":[]}
+N	Module	"demo.p.run"	{"absolute_path":"<root>/p/run.go","flow_covered":true,"go_package":"p","name":"run.go","path":"p/run.go","unresolved_references":[]}
+N	Parameter	"demo.p.run.Run.0"	{"absolute_path":"<root>/p/run.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"p/run.go","start_col":9,"start_line":3,"type_name":"T"}

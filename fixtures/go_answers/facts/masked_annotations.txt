@@ -1,0 +1,121 @@
+# cgr handoff index.txt 3
+definition	demo.a.a.Box	{"label":"Class"}
+definition	demo.a.a.Box.Get	{"label":"Method"}
+definition	demo.a.a.F	{"label":"Function"}
+definition	demo.a.a.G	{"label":"Function"}
+definition	demo.a.a.H	{"label":"Function"}
+definition	demo.a.a.I	{"label":"Function"}
+definition	demo.a.a.Iface	{"label":"Interface"}
+definition	demo.a.a.Iface.M	{"label":"Method"}
+definition	demo.a.a.Iface.N	{"label":"Method"}
+definition	demo.a.a.Item	{"label":"Class"}
+definition	demo.a.a.J	{"label":"Function"}
+definition	demo.a.a.K	{"label":"Function"}
+definition	demo.a.a.L	{"label":"Function"}
+go_interface	demo.a.a.Iface	{"embeds":[],"file":"a/a.go","package":"a:a"}
+go_method	demo.a.a.Box.Get	{"file":"a/a.go","package":"a:a","params":["T"],"results":["T"]}
+go_method	demo.a.a.Iface.M	{"file":"a/a.go","package":"a:a","params":["T"],"results":["T"]}
+go_method	demo.a.a.Iface.N	{"file":"a/a.go","package":"a:a","params":["Item"],"results":["Item"]}
+go_package	demo.a.a	{"clause":"a"}
+go_return_type	demo.a.a.H	{"type":"T"}
+go_return_type	demo.a.a.I	{"type":"Item"}
+imports	demo.a.a	{"pkg":"demo.pkg"}
+module	demo.a.a	{"language":"go","path":"a/a.go"}
+simple_name	Box	["demo.a.a.Box"]
+simple_name	F	["demo.a.a.F"]
+simple_name	G	["demo.a.a.G"]
+simple_name	Get	["demo.a.a.Box.Get"]
+simple_name	H	["demo.a.a.H"]
+simple_name	I	["demo.a.a.I"]
+simple_name	Iface	["demo.a.a.Iface"]
+simple_name	Item	["demo.a.a.Item"]
+simple_name	J	["demo.a.a.J"]
+simple_name	K	["demo.a.a.K"]
+simple_name	L	["demo.a.a.L"]
+simple_name	M	["demo.a.a.Iface.M"]
+simple_name	N	["demo.a.a.Iface.N"]
+E	ACCEPTS	Function	"demo.a.a.F"	Class	"demo.a.a.Item"	{"col":22,"end_col":26,"end_line":7,"line":7}
+E	ACCEPTS	Function	"demo.a.a.F"	Class	"demo.a.a.Item"	{"col":57,"end_col":61,"end_line":7,"line":7}
+E	ACCEPTS	Function	"demo.a.a.F"	Class	"demo.a.a.Item"	{"col":63,"end_col":67,"end_line":7,"line":7}
+E	ACCEPTS	Function	"demo.a.a.G"	Class	"demo.a.a.Item"	{"col":19,"end_col":23,"end_line":9,"line":9}
+E	ACCEPTS	Function	"demo.a.a.G"	Class	"demo.a.a.Item"	{"col":30,"end_col":34,"end_line":9,"line":9}
+E	ACCEPTS	Function	"demo.a.a.G"	Class	"demo.a.a.Item"	{"col":61,"end_col":65,"end_line":9,"line":9}
+E	ACCEPTS	Function	"demo.a.a.I"	Class	"demo.a.a.Item"	{"col":20,"end_col":24,"end_line":22,"line":22}
+E	ACCEPTS	Function	"demo.a.a.I"	Class	"demo.a.a.Item"	{"col":36,"end_col":40,"end_line":22,"line":22}
+E	ACCEPTS	Function	"demo.a.a.I"	Class	"demo.a.a.Item"	{"col":47,"end_col":51,"end_line":22,"line":22}
+E	ACCEPTS	Function	"demo.a.a.J"	Class	"demo.a.a.Item"	{"col":19,"end_col":23,"end_line":27,"line":27}
+E	ACCEPTS	Function	"demo.a.a.L"	Class	"demo.a.a.Item"	{"col":14,"end_col":18,"end_line":31,"line":31}
+E	ACCEPTS	Function	"demo.a.a.L"	Class	"demo.a.a.Item"	{"col":7,"end_col":11,"end_line":31,"line":31}
+E	ACCEPTS	Method	"demo.a.a.Iface.N"	Class	"demo.a.a.Item"	{"col":3,"end_col":7,"end_line":19,"line":19}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.a"	{}
+E	DEFINES	Module	"demo.a.a"	Class	"demo.a.a.Box"	{}
+E	DEFINES	Module	"demo.a.a"	Class	"demo.a.a.Item"	{}
+E	DEFINES	Module	"demo.a.a"	Function	"demo.a.a.F"	{}
+E	DEFINES	Module	"demo.a.a"	Function	"demo.a.a.G"	{}
+E	DEFINES	Module	"demo.a.a"	Function	"demo.a.a.H"	{}
+E	DEFINES	Module	"demo.a.a"	Function	"demo.a.a.I"	{}
+E	DEFINES	Module	"demo.a.a"	Function	"demo.a.a.J"	{}
+E	DEFINES	Module	"demo.a.a"	Function	"demo.a.a.K"	{}
+E	DEFINES	Module	"demo.a.a"	Function	"demo.a.a.L"	{}
+E	DEFINES	Module	"demo.a.a"	Interface	"demo.a.a.Iface"	{}
+E	DEFINES_METHOD	Class	"demo.a.a.Box"	Method	"demo.a.a.Box.Get"	{}
+E	DEFINES_METHOD	Interface	"demo.a.a.Iface"	Method	"demo.a.a.Iface.M"	{}
+E	DEFINES_METHOD	Interface	"demo.a.a.Iface"	Method	"demo.a.a.Iface.N"	{}
+E	HAS_FIELD	Class	"demo.a.a.Box"	Field	"demo.a.a.Box.v"	{}
+E	HAS_PARAMETER	Function	"demo.a.a.F"	Parameter	"demo.a.a.F.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.a.F"	Parameter	"demo.a.a.F.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.a.a.G"	Parameter	"demo.a.a.G.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.a.G"	Parameter	"demo.a.a.G.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.a.a.H"	Parameter	"demo.a.a.H.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.a.H"	Parameter	"demo.a.a.H.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.a.a.H"	Parameter	"demo.a.a.H.2"	{"index":2}
+E	HAS_PARAMETER	Function	"demo.a.a.I"	Parameter	"demo.a.a.I.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.a.I"	Parameter	"demo.a.a.I.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.a.a.I"	Parameter	"demo.a.a.I.2"	{"index":2}
+E	HAS_PARAMETER	Function	"demo.a.a.J"	Parameter	"demo.a.a.J.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.a.a.Box.Get"	Parameter	"demo.a.a.Box.Get.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.a.a.Iface.M"	Parameter	"demo.a.a.Iface.M.0"	{"index":0}
+E	INSTANTIATES	Function	"demo.a.a.I"	Class	"demo.a.a.Item"	{"col":11,"end_col":17,"end_line":25,"line":25,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.a.a.F.0"	Class	"demo.a.a.Item"	{}
+E	OF_TYPE	Parameter	"demo.a.a.F.1"	Class	"demo.a.a.Item"	{}
+E	OF_TYPE	Parameter	"demo.a.a.G.0"	Class	"demo.a.a.Item"	{}
+E	OF_TYPE	Parameter	"demo.a.a.G.1"	Class	"demo.a.a.Item"	{}
+E	OF_TYPE	Parameter	"demo.a.a.H.1"	Class	"demo.a.a.Item"	{}
+E	OF_TYPE	Parameter	"demo.a.a.I.0"	Class	"demo.a.a.Item"	{}
+E	OF_TYPE	Parameter	"demo.a.a.I.1"	Class	"demo.a.a.Item"	{}
+E	OF_TYPE	Parameter	"demo.a.a.I.2"	Class	"demo.a.a.Item"	{}
+E	OF_TYPE	Parameter	"demo.a.a.J.0"	Class	"demo.a.a.Item"	{}
+E	RETURNS	Function	"demo.a.a.F"	Class	"demo.a.a.Item"	{"col":85,"end_col":89,"end_line":7,"line":7}
+E	RETURNS	Function	"demo.a.a.G"	Class	"demo.a.a.Item"	{"col":73,"end_col":77,"end_line":9,"line":9}
+E	RETURNS	Function	"demo.a.a.G"	Class	"demo.a.a.Item"	{"col":79,"end_col":83,"end_line":9,"line":9}
+E	RETURNS	Function	"demo.a.a.I"	Class	"demo.a.a.Item"	{"col":1,"end_col":5,"end_line":23,"line":23}
+E	RETURNS	Function	"demo.a.a.I"	Class	"demo.a.a.Item"	{"col":2,"end_col":6,"end_line":24,"line":24}
+E	RETURNS	Method	"demo.a.a.Iface.N"	Class	"demo.a.a.Item"	{"col":12,"end_col":16,"end_line":19,"line":19}
+N	Class	"demo.a.a.Box"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:c4fa63867ab80138bf0ddc8faec5fd2ece1142b50460817e050d21cf3d772f0d","decorators":[],"end_line":13,"field_types":["v\tT"],"is_exported":true,"modifiers":[],"name":"Box","path":"a/a.go","start_col":5,"start_line":13}
+N	Class	"demo.a.a.Item"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:b715b7d8e577dcf437af3ec21702278855cff8af49d1acf68fbb1e48c41a132c","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Item","path":"a/a.go","start_col":5,"start_line":5}
+N	Field	"demo.a.a.Box.v"	{"absolute_path":"<root>/a/a.go","is_static":false,"modifiers":[],"name":"v","path":"a/a.go","start_col":24,"start_line":13,"type_name":"T"}
+N	Function	"demo.a.a.F"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:2f40ec5809e6abeac2330f3702e696c7d09d45e8e1e0879d15a780d1b268af62","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":7,"param_types":["struct{ Item Item; n int }","interface{ Item(x Item) Item }"],"path":"a/a.go","positional_params":["s","i"],"return_type":"struct{ Item *Item }","start_col":0,"start_line":7}
+N	Function	"demo.a.a.G"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:d814fa3444944d8fa45e003a95df7e878445d96d9d32ee83d50d29cebc4aebda","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"decorators":[],"end_line":9,"is_exported":true,"modifiers":["func"],"name":"G","name_start_col":5,"name_start_line":9,"param_types":["func(a, b Item) (out Item, err error)","func(xs ...Item)"],"path":"a/a.go","positional_params":["f","g"],"return_type":"func(Item) Item","start_col":0,"start_line":9}
+N	Function	"demo.a.a.H"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:c8fdafd5b8d843bd9eb740e2b6a03892906099847f5444120c1906324bc06962","ast_branch_fingerprints":["935891080aad67a2","9594374733beec8f","fed0e49a65dcdbaf"],"ast_fingerprint":"91d4962661cd6884","ast_fingerprint_nodes":18,"decorators":[],"end_line":11,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"H","name_start_col":5,"name_start_line":11,"param_types":["T","Item","pkg.Item"],"path":"a/a.go","positional_params":["t","i","p"],"return_type":"(T, Item, pkg.T)","start_col":0,"start_line":11}
+N	Function	"demo.a.a.I"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:f4501370efa3717e9f040e119fc90935feef4d698e96ed6d2fdcc7e7ee211ff2","ast_branch_fingerprints":["4cdc5b02f53dbe96","9e9ab02e3618d7ce"],"ast_fingerprint":"552469ee2f868083","ast_fingerprint_nodes":7,"decorators":[],"end_line":25,"first_return_type":"Item","is_exported":true,"modifiers":["func","map","chan"],"name":"I","name_start_col":5,"name_start_line":22,"param_types":["map[string]Item","chan<- *Item","[3]Item"],"path":"a/a.go","positional_params":["m","c","a"],"return_type":"(\n\tItem,\n\t*Item,\n)","start_col":0,"start_line":22}
+N	Function	"demo.a.a.J"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:63df97656233841c625390a9c6a3594c4d8150604d5f408ace5462383a01fe50","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":27,"is_exported":true,"modifiers":["func"],"name":"J","name_start_col":5,"name_start_line":27,"param_types":["struct{ A Item `json:\"item\"` }"],"path":"a/a.go","positional_params":["x"],"start_col":0,"start_line":27}
+N	Function	"demo.a.a.K"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:bd170dc9b735aa5b5371fde3d2adfcc927813c1ca182d0df9496d5bd3e234e32","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":29,"is_exported":true,"modifiers":["func"],"name":"K","name_start_col":5,"name_start_line":29,"param_types":[],"path":"a/a.go","positional_params":[],"return_type":"(  )","start_col":0,"start_line":29}
+N	Function	"demo.a.a.L"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:fbb62904e54aab3d692b14e4c61234d985b1260c514f91f138d56ce6007aa602","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":31,"is_exported":true,"modifiers":["func"],"name":"L","name_start_col":5,"name_start_line":31,"param_types":["Item","*Item"],"path":"a/a.go","positional_params":["_","_"],"start_col":0,"start_line":31}
+N	Interface	"demo.a.a.Iface"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:a39891c96cfadd1dfc68ae345e27f1c758c29701880c11930f9c470867413235","decorators":[],"embeds":[],"end_line":20,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Iface","path":"a/a.go","start_col":5,"start_line":17}
+N	Method	"demo.a.a.Box.Get"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:bdad065476959888fce1c59a374577d85c188fc10bd88ea3a5e2142b39e719e8","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"Get","name_start_col":16,"name_start_line":15,"param_types":["T"],"path":"a/a.go","positional_params":["t"],"return_type":"T","start_col":0,"start_line":15}
+N	Method	"demo.a.a.Iface.M"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:17b3a691eb6819c41f79291761829824b56d1eee57a5d921e45d3bcd39992298","chain_return_type":"T","decorators":[],"end_line":18,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":18,"param_types":["T"],"path":"a/a.go","positional_params":["t"],"return_type":"T","start_col":1,"start_line":18}
+N	Method	"demo.a.a.Iface.N"	{"absolute_path":"<root>/a/a.go","anchor_hash":"ah1:1770df64a07b3fa7d574b8d5a92c9dea0a358feac7c9b481a65338d1121b30c2","decorators":[],"end_line":19,"is_exported":true,"modifiers":[],"name":"N","name_start_col":1,"name_start_line":19,"param_types":["Item"],"path":"a/a.go","positional_params":["_"],"return_type":"(n Item)","start_col":1,"start_line":19}
+N	Module	"demo.a.a"	{"absolute_path":"<root>/a/a.go","flow_covered":true,"go_package":"a","name":"a.go","path":"a/a.go","unresolved_references":["demo.pkg"]}
+N	Parameter	"demo.a.a.Box.Get.0"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"a/a.go","start_col":20,"start_line":15,"type_name":"T"}
+N	Parameter	"demo.a.a.F.0"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"a/a.go","start_col":7,"start_line":7,"type_name":"struct{ Item Item; n int }"}
+N	Parameter	"demo.a.a.F.1"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":1,"is_variadic":false,"name":"i","path":"a/a.go","start_col":37,"start_line":7,"type_name":"interface{ Item(x Item) Item }"}
+N	Parameter	"demo.a.a.G.0"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"a/a.go","start_col":7,"start_line":9,"type_name":"func(a, b Item) (out Item, err error)"}
+N	Parameter	"demo.a.a.G.1"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":1,"is_variadic":false,"name":"g","path":"a/a.go","start_col":48,"start_line":9,"type_name":"func(xs ...Item)"}
+N	Parameter	"demo.a.a.H.0"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"a/a.go","start_col":31,"start_line":11,"type_name":"T"}
+N	Parameter	"demo.a.a.H.1"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":1,"is_variadic":false,"name":"i","path":"a/a.go","start_col":36,"start_line":11,"type_name":"Item"}
+N	Parameter	"demo.a.a.H.2"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":2,"is_variadic":false,"name":"p","path":"a/a.go","start_col":44,"start_line":11,"type_name":"pkg.Item"}
+N	Parameter	"demo.a.a.I.0"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":0,"is_variadic":false,"name":"m","path":"a/a.go","start_col":7,"start_line":22,"type_name":"map[string]Item"}
+N	Parameter	"demo.a.a.I.1"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":1,"is_variadic":false,"name":"c","path":"a/a.go","start_col":26,"start_line":22,"type_name":"chan<- *Item"}
+N	Parameter	"demo.a.a.I.2"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":2,"is_variadic":false,"name":"a","path":"a/a.go","start_col":42,"start_line":22,"type_name":"[3]Item"}
+N	Parameter	"demo.a.a.Iface.M.0"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"a/a.go","start_col":3,"start_line":18,"type_name":"T"}
+N	Parameter	"demo.a.a.J.0"	{"absolute_path":"<root>/a/a.go","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"a/a.go","start_col":7,"start_line":27,"type_name":"struct{ A Item `json:\"item\"` }"}

@@ -29,12 +29,12 @@ from codebase_rag.config import (
 )
 from codebase_rag.graph_updater import CaptureChangedError, GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.build_lock import CachedArtifact
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_frontend
+from codebase_rag.parsers.frontends import go as go_frontend
 from codebase_rag.parsers.frontends.csharp import CSharpFrontend
 from codebase_rag.parsers.frontends.go import GoFrontend
 from codebase_rag.parsers.frontends.java import JavaJavacFrontend
-from codebase_rag.parsers.go_frontend import frontend as go_frontend
+from codebase_rag.parsers.go_frontend import GoSemanticFacts
 from codebase_rag.parsers.java_frontend import frontend as java_frontend
 from codebase_rag.tests.conftest import git_env
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
@@ -295,10 +295,6 @@ def test_native_frontends_receive_rescued_files_and_empty_javac_listing(
     rescued = frozenset({"out/Tracked.java", "out/tracked.go", "out/Tracked.cs"})
     (tmp_path / "go.mod").write_text(GO_MOD)
     (tmp_path / "App.csproj").write_text("<Project />\n")
-    monkeypatch.setattr(go_frontend, "program_on_path", lambda _n: "/usr/bin/go")
-    monkeypatch.setattr(
-        go_frontend, "_build_tool", lambda _g: CachedArtifact(Path("/fake/gotypes"))
-    )
     monkeypatch.setattr(java_frontend, "program_on_path", lambda n: f"/usr/bin/{n}")
     monkeypatch.setattr(java_frontend, "_build_tool", lambda _j: Path("/fake"))
     monkeypatch.setattr(
@@ -308,12 +304,6 @@ def test_native_frontends_receive_rescued_files_and_empty_javac_listing(
     monkeypatch.setattr(csharp_frontend, "_restore", lambda _d, _p: None)
 
     for module, run_fn, expected_ignored, expected_listing in (
-        (
-            go_frontend,
-            lambda: GoFrontend().run(tmp_path, (), rescued_files=rescued),
-            cs.IGNORE_PATTERNS - {"out"},
-            None,
-        ),
         (
             csharp_frontend,
             lambda: CSharpFrontend().run(tmp_path, (), rescued_files=rescued),
@@ -340,6 +330,17 @@ def test_native_frontends_receive_rescued_files_and_empty_javac_listing(
             ",".join(sorted(expected_ignored))
         ]
         assert runs.listings == [expected_listing]
+
+    # The Rust engine runs Go's type checker, and is told what to leave out.
+    told: list[frozenset[str]] = []
+
+    def go_facts(_repo_path: Path, ignored_dirs: frozenset[str]) -> GoSemanticFacts:
+        told.append(ignored_dirs)
+        return GoSemanticFacts({}, set(), [])
+
+    monkeypatch.setattr(go_frontend, "engine_go_facts", go_facts)
+    GoFrontend().run(tmp_path, (), rescued_files=rescued)
+    assert told == [cs.IGNORE_PATTERNS - {"out"}]
 
 
 class _Observer:

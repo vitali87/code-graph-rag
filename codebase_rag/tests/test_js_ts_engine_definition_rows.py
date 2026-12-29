@@ -479,8 +479,8 @@ class TestTheRunWritesTheEnginesRows:
     ) -> None:
         repo = _repo(tmp_path / "repo", _EDITED)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
 
             # The probe sees them where Python writes them.
             assert set(recorded.of(python.held)) >= {
@@ -499,8 +499,8 @@ class TestTheRunWritesTheEnginesRows:
     ) -> None:
         repo = _repo(tmp_path / "repo", _EDITED)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
             assert written.last(rust.held) == ["a/one.ts", "a/two.js", "b/three.ts"]
 
             _edited(repo, _EDIT)
@@ -557,8 +557,8 @@ class TestTheRunWritesTheEnginesRows:
             return [index for imports, index in asked if imports is processor]
 
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
             assert rust.held is not None
             assert own(rust.held) == [True]
             parts = rust.held.js_ts_engine_index
@@ -606,7 +606,7 @@ class TestTheRunWritesTheEnginesRows:
         with ExitStack() as held_open:
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_js_ts_on_the_engine", edited_first)
-                rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+                rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
             assert written.last(rust.held) == []
             # Pass 2's source: the helper's local function, not the edit's
             # class.
@@ -620,7 +620,7 @@ class TestTheRunWritesTheEnginesRows:
             rust.run()
 
             assert written.last(rust.held) == ["a/one.ts"]
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
             _assert_same(python.graph, rust.graph, "graph")
 
     def test_a_file_made_between_the_two_reads_leaves_pass_2s_unresolved_note(
@@ -726,8 +726,8 @@ class TestTheRunWritesTheEnginesRows:
                 _edited(repo, {"foo.ts": files["foo.ts"]})
 
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
             assert written.last(rust.held) == ["foo.ts", "foo/bar.ts"]
             _edited(repo, {"foo/bar.ts": files["foo/bar.ts"] + "// edited\n"})
             python.reingest(["foo/bar.ts"], [])

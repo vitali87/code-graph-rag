@@ -1,0 +1,94 @@
+# cgr handoff index.txt 3
+definition	demo.v.old.old	{"label":"Function"}
+definition	demo.v.t.T	{"label":"Class"}
+definition	demo.v.t.T.M	{"label":"Method"}
+definition	demo.v.t.T.M@3	{"label":"Method"}
+definition	demo.v.t.T.M@3_10000	{"label":"Method"}
+definition	demo.v.tuned.tuned	{"label":"Function"}
+definition	demo.v.u_linux.U	{"label":"Class"}
+definition	demo.v.u_linux.U.X	{"label":"Method"}
+definition	demo.v.u_windows.U	{"label":"Class"}
+definition	demo.v.u_windows.U.W	{"label":"Method"}
+go_build	v/m_darwin.go	{"constraint":"darwin"}
+go_build	v/m_linux.go	{"constraint":"linux"}
+go_build	v/m_windows.go	{"constraint":"windows"}
+go_build	v/old.go	{"constraint":"(linux && 386) || darwin"}
+go_build	v/tuned.go	{"constraint":"!windows && (amd64 || arm64)"}
+go_build	v/u_linux.go	{"constraint":"linux"}
+go_build	v/u_windows.go	{"constraint":"windows"}
+go_build	v/w_windows.go	{"constraint":"windows"}
+go_method	demo.v.t.T.M	{"file":"v/m_darwin.go","package":"v:v","params":[],"results":[]}
+go_method	demo.v.t.T.M@3	{"file":"v/m_linux.go","package":"v:v","params":[],"results":[]}
+go_method	demo.v.t.T.M@3_10000	{"file":"v/m_windows.go","package":"v:v","params":[],"results":[]}
+go_method	demo.v.u_linux.U.X	{"file":"v/x.go","package":"v:v","params":[],"results":[]}
+go_method	demo.v.u_windows.U.W	{"file":"v/w_windows.go","package":"v:v","params":[],"results":[]}
+go_package	demo.v.m_darwin	{"clause":"v"}
+go_package	demo.v.m_linux	{"clause":"v"}
+go_package	demo.v.m_windows	{"clause":"v"}
+go_package	demo.v.old	{"clause":"v"}
+go_package	demo.v.t	{"clause":"v"}
+go_package	demo.v.tuned	{"clause":"v"}
+go_package	demo.v.u_linux	{"clause":"v"}
+go_package	demo.v.u_windows	{"clause":"v"}
+go_package	demo.v.w_windows	{"clause":"v"}
+go_package	demo.v.x	{"clause":"v"}
+go_return_type	demo.v.tuned.tuned	{"type":"bool"}
+module	demo.v.m_darwin	{"language":"go","path":"v/m_darwin.go"}
+module	demo.v.m_linux	{"language":"go","path":"v/m_linux.go"}
+module	demo.v.m_windows	{"language":"go","path":"v/m_windows.go"}
+module	demo.v.old	{"language":"go","path":"v/old.go"}
+module	demo.v.t	{"language":"go","path":"v/t.go"}
+module	demo.v.tuned	{"language":"go","path":"v/tuned.go"}
+module	demo.v.u_linux	{"language":"go","path":"v/u_linux.go"}
+module	demo.v.u_windows	{"language":"go","path":"v/u_windows.go"}
+module	demo.v.w_windows	{"language":"go","path":"v/w_windows.go"}
+module	demo.v.x	{"language":"go","path":"v/x.go"}
+simple_name	M	["demo.v.t.T.M","demo.v.t.T.M@3","demo.v.t.T.M@3_10000"]
+simple_name	M@3	["demo.v.t.T.M@3"]
+simple_name	M@3_10000	["demo.v.t.T.M@3_10000"]
+simple_name	T	["demo.v.t.T"]
+simple_name	U	["demo.v.u_linux.U","demo.v.u_windows.U"]
+simple_name	W	["demo.v.u_windows.U.W"]
+simple_name	X	["demo.v.u_linux.U.X"]
+simple_name	old	["demo.v.old.old"]
+simple_name	tuned	["demo.v.tuned.tuned"]
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.m_darwin"	{}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.m_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.m_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.old"	{}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.t"	{}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.tuned"	{}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.u_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.u_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.w_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/v"	Module	"demo.v.x"	{}
+E	DEFINES	Module	"demo.v.old"	Function	"demo.v.old.old"	{}
+E	DEFINES	Module	"demo.v.t"	Class	"demo.v.t.T"	{}
+E	DEFINES	Module	"demo.v.tuned"	Function	"demo.v.tuned.tuned"	{}
+E	DEFINES	Module	"demo.v.u_linux"	Class	"demo.v.u_linux.U"	{}
+E	DEFINES	Module	"demo.v.u_windows"	Class	"demo.v.u_windows.U"	{}
+E	DEFINES_METHOD	Class	"demo.v.t.T"	Method	"demo.v.t.T.M"	{}
+E	DEFINES_METHOD	Class	"demo.v.t.T"	Method	"demo.v.t.T.M@3"	{}
+E	DEFINES_METHOD	Class	"demo.v.t.T"	Method	"demo.v.t.T.M@3_10000"	{}
+E	DEFINES_METHOD	Class	"demo.v.u_linux.U"	Method	"demo.v.u_linux.U.X"	{}
+E	DEFINES_METHOD	Class	"demo.v.u_windows.U"	Method	"demo.v.u_windows.U.W"	{}
+N	Class	"demo.v.t.T"	{"absolute_path":"<root>/v/t.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T","path":"v/t.go","start_col":5,"start_line":3}
+N	Class	"demo.v.u_linux.U"	{"absolute_path":"<root>/v/u_linux.go","anchor_hash":"ah1:70510e61b0977d5fbb5d449abcf8a717bc562c0299d668dd86b0efb7bb402c93","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"U","path":"v/u_linux.go","start_col":5,"start_line":3}
+N	Class	"demo.v.u_windows.U"	{"absolute_path":"<root>/v/u_windows.go","anchor_hash":"ah1:70510e61b0977d5fbb5d449abcf8a717bc562c0299d668dd86b0efb7bb402c93","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"U","path":"v/u_windows.go","start_col":5,"start_line":3}
+N	Function	"demo.v.old.old"	{"absolute_path":"<root>/v/old.go","anchor_hash":"ah1:71532fb86555f50b0b12860eecd1a02ced257c02df56c9872f81d6485aa5baa7","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":["func"],"name":"old","name_start_col":5,"name_start_line":5,"param_types":[],"path":"v/old.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.v.tuned.tuned"	{"absolute_path":"<root>/v/tuned.go","anchor_hash":"ah1:977bd9b69f7ecd6f50f8faa48f3a5d586f808427d5cb04892a66bf4ec6526ebd","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"bool","decorators":[],"end_line":5,"first_return_type":"bool","is_exported":false,"modifiers":["func"],"name":"tuned","name_start_col":5,"name_start_line":5,"param_types":[],"path":"v/tuned.go","positional_params":[],"return_type":"bool","start_col":0,"start_line":5}
+N	Method	"demo.v.t.T.M"	{"absolute_path":"<root>/v/m_darwin.go","anchor_hash":"ah1:58620c05bae4736bfd2bf96dfaf6caaaccb1aa03b694827f377c24b9cb721f5d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":3,"param_types":[],"path":"v/m_darwin.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.v.t.T.M@3"	{"absolute_path":"<root>/v/m_linux.go","anchor_hash":"ah1:58620c05bae4736bfd2bf96dfaf6caaaccb1aa03b694827f377c24b9cb721f5d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":3,"param_types":[],"path":"v/m_linux.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.v.t.T.M@3_10000"	{"absolute_path":"<root>/v/m_windows.go","anchor_hash":"ah1:58620c05bae4736bfd2bf96dfaf6caaaccb1aa03b694827f377c24b9cb721f5d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":3,"param_types":[],"path":"v/m_windows.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.v.u_linux.U.X"	{"absolute_path":"<root>/v/x.go","anchor_hash":"ah1:d31ad114bf460fecb3e7de5b967384d24eff85c455ce1cf52aa4627b995565a1","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"X","name_start_col":9,"name_start_line":3,"param_types":[],"path":"v/x.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.v.u_windows.U.W"	{"absolute_path":"<root>/v/w_windows.go","anchor_hash":"ah1:316eb91ac9a3d1794408c5fbdcac9e0f08255c2f5055f75f86dfa3338bf44c69","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"W","name_start_col":9,"name_start_line":3,"param_types":[],"path":"v/w_windows.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.v.m_darwin"	{"absolute_path":"<root>/v/m_darwin.go","flow_covered":true,"go_package":"v","name":"m_darwin.go","path":"v/m_darwin.go","unresolved_references":[]}
+N	Module	"demo.v.m_linux"	{"absolute_path":"<root>/v/m_linux.go","flow_covered":true,"go_package":"v","name":"m_linux.go","path":"v/m_linux.go","unresolved_references":[]}
+N	Module	"demo.v.m_windows"	{"absolute_path":"<root>/v/m_windows.go","flow_covered":true,"go_package":"v","name":"m_windows.go","path":"v/m_windows.go","unresolved_references":[]}
+N	Module	"demo.v.old"	{"absolute_path":"<root>/v/old.go","flow_covered":true,"go_package":"v","name":"old.go","path":"v/old.go","unresolved_references":[]}
+N	Module	"demo.v.t"	{"absolute_path":"<root>/v/t.go","flow_covered":true,"go_package":"v","name":"t.go","path":"v/t.go","unresolved_references":[]}
+N	Module	"demo.v.tuned"	{"absolute_path":"<root>/v/tuned.go","flow_covered":true,"go_package":"v","name":"tuned.go","path":"v/tuned.go","unresolved_references":[]}
+N	Module	"demo.v.u_linux"	{"absolute_path":"<root>/v/u_linux.go","flow_covered":true,"go_package":"v","name":"u_linux.go","path":"v/u_linux.go","unresolved_references":[]}
+N	Module	"demo.v.u_windows"	{"absolute_path":"<root>/v/u_windows.go","flow_covered":true,"go_package":"v","name":"u_windows.go","path":"v/u_windows.go","unresolved_references":[]}
+N	Module	"demo.v.w_windows"	{"absolute_path":"<root>/v/w_windows.go","flow_covered":true,"go_package":"v","name":"w_windows.go","path":"v/w_windows.go","unresolved_references":[]}
+N	Module	"demo.v.x"	{"absolute_path":"<root>/v/x.go","flow_covered":true,"go_package":"v","name":"x.go","path":"v/x.go","unresolved_references":[]}

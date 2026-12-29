@@ -1,0 +1,21 @@
+# cgr handoff index.txt 3
+definition	demo.util.x	{"label":"Class"}
+definition	demo.util.x.f	{"label":"Function"}
+definition	demo.util.x.f@5	{"label":"Method"}
+go_method	demo.util.x.f@5	{"file":"util.go","package":".:util","params":[],"results":[]}
+go_package	demo.util	{"clause":"util"}
+module	demo.util	{"language":"go","path":"util.go"}
+module	demo.util.x	{"language":"python","path":"util/x.py"}
+simple_name	f	["demo.util.x.f","demo.util.x.f@5"]
+simple_name	f@5	["demo.util.x.f@5"]
+simple_name	x	["demo.util.x"]
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x"	{}
+E	DEFINES	Module	"demo.util.x"	Function	"demo.util.x.f"	{}
+E	DEFINES_METHOD	Class	"demo.util.x"	Method	"demo.util.x.f@5"	{}
+N	Class	"demo.util.x"	{"absolute_path":"<root>/util.go","anchor_hash":"ah1:039bf8673953c83433be75ece6c7f384105a51697973615d796e1ee8e8a45183","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"x","path":"util.go","start_col":5,"start_line":3}
+N	Function	"demo.util.x.f"	{"absolute_path":"<root>/util/x.py","anchor_hash":"ah1:c8d4fafb837c48c91281c81bd6b7ce9ededc6e861b9bf0366a8e95cf5c255459","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"f","name_start_col":4,"name_start_line":1,"param_types":[],"path":"util/x.py","positional_params":[],"start_col":0,"start_line":1}
+N	Method	"demo.util.x.f@5"	{"absolute_path":"<root>/util.go","anchor_hash":"ah1:81984cfab6bd9ff990b939620bbc8ed04b687f51fbd1ea596c3303aa1715ac6b","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":5,"param_types":[],"path":"util.go","positional_params":[],"start_col":0,"start_line":5}
+N	Module	"demo.util"	{"absolute_path":"<root>/util.go","flow_covered":true,"go_package":"util","name":"util.go","path":"util.go","unresolved_references":[]}
+N	Module	"demo.util.x"	{"absolute_path":"<root>/util/x.py","flow_covered":true,"interface_fingerprint":"4e6d5724a49a0541471bfd1798a0d0aa322fa306a0116e819368f7d58aef85bc","name":"x.py","path":"util/x.py","unresolved_references":[]}

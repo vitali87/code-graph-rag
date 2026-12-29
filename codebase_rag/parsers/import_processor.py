@@ -19,6 +19,7 @@ from tree_sitter import Language, Node, Parser
 
 from .. import constants as cs
 from .. import logs as ls
+from ..go_sources import discover_go_module_paths
 from ..language_spec import (
     LANGUAGE_SPECS,
     LanguageSpec,
@@ -83,7 +84,6 @@ from .dart import (
     discover_dart_packages,
 )
 from .dart_frontend.bindings import DartBindings
-from .go import discover_go_module_paths, resolve_go_import_path
 from .js_ts.commonjs_exports import (
     LocalBindings,
     commonjs_export_bindings,
@@ -4048,7 +4048,6 @@ class ImportProcessor:
         "_project_named_package",
         "_repo_is_package",
         "_map_py_source_root",
-        "_map_go_import_path",
         "go_module_paths",
         "_map_js_workspace_import",
         "_cpp_module_qn_map",
@@ -4399,20 +4398,13 @@ class ImportProcessor:
 
         self._map_py_source_root = _map_py_source_root_cached
 
-        # Go module directives -> directory map (also shared with the Rust Go engine).
+        # Go module directives -> directory map, for the Rust Go engine.
         self.go_module_paths = discover_go_module_paths(repo_path)
-        go_module_paths = self.go_module_paths
-
-        @lru_cache(maxsize=4096)
-        def _map_go_import_path_cached(import_path: str) -> str | None:
-            return resolve_go_import_path(go_module_paths, import_path)
-
-        self._map_go_import_path = _map_go_import_path_cached
 
         # A JS/TS monorepo imports its own packages by manifest NAME
         # (`@acme/sdk/admin`), which no relative-path arithmetic resolves, so
-        # every first-party package.json name maps to its directory, the
-        # same way go.mod module directives are mapped above (issue #945).
+        # every first-party package.json name maps to its directory (issue
+        # #945).
         @lru_cache(maxsize=4096)
         def _map_js_workspace_import_cached(
             import_path: str,
@@ -4990,8 +4982,6 @@ class ImportProcessor:
                         root_node,
                         Parser(queries[language][cs.QUERY_LANGUAGE]),
                     )
-                case cs.SupportedLanguage.GO:
-                    self._parse_go_imports(captures, module_qn)
                 # C shares the include grammar and the resolver: without its
                 # own arm here a `.c` file's `#include "foo.h"` never reached
                 # the import map, so it emitted no IMPORTS edge while a `.h`
@@ -11112,59 +11102,6 @@ class ImportProcessor:
                         f"{package}{cs.SEPARATOR_DOT}{name}"
                     )
                     self._record_import_site(module_qn, name, import_node, name)
-
-    def _parse_go_imports(self, captures: dict, module_qn: str) -> None:
-        for import_node in captures.get(cs.CAPTURE_IMPORT, []):
-            if import_node.type == cs.TS_GO_IMPORT_DECLARATION:
-                self._parse_go_import_declaration(import_node, module_qn)
-
-    def _parse_go_import_declaration(self, import_node: Node, module_qn: str) -> None:
-        for child in import_node.children:
-            if child.type == cs.TS_IMPORT_SPEC:
-                self._parse_go_import_spec(child, module_qn)
-            elif child.type == "import_spec_list":
-                for grandchild in child.children:
-                    if grandchild.type == cs.TS_IMPORT_SPEC:
-                        self._parse_go_import_spec(grandchild, module_qn)
-
-    def _parse_go_import_spec(self, spec_node: Node, module_qn: str) -> None:
-        alias_name = None
-        import_path = None
-        is_dot_import = False
-
-        for child in spec_node.children:
-            if child.type == "package_identifier":
-                alias_name = safe_decode_with_fallback(child)
-            elif child.type == cs.TS_GO_DOT:
-                is_dot_import = True
-            elif child.type == "interpreted_string_literal":
-                import_path = safe_decode_with_fallback(child).strip('"')
-
-        if import_path:
-            package_name = alias_name or import_path.split(cs.SEPARATOR_SLASH)[-1]
-            # A path under a local go.mod module rewrites to the package dir's
-            # project qn ('' remainder = the module root package itself), so both the
-            # IMPORTS edge and call resolution bind first-party. External paths stay
-            # raw.
-            if (mapped := self._map_go_import_path(import_path)) is not None:
-                import_path = (
-                    f"{self.project_name}{cs.SEPARATOR_DOT}{mapped}"
-                    if mapped
-                    else self.project_name
-                )
-            if is_dot_import:
-                # `import . "fmt"` binds the package's exported names, not the
-                # package identifier; a `.`-prefixed sentinel key (no identifier
-                # can contain a dot) lets bare-callee lookups re-qualify.
-                dot_key = f"{cs.SEPARATOR_DOT}{package_name}"
-                self.import_mapping[module_qn][dot_key] = import_path
-                self._record_import_site(module_qn, dot_key, spec_node)
-            else:
-                self.import_mapping[module_qn][package_name] = import_path
-                self._record_import_site(module_qn, package_name, spec_node)
-            logger.debug(
-                "Go import: {package} -> {path}", package=package_name, path=import_path
-            )
 
     def _parse_cpp_imports(self, captures: dict, module_qn: str) -> None:
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):

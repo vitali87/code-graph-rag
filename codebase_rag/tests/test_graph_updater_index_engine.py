@@ -299,10 +299,10 @@ def make_updater(
 
 
 @pytest.fixture
-def go_on_rust(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A build that can index Go on Rust, as phase 3's will.
+def java_on_rust(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A build that can index Java on Rust, as a later phase's will.
     monkeypatch.setattr(
-        index_engine, "rust_engine_languages", lambda: frozenset({L.GO})
+        index_engine, "rust_engine_languages", lambda: frozenset({L.GO, L.JAVA})
     )
 
 
@@ -320,17 +320,19 @@ class TestTheSelection:
         tmp_path: Path,
         make_updater: Callable[..., GraphUpdater],
         setting: Callable[[str], None],
-        go_on_rust: None,
+        java_on_rust: None,
     ) -> None:
-        setting("go=rust")
+        setting("java=rust")
 
         updater = make_updater(tmp_path)
 
-        assert updater.index_engine == parse_index_engine("go=rust")
-        assert updater.engines[L.GO] == E.RUST
-        assert updater.rust_languages == frozenset({L.GO})
-        assert {updater.engines[language] for language in L if language != L.GO} == {
-            E.PYTHON
+        assert updater.index_engine == parse_index_engine("java=rust")
+        assert updater.engines[L.JAVA] == E.RUST
+        assert updater.rust_languages == frozenset({L.GO, L.JAVA})
+        assert dict(updater.engines) == {
+            **dict.fromkeys(L, E.PYTHON),
+            L.GO: E.RUST,
+            L.JAVA: E.RUST,
         }
 
     def test_the_parameter_wins_over_the_setting(
@@ -338,18 +340,18 @@ class TestTheSelection:
         tmp_path: Path,
         make_updater: Callable[..., GraphUpdater],
         setting: Callable[[str], None],
-        go_on_rust: None,
+        java_on_rust: None,
     ) -> None:
-        setting("go=rust")
+        setting("java=rust")
         on_python = make_updater(tmp_path, index_engine=parse_index_engine("python"))
         setting("python")
-        on_rust = make_updater(tmp_path, index_engine=parse_index_engine("go=rust"))
+        on_rust = make_updater(tmp_path, index_engine=parse_index_engine("java=rust"))
 
         assert on_python.index_engine == parse_index_engine("python")
-        assert on_python.engines[L.GO] == E.PYTHON
-        assert on_python.rust_languages == frozenset()
-        assert on_rust.engines[L.GO] == E.RUST
-        assert on_rust.rust_languages == frozenset({L.GO})
+        assert on_python.engines[L.JAVA] == E.PYTHON
+        assert on_python.rust_languages == frozenset({L.GO})
+        assert on_rust.engines[L.JAVA] == E.RUST
+        assert on_rust.rust_languages == frozenset({L.GO, L.JAVA})
 
     def test_a_given_selection_is_not_checked_against_the_setting(
         self,
@@ -373,7 +375,7 @@ class TestTheSelection:
         make_updater: Callable[..., GraphUpdater],
         setting: Callable[[str], None],
         monkeypatch: pytest.MonkeyPatch,
-        go_on_rust: None,
+        java_on_rust: None,
     ) -> None:
         # The watcher, the MCP server and the tests keep one updater across
         # many runs: a run must never straddle two selections.
@@ -395,37 +397,35 @@ class TestTheSelection:
         monkeypatch.setattr(gu, "default_index_engine", counted_read)
         monkeypatch.setattr(gu, "resolve_index_engines", counted_resolve)
         _write(tmp_path / "repo", LANGUAGE_FIXTURES[L.PYTHON])
-        setting("go=rust")
+        setting("java=rust")
         updater = make_updater(tmp_path / "repo")
         setting("python")
 
         updater.run()
         updater.run(force=True)
 
-        assert reads == [parse_index_engine("go=rust")]
-        assert resolves == [parse_index_engine("go=rust")]
-        assert updater.engines[L.GO] == E.RUST
-        assert updater.rust_languages == frozenset({L.GO})
-
-    @pytest.mark.usefixtures("no_engine_preview")
-    @pytest.mark.parametrize("spec", ["python", "auto,go=python"])
-    def test_every_language_runs_on_python_in_this_build(
-        self, tmp_path: Path, make_updater: Callable[..., GraphUpdater], spec: str
-    ) -> None:
-        updater = make_updater(tmp_path, index_engine=parse_index_engine(spec))
-
-        assert dict(updater.engines) == dict.fromkeys(L, E.PYTHON)
-        assert updater.rust_languages == frozenset()
+        assert reads == [parse_index_engine("java=rust")]
+        assert resolves == [parse_index_engine("java=rust")]
+        assert updater.engines[L.JAVA] == E.RUST
+        assert updater.rust_languages == frozenset({L.GO, L.JAVA})
 
     @pytest.mark.usefixtures("no_engine_preview")
     @pytest.mark.parametrize(
-        "spec", ["auto", "rust", "go=rust", "rust,c=python,cpp=python"]
+        "spec",
+        [
+            "auto",
+            "rust",
+            "go=rust",
+            "rust,c=python,cpp=python",
+            "python",
+            "auto,go=python",
+        ],
     )
-    def test_go_alone_runs_on_rust_where_asked_in_this_build(
+    def test_go_alone_runs_on_rust_whatever_is_asked_in_this_build(
         self, tmp_path: Path, make_updater: Callable[..., GraphUpdater], spec: str
     ) -> None:
-        # The engine lists Go since phase 3's step 10, and nothing else yet;
-        # `auto` puts Go there since step 12.
+        # The engine lists Go and nothing else yet, and Python no longer
+        # indexes Go.
         updater = make_updater(tmp_path, index_engine=parse_index_engine(spec))
 
         assert dict(updater.engines) == {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
@@ -605,12 +605,11 @@ def test_every_selection_gives_the_same_ingestor_calls(
 
     for setting_value, spec in _selections(language):
         calls = index(setting_value, spec)
-        if language == L.GO or language in cs.JS_TS_LANGUAGES:
-            # Go's definition rows come from the engine at stage 6 when Go is
-            # on Rust, where pass 2 wrote them file by file; the same calls,
-            # in another order (docs/reports/PHASE3_GO.md, section 3, "The
-            # rows": the store is what is compared). So do JS/TS's under the
-            # family's preview (PHASE4_JSTS.md, step 4b).
+        if language in cs.JS_TS_LANGUAGES:
+            # The engine writes a definition's rows at stage 6, where pass 2
+            # wrote them file by file: the same calls, in another order
+            # (docs/reports/PHASE4_JSTS.md, step 4b: the store is what is
+            # compared).
             assert _call_counts(calls) == _call_counts(today), (setting_value, spec)
         else:
             assert calls == today, (setting_value, spec)
@@ -835,17 +834,18 @@ class TestReplica:
         assert original.handoff_dir == tmp_path / "original-handoffs"
 
     def test_it_runs_on_the_selection_it_is_given(
-        self, original: GraphUpdater, tmp_path: Path, go_on_rust: None
+        self, original: GraphUpdater, tmp_path: Path, java_on_rust: None
     ) -> None:
         replica = original.replica(
             _MockIngestor(),
             state_dir=tmp_path / "replica-state",
-            index_engine=parse_index_engine("python"),
+            index_engine=parse_index_engine("python,java=rust"),
         )
 
-        assert replica.index_engine == parse_index_engine("python")
-        assert replica.rust_languages == frozenset()
+        assert replica.index_engine == parse_index_engine("python,java=rust")
+        assert replica.rust_languages == frozenset({L.GO, L.JAVA})
         assert original.index_engine == parse_index_engine("python,go=rust")
+        assert original.rust_languages == frozenset({L.GO})
 
     def test_it_does_not_read_the_setting(
         self,

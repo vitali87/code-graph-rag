@@ -307,8 +307,8 @@ class TestTheRunTakesTheEnginesFacts:
         _with_capture(monkeypatch, resolve_capture(groups))
         repo = _repo(tmp_path / "repo", _MIXED)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
             fresh = recorder.last(rust.held)
             assert written.last(rust.held) == [
                 "b/b.ts",
@@ -374,9 +374,9 @@ class TestTheRunTakesTheEnginesFacts:
             },
         )
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
             rust = Synced(
-                repo, tmp_path / "rust", f"{L.GO}=rust,{_SELECTION}", held_open
+                repo, tmp_path / "rust", held_open, spec=f"{L.GO}=rust,{_SELECTION}"
             )
 
             found = recorder.last(rust.held)
@@ -414,7 +414,7 @@ class TestTheRunTakesTheEnginesFacts:
         monkeypatch.setattr(go_engine.GoFactsGate, "holding", holding)
         _with_capture(monkeypatch, _MEMBERS)
         repo = _repo(tmp_path / "repo", _MIXED)
-        rust = Synced(repo, tmp_path / "rust", _SELECTION)
+        rust = Synced(repo, tmp_path / "rust", spec=_SELECTION)
 
         pythons = Pending([], [], [], [])
         for batch in held:
@@ -461,7 +461,7 @@ class TestTheRunTakesTheEnginesFacts:
         with ExitStack() as held_open:
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_js_ts_on_the_engine", edited_first)
-                rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+                rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
             assert written.last(rust.held) == []
             found = _js_ts_only(recorder.last(rust.held))
             assert [fact.qualified_name for fact in found.type_facts] == [
@@ -476,7 +476,7 @@ class TestTheRunTakesTheEnginesFacts:
             rust.run()
 
             assert written.last(rust.held) == ["p/a.ts"]
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
             _assert_same(python.graph, rust.graph, "graph")
             assert any(f'"{_PROJECT}.p.a.g.0"' in line for line in rust.graph)
 
@@ -515,8 +515,8 @@ class TestTheRunTakesTheEnginesFacts:
 
         monkeypatch.setattr(GraphUpdater, "_read_js_ts_on_the_engine", made_first)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
 
             assert written.last(rust.held) == ["a/use.js", "a/util/index.js"]
             found = _js_ts_only(recorder.last(rust.held))
@@ -549,8 +549,8 @@ class TestTheRunTakesTheEnginesFacts:
         monkeypatch.setattr(js_ts_engine, "engine_members", one_more)
         repo = _repo(tmp_path / "repo", _MIXED)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
 
             assert written.last(rust.held) == []
             _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))

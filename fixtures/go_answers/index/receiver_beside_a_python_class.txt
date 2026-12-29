@@ -1,0 +1,24 @@
+# cgr handoff index.txt 3
+definition	demo.a.T	{"label":"Class"}
+definition	demo.z.T	{"label":"Class"}
+definition	demo.z.T.M	{"label":"Method"}
+go_method	demo.z.T.M	{"file":"m.go","package":".:m","params":[],"results":[]}
+go_package	demo.m	{"clause":"m"}
+go_package	demo.z	{"clause":"m"}
+module	demo.a	{"language":"python","path":"a.py"}
+module	demo.m	{"language":"go","path":"m.go"}
+module	demo.z	{"language":"go","path":"z.go"}
+simple_name	M	["demo.z.T.M"]
+simple_name	T	["demo.a.T","demo.z.T"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.m"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.z"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.T"	{}
+E	DEFINES	Module	"demo.z"	Class	"demo.z.T"	{}
+E	DEFINES_METHOD	Class	"demo.z.T"	Method	"demo.z.T.M"	{}
+N	Class	"demo.a.T"	{"absolute_path":"<root>/a.py","anchor_hash":"ah1:7e9213a368ef6ad1917d98e8838bed571e8b84e1de278bd9eec931c8bd72a886","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"T","path":"a.py","start_col":0,"start_line":1}
+N	Class	"demo.z.T"	{"absolute_path":"<root>/z.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T","path":"z.go","start_col":5,"start_line":3}
+N	Method	"demo.z.T.M"	{"absolute_path":"<root>/m.go","anchor_hash":"ah1:58620c05bae4736bfd2bf96dfaf6caaaccb1aa03b694827f377c24b9cb721f5d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":3,"param_types":[],"path":"m.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.py","flow_covered":true,"interface_fingerprint":"4bb463561795c598191ded87ddbc84006c27eb3615c33c86bb3ebff46fdbf772","name":"a.py","path":"a.py","unresolved_references":[]}
+N	Module	"demo.m"	{"absolute_path":"<root>/m.go","flow_covered":true,"go_package":"m","name":"m.go","path":"m.go","unresolved_references":[]}
+N	Module	"demo.z"	{"absolute_path":"<root>/z.go","flow_covered":true,"go_package":"m","name":"z.go","path":"z.go","unresolved_references":[]}

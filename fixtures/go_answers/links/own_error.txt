@@ -1,0 +1,101 @@
+# cgr handoff index.txt 3
+definition	demo.p.e.Box	{"label":"Class"}
+definition	demo.p.e.Box.Size	{"label":"Method"}
+definition	demo.p.e.Broken	{"label":"Class"}
+definition	demo.p.e.Broken.Code	{"label":"Method"}
+definition	demo.p.e.Broken.Fail	{"label":"Method"}
+definition	demo.p.e.Failure	{"label":"Class"}
+definition	demo.p.e.Failure.Code	{"label":"Method"}
+definition	demo.p.e.Failure.Error	{"label":"Method"}
+definition	demo.p.e.Fault	{"label":"Interface"}
+definition	demo.p.e.Fault.Code	{"label":"Method"}
+definition	demo.p.e.Sized	{"label":"Interface"}
+definition	demo.p.e.Sized.Size	{"label":"Method"}
+definition	demo.p.e.error	{"label":"Interface"}
+definition	demo.p.e.error.Fail	{"label":"Method"}
+definition	demo.p.e.int	{"label":"Type"}
+definition	demo.p.e_test.any	{"label":"Interface"}
+definition	demo.p.e_test.any.Probe	{"label":"Method"}
+go_implements	demo.p.e.Box	{"builds":"<always>","interface":"demo.p.e.Sized","source":"guessed"}
+go_implements	demo.p.e.Broken	{"builds":"<always>","interface":"demo.p.e.Fault","source":"guessed"}
+go_implements	demo.p.e.Broken	{"builds":"<always>","interface":"demo.p.e.error","source":"guessed"}
+go_interface	demo.p.e.Fault	{"embeds":["error"],"file":"p/e.go","package":"p:p"}
+go_interface	demo.p.e.Sized	{"embeds":[],"file":"p/e.go","package":"p:p"}
+go_interface	demo.p.e.error	{"embeds":[],"file":"p/e.go","package":"p:p"}
+go_interface	demo.p.e_test.any	{"embeds":[],"file":"p/e_test.go","package":"p:p"}
+go_method	demo.p.e.Box.Size	{"file":"p/e.go","package":"p:p","params":[],"results":["string"]}
+go_method	demo.p.e.Broken.Code	{"file":"p/e.go","package":"p:p","params":[],"results":["int"]}
+go_method	demo.p.e.Broken.Fail	{"file":"p/e.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e.Failure.Code	{"file":"p/e.go","package":"p:p","params":[],"results":["int"]}
+go_method	demo.p.e.Failure.Error	{"file":"p/e.go","package":"p:p","params":[],"results":["string"]}
+go_method	demo.p.e.Fault.Code	{"file":"p/e.go","package":"p:p","params":[],"results":["int"]}
+go_method	demo.p.e.Sized.Size	{"file":"p/e.go","package":"p:p","params":[],"results":["int"]}
+go_method	demo.p.e.error.Fail	{"file":"p/e.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.e_test.any.Probe	{"file":"p/e_test.go","package":"p:p","params":[],"results":[]}
+go_package	demo.p.e	{"clause":"p"}
+go_package	demo.p.e_test	{"clause":"p"}
+inherits	demo.p.e.Fault	["demo.p.e.error"]
+module	demo.p.e	{"language":"go","path":"p/e.go"}
+module	demo.p.e_test	{"language":"go","path":"p/e_test.go"}
+simple_name	Box	["demo.p.e.Box"]
+simple_name	Broken	["demo.p.e.Broken"]
+simple_name	Code	["demo.p.e.Broken.Code","demo.p.e.Failure.Code","demo.p.e.Fault.Code"]
+simple_name	Error	["demo.p.e.Failure.Error"]
+simple_name	Fail	["demo.p.e.Broken.Fail","demo.p.e.error.Fail"]
+simple_name	Failure	["demo.p.e.Failure"]
+simple_name	Fault	["demo.p.e.Fault"]
+simple_name	Probe	["demo.p.e_test.any.Probe"]
+simple_name	Size	["demo.p.e.Box.Size","demo.p.e.Sized.Size"]
+simple_name	Sized	["demo.p.e.Sized"]
+simple_name	any	["demo.p.e_test.any"]
+simple_name	error	["demo.p.e.error"]
+simple_name	int	["demo.p.e.int"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.e_test"	{}
+E	DEFINES	Module	"demo.p.e"	Class	"demo.p.e.Box"	{}
+E	DEFINES	Module	"demo.p.e"	Class	"demo.p.e.Broken"	{}
+E	DEFINES	Module	"demo.p.e"	Class	"demo.p.e.Failure"	{}
+E	DEFINES	Module	"demo.p.e"	Interface	"demo.p.e.Fault"	{}
+E	DEFINES	Module	"demo.p.e"	Interface	"demo.p.e.Sized"	{}
+E	DEFINES	Module	"demo.p.e"	Interface	"demo.p.e.error"	{}
+E	DEFINES	Module	"demo.p.e"	Type	"demo.p.e.int"	{}
+E	DEFINES	Module	"demo.p.e_test"	Interface	"demo.p.e_test.any"	{}
+E	DEFINES_METHOD	Class	"demo.p.e.Box"	Method	"demo.p.e.Box.Size"	{}
+E	DEFINES_METHOD	Class	"demo.p.e.Broken"	Method	"demo.p.e.Broken.Code"	{}
+E	DEFINES_METHOD	Class	"demo.p.e.Broken"	Method	"demo.p.e.Broken.Fail"	{}
+E	DEFINES_METHOD	Class	"demo.p.e.Failure"	Method	"demo.p.e.Failure.Code"	{}
+E	DEFINES_METHOD	Class	"demo.p.e.Failure"	Method	"demo.p.e.Failure.Error"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e.Fault"	Method	"demo.p.e.Fault.Code"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e.Sized"	Method	"demo.p.e.Sized.Size"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e.error"	Method	"demo.p.e.error.Fail"	{}
+E	DEFINES_METHOD	Interface	"demo.p.e_test.any"	Method	"demo.p.e_test.any.Probe"	{}
+E	IMPLEMENTS	Class	"demo.p.e.Box"	Interface	"demo.p.e.Sized"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.e.Broken"	Interface	"demo.p.e.Fault"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.e.Broken"	Interface	"demo.p.e.error"	{"resolution":"heuristic"}
+E	INHERITS	Interface	"demo.p.e.Fault"	Interface	"demo.p.e.error"	{"base_index":0}
+E	OVERRIDES	Method	"demo.p.e.Box.Size"	Method	"demo.p.e.Sized.Size"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.e.Broken.Code"	Method	"demo.p.e.Fault.Code"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.e.Broken.Fail"	Method	"demo.p.e.error.Fail"	{"resolution":"heuristic"}
+E	RETURNS	Method	"demo.p.e.Broken.Code"	Type	"demo.p.e.int"	{"col":21,"end_col":24,"end_line":20,"line":20}
+E	RETURNS	Method	"demo.p.e.Failure.Code"	Type	"demo.p.e.int"	{"col":22,"end_col":25,"end_line":15,"line":15}
+E	RETURNS	Method	"demo.p.e.Fault.Code"	Type	"demo.p.e.int"	{"col":8,"end_col":11,"end_line":9,"line":9}
+E	RETURNS	Method	"demo.p.e.Sized.Size"	Type	"demo.p.e.int"	{"col":29,"end_col":32,"end_line":24,"line":24}
+N	Class	"demo.p.e.Box"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:aebb93d9137bacb4bada95884717e64b37b044aa9597ec61754258b26fd1d54d","decorators":[],"end_line":26,"is_exported":true,"modifiers":[],"name":"Box","path":"p/e.go","start_col":5,"start_line":26}
+N	Class	"demo.p.e.Broken"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:e5494d99edc1c3f361e570b722d966c825943990d5547a7dbb14b12db92ca492","decorators":[],"end_line":17,"is_exported":true,"modifiers":[],"name":"Broken","path":"p/e.go","start_col":5,"start_line":17}
+N	Class	"demo.p.e.Failure"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:709e7b5d0533d0fd0a9d19d5f5cf9818cf515c1fb1a7cd0375b1e2e462bf95ab","decorators":[],"end_line":12,"is_exported":true,"modifiers":[],"name":"Failure","path":"p/e.go","start_col":5,"start_line":12}
+N	Interface	"demo.p.e.Fault"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:114d3a89c1c542151d5d6e21c2037e3975703a8916ef8f0b5f9951ece3912507","decorators":[],"embeds":["error"],"end_line":10,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Fault","path":"p/e.go","start_col":5,"start_line":7}
+N	Interface	"demo.p.e.Sized"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:b8c5525fda71937faca80eb7a4d334a947e9a8882600984a988240467483ccf6","decorators":[],"embeds":[],"end_line":24,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Sized","path":"p/e.go","start_col":5,"start_line":24}
+N	Interface	"demo.p.e.error"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:12d45390de3799d4ba952df847b16b2b91402461a7bd381d1ce211fcaef6f624","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":false,"modifiers":[],"name":"error","path":"p/e.go","start_col":5,"start_line":3}
+N	Interface	"demo.p.e_test.any"	{"absolute_path":"<root>/p/e_test.go","anchor_hash":"ah1:98976d765f73456a44ceb8bf1a1d2f64a829bfefcd7a8f9dcf99d37dd0d02358","decorators":[],"embeds":[],"end_line":3,"implementers_unknown":"","is_exported":false,"modifiers":[],"name":"any","path":"p/e_test.go","start_col":5,"start_line":3}
+N	Method	"demo.p.e.Box.Size"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:bdc9504f18298fdcf933931bbc0ad62282d46a4abc30f884ee63aef39eb2c6c4","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":28,"is_exported":true,"modifiers":[],"name":"Size","name_start_col":11,"name_start_line":28,"param_types":[],"path":"p/e.go","positional_params":[],"return_type":"string","start_col":0,"start_line":28}
+N	Method	"demo.p.e.Broken.Code"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:c56818cb8fbc34d591a024c7cd841c88217bffc6bdde5eee717d2d7f5be242ac","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":20,"is_exported":true,"modifiers":[],"name":"Code","name_start_col":14,"name_start_line":20,"param_types":[],"path":"p/e.go","positional_params":[],"return_type":"int","start_col":0,"start_line":20}
+N	Method	"demo.p.e.Broken.Fail"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:2706b7498bbff6573bf8dca752d9efd10bdf30eec81711c7796a53baf2bdd8b2","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":19,"is_exported":true,"modifiers":[],"name":"Fail","name_start_col":14,"name_start_line":19,"param_types":[],"path":"p/e.go","positional_params":[],"start_col":0,"start_line":19}
+N	Method	"demo.p.e.Failure.Code"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:30ce2ba1b1b684368480c3953b491b4b13a5f8c6ef6cab9175045528cec41f48","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"Code","name_start_col":15,"name_start_line":15,"param_types":[],"path":"p/e.go","positional_params":[],"return_type":"int","start_col":0,"start_line":15}
+N	Method	"demo.p.e.Failure.Error"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:513a343cc1b8ff340055f7136d73c301b7dc797b6c0c80c66b86b91f793d825c","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":14,"is_exported":true,"modifiers":[],"name":"Error","name_start_col":15,"name_start_line":14,"param_types":[],"path":"p/e.go","positional_params":[],"return_type":"string","start_col":0,"start_line":14}
+N	Method	"demo.p.e.Fault.Code"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:eb13daa2bf152f5a8759a5aae8bb9beeb773e963d2fb3a329697dd01c41f5c15","chain_return_type":"int","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Code","name_start_col":1,"name_start_line":9,"param_types":[],"path":"p/e.go","positional_params":[],"return_type":"int","start_col":1,"start_line":9}
+N	Method	"demo.p.e.Sized.Size"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:982bf68fbb165f1c8e855a15281df8862999354f2fdb06ade6711f93aaab5c1b","chain_return_type":"int","decorators":[],"end_line":24,"is_exported":true,"modifiers":[],"name":"Size","name_start_col":22,"name_start_line":24,"param_types":[],"path":"p/e.go","positional_params":[],"return_type":"int","start_col":22,"start_line":24}
+N	Method	"demo.p.e.error.Fail"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:f8055691d4ff5b8119d1c245303e8f8f552453f3ef9014a5a6a3a0006d69fc3d","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Fail","name_start_col":1,"name_start_line":4,"param_types":[],"path":"p/e.go","positional_params":[],"start_col":1,"start_line":4}
+N	Method	"demo.p.e_test.any.Probe"	{"absolute_path":"<root>/p/e_test.go","anchor_hash":"ah1:2d4f475addfbfeb880ef4be5da0eaee522e65c3f74145675449980c703214ba0","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Probe","name_start_col":20,"name_start_line":3,"param_types":[],"path":"p/e_test.go","positional_params":[],"start_col":20,"start_line":3}
+N	Module	"demo.p.e"	{"absolute_path":"<root>/p/e.go","flow_covered":true,"go_package":"p","name":"e.go","path":"p/e.go","unresolved_references":[]}
+N	Module	"demo.p.e_test"	{"absolute_path":"<root>/p/e_test.go","flow_covered":true,"go_package":"p","name":"e_test.go","path":"p/e_test.go","unresolved_references":[]}
+N	Type	"demo.p.e.int"	{"absolute_path":"<root>/p/e.go","anchor_hash":"ah1:fd7dc26760d88f12861d7b0ad190f6c64c977d5b17cc619d77f10b5fe61d4fd9","decorators":[],"end_line":22,"is_exported":false,"modifiers":[],"name":"int","path":"p/e.go","start_col":5,"start_line":22}

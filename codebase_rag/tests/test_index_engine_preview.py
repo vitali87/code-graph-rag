@@ -1,13 +1,13 @@
 """`index_engine.PREVIEW`: a language on the Rust engine while its port is
 under way.
 
-docs/reports/PHASE3_GO.md, section 10 (step 2). Until Go joins the languages
-the build lists, the engine runs only where a preview names Go. The preview
+docs/reports/PHASE3_GO.md, section 10 (step 2). Until a language joins the
+ones the build lists, the engine runs it only where a preview names it, as it
+does JavaScript and TypeScript now (docs/reports/PHASE4_JSTS.md). The preview
 is a module flag, not a setting: the test plugin's `--engine-preview` and the
 scripts' `--preview` set it in their own process. Without one, every run is
 today's; with one, a selection asking for a previewed language on Rust puts
-it there. Go's definitions are then the engine's (go_engine.py), and while
-Python's passes still write its rows the graph is the same.
+it there.
 """
 
 from __future__ import annotations
@@ -44,10 +44,26 @@ from codebase_rag.tests.test_graph_updater_index_engine import (
 
 L = cs.SupportedLanguage
 E = cs.IndexEngine
-_WARNED = (
-    "CGR_INDEX_ENGINE asks for go on Rust, which this build cannot index it "
-    "on; go indexes on Python"
+# Go runs on Rust alone, whatever a build lists or a selection asks.
+_GO_ALONE = {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
+_FAMILY_ON_RUST = ",".join(
+    f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
 )
+_PREVIEWED = {**_GO_ALONE, **dict.fromkeys(cs.JS_TS_LANGUAGES, E.RUST)}
+
+
+def _warned(language: L) -> str:
+    return (
+        f"CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
+        f"index it on; {language} indexes on Python"
+    )
+
+
+@pytest.fixture
+def js_ts_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """JavaScript and TypeScript on the Rust engine wherever it is asked for,
+    as `--engine-preview javascript,typescript,tsx` puts them."""
+    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
 
 # A fresh interpreter's preview and the languages its build lists.
@@ -100,31 +116,30 @@ class TestThePreview:
     def test_without_one_the_build_lists_nothing(self) -> None:
         assert rust_engine_languages() == frozenset()
 
-    def test_it_is_what_the_build_lists(self, go_previewed: None) -> None:
-        assert rust_engine_languages() == frozenset({L.GO})
+    def test_it_is_what_the_build_lists(self, js_ts_previewed: None) -> None:
+        assert rust_engine_languages() == cs.JS_TS_LANGUAGES
 
     def test_a_previewed_language_runs_on_rust_where_asked(
-        self, go_previewed: None, warnings: list[str]
+        self, js_ts_previewed: None, warnings: list[str]
     ) -> None:
-        named = resolve_index_engines(parse_index_engine("python,go=rust"))
+        named = resolve_index_engines(parse_index_engine(f"python,{_FAMILY_ON_RUST}"))
         everything = resolve_index_engines(parse_index_engine("rust"))
         default = resolve_index_engines(parse_index_engine("auto"))
 
-        assert named == {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
+        assert named == _PREVIEWED
         assert everything == named
-        # A preview moves no default: Go's is Rust's since step 12, and every
-        # other language's is still Python's.
-        assert default == named
+        # A preview moves no default.
+        assert default == _GO_ALONE
         assert warnings == []
 
     @pytest.mark.usefixtures("no_engine_preview")
-    def test_without_it_go_on_rust_is_warned_about_and_runs_on_python(
+    def test_without_it_a_language_on_rust_is_warned_about_and_runs_on_python(
         self, warnings: list[str]
     ) -> None:
-        engines = resolve_index_engines(parse_index_engine("go=rust"))
+        engines = resolve_index_engines(parse_index_engine(_FAMILY_ON_RUST))
 
-        assert engines == dict.fromkeys(L, E.PYTHON)
-        assert warnings == [_WARNED]
+        assert engines == _GO_ALONE
+        assert sorted(warnings) == sorted(map(_warned, cs.JS_TS_LANGUAGES))
 
 
 class TestTheValue:
@@ -182,9 +197,9 @@ class TestWhatASelectionAsksFor:
         }
 
     def test_rust_is_asked_for_whether_or_not_the_build_has_it(self) -> None:
-        asked = asked_index_engines(parse_index_engine("python,go=rust"))
+        asked = asked_index_engines(parse_index_engine("python,java=rust"))
 
-        assert asked == {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
+        assert asked == {**_GO_ALONE, L.JAVA: E.RUST}
         assert list(asked) == list(L)
 
 
@@ -206,27 +221,27 @@ def _index(repo: Path, state: Path, spec: str) -> tuple[GraphUpdater, list]:
 
 @pytest.mark.usefixtures("no_engine_preview", "engine_lists_nothing")
 class TestAnIndexOnThePreview:
-    def test_go_is_on_rust_and_indexed_as_python_indexes_it(
+    def test_a_language_is_on_rust_and_indexed_as_python_indexes_it(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         fingerprint_inputs_once_per_session: None,
     ) -> None:
-        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-        repo = _write(tmp_path / "repo", LANGUAGE_FIXTURES[L.GO])
+        monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.TREESITTER)
+        repo = _write(tmp_path / "repo", LANGUAGE_FIXTURES[L.JS])
         python, python_calls = _index(repo, tmp_path / "state-python", "python")
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
+        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
         previewed, previewed_calls = _index(
-            repo, tmp_path / "state-go-previewed", "go=rust"
+            repo, tmp_path / "state-previewed", _FAMILY_ON_RUST
         )
 
-        assert python.rust_languages == frozenset()
-        assert previewed.rust_languages == frozenset({L.GO})
-        # The engine's index of Go's definitions is what the run's later
-        # passes read, and the engine writes Go's definition rows at stage 6,
-        # where pass 2 wrote them file by file: the same calls, in another
-        # order, so the same graph.
+        assert python.rust_languages == frozenset({L.GO})
+        assert previewed.rust_languages == cs.JS_TS_LANGUAGES | {L.GO}
+        # The engine's index of the definitions is what the run's later passes
+        # read, and the engine writes their rows at stage 6, where pass 2
+        # wrote them file by file: the same calls, in another order, so the
+        # same graph.
         assert _call_counts(previewed_calls) == _call_counts(python_calls)
 
     def test_an_updater_resolves_its_selection_once(
@@ -237,14 +252,14 @@ class TestAnIndexOnThePreview:
         parsers, queries = load_parsers()
         updater = GraphUpdater(
             ingestor=MagicMock(),
-            repo_path=_write(tmp_path / "repo", LANGUAGE_FIXTURES[L.GO]),
+            repo_path=_write(tmp_path / "repo", LANGUAGE_FIXTURES[L.JS]),
             parsers=parsers,
             queries=queries,
             skip_embeddings=True,
             state_dir=tmp_path / "state",
-            index_engine=parse_index_engine("go=rust"),
+            index_engine=parse_index_engine(_FAMILY_ON_RUST),
         )
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
+        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
-        assert updater.rust_languages == frozenset()
-        assert updater.engines[L.GO] == E.PYTHON
+        assert updater.rust_languages == frozenset({L.GO})
+        assert updater.engines[L.JS] == E.PYTHON

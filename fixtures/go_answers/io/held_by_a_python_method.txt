@@ -1,0 +1,53 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util	{"label":"Class"}
+definition	demo.Core.Util.Helper	{"label":"Method"}
+definition	demo.Core.Util.Helper@5	{"label":"Function"}
+definition	demo.Core.Util.Use	{"label":"Function"}
+definition	demo.Core.x.Other	{"label":"Function"}
+go_package	demo.Core.Util	{"clause":"util"}
+go_package	demo.Core.x	{"clause":"util"}
+imports	demo.Core.Util	{"os":"os"}
+imports	demo.Core.x	{"os":"os"}
+module	demo.Core	{"language":"python","path":"Core.py"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+module	demo.Core.x	{"language":"go","path":"Core/x.go"}
+simple_name	Helper	["demo.Core.Util.Helper","demo.Core.Util.Helper@5"]
+simple_name	Helper@5	["demo.Core.Util.Helper@5"]
+simple_name	Other	["demo.Core.x.Other"]
+simple_name	Use	["demo.Core.Util.Use"]
+simple_name	Util	["demo.Core.Util"]
+E	CALLS	Function	"demo.Core.Util.Use"	Function	"demo.Core.Util.Helper@5"	{"arg_count":1,"col":1,"end_col":23,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact","spread_args":true}
+E	CALLS	Function	"demo.Core.x.Other"	Function	"demo.Core.Util.Helper@5"	{"arg_count":1,"col":1,"end_col":23,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact","spread_args":true}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Class	"demo.Core.Util"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Helper@5"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Use"	{}
+E	DEFINES	Module	"demo.Core.x"	Function	"demo.Core.x.Other"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util"	Method	"demo.Core.Util.Helper"	{}
+E	FLOWS_TO	Function	"demo.Core.Util.Use"	Function	"demo.Core.Util.Helper@5"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Function	"demo.Core.x.Other"	Function	"demo.Core.Util.Helper@5"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::A"	Resource	"resource::FILE::held.txt"	{"kind":"resource","scope":"demo.Core.Util.Use","through":["demo.Core.Util.Helper@5"]}
+E	FLOWS_TO	Resource	"resource::ENV::B"	Resource	"resource::FILE::held.txt"	{"kind":"resource","scope":"demo.Core.x.Other","through":["demo.Core.Util.Helper@5"]}
+E	HAS_PARAMETER	Function	"demo.Core.Util.Helper@5"	Parameter	"demo.Core.Util.Helper@5.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.Core.Util.Helper"	Parameter	"demo.Core.Util.Helper.0"	{"index":0}
+E	IMPORTS	Module	"demo.Core.Util"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	IMPORTS	Module	"demo.Core.x"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	READS_FROM	Function	"demo.Core.Util.Use"	Resource	"resource::ENV::A"	{}
+E	READS_FROM	Function	"demo.Core.x.Other"	Resource	"resource::ENV::B"	{}
+E	WRITES_TO	Function	"demo.Core.Util.Helper@5"	Resource	"resource::FILE::held.txt"	{}
+N	Class	"demo.Core.Util"	{"absolute_path":"<root>/Core.py","anchor_hash":"ah1:8b89bebfd9e0b274f8850180cc5dffefddca189f8cae961eed08c6df91aad0ac","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Util","path":"Core.py","start_col":0,"start_line":1}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Function	"demo.Core.Util.Helper@5"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:f0b35e047e2897c5cb4fbfcf1e1661ec7bbceacede8333701fcdf6c9e278d522","ast_branch_fingerprints":["31faab18b4f1caa0","77606332685500c3"],"ast_fingerprint":"f41c2d933fc9f1db","ast_fingerprint_nodes":14,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["func"],"name":"Helper","name_start_col":5,"name_start_line":5,"param_types":["string"],"path":"Core/Util.go","positional_params":["s"],"start_col":0,"start_line":5}
+N	Function	"demo.Core.Util.Use"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:acf71063524a6fc80af5842e545b364cd1f7177d2a1205c11cbde0dd874e93fa","ast_branch_fingerprints":["6dba92cbc501ca00","ca207497d84fd5a6"],"ast_fingerprint":"61eb8921f6b288f6","ast_fingerprint_nodes":12,"decorators":[],"end_line":11,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":9,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":0,"start_line":9}
+N	Function	"demo.Core.x.Other"	{"absolute_path":"<root>/Core/x.go","anchor_hash":"ah1:e533963ae374c380a451874e3235eff3fab30bfae99126a07d40d3a19fea3df1","ast_branch_fingerprints":["6dba92cbc501ca00","ca207497d84fd5a6"],"ast_fingerprint":"61eb8921f6b288f6","ast_fingerprint_nodes":12,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["func"],"name":"Other","name_start_col":5,"name_start_line":5,"param_types":[],"path":"Core/x.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.Core.Util.Helper"	{"absolute_path":"<root>/Core.py","anchor_hash":"ah1:debfe6fb5a234dc324abbc1d50b8f340395c810ad55c55b0c84aa2f05887c026","ast_branch_fingerprints":[],"ast_fingerprint":"7d6099200e1c9903","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Helper","name_start_col":8,"name_start_line":2,"param_types":["",""],"path":"Core.py","positional_params":["self","s"],"start_col":4,"start_line":2}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.py","flow_covered":true,"interface_fingerprint":"81bf71bfcd5bfe572f4c465482cbfa4d2a036a559cd99349eedff0ca46801601","name":"Core.py","path":"Core.py","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":["Getenv","WriteFile"]}
+N	Module	"demo.Core.x"	{"absolute_path":"<root>/Core/x.go","flow_covered":true,"go_package":"util","name":"x.go","path":"Core/x.go","unresolved_references":["Getenv"]}
+N	Parameter	"demo.Core.Util.Helper.0"	{"absolute_path":"<root>/Core.py","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"Core.py","start_col":21,"start_line":2}
+N	Parameter	"demo.Core.Util.Helper@5.0"	{"absolute_path":"<root>/Core/Util.go","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"Core/Util.go","start_col":12,"start_line":5,"type_name":"string"}
+N	Resource	"resource::ENV::A"	{"kind":"ENV","name":"A"}
+N	Resource	"resource::ENV::B"	{"kind":"ENV","name":"B"}
+N	Resource	"resource::FILE::held.txt"	{"kind":"FILE","name":"held.txt"}

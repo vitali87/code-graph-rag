@@ -573,17 +573,15 @@ def _shared_go_helper_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture
 def one_go_helper_per_session(
-    _shared_go_helper_cache: Path, monkeypatch: pytest.MonkeyPatch
+    _shared_go_helper_cache: Path,
 ) -> Path:
     """The go/types helper built once per test session, shared by every xdist
     worker (its build takes a lock), for the tests that use it: each test's
     fresh CGR_HOME (above) made each one rebuild it, a `go env`, a `go build`
     and a link apiece, slowest on Windows. Tests of the helper's own build
     and cache keep their isolation by not using this."""
-    from codebase_rag.parsers.go_frontend import frontend
     from codebase_rag.tests.fake_go_toolchain import share_go_helper_cache
 
-    monkeypatch.setattr(frontend, "_cache_dir", lambda: _shared_go_helper_cache)
     share_go_helper_cache(_shared_go_helper_cache)
     return _shared_go_helper_cache
 
@@ -606,10 +604,11 @@ def no_engine_preview(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def engine_lists_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A build whose engine indexes no language (`Engine.languages()` empty),
+    """A build whose engine lists no language (`Engine.languages()` empty),
     as every build was before phase 3's step 10 listed Go: for a test of
-    what cgr does with a language the Rust engine cannot index, which every
-    language but Go still is."""
+    what cgr does with a language the Rust engine cannot index, as every
+    language but Go still is. Go itself runs on the engine under it too: it
+    has no Python code to run on."""
     from codebase_rag import engine_frame
 
     monkeypatch.setattr(engine_frame, "engine_languages", frozenset)
@@ -1374,15 +1373,6 @@ def mgclient_in_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
-
-
-@pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    from codebase_rag import index_engine
-
-    monkeypatch.setattr(
-        index_engine, "PREVIEW", frozenset({rag_cs.SupportedLanguage.GO})
-    )
 
 
 @pytest.fixture

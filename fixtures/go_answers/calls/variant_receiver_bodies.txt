@@ -1,0 +1,39 @@
+# cgr handoff index.txt 3
+definition	demo.p.t.T	{"label":"Class"}
+definition	demo.p.t.T.M	{"label":"Method"}
+definition	demo.p.t.T.M@3	{"label":"Method"}
+definition	demo.p.t.a	{"label":"Function"}
+definition	demo.p.t.b	{"label":"Function"}
+go_build	p/m_linux.go	{"constraint":"linux"}
+go_build	p/m_windows.go	{"constraint":"windows"}
+go_method	demo.p.t.T.M	{"file":"p/m_linux.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.M@3	{"file":"p/m_windows.go","package":"p:p","params":[],"results":[]}
+go_package	demo.p.m_linux	{"clause":"p"}
+go_package	demo.p.m_windows	{"clause":"p"}
+go_package	demo.p.t	{"clause":"p"}
+module	demo.p.m_linux	{"language":"go","path":"p/m_linux.go"}
+module	demo.p.m_windows	{"language":"go","path":"p/m_windows.go"}
+module	demo.p.t	{"language":"go","path":"p/t.go"}
+simple_name	M	["demo.p.t.T.M","demo.p.t.T.M@3"]
+simple_name	M@3	["demo.p.t.T.M@3"]
+simple_name	T	["demo.p.t.T"]
+simple_name	a	["demo.p.t.a"]
+simple_name	b	["demo.p.t.b"]
+E	CALLS	Method	"demo.p.t.T.M"	Function	"demo.p.t.a"	{"arg_count":0,"col":1,"end_col":4,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Method	"demo.p.t.T.M@3"	Function	"demo.p.t.b"	{"arg_count":0,"col":1,"end_col":4,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.m_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.m_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.t"	{}
+E	DEFINES	Module	"demo.p.t"	Class	"demo.p.t.T"	{}
+E	DEFINES	Module	"demo.p.t"	Function	"demo.p.t.a"	{}
+E	DEFINES	Module	"demo.p.t"	Function	"demo.p.t.b"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.M"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.M@3"	{}
+N	Class	"demo.p.t.T"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T","path":"p/t.go","start_col":5,"start_line":3}
+N	Function	"demo.p.t.a"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:08d12d35d656612cb206dc468392d9cfc82a7e948a9d205444a8a648f023698b","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":["func"],"name":"a","name_start_col":5,"name_start_line":5,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.p.t.b"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:d48b16ec21202d90735f50aea124d180242f877e0d290d3d5e4e99ed04227224","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":["func"],"name":"b","name_start_col":5,"name_start_line":7,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":7}
+N	Method	"demo.p.t.T.M"	{"absolute_path":"<root>/p/m_linux.go","anchor_hash":"ah1:c7c070a44f5e285f6dc760bc0646d2aa82169c0f15df9d41ddb4a736d53045a5","ast_branch_fingerprints":["b9275f9464990985"],"ast_fingerprint":"d0d59cac2b82b638","ast_fingerprint_nodes":6,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":3,"param_types":[],"path":"p/m_linux.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.p.t.T.M@3"	{"absolute_path":"<root>/p/m_windows.go","anchor_hash":"ah1:bfcec90e30359f14d3e072070c8cdc2e7f51046ce4aea20368a1625d17f47850","ast_branch_fingerprints":["b9275f9464990985"],"ast_fingerprint":"d0d59cac2b82b638","ast_fingerprint_nodes":6,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":3,"param_types":[],"path":"p/m_windows.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.p.m_linux"	{"absolute_path":"<root>/p/m_linux.go","flow_covered":true,"go_package":"p","name":"m_linux.go","path":"p/m_linux.go","unresolved_references":[]}
+N	Module	"demo.p.m_windows"	{"absolute_path":"<root>/p/m_windows.go","flow_covered":true,"go_package":"p","name":"m_windows.go","path":"p/m_windows.go","unresolved_references":[]}
+N	Module	"demo.p.t"	{"absolute_path":"<root>/p/t.go","flow_covered":true,"go_package":"p","name":"t.go","path":"p/t.go","unresolved_references":[]}

@@ -19,8 +19,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
-from codebase_rag.go_type_checker import engine_go_run
-from codebase_rag.parsers.go_frontend.frontend import _parse_payload
+from codebase_rag.go_type_checker import engine_go_payload, engine_go_run
 from codebase_rag.tests.conftest import get_relationships, run_updater
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 
@@ -46,7 +45,7 @@ def _external(
 
 def _externals(entries: list[dict[str, object]]) -> set[str]:
     payload = json.dumps({"calls": [], "externals": entries, "implements": []})
-    facts = _parse_payload(payload, in_repo_modules=_LIBA)
+    facts, _events = engine_go_payload(payload.encode(), b"", _LIBA)
     assert facts is not None
     return {key[3] for key in facts.external_sites}
 

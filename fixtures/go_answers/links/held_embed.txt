@@ -1,0 +1,50 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util.File	{"label":"Class"}
+definition	demo.Core.Util.File.Close	{"label":"Method"}
+definition	demo.Core.Util.File.Read	{"label":"Method"}
+definition	demo.Core.Util.ReadCloser	{"label":"Interface"}
+definition	demo.Core.Util.ReadCloser.Close	{"label":"Method"}
+definition	demo.Core.Util.Reader	{"label":"Class"}
+definition	demo.Core.io.Reader	{"label":"Interface"}
+definition	demo.Core.io.Reader.Read	{"label":"Method"}
+go_implements	demo.Core.Util.File	{"builds":"<always>","interface":"demo.Core.io.Reader","source":"guessed"}
+go_interface	demo.Core.Util.ReadCloser	{"embeds":["Reader"],"file":"Core/Util.go","package":"Core:util"}
+go_interface	demo.Core.io.Reader	{"embeds":[],"file":"Core/io.go","package":"Core:util"}
+go_method	demo.Core.Util.File.Close	{"file":"Core/Util.go","package":"Core:util","params":[],"results":[]}
+go_method	demo.Core.Util.File.Read	{"file":"Core/Util.go","package":"Core:util","params":[],"results":[]}
+go_method	demo.Core.Util.ReadCloser.Close	{"file":"Core/Util.go","package":"Core:util","params":[],"results":[]}
+go_method	demo.Core.io.Reader.Read	{"file":"Core/io.go","package":"Core:util","params":[],"results":[]}
+go_package	demo.Core.Util	{"clause":"util"}
+go_package	demo.Core.io	{"clause":"util"}
+module	demo.Core	{"language":"c_sharp","path":"Core.cs"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+module	demo.Core.io	{"language":"go","path":"Core/io.go"}
+simple_name	Close	["demo.Core.Util.File.Close","demo.Core.Util.ReadCloser.Close"]
+simple_name	File	["demo.Core.Util.File"]
+simple_name	Read	["demo.Core.Util.File.Read","demo.Core.io.Reader.Read"]
+simple_name	ReadCloser	["demo.Core.Util.ReadCloser"]
+simple_name	Reader	["demo.Core.Util.Reader","demo.Core.io.Reader"]
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.io"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Class	"demo.Core.Util.Reader"	{}
+E	DEFINES	Module	"demo.Core.Util"	Class	"demo.Core.Util.File"	{}
+E	DEFINES	Module	"demo.Core.Util"	Interface	"demo.Core.Util.ReadCloser"	{}
+E	DEFINES	Module	"demo.Core.io"	Interface	"demo.Core.io.Reader"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util.File"	Method	"demo.Core.Util.File.Close"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util.File"	Method	"demo.Core.Util.File.Read"	{}
+E	DEFINES_METHOD	Interface	"demo.Core.Util.ReadCloser"	Method	"demo.Core.Util.ReadCloser.Close"	{}
+E	DEFINES_METHOD	Interface	"demo.Core.io.Reader"	Method	"demo.Core.io.Reader.Read"	{}
+E	IMPLEMENTS	Class	"demo.Core.Util.File"	Interface	"demo.Core.io.Reader"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.Core.Util.File.Read"	Method	"demo.Core.io.Reader.Read"	{"resolution":"heuristic"}
+N	Class	"demo.Core.Util.File"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:c9511bbc8c2a178819e1bcc59cf4a3918711dc3f0fda9f895e8807bbe8a24cee","decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"File","path":"Core/Util.go","start_col":5,"start_line":8}
+N	Class	"demo.Core.Util.Reader"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:55fd8a595017047333da01c3a24fe716a162971a1a58868fc6a5378c1eae3730","decorators":[],"end_line":2,"is_exported":true,"modifiers":["public"],"name":"Reader","namespace":"Util","path":"Core.cs","start_col":4,"start_line":2}
+N	Interface	"demo.Core.Util.ReadCloser"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:ea9e118cc7e8b1ef4d30af0d93832d340dfd22d7c29121645842bf726c42beb1","decorators":[],"embeds":["Reader"],"end_line":6,"implementers_unknown":"embeds","is_exported":true,"modifiers":[],"name":"ReadCloser","path":"Core/Util.go","start_col":5,"start_line":3}
+N	Interface	"demo.Core.io.Reader"	{"absolute_path":"<root>/Core/io.go","anchor_hash":"ah1:def3ae43a3729b7ecda746af873827705be5d43a78f48489d70f8ff37efc7bee","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Reader","path":"Core/io.go","start_col":5,"start_line":3}
+N	Method	"demo.Core.Util.File.Close"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:d0df0b615b2d11501f19bfa2355da7fabd581549fba79827f97d5f1832846a9f","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":12,"is_exported":true,"modifiers":[],"name":"Close","name_start_col":12,"name_start_line":12,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":0,"start_line":12}
+N	Method	"demo.Core.Util.File.Read"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:eefef1338402178c379a8f540fd122978ba7c5a1ffdb62692c58b2206627ab6b","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"Read","name_start_col":12,"name_start_line":10,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":0,"start_line":10}
+N	Method	"demo.Core.Util.ReadCloser.Close"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:129812961eda6d33e04c18939443b85a0dcf6dad94e72d0e8fd8d2aac3ae3f70","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Close","name_start_col":1,"name_start_line":5,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":1,"start_line":5}
+N	Method	"demo.Core.io.Reader.Read"	{"absolute_path":"<root>/Core/io.go","anchor_hash":"ah1:3171abb75a44a7484c2713d48df31ed4f4e282af0776d469aab3d31eae538916","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Read","name_start_col":1,"name_start_line":4,"param_types":[],"path":"Core/io.go","positional_params":[],"start_col":1,"start_line":4}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.cs","flow_covered":true,"name":"Core.cs","path":"Core.cs","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":[]}
+N	Module	"demo.Core.io"	{"absolute_path":"<root>/Core/io.go","flow_covered":true,"go_package":"util","name":"io.go","path":"Core/io.go","unresolved_references":[]}

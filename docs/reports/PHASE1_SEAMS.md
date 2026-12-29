@@ -88,18 +88,20 @@ The default is `auto`.
 | Value | Meaning |
 |---|---|
 | `auto` (default) | Each language on the engine this release runs it on by default. In phase 1, all Python |
-| `python` | Every language on Python |
+| `python` | Every language on Python, but one Python no longer indexes (Go, since phase 3's step 13) |
 | `rust` | Every language this build can run on Rust, on Rust; the rest on Python |
 | `go=rust` | Go on Rust, every other language `auto` |
-| `python,go=rust` | Go on Rust, every other language on Python |
+| `python,java=rust` | Java on Rust once a build can run it there, every other language on Python |
 | `rust,c=python,cpp=python` | Everything this build can run on Rust, except C and C++ |
 
 Rules:
 
 - `auto` resolves through a table in `constants/`, `INDEX_ENGINE_DEFAULTS`,
   one entry per language. When Go's default moves in phase 3, that table
-  changes and the setting's default stays `auto`. `go=python` is then the
-  way back. `go=auto` is allowed and means the release's choice.
+  changes and the setting's default stays `auto`. `go=python` was then the
+  way back, for one release: since Python's Go code was deleted (phase 3's
+  step 13) it warns once and runs Go on Rust, so a `.env` that names it
+  keeps working. `go=auto` is allowed and means the release's choice.
 - Values are read in any case and stored lower-case.
 - At start-up, like any invalid setting, cgr refuses an unknown language,
   an unknown engine, a language named twice, two bare engines, and a token
@@ -177,7 +179,8 @@ Python SDK section. The setting gets a row in
 - **A whole run of the suite:** `--engine-mode` (section 2).
 - **One updater:** `GraphUpdater(..., index_engine=parse_index_engine("go=rust"))`.
 - **One test, in its own process and in any `cgr` it starts:** the marker
-  `@pytest.mark.index_engine("go=python")`. It sets the setting and the
+  `@pytest.mark.index_engine("python")`, or a selection naming one language
+  (`"java=python"`). It sets the setting and the
   environment variable for that test, over whatever the mode set. It exists
   for internals tests that must stay on Python until they are rewritten
   (phase 3 onward). The test still runs in every mode; nothing is skipped.
@@ -233,7 +236,9 @@ grammar skip see the test's own run only; a failure swallowed in a scratch
 run is reported with the comparison.
 
 It is skipped when the two selections put every language that has a file
-in the repository on the same engine. When the test's selection has no
+in the repository on the same engine. A language Python no longer indexes
+(Go) is on Rust under both, so it asks for no comparison, and a repository
+of it alone is indexed once. When the test's selection has no
 language on Rust at all, that is known without reading the repository. In
 phase 1 that is always the case, so `both` costs what `python` costs. Once
 some language is on Rust, the plugin walks the repository's eligible files
@@ -675,7 +680,7 @@ Questions the code could not settle, each with a recommendation.
 - **Moving a default.** When Go's `auto` turns to Rust, the snapshot does
   not change, but what writes Go's graph does. *Recommendation:* announce it
   under breaking changes anyway (`CONTRIBUTING.md` counts a new default as
-  one), with `CGR_INDEX_ENGINE=go=python` as the way back.
+  one), with `CGR_INDEX_ENGINE=go=python` as the way back for one release.
 - **No command-line option.** *Recommendation:* add none until a user asks.
   The setting covers the CLI, the MCP server and the watcher; an option
   would cover the CLI alone.
