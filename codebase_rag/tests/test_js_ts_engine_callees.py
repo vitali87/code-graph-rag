@@ -1078,6 +1078,7 @@ CORNERS: dict[str, Corner] = {
                 "function f(console) { console.log(); Date.now(); }\n"
                 "function g() { console.log(); Date.now(); globalThis.console.log(); globalThis.pen.mark(); gone.mark(); globalThis.Date.now(); Math.console.log(); }\n"
                 "function h(globalThis) { globalThis.console.log(); }\n"
+                "const k = function Date() { Date.log(); return () => Date.log(); };\n"
             ),
             "b.js": (
                 "class Pen { log() {} }\n"
@@ -1111,6 +1112,7 @@ CORNERS: dict[str, Corner] = {
                 "Math.console.log: a.Pen.log ~1",
             ),
             "a.h": ("globalThis.console.log: a.Pen.log ~1",),
+            "a.k": ("Date.log: a.Pen.log ~1",),
             "b.f": (
                 "console.log: b.Pen.log",
                 "Math.log: - ~1",
@@ -1134,11 +1136,13 @@ CORNERS: dict[str, Corner] = {
                 "export abstract class Tub extends Base { abstract size(): void; stay(): void; }\n"
                 "export interface Cup extends Base { stay(): void }\n"
                 "export class Both { static turn() {} turn() {} static only() {} static slot = 1; slot() {} }\n"
+                "export class Key extends Base { ['size']() {} 'open'() {} }\n"
                 "export function Fn() { function help() {} }\n"
                 "Fn.prototype.run = function () {};\n"
             ),
             "a.ts": (
-                'import { Base, Box, Tub, Cup, Both, Fn } from "./kit";\n'
+                'import { Base, Box, Tub, Cup, Both, Key, Fn } from "./kit";\n'
+                "function g(a: Key) { a.size(); a.open(); a.pour(); }\n"
                 "function f(a: Box, b: Tub, c: Cup, d: Both, e: Fn) {\n"
                 "  a.size(); a.open(); a.fill(); a.pour(); a.stay(); b.size(); b.stay(); b.open(); c.stay(); c.open();\n"
                 "  d.turn(); d.only(); d.slot(); e.run(); e.help();\n"
@@ -1146,6 +1150,11 @@ CORNERS: dict[str, Corner] = {
             ),
         },
         {
+            "a.g": (
+                "a.size: - ~",
+                "a.open: - ~",
+                "a.pour: kit.Base.pour",
+            ),
             "a.f": (
                 "a.size: kit.Box.size",
                 "a.open: kit.Base.open",
@@ -1357,6 +1366,8 @@ class _Recorder(Recorder):
 
     def patch(self, patch: pytest.MonkeyPatch) -> None:
         super().patch(patch)
+        # Under `--engine-mode both` other updaters run beside this one.
+        own = self.updater.factory.call_processor
         read_name = CallProcessor._read_call_name
         resolve = CallProcessor._resolve_call_callee
 
@@ -1364,7 +1375,7 @@ class _Recorder(Recorder):
             processor: CallProcessor, ctx: _CallScanContext, call_node: Node
         ) -> str | None:
             name = read_name(processor, ctx, call_node)
-            if ctx.is_js_ts and not name:
+            if processor is own and ctx.is_js_ts and not name:
                 self.note(ctx, call_node, _UNNAMED)
             return name
 
@@ -1376,7 +1387,7 @@ class _Recorder(Recorder):
             call_var_types: dict[str, str] | None,
         ) -> tuple[str, str] | None:
             found = resolve(processor, ctx, call_node, call_name, call_var_types)
-            if ctx.is_js_ts:
+            if processor is own and ctx.is_js_ts:
                 answer = _answer(processor._resolver, call_name, found)
                 self.note(ctx, call_node, answer)
             return found

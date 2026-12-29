@@ -982,8 +982,10 @@ it is next to merge, in a commit of its own on top.
           (`_judge_js_callee`). `js_ts_callees` answers with the name a
           call goes by, the definition, how sure it is and the bound
           member. *Worked when:* `test_js_ts_engine_callees.py` finds no
-          difference, on 1, 2 and every thread, and neither do NPM npm
-          packages (NCALLS calls).
+          difference, on 1, 2 and every thread, and neither do 15 npm
+          packages (333,871 calls). It keeps, for a change of its own, that
+          `p.help()` on what a constructor function makes reaches a function
+          nested in it.
         - 3d, the edges it becomes, with the compiler's facts on calls.
      4. *Functions as values, JSX, the callable flow and the two
         pre-passes*; then the preview takes its call rows from the engine,
