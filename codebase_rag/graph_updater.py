@@ -4524,13 +4524,18 @@ class GraphUpdater:
         logger.warning(
             ls.JS_TS_RESOLUTION_READ_CHANGED, count=len(changed), path=changed[0]
         )
-        self._mark_unreadable_for_retry(
-            sorted(
-                key
-                for path, key in files
-                if get_language_for_extension(path.suffix) in cs.JS_TS_LANGUAGES
+        # One the run could not read is marked already: the next sync reads it
+        # again and re-parses every file it governs, as after an edit.
+        if any(
+            (hashes or {}).get(path) != cs.HASH_CACHE_UNREADABLE for path in changed
+        ):
+            self._mark_unreadable_for_retry(
+                sorted(
+                    key
+                    for path, key in files
+                    if get_language_for_extension(path.suffix) in cs.JS_TS_LANGUAGES
+                )
             )
-        )
         return True
 
     def _hand_back_js_ts_exports(self) -> None:

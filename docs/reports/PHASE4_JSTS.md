@@ -769,7 +769,11 @@ The gates and the targets, on the baseline step 0 records:
 
 ## 10. CI and fuzzing
 
-No new gating job:
+No new gating job was planned. One was added until step 10: **JS/TS Engine
+Comparison** runs every test file that writes JavaScript or TypeScript with
+`--engine-mode both` under the preview, and Reference Graphs compares the
+engines on the pinned repositories. Between steps 6 and 7 changes to Python
+alone had parted the two (30 of 6,935 tests), and only a run by hand showed it.
 
 - **Rust Graph Core** runs the JS/TS engine's `cargo test`, the module
   resolution corpus and the grammar checks among them.
@@ -782,7 +786,7 @@ No new gating job:
   the step that lists the family (section 7).
 - **Reference Graphs** gains zustand: one more repository indexed in each
   of its checks.
-- **Toolchain Tests** gains the four JS/TS evaluations from step 7, each on
+- **Toolchain Tests** has the four JS/TS evaluations, each on
   Python and on Rust, with `--preview` added to them as Go's have it, run
   on the pinned checkouts (fetched through the reference graphs' cache)
   and diffed. tsc is already installed there.

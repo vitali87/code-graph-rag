@@ -162,15 +162,14 @@ def _generated(rng: random.Random) -> Iterator[bytes]:
             rng.choice(rng.choice(groups))
             for _ in range(rng.randrange(_MOST_FRAGMENTS))
         )
-        match rng.randrange(4):
-            case 0:
-                text = f"<template>{text}</template>\n<script>run(1)</script>"
-            case 1:
-                text = f"---\n{text}\n---\n<Card a={{b}}/>"
-            case 2:
-                text = f"<script{rng.choice(_attributes())}>{text}</script>{{a}}"
-            case _:
-                pass
+        text = rng.choice(
+            (
+                text,
+                f"<template>{text}</template>\n<script>run(1)</script>",
+                f"---\n{text}\n---\n<Card a={{b}}/>",
+                f"<script{rng.choice(_attributes())}>{text}</script>{{a}}",
+            )
+        )
         head = b"\xef\xbb\xbf" if rng.random() < 0.05 else b""
         yield head + text.encode(cs.ENCODING_UTF8)
 

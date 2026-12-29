@@ -78,6 +78,7 @@ from __future__ import annotations
 import builtins
 import functools
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -118,6 +119,9 @@ PREVIEW_ATTRIBUTE = "PREVIEW"
 INDEX_ENGINE_MARKER = "index_engine"
 INDEX_ENGINE_ENV = "CGR_INDEX_ENGINE"
 INDEX_ENGINE_SETTING = "INDEX_ENGINE"
+# conftest's gate on failures the test's own runs swallow. A test that means
+# to index a broken file takes it by name and judges them itself.
+FAILURE_GATE = "_fail_on_swallowed_pass_errors"
 MARKER_USAGE = (
     "@pytest.mark.index_engine takes one CGR_INDEX_ENGINE value, such as "
     "'go=python'; got {args!r}"
@@ -464,9 +468,15 @@ class EngineSession:
             run,
             apply,
             how,
+            self._judges_failures(),
         )
         if report is not None:
             self._file_report(report)
+
+    def _judges_failures(self) -> bool:
+        """Whether the test running now takes the pass-failure gate by name."""
+        test = getattr(self._item, "function", None)
+        return test is not None and FAILURE_GATE in inspect.signature(test).parameters
 
     def _label(self) -> str:
         """Where a run returning now was made: the innermost shared fixture
@@ -821,6 +831,7 @@ def compare_engines(
     run: Run,
     apply: Apply,
     how: Applied,
+    failures_judged: bool = False,
 ) -> str | None:
     """How the Python and Rust engines differ on `updater`'s repository once
     each has had the run the test just made applied to it, or None when they
@@ -834,6 +845,9 @@ def compare_engines(
     later one is applied to those (`apply`, as `how` says), unless the
     files are as the two last indexed them, which leaves nothing to do. A
     side that raised leaves its graph unknown, so the next run starts afresh.
+
+    With `failures_judged` the test judges what its own run swallowed, and a
+    failure both sides swallow alike is that one, no difference.
     """
     from codebase_rag.utils.path_utils import walk_eligible_files
 
@@ -865,6 +879,7 @@ def compare_engines(
             _side(updater, engine, followed.root / engine, applied)
             for engine in _engines()
         )
+    python, rust = _unjudged(python, rust, failures_judged)
     following.compared += 1
     followed.files = None if how is Applied.REINGEST else digest
     if python.raised or rust.raised:
@@ -988,6 +1003,14 @@ def _side(
             return Side({}, failures, raised)
     artefacts[Artefact.GRAPH] = canonical(export, updater.repo_path)
     return Side(artefacts, failures, [])
+
+
+def _unjudged(python: Side, rust: Side, judged: bool) -> tuple[Side, Side]:
+    """The two sides, without the failures both swallowed alike when the test
+    has `judged` those itself."""
+    if not judged or python.failures != rust.failures:
+        return python, rust
+    return python._replace(failures=[]), rust._replace(failures=[])
 
 
 def _differences(

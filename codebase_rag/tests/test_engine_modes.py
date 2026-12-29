@@ -887,6 +887,54 @@ def test_a_failure_a_scratch_run_swallows_is_reported(
     assert all(map(fnmatch.fnmatch, report[1:], expected)), report
 
 
+def test_a_failure_the_test_judges_is_no_difference(
+    pytester: pytest.Pytester, clean_env: None, go_grammar: None
+) -> None:
+    # The gate stands in for conftest's, which a nested run does not load.
+    gate = """
+
+@pytest.fixture
+def _fail_on_swallowed_pass_errors():
+    return []
+
+
+def test_swallowed_alike(
+    go_on_rust, broken_calls, tmp_path, _fail_on_swallowed_pass_errors
+):
+    index(go_repo(tmp_path), tmp_path)
+
+
+def test_swallowed_on_one_side(
+    go_on_rust, broken_calls, tmp_path, monkeypatch, _fail_on_swallowed_pass_errors
+):
+    from codebase_rag.tests import engine_modes
+
+    original = engine_modes._side
+    monkeypatch.setattr(
+        engine_modes,
+        "_side",
+        lambda updater, engine, *rest: original(updater, engine, *rest)._replace(
+            failures=[f"only on {engine}"]
+        ),
+    )
+    index(go_repo(tmp_path), tmp_path)
+"""
+    pytester.makepyfile(INDEXING + SWALLOWED + gate)
+
+    result = _run(
+        pytester, "--engine-mode", "both", "-k", "swallowed_alike or one_side"
+    )
+
+    result.assert_outcomes(passed=2, errors=1, deselected=1)
+    report = _report(result)
+    assert report[4:] == [
+        "  Python run swallowed 1 pass failure:",
+        "    only on python",
+        "  Rust run swallowed 1 pass failure:",
+        "    only on rust",
+    ]
+
+
 def test_a_scratch_run_that_raises_is_reported_not_compared(
     pytester: pytest.Pytester, clean_env: None, go_grammar: None
 ) -> None:
