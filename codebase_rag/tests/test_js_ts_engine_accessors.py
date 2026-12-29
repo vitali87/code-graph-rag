@@ -334,6 +334,16 @@ CORNERS: dict[str, Corner] = {
         "  const c = () => [new Box()]; for (const x of c()) x.size;\n}\n",
         ("x.size: a.Box.size",),
     ),
+    "a_loop_over_a_function_written_again": _corner(
+        "function one(): Box[] { return []; }\nfunction two(): Box[] { return []; }\n"
+        "function three(): Lid[] { return []; }\nfunction four(): Lid[] { return []; }\n"
+        "namespace N { one = k; function g() { two = k; } }\n"
+        "abstract class A { held = (three = k); }\nclass B { held = (four = k); }\n"
+        "function f() {\n"
+        "  for (const a of one()) a.size;\n  for (const b of two()) b.size;\n"
+        "  for (const c of three()) c.size;\n  for (const d of four()) d.size;\n}\n",
+        ("b.size: a.Box.size", "d.size: a.Lid.size"),
+    ),
     # A variable captured from around a caller holds what the whole of its
     # scope leaves it, one written again nothing.
     "a_captured_name": _corner(
