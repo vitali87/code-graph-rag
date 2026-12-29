@@ -9,10 +9,14 @@ use std::sync::{Mutex, PoisonError};
 
 use super::file::Store;
 use super::nodes::DOT;
-use crate::engine::js_ts::extras::Site;
+use crate::engine::go::props::{NodeRow, Value, MODIFIERS};
+use crate::engine::js_ts::extract::{Location, Span};
+use crate::engine::js_ts::extras::{natural_qn, Site};
 use crate::engine::js_ts::fold::Folded;
 use crate::engine::js_ts::imports::ImportSite;
+use crate::engine::js_ts::props::IS_PROPERTY;
 use crate::engine::js_ts::reexports::{Members, Tables, Walk};
+use crate::engine::js_ts::syntax as sx;
 use crate::engine::js_ts::tables::Exports;
 use crate::engine::js_ts::Grammar;
 use crate::engine::merge::registry::last_part;
@@ -31,6 +35,41 @@ pub struct ModuleTables {
     pub sites: HashMap<String, Vec<(String, ImportSite)>>,
     /// `js_member_imports`.
     pub members: HashMap<String, Vec<String>>,
+    /// Where each function and method of a module landed, by its start
+    /// (`function_locations`).
+    pub locations: HashMap<String, HashMap<Span, Location>>,
+    /// The marks of the methods that have one.
+    pub marks: HashMap<String, Marks>,
+}
+
+/// What the registry marks a method as (`_mark_registered_method`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub is_getter: bool,
+    pub is_setter: bool,
+    pub is_static: bool,
+}
+
+impl Marks {
+    /// The marks of a definition's row.
+    fn of(row: &NodeRow) -> Marks {
+        let mut marks = Marks::default();
+        if row.label != Label::Method.name() {
+            return marks;
+        }
+        for (key, value) in &row.properties {
+            match value {
+                Value::Bool(true) if *key == IS_PROPERTY => marks.is_getter = true,
+                Value::List(modifiers) if *key == MODIFIERS => {
+                    let has = |keyword: &str| modifiers.iter().any(|held| held == keyword);
+                    marks.is_setter = has(sx::SET);
+                    marks.is_static = has(sx::STATIC);
+                }
+                _ => {}
+            }
+        }
+        marks
+    }
 }
 
 impl ModuleTables {
@@ -47,6 +86,19 @@ impl ModuleTables {
             tables
                 .members
                 .insert(module_qn.clone(), file.imports.members.clone());
+            tables
+                .locations
+                .insert(module_qn.clone(), file.extracted.locations.clone());
+            for row in &file.extracted.rows {
+                let marks = Marks::of(row);
+                if marks == Marks::default() {
+                    continue;
+                }
+                let held = tables.marks.entry(row.qualified_name.clone()).or_default();
+                held.is_getter |= marks.is_getter;
+                held.is_setter |= marks.is_setter;
+                held.is_static |= marks.is_static;
+            }
         }
         tables
     }
@@ -116,6 +168,11 @@ pub struct View<'a> {
     /// The type aliases some method is registered under
     /// (`_owns_signatures`).
     object_types: HashSet<&'a str>,
+    pub marks: &'a HashMap<String, Marks>,
+    /// The names of the getters and setters (`property_names`,
+    /// `setter_names`).
+    accessor_names: HashSet<&'a str>,
+    locations: &'a HashMap<String, HashMap<Span, Location>>,
     /// What each method another file asked about returns
     /// (`_infer_js_method_return_type`), and what a call to each callable
     /// evaluates to.
@@ -157,6 +214,15 @@ impl<'a> View<'a> {
                 })
                 .collect(),
             object_types,
+            marks: &linked.modules.marks,
+            accessor_names: linked
+                .modules
+                .marks
+                .iter()
+                .filter(|(_, marks)| marks.is_getter || marks.is_setter)
+                .map(|(name, _)| last_part(natural_qn(name)))
+                .collect(),
+            locations: &linked.modules.locations,
             method_returns: Mutex::default(),
             results: Mutex::default(),
         }
@@ -179,6 +245,21 @@ impl<'a> View<'a> {
             Some(Label::Type) => self.object_types.contains(qualified_name),
             _ => false,
         }
+    }
+
+    /// Whether a getter or a setter has the name.
+    pub fn is_accessor_name(&self, name: &str) -> bool {
+        self.accessor_names.contains(name)
+    }
+
+    /// Whether the run has no accessor at all.
+    pub fn has_no_accessor(&self) -> bool {
+        self.accessor_names.is_empty()
+    }
+
+    /// `_recorded_caller`: where the function starting at `span` landed.
+    pub fn recorded(&self, module_qn: &str, span: Span) -> Option<&'a Location> {
+        self.locations.get(module_qn)?.get(&span)
     }
 
     /// `import_mapping[module_qn].get(name)`.

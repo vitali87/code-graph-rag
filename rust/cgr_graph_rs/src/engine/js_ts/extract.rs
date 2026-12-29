@@ -1253,6 +1253,9 @@ pub fn span(node: Node<'_>) -> Span {
 pub struct Location {
     pub kind: Kind,
     pub qualified_name: String,
+    /// Whether a pass named it: false for a function known by its position
+    /// alone (`is_named`).
+    pub is_named: bool,
 }
 
 /// `_generate_anonymous_function_name`: a function no pass names is known
@@ -1433,6 +1436,7 @@ impl<'t> File<'_, 't> {
             Location {
                 kind,
                 qualified_name: qualified_name.to_owned(),
+                is_named: true,
             },
         );
     }

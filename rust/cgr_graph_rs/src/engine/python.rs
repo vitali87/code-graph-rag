@@ -51,9 +51,10 @@ use super::go::props::{self as go_props, NodeRow, Value};
 use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
+use super::js_ts::calls::accessors::AccessorUse;
 use super::js_ts::calls::spans::SpanBinding;
 use super::js_ts::calls::view::{self as js_ts_view, ModuleTables, Place};
-use super::js_ts::calls::{CallerNode, CallerTypes};
+use super::js_ts::calls::{AccessorCaller, CallerNode, CallerTypes};
 use super::js_ts::{
     bases as js_ts_bases, component as js_ts_component, facts as js_ts_facts, fold as js_ts_fold,
     imports as js_ts_imports, index_lines as js_ts_index_lines, parents as js_ts_parents,
@@ -1088,6 +1089,55 @@ impl PyEngine {
                 .into_iter()
                 .map(|found| {
                     let crossing = |found: CallerTypes| (found.types, found.spans);
+                    found.into_iter().map(|one| one.map(crossing)).collect()
+                })
+                .collect()
+        })
+    }
+
+    /// The getters and setters JS/TS callers run, as Python's call pass
+    /// references them (`engine::js_ts::calls::accessors`): each `(module,
+    /// [(start byte, end byte, node kind, qualified name, class or None,
+    /// read the node itself, typed)])` of `callers` answered, in order, with
+    /// each caller's `[(start byte, end byte, label, qualified name, is one of
+    /// several)]`, or None as in `js_ts_local_types`. `typed`: the types that
+    /// answers count for the caller too.
+    fn js_ts_accessor_uses(
+        &self,
+        py: Python<'_>,
+        linked: &PyJsTsLinked,
+        expression_types: HashMap<Place, String>,
+        callers: Vec<(String, Vec<RawAccessorCaller>)>,
+    ) -> Vec<Vec<Option<Vec<JsTsAccessorUse>>>> {
+        let facts = js_ts_view::Facts { expression_types };
+        let callers: Vec<(String, Vec<AccessorCaller>)> = callers
+            .into_iter()
+            .map(|(module_qn, callers)| {
+                (
+                    module_qn,
+                    callers.into_iter().map(accessor_caller).collect(),
+                )
+            })
+            .collect();
+        py.detach(|| {
+            self.engine
+                .js_ts_accessor_uses(&linked.linked, &facts, &callers)
+                .into_iter()
+                .map(|found| {
+                    let crossing = |found: Vec<AccessorUse>| {
+                        found
+                            .into_iter()
+                            .map(|one| {
+                                (
+                                    one.start,
+                                    one.end,
+                                    one.label.name(),
+                                    one.target,
+                                    one.is_overload,
+                                )
+                            })
+                            .collect()
+                    };
                     found.into_iter().map(|one| one.map(crossing)).collect()
                 })
                 .collect()
@@ -2718,6 +2768,24 @@ pub struct PyJsTsLinked {
 /// A caller's variables' types, and where they hold another (see
 /// `js_ts_local_types`).
 type JsTsLocalTypes = (HashMap<String, String>, Vec<SpanBinding>);
+
+/// A caller whose accessors are asked for, as it crosses from Python (see
+/// `js_ts_accessor_uses`).
+type RawAccessorCaller = (usize, usize, String, String, Option<String>, bool, bool);
+
+fn accessor_caller(raw: RawAccessorCaller) -> AccessorCaller {
+    let (start, end, kind, qualified_name, class_context, include_root, is_typed) = raw;
+    AccessorCaller {
+        node: (start, end, kind),
+        qualified_name,
+        class_context,
+        include_root,
+        is_typed,
+    }
+}
+
+/// An access that runs an accessor (see `js_ts_accessor_uses`).
+type JsTsAccessorUse = (usize, usize, &'static str, String, bool);
 
 /// The fold's index as it crosses to Python (see `js_ts_index`).
 fn js_ts_index_tuple<'py>(

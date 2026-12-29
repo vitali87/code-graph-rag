@@ -59,6 +59,7 @@ from .types_defs import (
     GoFlowScan,
     GoLinkNode,
     GoLinkRelationship,
+    JsTsAccessorCaller,
     NodeIdentifier,
     PropertyValue,
     TreeRules,
@@ -524,6 +525,9 @@ type RawJsTsLinkedIndex = tuple[*RawJsTsIndex, JsTsLinkedHandle]
 # another, `(start byte, end byte, variable, type)`.
 type RawJsTsCaller = tuple[int, int, str]
 type RawJsTsLocalTypes = tuple[dict[str, str], list[tuple[int, int, str, str]]]
+# `Engine.js_ts_accessor_uses`: an access that runs an accessor, `(start byte,
+# end byte, label, qualified name, is one of several)`.
+type RawJsTsAccessorUse = tuple[int, int, str, str, bool]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
 # resolution's `js_package` and `js_tsconfig` lines, and each manifest and
@@ -845,6 +849,15 @@ class Engine(Protocol):
         expression_types: Mapping[tuple[str, int, int], str],
         callers: Sequence[tuple[str, Sequence[RawJsTsCaller]]],
     ) -> list[list[RawJsTsLocalTypes | None]]: ...
+
+    # The getters and setters JS/TS callers run, each module's callers in the
+    # order asked (`JsTsAccessorCaller`), None as above.
+    def js_ts_accessor_uses(
+        self,
+        linked: JsTsLinkedHandle,
+        expression_types: Mapping[tuple[str, int, int], str],
+        callers: Sequence[tuple[str, Sequence[JsTsAccessorCaller]]],
+    ) -> list[list[list[RawJsTsAccessorUse] | None]]: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
     # specifier, require)` resolved against the manifests and tsconfigs
