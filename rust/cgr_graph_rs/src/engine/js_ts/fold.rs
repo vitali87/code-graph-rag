@@ -39,6 +39,7 @@ use std::path::Path;
 use super::bases::{Deferred, Others, Search, Stage};
 use super::extract::{self, Extracted, Kind, Names, Registration};
 use super::imports::{self, Imports, Request, Step, Target};
+use super::own_language::OwnLanguage;
 use super::parents::{ClassParents, ParentRef};
 use super::prototypes::UTIL_MODULES;
 use super::reexports::{Members, Tables};
@@ -46,7 +47,7 @@ use super::tables::{self, ExportStatement, Exports, Published};
 use super::{commonjs, read_source, Grammar, Parsers, WalkRules};
 use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
 use crate::engine::merge::registry::last_part;
-use crate::engine::merge::{Held, Label, ProjectIndex, Registry};
+use crate::engine::merge::{Held, Label, NamingInputs, ProjectIndex, Registry};
 
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
 const DOT: char = '.';
@@ -94,7 +95,8 @@ pub struct Folded {
 /// What the fold is handed besides the files: the root they are read
 /// under, the resolver's answers, the names other languages hold, the
 /// definitions of theirs a base may name, the modules whose import named a
-/// missing file, the project's name and the tree walks' rules.
+/// missing file, what the modules were named under and the tree walks'
+/// rules.
 pub struct Inputs<'a> {
     /// Whether stage 6 names each deferred base against the whole registry
     /// (`deferred_bases`): the parents the project index holds. The rows
@@ -107,7 +109,7 @@ pub struct Inputs<'a> {
     pub held: Vec<(Held, Option<Label>)>,
     pub others: &'a Others,
     pub missing: &'a HashSet<String>,
-    pub project_name: &'a str,
+    pub naming: &'a NamingInputs<'a>,
     pub rules: &'a WalkRules<'a>,
 }
 
@@ -138,9 +140,22 @@ pub fn fold(
         .map(|file| fold_file(&mut index, file, inputs, &mut pending, &mut parsers))
         .collect();
     if inputs.index {
+        point_imports(&mut index, &folded, inputs);
         deferred_bases(&mut index, &folded, inputs, &pending)?;
     }
     Ok((index, folded))
+}
+
+/// Stage 6's first step for the import maps: each binding pointed at a
+/// module JS/TS can load (`own_language`). The files' own maps stay as pass 2
+/// read them, which is what their export tables and IMPORTS entries hold.
+fn point_imports(index: &mut ProjectIndex, folded: &[Folded], inputs: &Inputs<'_>) {
+    let own = OwnLanguage::new(&index.modules, inputs.naming, inputs.missing);
+    for file in folded {
+        if let Some(mapping) = index.imports.get_mut(&file.module_qn) {
+            own.point(&file.path, mapping, &file.imports.sites);
+        }
+    }
 }
 
 /// Whether the registry held any name the file asked about before it.
@@ -506,7 +521,7 @@ fn deferred_bases(
                     Some((file.module_qn.as_str(), exported))
                 })
                 .collect(),
-            project_name: inputs.project_name,
+            project_name: inputs.naming.project_name,
         };
         let mut resolved = Vec::new();
         for entry in pending

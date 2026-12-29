@@ -35,7 +35,7 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
 
-fn naming() -> NamingRules {
+pub(crate) fn naming() -> NamingRules {
     let languages = [
         (".py", "python"),
         (".js", "javascript"),
@@ -166,7 +166,7 @@ fn folded_between(
         held,
         others: &others,
         missing: &missing,
-        project_name: PROJECT,
+        naming: &inputs,
         rules: &walk,
     };
     fold(prepared.index, prepared.files, &fold_inputs).expect("fold exceeded walk budget")

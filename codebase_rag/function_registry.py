@@ -226,6 +226,29 @@ class FunctionRegistryTrie:
         """`is_nameable` for source in `language`, whatever is resolving."""
         return self._held_in(qualified_name, language_family(language))
 
+    def named_in(
+        self,
+        qualified_name: QualifiedName,
+        language: cs.SupportedLanguage,
+        kinds: Collection[NodeType],
+    ) -> QualifiedName | None:
+        """The definition of one of `kinds` that `qualified_name` names in
+        `language`, or None.
+
+        Two languages can derive one name: `class x: class Greeter` of
+        `util.py` and `class Greeter` of `util/x.ts`. The first to register
+        holds it plain, and the other's `@line` variant is what the name means
+        to its own language (issue #4322).
+        """
+        if self.is_nameable_in(qualified_name, language):
+            return qualified_name if self.get(qualified_name) in kinds else None
+        own = [
+            qn
+            for qn in self._duplicates.get(qualified_name, ())
+            if self.get(qn) in kinds and self.is_nameable_in(qn, language)
+        ]
+        return min(own, key=_variant_position, default=None)
+
     def _held_in(self, qualified_name: QualifiedName, family: LanguageFamily) -> bool:
         languages = self._twin_languages.get(qualified_name) or (
             self._languages.get(qualified_name),

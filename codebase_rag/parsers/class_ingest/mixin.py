@@ -1230,11 +1230,15 @@ class ClassIngestMixin:
         )
         # A subclass may take the base's declared name (hono's `Hono extends
         # HonoBase`); a chain ending on the child itself names no base.
-        if followed != entry.child_qn and self.function_registry.get(
-            followed
-        ) in bt.base_target_kinds(entry.language):
-            return followed
-        return None
+        base = self._base_named(followed, entry.language)
+        return base if base != entry.child_qn else None
+
+    def _base_named(self, qn: str, language: cs.SupportedLanguage) -> str | None:
+        """The registered base `qn` names in `language`, never another
+        language's class of that name (issue #4322)."""
+        return self.function_registry.named_in(
+            qn, language, bt.base_target_kinds(language)
+        )
 
     def _js_visible_base(self, entry: DeferredInherit) -> str | None:
         """The registered base as the child's module sees it: in JS/TS one
@@ -1255,8 +1259,7 @@ class ClassIngestMixin:
             self.function_registry,
             require_exported=True,
         )
-        kinds = bt.base_target_kinds(entry.language)
-        return published if self.function_registry.get(published) in kinds else None
+        return self._base_named(published, entry.language)
 
     def _compiler_base(self, entry: DeferredInherit) -> tuple[str, bool] | None:
         """The base a compiler frontend names, None when none was asked."""
@@ -1300,7 +1303,6 @@ class ClassIngestMixin:
             return self._resolve_self_edge_parent(entry)
         # Only a type declaration is a base: a registered member of the same
         # name (a C# property, a method) is not, however it was reached.
-        target_kinds = bt.base_target_kinds(entry.language)
         if entry.language == cs.SupportedLanguage.SCALA and (
             imported := self._scala_imported_base(entry)
         ):
@@ -1308,8 +1310,9 @@ class ClassIngestMixin:
             # alone when only a package block imports it, and a sibling
             # block's same-named class can be what that found.
             return imported, False
-        if self.function_registry.get(entry.parent_qn) in target_kinds:
-            base = self._js_visible_base(entry)
+        held = self._base_named(entry.parent_qn, entry.language)
+        if held is not None and held != entry.child_qn:
+            base = self._js_visible_base(entry._replace(parent_qn=held))
             return (base, False) if base is not None else None
         followed = self._rust_reexport_target(entry) or self._js_reexport_target(entry)
         if followed is not None:
@@ -1341,15 +1344,11 @@ class ClassIngestMixin:
         if (bound := self._js_ts_namespace_member(raw_name, entry)) is not None:
             return bound, False
         resolved = self._resolve_class_name(raw_name, entry.module_qn, entry.language)
-        if (
-            resolved is not None
-            # A simple-name sweep can land on the child itself; a
-            # self-INHERITS is never real.
-            and resolved != entry.child_qn
-            and self.function_registry.get(resolved)
-            in bt.base_target_kinds(entry.language)
-        ):
-            return resolved, False
+        base = resolved and self._base_named(resolved, entry.language)
+        # A simple-name sweep can land on the child itself; a self-INHERITS is
+        # never real.
+        if base and base != entry.child_qn:
+            return base, False
         return self._externalize_written_base(raw_name, entry.language)
 
     def _scala_imported_base(self, entry: DeferredInherit) -> str | None:
@@ -1479,17 +1478,14 @@ class ClassIngestMixin:
             self.function_registry,
             member=is_member,
         )
-        if (
-            member == entry.child_qn
-            or self.function_registry.get(member)
-            not in bt.base_target_kinds(entry.language)
-            # The module's own declaration is a member only when exported.
-            or (
-                member == candidate and self.function_registry.is_module_private(member)
-            )
-        ):
-            return None
-        return member
+        base = self._base_named(member, entry.language)
+        # The module's own declaration is a member only when exported.
+        private = (
+            base is not None
+            and member == candidate
+            and self.function_registry.is_module_private(base)
+        )
+        return None if private or base == entry.child_qn else base
 
     def _resolve_self_edge_parent(
         self, entry: DeferredInherit

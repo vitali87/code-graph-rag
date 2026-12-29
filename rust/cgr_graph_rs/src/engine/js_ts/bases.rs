@@ -137,6 +137,26 @@ impl Search<'_> {
             .is_some_and(|label| BASE_LABELS.contains(&label))
     }
 
+    /// `_base_named`: the registered base `qualified_name` names in JS/TS. One
+    /// that only another language's definition holds names the first JS/TS
+    /// base that took its `@line` beside it, if any (issue #4322).
+    fn base_named(&self, qualified_name: &str) -> Option<String> {
+        let foreign = self.registry.is_held(qualified_name)
+            && self.registry.label(qualified_name).is_none()
+            && self.registry.twin(qualified_name).is_none()
+            && !self.others.found.contains_key(qualified_name);
+        if !foreign {
+            return self
+                .is_base(qualified_name)
+                .then(|| qualified_name.to_owned());
+        }
+        self.registry
+            .js_ts_variants(qualified_name)
+            .into_iter()
+            .find(|own| self.is_base(own))
+            .map(str::to_owned)
+    }
+
     /// `is_base` for a name found around the module, not written for it: one
     /// another language only holds (`Registry::held`) is no JS/TS base, and
     /// `others` has those Python's `is_nameable` lets through.
@@ -288,13 +308,15 @@ impl Stage<'_> {
         if entry.parent == entry.child {
             return Ok(self.self_edge(entry));
         }
-        if self.search.is_base(&entry.parent) {
-            return self.visible_base(entry);
+        let held = self.search.base_named(&entry.parent);
+        if let Some(held) = held.filter(|held| *held != entry.child) {
+            return self.visible_base(entry, held);
         }
         let whole = self.whole_export(&entry.parent)?;
         let parent = whole.as_ref().unwrap_or(&entry.parent);
         let followed = self.follow(parent, self.reads_member(entry))?;
-        if followed != entry.child && self.search.is_base(&followed) {
+        let followed = self.search.base_named(&followed);
+        if let Some(followed) = followed.filter(|base| *base != entry.child) {
             return Ok(Some(followed));
         }
         let project_prefix = format!("{}{DOT}", self.project_name);
@@ -310,30 +332,29 @@ impl Stage<'_> {
         }
         let resolved = self
             .imported_class(&entry.module_qn, raw)
-            .or_else(|| self.search.resolve(raw, &entry.module_qn));
-        if let Some(resolved) =
-            resolved.filter(|found| *found != entry.child && self.search.is_base(found))
-        {
+            .or_else(|| self.search.resolve(raw, &entry.module_qn))
+            .and_then(|found| self.search.base_named(&found));
+        if let Some(resolved) = resolved.filter(|found| *found != entry.child) {
             return Ok(Some(resolved));
         }
         Ok(Some(externalized(raw)))
     }
 
-    /// `_js_visible_base`: a registered base, but for one another module
-    /// keeps to itself, which is a base only under what that module
+    /// `_js_visible_base`: the registered base `parent`, but for one another
+    /// module keeps to itself, which is a base only under what that module
     /// publishes; None for one it does not.
     fn visible_base(
         &self,
         entry: &Deferred,
+        parent: String,
     ) -> Result<Option<String>, super::reexports::WalkBudgetExceeded> {
-        let parent = &entry.parent;
-        if !self.tables.private.contains(parent)
-            || self.tables.declaring_module(parent) == Some(&entry.module_qn)
+        if !self.tables.private.contains(&parent)
+            || self.tables.declaring_module(&parent) == Some(&entry.module_qn)
         {
-            return Ok(Some(parent.clone()));
+            return Ok(Some(parent));
         }
-        let published = Walk::exported(self.tables).try_follow_exported(parent)?;
-        Ok(published.filter(|published| self.search.is_base(published)))
+        let published = Walk::exported(self.tables).try_follow_exported(&parent)?;
+        Ok(published.and_then(|published| self.search.base_named(&published)))
     }
 
     /// `js_whole_export`: the binding a module's `module.exports = Base`
@@ -403,8 +424,13 @@ impl Stage<'_> {
         let reads_member = self.tables.is_member_import(&entry.module_qn, head)
             || self.binds_whole_module(&entry.module_qn, head);
         let member = self.follow(&candidate, reads_member)?;
-        let private = member == candidate && self.tables.private.contains(&member);
-        Ok((member != entry.child && self.search.is_base(&member) && !private).then_some(member))
+        let own = member == candidate;
+        let base = self.search.base_named(&member);
+        Ok(
+            base.filter(|base| {
+                *base != entry.child && !(own && self.tables.private.contains(base))
+            }),
+        )
     }
 
     /// `_resolve_unanchored_project_parent`: a project name its import

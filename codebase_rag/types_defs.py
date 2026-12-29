@@ -508,6 +508,13 @@ class FunctionRegistryTrieProtocol(Protocol):
         self, qualified_name: QualifiedName, language: SupportedLanguage
     ) -> bool: ...
 
+    def named_in(
+        self,
+        qualified_name: QualifiedName,
+        language: SupportedLanguage,
+        kinds: Collection[NodeType],
+    ) -> QualifiedName | None: ...
+
     def register_source(self, qualified_name: QualifiedName, path: str) -> None: ...
 
     def mark_language(

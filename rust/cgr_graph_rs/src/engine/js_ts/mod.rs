@@ -71,6 +71,7 @@ pub mod fold;
 pub mod imports;
 pub mod index_lines;
 pub mod loader;
+pub mod own_language;
 pub mod parents;
 pub mod props;
 pub mod prototypes;

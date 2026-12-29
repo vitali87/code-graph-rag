@@ -1014,7 +1014,7 @@ impl PyEngine {
                     held,
                     others: &others,
                     missing: &resolved.missing,
-                    project_name: &project_name,
+                    naming: &inputs,
                     rules: &walk_rules,
                 };
                 let (index, files) = js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs)

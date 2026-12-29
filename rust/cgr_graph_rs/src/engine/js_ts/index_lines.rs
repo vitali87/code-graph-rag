@@ -159,9 +159,9 @@ fn export_lines(module_qn: &str, exports: &Exports, lines: &mut Vec<String>) {
     }
 }
 
-/// One JS/TS module's lines: its module, import map, `export *` sources
-/// and own tables.
-fn module_lines(file: &Folded, lines: &mut Vec<String>) {
+/// One JS/TS module's lines: its module, `mapping`, its import map as the
+/// index holds it once stage 6 pointed it, `export *` sources and own tables.
+fn module_lines(file: &Folded, mapping: &[(String, String)], lines: &mut Vec<String>) {
     lines.push(line(
         MODULE,
         &file.module_qn,
@@ -170,7 +170,6 @@ fn module_lines(file: &Folded, lines: &mut Vec<String>) {
             (PATH, Json::Text(&file.path)),
         ]),
     ));
-    let mapping = &file.imports.mapping;
     if !mapping.is_empty() {
         let entries = mapping
             .iter()
@@ -215,7 +214,8 @@ fn module_lines(file: &Folded, lines: &mut Vec<String>) {
 pub fn lines(index: &ProjectIndex, files: &[Folded]) -> Vec<String> {
     let mut lines = Vec::new();
     for file in files {
-        module_lines(file, &mut lines);
+        let mapping = index.imports.get(&file.module_qn);
+        module_lines(file, mapping.map_or(&[], Vec::as_slice), &mut lines);
     }
     let registry = &index.registry;
     // A TypeScript type beside another language's value of its name is that
