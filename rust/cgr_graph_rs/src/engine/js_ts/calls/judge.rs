@@ -45,7 +45,12 @@ impl<'t> Resolver<'_, 't> {
 
     /// `_call_var_types_for_node`: the types a call's name is resolved with:
     /// the caller's, its receiver's as it is where the call stands.
-    fn types_at<'q>(&self, scene: &Scene<'q, 't>, call: Node<'t>, name: &str) -> Cow<'q, Types> {
+    pub(super) fn types_at<'q>(
+        &self,
+        scene: &Scene<'q, 't>,
+        call: Node<'t>,
+        name: &str,
+    ) -> Cow<'q, Types> {
         let mut types = Cow::Borrowed(scene.types);
         if let Some((head, _)) = name.split_once(DOT) {
             // `nodes[0].render()` reads `nodes`.
@@ -73,7 +78,7 @@ impl<'t> Resolver<'_, 't> {
     }
 
     /// `_judge_js_callee`.
-    fn judged(
+    pub(super) fn judged(
         &self,
         scene: &Scene<'_, 't>,
         call: Node<'t>,
@@ -110,7 +115,7 @@ impl<'t> Resolver<'_, 't> {
     }
 
     /// `_js_qualified_class`: the class `ns.Child` names by an import.
-    fn namespaced_class(&self, name: &str) -> Option<String> {
+    pub(super) fn namespaced_class(&self, name: &str) -> Option<String> {
         let (root, path) = name.split_once(DOT)?;
         let named = member_of(self.imported(root)?, path);
         self.typer
@@ -311,7 +316,7 @@ impl<'t> Resolver<'_, 't> {
 
     /// `_js_declared_instance_member`: what an instance of the class runs of
     /// the member the callee names.
-    fn declared_member(&self, class: &str, callee: Node<'t>) -> Option<String> {
+    pub(super) fn declared_member(&self, class: &str, callee: Node<'t>) -> Option<String> {
         if !matches!(
             self.view().label(class),
             Some(Label::Class | Label::Function)
@@ -330,7 +335,7 @@ impl<'t> Resolver<'_, 't> {
     /// `_js_member_is_exposed`: whether a definition under the name is a
     /// member: what a constructor function holds without its prototype is a
     /// helper of its own.
-    fn is_exposed(&self, owner: &str, method: &str) -> bool {
+    pub(super) fn is_exposed(&self, owner: &str, method: &str) -> bool {
         self.view().label(owner) == Some(Label::Class)
             || self.typer.is_prototype_member(owner, method)
     }

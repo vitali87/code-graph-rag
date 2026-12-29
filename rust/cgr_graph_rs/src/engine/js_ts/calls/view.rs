@@ -8,9 +8,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::annotations::Declared;
+use super::factories::Factories;
 use super::file::Store;
+use super::generics::Shapes;
 use super::nodes::DOT;
 use super::sides::{ClassMembers, PrototypeMembers};
+use super::symbols::Installed;
 use super::types::Types;
 use crate::engine::go::props::{NodeRow, Value, MODIFIERS, NAME};
 use crate::engine::js_ts::extract::{Location, Span};
@@ -37,6 +40,9 @@ const PROTOCOL: &str = "Protocol";
 /// Where an expression starts: the file's path from the root, the line from
 /// 1 and the byte column.
 pub type Place = (String, usize, usize);
+/// A call as the compiler names it: where its callee's name starts, and the
+/// name (`CallSiteKey`).
+pub type CallPlace = (String, usize, usize, String);
 
 /// The import processor's tables a run's files fill, by module.
 #[derive(Default)]
@@ -63,6 +69,17 @@ pub struct ModuleTables {
     pub default_exports: HashMap<String, String>,
     pub direct_exports: HashMap<String, String>,
     pub object_bindings: ObjectBindings,
+    /// The other names each function is registered under
+    /// (`same_definition`).
+    pub same_definitions: HashMap<String, BTreeSet<String>>,
+    /// The Symbol constants every module mints (`js_symbol_constants`), and
+    /// the names of the keys each installs values under.
+    pub symbols: HashSet<String>,
+    pub symbol_keys: HashMap<String, Vec<String>>,
+    /// The module each import of a module that binds no name loads, a literal
+    /// `import("./a")` among them (`js_dynamic_imports`), by where it
+    /// starts: line from 1, byte column.
+    pub loaded: HashMap<String, HashMap<(usize, usize), String>>,
 }
 
 /// The object literals' members by the name each literal is bound to and
@@ -196,6 +213,23 @@ impl ModuleTables {
             tables
                 .package
                 .insert(module_qn.clone(), file.imports.package.clone());
+            let minted = file.symbols.minted.iter();
+            tables
+                .symbols
+                .extend(minted.map(|name| format!("{module_qn}{DOT}{name}")));
+            if !file.symbols.installed.is_empty() {
+                tables
+                    .symbol_keys
+                    .insert(module_qn.clone(), file.symbols.installed.clone());
+            }
+            if !file.imports.unbound.is_empty() {
+                let loaded = file.imports.unbound.iter();
+                let placed = loaded.map(|(target, import)| {
+                    let (line, column, ..) = import.site;
+                    ((line, column), target.clone())
+                });
+                tables.loaded.insert(module_qn.clone(), placed.collect());
+            }
             let extras = &file.extracted.extras;
             if let Some(exported) = &extras.default_export {
                 tables
@@ -206,6 +240,15 @@ impl ModuleTables {
                 tables
                     .direct_exports
                     .insert(module_qn.clone(), exported.clone());
+            }
+            for (first, second) in &file.extracted.same_definitions {
+                for (one, other) in [(first, second), (second, first)] {
+                    tables
+                        .same_definitions
+                        .entry(one.clone())
+                        .or_default()
+                        .insert(other.clone());
+                }
             }
             for row in &file.extracted.rows {
                 let marks = Marks::of(row);
@@ -273,6 +316,21 @@ impl Linked {
 pub struct Facts {
     /// The class each expression evaluates to (`expression_type`).
     pub expression_types: HashMap<Place, String>,
+    /// The definition each call reaches, None for one outside the project
+    /// (`call`).
+    pub calls: HashMap<CallPlace, Option<(Label, String)>>,
+    /// The functions the member each call reads holds (`member_functions`).
+    pub members: HashMap<CallPlace, Vec<(Label, String)>>,
+}
+
+impl Facts {
+    /// The answers on expressions alone.
+    pub fn of_expressions(expression_types: HashMap<Place, String>) -> Facts {
+        Facts {
+            expression_types,
+            ..Facts::default()
+        }
+    }
 }
 
 /// A question about a callable of another file, by its qualified name: what
@@ -314,6 +372,14 @@ pub struct View<'a> {
     /// (`_js_factory_return_class`), and what each class declares each of
     /// its properties as (`_js_property_type`).
     pub(super) factories: Kept<String, Option<String>>,
+    /// The factories of each module's constants, and the function each
+    /// factory's body hands back.
+    pub(super) built: Kept<String, Arc<Factories>>,
+    pub(super) returned_functions: Kept<String, Option<String>>,
+    /// What each module's classes declare of their type parameters.
+    pub(super) shapes: Kept<String, Arc<Shapes>>,
+    /// The classes installed under each Symbol constant.
+    pub(super) installed: Kept<(), Arc<Installed>>,
     pub(super) properties: Kept<(String, String), Option<Declared>>,
     /// What few calls ask, made when the first does: the registered names in
     /// order, for a search by their start; which class runs for a
@@ -321,6 +387,8 @@ pub struct View<'a> {
     names: OnceLock<Vec<String>>,
     protocols: OnceLock<HashMap<String, String>>,
     subclasses: OnceLock<Option<HashMap<String, Vec<String>>>>,
+    /// The order each class's members are looked up in (`_c3_mro`).
+    pub(super) orders: Kept<String, Arc<Vec<String>>>,
 }
 
 impl<'a> View<'a> {
@@ -373,10 +441,15 @@ impl<'a> View<'a> {
             class_members: Mutex::default(),
             prototypes: Mutex::default(),
             factories: Mutex::default(),
+            built: Mutex::default(),
+            returned_functions: Mutex::default(),
+            shapes: Mutex::default(),
+            installed: Mutex::default(),
             properties: Mutex::default(),
             names: OnceLock::new(),
             protocols: OnceLock::new(),
             subclasses: OnceLock::new(),
+            orders: Mutex::default(),
         }
     }
 
@@ -465,6 +538,27 @@ impl<'a> View<'a> {
             .js_ts_module(module_qn)
             .and_then(|barrel| self.tables.export(&barrel, name))
             .is_some_and(|export| export.target == target)
+    }
+
+    /// `js_symbol_constants`.
+    pub fn symbols(&self) -> &'a HashSet<String> {
+        &self.linked.modules.symbols
+    }
+
+    /// The names of the keys each module installs values under.
+    pub fn symbol_keys(&self) -> &'a HashMap<String, Vec<String>> {
+        &self.linked.modules.symbol_keys
+    }
+
+    /// The module the literal `import("./a")` at a line and a column names.
+    pub fn dynamic_import(&self, module_qn: &str, place: (usize, usize)) -> Option<&'a str> {
+        let loaded = self.linked.modules.loaded.get(module_qn)?;
+        loaded.get(&place).map(String::as_str)
+    }
+
+    /// `module_qn_for_entity`: the module a definition is declared in.
+    pub fn declaring_module<'q>(&self, qualified_name: &'q str) -> Option<&'q str> {
+        self.tables.declaring_module(qualified_name)
     }
 
     /// `_module_of_qn`: the module a definition is declared in, else the
@@ -637,6 +731,21 @@ impl<'a> View<'a> {
                 Some(named)
             })
             .as_ref()
+    }
+
+    /// `interface_sole_impl_targets`: the one class that implements the
+    /// interface.
+    pub fn sole_implementer(&self, interface_qn: &str) -> Option<&'a str> {
+        let mut classes = self.index.implementers.get(interface_qn)?.iter();
+        let only = classes.next()?;
+        classes.next().is_none().then_some(only.as_str())
+    }
+
+    /// `same_definition`: the other names the function is registered under,
+    /// in order.
+    pub fn same_definition(&self, qualified_name: &str) -> impl Iterator<Item = &'a str> {
+        let names = self.linked.modules.same_definitions.get(qualified_name);
+        names.into_iter().flatten().map(String::as_str)
     }
 
     /// `_is_bodiless_declaration`: an `abstract` member, or one an interface

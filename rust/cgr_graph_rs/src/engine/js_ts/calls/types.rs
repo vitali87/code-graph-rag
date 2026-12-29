@@ -18,7 +18,7 @@ use super::nodes::{
 };
 use super::returns;
 use super::scopes::{bound_by_callable, bound_by_scope, span_of};
-use super::view::{method_parts, remembered, View};
+use super::view::{method_parts, remembered, CallPlace, View};
 use crate::engine::go::extract::{children, named_children, text};
 use crate::engine::js_ts::extract::{class_identity, kind_in, same};
 use crate::engine::js_ts::syntax as sx;
@@ -38,7 +38,7 @@ const ARRAY_GENERICS: [&str; 5] = [
 ];
 /// What a container's type is written as around its element
 /// (`cs.JS_LIST_TYPE_PREFIX`).
-const LIST_OPEN: &str = "list[";
+pub(super) const LIST_OPEN: &str = "list[";
 const LIST_CLOSE: char = ']';
 const PROMISE: &str = "Promise";
 /// Between a duplicate's name and its line (`cs.DUP_QN_MARKER`).
@@ -415,6 +415,48 @@ impl<'c, 't> Typer<'c, 't> {
         let start = value.start_position();
         let place = (self.file.path.clone(), start.row + 1, start.column);
         self.view.facts.expression_types.get(&place).cloned()
+    }
+
+    /// `TsBindings.call`: the definition the compiler says a call reaches,
+    /// None within for one outside the project; None where it says nothing.
+    pub(super) fn compiler_call(self, call: Node<'t>) -> Option<&'c Option<(Label, String)>> {
+        let calls = &self.view.facts.calls;
+        (!calls.is_empty())
+            .then(|| calls.get(&self.called_at(call)))
+            .flatten()
+    }
+
+    /// `TsBindings.member_functions`: the functions the compiler saw the
+    /// member a call reads hold.
+    pub(super) fn compiler_members(self, call: Node<'t>) -> &'c [(Label, String)] {
+        let members = &self.view.facts.members;
+        let held = (!members.is_empty())
+            .then(|| members.get(&self.called_at(call)))
+            .flatten();
+        held.map_or(&[], Vec::as_slice)
+    }
+
+    /// `_token`: where the name of what a call calls stands, and the name.
+    fn called_at(self, call: Node<'t>) -> CallPlace {
+        let field = match call.kind() {
+            sx::NEW_EXPRESSION => sx::FIELD_CONSTRUCTOR,
+            _ => sx::FIELD_FUNCTION,
+        };
+        let callee = call.child_by_field_name(field).unwrap_or(call);
+        let callee = unparenthesized(Some(callee)).unwrap_or(callee);
+        let named = match callee.kind() {
+            sx::MEMBER_EXPRESSION => callee.child_by_field_name(sx::FIELD_PROPERTY),
+            sx::SUBSCRIPT_EXPRESSION => callee.child_by_field_name(sx::FIELD_INDEX),
+            _ => None,
+        };
+        let name = named.unwrap_or(callee);
+        let start = name.start_position();
+        (
+            self.file.path.clone(),
+            start.row + 1,
+            start.column,
+            text(name, self.source()),
+        )
     }
 
     /// `_namespace_constructor_type`: `new ns.Box()`'s class, when `ns` is
@@ -854,7 +896,7 @@ impl<'c, 't> Typer<'c, 't> {
 
     /// `_own_return_values`: what each of the callable's own returns hands
     /// back, None for a bare `return;`.
-    fn own_return_values(self, callable: Node<'t>) -> Vec<Option<Node<'t>>> {
+    pub(super) fn own_return_values(self, callable: Node<'t>) -> Vec<Option<Node<'t>>> {
         let Some(body) = callable.child_by_field_name(sx::FIELD_BODY) else {
             return Vec::new();
         };

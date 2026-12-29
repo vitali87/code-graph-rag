@@ -1353,6 +1353,19 @@ class JsTsCompilerLinks(NamedTuple):
     bases: Sequence[JsTsCompilerBases]
 
 
+class JsTsCompilerCalls(NamedTuple):
+    """The TypeScript compiler's answers the Rust engine's calls take before
+    their own (docs/reports/PHASE4_JSTS.md, section 2, "The compiler's
+    facts"), each by its file's path from the root, line and byte column: the
+    class an expression evaluates to; what the call of a name reaches, None
+    for nothing of the project's; and the functions it saw assigned to a
+    called member that a type only declares."""
+
+    expression_types: Mapping[tuple[str, int, int], str] = {}
+    calls: Mapping[tuple[str, int, int, str], tuple[str, str] | None] = {}
+    members: Mapping[tuple[str, int, int, str], list[tuple[str, str]]] = {}
+
+
 class JsTsIndexOptions(TypedDict, total=False):
     """What the Rust engine's JS/TS fold is asked for only when wanted, as
     an extension from before phase 4's step 7 knows no such arguments."""
@@ -1490,6 +1503,25 @@ class JsTsCallee(NamedTuple):
     verdict: str
     winner: tuple[str, int] | None
     bound_member: str | None
+
+
+class JsTsCallEdge(NamedTuple):
+    """A relationship a JS/TS call writes from its caller: its type, the
+    label and qualified name of what it reaches, and the properties of the
+    call's site, how sure it is included."""
+
+    rel_type: str
+    label: str
+    qualified_name: str
+    properties: PropertyDict
+
+
+class JsTsCallEdges(NamedTuple):
+    """What a JS/TS call writes: its relationships, in order, and the names
+    it leaves unresolved, for the file that defines one later."""
+
+    edges: list[JsTsCallEdge]
+    unresolved: list[str]
 
 
 class GoDefinitionLink(NamedTuple):

@@ -287,7 +287,7 @@ fn passes_every_result(args: Node<'_>, positional: &[Node<'_>]) -> bool {
 }
 
 /// `_exceeds_receiver_chain_cap`.
-fn exceeds_receiver_chain_cap(call: Node<'_>) -> bool {
+pub fn exceeds_receiver_chain_cap(call: Node<'_>) -> bool {
     let mut calls = 0;
     let mut node = call;
     for _ in 0..CHAIN_SPINE_WALK_LIMIT {

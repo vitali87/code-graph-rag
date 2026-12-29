@@ -19,9 +19,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use tree_sitter::Node;
 
-use super::bare::{unwrapped, BareBinding, BareBindings};
+use super::bare::{unwrapped, BareBinding, BareBindings, Collector};
 use super::call_names::INVOKED;
 use super::classes::{project_of, without_none};
+use super::elements::FieldTypes;
 use super::intros::{Introduction, Introductions};
 use super::nodes::{field_text, name_of, DOT};
 use super::scopes::bound_by_scope;
@@ -44,8 +45,10 @@ const SLASH: char = '/';
 const SUPER: &str = "super";
 const CONSTRUCTOR: &str = "constructor";
 const SELF: &str = "self";
-/// `cs.EdgeResolution.HEURISTIC`.
-const GUESSED: &str = "heuristic";
+/// `cs.EdgeResolution`.
+const EXACT: &str = "exact";
+const OVERLOAD: &str = "overload";
+pub(super) const GUESSED: &str = "heuristic";
 /// The receivers that are the caller's own object
 /// (`cs.SELF_RECEIVER_KEYWORDS`).
 const OWN_RECEIVERS: [&str; 3] = [SELF, "cls", sx::THIS];
@@ -91,6 +94,8 @@ pub enum Verdict {
     WildcardImport,
     /// The receiver is read by the name of a class it is not known to be.
     ReceiverName,
+    /// One of the several definitions the call may reach.
+    Overload,
     /// The winner among so many definitions of the name (`NameMatch`).
     Name {
         target: String,
@@ -103,12 +108,22 @@ impl Verdict {
     /// and the winner of several with how many they were.
     pub fn named(self) -> (&'static str, Option<(String, usize)>) {
         match self {
-            Verdict::Exact => ("exact", None),
+            Verdict::Exact => (EXACT, None),
+            Verdict::Overload => (OVERLOAD, None),
             Verdict::Guess => (GUESSED, None),
             Verdict::ModuleMember => ("module_member", None),
             Verdict::WildcardImport => ("wildcard_import", None),
             Verdict::ReceiverName => ("receiver_name", None),
             Verdict::Name { target, candidates } => (GUESSED, Some((target, candidates))),
+        }
+    }
+
+    /// `resolution_label`: the `cs.EdgeResolution` an edge says.
+    pub fn resolution(&self) -> &'static str {
+        match self {
+            Verdict::Exact => EXACT,
+            Verdict::Overload => OVERLOAD,
+            _ => GUESSED,
         }
     }
 }
@@ -160,7 +175,9 @@ pub struct Resolver<'c, 't> {
     /// The file's bare bindings, and what it imports; None where a lookup
     /// gave up.
     bare: OnceCell<Option<BareBindings>>,
+    introduced: OnceCell<Option<Collector<'t>>>,
     imported: OnceCell<Option<HashSet<String>>>,
+    pub(super) field_types: OnceCell<FieldTypes>,
 }
 
 /// The name a search by name looks for (`_trie_search_name`).
@@ -204,7 +221,9 @@ impl<'c, 't> Resolver<'c, 't> {
             bound: RefCell::default(),
             kept: RefCell::default(),
             bare: OnceCell::new(),
+            introduced: OnceCell::new(),
             imported: OnceCell::new(),
+            field_types: OnceCell::new(),
         }
     }
 
@@ -538,12 +557,22 @@ impl<'c, 't> Resolver<'c, 't> {
         }
     }
 
+    /// Every introduction of every name in the file; None for one whose
+    /// names a `with` makes dynamic.
+    pub(super) fn introduced(&self) -> Option<&Collector<'t>> {
+        let collect = || Collector::collect(self.typer.file.root, self.typer.source());
+        self.introduced.get_or_init(collect).as_ref()
+    }
+
     fn bare_bindings(&self) -> Option<&BareBindings> {
         let bindings = self.bare.get_or_init(|| {
             // Worked out once, for whichever call asks first: how sure an
             // alias is says nothing of that call.
             let judged = self.verdict.borrow().clone();
-            let bindings = self.typer.bare_bindings(&self.import_aliases());
+            let bindings = self
+                .introduced()
+                .map(|introduced| self.typer.bare_bindings(introduced, &self.import_aliases()))
+                .unwrap_or_default();
             self.verdict.replace(judged);
             (!self.typer.is_giving_up()).then_some(bindings)
         });
@@ -1200,16 +1229,9 @@ impl<'c, 't> Resolver<'c, 't> {
             .split_once(DOT)
             .filter(|(head, member)| *head == SELF && !member.contains(DOT))?
             .1;
-        let named = self.typer.noted(self.view().subclasses())?;
-        let below = |class: &str| named.get(class).into_iter().flatten().map(String::as_str);
-        let mut found: HashSet<&str> = HashSet::new();
-        let mut waiting: Vec<&str> = below(class).collect();
         let mut candidates: HashSet<String> = HashSet::new();
-        while let Some(subclass) = waiting.pop() {
-            if found.insert(subclass) {
-                self.lineage_members(subclass, member, &mut candidates)?;
-                waiting.extend(below(subclass));
-            }
+        for subclass in self.typer.classes_below(class)? {
+            self.lineage_members(subclass, member, &mut candidates)?;
         }
         let concrete: Vec<&String> = candidates
             .iter()

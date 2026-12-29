@@ -61,9 +61,11 @@ from .types_defs import (
     GoLinkRelationship,
     JsTsAccessorCaller,
     JsTsCallsQuery,
+    JsTsCompilerCalls,
     JsTsCompilerLinks,
     JsTsNameQuery,
     NodeIdentifier,
+    PropertyDict,
     PropertyValue,
     TreeRules,
 )
@@ -540,6 +542,9 @@ type RawJsTsResolvedName = tuple[
 type RawJsTsCallee = tuple[
     str | None, tuple[str, str] | None, str, tuple[str, int] | None, str | None
 ]
+# `Engine.js_ts_call_edges`: what a call writes, `JsTsCallEdges`' fields, an
+# edge as `JsTsCallEdge`'s.
+type RawJsTsCallEdges = tuple[list[tuple[str, str, str, PropertyDict]], list[str]]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
 # resolution's `js_package` and `js_tsconfig` lines, and each manifest and
@@ -891,6 +896,15 @@ class Engine(Protocol):
         expression_types: Mapping[tuple[str, int, int], str],
         asked: Sequence[tuple[str, Sequence[JsTsCallsQuery]]],
     ) -> list[list[list[RawJsTsCallee | None] | None]]: ...
+
+    # The edges the calls of JS/TS callers write, asked for and answered as
+    # above.
+    def js_ts_call_edges(
+        self,
+        linked: JsTsLinkedHandle,
+        compiler: JsTsCompilerCalls,
+        asked: Sequence[tuple[str, Sequence[JsTsCallsQuery]]],
+    ) -> list[list[list[RawJsTsCallEdges | None] | None]]: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
     # specifier, require)` resolved against the manifests and tsconfigs

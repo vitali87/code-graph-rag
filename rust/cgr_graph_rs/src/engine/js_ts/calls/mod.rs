@@ -32,22 +32,40 @@
 //!    definition. `codebase_rag/tests/test_js_ts_engine_callees.py` compares
 //!    them with `CallProcessor._resolve_call_callee`.
 //!
-//! The call edges, and the rows, follow.
+//! 5. The edges the call writes (`edges`): to each definition of the name it
+//!    can reach, and to what runs besides, in the order `mro` gives a class
+//!    and those above it. Some calls are read by their own shape first:
+//!    `sites` knows a function called where it is written or through its
+//!    `call`, `dynamic` a member of a module loaded by `import()`, `symbols`
+//!    one kept under a Symbol, `factories` the function a factory built; and
+//!    `elements` and `generics` know the class of an array's element and of
+//!    what a generic's method hands back, by the names `bindings` finds
+//!    bound around the call. `codebase_rag/tests/test_js_ts_engine_call_edges.py`
+//!    compares them with `CallProcessor._ingest_call_node`.
+//!
+//! The functions passed as values, and the rows, follow.
 
 pub mod accessors;
 pub mod annotations;
 pub mod bare;
+pub mod bindings;
 pub mod call_names;
 pub mod captured;
 pub mod chains;
 pub mod classes;
 pub mod closures;
+pub mod dynamic;
+pub mod edges;
+pub mod elements;
+pub mod factories;
 pub mod fields;
 pub mod file;
+pub mod generics;
 pub mod intros;
 pub mod judge;
 pub mod locals;
 pub mod loops;
+pub mod mro;
 pub mod names;
 pub mod nodes;
 pub mod reach;
@@ -56,7 +74,9 @@ pub mod resolver;
 pub mod returns;
 pub mod scopes;
 pub mod sides;
+pub mod sites;
 pub mod spans;
+pub mod symbols;
 pub mod types;
 pub mod values;
 pub mod view;
@@ -72,6 +92,7 @@ use std::sync::Arc;
 use tree_sitter::Node;
 
 use self::accessors::{accessor_uses, candidates, AccessorUse, Caller};
+use self::edges::CallEdges;
 use self::file::{Arena, File, Source};
 use self::judge::Callee;
 use self::locals::FileScopes;
@@ -132,6 +153,8 @@ pub struct CallsQuery {
 
 /// What each call of a caller calls, None for one whose lookup gave up.
 pub type Callees = Vec<Option<Callee>>;
+/// What each call of a caller writes, None for one whose lookup gave up.
+pub type Written = Vec<Option<CallEdges>>;
 
 impl Engine {
     /// The types of the variables of the callers asked for, by module, in
@@ -194,7 +217,28 @@ impl Engine {
         let members = linked.member_names();
         let view = View::new(linked, &members, facts);
         self.map_ordered(asked, |(module_qn, callers)| {
-            callees(&view, module_qn, callers).unwrap_or_else(|| vec![None; callers.len()])
+            of_calls(&view, module_qn, callers, |of, scene, call| {
+                of.callee(scene, call)
+            })
+            .unwrap_or_else(|| vec![None; callers.len()])
+        })
+    }
+
+    /// The edges the calls of the callers asked for write, as in
+    /// `js_ts_callees`.
+    pub fn js_ts_call_edges(
+        &self,
+        linked: &Linked,
+        facts: &Facts,
+        asked: &[(String, Vec<CallsQuery>)],
+    ) -> Vec<Vec<Option<Written>>> {
+        let members = linked.member_names();
+        let view = View::new(linked, &members, facts);
+        self.map_ordered(asked, |(module_qn, callers)| {
+            of_calls(&view, module_qn, callers, |of, scene, call| {
+                of.call_edges(scene, call)
+            })
+            .unwrap_or_else(|| vec![None; callers.len()])
         })
     }
 }
@@ -298,12 +342,14 @@ fn resolved_names(
     })
 }
 
-/// What the calls of one file's callers call.
-fn callees(
+/// What `read` makes of each call of one file's callers, in order; None for
+/// a caller, or a call of one, that the file does not hold.
+fn of_calls<T: Clone>(
     view: &View<'_>,
     module_qn: &str,
     callers: &[CallsQuery],
-) -> Option<Vec<Option<Callees>>> {
+    read: impl for<'c, 't> Fn(&Resolver<'c, 't>, &Scene<'_, 't>, Node<'t>) -> Option<T>,
+) -> Option<Vec<Option<Vec<Option<T>>>>> {
     in_file(view, module_qn, |typer, node_of| {
         let resolver = Resolver::new(typer);
         callers
@@ -318,7 +364,7 @@ fn callees(
                 Some(
                     calls
                         .into_iter()
-                        .map(|call| resolver.callee(&scene, call))
+                        .map(|call| read(&resolver, &scene, call))
                         .collect(),
                 )
             })

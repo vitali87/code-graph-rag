@@ -342,6 +342,22 @@ impl Stage<'_> {
         Ok(Some(externalized(outside)))
     }
 
+    /// The interfaces an `implements` names: all the compiler says, else the
+    /// one its name resolves to.
+    pub fn interfaces(
+        &self,
+        entry: &Deferred,
+    ) -> Result<Vec<String>, super::reexports::WalkBudgetExceeded> {
+        match &entry.compiler {
+            Some(names) if !names.is_empty() => Ok(names
+                .iter()
+                .filter(|name| **name != entry.child)
+                .cloned()
+                .collect()),
+            _ => Ok(self.resolve(entry)?.into_iter().collect()),
+        }
+    }
+
     /// The compiler's word for a JS/TS base (`compiled`), else
     /// `_resolve_deferred_parent_qn`'s: the name it takes, or None to keep the
     /// class pass's.

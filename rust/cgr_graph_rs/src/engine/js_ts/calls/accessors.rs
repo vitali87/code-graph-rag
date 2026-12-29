@@ -14,11 +14,10 @@ use std::rc::Rc;
 
 use tree_sitter::Node;
 
-use super::locals::{
-    declaration_of, FileScopes, Reading, Visible, DECLARATIONS, JAVASCRIPT_CLASSES,
-};
+use super::locals::{declaration_of, FileScopes, Reading, Visible, DECLARATIONS};
 use super::names::{Env, Name, NameSet, UNKNOWN};
-use super::nodes::{field_text, is_static_member, name_of, preorder, FIELDS, REBINDING};
+use super::nodes::{field_text, name_of, preorder};
+use super::sites::SHORT_CIRCUIT;
 use super::types::Types;
 use super::view::Marks;
 use crate::engine::go::extract::{named_children, text};
@@ -26,9 +25,6 @@ use crate::engine::js_ts::extract::{arrow_binding_name, kind_in, same, span};
 use crate::engine::js_ts::syntax as sx;
 use crate::engine::merge::Label;
 
-/// The operators that may leave their right side unread
-/// (`cs.JS_SHORT_CIRCUIT_OPERATORS`).
-const SHORT_CIRCUIT: [&str; 3] = ["||", "??", "&&"];
 /// The loops whose body may run many times or never.
 const LOOPS: [&str; 3] = [sx::FOR_IN_STATEMENT, sx::WHILE_STATEMENT, sx::DO_STATEMENT];
 /// What runs one of its parts, or some.
@@ -680,7 +676,7 @@ impl<'a, 't> Walk<'a, '_, 't> {
             if receiver.kind() == sx::SUPER {
                 let class = self.enclosing_class(access, scope)?;
                 let member = typer.inherited_member(class, name)?;
-                return Some((member, self.is_in_static_member(access)));
+                return Some((member, self.scopes.typer.is_in_static_member(access)));
             }
         }
         let (class, is_static) = self.receiver_class(access, receiver, scope)?;
@@ -720,7 +716,10 @@ impl<'a, 't> Walk<'a, '_, 't> {
         match receiver.kind() {
             sx::THIS => {
                 let class = self.enclosing_class(access, scope)?;
-                Some((class.to_owned(), self.is_in_static_member(access)))
+                Some((
+                    class.to_owned(),
+                    self.scopes.typer.is_in_static_member(access),
+                ))
             }
             sx::IDENTIFIER => {
                 let written = name_of(receiver, scopes.source())?;
@@ -748,31 +747,6 @@ impl<'a, 't> Walk<'a, '_, 't> {
             .as_deref()
             .filter(|class| !class.is_empty())
             .filter(|_| self.scopes.typer.this_is_of_class(node))
-    }
-
-    fn is_class_member(&self, member: Node<'t>) -> bool {
-        self.scopes
-            .parent(member)
-            .is_some_and(|parent| parent.kind() == sx::CLASS_BODY)
-    }
-
-    /// `_js_ts_is_static_context`.
-    fn is_in_static_member(&self, node: Node<'t>) -> bool {
-        let mut current = self.scopes.parent(node);
-        while let Some(here) = current {
-            if here.kind() == sx::CLASS_STATIC_BLOCK {
-                return true;
-            }
-            let is_member = here.kind() == sx::METHOD_DEFINITION || kind_in(here, &FIELDS);
-            if is_member && self.is_class_member(here) {
-                return is_static_member(here);
-            }
-            if kind_in(here, &JAVASCRIPT_CLASSES) || kind_in(here, &REBINDING) {
-                return false;
-            }
-            current = self.scopes.parent(here);
-        }
-        false
     }
 
     /// `_js_ts_member_access_kind`: whether an access reads and whether it
@@ -824,7 +798,7 @@ fn passes_target(parent: Node<'_>, child: Node<'_>) -> bool {
 
 /// What an access is made on, under the wrappers that keep its type.
 #[derive(Clone, Copy)]
-enum Receiver<'t> {
+pub(super) enum Receiver<'t> {
     Unknown,
     Value(Node<'t>),
     /// `x as T`: a `T`, whatever `x` is.
@@ -832,7 +806,7 @@ enum Receiver<'t> {
 }
 
 /// `_peel_ts_getter_receiver`.
-fn receiver_of(access: Node<'_>) -> Receiver<'_> {
+pub(super) fn receiver_of(access: Node<'_>) -> Receiver<'_> {
     let mut receiver = access.child_by_field_name(sx::FIELD_OBJECT);
     while let Some(here) = receiver {
         match here.kind() {

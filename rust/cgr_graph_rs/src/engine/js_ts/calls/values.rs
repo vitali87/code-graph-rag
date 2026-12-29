@@ -100,7 +100,7 @@ impl<'c, 't> Typer<'c, 't> {
 
     /// `_js_identifier_class_qn`: by the innermost introduction of the name
     /// where it is read.
-    fn named_value_class(self, name_node: Node<'t>, steps: usize) -> Option<String> {
+    pub(super) fn named_value_class(self, name_node: Node<'t>, steps: usize) -> Option<String> {
         let name = name_of(name_node, self.source())?;
         let (_, given) = introduction_at(self.file, name_node, &name)?;
         self.given_class(given, &name, steps)
@@ -116,8 +116,14 @@ impl<'c, 't> Typer<'c, 't> {
         }
     }
 
-    /// `_js_constructed_class_qn`.
+    /// `_js_constructed_class_qn`: the class the compiler names, or the
+    /// source does.
     fn constructed(self, new: Node<'t>) -> Option<String> {
+        match self.compiler_call(new) {
+            Some(None) => return None,
+            Some(Some((Label::Class, class))) => return Some(class.clone()),
+            _ => {}
+        }
         let name = constructor_name(new, self.source())?;
         if bound_by_callable(self.file, new, &name, None) {
             return None;
@@ -255,7 +261,7 @@ impl<'c, 't> Typer<'c, 't> {
     }
 
     /// `_js_symbol_name_qn`: the definition a bare name denotes in the file.
-    fn symbol_named(self, name: &str) -> Option<String> {
+    pub(super) fn symbol_named(self, name: &str) -> Option<String> {
         let (view, module_qn) = (self.view, self.module_qn());
         let Some(imported) = view.imported(module_qn, name) else {
             return Some(member_of(module_qn, name));
@@ -283,7 +289,10 @@ impl<'c, 't> Typer<'c, 't> {
     }
 
     /// The function a registered name is, read in its own file.
-    fn function_definition(self, function_qn: &str) -> Option<(Typer<'c, 't>, Node<'t>)> {
+    pub(super) fn function_definition(
+        self,
+        function_qn: &str,
+    ) -> Option<(Typer<'c, 't>, Node<'t>)> {
         if !self.view.is_registered(function_qn) {
             return None;
         }

@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from tree_sitter import Node
 
 from ... import constants as cs
-from ...types_defs import JsTsCompilerBases, JsTsCompilerImport, JsTsCompilerLinks
+from ...types_defs import (
+    JsTsCompilerBases,
+    JsTsCompilerCalls,
+    JsTsCompilerImport,
+    JsTsCompilerLinks,
+)
 from ...utils.path_utils import base_module_qn
 from ..frontend_locations import LocationBindings
 from ..utils import safe_decode_text, unparenthesized
+
+if TYPE_CHECKING:
+    from ..frontends.protocol import CallSiteKey, ResolvedCallSite
 
 type _Target = tuple[str, str]
 
@@ -91,6 +99,31 @@ class TsBindings(LocationBindings):
         ]
         return JsTsCompilerLinks(imports, bases)
 
+    def calls(self) -> JsTsCompilerCalls | None:
+        """What the compiler says of the run's calls, as `expression_type`,
+        `call` and `member_functions` answer it, for the Rust engine's call
+        pass; None when it was not asked."""
+        if not self.facts:
+            return None
+        types = {
+            place: target[1]
+            for place, site in self.facts.expression_types.items()
+            if (target := self._target(site))
+        }
+        calls: dict[CallSiteKey, _Target | None] = {
+            key: target
+            for key, site in self.facts.resolved_call_sites.items()
+            if (target := self._target(site))
+        }
+        for key in self.facts.external_sites | self.facts.ambiguous_sites:
+            calls[key] = None
+        members = {
+            key: targets
+            for key, sites in self.facts.member_sites.items()
+            if (targets := self._targets(sites))
+        }
+        return JsTsCompilerCalls(types, calls, members)
+
     def call(self, module: str, node: Node) -> TsCall | None:
         if not self.facts or not (file := self._key(module)):
             return None
@@ -112,5 +145,8 @@ class TsBindings(LocationBindings):
         name = _token(node)
         row, col = name.start_point
         key = file, row + 1, col, safe_decode_text(name) or ""
-        found = (self._target(s) for s in self.facts.member_sites.get(key, ()))
+        return self._targets(self.facts.member_sites.get(key, ()))
+
+    def _targets(self, sites: Iterable[ResolvedCallSite]) -> list[_Target]:
+        found = map(self._target, sites)
         return [target for target in dict.fromkeys(found) if target]

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tree_sitter::{Node, Tree};
 
 use super::closures::OwnScopes;
+use super::dynamic::{is_import, Rewrites};
 use super::intros::OwnNames;
 use super::nodes::{self, HOISTED};
 use super::scopes::{self, BindingIndex};
@@ -182,6 +183,8 @@ pub struct File<'t> {
     pub(super) introduced: RefCell<HashMap<usize, Rc<OwnNames<'t>>>>,
     named_values: OnceCell<HashMap<String, Node<'t>>>,
     writes: OnceCell<HashMap<String, Vec<Node<'t>>>>,
+    imports_dynamically: OnceCell<bool>,
+    pub(super) rewrites: RefCell<HashMap<(usize, String), Rc<Rewrites<'t>>>>,
     siblings: SiblingIndex<'t>,
     docs: RefCell<HashMap<usize, Option<Rc<str>>>>,
 }
@@ -222,6 +225,8 @@ impl<'t> File<'t> {
             introduced: RefCell::default(),
             named_values: OnceCell::new(),
             writes: OnceCell::new(),
+            imports_dynamically: OnceCell::new(),
+            rewrites: RefCell::default(),
             siblings: SiblingIndex::default(),
             docs: RefCell::default(),
         }
@@ -339,6 +344,13 @@ impl<'t> File<'t> {
             })
             .get(name)
             .copied()
+    }
+
+    /// Whether anything in the file calls `import`.
+    pub fn imports_dynamically(&self) -> bool {
+        *self
+            .imports_dynamically
+            .get_or_init(|| nodes::preorder(self.root).any(is_import))
     }
 
     /// `js_ts_writes`: the targets the file writes the name through after

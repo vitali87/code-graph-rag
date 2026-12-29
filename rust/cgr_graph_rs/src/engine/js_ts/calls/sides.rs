@@ -323,6 +323,19 @@ impl<'c, 't> Typer<'c, 't> {
         is_first.then_some(natural)
     }
 
+    /// `js_is_static_member`: whether a member's name is a static one's. A
+    /// field that holds an arrow is registered without its `static`, so the
+    /// class's body answers for it.
+    pub fn is_static_member_named(self, member_qn: &str) -> bool {
+        if self.view.marks_of(member_qn).is_static {
+            return true;
+        }
+        natural_qn(member_qn)
+            .rsplit_once(DOT)
+            .and_then(|(owner, member)| self.static_member_target(owner, member))
+            .is_some_and(|target| target == member_qn)
+    }
+
     /// `_js_keeps_static`: whether the class or one above stores its static
     /// member on the instance.
     pub fn keeps_static(self, class_qn: &str, member: &str) -> bool {
@@ -411,24 +424,76 @@ impl<'c, 't> Typer<'c, 't> {
     /// itself, an instance, or neither. An arrow reads `this` from where it
     /// is written.
     pub fn this_names_class(self, point: usize) -> Option<bool> {
-        let mut current = self.file.root.named_descendant_for_byte_range(point, point);
+        let read = self.file.root.named_descendant_for_byte_range(point, point);
+        self.side_around(read, |node| kind_in(node, &REBINDING))
+    }
+
+    /// `_js_ts_this_static_side`: the same of a node, whose own class ends
+    /// the search.
+    pub fn this_side(self, node: Node<'t>) -> Option<bool> {
+        self.side_around(self.file.parent(node), |node| {
+            kind_in(node, &REBINDING) || kind_in(node, &JAVASCRIPT_CLASSES)
+        })
+    }
+
+    /// Whether the class member out from a node is static; None where
+    /// another `this` begins before one, as `ends` says, or in an object
+    /// literal's method, which reads the object.
+    fn side_around(self, from: Option<Node<'t>>, ends: impl Fn(Node<'t>) -> bool) -> Option<bool> {
+        let mut current = from;
         while let Some(node) = current {
             let parent = self.file.parent(node);
             if node.kind() == sx::CLASS_STATIC_BLOCK {
                 return Some(true);
             }
             if node.kind() == sx::METHOD_DEFINITION || kind_in(node, &FIELDS) {
-                // An object literal's method reads the object.
                 return parent
                     .is_some_and(|parent| parent.kind() == sx::CLASS_BODY)
                     .then(|| is_static_member(node));
             }
-            if kind_in(node, &REBINDING) {
+            if ends(node) {
                 return None;
             }
             current = parent;
         }
         None
+    }
+
+    /// `_js_ts_is_static_context`: whether a node is in a static member of
+    /// a class, an object literal's methods between them passed over.
+    pub fn is_in_static_member(self, node: Node<'t>) -> bool {
+        let mut current = self.file.parent(node);
+        while let Some(here) = current {
+            if here.kind() == sx::CLASS_STATIC_BLOCK {
+                return true;
+            }
+            let parent = self.file.parent(here);
+            let is_member = here.kind() == sx::METHOD_DEFINITION || kind_in(here, &FIELDS);
+            if is_member && parent.is_some_and(|parent| parent.kind() == sx::CLASS_BODY) {
+                return is_static_member(here);
+            }
+            if kind_in(here, &JAVASCRIPT_CLASSES) || kind_in(here, &REBINDING) {
+                return false;
+            }
+            current = parent;
+        }
+        false
+    }
+
+    /// `_js_this_is_class_instance`: whether no function between a node and
+    /// the method or class around it has a `this` of its own.
+    pub fn this_is_of_member(self, node: Node<'t>) -> bool {
+        let mut current = self.file.parent(node);
+        while let Some(here) = current {
+            if here.kind() == sx::METHOD_DEFINITION || kind_in(here, &JAVASCRIPT_CLASSES) {
+                return true;
+            }
+            if kind_in(here, &REBINDING) {
+                return false;
+            }
+            current = self.file.parent(here);
+        }
+        false
     }
 
     /// `in_literal_arrow`: whether the `this` at a byte is read by an arrow

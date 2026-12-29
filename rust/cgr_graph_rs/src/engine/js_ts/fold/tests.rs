@@ -641,7 +641,7 @@ fn the_tables_hold_exports_stars_symbols_and_overloads() {
             ("C", "proj.m.C", ExportKind::Local),
         ]
     );
-    assert_eq!(files[0].symbols, ["k", "kX"]);
+    assert_eq!(files[0].symbols.minted, ["k", "kX"]);
     assert_eq!(files[0].extracted.folded.as_ref().map(Vec::len), Some(1));
     assert_eq!(files[1].extracted.folded, None);
     let text = index_lines::text(&index, &files);
@@ -975,4 +975,71 @@ fn the_compilers_word_for_a_base_stands_before_the_search() {
     assert_eq!(parents("proj.c.C"), ["proj.a.Base"]);
     assert_eq!(parents("proj.c.D"), ["Base"]);
     assert_eq!(parents("proj.c.E"), ["builtin.Error"]);
+}
+
+#[test]
+fn an_interface_keeps_the_classes_that_implement_it() {
+    let scratch = Scratch::new("fold-implementers");
+    let files = [
+        (
+            "index.ts",
+            "export { Shown as Seen } from './shown';\nexport interface Other {}\n",
+        ),
+        ("shown.ts", "export interface Shown {}\n"),
+        (
+            "app.ts",
+            "import { Seen } from './index';\nclass A implements Seen {}\n\
+             class B implements Seen {}\nclass C implements Told {}\n",
+        ),
+    ];
+    // The compiler's word stands beside the name the source gives.
+    let compiler = CompilerBases::from([(
+        "app.ts".to_owned(),
+        HashMap::from([(
+            (4, 19),
+            strings(&["proj.index.Other", "proj.shown.Shown", "proj.app.C"]),
+        )]),
+    )]);
+
+    let (index, _, _) = filled_compiled(
+        &scratch,
+        &files,
+        (Vec::new(), Vec::new()),
+        (Groups::default(), true),
+        |_| {},
+        &compiler,
+    );
+
+    let classes = |interface: &str| {
+        let held = index.implementers.get(interface).into_iter().flatten();
+        held.map(String::as_str).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        classes("proj.shown.Shown"),
+        ["proj.app.A", "proj.app.B", "proj.app.C"]
+    );
+    assert_eq!(classes("proj.index.Other"), ["proj.app.C"]);
+    assert!(classes("proj.app.C").is_empty());
+}
+
+#[test]
+fn a_function_of_two_names_has_both_as_one_definition() {
+    let (_, files) = folded(
+        "fold-twins",
+        &[(
+            "old.js",
+            "function View() {}\nView.prototype.lookup = function lookup() {};\n\
+             View.prototype.render = function draw() {};\nView.prototype.hide = function () {};\n",
+        )],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    let mut twins = files[0].extracted.same_definitions.clone();
+    twins.sort();
+    let pair = |one: &str, other: &str| (format!("proj.old.{one}"), format!("proj.old.{other}"));
+    assert_eq!(
+        twins,
+        [pair("draw", "View.render"), pair("lookup", "View.lookup")]
+    );
 }

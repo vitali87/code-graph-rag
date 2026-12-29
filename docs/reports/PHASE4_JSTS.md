@@ -260,7 +260,7 @@ until phase 5. Each fact goes to the step that reads it:
 | `expression_types` | The types of a caller's variables | Step 7, part 1 (`js_ts_local_types`) |
 | `module_resolutions` | An import's module | Step 7, part 3b (`js_ts_index`, `compiler`), before the fold's own resolution |
 | `base_targets` | A class's parents | Step 7, part 3b, with the resolutions |
-| `resolved_call_sites`, `external_sites`, `ambiguous_sites`, `member_sites` | The target of a call | Step 7, part 3c |
+| `resolved_call_sites`, `external_sites`, `ambiguous_sites`, `member_sites` | The target of a call | Step 7, part 3d (`js_ts_call_edges`, `compiler`) |
 
 The comparisons of section 7 still run without the compiler, as the suite
 does; `test_js_ts_engine_compiler_links.py` holds the fold to Python with
@@ -986,7 +986,23 @@ it is next to merge, in a commit of its own on top.
           packages (333,871 calls). It keeps, for a change of its own, that
           `p.help()` on what a constructor function makes reaches a function
           nested in it.
-        - 3d, the edges it becomes, with the compiler's facts on calls.
+        - 3d, the edges it becomes: a CALLS to each definition of the name
+          the call can reach, a class's INSTANTIATES and the CALLS to its
+          constructor, the overrides `this.run()` can run, the one class
+          that implements an interface, and the other name of a prototype's
+          function, each with where the call stands, what it passes and how
+          sure it is. Some calls say what they run before their name does,
+          and are read here too: one the compiler answers for, one of a
+          module `import()` loads, one of a function written where it is
+          called, of `run.call(..)`, of a member kept under a Symbol, of
+          what a factory returned, of an array's element or of what a
+          generic's method hands back. *Worked when:*
+          `test_js_ts_engine_call_edges.py` finds no difference, on 1, 2
+          and every thread, whatever the compiler answers, and neither do 14
+          npm packages (345,141 calls), four of them also with the compiler
+          on. What a call does with the functions passed to it is part 4's.
+          It keeps, for a change of its own, that an element of a parameter
+          given another array is still read by the parameter's own type.
      4. *Functions as values, JSX, the callable flow and the two
         pre-passes*; then the preview takes its call rows from the engine,
         and the four evaluations run on both engines.

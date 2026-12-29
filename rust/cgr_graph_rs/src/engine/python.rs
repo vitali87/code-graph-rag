@@ -52,11 +52,14 @@ use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::js_ts::calls::accessors::AccessorUse;
+use super::js_ts::calls::edges::CallEdges;
 use super::js_ts::calls::judge::Callee;
 use super::js_ts::calls::resolver::{Receiver, Resolved};
 use super::js_ts::calls::spans::SpanBinding;
-use super::js_ts::calls::view::{self as js_ts_view, ModuleTables, Place};
-use super::js_ts::calls::{AccessorCaller, CallerNode, CallerTypes, CallsQuery, NameQuery};
+use super::js_ts::calls::view::{self as js_ts_view, CallPlace, ModuleTables, Place};
+use super::js_ts::calls::{
+    AccessorCaller, CallerNode, CallerTypes, CallsQuery, NameQuery, Written,
+};
 use super::js_ts::{
     bases as js_ts_bases, component as js_ts_component, facts as js_ts_facts, fold as js_ts_fold,
     imports as js_ts_imports, index_lines as js_ts_index_lines, parents as js_ts_parents,
@@ -1094,7 +1097,7 @@ impl PyEngine {
         expression_types: HashMap<Place, String>,
         callers: Vec<(String, Vec<CallerNode>)>,
     ) -> Vec<Vec<Option<JsTsLocalTypes>>> {
-        let facts = js_ts_view::Facts { expression_types };
+        let facts = js_ts_view::Facts::of_expressions(expression_types);
         py.detach(|| {
             self.engine
                 .js_ts_local_types(&linked.linked, &facts, &callers)
@@ -1121,7 +1124,7 @@ impl PyEngine {
         expression_types: HashMap<Place, String>,
         callers: Vec<(String, Vec<RawAccessorCaller>)>,
     ) -> Vec<Vec<Option<Vec<JsTsAccessorUse>>>> {
-        let facts = js_ts_view::Facts { expression_types };
+        let facts = js_ts_view::Facts::of_expressions(expression_types);
         let callers: Vec<(String, Vec<AccessorCaller>)> = callers
             .into_iter()
             .map(|(module_qn, callers)| {
@@ -1170,7 +1173,7 @@ impl PyEngine {
         expression_types: HashMap<Place, String>,
         asked: Vec<(String, Vec<RawNameQuery>)>,
     ) -> Vec<Vec<Option<JsTsResolvedName>>> {
-        let facts = js_ts_view::Facts { expression_types };
+        let facts = js_ts_view::Facts::of_expressions(expression_types);
         let asked: Vec<(String, Vec<NameQuery>)> = asked
             .into_iter()
             .map(|(module_qn, names)| (module_qn, names.into_iter().map(name_query).collect()))
@@ -1204,7 +1207,7 @@ impl PyEngine {
         expression_types: HashMap<Place, String>,
         asked: Vec<(String, Vec<RawCallsQuery>)>,
     ) -> Vec<Vec<Option<Vec<Option<JsTsCallee>>>>> {
-        let facts = js_ts_view::Facts { expression_types };
+        let facts = js_ts_view::Facts::of_expressions(expression_types);
         let asked: Vec<(String, Vec<CallsQuery>)> = asked
             .into_iter()
             .map(|(module_qn, callers)| (module_qn, callers.into_iter().map(calls_query).collect()))
@@ -1224,6 +1227,43 @@ impl PyEngine {
                 })
                 .collect()
         })
+    }
+
+    /// The edges the calls of the callers asked for write from them, as
+    /// `js_ts_callees` is asked, in the order they are written: each call's
+    /// `([(type, label, qualified name, {property: value})], [name])`, the
+    /// names those a file may define later. `compiler` is what the
+    /// TypeScript compiler says: the class of each expression as
+    /// `js_ts_local_types` has it, the `(label, qualified name)` each call
+    /// reaches or None for one outside the project, and those the member it
+    /// reads holds, by `(path from the root, line, byte column, name)`.
+    fn js_ts_call_edges<'py>(
+        &self,
+        py: Python<'py>,
+        linked: &PyJsTsLinked,
+        compiler: RawCompilerCalls,
+        asked: Vec<(String, Vec<RawCallsQuery>)>,
+    ) -> PyResult<Vec<Vec<Option<JsTsWritten<'py>>>>> {
+        let facts = compiler_facts(compiler);
+        let asked: Vec<(String, Vec<CallsQuery>)> = asked
+            .into_iter()
+            .map(|(module_qn, callers)| (module_qn, callers.into_iter().map(calls_query).collect()))
+            .collect();
+        let found = py.detach(|| self.engine.js_ts_call_edges(&linked.linked, &facts, &asked));
+        let crossing = |calls: Option<Written>| {
+            calls
+                .map(|calls| {
+                    calls
+                        .into_iter()
+                        .map(|call| call.map(|call| js_ts_call_edges(py, call)).transpose())
+                        .collect()
+                })
+                .transpose()
+        };
+        found
+            .into_iter()
+            .map(|callers| callers.into_iter().map(crossing).collect())
+            .collect()
     }
 
     /// Module resolution on the engine (`engine::js_ts::resolve`), the
@@ -2968,6 +3008,54 @@ fn js_ts_callee(callee: Callee) -> JsTsCallee {
     (callee.name, target, verdict, winner, bound)
 }
 
+/// What the TypeScript compiler says of the calls, as it crosses from Python
+/// (see `js_ts_call_edges`).
+type RawCompilerCalls = (
+    HashMap<Place, String>,
+    HashMap<CallPlace, Option<(String, String)>>,
+    HashMap<CallPlace, Vec<(String, String)>>,
+);
+
+fn compiler_facts((expression_types, calls, members): RawCompilerCalls) -> js_ts_view::Facts {
+    // The registry's kinds hold every definition a call can name.
+    let named = |(label, name): (String, String)| Some((registry_label(&label)?, name));
+    js_ts_view::Facts {
+        expression_types,
+        calls: calls
+            .into_iter()
+            .map(|(place, target)| (place, target.and_then(named)))
+            .collect(),
+        members: members
+            .into_iter()
+            .map(|(place, held)| (place, held.into_iter().filter_map(named).collect()))
+            .collect(),
+    }
+}
+
+/// What a call writes (see `js_ts_call_edges`).
+type JsTsCallEdges<'py> = (
+    Vec<(&'static str, &'static str, String, Bound<'py, PyDict>)>,
+    Vec<String>,
+);
+
+/// What each call of a caller writes, None for one whose lookup gave up.
+type JsTsWritten<'py> = Vec<Option<JsTsCallEdges<'py>>>;
+
+fn js_ts_call_edges(py: Python<'_>, written: CallEdges) -> PyResult<JsTsCallEdges<'_>> {
+    let edges = written
+        .edges
+        .into_iter()
+        .map(|edge| {
+            let properties = PyDict::new(py);
+            for (key, value) in &edge.properties {
+                properties.set_item(key, call_property(py, value)?)?;
+            }
+            Ok((edge.rel_type, edge.label.name(), edge.target, properties))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok((edges, written.unresolved))
+}
+
 /// The fold's index as it crosses to Python (see `js_ts_index`).
 fn js_ts_index_tuple<'py>(
     py: Python<'py>,
@@ -3064,7 +3152,7 @@ fn js_ts_index_tuple<'py>(
                 js_ts_file_tuple(py, read, Some(file.imports))?,
                 file.parents,
                 exports,
-                file.symbols,
+                file.symbols.minted,
                 extracted.folded,
                 file.reread,
             ))

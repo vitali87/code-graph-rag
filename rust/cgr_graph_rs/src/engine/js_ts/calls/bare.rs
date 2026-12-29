@@ -61,9 +61,20 @@ pub type BareBindings = HashMap<String, Vec<BareBinding>>;
 /// One introduction of a name: the function it names, if any, and what sees
 /// it, None for the whole file.
 #[derive(Clone, Copy)]
-struct Entry<'t> {
-    function: Option<Node<'t>>,
-    scope: Option<Node<'t>>,
+pub(super) struct Entry<'t> {
+    pub function: Option<Node<'t>>,
+    pub scope: Option<Node<'t>>,
+}
+
+impl Entry<'_> {
+    /// Whether it is the name of a function expression, which only its own
+    /// body knows.
+    pub fn names_itself(&self) -> bool {
+        match (self.function, self.scope) {
+            (Some(function), Some(scope)) => same(function, scope),
+            _ => false,
+        }
+    }
 }
 
 /// A node held by its container.
@@ -120,7 +131,7 @@ fn declared_value(declarator: Node<'_>, name: &str, source: &[u8]) -> Option<(St
 }
 
 /// Every introduction of every name in one file.
-struct Collector<'t> {
+pub(super) struct Collector<'t> {
     source: &'t [u8],
     entries: HashMap<String, Vec<Entry<'t>>>,
     /// Each variable declarator that binds a name, by its container.
@@ -135,7 +146,7 @@ struct Collector<'t> {
 
 impl<'t> Collector<'t> {
     /// The introductions of the file; None for one with a `with` block.
-    fn collect(root: Node<'t>, source: &'t [u8]) -> Option<Collector<'t>> {
+    pub fn collect(root: Node<'t>, source: &'t [u8]) -> Option<Collector<'t>> {
         let mut found = Collector {
             source,
             entries: HashMap::new(),
@@ -162,6 +173,16 @@ impl<'t> Collector<'t> {
         }
         found.share_merged_members();
         Some(found)
+    }
+
+    /// `_js_bindings_at`: the introductions of a name seen from a byte.
+    pub fn at<'s>(&'s self, name: &str, byte: usize) -> impl Iterator<Item = Entry<'t>> + 's {
+        let entries = self.entries.get(name).into_iter().flatten().copied();
+        entries.filter(move |entry| {
+            entry
+                .scope
+                .is_none_or(|scope| scope.start_byte() <= byte && byte < scope.end_byte())
+        })
     }
 
     /// What a node introduces, and the frame its children are visited in;
@@ -436,31 +457,28 @@ fn varies<'t>(
     if !classes.is_empty() && entries.len() == 1 {
         return false;
     }
-    let names_itself = |entry: &Entry<'t>| match (entry.function, entry.scope) {
-        (Some(function), Some(scope)) => same(function, scope),
-        _ => false,
-    };
     let is_inner = |scope: Node<'t>| !same(scope, root);
     let has_inner = entries
         .iter()
-        .any(|entry| entry.scope.is_some_and(is_inner) && !names_itself(entry))
+        .any(|entry| entry.scope.is_some_and(is_inner) && !entry.names_itself())
         || classes.iter().any(|(holder, _)| is_inner(*holder));
     has_inner
         && (is_imported
             || !classes.is_empty()
             || entries
                 .iter()
-                .any(|entry| entry.function.is_some() && !names_itself(entry)))
+                .any(|entry| entry.function.is_some() && !entry.names_itself()))
 }
 
 impl<'t> Typer<'_, 't> {
     /// `_js_bare_bindings`: `aliases` are the top-level constants that name
     /// what the file imports, with the definition each stands for.
-    pub fn bare_bindings(self, aliases: &HashMap<String, String>) -> BareBindings {
+    pub(super) fn bare_bindings(
+        self,
+        collected: &Collector<'t>,
+        aliases: &HashMap<String, String>,
+    ) -> BareBindings {
         let root = self.file.root;
-        let Some(collected) = Collector::collect(root, self.source()) else {
-            return BareBindings::new();
-        };
         let mut bindings = BareBindings::new();
         for (name, entries) in &collected.entries {
             let classes = collected.classes.get(name).map_or(&[][..], Vec::as_slice);
@@ -470,7 +488,7 @@ impl<'t> Typer<'_, 't> {
             }
             let bound = entries
                 .iter()
-                .filter_map(|entry| self.bare_binding(&collected, aliases, name, *entry));
+                .filter_map(|entry| self.bare_binding(collected, aliases, name, *entry));
             let declared = classes.iter().filter_map(|(holder, class)| {
                 Some(BareBinding {
                     start: holder.start_byte(),

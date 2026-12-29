@@ -43,7 +43,7 @@ use super::own_language::OwnLanguage;
 use super::parents::{ClassParents, ParentRef};
 use super::prototypes::UTIL_MODULES;
 use super::reexports::{Members, Tables};
-use super::tables::{self, ExportStatement, Exports, Published};
+use super::tables::{self, ExportStatement, Exports, Published, Symbols};
 use super::{commonjs, read_source, Grammar, Parsers, WalkRules};
 use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
 use crate::engine::merge::registry::last_part;
@@ -64,7 +64,7 @@ pub struct Read {
     pub steps: Vec<Step>,
     pub exports: Vec<ExportStatement>,
     pub commonjs: Option<Vec<Published>>,
-    pub symbols: Vec<String>,
+    pub symbols: Symbols,
     pub extracted: Extracted,
 }
 
@@ -86,7 +86,7 @@ pub struct Folded {
     pub parents: Vec<(Vec<String>, Vec<String>)>,
     pub imports: Imports,
     pub exports: Exports,
-    pub symbols: Vec<String>,
+    pub symbols: Symbols,
     /// Whether the file was read again over the registry, a name it asked
     /// about being taken before it.
     pub reread: bool,
@@ -120,11 +120,13 @@ pub struct Inputs<'a> {
     pub compiler: &'a CompilerBases,
 }
 
-/// What the fold gathers across files for stage 6: the deferred bases and
-/// the definitions their modules do not export.
+/// What the fold gathers across files for stage 6: the deferred bases, the
+/// interfaces classes implement, and the definitions their modules do not
+/// export.
 #[derive(Default)]
 struct Pending {
     deferred: Vec<Deferred>,
+    implemented: Vec<Deferred>,
     private: HashSet<String>,
 }
 
@@ -216,7 +218,7 @@ fn fold_file(
     };
     let parents = replay(index, &extracted, &at, inputs.others, pending);
     let compiler = inputs.compiler.get(&path);
-    for (class, (extends, _)) in extracted.classes.iter().zip(&parents) {
+    for (class, (extends, implements)) in extracted.classes.iter().zip(&parents) {
         let held = index
             .parents
             .entry(class.qualified_name.clone())
@@ -227,22 +229,20 @@ fn fold_file(
             held.clear();
             0
         };
-        pending
-            .deferred
-            .extend(extends.iter().zip(&class.extends).enumerate().map(
-                |(position, (parent, reference))| {
-                    Deferred {
-                        child: class.qualified_name.clone(),
-                        module_qn: module_qn.clone(),
-                        parent: parent.clone(),
-                        written: reference.written.clone(),
-                        base_index: offset + position,
-                        compiler: compiler
-                            .and_then(|bases| bases.get(&(reference.site.0, reference.site.1)))
-                            .cloned(),
-                    }
-                },
-            ));
+        let deferred = |(position, (parent, reference)): (usize, (&String, &ParentRef))| Deferred {
+            child: class.qualified_name.clone(),
+            module_qn: module_qn.clone(),
+            parent: parent.clone(),
+            written: reference.written.clone(),
+            base_index: offset + position,
+            compiler: compiler
+                .and_then(|bases| bases.get(&(reference.site.0, reference.site.1)))
+                .cloned(),
+        };
+        let extended = extends.iter().zip(&class.extends).enumerate();
+        pending.deferred.extend(extended.map(deferred));
+        let implemented = implements.iter().zip(&class.implements).enumerate();
+        pending.implemented.extend(implemented.map(deferred));
         held.extend(extends.iter().cloned());
     }
     link_prototypes(index, pending, &extracted, &module_qn, &imports.mapping);
@@ -485,7 +485,9 @@ fn bases(
 }
 
 /// Stage 6: each deferred base of a registered class or constructor named
-/// against the whole registry, in place of the name pass 2 gave it.
+/// against the whole registry, in place of the name pass 2 gave it, and each
+/// interface a registered class implements, beside that name
+/// (`interface_implementers`).
 fn deferred_bases(
     index: &mut ProjectIndex,
     folded: &[Folded],
@@ -513,7 +515,7 @@ fn deferred_bases(
             (file.module_qn.as_str(), names.collect())
         })
         .collect();
-    let named: Vec<(String, usize, String)> = {
+    let (named, implementers) = {
         let tables = Tables::new(
             &index.imports,
             &exports,
@@ -540,18 +542,31 @@ fn deferred_bases(
                 .collect(),
             project_name: inputs.naming.project_name,
         };
-        let mut resolved = Vec::new();
-        for entry in pending
-            .deferred
-            .iter()
-            .filter(|entry| index.registry.entry(&entry.child).is_some())
-        {
+        let is_registered = |entry: &&Deferred| index.registry.entry(&entry.child).is_some();
+        let mut resolved: Vec<(String, usize, String)> = Vec::new();
+        for entry in pending.deferred.iter().filter(is_registered) {
             if let Some(parent) = stage.resolve(entry)? {
                 resolved.push((entry.child.clone(), entry.base_index, parent));
             }
         }
-        resolved
+        let mut implementers: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let mut implement = |interface: &str, class: &str| {
+            implementers
+                .entry(interface.to_owned())
+                .or_default()
+                .insert(class.to_owned());
+        };
+        for entry in &pending.implemented {
+            implement(&entry.parent, &entry.child);
+        }
+        for entry in pending.implemented.iter().filter(is_registered) {
+            for interface in stage.interfaces(entry)? {
+                implement(&interface, &entry.child);
+            }
+        }
+        (resolved, implementers)
     };
+    index.implementers = implementers;
     for (child, base_index, parent) in named {
         if let Some(slot) = index
             .parents

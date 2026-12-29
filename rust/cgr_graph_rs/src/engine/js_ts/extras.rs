@@ -23,6 +23,7 @@
 //! the name another pass already gave a function's span skips it, and the
 //! first claim of a span holds.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
@@ -212,15 +213,24 @@ fn claimed_for<'t>(file: &File<'_, 't>, node: Node<'t>, candidate: &str) -> bool
         .is_some_and(|location| natural_qn(&location.qualified_name) == candidate)
 }
 
-/// `_claim_function_span`: the first claim of a span holds.
+/// `_claim_function_span`: the first claim of a span holds. Another name for
+/// the same function (`X.prototype.m = function m() {}`) is its twin.
 fn claim<'t>(file: &mut File<'_, 't>, node: Node<'t>, qualified_name: &str) {
-    file.locations
-        .entry(span(node))
-        .or_insert_with(|| Location {
-            kind: Kind::Function,
-            qualified_name: qualified_name.to_owned(),
-            is_named: true,
-        });
+    match file.locations.entry(span(node)) {
+        Entry::Vacant(unclaimed) => {
+            unclaimed.insert(Location {
+                kind: Kind::Function,
+                qualified_name: qualified_name.to_owned(),
+                is_named: true,
+            });
+        }
+        Entry::Occupied(claimed) if claimed.get().qualified_name != qualified_name => {
+            let first = claimed.get().qualified_name.clone();
+            file.same_definitions
+                .push((first, qualified_name.to_owned()));
+        }
+        Entry::Occupied(_) => {}
+    }
 }
 
 /// `qn_markers.natural_qn`: the last part's `@line` or `@line_column`

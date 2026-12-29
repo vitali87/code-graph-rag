@@ -1157,7 +1157,7 @@ fn wrapped_value<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> (Node<'t>, Opti
 
 /// `named_expression_binding`: the public name of a named function stored
 /// under a local or a member.
-pub(super) fn named_expression_binding<'t>(
+pub fn named_expression_binding<'t>(
     node: Node<'t>,
     source: &[u8],
     ancestry: &Ancestry<'t>,
@@ -1406,6 +1406,9 @@ pub struct File<'r, 't> {
     pub reader: Reader<'r, 't>,
     pub names: Names<'r>,
     pub locations: HashMap<Span, Location>,
+    /// Two names one function is registered under
+    /// (`mark_same_definition`).
+    pub same_definitions: Vec<(String, String)>,
     pub rows: Vec<NodeRow>,
     pub writes: FileWrites<'t>,
     pub prototypes: Prototypes<'t>,
@@ -1484,6 +1487,7 @@ pub struct Extracted {
     /// them; the file's IMPORTS entries are the fold's (`rows`).
     pub pending: Pending,
     pub locations: HashMap<Span, Location>,
+    pub same_definitions: Vec<(String, String)>,
     pub extras: Extras,
     pub classes: Vec<parents::ClassParents>,
     pub registrations: Vec<Registration>,
@@ -1525,6 +1529,7 @@ pub fn extract<'r>(
         },
         names,
         locations: HashMap::new(),
+        same_definitions: Vec::new(),
         rows: vec![NodeRow::new(MODULE, module_qn, module)],
         writes: FileWrites::new(root),
         prototypes: Prototypes::default(),
@@ -1589,6 +1594,7 @@ pub fn extract<'r>(
         members: file.members,
         pending: file.pending,
         locations: file.locations,
+        same_definitions: file.same_definitions,
         extras,
         classes: file.classes,
         registrations,

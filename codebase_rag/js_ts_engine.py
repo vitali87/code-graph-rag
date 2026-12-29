@@ -86,9 +86,10 @@ EXPORTS_MODULE row on either engine: those are C++'s module exports alone.
 Step 7 moves the call pass, in parts. Asked with `calls`, the fold leaves
 what the call pass reads (`JsTsIndexParts.linked`), and it is asked with it:
 `js_ts_local_types` answers what types a caller's variables hold, as the
-call pass types a receiver, and `js_ts_accessor_uses` which getters and
-setters its member accesses run. No run asks yet: the tests hold the answers
-to Python's.
+call pass types a receiver, `js_ts_accessor_uses` which getters and setters
+its member accesses run, `js_ts_resolved_names` what a call's name resolves
+to, `js_ts_callees` what the call then calls, and `js_ts_call_edges` the
+edges it writes. No run asks yet: the tests hold the answers to Python's.
 """
 
 from __future__ import annotations
@@ -108,6 +109,7 @@ from .engine_frame import (
     ModuleClaim,
     RawGoDefinitionLink,
     RawGoDefinitionRow,
+    RawJsTsCallEdges,
     RawJsTsCaller,
     RawJsTsDefinitionRows,
     RawJsTsFolded,
@@ -131,10 +133,13 @@ from .types_defs import (
     GoFileProps,
     JsTsAccessorCaller,
     JsTsAccessorUse,
+    JsTsCallEdge,
+    JsTsCallEdges,
     JsTsCallee,
     JsTsCallsQuery,
     JsTsClaim,
     JsTsClassParents,
+    JsTsCompilerCalls,
     JsTsCompilerLinks,
     JsTsDefinitionFile,
     JsTsDefinitionRows,
@@ -416,6 +421,38 @@ def js_ts_callees(
         ]
         for module_qn, answers in zip(asked, found, strict=True)
     }
+
+
+def js_ts_call_edges(
+    linked: JsTsLinkedHandle,
+    asked: Mapping[str, Sequence[JsTsCallsQuery]],
+    compiler: JsTsCompilerCalls | None = None,
+) -> dict[str, list[list[JsTsCallEdges | None] | None]]:
+    """The edges each call of the JS/TS callers `asked` writes, by module, as
+    `CallProcessor._ingest_call_node` writes a module's calls in that order,
+    but for what a call does with the functions passed to it: None for a call
+    whose lookup gave up; the rest as in `js_ts_local_types`. `compiler` is
+    what the TypeScript compiler says of the calls (`TsBindings.calls`)."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_CALL_EDGES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    found = made.js_ts_call_edges(
+        linked, compiler or JsTsCompilerCalls(), list(asked.items())
+    )
+    return {
+        module_qn: [
+            None
+            if calls is None
+            else [None if one is None else _call_edges(one) for one in calls]
+            for calls in answers
+        ]
+        for module_qn, answers in zip(asked, found, strict=True)
+    }
+
+
+def _call_edges(raw: RawJsTsCallEdges) -> JsTsCallEdges:
+    edges, unresolved = raw
+    return JsTsCallEdges([JsTsCallEdge(*edge) for edge in edges], unresolved)
 
 
 def _row(raw: RawGoDefinitionRow) -> GoDefinitionRow:

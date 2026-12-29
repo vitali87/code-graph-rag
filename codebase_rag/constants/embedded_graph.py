@@ -522,6 +522,9 @@ EG_RUST_JS_TS_RESOLVED_NAMES = "js_ts_resolved_names"
 # What JS/TS callers call, which an extension from before the third part of
 # that step's third part lacks.
 EG_RUST_JS_TS_CALLEES = "js_ts_callees"
+# The edges their calls write, which an extension from before the fourth part
+# of that step's third part lacks.
+EG_RUST_JS_TS_CALL_EDGES = "js_ts_call_edges"
 # Its module resolution alone, which an extension from before phase 4's step
 # 5 lacks.
 EG_RUST_JS_TS_RESOLVE = "js_ts_resolve"

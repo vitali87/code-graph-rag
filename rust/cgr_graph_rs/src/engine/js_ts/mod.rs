@@ -392,7 +392,7 @@ struct ReadParts {
     steps: Vec<imports::Step>,
     exports: Vec<tables::ExportStatement>,
     commonjs: Option<Vec<tables::Published>>,
-    symbols: Vec<String>,
+    symbols: tables::Symbols,
     extracted: extract::Extracted,
 }
 

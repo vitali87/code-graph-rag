@@ -10,12 +10,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::bindings::{applied, is_name, type_text};
+use super::edges::{CallEdges, Edge};
 use super::file::{Arena, Store};
+use super::mro::linearized;
 use super::nodes::{preorder, CALLABLES};
 use super::reach::{guarded_regions, write_reach};
 use super::resolver::{Receiver, Resolved, Verdict};
 use super::view::{method_parts, Facts, Linked, ModuleTables};
-use super::{file::File, AccessorCaller, CallerNode, CallerTypes, NameQuery};
+use super::{file::File, AccessorCaller, CallerNode, CallerTypes, CallsQuery, NameQuery};
+use crate::engine::go::calls::Property;
 use crate::engine::go::extract::text;
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::facts::Groups;
@@ -321,6 +325,7 @@ fn the_compilers_class_of_an_expression_comes_before_the_sources() {
             ("a.ts".to_owned(), 3, line.find("k()").unwrap()),
             "proj.a.Lid".to_owned(),
         )]),
+        ..Facts::default()
     };
 
     let read = |facts: &Facts| class_at(&project.typed("proj.a", "f", facts), &source, "a.x");
@@ -1108,5 +1113,296 @@ fn names_deep_in_a_file_and_of_many_definitions_resolve_in_time() {
 
     let elapsed = started.elapsed();
     assert_eq!(found[..4], ["a.go", "-", "-", "a.C0.first"]);
+    assert!(elapsed < BUDGET, "{elapsed:?}");
+}
+
+impl Project {
+    /// The calls of the function, or of the class's member, `name` of
+    /// `proj.a`, each as it is written and with what it writes.
+    fn written(&self, name: &str, class: Option<&str>) -> Vec<(String, CallEdges)> {
+        let source = &self.sources["proj.a"];
+        let node = caller(source, name);
+        let tree = Parsers::default()
+            .of(Grammar::TypeScript)
+            .unwrap()
+            .parse(source, None)
+            .unwrap();
+        let calls: Vec<CallerNode> = preorder(tree.root_node())
+            .filter(|call| kind_in(*call, &["call_expression", "new_expression"]))
+            .filter(|call| node.0 <= call.start_byte() && call.end_byte() <= node.1)
+            .map(|call| (call.start_byte(), call.end_byte(), call.kind().to_owned()))
+            .collect();
+        let shown = calls.iter().map(|call| source[call.0..call.1].to_owned());
+        let shown: Vec<String> = shown.collect();
+        let held = class.map_or(String::new(), |class| format!("{class}."));
+        let query = CallsQuery {
+            node,
+            qualified_name: format!("proj.a.{held}{name}"),
+            class_context: class.map(|class| format!("proj.a.{class}")),
+            calls,
+        };
+        let asked = [("proj.a".to_owned(), vec![query])];
+        let mut found =
+            Engine::new(1)
+                .unwrap()
+                .js_ts_call_edges(&self.linked, &Facts::default(), &asked);
+        let found = found
+            .remove(0)
+            .remove(0)
+            .expect("the caller is in the file");
+        let found = found
+            .into_iter()
+            .map(|call| call.expect("the lookup ended"));
+        shown.into_iter().zip(found).collect()
+    }
+}
+
+/// An edge by its target, a construction as `new`, a reference as `&`.
+fn shown_edge(edge: &Edge) -> String {
+    let written = match edge.rel_type {
+        "CALLS" => "",
+        "INSTANTIATES" => "new ",
+        _ => "&",
+    };
+    format!("{written}{}", edge.target.trim_start_matches("proj."))
+}
+
+/// What each call of `f`, a function or a member of the class, writes in the
+/// first of the files.
+fn assert_writes(name: &str, files: &[(&str, &str)], class: Option<&str>, calls: &[(&str, &str)]) {
+    let written = Project::new(name, files).written("f", class);
+    let shown: Vec<(String, String)> = written
+        .into_iter()
+        .map(|(call, found)| {
+            let edges: Vec<String> = found.edges.iter().map(shown_edge).collect();
+            (call, edges.join(" "))
+        })
+        .collect();
+    let shown: Vec<(&str, &str)> = shown
+        .iter()
+        .map(|(call, edges)| (call.as_str(), edges.as_str()))
+        .collect();
+
+    assert_eq!(shown, calls, "{}", files[0].1);
+}
+
+#[test]
+fn a_call_writes_what_it_runs() {
+    assert_writes(
+        "edges-runs",
+        &[(
+            "a.ts",
+            "class Kit { constructor() {} }\nclass Bare {}\n\
+             interface Shown { show(): void }\nclass Page implements Shown { show() {} }\n\
+             function go() {}\nfunction go() {}\n\
+             function f(shown: Shown, rack: Kit[]) {\n\
+             new Kit(); new Bare(); shown.show(); go(); (function own() {})();\n\
+             (shown ? function one() {} : go)(); lost(); JSON.parse('');\n}\n",
+        )],
+        None,
+        &[
+            ("new Kit()", "new a.Kit a.Kit.constructor"),
+            ("new Bare()", "new a.Bare"),
+            ("shown.show()", "a.Shown.show a.Page.show"),
+            ("go()", "a.go a.go@6"),
+            ("(function own() {})()", "a.f.own"),
+            ("(shown ? function one() {} : go)()", "&a.f.one"),
+            ("lost()", ""),
+            ("JSON.parse('')", ""),
+        ],
+    );
+}
+
+#[test]
+fn this_runs_the_members_of_the_class_and_of_those_below_it() {
+    assert_writes(
+        "edges-this",
+        &[(
+            "a.ts",
+            "class Top { run() {} }\n\
+             abstract class Mid extends Top { abstract stop(): void; f() { this.run(); this.stop(); } }\n\
+             class Low extends Mid { run() {} stop() {} }\n\
+             class Other { run() {} stop() {} }\n",
+        )],
+        Some("Mid"),
+        &[
+            ("this.run()", "a.Low.run a.Top.run a.Top.run"),
+            ("this.stop()", "a.Low.stop a.Mid.stop"),
+        ],
+    );
+}
+
+#[test]
+fn a_generic_an_element_a_factory_a_module_and_a_key_name_what_a_call_runs() {
+    assert_writes(
+        "edges-named",
+        &[
+            (
+                "a.ts",
+                "import { Box, Lid, run, kLid } from './kit';\n\
+                 async function f(box: Box<Lid>, lids: Lid[], held) {\n\
+                 box.get().seal(); lids[0].seal(); run(); held[kLid].seal();\n\
+                 const kit = await import('./kit'); kit.go();\n}\n",
+            ),
+            (
+                "kit.ts",
+                "export class Lid { seal() {} }\nclass Tin { seal() {} }\n\
+                 export class Box<T> { get(): T {} }\n\
+                 function build() { function inner() {} return inner; }\n\
+                 export const run = build();\nexport function go() {}\n\
+                 export const kLid = Symbol('lid');\nconst held = { [kLid]: new Tin() };\n",
+            ),
+        ],
+        None,
+        &[
+            ("box.get().seal()", "kit.Lid.seal"),
+            ("box.get()", "kit.Box.get"),
+            ("lids[0].seal()", "kit.Lid.seal"),
+            ("run()", "kit.build.inner"),
+            ("held[kLid].seal()", "kit.Tin.seal"),
+            ("import('./kit')", ""),
+            ("kit.go()", "kit.go"),
+        ],
+    );
+}
+
+#[test]
+fn an_edge_says_where_its_call_stands_what_it_passes_and_how_sure_it_is() {
+    let source = "class Kit { seal() {} }\nfunction f(kit) {\n  kit.seal(1,\n ...[]);\n}\n";
+    let project = Project::new("edges-site", &[("a.js", source)]);
+
+    let written = project.written("f", None);
+
+    let text = |text: &str| Property::Text(text.to_owned());
+    let [(_, found)] = written.as_slice() else {
+        panic!("one call is written: {written:?}");
+    };
+    let [edge] = found.edges.as_slice() else {
+        panic!("one edge is written: {found:?}");
+    };
+    assert_eq!(edge.label, Label::Method);
+    assert_eq!(
+        edge.properties,
+        [
+            ("line", Property::Number(3)),
+            ("col", Property::Number(6)),
+            ("end_line", Property::Number(4)),
+            ("end_col", Property::Number(7)),
+            ("arg_count", Property::Number(2)),
+            ("kwarg_names", Property::List(Vec::new())),
+            ("spread_args", Property::Bool(true)),
+            ("resolution", text("heuristic")),
+            ("candidates", Property::Number(1)),
+            ("heuristic_kind", text("unique_name")),
+        ]
+    );
+}
+
+#[test]
+fn a_type_is_a_generic_only_when_applied_to_plain_names() {
+    let read = |written: &str| {
+        applied(written).map(|found| format!("{} {}", found.name, found.arguments.join(" ")))
+    };
+    for (written, expected) in [
+        (": Box<Lid>", Some("Box Lid")),
+        ("kit.Pair< Lid , string >", Some("kit.Pair Lid string")),
+        ("Map[K, V]", Some("Map K V")),
+        ("&'a mut Box<Lid>", Some("Box Lid")),
+        ("Box", None),
+        ("Box<>", None),
+        ("Box<Lid,>", None),
+        ("Box<Box<Lid>>", None),
+        ("Box<Lid]", None),
+        ("Box<Lid | string>", None),
+        ("Box<Lid>[]", None),
+        ("(at: Box<Lid>) => void", None),
+        ("<Lid>", None),
+    ] {
+        assert_eq!(read(written).as_deref(), expected, "{written}");
+    }
+    assert_eq!(type_text(": \"Lid\""), "Lid");
+    assert_eq!(type_text("&mut Lid"), "Lid");
+    assert_eq!(type_text("&mutable"), "mutable");
+    let names = ["Lid", "_lid1", "1lid", "kit.Lid", ""].map(is_name);
+    assert_eq!(names, [true, true, false, false, false]);
+}
+
+#[test]
+fn a_class_is_ordered_before_those_above_it() {
+    let order = |class: &str, bases: &[(&str, &[&str])]| {
+        let bases_of = |class: &str| -> Vec<String> {
+            let held = bases.iter().find(|(name, _)| *name == class);
+            let above = held.map_or(&[][..], |(_, above)| above);
+            above.iter().map(|name| (*name).to_owned()).collect()
+        };
+        linearized(class, bases_of).map(|order| order.join(" "))
+    };
+    let diamond: &[(&str, &[&str])] = &[
+        ("E", &["D"]),
+        ("D", &["B", "C"]),
+        ("B", &["A"]),
+        ("C", &["A"]),
+    ];
+
+    assert_eq!(order("A", diamond).as_deref(), Some("A"));
+    assert_eq!(order("B", diamond).as_deref(), Some("B A"));
+    assert_eq!(order("E", diamond).as_deref(), Some("E D B C A"));
+    // Neither a class above itself nor bases in two orders have one.
+    assert_eq!(order("A", &[("A", &["B"]), ("B", &["A"])]), None);
+    assert_eq!(order("A", &[("A", &["B", "C"]), ("C", &["A"])]), None);
+    assert_eq!(
+        order(
+            "Z",
+            &[("Z", &["X", "Y"]), ("X", &["A", "B"]), ("Y", &["B", "A"]),]
+        ),
+        None
+    );
+}
+
+#[test]
+fn an_order_that_costs_more_than_any_real_one_is_given_up() {
+    let rows = |width: usize| {
+        linearized("top", |class: &str| match class {
+            "top" => (0..width).map(|at| format!("c{at}")).collect(),
+            _ => Vec::new(),
+        })
+    };
+
+    assert_eq!(rows(300).map(|order| order.len()), Some(301));
+    assert_eq!(rows(700), None);
+}
+
+#[test]
+fn many_calls_of_names_written_again_and_again_write_their_edges_in_time() {
+    const MANY: usize = 600;
+    let again = |line: &str| line.repeat(MANY);
+    let source = format!(
+        "class Lid {{ seal() {{}} }}\nclass Box<T> {{ get(): T {{}} }}\n\
+         async function f(box: Box<Lid>, lids: Lid[]) {{\n\
+         let kit = await import('./kit'); let lid = box.get();\n{}{}{}}}\n",
+        again("kit = await import('./kit'); kit.go();\n"),
+        again("lid = box.get(); lid.seal();\n"),
+        again("lids[0].seal(); lids = [];\n"),
+    );
+    let files = [
+        ("a.ts", source.as_str()),
+        ("kit.ts", "export function go() {}\n"),
+    ];
+    let project = Project::new("edges-in-time", &files);
+    let started = Instant::now();
+
+    let written = project.written("f", None);
+
+    let elapsed = started.elapsed();
+    let ended: Vec<&str> = written
+        .iter()
+        .filter(|(call, _)| call.ends_with("go()") || call.ends_with("seal()"))
+        .flat_map(|(_, found)| found.edges.iter().map(|edge| edge.target.as_str()))
+        .collect();
+    assert_eq!(ended.len(), 3 * MANY);
+    assert!(ended[..MANY].iter().all(|target| *target == "proj.kit.go"));
+    assert!(ended[MANY..]
+        .iter()
+        .all(|target| *target == "proj.a.Lid.seal"));
     assert!(elapsed < BUDGET, "{elapsed:?}");
 }

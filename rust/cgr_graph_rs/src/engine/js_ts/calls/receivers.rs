@@ -4,12 +4,15 @@
 //! when no other can have reached it, by the class around `this`, or, for
 //! `a.b.c`, by what each class declares the next field as.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use tree_sitter::Node;
 
 use super::annotations::Declared;
+use super::bindings::CallerScope;
 use super::fields::Property;
+use super::generics::Generics;
 use super::intros::{introduction_at, Given};
 use super::nodes::{
     enclosing_value, field_name, first_value, method_call, name_of, receiver_operand, CALLABLES,
@@ -90,6 +93,10 @@ pub struct Scene<'q, 't> {
     pub class_context: Option<&'q str>,
     pub types: &'q Types,
     stretches: HashMap<&'q str, Vec<Stretch<'q>>>,
+    /// What few calls ask: what the caller's names are written as, and the
+    /// generics among them.
+    pub(super) scope: OnceCell<CallerScope<'t>>,
+    pub(super) generics: OnceCell<Generics>,
 }
 
 impl<'q, 't> Scene<'q, 't> {
@@ -112,6 +119,8 @@ impl<'q, 't> Scene<'q, 't> {
             class_context: class_context.filter(|class| !class.is_empty()),
             types: &types.types,
             stretches,
+            scope: OnceCell::new(),
+            generics: OnceCell::new(),
         }
     }
 
