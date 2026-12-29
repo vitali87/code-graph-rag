@@ -899,8 +899,16 @@ class ClassIngestMixin:
         return parents or [self._externalize_deferred(entry)]
 
     def _externalize_deferred(self, entry: DeferredInherit) -> tuple[str, bool]:
-        raw = entry.parent_qn.removeprefix(f"{entry.module_qn}{cs.SEPARATOR_DOT}")
-        return self._externalize_written_base(raw, entry.language)
+        name = entry.parent_qn.removeprefix(f"{entry.module_qn}{cs.SEPARATOR_DOT}")
+        project_prefix = f"{self.project_name}{cs.SEPARATOR_DOT}"
+        if name.startswith(project_prefix):
+            # Pass 2 took it for the project's: a class of its name, or an
+            # export of the barrel it is imported from. What the barrel
+            # passes on is outside, else only the written name is known.
+            name = self._js_exported_base(entry)
+            if name.startswith(project_prefix):
+                name = entry.written_ref or name.rpartition(cs.SEPARATOR_DOT)[2]
+        return self._externalize_written_base(name, entry.language)
 
     def resolve_deferred_inherits(self) -> int:
         """Emit non-C++ INHERITS/IMPLEMENTS edges now that every class is registered.
@@ -1188,6 +1196,14 @@ class ClassIngestMixin:
         """
         if entry.language not in cs.JS_TS_LANGUAGES:
             return None
+        # A subclass may take the base's declared name (hono's `Hono extends
+        # HonoBase`); a chain ending on the child itself names no base.
+        base = self._base_named(self._js_exported_base(entry), entry.language)
+        return base if base != entry.child_qn else None
+
+    def _js_exported_base(self, entry: DeferredInherit) -> str:
+        """Where a JS/TS base's name leads through its module's exports: the
+        name the last of them gives it, a definition's or not."""
         # A whole-module require names the module. Its final assignment to
         # module.exports can be the constructor itself (#3097).
         parent = (
@@ -1210,16 +1226,12 @@ class ClassIngestMixin:
                 )
             )
         )
-        followed = self.import_processor.follow_js_reexports(
+        return self.import_processor.follow_js_reexports(
             parent,
             self.module_qn_to_file_path,
             self.function_registry,
             member=is_member,
         )
-        # A subclass may take the base's declared name (hono's `Hono extends
-        # HonoBase`); a chain ending on the child itself names no base.
-        base = self._base_named(followed, entry.language)
-        return base if base != entry.child_qn else None
 
     def _base_named(self, qn: str, language: cs.SupportedLanguage) -> str | None:
         """The registered base `qn` names in `language`, never another

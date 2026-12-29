@@ -1322,6 +1322,45 @@ class JsTsResolution(NamedTuple):
     reads: tuple[tuple[str, str | None], ...]
 
 
+class JsTsCompilerImport(NamedTuple):
+    """An import the TypeScript compiler resolved (`TsBindings`): the file's
+    path from the root, the specifier and whether a `require` reads it, with
+    the module or external name it names and whether that is a package."""
+
+    path: str
+    specifier: str
+    require: bool
+    module_qn: str
+    is_package: bool
+
+
+class JsTsCompilerBases(NamedTuple):
+    """What the TypeScript compiler says a base written at a place names: the
+    graph's definitions, or none for one declared outside the project."""
+
+    path: str
+    line: int
+    column: int
+    names: list[str]
+
+
+class JsTsCompilerLinks(NamedTuple):
+    """The TypeScript compiler's answers the Rust engine's fold takes before
+    its own (docs/reports/PHASE4_JSTS.md, section 2, "The compiler's
+    facts"): the module each import names, and what each base names."""
+
+    imports: Sequence[JsTsCompilerImport]
+    bases: Sequence[JsTsCompilerBases]
+
+
+class JsTsIndexOptions(TypedDict, total=False):
+    """What the Rust engine's JS/TS fold is asked for only when wanted, as
+    an extension from before phase 4's step 7 knows no such arguments."""
+
+    calls: bool
+    compiler: JsTsCompilerLinks
+
+
 class JsTsMemberGroups(NamedTuple):
     """The capture groups a run writes JS/TS definitions' members for, as
     the Rust engine's fold reads them: `parameters` each callable's

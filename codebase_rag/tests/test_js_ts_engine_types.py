@@ -52,7 +52,7 @@ from codebase_rag.tests.js_ts_types_corpus import (
     TYPES_LIBRARY,
     generated_typed_sources,
 )
-from codebase_rag.types_defs import JsTsLocalTypes
+from codebase_rag.types_defs import JsTsIndexOptions, JsTsLocalTypes
 from evals.cgr_graph import _StatefulIngestor
 
 _SHOWN = 10
@@ -668,10 +668,12 @@ class TestTheEngineIsAsked:
 
         assert updater.js_ts_engine_index is not None
         assert updater.js_ts_engine_index.linked is None
-        # An extension from before step 7 knows no such argument. Comparing the
+        # An extension from before step 7 knows no such arguments. Comparing the
         # engines indexes twice.
         assert asked
-        assert not any(cs.EG_RUST_JS_TS_CALLS in kwargs for kwargs in asked)
+        assert not any(
+            JsTsIndexOptions.__annotations__.keys() & kwargs for kwargs in asked
+        )
 
     def test_an_extension_without_it_is_named(
         self, generated: Typed, monkeypatch: pytest.MonkeyPatch

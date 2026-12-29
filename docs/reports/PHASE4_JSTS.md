@@ -258,15 +258,14 @@ until phase 5. Each fact goes to the step that reads it:
 | Fact (`SemanticFacts`) | Read by | Handed to the engine |
 |---|---|---|
 | `expression_types` | The types of a caller's variables | Step 7, part 1 (`js_ts_local_types`) |
-| `resolved_call_sites`, `external_sites`, `ambiguous_sites`, `member_sites` | The target of a call | Step 7, part 3b |
-| `module_resolutions` | An import's module | Step 7, part 3b: the fold resolves every specifier itself until then |
+| `module_resolutions` | An import's module | Step 7, part 3b (`js_ts_index`, `compiler`), before the fold's own resolution |
 | `base_targets` | A class's parents | Step 7, part 3b, with the resolutions |
+| `resolved_call_sites`, `external_sites`, `ambiguous_sites`, `member_sites` | The target of a call | Step 7, part 3c |
 
-Until part 3b is in, the engine's index of a project the compiler read can
-differ from Python's in the last two, and so can what a call reaches through
-an import or an inherited member, so the comparisons of section 7 run
-without the compiler, as the suite does. The switch (step 12) needs them run
-with it too.
+The comparisons of section 7 still run without the compiler, as the suite
+does; `test_js_ts_engine_compiler_links.py` holds the fold to Python with
+answers of its own making, and the switch (step 12) needs every comparison
+run with the compiler too.
 
 ## 3. The Rust JS/TS engine, stage by stage
 
@@ -930,7 +929,7 @@ it is next to merge, in a commit of its own on top.
      four JS/TS evaluations on both engines in Toolchain Tests.
    - Tests: body-parser's, ky's and zustand's graphs and answers on the
      preview equal the recorded ones; the preview count posted.
-   - In five pull requests, by what each answers. All but the last hold
+   - In six pull requests, by what each answers. All but the last hold
      the engine's answers to Python's on every JS/TS source the tests write
      and on generated ones; no run asks for them until the last.
      1. *The types of a caller's variables* (`engine/js_ts/calls/`): the
@@ -952,7 +951,7 @@ it is next to merge, in a commit of its own on top.
         a `case` or a `finally` holds after a write in the part before it, a
         loop over an array parameter, and a static accessor behind an
         instance one of its name two classes up.
-     3. *The target of each call*, in two:
+     3. *The target of each call*, in three:
         - 3a, what its name resolves to: the scopes around the call, the
           file's imports and re-exports, `this` and `super`, the class of a
           typed receiver, chains, and the search by name with its nearest
@@ -965,8 +964,18 @@ it is next to merge, in a commit of its own on top.
           repaired without a local name no longer costs its file's calls. It
           keeps, for a change of its own, that `super.m()` reaches a static
           member from an instance's and the other way round.
-        - 3b, the checks the call processor makes on that answer and the
-          edges it becomes, with the rest of the compiler's facts.
+        - 3b, what the TypeScript compiler says an import and a base name:
+          the fold takes both from Python, joined to the graph's names
+          (`TsBindings.links`), before what it finds itself. Without them
+          half of pixi.js's class parents differed on a machine with Node.
+          *Worked when:* `test_js_ts_engine_compiler_links.py` finds no
+          difference, whatever the compiler answers, and neither do 11 npm
+          packages with it on. It changes Python twice: a base the compiler
+          places outside the project no longer keeps the name of a class of
+          the project, and an import is named alike by a sync and a clean
+          index where two files share a stem.
+        - 3c, the checks the call processor makes on 3a's answer and the
+          edges it becomes, with the compiler's facts on calls.
      4. *Functions as values, JSX, the callable flow and the two
         pre-passes*; then the preview takes its call rows from the engine,
         and the four evaluations run on both engines.
@@ -1041,7 +1050,7 @@ path it runs has a Go port to generalise (section 8), and module
 resolution, the export tables and the type inference are new. Phase 3's
 steps 4 to 10 were developed stacked from 27 November and merged between
 10 and 12 December. By lines, phase 4's first family is about twice that
-work, with step 4 here in four pull requests and step 7 in five.
+work, with step 4 here in four pull requests and step 7 in six.
 
 Each step records, in a table appended here by its pull request, the
 Python lines it ports, the Rust lines it adds (code and tests apart), its
@@ -1101,7 +1110,7 @@ accident of Python's (an iteration order, a reused updater's state).
    way back is gone.
 5. **The way back's spelling** (above): three tokens, or a family token.
    *Recommendation:* three tokens.
-6. **Step 7's size.** Five pull requests (section 11): the first alone is
+6. **Step 7's size.** Six pull requests (section 11): the first alone is
    about 4,200 lines of Rust.
 7. **The timing repositories.** zod v4.6.7 and nest v12.6.3 measure gate 7
    by hand in the pull requests, as `golang/tools` did for Go; neither is

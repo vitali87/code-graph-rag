@@ -4487,16 +4487,27 @@ class ImportProcessor:
     def detached_copy(self) -> Self:
         """A copy whose import state can grow without this one's changing.
 
-        It reads the same function registry and standard-library lookups as
-        this processor, and has no ingestor, so nothing it parses reaches the
-        graph.
+        It reads the same function registry, standard-library lookups and
+        recorded module names as this processor, and has no ingestor, so
+        nothing it parses reaches the graph.
         """
         shared = {
             id(self.function_registry): self.function_registry,
             id(self.stdlib_extractor): self.stdlib_extractor,
             id(self.ingestor): None,
         }
-        return deepcopy(self, shared)
+        # What a frontend's answers ask the graph's module names of is a method
+        # of the whole run, which a copy of it would copy.
+        recorded = {
+            id(bindings.recorded): bindings.recorded
+            for bindings in (
+                self.dart_analyzer,
+                self.scala_semanticdb,
+                self.lua_lsp,
+                self.ts_bindings,
+            )
+        }
+        return deepcopy(self, {**shared, **recorded})
 
     @staticmethod
     def flush_stdlib_cache() -> None:

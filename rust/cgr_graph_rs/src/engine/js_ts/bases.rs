@@ -254,6 +254,9 @@ pub struct Deferred {
     /// prototype link's.
     pub written: String,
     pub base_index: usize,
+    /// What the TypeScript compiler says the base names, None where it does
+    /// not say; none of them for a base declared outside the project.
+    pub compiler: Option<Vec<String>>,
 }
 
 /// What stage 6 reads besides the registry: the search over it, the
@@ -299,12 +302,56 @@ impl Stage<'_> {
         self.tables.imported(module_qn, name)
     }
 
-    /// `_resolve_deferred_parent_qn` for a JS/TS base: the name it takes,
-    /// or None to keep the class pass's.
+    /// `_js_exported_base`: where a base's name leads through its module's
+    /// exports.
+    fn exported_base(
+        &self,
+        entry: &Deferred,
+    ) -> Result<String, super::reexports::WalkBudgetExceeded> {
+        let whole = self.whole_export(&entry.parent)?;
+        let parent = whole.as_ref().unwrap_or(&entry.parent);
+        self.follow(parent, self.reads_member(entry))
+    }
+
+    /// `_checker_bases`: the compiler's word for the base, the last of several
+    /// (an intersection of mixins), as `class_inheritance` keeps it; None to
+    /// name it from the source.
+    fn compiled(
+        &self,
+        entry: &Deferred,
+    ) -> Result<Option<String>, super::reexports::WalkBudgetExceeded> {
+        let Some(names) = &entry.compiler else {
+            return Ok(None);
+        };
+        if !names.is_empty() {
+            return Ok(names.iter().rfind(|name| **name != entry.child).cloned());
+        }
+        let own = format!("{}{DOT}", entry.module_qn);
+        let name = entry.parent.strip_prefix(&own).unwrap_or(&entry.parent);
+        let project_prefix = format!("{}{DOT}", self.project_name);
+        if !name.starts_with(&project_prefix) {
+            return Ok(Some(externalized(name)));
+        }
+        // The class pass took it for the project's (`_externalize_deferred`).
+        let exported = self.exported_base(entry)?;
+        let outside = if exported.starts_with(&project_prefix) {
+            &entry.written
+        } else {
+            &exported
+        };
+        Ok(Some(externalized(outside)))
+    }
+
+    /// The compiler's word for a JS/TS base (`compiled`), else
+    /// `_resolve_deferred_parent_qn`'s: the name it takes, or None to keep the
+    /// class pass's.
     pub fn resolve(
         &self,
         entry: &Deferred,
     ) -> Result<Option<String>, super::reexports::WalkBudgetExceeded> {
+        if let Some(parent) = self.compiled(entry)? {
+            return Ok(Some(parent));
+        }
         if entry.parent == entry.child {
             return Ok(self.self_edge(entry));
         }
@@ -312,10 +359,7 @@ impl Stage<'_> {
         if let Some(held) = held.filter(|held| *held != entry.child) {
             return self.visible_base(entry, held);
         }
-        let whole = self.whole_export(&entry.parent)?;
-        let parent = whole.as_ref().unwrap_or(&entry.parent);
-        let followed = self.follow(parent, self.reads_member(entry))?;
-        let followed = self.search.base_named(&followed);
+        let followed = self.search.base_named(&self.exported_base(entry)?);
         if let Some(followed) = followed.filter(|base| *base != entry.child) {
             return Ok(Some(followed));
         }

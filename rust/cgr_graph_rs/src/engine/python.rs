@@ -917,11 +917,15 @@ impl PyEngine {
     /// and each import as `(target, site or None)`, a site `((line, col,
     /// end_line, end_col), alias or None, imported name or None)`. With
     /// `calls`, which takes the index too, a `JsTsLinked` follows, holding
-    /// what the call pass reads (`js_ts_local_types`). Raises
+    /// what the call pass reads (`js_ts_local_types`). `compiler` is what the
+    /// TypeScript compiler answered, which stands before what the fold finds:
+    /// each import, `(path from the root, specifier, require, module or
+    /// external name, whether a package)`, and each base, `(path, line, byte
+    /// column, [definition])`, no definition for one outside the project. Raises
     /// `ValueError` where Python raises on a pattern. The interpreter lock
     /// is released but for the call of `others`.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=true, calls=false))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=true, calls=false, compiler=None))]
     fn js_ts_index<'py>(
         &self,
         py: Python<'py>,
@@ -943,10 +947,12 @@ impl PyEngine {
         variants: bool,
         index: bool,
         calls: bool,
+        compiler: Option<JsTsCompilerLinks>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         if calls && !index {
             return Err(PyValueError::new_err("calls needs index"));
         }
+        let (answered, compiler_bases) = compiler_links(compiler.unwrap_or_default());
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
         let walk_rules = WalkRules {
@@ -970,7 +976,9 @@ impl PyEngine {
             .detach(|| {
                 let prepared = self.engine.js_ts_prepare(claims, &inputs, &walk_rules)?;
                 let resolver = js_ts_resolve::Resolver::load(&root, &project_name);
-                let resolved = self.engine.js_ts_fold_targets(&resolver, &prepared.files);
+                let resolved =
+                    self.engine
+                        .js_ts_fold_targets(&resolver, &prepared.files, &answered);
                 Ok((prepared, resolver, resolved))
             })
             .map_err(value_error)?;
@@ -1028,6 +1036,7 @@ impl PyEngine {
                     missing: &resolved.missing,
                     naming: &inputs,
                     rules: &walk_rules,
+                    compiler: &compiler_bases,
                 };
                 let (index, files, private) =
                     js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs)
@@ -1204,7 +1213,7 @@ impl PyEngine {
                         found.target.module_qn,
                         found.target.is_package,
                         found.target.unresolved,
-                        found.missing,
+                        found.missing.unwrap_or(false),
                     )
                 });
             let mut lines = js_ts_index_lines::resolution_lines(&resolver);
@@ -2701,6 +2710,31 @@ type JsTsIndexNames = (
 /// A name another language holds under a JS/TS module's name, as it
 /// crosses from Python (see `js_ts_index`).
 type JsTsHeldName = (String, String, usize, usize, Option<String>, Option<String>);
+
+/// What the TypeScript compiler answered, as it crosses from Python
+/// (`JsTsCompilerLinks`; see `js_ts_index`).
+type JsTsCompilerLinks = (
+    Vec<(String, String, bool, String, bool)>,
+    Vec<(String, usize, usize, Vec<String>)>,
+);
+
+/// The compiler's answers as the resolution and the fold look them up.
+fn compiler_links(
+    (imports, bases): JsTsCompilerLinks,
+) -> (js_ts_resolve::Answered, js_ts_fold::CompilerBases) {
+    let answered = imports
+        .into_iter()
+        .map(|(path, specifier, require, module_qn, is_package)| {
+            let request = js_ts_imports::Request { specifier, require };
+            ((path, request), (module_qn, is_package))
+        })
+        .collect();
+    let mut named = js_ts_fold::CompilerBases::new();
+    for (path, line, column, names) in bases {
+        named.entry(path).or_default().insert((line, column), names);
+    }
+    (answered, named)
+}
 
 /// The fold registry's label Python spells `name`, if it is one.
 fn registry_label(name: &str) -> Option<merge::Label> {

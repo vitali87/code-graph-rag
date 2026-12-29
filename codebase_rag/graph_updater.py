@@ -4299,6 +4299,7 @@ class GraphUpdater:
                 # the fold, need none of them, and an unchanged file's bases are
                 # not walked through every barrel again.
                 index=self._is_full_build,
+                compiler=self.factory.import_processor.ts_bindings.links(),
             )
         except (RuntimeError, ValueError) as error:
             # What the wrapper and the extension raise (`js_ts_index`). The

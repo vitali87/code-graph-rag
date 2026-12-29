@@ -92,11 +92,17 @@ pub struct Folded {
     pub reread: bool,
 }
 
+/// What the TypeScript compiler says each base names, by the file's path
+/// from the root, then the base's line and byte column: the graph's
+/// definitions, or none for one declared outside the project
+/// (`TsBindings.links`).
+pub type CompilerBases = HashMap<String, HashMap<(usize, usize), Vec<String>>>;
+
 /// What the fold is handed besides the files: the root they are read
 /// under, the resolver's answers, the names other languages hold, the
 /// definitions of theirs a base may name, the modules whose import named a
-/// missing file, what the modules were named under and the tree walks'
-/// rules.
+/// missing file, what the modules were named under, the tree walks' rules
+/// and the compiler's bases.
 pub struct Inputs<'a> {
     /// Whether stage 6 names each deferred base against the whole registry
     /// (`deferred_bases`): the parents the project index holds. The rows
@@ -111,6 +117,7 @@ pub struct Inputs<'a> {
     pub missing: &'a HashSet<String>,
     pub naming: &'a NamingInputs<'a>,
     pub rules: &'a WalkRules<'a>,
+    pub compiler: &'a CompilerBases,
 }
 
 /// What the fold gathers across files for stage 6: the deferred bases and
@@ -208,6 +215,7 @@ fn fold_file(
         walk_index,
     };
     let parents = replay(index, &extracted, &at, inputs.others, pending);
+    let compiler = inputs.compiler.get(&path);
     for (class, (extends, _)) in extracted.classes.iter().zip(&parents) {
         let held = index
             .parents
@@ -222,12 +230,17 @@ fn fold_file(
         pending
             .deferred
             .extend(extends.iter().zip(&class.extends).enumerate().map(
-                |(position, (parent, reference))| Deferred {
-                    child: class.qualified_name.clone(),
-                    module_qn: module_qn.clone(),
-                    parent: parent.clone(),
-                    written: reference.written.clone(),
-                    base_index: offset + position,
+                |(position, (parent, reference))| {
+                    Deferred {
+                        child: class.qualified_name.clone(),
+                        module_qn: module_qn.clone(),
+                        parent: parent.clone(),
+                        written: reference.written.clone(),
+                        base_index: offset + position,
+                        compiler: compiler
+                            .and_then(|bases| bases.get(&(reference.site.0, reference.site.1)))
+                            .cloned(),
+                    }
                 },
             ));
         held.extend(extends.iter().cloned());
@@ -308,6 +321,7 @@ fn link_prototypes(
             parent: parent.clone(),
             written: String::new(),
             base_index: held.len(),
+            compiler: None,
         });
         held.push(parent);
     }

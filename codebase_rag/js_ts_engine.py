@@ -133,12 +133,14 @@ from .types_defs import (
     JsTsAccessorUse,
     JsTsClaim,
     JsTsClassParents,
+    JsTsCompilerLinks,
     JsTsDefinitionFile,
     JsTsDefinitionRows,
     JsTsExport,
     JsTsExtras,
     JsTsFoldedFile,
     JsTsImports,
+    JsTsIndexOptions,
     JsTsIndexParts,
     JsTsLocalTypes,
     JsTsMemberGroups,
@@ -214,7 +216,7 @@ def fold_available() -> bool:
 
 
 def js_ts_index(
-    repo_path: Path,
+    repo_path: Path,  # NOSONAR
     project_name: str,
     claims: Sequence[ModuleClaim],
     exclude: frozenset[str] | None,
@@ -227,6 +229,7 @@ def js_ts_index(
     groups: JsTsMemberGroups | None = None,
     index: bool = True,
     calls: bool = False,
+    compiler: JsTsCompilerLinks | None = None,
 ) -> JsTsIndexParts:
     """The engine's fold of a run's files: `claims` are every file the run
     parses, in walk order; `held` the names other languages hold under a
@@ -244,7 +247,9 @@ def js_ts_index(
     stage 6 names no deferred base and the parts hold no parents or index
     text: the rows read neither. With `calls`, which needs the index, the
     parts hold what the run's calls are asked with
-    (`js_ts_local_types`). Raises `RuntimeError` when the extension
+    (`js_ts_local_types`). `compiler` is what the TypeScript compiler
+    answered for the files' imports and bases, which stands before what the
+    engine finds. Raises `RuntimeError` when the extension
     holds no JS/TS fold, and `ValueError` where Python raises on a
     pattern."""
     made = engine_frame.engine()
@@ -259,9 +264,11 @@ def js_ts_index(
     ):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
     groups = groups or JsTsMemberGroups()
-    # Asked for only when wanted: an extension from before step 7 knows no
-    # such argument.
-    linked = {cs.EG_RUST_JS_TS_CALLS: True} if calls else {}
+    wanted: JsTsIndexOptions = {}
+    if calls:
+        wanted["calls"] = True
+    if compiler is not None:
+        wanted["compiler"] = compiler
     (
         modules,
         files,
@@ -291,7 +298,7 @@ def js_ts_index(
         fields=groups.fields,
         variants=groups.variants,
         index=index,
-        **linked,
+        **wanted,
     )
     folded = [_folded_file(file) for file in files]
     digests = {file.file.path: file.file.digest for file in folded}

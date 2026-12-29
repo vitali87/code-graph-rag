@@ -9,6 +9,7 @@ from typing import NamedTuple
 from tree_sitter import Node
 
 from ... import constants as cs
+from ...types_defs import JsTsCompilerBases, JsTsCompilerImport, JsTsCompilerLinks
 from ...utils.path_utils import base_module_qn
 from ..frontend_locations import LocationBindings
 from ..utils import safe_decode_text, unparenthesized
@@ -49,12 +50,46 @@ class TsBindings(LocationBindings):
         key = file, specifier, require
         if key not in self.facts.module_resolutions:
             return None
-        path = self.facts.module_resolutions[key]
+        return self._import_target(specifier, self.facts.module_resolutions[key])
+
+    def _import_target(
+        self, specifier: str, path: str | None
+    ) -> tuple[str, bool] | None:
+        """The module an import of `specifier` names, and whether it is a
+        package's, by the file the compiler resolved it to; None to resolve
+        it from the source, as for a relative one that names no file of the
+        project."""
         if path is None:
             if specifier.startswith(cs.PATH_CURRENT_DIR):
                 return None
             return specifier.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT), True
-        return self._module(path) or base_module_qn(Path(path), self.project), False
+        # Never the name a module took beside another of its stem
+        # (`_module`): pass 2 reads imports before every module is named, so
+        # only a process that ran before would know it, and a sync would name
+        # the import otherwise than a clean index.
+        return base_module_qn(Path(path), self.project), False
+
+    def links(self) -> JsTsCompilerLinks | None:
+        """What the compiler says every import and every base names, as
+        `imported_module` and `bases` answer them, for the Rust engine's
+        fold; None when it was not asked. A base it saw in the project that
+        the graph does not hold is left out, as `bases` leaves it to the
+        source."""
+        if not self.facts:
+            return None
+        imports = [
+            JsTsCompilerImport(file, specifier, require, *target)
+            for (file, specifier, require), path in (
+                self.facts.module_resolutions.items()
+            )
+            if (target := self._import_target(specifier, path))
+        ]
+        bases = [
+            JsTsCompilerBases(file, line, col, names)
+            for (file, line, col), sites in self.facts.base_targets.items()
+            if (names := self._base_names(sites)) or not sites
+        ]
+        return JsTsCompilerLinks(imports, bases)
 
     def call(self, module: str, node: Node) -> TsCall | None:
         if not self.facts or not (file := self._key(module)):

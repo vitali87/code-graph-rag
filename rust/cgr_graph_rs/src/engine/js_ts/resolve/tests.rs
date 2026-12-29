@@ -255,7 +255,7 @@ fn a_relative_specifier_names_a_file_or_a_folders_index() {
     // Written with its extension, a folder's index is no file of its name.
     let missing = resolved(root, "src/main.ts", "./fmt.js", false);
     assert_eq!(missing.target.module_qn, "demo.src.fmt");
-    assert!(missing.missing && !missing.target.unresolved);
+    assert!(missing.missing == Some(true) && !missing.target.unresolved);
     let nothing = resolved(root, "src/main.ts", "./gone", true);
     assert_eq!(nothing.target.module_qn, "demo.src.gone");
     assert!(nothing.target.unresolved && !nothing.target.is_package);
@@ -295,7 +295,8 @@ fn a_component_keeps_its_extension_and_a_vite_config_names_folders() {
     ] {
         assert_eq!(module(root, "main.ts", specifier), expected, "{specifier}");
     }
-    assert!(resolved(root, "main.ts", "./src/Card.js", false).missing);
+    let card = resolved(root, "main.ts", "./src/Card.js", false);
+    assert_eq!(card.missing, Some(true));
     // The nearest Vite config sets no alias, and the one above it is not read.
     assert_eq!(module(root, "web/main.ts", "@/Card"), "@.Card");
     let read = Resolver::load(root, PROJECT).reads();
@@ -676,7 +677,7 @@ fn a_module_keeps_the_mark_its_last_specifier_written_whole_gives() {
         specifier: specifier.to_owned(),
         require: false,
     };
-    let answer = |module_qn: &str, missing: bool| Resolved {
+    let answer = |module_qn: &str, missing: Option<bool>| Resolved {
         target: Target {
             module_qn: module_qn.to_owned(),
             is_package: false,
@@ -694,10 +695,10 @@ fn a_module_keeps_the_mark_its_last_specifier_written_whole_gives() {
         request("./fmt"),
     );
     let resolved: HashMap<(&str, &Request), Resolved> = HashMap::from([
-        (("demo.x", &dotted), answer("demo.a.b", true)),
-        (("demo.y", &nested), answer("demo.a.b", false)),
-        (("demo.x", &fmt), answer("demo.fmt", true)),
-        (("demo.y", &bare), answer("demo.fmt.index", false)),
+        (("demo.x", &dotted), answer("demo.a.b", Some(true))),
+        (("demo.y", &nested), answer("demo.a.b", Some(false))),
+        (("demo.x", &fmt), answer("demo.fmt", Some(true))),
+        (("demo.y", &bare), answer("demo.fmt.index", None)),
     ]);
     let in_order = [
         ("demo.x", &dotted),

@@ -60,6 +60,7 @@ from .types_defs import (
     GoLinkNode,
     GoLinkRelationship,
     JsTsAccessorCaller,
+    JsTsCompilerLinks,
     JsTsNameQuery,
     NodeIdentifier,
     PropertyValue,
@@ -843,6 +844,7 @@ class Engine(Protocol):
         variants: bool = False,
         index: bool = True,
         calls: bool = False,
+        compiler: JsTsCompilerLinks | None = None,
     ) -> RawJsTsIndex | RawJsTsLinkedIndex: ...
 
     # The types of the variables of JS/TS callers (phase 4, step 7), each
