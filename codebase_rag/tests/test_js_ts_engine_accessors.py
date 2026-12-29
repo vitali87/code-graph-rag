@@ -337,6 +337,14 @@ CORNERS: dict[str, Corner] = {
             "(k as Box).size: a.Box.size",
         ),
     ),
+    # A union is one class where all the rest of it says there may be none.
+    "a_union": _corner(
+        "class None {}\nfunction f(k) {\n"
+        "  const a: Lid | None = k; a.size; (k as Lid | None).size;\n"
+        "  const b: Lid | Box = k; b.size; (k as Lid | Box | None).size;\n"
+        "  const c: Lid | null | undefined = k; c.size; (k as null | Box).size;\n}\n",
+        ("a.size: a.Lid.size", "(k as Lid | None).size: a.Lid.size"),
+    ),
     "another_file": Corner(
         {
             "lib.ts": (
