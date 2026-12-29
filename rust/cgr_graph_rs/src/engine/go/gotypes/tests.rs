@@ -1798,3 +1798,54 @@ fn spawning_a_script_retries_transient_etxtbsy_and_gives_up_when_held() {
         other => panic!("expected ETXTBSY while writable fd stays open, got {other:?}"),
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_no_program_does_not_start_on_any_system() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("no-program");
+    let broken = scratch.0.join("go");
+    fs::write(&broken, b"\x00\x01 not a program\n").unwrap();
+    fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
+
+    match super::process::run(
+        &broken,
+        &[],
+        None,
+        &Env::inherited(),
+        Duration::from_secs(5),
+    ) {
+        super::process::Finished::NotStarted(error) => {
+            assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+        }
+        other => panic!("expected ENOEXEC, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_macos_runs_is_a_script_or_a_mach_o_file() {
+    let scratch = Scratch::new("program-heads");
+    let file = scratch.0.join("file");
+    let refused = |head: &[u8]| {
+        fs::write(&file, head).unwrap();
+        super::process::refuse_no_program(&file)
+            .err()
+            .and_then(|error| error.raw_os_error())
+    };
+
+    for head in [
+        &b"#!/bin/sh\n"[..],
+        b"\xcf\xfa\xed\xfe\x07\x00\x00\x01",
+        b"\xce\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"\xca\xfe\xba\xbf",
+    ] {
+        assert_eq!(refused(head), None, "{head:?}");
+    }
+    for head in [&b"echo ok\n"[..], b"", b"#", b"\xcf\xfa\xed", b"\x7fELF"] {
+        assert_eq!(refused(head), Some(libc::ENOEXEC), "{head:?}");
+    }
+    // One that is not there is the kernel's to refuse.
+    assert!(super::process::refuse_no_program(&scratch.0.join("none")).is_ok());
+}

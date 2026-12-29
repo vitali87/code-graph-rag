@@ -159,8 +159,9 @@ if [ -x "$fake/real-go" ]; then exec "$fake/real-go" "$@"; fi
 exit 1
 """
 # The builds the fake runs: the helper written to `-o`'s path, a failure,
-# and a build that never ends.
-BUILD_OK = 'cp "$fake/helper" "$3"; chmod +x "$3"; exit 0\n'
+# and a build that never ends. The helper gets its name once it can run, as a
+# sync that waits for the build lock uses it as soon as it is there.
+BUILD_OK = 'cp "$fake/helper" "$3.new"; chmod +x "$3.new"; mv "$3.new" "$3"; exit 0\n'
 BUILD_FAILS = "echo 'go: go.mod requires go >= 9.0' >&2; exit 1\n"
 BUILD_HANGS = "exec sleep 60\n"
 # A byte that is not UTF-8 in a build's output, which is shown escaped and

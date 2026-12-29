@@ -51,6 +51,7 @@ SUPPORTED_FLOOR = (1, 27, 2)
 _RACE_TIMEOUT_S = 30.0
 _BUILD_FAILED_MARKER = ".build-failed"
 _FAILED_AT = "failed_at"
+_LONG_AGO = 1_000_000_000.0
 _ANSWER = "echo '{\"calls\": []}'\n"
 # A build that says it began, then waits for the test before it ends as `then`
 # does.
@@ -84,6 +85,18 @@ def cgr_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "cgr_home"
     monkeypatch.setattr(settings, "CGR_HOME", home)
     return home
+
+
+@pytest.fixture
+def old_helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The helper's sources, last changed long ago. A failure older than the
+    sources is not remembered, and a checkout's sources are as old as the
+    checkout, so a test that dates a failure needs older ones."""
+    sources = _helper_copy(tmp_path / "old_gotypes")
+    for source in sources.iterdir():
+        os.utime(source, (_LONG_AGO, _LONG_AGO))
+    monkeypatch.setattr(go_type_checker, "HELPER_SOURCES", sources)
+    return sources
 
 
 def _run(
@@ -134,7 +147,7 @@ def _race_two_workers(fake: FakeGo, repo: Path) -> dict[str, GoSemanticFacts]:
 
 @needs_posix
 def test_parallel_syncs_share_failed_and_expired_builds(
-    fake_go: FakeGo, go_repo: Path, cgr_home: Path
+    fake_go: FakeGo, go_repo: Path, cgr_home: Path, old_helper: Path
 ) -> None:
     # Both syncs pass the marker check before the first build fails; the
     # queued worker must find the marker instead of building again.
@@ -212,7 +225,7 @@ def test_old_new_and_unreadable_go_versions(
 
 @needs_posix
 def test_failed_build_logged_once_and_ttl_honoured(
-    fake_go: FakeGo, go_repo: Path, cgr_home: Path
+    fake_go: FakeGo, go_repo: Path, cgr_home: Path, old_helper: Path
 ) -> None:
     fake_go.set(build=BUILD_FAILS)
     _facts, first_warnings = _run(go_repo)
