@@ -170,13 +170,17 @@ class HealthChecker:
             )
 
     def check_memgraph_connection(self) -> HealthCheckResult:
-        conn = None
-        cursor = None
         try:
             with _backend_connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute(cs.HEALTH_CHECK_MEMGRAPH_QUERY)
-                list(cursor.fetchall())
+                try:
+                    cursor.execute(cs.HEALTH_CHECK_MEMGRAPH_QUERY)
+                    list(cursor.fetchall())
+                finally:
+                    try:
+                        cursor.close()
+                    except Exception as e:
+                        logger.warning(f"Failed to close Memgraph cursor: {e}")
                 version = (
                     memgraph_version(conn)
                     if settings.GRAPH_BACKEND == DIALECT_MEMGRAPH
@@ -213,17 +217,6 @@ class HealthChecker:
                 message="Unexpected failure",
                 error=str(e),
             )
-        finally:
-            if cursor is not None:
-                try:
-                    cursor.close()
-                except Exception as e:
-                    logger.warning(f"Failed to close Memgraph cursor: {e}")
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception as e:
-                    logger.warning(f"Failed to close Memgraph connection: {e}")
 
     def check_tree_sitter_grammars(self) -> HealthCheckResult:
         """Whether every supported language's grammar is installed (#2905).
