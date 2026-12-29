@@ -18952,27 +18952,31 @@ class CallProcessor:
         return ""
 
     def _js_ts_fn_array_elem_class_type(
-        self, fn_node: Node, callee: str, dctx: _JsTsDeclCtx
+        self, fn_node: Node, callee: str, module_qn: str
     ) -> str:
+        # `module_qn` is the module that declares the function: its names mean
+        # what they mean there, not where the function is called.
         js_ti = self._resolver.type_inference.js_type_inference
         fn_tparams = self._js_ts_enclosing_type_params(fn_node)
         ret_ann = fn_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
         if ret_ann is not None:
             if self._js_ts_annotation_has_shadowed_type(ret_ann, fn_tparams):
                 return ""
-            ret = js_ti._annotation_type(ret_ann, dctx.module_qn)
+            ret = js_ti._annotation_type(ret_ann, module_qn)
             if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
                 elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
                 return self._js_ts_resolve_class_type_name(
-                    elem, dctx.module_qn, fn_tparams, site=fn_node
+                    elem, module_qn, fn_tparams, site=fn_node
                 )
         return self._js_ts_fn_body_elem_class_type(
-            fn_node, callee, fn_tparams, dctx.module_qn
+            fn_node, callee, fn_tparams, module_qn
         )
 
     def _js_ts_member_iterable_method(
         self, func: Node, dctx: _JsTsDeclCtx
-    ) -> tuple[Node, str] | None:
+    ) -> tuple[Node, str, str] | None:
+        """The method `Class.method` a loop walks the result of: its node, its
+        name and the module that declares the class."""
         obj = unparenthesized(func.child_by_field_name(cs.FIELD_OBJECT))
         if obj is None or obj.type != cs.TS_IDENTIFIER:
             return None
@@ -18997,7 +19001,9 @@ class CallProcessor:
         method_node = js_ti._find_method_ast_node(
             f"{cls_qn}{cs.SEPARATOR_DOT}{parts[1]}"
         )
-        return (method_node, parts[1]) if method_node is not None else None
+        if method_node is None:
+            return None
+        return method_node, parts[1], cls_qn.rpartition(cs.SEPARATOR_DOT)[0]
 
     def _js_ts_call_iterable_class_type(
         self, call_node: Node, dctx: _JsTsDeclCtx
@@ -19009,14 +19015,13 @@ class CallProcessor:
             resolved = self._js_ts_member_iterable_method(func, dctx)
             if resolved is None:
                 return ""
-            method_node, method_name = resolved
-            return self._js_ts_fn_array_elem_class_type(method_node, method_name, dctx)
+            return self._js_ts_fn_array_elem_class_type(*resolved)
         if func.type != cs.TS_IDENTIFIER or not (callee := safe_decode_text(func)):
             return ""
         fn_node = self._js_ts_resolve_visible_fn_decl(call_node, callee, dctx)
         if fn_node is None:
             return ""
-        return self._js_ts_fn_array_elem_class_type(fn_node, callee, dctx)
+        return self._js_ts_fn_array_elem_class_type(fn_node, callee, dctx.module_qn)
 
     def _js_ts_for_of_iterable_class_type(
         self,
