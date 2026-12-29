@@ -109,17 +109,17 @@ def state(tmp_path: Path) -> Path:
 def go_probe(monkeypatch: pytest.MonkeyPatch, go_binary: Path) -> ScriptedRun:
     """Only Go is active, and only the fingerprint's own probes are scripted.
 
-    The fingerprint module's `shutil` and `subprocess` names are swapped for
+    The fingerprint module's `program_on_path` and `subprocess` names are swapped for
     stand-ins rather than patching the modules themselves, so a sync running
     under this fixture still runs every other subprocess and lookup for real.
-    `which` finds the binary only while the file exists, as on a real PATH.
+    `program_on_path` finds the binary only while the file exists, as on a real PATH.
     """
     scripted = ScriptedRun()
 
-    def which(name: str) -> str | None:
+    def program_on_path(name: str) -> str | None:
         return str(go_binary) if name == "go" and go_binary.is_file() else None
 
-    monkeypatch.setattr(pf, "shutil", SimpleNamespace(which=which))
+    monkeypatch.setattr(pf, "program_on_path", program_on_path)
     monkeypatch.setattr(
         pf,
         "subprocess",
@@ -436,7 +436,7 @@ class TestRealChangesStillChangeTheFingerprint:
     ) -> None:
         """A permanent start failure is a real change, not a starved probe.
 
-        A corrupt replacement leaves a binary `which` still finds, but neither
+        A corrupt replacement leaves a binary the lookup still finds, but neither
         the probe nor the frontend can run it, so the remembered version must
         not stand in for it (Codex review of PR 3371).
         """

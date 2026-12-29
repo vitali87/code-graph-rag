@@ -66,7 +66,7 @@ def test_sdk_probe_and_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         tmp_path / "proj", {"pubspec.yaml": _MANIFEST, _LIB: "void local() {}"}
     )
     monkeypatch.setattr(settings, "DART_FRONTEND", cs.DartFrontend.AUTO)
-    monkeypatch.setattr(dart.shutil, "which", lambda name: name)
+    monkeypatch.setattr(dart, "program_on_path", lambda name: name)
     run = MagicMock(
         return_value=subprocess.CompletedProcess(
             ["dart"], 0, b"Dart SDK version: 3.10.4"
@@ -137,7 +137,7 @@ def test_runner_keeps_valid_units_and_filters_paths(
     )
     monkeypatch.setattr(settings, "DART_FRONTEND", cs.DartFrontend.AUTO)
     monkeypatch.setattr(dart, "_version", lambda: _SDK)
-    monkeypatch.setattr(dart.shutil, "which", lambda name: name)
+    monkeypatch.setattr(dart, "program_on_path", lambda name: name)
     monkeypatch.setattr(dart, "_tool", lambda *args: tmp_path / "tool.dill")
     valid = Unit(file=_LIB, declarations=[], bases=[], types=[], calls=[])
     outside = valid.model_copy(update={"file": _PART})

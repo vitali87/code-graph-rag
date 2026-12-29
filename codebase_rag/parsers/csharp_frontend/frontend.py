@@ -24,7 +24,7 @@ from ... import constants as cs
 from ... import logs as ls
 from ...config import operator_cgr_home, settings
 from ...utils import safe_xml
-from ...utils.path_utils import is_regular_file, rglob_files
+from ...utils.path_utils import is_regular_file, program_on_path, rglob_files
 from ..build_lock import artifact_fresh, build_cached_artifact, newest_source_mtime
 from ..frontend_mode import resolve_frontend_mode
 from .schemas import MemberFacts, parse_members
@@ -151,7 +151,7 @@ def _has_sdk(dotnet: str) -> bool:
 
 
 def csharp_frontend_available() -> bool:
-    dotnet = shutil.which(_DOTNET)
+    dotnet = program_on_path(_DOTNET)
     return dotnet is not None and _has_sdk(dotnet)
 
 
@@ -493,7 +493,7 @@ def _base_kinds(bases: list[dict[str, str]]) -> dict[str, str]:
 def run_csharp_frontend(
     repo_path: Path, ignored_dirs: frozenset[str] = cs.IGNORE_PATTERNS
 ) -> CSharpSemanticFacts:
-    dotnet = shutil.which(_DOTNET)
+    dotnet = program_on_path(_DOTNET)
     if dotnet is None:
         return _empty_facts()
     project = find_csharp_project(repo_path)

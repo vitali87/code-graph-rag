@@ -42,8 +42,8 @@ def _write_repo(repo: Path) -> None:
 
 def _fake_java(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        java_lombok.shutil,
-        "which",
+        java_lombok,
+        "program_on_path",
         lambda command: "/fake/java" if command == "java" else None,
     )
 
@@ -148,7 +148,7 @@ def test_delombok_overlay_expansion_degradation_and_cache(
 
     no_java = tmp_path / "no_java"
     _write_repo(no_java)
-    monkeypatch.setattr(java_lombok.shutil, "which", lambda _c: None)
+    monkeypatch.setattr(java_lombok, "program_on_path", lambda _c: None)
     monkeypatch.setattr(
         java_lombok, "find_lombok_jar", lambda: Path("/fake/lombok.jar")
     )

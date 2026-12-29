@@ -47,7 +47,7 @@ def test_selection_installation_and_fallback(
     install = MagicMock(return_value=False)
     monkeypatch.setattr(ts, "_install", install)
     monkeypatch.setattr(ts, "ts_frontend_available", lambda: True)
-    monkeypatch.setattr(ts.shutil, "which", lambda name: name)
+    monkeypatch.setattr(ts, "program_on_path", lambda name: name)
     assert _TOOL.run(root, files).is_empty()
     install.assert_not_called()
     assert ts.ts_fingerprint(root) == ["TS_FRONTEND=treesitter"]
@@ -70,7 +70,7 @@ def test_timeout_and_invalid_output_keep_syntax_graph(
     monkeypatch.setattr(ts, "ts_frontend_available", lambda: True)
     monkeypatch.setattr(ts, "_compiler", lambda: Path(__file__))
     with monkeypatch.context() as patch:
-        patch.setattr(ts.shutil, "which", lambda name: name)
+        patch.setattr(ts, "program_on_path", lambda name: name)
         run = MagicMock(
             side_effect=[
                 subprocess.TimeoutExpired("node", 1),
@@ -612,7 +612,7 @@ def test_the_checkers_heap_is_bounded(
     monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.TYPESCRIPT)
     monkeypatch.setattr(ts, "ts_frontend_available", lambda: True)
     monkeypatch.setattr(ts, "_compiler", lambda: Path(__file__))
-    monkeypatch.setattr(ts.shutil, "which", lambda name: name)
+    monkeypatch.setattr(ts, "program_on_path", lambda name: name)
     monkeypatch.setattr(
         ts.os,
         "sysconf",

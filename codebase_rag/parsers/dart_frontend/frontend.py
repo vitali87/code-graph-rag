@@ -21,6 +21,7 @@ from ...utils.path_utils import (
     is_regular_file,
     is_symlink_entry,
     is_utf8_name,
+    program_on_path,
     should_keep_dir,
     walk_eligible_files,
     walk_tree,
@@ -51,7 +52,7 @@ _ERRORS = (OSError, ValueError, subprocess.SubprocessError)
 
 
 def _version() -> str | None:
-    if not (binary := shutil.which(_DART)):
+    if not (binary := program_on_path(_DART)):
         return None
     try:
         result = subprocess.run(
@@ -115,7 +116,7 @@ def dart_fingerprint(repo: Path | None) -> list[str]:
     disabled = [f"{cs.SETTING_DART_FRONTEND}={cs.DartFrontend.TREESITTER}"]
     if (
         settings.DART_FRONTEND == cs.DartFrontend.TREESITTER
-        or not shutil.which(_DART)
+        or not program_on_path(_DART)
         or (repo is not None and not applies(repo))
     ):
         return disabled
@@ -201,7 +202,7 @@ def _selected(repo: Path, files: Sequence[Path]) -> list[str]:
 def _runnable(repo: Path, asked: bool) -> tuple[str, Path] | None:
     """The `dart` command and the analyzer built for it, with a word on what is
     missing when somebody asked for the analyzer."""
-    binary = shutil.which(_DART)
+    binary = program_on_path(_DART)
     if not binary or not (version := _version()):
         if asked:
             logger.warning(

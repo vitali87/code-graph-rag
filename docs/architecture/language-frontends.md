@@ -467,6 +467,7 @@ fails the build if you forget, so this is enforced rather than advisory.
 
 1. Pick `LanguageFrontend` (facts) or `EmittingFrontend` (nodes and edges).
 2. Implement `available()` by probing, not by checking for a file.
+   Find the program with `program_on_path`, not `shutil.which`.
 3. Implement `applies()` — usually "is there a project file for this language".
 4. Fill only the fact families your compiler genuinely models.
 5. Build keys with byte columns, re-measuring if your tool reports otherwise.

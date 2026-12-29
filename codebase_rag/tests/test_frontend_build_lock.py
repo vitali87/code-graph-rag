@@ -250,7 +250,7 @@ def test_toolchain_runs_non_utf8_and_programming_error_handling(
     def _exploding_run(*args: object, **kwargs: object) -> object:
         raise TypeError("subprocess.run() got an unexpected keyword argument")
 
-    monkeypatch.setattr(build_lock.shutil, "which", lambda _binary: "/usr/bin/true")
+    monkeypatch.setattr(build_lock, "program_on_path", lambda _binary: "/usr/bin/true")
     monkeypatch.setattr(build_lock.subprocess, "run", _exploding_run)
     with pytest.raises(TypeError):
         build_lock.toolchain_runs("anything", timeout=1.0)

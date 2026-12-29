@@ -39,6 +39,7 @@ from ...utils.path_utils import (
     is_regular_file,
     is_special_file_entry,
     is_symlink_entry,
+    program_on_path,
 )
 from ..build_lock import (
     CachedArtifact,
@@ -202,7 +203,7 @@ _MODFILE_ENV = "CGR_GO_MODFILE"
 
 
 def go_frontend_available() -> bool:
-    return shutil.which(_GO) is not None
+    return program_on_path(_GO) is not None
 
 
 def resolve_go_frontend() -> cs.GoFrontend:
@@ -1360,7 +1361,7 @@ def _is_utf8(*outputs: str | None) -> bool:
 def run_go_frontend(
     repo_path: Path, ignored_dirs: frozenset[str] = cs.IGNORE_PATTERNS
 ) -> GoSemanticFacts:
-    go = shutil.which(_GO)
+    go = program_on_path(_GO)
     if go is None:
         return _empty_facts()
     anchors = _module_anchors(repo_path)

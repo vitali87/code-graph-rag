@@ -19,7 +19,6 @@ this one could only link by name (#1462).
 """
 
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -31,6 +30,7 @@ from loguru import logger
 
 from .. import logs as ls
 from ..constants import ENCODING_UTF8
+from ..utils.path_utils import program_on_path
 
 if sys.platform == "win32":
     import msvcrt
@@ -278,12 +278,12 @@ def build_cached_artifact(
 def toolchain_runs(binary: str, timeout: float, probe_arg: str = "-version") -> bool:
     """True when `binary` is on PATH and exits 0 for a version probe.
 
-    `shutil.which` only proves the file exists. macOS ships /usr/bin/java and
+    Finding it only proves the file exists. macOS ships /usr/bin/java and
     /usr/bin/javac as stub shims that exist with no JDK installed and exit
     non-zero ("Unable to locate a Java Runtime") the moment they run, so a
-    which-only check reports a toolchain that is not there.
+    check of the file alone reports a toolchain that is not there.
     """
-    path = shutil.which(binary)
+    path = program_on_path(binary)
     if path is None:
         return False
     try:

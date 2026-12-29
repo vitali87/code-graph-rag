@@ -21,6 +21,7 @@ from ...utils.path_utils import (
     is_regular_file,
     is_symlink_entry,
     is_utf8_name,
+    program_on_path,
     walk_tree,
 )
 from ..build_lock import build_cached_artifact, toolchain_runs
@@ -57,7 +58,7 @@ def _compiler() -> Path:
 
 def ts_frontend_available() -> bool:
     return toolchain_runs(cs.TS_NODE_BINARY, 5, "--version") and (
-        _compiler().is_file() or shutil.which(cs.TS_NPM_BINARY) is not None
+        _compiler().is_file() or program_on_path(cs.TS_NPM_BINARY) is not None
     )
 
 
@@ -72,7 +73,7 @@ def resolve_ts_frontend() -> cs.TsFrontend:
 
 
 def _install() -> bool:
-    npm = shutil.which(cs.TS_NPM_BINARY)
+    npm = program_on_path(cs.TS_NPM_BINARY)
     if not npm:
         return False
     cache = _cache()
@@ -314,7 +315,7 @@ def run_ts_frontend(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:
             and not any(name.endswith(_TS_SOURCES) for name in selected)
         ):
             return empty_facts()
-        node = shutil.which(cs.TS_NODE_BINARY)
+        node = program_on_path(cs.TS_NODE_BINARY)
         if not node or not ts_frontend_available():
             if settings.TS_FRONTEND == cs.TsFrontend.TYPESCRIPT:
                 logger.warning("TypeScript compiler unavailable, using tree-sitter")

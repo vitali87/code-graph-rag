@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -19,6 +18,7 @@ from ... import constants as cs
 from ... import logs as ls
 from ...config import operator_cgr_home, settings
 from ...constants import PhpNameKind as Kind
+from ...utils.path_utils import program_on_path
 from ..build_lock import toolchain_runs
 from ..frontend_mode import resolve_frontend_mode
 from ..php.class_names import ascii_fold
@@ -228,7 +228,7 @@ def run_php_frontend(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:
     from ..frontends.protocol import empty_facts
 
     mode = resolve_php_frontend()
-    php = shutil.which(_PHP)
+    php = program_on_path(_PHP)
     if not php or mode == cs.PhpFrontend.TREESITTER:
         return empty_facts()
     if mode != settings.PHP_FRONTEND:
