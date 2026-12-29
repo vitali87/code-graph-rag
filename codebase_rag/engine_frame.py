@@ -517,6 +517,13 @@ type RawJsTsIndex = tuple[
     list[RawJsTsDefinitionRows] | None,
     list[tuple[str, str | None]],
 ]
+# The same with the handle a run's calls are asked with (`calls`).
+type RawJsTsLinkedIndex = tuple[*RawJsTsIndex, JsTsLinkedHandle]
+# `Engine.js_ts_local_types`: a caller of a JS/TS file by its node's start
+# byte, end byte and kind; and its variables' types, with where they hold
+# another, `(start byte, end byte, variable, type)`.
+type RawJsTsCaller = tuple[int, int, str]
+type RawJsTsLocalTypes = tuple[dict[str, str], list[tuple[int, int, str, str]]]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
 # resolution's `js_package` and `js_tsconfig` lines, and each manifest and
@@ -565,6 +572,12 @@ class GoIndexHandle(Protocol):
     # registry: their locations, single results' types, structs' fields and
     # callables' invoked parameters (`RawGoRecords`).
     def go_records(self) -> RawGoRecords: ...
+
+
+class JsTsLinkedHandle(Protocol):
+    """What the JS/TS fold leaves for the run's call pass, held for
+    `Engine.js_ts_local_types`: the project index as stage 6 left it and the
+    import processor's tables."""
 
 
 class GoReadHandle(Protocol):
@@ -797,7 +810,8 @@ class Engine(Protocol):
     # structure map `elements`, their members those of the capture groups
     # `parameters`, `fields` and `variants` name, and what their pass 2
     # queues for after stage 6; without `index`, stage 6 names no deferred
-    # base, and no parents or index text come back.
+    # base, and no parents or index text come back; with `calls`, the handle
+    # the run's calls are asked with comes last.
     # Protocol stub mirroring Engine::js_ts_index in rust/cgr_graph_rs (python:S107 accepted).
     def js_ts_index(
         self,  # NOSONAR
@@ -818,7 +832,19 @@ class Engine(Protocol):
         fields: bool = False,
         variants: bool = False,
         index: bool = True,
-    ) -> RawJsTsIndex: ...
+        calls: bool = False,
+    ) -> RawJsTsIndex | RawJsTsLinkedIndex: ...
+
+    # The types of the variables of JS/TS callers (phase 4, step 7), each
+    # module's in the order asked, None for a caller its file does not hold;
+    # `expression_types` is the TypeScript compiler's class of each
+    # expression by `(path from the root, line, byte column)`.
+    def js_ts_local_types(
+        self,
+        linked: JsTsLinkedHandle,
+        expression_types: Mapping[tuple[str, int, int], str],
+        callers: Sequence[tuple[str, Sequence[RawJsTsCaller]]],
+    ) -> list[list[RawJsTsLocalTypes | None]]: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
     # specifier, require)` resolved against the manifests and tsconfigs

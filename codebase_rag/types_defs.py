@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from rich.style import Style
     from tree_sitter import Language, Node, Parser, Query
 
+    from .engine_frame import JsTsLinkedHandle
     from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
@@ -1345,7 +1346,8 @@ class JsTsIndexParts(NamedTuple):
     asked to build them for (`JsTsDefinitionRows`), in walk order; and each
     manifest and tsconfig its module resolution read, by its path from the
     root, with the md5 of the bytes read, None where it could not be
-    read."""
+    read; and, when the fold was asked for it, what the run's calls are
+    asked with (`js_ts_engine.js_ts_local_types`)."""
 
     modules: Mapping[str, str]
     files: Sequence[JsTsFoldedFile]
@@ -1357,6 +1359,16 @@ class JsTsIndexParts(NamedTuple):
     unreadable: tuple[str, ...]
     rows: Sequence[JsTsDefinitionRows] = ()
     resolution_reads: tuple[tuple[str, str | None], ...] = ()
+    linked: JsTsLinkedHandle | None = None
+
+
+class JsTsLocalTypes(NamedTuple):
+    """The variables of a JS/TS caller as its calls read them: each one's
+    class, and where in the source it holds another, `(start byte, end byte,
+    variable, class)`, an empty class for one unknown there."""
+
+    types: dict[str, str]
+    spans: list[tuple[int, int, str, str]]
 
 
 class GoDefinitionLink(NamedTuple):

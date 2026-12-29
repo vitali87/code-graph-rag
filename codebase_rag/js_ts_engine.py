@@ -82,6 +82,12 @@ project index hand-off read. A run whose JS/TS files the engine read
 otherwise than pass 2 parsed them, or named otherwise, keeps Python's
 (`exports_read_as_pass_2`), as it keeps its rows. JS/TS writes no EXPORTS or
 EXPORTS_MODULE row on either engine: those are C++'s module exports alone.
+
+Step 7 moves the call pass, in parts. Asked with `calls`, the fold leaves
+what the call pass reads (`JsTsIndexParts.linked`), and the first part,
+`js_ts_local_types`, answers what types a caller's variables hold, as the
+call pass types a receiver. No run asks yet: the tests hold the answers to
+Python's.
 """
 
 from __future__ import annotations
@@ -97,9 +103,11 @@ from . import engine_frame
 from . import exceptions as ex
 from . import logs as ls
 from .engine_frame import (
+    JsTsLinkedHandle,
     ModuleClaim,
     RawGoDefinitionLink,
     RawGoDefinitionRow,
+    RawJsTsCaller,
     RawJsTsDefinitionRows,
     RawJsTsFolded,
     RawJsTsHeldName,
@@ -129,6 +137,7 @@ from .types_defs import (
     JsTsFoldedFile,
     JsTsImports,
     JsTsIndexParts,
+    JsTsLocalTypes,
     JsTsMemberGroups,
     JsTsParentRef,
     JsTsResolution,
@@ -212,6 +221,7 @@ def js_ts_index(
     elements: Iterable[tuple[str, str | None]] = (),
     groups: JsTsMemberGroups | None = None,
     index: bool = True,
+    calls: bool = False,
 ) -> JsTsIndexParts:
     """The engine's fold of a run's files: `claims` are every file the run
     parses, in walk order; `held` the names other languages hold under a
@@ -227,7 +237,9 @@ def js_ts_index(
     (`_as_noted`), its members those of the capture groups `groups` turns
     on, and what its pass 2 queues for after stage 6. Without `index`,
     stage 6 names no deferred base and the parts hold no parents or index
-    text: the rows read neither. Raises `RuntimeError` when the extension
+    text: the rows read neither. With `calls`, which needs the index, the
+    parts hold what the run's calls are asked with
+    (`js_ts_local_types`). Raises `RuntimeError` when the extension
     holds no JS/TS fold, and `ValueError` where Python raises on a
     pattern."""
     made = engine_frame.engine()
@@ -242,6 +254,9 @@ def js_ts_index(
     ):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
     groups = groups or JsTsMemberGroups()
+    # Asked for only when wanted: an extension from before step 7 knows no
+    # such argument.
+    linked = {cs.EG_RUST_JS_TS_CALLS: True} if calls else {}
     (
         modules,
         files,
@@ -252,6 +267,7 @@ def js_ts_index(
         unreadable,
         rows,
         reads,
+        *held_linked,
     ) = made.js_ts_index(
         repo_path,
         project_name,
@@ -270,6 +286,7 @@ def js_ts_index(
         fields=groups.fields,
         variants=groups.variants,
         index=index,
+        **linked,
     )
     folded = [_folded_file(file) for file in files]
     digests = {file.file.path: file.file.digest for file in folded}
@@ -292,7 +309,30 @@ def js_ts_index(
             for found in rows or ()
         ],
         resolution_reads=tuple(reads),
+        linked=held_linked[0] if held_linked else None,
     )
+
+
+def js_ts_local_types(
+    linked: JsTsLinkedHandle,
+    callers: Mapping[str, Sequence[RawJsTsCaller]],
+    expression_types: Mapping[tuple[str, int, int], str] | None = None,
+) -> dict[str, list[JsTsLocalTypes | None]]:
+    """The types of the variables of each JS/TS caller of `callers`, by
+    module, as `CallProcessor._caller_local_types` answers them: None for a
+    node its file does not hold. `expression_types` is the class the
+    TypeScript compiler gives each expression, by `(path from the root, line,
+    byte column)`. Raises `RuntimeError` when the extension holds none."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_LOCAL_TYPES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    found = made.js_ts_local_types(
+        linked, expression_types or {}, list(callers.items())
+    )
+    return {
+        module_qn: [None if one is None else JsTsLocalTypes(*one) for one in answers]
+        for module_qn, answers in zip(callers, found, strict=True)
+    }
 
 
 def _row(raw: RawGoDefinitionRow) -> GoDefinitionRow:
