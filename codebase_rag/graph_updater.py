@@ -15977,7 +15977,11 @@ class GraphUpdater:
             return eligible_files
         if not any(key.endswith(cs.EXT_GO) for key in reparsed):
             return None
-        held = self._existing_module_paths() or frozenset()
+        held = self._existing_module_paths()
+        if held is None:
+            # Placed without the graph's files, a method would hang off its
+            # own file's module, and the next sync would skip the file.
+            raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN)
         beside = [(path, key) for path, key in self._walked_files() if key in held]
         walked = {key for _path, key in beside}
         return beside + [entry for entry in eligible_files if entry[1] not in walked]
