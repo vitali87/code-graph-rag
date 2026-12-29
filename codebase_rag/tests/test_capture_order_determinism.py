@@ -6,7 +6,8 @@ differs between processes. `sorted_captures` puts them in document order,
 but five analyses read the raw result: Python local and return typing, Python
 `self.x` typing, and JS/TS declarators and returns. Each takes the first or
 last match it sees, so a third of rich's indexes lost four CALLS edges, and
-`cgr rename` intermittently rolled back a correct rename on the count.
+`cgr rename` intermittently rolled back a correct rename on the count. JS/TS
+returns are now walked, which needs no captures.
 
 The test stands in for tree-sitter's order by reversing every capture list,
 and asks for the edges document order gives.
@@ -104,7 +105,6 @@ ORDER_READERS = (
     "codebase_rag.parsers.py.ast_analyzer",
     "codebase_rag.parsers.py.variable_analyzer",
     "codebase_rag.parsers.js_ts.type_inference",
-    "codebase_rag.parsers.js_ts.utils",
 )
 
 
@@ -168,20 +168,19 @@ def test_capture_order_determinism_and_js_returns(runs: dict[bool, _Calls]) -> N
         assert (caller, callee) in runs[True]
         assert (caller, callee) in runs[False]
 
-    parsers, queries = load_parsers()
+    parsers, _ = load_parsers()
     source = (
         b"function pick(flag) {\n  if (flag) return new A();\n  return new B();\n}\n"
     )
-    tree = parsers[cs.SupportedLanguage.JS].parse(source)
-    returns: list[Node] = []
-    with patch(f"{js_utils.__name__}.QueryCursor", _ReversedCursor):
+    for language in cs.JS_TS_LANGUAGES:
+        returns: list[Node] = []
         js_utils.find_return_statements(
-            tree.root_node, returns, queries[cs.SupportedLanguage.JS]["language"]
+            parsers[language].parse(source).root_node, returns
         )
-    assert [node.text for node in returns] == [
-        b"return new A();",
-        b"return new B();",
-    ]
+        assert [node.text for node in returns] == [
+            b"return new A();",
+            b"return new B();",
+        ]
 
 
 def _modules_calling(pattern: str) -> list[str]:
