@@ -1,0 +1,23 @@
+# cgr handoff index.txt 3
+definition	demo.p.p.Inside	{"label":"Function"}
+definition	demo.p.p.helper	{"label":"Function"}
+go_package	demo.p.p	{"clause":"p"}
+go_return_type	demo.p.p.helper	{"type":"bool"}
+imports	demo.p.p	{"sort":"sort"}
+module	demo.p.p	{"language":"go","path":"p/p.go"}
+simple_name	Inside	["demo.p.p.Inside"]
+simple_name	helper	["demo.p.p.helper"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.p"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.Inside"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.helper"	{}
+E	HAS_PARAMETER	Function	"demo.p.p.Inside"	Parameter	"demo.p.p.Inside.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.helper"	Parameter	"demo.p.p.helper.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.helper"	Parameter	"demo.p.p.helper.1"	{"index":1}
+E	IMPORTS	Module	"demo.p.p"	ExternalModule	"sort"	{"alias":"sort","col":7,"end_col":13,"end_line":3,"line":3}
+N	ExternalModule	"sort"	{"name":"sort","path":"sort"}
+N	Function	"demo.p.p.Inside"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:bc170ee0b164926afc68c70f91af09087395310d630d2ae5c8da55cc990904bc","ast_branch_fingerprints":["1fb5bd9b50e4a6ac","4834ba8ada0c7a40","674d3756a91474c9","874876962bb99575","b4a74bfb1021dc4d"],"ast_fingerprint":"4f5b1dd17ff36061","ast_fingerprint_nodes":21,"decorators":[],"end_line":12,"is_exported":true,"modifiers":["func"],"name":"Inside","name_start_col":5,"name_start_line":7,"param_types":["[]int"],"path":"p/p.go","positional_params":["xs"],"start_col":0,"start_line":7}
+N	Function	"demo.p.p.helper"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:5ca511fc3a71596e1317844b6afa09558e62921d77c787bf37b0250108532ca8","ast_branch_fingerprints":["1c71dbe8013a4969","63081b90901fb016"],"ast_fingerprint":"449daaf2b3cbaa7e","ast_fingerprint_nodes":9,"chain_return_type":"bool","decorators":[],"end_line":5,"first_return_type":"bool","is_exported":false,"modifiers":["func"],"name":"helper","name_start_col":5,"name_start_line":5,"param_types":["int","int"],"path":"p/p.go","positional_params":["i","j"],"return_type":"bool","start_col":0,"start_line":5}
+N	Module	"demo.p.p"	{"absolute_path":"<root>/p/p.go","flow_covered":true,"go_package":"p","name":"p.go","path":"p/p.go","unresolved_references":["Slice"]}
+N	Parameter	"demo.p.p.Inside.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"p/p.go","start_col":12,"start_line":7,"type_name":"[]int"}
+N	Parameter	"demo.p.p.helper.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"i","path":"p/p.go","start_col":12,"start_line":5,"type_name":"int"}
+N	Parameter	"demo.p.p.helper.1"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":1,"is_variadic":false,"name":"j","path":"p/p.go","start_col":15,"start_line":5,"type_name":"int"}

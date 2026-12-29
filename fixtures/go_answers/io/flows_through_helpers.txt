@@ -1,0 +1,45 @@
+# cgr handoff index.txt 3
+definition	demo.f.f.Run	{"label":"Function"}
+definition	demo.f.f.key	{"label":"Function"}
+definition	demo.f.f.pass	{"label":"Function"}
+definition	demo.f.f.write	{"label":"Function"}
+go_package	demo.f.f	{"clause":"f"}
+go_return_type	demo.f.f.key	{"type":"string"}
+go_return_type	demo.f.f.pass	{"type":"string"}
+imports	demo.f.f	{"os":"os"}
+module	demo.f.f	{"language":"go","path":"f/f.go"}
+simple_name	Run	["demo.f.f.Run"]
+simple_name	key	["demo.f.f.key"]
+simple_name	pass	["demo.f.f.pass"]
+simple_name	write	["demo.f.f.write"]
+E	CALLS	Function	"demo.f.f.Run"	Function	"demo.f.f.key"	{"arg_count":0,"col":11,"end_col":16,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact"}
+E	CALLS	Function	"demo.f.f.Run"	Function	"demo.f.f.pass"	{"arg_count":1,"col":6,"end_col":17,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact","spread_args":true}
+E	CALLS	Function	"demo.f.f.Run"	Function	"demo.f.f.write"	{"arg_count":2,"col":1,"end_col":20,"end_line":19,"kwarg_names":[],"line":19,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/f"	Module	"demo.f.f"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.Run"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.key"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.pass"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.write"	{}
+E	FLOWS_TO	Function	"demo.f.f.Run"	Function	"demo.f.f.pass"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Function	"demo.f.f.Run"	Function	"demo.f.f.write"	{"kind":"arg","via":"arg:1"}
+E	FLOWS_TO	Function	"demo.f.f.key"	Function	"demo.f.f.Run"	{"kind":"return","via":"return"}
+E	FLOWS_TO	Resource	"resource::ENV::API_KEY"	Resource	"resource::FILE::<dynamic>"	{"kind":"resource","scope":"demo.f.f.Run","through":["demo.f.f.key","demo.f.f.pass","demo.f.f.write"]}
+E	HAS_PARAMETER	Function	"demo.f.f.pass"	Parameter	"demo.f.f.pass.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.f.f.write"	Parameter	"demo.f.f.write.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.f.f.write"	Parameter	"demo.f.f.write.1"	{"index":1}
+E	IMPORTS	Module	"demo.f.f"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	READS_FROM	Function	"demo.f.f.key"	Resource	"resource::ENV::API_KEY"	{}
+E	WRITES_TO	Function	"demo.f.f.Run"	Resource	"resource::FILE::lit.txt"	{}
+E	WRITES_TO	Function	"demo.f.f.write"	Resource	"resource::FILE::<dynamic>"	{}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Function	"demo.f.f.Run"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:210478a0a59c9c23e219951c3941f9b09b0342205f7723a32bab8fcdb1603b4e","ast_branch_fingerprints":["709645b626cfb645","85b3fdc7dc715623","a85aa3355929c4a2","b88f20a74a8a0f90"],"ast_fingerprint":"61d91fb0e799e564","ast_fingerprint_nodes":24,"decorators":[],"end_line":23,"is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":17,"param_types":[],"path":"f/f.go","positional_params":[],"start_col":0,"start_line":17}
+N	Function	"demo.f.f.key"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:9dd21b181c60e5a35e8ea4a3740a51fd9db82baa49ac0fc3411b7c03050413c8","ast_branch_fingerprints":["8fa6a3bb55e1bfa4","e080b119954ec885"],"ast_fingerprint":"f433d63c38b65b25","ast_fingerprint_nodes":11,"chain_return_type":"string","decorators":[],"end_line":7,"first_return_type":"string","is_exported":false,"modifiers":["func"],"name":"key","name_start_col":5,"name_start_line":5,"param_types":[],"path":"f/f.go","positional_params":[],"return_type":"string","start_col":0,"start_line":5}
+N	Function	"demo.f.f.pass"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:485d333013bff421c6c5f461823c7f6a7f85a9265763fa111dfc875d66cf0742","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":11,"first_return_type":"string","is_exported":false,"modifiers":["func"],"name":"pass","name_start_col":5,"name_start_line":9,"param_types":["string"],"path":"f/f.go","positional_params":["s"],"return_type":"string","start_col":0,"start_line":9}
+N	Function	"demo.f.f.write"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:3279a400f0c550e18aa773bd98fc8cbb6c86ecda60a92794f05f2fc0397687e4","ast_branch_fingerprints":["516410a4025eff5f","f0aee2c4ee9c8139"],"ast_fingerprint":"17ad2577298a68e0","ast_fingerprint_nodes":14,"decorators":[],"end_line":15,"is_exported":false,"modifiers":["func"],"name":"write","name_start_col":5,"name_start_line":13,"param_types":["string","string"],"path":"f/f.go","positional_params":["path","s"],"start_col":0,"start_line":13}
+N	Module	"demo.f.f"	{"absolute_path":"<root>/f/f.go","flow_covered":true,"go_package":"f","name":"f.go","path":"f/f.go","unresolved_references":["Getenv","WriteFile"]}
+N	Parameter	"demo.f.f.pass.0"	{"absolute_path":"<root>/f/f.go","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"f/f.go","start_col":10,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.f.f.write.0"	{"absolute_path":"<root>/f/f.go","has_default":false,"index":0,"is_variadic":false,"name":"path","path":"f/f.go","start_col":11,"start_line":13,"type_name":"string"}
+N	Parameter	"demo.f.f.write.1"	{"absolute_path":"<root>/f/f.go","has_default":false,"index":1,"is_variadic":false,"name":"s","path":"f/f.go","start_col":24,"start_line":13,"type_name":"string"}
+N	Resource	"resource::ENV::API_KEY"	{"kind":"ENV","name":"API_KEY"}
+N	Resource	"resource::FILE::<dynamic>"	{"kind":"FILE","name":"<dynamic>"}
+N	Resource	"resource::FILE::lit.txt"	{"kind":"FILE","name":"lit.txt"}

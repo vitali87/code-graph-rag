@@ -1,0 +1,48 @@
+# cgr handoff index.txt 3
+definition	demo.m.m.Store	{"label":"Class"}
+definition	demo.m.m.Store.Get	{"label":"Method"}
+definition	demo.m.m.Store.Put	{"label":"Method"}
+definition	demo.m.m.Use	{"label":"Function"}
+go_method	demo.m.m.Store.Get	{"file":"m/m.go","package":"m:m","params":[],"results":["string"]}
+go_method	demo.m.m.Store.Put	{"file":"m/m.go","package":"m:m","params":["string"],"results":[]}
+go_package	demo.m.m	{"clause":"m"}
+imports	demo.m.m	{"os":"os"}
+module	demo.m.m	{"language":"go","path":"m/m.go"}
+simple_name	Get	["demo.m.m.Store.Get"]
+simple_name	Put	["demo.m.m.Store.Put"]
+simple_name	Store	["demo.m.m.Store"]
+simple_name	Use	["demo.m.m.Use"]
+E	ACCEPTS	Function	"demo.m.m.Use"	Class	"demo.m.m.Store"	{"col":12,"end_col":17,"end_line":18,"line":18}
+E	CALLS	Function	"demo.m.m.Use"	Method	"demo.m.m.Store.Get"	{"arg_count":0,"col":13,"end_col":18,"end_line":21,"kwarg_names":[],"line":21,"resolution":"exact"}
+E	CALLS	Function	"demo.m.m.Use"	Method	"demo.m.m.Store.Put"	{"arg_count":1,"col":3,"end_col":22,"end_line":19,"kwarg_names":[],"line":19,"resolution":"exact","spread_args":true}
+E	CALLS	Function	"demo.m.m.Use"	Method	"demo.m.m.Store.Put"	{"arg_count":1,"col":7,"end_col":19,"end_line":21,"kwarg_names":[],"line":21,"resolution":"exact","spread_args":true}
+E	CONTAINS_MODULE	Folder	"<root>/m"	Module	"demo.m.m"	{}
+E	DEFINES	Module	"demo.m.m"	Class	"demo.m.m.Store"	{}
+E	DEFINES	Module	"demo.m.m"	Function	"demo.m.m.Use"	{}
+E	DEFINES_METHOD	Class	"demo.m.m.Store"	Method	"demo.m.m.Store.Get"	{}
+E	DEFINES_METHOD	Class	"demo.m.m.Store"	Method	"demo.m.m.Store.Put"	{}
+E	FLOWS_TO	Function	"demo.m.m.Use"	Method	"demo.m.m.Store.Put"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::X"	Resource	"resource::FILE::<dynamic>"	{"kind":"resource","scope":"demo.m.m.Use","through":["demo.m.m.Store.Put"]}
+E	HAS_FIELD	Class	"demo.m.m.Store"	Field	"demo.m.m.Store.path"	{}
+E	HAS_PARAMETER	Function	"demo.m.m.Use"	Parameter	"demo.m.m.Use.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.m.m.Store.Put"	Parameter	"demo.m.m.Store.Put.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.m.m"	CodeSmell	"demo.m.m.14.1.ignored_error_shortvar"	{}
+E	IMPORTS	Module	"demo.m.m"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	INSTANTIATES	Function	"demo.m.m.Use"	Class	"demo.m.m.Store"	{"col":11,"end_col":18,"end_line":20,"line":20,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.m.m.Use.0"	Class	"demo.m.m.Store"	{}
+E	READS_FROM	Function	"demo.m.m.Use"	Resource	"resource::ENV::X"	{}
+E	READS_FROM	Method	"demo.m.m.Store.Get"	Resource	"resource::FILE::store.db"	{}
+E	WRITES_TO	Method	"demo.m.m.Store.Put"	Resource	"resource::FILE::<dynamic>"	{}
+N	Class	"demo.m.m.Store"	{"absolute_path":"<root>/m/m.go","anchor_hash":"ah1:64d26ff56acfddfce76b17c0269682187805df96fd82a3afcf0c9212f638c956","decorators":[],"end_line":7,"field_types":["path\tstring"],"is_exported":true,"modifiers":[],"name":"Store","path":"m/m.go","start_col":5,"start_line":5}
+N	CodeSmell	"demo.m.m.14.1.ignored_error_shortvar"	{"end_line":14,"message":"Return value discarded with blank identifier in := declaration","name":"ignored_error_shortvar","path":"m/m.go","snippet":"data, _ := os.ReadFile(\"store.db\")","start_line":14}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Field	"demo.m.m.Store.path"	{"absolute_path":"<root>/m/m.go","is_static":false,"modifiers":[],"name":"path","path":"m/m.go","start_col":1,"start_line":6,"type_name":"string"}
+N	Function	"demo.m.m.Use"	{"absolute_path":"<root>/m/m.go","anchor_hash":"ah1:0428bdb70470bdf2af4b655408bd627018f627f661e0f4e629481079fb44ba2e","ast_branch_fingerprints":["1323e8e8a1ae819e","1a7fdfe48f28a97d","518771092742ecd1","822144cb4d4e4418"],"ast_fingerprint":"7b5559c02c535650","ast_fingerprint_nodes":33,"decorators":[],"end_line":22,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":18,"param_types":["*Store"],"path":"m/m.go","positional_params":["s"],"start_col":0,"start_line":18}
+N	Method	"demo.m.m.Store.Get"	{"absolute_path":"<root>/m/m.go","anchor_hash":"ah1:17cb98cae943dfee6db6d8bc123d43c77b0d8f4c3d5cdb038b9288adfe348f72","ast_branch_fingerprints":["3955ad2fab831b0e","72c81664d0846873","d02f3b93d76facd4"],"ast_fingerprint":"a5a2e5bd29c2b101","ast_fingerprint_nodes":21,"chain_return_type":"string","decorators":[],"end_line":16,"is_exported":true,"modifiers":[],"name":"Get","name_start_col":15,"name_start_line":13,"param_types":[],"path":"m/m.go","positional_params":[],"return_type":"string","start_col":0,"start_line":13}
+N	Method	"demo.m.m.Store.Put"	{"absolute_path":"<root>/m/m.go","anchor_hash":"ah1:0d191795fe1eb212060d93a6c81810914a9d64fedc9b82395dd61e4262716953","ast_branch_fingerprints":["a5e5f743e4b50a82","c38a46cf2d9e07cd"],"ast_fingerprint":"7f3c5f5a98d64d5c","ast_fingerprint_nodes":16,"decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Put","name_start_col":16,"name_start_line":9,"param_types":["string"],"path":"m/m.go","positional_params":["v"],"start_col":0,"start_line":9}
+N	Module	"demo.m.m"	{"absolute_path":"<root>/m/m.go","flow_covered":true,"go_package":"m","name":"m.go","path":"m/m.go","unresolved_references":["Getenv","ReadFile","WriteFile","string"]}
+N	Parameter	"demo.m.m.Store.Put.0"	{"absolute_path":"<root>/m/m.go","has_default":false,"index":0,"is_variadic":false,"name":"v","path":"m/m.go","start_col":20,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.m.m.Use.0"	{"absolute_path":"<root>/m/m.go","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"m/m.go","start_col":9,"start_line":18,"type_name":"*Store"}
+N	Resource	"resource::ENV::X"	{"kind":"ENV","name":"X"}
+N	Resource	"resource::FILE::<dynamic>"	{"kind":"FILE","name":"<dynamic>"}
+N	Resource	"resource::FILE::store.db"	{"kind":"FILE","name":"store.db"}

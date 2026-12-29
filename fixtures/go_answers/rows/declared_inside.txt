@@ -1,0 +1,98 @@
+# cgr handoff index.txt 3
+definition	demo.d.d.F	{"label":"Function"}
+definition	demo.d.d.F@12	{"label":"Function"}
+definition	demo.d.d.InClosure	{"label":"Type"}
+definition	demo.d.d.InMethod	{"label":"Interface"}
+definition	demo.d.d.InMethod.N	{"label":"Method"}
+definition	demo.d.d.InOrphan	{"label":"Type"}
+definition	demo.d.d.InSibling	{"label":"Type"}
+definition	demo.d.d.L	{"label":"Class"}
+definition	demo.d.d.Missing.Orphan	{"label":"Method"}
+definition	demo.d.d.Second	{"label":"Class"}
+definition	demo.d.d.T	{"label":"Class"}
+definition	demo.d.d.T.M	{"label":"Method"}
+definition	demo.d.d.T.P	{"label":"Method"}
+definition	demo.d.d.T.P@3	{"label":"Method"}
+definition	demo.d.m_linux.X	{"label":"Type"}
+definition	demo.d.m_windows.Y	{"label":"Type"}
+definition	demo.d.sib.Sib	{"label":"Class"}
+definition	demo.d.sib.Sib.Uses	{"label":"Method"}
+go_build	d/m_linux.go	{"constraint":"linux"}
+go_build	d/m_windows.go	{"constraint":"windows"}
+go_interface	demo.d.d.InMethod	{"embeds":[],"file":"d/d.go","package":"d:d"}
+go_method	demo.d.d.InMethod.N	{"file":"d/d.go","package":"d:d","params":[],"results":[]}
+go_method	demo.d.d.Missing.Orphan	{"file":"d/d.go","package":"d:d","params":[],"results":[]}
+go_method	demo.d.d.T.M	{"file":"d/d.go","package":"d:d","params":[],"results":[]}
+go_method	demo.d.d.T.P	{"file":"d/m_linux.go","package":"d:d","params":[],"results":[]}
+go_method	demo.d.d.T.P@3	{"file":"d/m_windows.go","package":"d:d","params":[],"results":[]}
+go_method	demo.d.sib.Sib.Uses	{"file":"d/d.go","package":"d:d","params":[],"results":[]}
+go_package	demo.d.d	{"clause":"d"}
+go_package	demo.d.m_linux	{"clause":"d"}
+go_package	demo.d.m_windows	{"clause":"d"}
+go_package	demo.d.sib	{"clause":"d"}
+module	demo.d.d	{"language":"go","path":"d/d.go"}
+module	demo.d.m_linux	{"language":"go","path":"d/m_linux.go"}
+module	demo.d.m_windows	{"language":"go","path":"d/m_windows.go"}
+module	demo.d.sib	{"language":"go","path":"d/sib.go"}
+simple_name	F	["demo.d.d.F","demo.d.d.F@12"]
+simple_name	F@12	["demo.d.d.F@12"]
+simple_name	InClosure	["demo.d.d.InClosure"]
+simple_name	InMethod	["demo.d.d.InMethod"]
+simple_name	InOrphan	["demo.d.d.InOrphan"]
+simple_name	InSibling	["demo.d.d.InSibling"]
+simple_name	L	["demo.d.d.L"]
+simple_name	M	["demo.d.d.T.M"]
+simple_name	N	["demo.d.d.InMethod.N"]
+simple_name	Orphan	["demo.d.d.Missing.Orphan"]
+simple_name	P	["demo.d.d.T.P","demo.d.d.T.P@3"]
+simple_name	P@3	["demo.d.d.T.P@3"]
+simple_name	Second	["demo.d.d.Second"]
+simple_name	Sib	["demo.d.sib.Sib"]
+simple_name	T	["demo.d.d.T"]
+simple_name	Uses	["demo.d.sib.Sib.Uses"]
+simple_name	X	["demo.d.m_linux.X"]
+simple_name	Y	["demo.d.m_windows.Y"]
+E	CONTAINS_MODULE	Folder	"<root>/d"	Module	"demo.d.d"	{}
+E	CONTAINS_MODULE	Folder	"<root>/d"	Module	"demo.d.m_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/d"	Module	"demo.d.m_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/d"	Module	"demo.d.sib"	{}
+E	DEFINES	Function	"demo.d.d.F"	Class	"demo.d.d.L"	{}
+E	DEFINES	Function	"demo.d.d.F"	Class	"demo.d.d.Second"	{}
+E	DEFINES	Function	"demo.d.d.F"	Type	"demo.d.d.InClosure"	{}
+E	DEFINES	Method	"demo.d.d.Missing.Orphan"	Type	"demo.d.d.InOrphan"	{}
+E	DEFINES	Method	"demo.d.d.T.M"	Interface	"demo.d.d.InMethod"	{}
+E	DEFINES	Method	"demo.d.d.T.P"	Type	"demo.d.m_linux.X"	{}
+E	DEFINES	Method	"demo.d.d.T.P@3"	Type	"demo.d.m_windows.Y"	{}
+E	DEFINES	Method	"demo.d.sib.Sib.Uses"	Type	"demo.d.d.InSibling"	{}
+E	DEFINES	Module	"demo.d.d"	Class	"demo.d.d.T"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.F"	{}
+E	DEFINES	Module	"demo.d.d"	Function	"demo.d.d.F@12"	{}
+E	DEFINES	Module	"demo.d.d"	Method	"demo.d.d.Missing.Orphan"	{}
+E	DEFINES	Module	"demo.d.sib"	Class	"demo.d.sib.Sib"	{}
+E	DEFINES_METHOD	Class	"demo.d.d.T"	Method	"demo.d.d.T.M"	{}
+E	DEFINES_METHOD	Class	"demo.d.d.T"	Method	"demo.d.d.T.P"	{}
+E	DEFINES_METHOD	Class	"demo.d.d.T"	Method	"demo.d.d.T.P@3"	{}
+E	DEFINES_METHOD	Class	"demo.d.sib.Sib"	Method	"demo.d.sib.Sib.Uses"	{}
+E	DEFINES_METHOD	Interface	"demo.d.d.InMethod"	Method	"demo.d.d.InMethod.N"	{}
+N	Class	"demo.d.d.L"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:620a65758ccea185c1e814b8b01e993ba5e3261f75fd9faecd850ff8af456151","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"L","path":"d/d.go","start_col":6,"start_line":6}
+N	Class	"demo.d.d.Second"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:0336c3588e717e850c3c6920d531fa5e9d420a71edbb02ef304f2898e4c58616","decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Second","path":"d/d.go","start_col":6,"start_line":13}
+N	Class	"demo.d.d.T"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T","path":"d/d.go","start_col":5,"start_line":3}
+N	Class	"demo.d.sib.Sib"	{"absolute_path":"<root>/d/sib.go","anchor_hash":"ah1:2b0a488d56199b2461b9371138c1997e34fe17ee9da52110b0e69e993bfb8d8a","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Sib","path":"d/sib.go","start_col":5,"start_line":3}
+N	Function	"demo.d.d.F"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:0478f6cba092619db4d90c86ae5b351b64f35e004e8b01409ac37bfd17fe8b06","ast_branch_fingerprints":["3dd9b9396025feeb","7bf71b38a475837f"],"ast_fingerprint":"9eaeec39b4e1c7af","ast_fingerprint_nodes":13,"decorators":[],"end_line":10,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":5,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.d.d.F@12"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:e5b459406024ea6a682c018182798d0d1e9beaa8fa69a34ec309715c20cef555","ast_branch_fingerprints":["3dd9b9396025feeb","6fc96319c74667bb"],"ast_fingerprint":"ec2e34a414eb686d","ast_fingerprint_nodes":9,"decorators":[],"end_line":14,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":12,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":12}
+N	Interface	"demo.d.d.InMethod"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:e278996ba0d5bd75ba2a3e09403b3b3c1c3ea2911808e6a2b165f9f3b1c48748","decorators":[],"embeds":[],"end_line":17,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"InMethod","path":"d/d.go","start_col":6,"start_line":17}
+N	Method	"demo.d.d.InMethod.N"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:e0d4fc5b9591566f30a88f4a60416775ac42edb395125de8a63278a352c837a6","decorators":[],"end_line":17,"is_exported":true,"modifiers":[],"name":"N","name_start_col":26,"name_start_line":17,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":26,"start_line":17}
+N	Method	"demo.d.d.Missing.Orphan"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:fe7668776fe53e0908f13c55ae18f3b3b1a4e03542ee515c79bf4950c60815c7","ast_branch_fingerprints":["b3490f7cd1b14f8b","b6eb3984ac03bc3d"],"ast_fingerprint":"a53fec98cce0dd65","ast_fingerprint_nodes":7,"decorators":[],"end_line":22,"is_exported":true,"modifiers":[],"name":"Orphan","name_start_col":15,"name_start_line":20,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":20}
+N	Method	"demo.d.d.T.M"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:4d17acb6347e6e1094ac08185a3a46d364936282ccc803149330764afac3efc3","ast_branch_fingerprints":["b32e1a529bc2fd94","d0bd279fad9fe8b3"],"ast_fingerprint":"bb652be147b509e9","ast_fingerprint_nodes":11,"decorators":[],"end_line":18,"is_exported":true,"modifiers":[],"name":"M","name_start_col":12,"name_start_line":16,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":16}
+N	Method	"demo.d.d.T.P"	{"absolute_path":"<root>/d/m_linux.go","anchor_hash":"ah1:a724e524f0f9328ba932eacf2cb8ca8b3cfe3fb0fd211a3288199f02baff0b9b","ast_branch_fingerprints":["b3490f7cd1b14f8b","b6eb3984ac03bc3d"],"ast_fingerprint":"a53fec98cce0dd65","ast_fingerprint_nodes":7,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"P","name_start_col":9,"name_start_line":3,"param_types":[],"path":"d/m_linux.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.d.d.T.P@3"	{"absolute_path":"<root>/d/m_windows.go","anchor_hash":"ah1:42a362108da7e62236078229c3baedb07978a3a46a1bfbe3fb8e3146bb51555d","ast_branch_fingerprints":["b3490f7cd1b14f8b","b6eb3984ac03bc3d"],"ast_fingerprint":"a53fec98cce0dd65","ast_fingerprint_nodes":7,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"P","name_start_col":9,"name_start_line":3,"param_types":[],"path":"d/m_windows.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.d.sib.Sib.Uses"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:028c11e59b7eeaa8a4db152ee753ef9831fae9d83160f567a36a1c36c3423f5d","ast_branch_fingerprints":["b3490f7cd1b14f8b","b6eb3984ac03bc3d"],"ast_fingerprint":"a53fec98cce0dd65","ast_fingerprint_nodes":7,"decorators":[],"end_line":26,"is_exported":true,"modifiers":[],"name":"Uses","name_start_col":13,"name_start_line":24,"param_types":[],"path":"d/d.go","positional_params":[],"start_col":0,"start_line":24}
+N	Module	"demo.d.d"	{"absolute_path":"<root>/d/d.go","flow_covered":true,"go_package":"d","name":"d.go","path":"d/d.go","unresolved_references":[]}
+N	Module	"demo.d.m_linux"	{"absolute_path":"<root>/d/m_linux.go","flow_covered":true,"go_package":"d","name":"m_linux.go","path":"d/m_linux.go","unresolved_references":[]}
+N	Module	"demo.d.m_windows"	{"absolute_path":"<root>/d/m_windows.go","flow_covered":true,"go_package":"d","name":"m_windows.go","path":"d/m_windows.go","unresolved_references":[]}
+N	Module	"demo.d.sib"	{"absolute_path":"<root>/d/sib.go","flow_covered":true,"go_package":"d","name":"sib.go","path":"d/sib.go","unresolved_references":[]}
+N	Type	"demo.d.d.InClosure"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:17d3aff930b7fd4c39ead07c7708003e4d6b2f10037ad48bd0d4ad5de7cd77ee","decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"InClosure","path":"d/d.go","start_col":7,"start_line":8}
+N	Type	"demo.d.d.InOrphan"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:eced6ce0f8a87fa527a2ca995ac944ee0cdfd838707a267425436a45491ce4d3","decorators":[],"end_line":21,"is_exported":true,"modifiers":[],"name":"InOrphan","path":"d/d.go","start_col":6,"start_line":21}
+N	Type	"demo.d.d.InSibling"	{"absolute_path":"<root>/d/d.go","anchor_hash":"ah1:5e7705ef37f3e89c3037b65a3564c4f9e3877adecfc4c857e15069c9fcd08d70","decorators":[],"end_line":25,"is_exported":true,"modifiers":[],"name":"InSibling","path":"d/d.go","start_col":6,"start_line":25}
+N	Type	"demo.d.m_linux.X"	{"absolute_path":"<root>/d/m_linux.go","anchor_hash":"ah1:7fc5cd8498d9f1e3b2570be66578c1f2023d95342ebf71bd086801bd1182a81d","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"X","path":"d/m_linux.go","start_col":6,"start_line":4}
+N	Type	"demo.d.m_windows.Y"	{"absolute_path":"<root>/d/m_windows.go","anchor_hash":"ah1:d8cbef7e1c4a72a6bab2eb7cae5e359ff508138cc25835de9749290ca01bcc81","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Y","path":"d/m_windows.go","start_col":6,"start_line":4}

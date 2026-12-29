@@ -1,0 +1,23 @@
+# cgr handoff index.txt 3
+go_package	demo.c.c	{"clause":"c"}
+go_package	demo.lib.inner.x	{"clause":"inner"}
+go_package	demo.root	{"clause":"m"}
+imports	demo.c.c	{".strings":"strings","C":"C","f":"fmt","fmt":"fmt","inner":"demo.lib.inner","m":"demo","missing":"demo.missing","y":"github.com/x/y"}
+module	demo.c.c	{"language":"go","path":"c/c.go"}
+module	demo.lib.inner.x	{"language":"go","path":"lib/inner/x.go"}
+module	demo.root	{"language":"go","path":"root.go"}
+E	CONTAINS_MODULE	Folder	"<root>/c"	Module	"demo.c.c"	{}
+E	CONTAINS_MODULE	Folder	"<root>/lib/inner"	Module	"demo.lib.inner.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.root"	{}
+E	IMPORTS	Module	"demo.c.c"	ExternalModule	"C"	{"alias":"C","col":7,"end_col":10,"end_line":4,"line":4}
+E	IMPORTS	Module	"demo.c.c"	ExternalModule	"fmt"	{"alias":"f","col":1,"end_col":8,"end_line":8,"line":8}
+E	IMPORTS	Module	"demo.c.c"	ExternalModule	"fmt"	{"alias":"fmt","col":1,"end_col":6,"end_line":9,"line":9}
+E	IMPORTS	Module	"demo.c.c"	ExternalModule	"github.com/x/y"	{"alias":"y","col":1,"end_col":17,"end_line":13,"line":13}
+E	IMPORTS	Module	"demo.c.c"	ExternalModule	"strings"	{"col":1,"end_col":12,"end_line":7,"line":7}
+N	ExternalModule	"C"	{"name":"C","path":"C"}
+N	ExternalModule	"fmt"	{"name":"fmt","path":"fmt"}
+N	ExternalModule	"github.com/x/y"	{"name":"com/x/y","path":"github.com/x/y"}
+N	ExternalModule	"strings"	{"name":"strings","path":"strings"}
+N	Module	"demo.c.c"	{"absolute_path":"<root>/c/c.go","flow_covered":true,"go_package":"c","name":"c.go","path":"c/c.go","unresolved_references":["demo","demo.lib.inner","demo.missing"]}
+N	Module	"demo.lib.inner.x"	{"absolute_path":"<root>/lib/inner/x.go","flow_covered":true,"go_package":"inner","name":"x.go","path":"lib/inner/x.go","unresolved_references":[]}
+N	Module	"demo.root"	{"absolute_path":"<root>/root.go","flow_covered":true,"go_package":"m","name":"root.go","path":"root.go","unresolved_references":[]}

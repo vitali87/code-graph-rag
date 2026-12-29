@@ -1,0 +1,52 @@
+# cgr handoff index.txt 3
+definition	demo.g.g.Box	{"label":"Class"}
+definition	demo.g.g.Box.Get	{"label":"Method"}
+definition	demo.g.g.Box.With	{"label":"Method"}
+definition	demo.g.g.Map	{"label":"Function"}
+definition	demo.g.g.NewBox	{"label":"Function"}
+definition	demo.g.g.Use	{"label":"Function"}
+go_method	demo.g.g.Box.Get	{"file":"g/g.go","package":"g:g","params":[],"results":["T"]}
+go_method	demo.g.g.Box.With	{"file":"g/g.go","package":"g:g","params":["T"],"results":["*Box[T]"]}
+go_package	demo.g.g	{"clause":"g"}
+go_return_type	demo.g.g.NewBox	{"type":"Box"}
+go_return_type	demo.g.g.Use	{"type":"int"}
+module	demo.g.g	{"language":"go","path":"g/g.go"}
+simple_name	Box	["demo.g.g.Box"]
+simple_name	Get	["demo.g.g.Box.Get"]
+simple_name	Map	["demo.g.g.Map"]
+simple_name	NewBox	["demo.g.g.NewBox"]
+simple_name	Use	["demo.g.g.Use"]
+simple_name	With	["demo.g.g.Box.With"]
+E	CALLS	Function	"demo.g.g.Use"	Function	"demo.g.g.Map"	{"arg_count":2,"col":1,"end_col":43,"end_line":17,"kwarg_names":[],"line":17,"resolution":"exact"}
+E	CALLS	Function	"demo.g.g.Use"	Function	"demo.g.g.NewBox"	{"arg_count":1,"col":1,"end_col":10,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
+E	CALLS	Function	"demo.g.g.Use"	Function	"demo.g.g.NewBox"	{"arg_count":1,"col":8,"end_col":22,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact"}
+E	CALLS	Function	"demo.g.g.Use"	Method	"demo.g.g.Box.Get"	{"arg_count":0,"col":19,"end_col":24,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
+E	CALLS	Function	"demo.g.g.Use"	Method	"demo.g.g.Box.Get"	{"arg_count":0,"col":3,"end_col":8,"end_line":15,"kwarg_names":[],"line":15,"resolution":"exact"}
+E	CALLS	Function	"demo.g.g.Use"	Method	"demo.g.g.Box.With"	{"arg_count":1,"col":11,"end_col":18,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/g"	Module	"demo.g.g"	{}
+E	DEFINES	Module	"demo.g.g"	Class	"demo.g.g.Box"	{}
+E	DEFINES	Module	"demo.g.g"	Function	"demo.g.g.Map"	{}
+E	DEFINES	Module	"demo.g.g"	Function	"demo.g.g.NewBox"	{}
+E	DEFINES	Module	"demo.g.g"	Function	"demo.g.g.Use"	{}
+E	DEFINES_METHOD	Class	"demo.g.g.Box"	Method	"demo.g.g.Box.Get"	{}
+E	DEFINES_METHOD	Class	"demo.g.g.Box"	Method	"demo.g.g.Box.With"	{}
+E	HAS_FIELD	Class	"demo.g.g.Box"	Field	"demo.g.g.Box.v"	{}
+E	HAS_PARAMETER	Function	"demo.g.g.Map"	Parameter	"demo.g.g.Map.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.g.g.Map"	Parameter	"demo.g.g.Map.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.g.g.NewBox"	Parameter	"demo.g.g.NewBox.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.g.g.Box.With"	Parameter	"demo.g.g.Box.With.0"	{"index":0}
+E	INSTANTIATES	Function	"demo.g.g.NewBox"	Class	"demo.g.g.Box"	{"col":42,"end_col":54,"end_line":9,"line":9,"resolution":"exact"}
+E	RETURNS	Function	"demo.g.g.NewBox"	Class	"demo.g.g.Box"	{"col":25,"end_col":28,"end_line":9,"line":9}
+E	RETURNS	Method	"demo.g.g.Box.With"	Class	"demo.g.g.Box"	{"col":28,"end_col":31,"end_line":7,"line":7}
+N	Class	"demo.g.g.Box"	{"absolute_path":"<root>/g/g.go","anchor_hash":"ah1:c4fa63867ab80138bf0ddc8faec5fd2ece1142b50460817e050d21cf3d772f0d","decorators":[],"end_line":3,"field_types":["v\tT"],"is_exported":true,"modifiers":[],"name":"Box","path":"g/g.go","start_col":5,"start_line":3}
+N	Field	"demo.g.g.Box.v"	{"absolute_path":"<root>/g/g.go","is_static":false,"modifiers":[],"name":"v","path":"g/g.go","start_col":24,"start_line":3,"type_name":"T"}
+N	Function	"demo.g.g.Map"	{"absolute_path":"<root>/g/g.go","anchor_hash":"ah1:bbbdc2ee1a448b277b13b24dff565508339ef8a49721abaf9db5067b2d2e0a03","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"decorators":[],"end_line":11,"is_exported":true,"modifiers":["func"],"name":"Map","name_start_col":5,"name_start_line":11,"param_types":["[]T","func(T) U"],"path":"g/g.go","positional_params":["xs","f"],"return_type":"[]U","start_col":0,"start_line":11}
+N	Function	"demo.g.g.NewBox"	{"absolute_path":"<root>/g/g.go","anchor_hash":"ah1:45bb36f509a4e341ccfe7676a46a1cfb01adbbf16bc68cd2c59009c59d1445ca","ast_branch_fingerprints":["0fc3fc5174a62965","132f70359ce512bc"],"ast_fingerprint":"79c877c43795f875","ast_fingerprint_nodes":8,"chain_return_type":"Box","decorators":[],"end_line":9,"first_return_type":"Box","is_exported":true,"modifiers":["func"],"name":"NewBox","name_start_col":5,"name_start_line":9,"param_types":["T"],"path":"g/g.go","positional_params":["v"],"return_type":"*Box[T]","start_col":0,"start_line":9}
+N	Function	"demo.g.g.Use"	{"absolute_path":"<root>/g/g.go","anchor_hash":"ah1:9888bd97853ebfcb2186af98791031c423146f5422c00ec5a2827620fb9b6fb9","ast_branch_fingerprints":["02dff08db0c26950","0be2e1973419fcc7","2e44b42e7cef6da2","35c9a8da5072bd85","494f9700ad0884fd","854cb52c71c6e502"],"ast_fingerprint":"3a148c69cb4dd3ef","ast_fingerprint_nodes":51,"chain_return_type":"int","decorators":[],"end_line":19,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":13,"param_types":[],"path":"g/g.go","positional_params":[],"return_type":"int","start_col":0,"start_line":13}
+N	Method	"demo.g.g.Box.Get"	{"absolute_path":"<root>/g/g.go","anchor_hash":"ah1:eb8e7337474a5b370feac49f14b954bc2ecc22eae9cfffbce51a7881ba1e7345","ast_branch_fingerprints":["929f3171dee1e018","c71a01945a23ea65"],"ast_fingerprint":"989da84ad4fe59f7","ast_fingerprint_nodes":8,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Get","name_start_col":17,"name_start_line":5,"param_types":[],"path":"g/g.go","positional_params":[],"return_type":"T","start_col":0,"start_line":5}
+N	Method	"demo.g.g.Box.With"	{"absolute_path":"<root>/g/g.go","anchor_hash":"ah1:ac2749e6ac3cad1dba4dfc66abae52560e504a3718fc402baace438a0328d9a8","ast_branch_fingerprints":["16d1b3352f159b31","98dd0130fab4750d"],"ast_fingerprint":"c1e466010a06920b","ast_fingerprint_nodes":14,"chain_return_type":"Box","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"With","name_start_col":17,"name_start_line":7,"param_types":["T"],"path":"g/g.go","positional_params":["v"],"return_type":"*Box[T]","start_col":0,"start_line":7}
+N	Module	"demo.g.g"	{"absolute_path":"<root>/g/g.go","flow_covered":true,"go_package":"g","name":"g.go","path":"g/g.go","unresolved_references":["Get"]}
+N	Parameter	"demo.g.g.Box.With.0"	{"absolute_path":"<root>/g/g.go","has_default":false,"index":0,"is_variadic":false,"name":"v","path":"g/g.go","start_col":22,"start_line":7,"type_name":"T"}
+N	Parameter	"demo.g.g.Map.0"	{"absolute_path":"<root>/g/g.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"g/g.go","start_col":19,"start_line":11,"type_name":"[]T"}
+N	Parameter	"demo.g.g.Map.1"	{"absolute_path":"<root>/g/g.go","has_default":false,"index":1,"is_variadic":false,"name":"f","path":"g/g.go","start_col":27,"start_line":11,"type_name":"func(T) U"}
+N	Parameter	"demo.g.g.NewBox.0"	{"absolute_path":"<root>/g/g.go","has_default":false,"index":0,"is_variadic":false,"name":"v","path":"g/g.go","start_col":19,"start_line":9,"type_name":"T"}

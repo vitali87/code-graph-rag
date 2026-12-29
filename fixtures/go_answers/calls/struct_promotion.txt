@@ -1,0 +1,130 @@
+# cgr handoff index.txt 3
+definition	demo.main.main	{"label":"Function"}
+definition	demo.main.viaClosure	{"label":"Function"}
+definition	demo.main.viaField	{"label":"Function"}
+definition	demo.main.viaGroup	{"label":"Function"}
+definition	demo.main.viaNew	{"label":"Function"}
+definition	demo.main_test.TestGet	{"label":"Function"}
+definition	demo.web.group.Engine	{"label":"Class"}
+definition	demo.web.group.New	{"label":"Function"}
+definition	demo.web.group.RouterGroup	{"label":"Class"}
+definition	demo.web.group.RouterGroup.GET	{"label":"Method"}
+definition	demo.web.group.RouterGroup.Group	{"label":"Method"}
+definition	demo.websugar.sugar.GET	{"label":"Function"}
+definition	demo.websugar.sugar.Local	{"label":"Class"}
+definition	demo.websugar.sugar.Local.GET	{"label":"Method"}
+definition	demo.websugar.sugar.shadow	{"label":"Function"}
+go_method	demo.web.group.RouterGroup.GET	{"file":"web/group.go","package":"web:web","params":["string"],"results":["string"]}
+go_method	demo.web.group.RouterGroup.Group	{"file":"web/group.go","package":"web:web","params":[],"results":["*RouterGroup"]}
+go_method	demo.websugar.sugar.Local.GET	{"file":"websugar/sugar.go","package":"websugar:websugar","params":["string"],"results":["string"]}
+go_package	demo.main	{"clause":"main"}
+go_package	demo.main_test	{"clause":"main"}
+go_package	demo.web.group	{"clause":"web"}
+go_package	demo.websugar.sugar	{"clause":"websugar"}
+go_return_type	demo.main.viaField	{"type":"string"}
+go_return_type	demo.main.viaGroup	{"type":"string"}
+go_return_type	demo.main.viaNew	{"type":"string"}
+go_return_type	demo.web.group.New	{"type":"Engine"}
+go_return_type	demo.websugar.sugar.GET	{"type":"string"}
+go_return_type	demo.websugar.sugar.shadow	{"type":"string"}
+imports	demo.main	{"web":"demo.web"}
+imports	demo.main_test	{"testing":"testing","web":"demo.web"}
+imports	demo.websugar.sugar	{"web":"demo.web"}
+module	demo.main	{"language":"go","path":"main.go"}
+module	demo.main_test	{"language":"go","path":"main_test.go"}
+module	demo.web.group	{"language":"go","path":"web/group.go"}
+module	demo.websugar.sugar	{"language":"go","path":"websugar/sugar.go"}
+simple_name	Engine	["demo.web.group.Engine"]
+simple_name	GET	["demo.web.group.RouterGroup.GET","demo.websugar.sugar.GET","demo.websugar.sugar.Local.GET"]
+simple_name	Group	["demo.web.group.RouterGroup.Group"]
+simple_name	Local	["demo.websugar.sugar.Local"]
+simple_name	New	["demo.web.group.New"]
+simple_name	RouterGroup	["demo.web.group.RouterGroup"]
+simple_name	TestGet	["demo.main_test.TestGet"]
+simple_name	main	["demo.main.main"]
+simple_name	shadow	["demo.websugar.sugar.shadow"]
+simple_name	viaClosure	["demo.main.viaClosure"]
+simple_name	viaField	["demo.main.viaField"]
+simple_name	viaGroup	["demo.main.viaGroup"]
+simple_name	viaNew	["demo.main.viaNew"]
+E	ACCEPTS	Function	"demo.websugar.sugar.shadow"	Class	"demo.websugar.sugar.Local"	{"col":19,"end_col":24,"end_line":13,"line":13}
+E	CALLS	Function	"demo.main.main"	Function	"demo.main.viaField"	{"arg_count":1,"col":29,"end_col":48,"end_line":24,"kwarg_names":[],"line":24,"resolution":"exact","spread_args":true}
+E	CALLS	Function	"demo.main.main"	Function	"demo.main.viaNew"	{"arg_count":0,"col":18,"end_col":26,"end_line":24,"kwarg_names":[],"line":24,"resolution":"exact"}
+E	CALLS	Function	"demo.main.main"	Function	"demo.web.group.New"	{"arg_count":0,"col":42,"end_col":47,"end_line":24,"kwarg_names":[],"line":24,"resolution":"exact"}
+E	CALLS	Function	"demo.main.viaClosure"	Method	"demo.web.group.RouterGroup.GET"	{"arg_count":1,"col":46,"end_col":55,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.main.viaField"	Method	"demo.web.group.RouterGroup.GET"	{"arg_count":1,"col":22,"end_col":31,"end_line":21,"kwarg_names":[],"line":21,"resolution":"exact"}
+E	CALLS	Function	"demo.main.viaGroup"	Function	"demo.web.group.New"	{"arg_count":0,"col":15,"end_col":20,"end_line":15,"kwarg_names":[],"line":15,"resolution":"exact"}
+E	CALLS	Function	"demo.main.viaGroup"	Method	"demo.web.group.RouterGroup.GET"	{"arg_count":1,"col":14,"end_col":23,"end_line":17,"kwarg_names":[],"line":17,"resolution":"exact"}
+E	CALLS	Function	"demo.main.viaGroup"	Method	"demo.web.group.RouterGroup.Group"	{"arg_count":0,"col":17,"end_col":24,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
+E	CALLS	Function	"demo.main.viaNew"	Function	"demo.web.group.New"	{"arg_count":0,"col":15,"end_col":20,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.main.viaNew"	Method	"demo.web.group.RouterGroup.GET"	{"arg_count":1,"col":15,"end_col":24,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CALLS	Function	"demo.main_test.TestGet"	Function	"demo.web.group.New"	{"arg_count":0,"col":15,"end_col":20,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.main_test.TestGet"	Method	"demo.web.group.RouterGroup.GET"	{"arg_count":1,"col":11,"end_col":20,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CALLS	Function	"demo.websugar.sugar.GET"	Method	"demo.web.group.RouterGroup.GET"	{"arg_count":1,"col":15,"end_col":24,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Function	"demo.websugar.sugar.shadow"	Method	"demo.websugar.sugar.Local.GET"	{"arg_count":1,"col":49,"end_col":62,"end_line":13,"kwarg_names":[],"line":13,"resolution":"exact"}
+E	CALLS	Module	"demo.websugar.sugar"	Function	"demo.web.group.New"	{"arg_count":0,"col":17,"end_col":22,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/web"	Module	"demo.web.group"	{}
+E	CONTAINS_MODULE	Folder	"<root>/websugar"	Module	"demo.websugar.sugar"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main_test"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.main"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.viaClosure"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.viaField"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.viaGroup"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.viaNew"	{}
+E	DEFINES	Module	"demo.main_test"	Function	"demo.main_test.TestGet"	{}
+E	DEFINES	Module	"demo.web.group"	Class	"demo.web.group.Engine"	{}
+E	DEFINES	Module	"demo.web.group"	Class	"demo.web.group.RouterGroup"	{}
+E	DEFINES	Module	"demo.web.group"	Function	"demo.web.group.New"	{}
+E	DEFINES	Module	"demo.websugar.sugar"	Class	"demo.websugar.sugar.Local"	{}
+E	DEFINES	Module	"demo.websugar.sugar"	Function	"demo.websugar.sugar.GET"	{}
+E	DEFINES	Module	"demo.websugar.sugar"	Function	"demo.websugar.sugar.shadow"	{}
+E	DEFINES_METHOD	Class	"demo.web.group.RouterGroup"	Method	"demo.web.group.RouterGroup.GET"	{}
+E	DEFINES_METHOD	Class	"demo.web.group.RouterGroup"	Method	"demo.web.group.RouterGroup.Group"	{}
+E	DEFINES_METHOD	Class	"demo.websugar.sugar.Local"	Method	"demo.websugar.sugar.Local.GET"	{}
+E	HAS_FIELD	Class	"demo.web.group.Engine"	Field	"demo.web.group.Engine.RouterGroup"	{}
+E	HAS_FIELD	Class	"demo.web.group.Engine"	Field	"demo.web.group.Engine.name"	{}
+E	HAS_FIELD	Class	"demo.web.group.RouterGroup"	Field	"demo.web.group.RouterGroup.prefix"	{}
+E	HAS_PARAMETER	Function	"demo.main.viaField"	Parameter	"demo.main.viaField.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.main_test.TestGet"	Parameter	"demo.main_test.TestGet.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.websugar.sugar.GET"	Parameter	"demo.websugar.sugar.GET.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.websugar.sugar.shadow"	Parameter	"demo.websugar.sugar.shadow.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.web.group.RouterGroup.GET"	Parameter	"demo.web.group.RouterGroup.GET.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.websugar.sugar.Local.GET"	Parameter	"demo.websugar.sugar.Local.GET.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.24.14.ignored_error_assign"	{}
+E	IMPORTS	Module	"demo.main_test"	ExternalModule	"testing"	{"alias":"testing","col":1,"end_col":10,"end_line":4,"line":4}
+E	INSTANTIATES	Function	"demo.web.group.New"	Class	"demo.web.group.Engine"	{"col":29,"end_col":46,"end_line":14,"line":14,"resolution":"exact"}
+E	OF_TYPE	Field	"demo.web.group.Engine.RouterGroup"	Class	"demo.web.group.RouterGroup"	{}
+E	OF_TYPE	Parameter	"demo.websugar.sugar.shadow.0"	Class	"demo.websugar.sugar.Local"	{}
+E	RETURNS	Function	"demo.web.group.New"	Class	"demo.web.group.Engine"	{"col":12,"end_col":18,"end_line":14,"line":14}
+E	RETURNS	Method	"demo.web.group.RouterGroup.Group"	Class	"demo.web.group.RouterGroup"	{"col":31,"end_col":42,"end_line":7,"line":7}
+N	Class	"demo.web.group.Engine"	{"absolute_path":"<root>/web/group.go","anchor_hash":"ah1:7ea8b335a73598428a99dcff05e966941fe9530f659eece3bb40442df58d55e8","base_types":["RouterGroup"],"decorators":[],"end_line":12,"field_types":["RouterGroup\tRouterGroup","name\tstring"],"is_exported":true,"modifiers":[],"name":"Engine","path":"web/group.go","start_col":5,"start_line":9}
+N	Class	"demo.web.group.RouterGroup"	{"absolute_path":"<root>/web/group.go","anchor_hash":"ah1:8747168cded8d12eae75d8448c299e0dd004e9e20d2d4b7a71f62ed748b4497c","decorators":[],"end_line":3,"field_types":["prefix\tstring"],"is_exported":true,"modifiers":[],"name":"RouterGroup","path":"web/group.go","start_col":5,"start_line":3}
+N	Class	"demo.websugar.sugar.Local"	{"absolute_path":"<root>/websugar/sugar.go","anchor_hash":"ah1:96a0a2e3b549e1ac82af56f9585235cc4f179861c2f68261a65bed50bb8ea891","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Local","path":"websugar/sugar.go","start_col":5,"start_line":11}
+N	CodeSmell	"demo.main.24.14.ignored_error_assign"	{"end_line":24,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = viaNew() + viaField(web.New())","start_line":24}
+N	ExternalModule	"testing"	{"name":"testing","path":"testing"}
+N	Field	"demo.web.group.Engine.RouterGroup"	{"absolute_path":"<root>/web/group.go","is_static":false,"modifiers":[],"name":"RouterGroup","path":"web/group.go","start_col":1,"start_line":10,"type_name":"RouterGroup"}
+N	Field	"demo.web.group.Engine.name"	{"absolute_path":"<root>/web/group.go","is_static":false,"modifiers":[],"name":"name","path":"web/group.go","start_col":1,"start_line":11,"type_name":"string"}
+N	Field	"demo.web.group.RouterGroup.prefix"	{"absolute_path":"<root>/web/group.go","is_static":false,"modifiers":[],"name":"prefix","path":"web/group.go","start_col":25,"start_line":3,"type_name":"string"}
+N	Function	"demo.main.main"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:f3793ebcc18e66cd4df79f58c0c1135d8b684c6cc7f606e0870808e8ba2bef8a","ast_branch_fingerprints":["4c05e847879539e2","65e77ae2e893c8e6"],"ast_fingerprint":"22b6646bc32fae88","ast_fingerprint_nodes":20,"decorators":[],"end_line":24,"is_exported":false,"modifiers":["func"],"name":"main","name_start_col":5,"name_start_line":24,"param_types":[],"path":"main.go","positional_params":[],"start_col":0,"start_line":24}
+N	Function	"demo.main.viaClosure"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:139b37dbdf5fed2fb85c238d860d6a3aa9c1c7822d1b67c1eb0e36e04f1ab038","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"decorators":[],"end_line":7,"is_exported":false,"modifiers":["func"],"name":"viaClosure","name_start_col":5,"name_start_line":5,"param_types":[],"path":"main.go","positional_params":[],"return_type":"func(*web.Engine) string","start_col":0,"start_line":5}
+N	Function	"demo.main.viaField"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:3ecbf6c61df14c0ecf51233f54a8c38126ae25f17e1099acd196021f33588b09","ast_branch_fingerprints":["088232be4c8d315b","6cf166d89f057c8e"],"ast_fingerprint":"128588ffed694b42","ast_fingerprint_nodes":13,"chain_return_type":"string","decorators":[],"end_line":22,"first_return_type":"string","is_exported":false,"modifiers":["func"],"name":"viaField","name_start_col":5,"name_start_line":20,"param_types":["*web.Engine"],"path":"main.go","positional_params":["e"],"return_type":"string","start_col":0,"start_line":20}
+N	Function	"demo.main.viaGroup"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:e10282571f526f8bbb7597d10876d707efc4e41d9beec3511686b7af6c5ab67f","ast_branch_fingerprints":["49c15ff72cf93c0e","8fa6a3bb55e1bfa4","bb2a8f818f66e59c"],"ast_fingerprint":"bcda69fde1548fe1","ast_fingerprint_nodes":31,"chain_return_type":"string","decorators":[],"end_line":18,"first_return_type":"string","is_exported":false,"modifiers":["func"],"name":"viaGroup","name_start_col":5,"name_start_line":14,"param_types":[],"path":"main.go","positional_params":[],"return_type":"string","start_col":0,"start_line":14}
+N	Function	"demo.main.viaNew"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:c628f1fe7b4e4259ab93d79f28d0b92fb481f6fd8abde73b279332c45eb88298","ast_branch_fingerprints":["43701fce83ad4258","49c15ff72cf93c0e","8fa6a3bb55e1bfa4"],"ast_fingerprint":"8df15f359694758b","ast_fingerprint_nodes":21,"chain_return_type":"string","decorators":[],"end_line":12,"first_return_type":"string","is_exported":false,"modifiers":["func"],"name":"viaNew","name_start_col":5,"name_start_line":9,"param_types":[],"path":"main.go","positional_params":[],"return_type":"string","start_col":0,"start_line":9}
+N	Function	"demo.main_test.TestGet"	{"absolute_path":"<root>/main_test.go","anchor_hash":"ah1:2390746cd8b2166f6c56e5fc136ebcd2d8bae309a0c358f585b1e7fd0aab60e2","ast_branch_fingerprints":["067f73b6d5d4091b","1ca3178f6d6f5493","49c15ff72cf93c0e","c5f486761e585e23","c62babc8e18851cb"],"ast_fingerprint":"105da335a1c2930c","ast_fingerprint_nodes":32,"decorators":[],"end_line":14,"is_exported":true,"modifiers":["func"],"name":"TestGet","name_start_col":5,"name_start_line":9,"param_types":["*testing.T"],"path":"main_test.go","positional_params":["t"],"start_col":0,"start_line":9}
+N	Function	"demo.web.group.New"	{"absolute_path":"<root>/web/group.go","anchor_hash":"ah1:497fc39ad46c237c2a3850694caf6dd7f850130e51b3d26743befe968fd5ab7c","ast_branch_fingerprints":["0fc3fc5174a62965","132f70359ce512bc"],"ast_fingerprint":"79c877c43795f875","ast_fingerprint_nodes":8,"chain_return_type":"Engine","decorators":[],"end_line":14,"first_return_type":"Engine","is_exported":true,"modifiers":["func"],"name":"New","name_start_col":5,"name_start_line":14,"param_types":[],"path":"web/group.go","positional_params":[],"return_type":"*Engine","start_col":0,"start_line":14}
+N	Function	"demo.websugar.sugar.GET"	{"absolute_path":"<root>/websugar/sugar.go","anchor_hash":"ah1:bdbcea9268792ccb7d09fa4d126e4c9a50dddbdbf1f084151182b518aae551d4","ast_branch_fingerprints":["231faea3f73f462a","8e33612e339ae8f8"],"ast_fingerprint":"3c3d6890be68dddf","ast_fingerprint_nodes":11,"chain_return_type":"string","decorators":[],"end_line":9,"first_return_type":"string","is_exported":true,"modifiers":["func"],"name":"GET","name_start_col":5,"name_start_line":7,"param_types":["string"],"path":"websugar/sugar.go","positional_params":["path"],"return_type":"string","start_col":0,"start_line":7}
+N	Function	"demo.websugar.sugar.shadow"	{"absolute_path":"<root>/websugar/sugar.go","anchor_hash":"ah1:0299a12dcfde09bc8f6c83cfed7804dca1e6c9e9e7cea8a817c279ac1b28396a","ast_branch_fingerprints":["8fa6a3bb55e1bfa4","e080b119954ec885"],"ast_fingerprint":"f433d63c38b65b25","ast_fingerprint_nodes":11,"chain_return_type":"string","decorators":[],"end_line":13,"first_return_type":"string","is_exported":false,"modifiers":["func"],"name":"shadow","name_start_col":5,"name_start_line":13,"param_types":["Local"],"path":"websugar/sugar.go","positional_params":["engine"],"return_type":"string","start_col":0,"start_line":13}
+N	Method	"demo.web.group.RouterGroup.GET"	{"absolute_path":"<root>/web/group.go","anchor_hash":"ah1:4e29a457dab67e5fe2f3bd2ce6ee7dc1ea27d96392626f2c7b2fbf883ff66f8f","ast_branch_fingerprints":["a83222a03ea58368","bcb123db922ec17c"],"ast_fingerprint":"513506ee18289eaf","ast_fingerprint_nodes":11,"chain_return_type":"string","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"GET","name_start_col":22,"name_start_line":5,"param_types":["string"],"path":"web/group.go","positional_params":["path"],"return_type":"string","start_col":0,"start_line":5}
+N	Method	"demo.web.group.RouterGroup.Group"	{"absolute_path":"<root>/web/group.go","anchor_hash":"ah1:3e853da6dcce9eb48e8a090521b4ca40bf7917f4131d402395dde7d68b70b377","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"RouterGroup","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Group","name_start_col":22,"name_start_line":7,"param_types":[],"path":"web/group.go","positional_params":[],"return_type":"*RouterGroup","start_col":0,"start_line":7}
+N	Method	"demo.websugar.sugar.Local.GET"	{"absolute_path":"<root>/websugar/sugar.go","anchor_hash":"ah1:bc5dcda848a61d652c5b2a74bc1dc774c72544a6f2c3c5ec2636ab501d87a11b","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":12,"is_exported":true,"modifiers":[],"name":"GET","name_start_col":13,"name_start_line":12,"param_types":["string"],"path":"websugar/sugar.go","positional_params":["path"],"return_type":"string","start_col":0,"start_line":12}
+N	Module	"demo.main"	{"absolute_path":"<root>/main.go","flow_covered":true,"go_package":"main","name":"main.go","path":"main.go","unresolved_references":["demo.web"]}
+N	Module	"demo.main_test"	{"absolute_path":"<root>/main_test.go","flow_covered":true,"go_package":"main","name":"main_test.go","path":"main_test.go","unresolved_references":["Fatal","demo.web"]}
+N	Module	"demo.web.group"	{"absolute_path":"<root>/web/group.go","flow_covered":true,"go_package":"web","name":"group.go","path":"web/group.go","unresolved_references":[]}
+N	Module	"demo.websugar.sugar"	{"absolute_path":"<root>/websugar/sugar.go","flow_covered":true,"go_package":"websugar","name":"sugar.go","path":"websugar/sugar.go","unresolved_references":["demo.web"]}
+N	Parameter	"demo.main.viaField.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"e","path":"main.go","start_col":14,"start_line":20,"type_name":"*web.Engine"}
+N	Parameter	"demo.main_test.TestGet.0"	{"absolute_path":"<root>/main_test.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"main_test.go","start_col":13,"start_line":9,"type_name":"*testing.T"}
+N	Parameter	"demo.web.group.RouterGroup.GET.0"	{"absolute_path":"<root>/web/group.go","has_default":false,"index":0,"is_variadic":false,"name":"path","path":"web/group.go","start_col":26,"start_line":5,"type_name":"string"}
+N	Parameter	"demo.websugar.sugar.GET.0"	{"absolute_path":"<root>/websugar/sugar.go","has_default":false,"index":0,"is_variadic":false,"name":"path","path":"websugar/sugar.go","start_col":9,"start_line":7,"type_name":"string"}
+N	Parameter	"demo.websugar.sugar.Local.GET.0"	{"absolute_path":"<root>/websugar/sugar.go","has_default":false,"index":0,"is_variadic":false,"name":"path","path":"websugar/sugar.go","start_col":17,"start_line":12,"type_name":"string"}
+N	Parameter	"demo.websugar.sugar.shadow.0"	{"absolute_path":"<root>/websugar/sugar.go","has_default":false,"index":0,"is_variadic":false,"name":"engine","path":"websugar/sugar.go","start_col":12,"start_line":13,"type_name":"Local"}

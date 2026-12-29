@@ -1,0 +1,29 @@
+# cgr handoff index.txt 3
+definition	demo.o.o.T	{"label":"Class"}
+definition	demo.o.o.T.A	{"label":"Method"}
+definition	demo.o.o.T.B	{"label":"Method"}
+definition	demo.o.o.T.C	{"label":"Method"}
+go_method	demo.o.o.T.A	{"file":"o/o.go","package":"o:o","params":[],"results":[]}
+go_method	demo.o.o.T.B	{"file":"o/o.go","package":"o:o","params":[],"results":[]}
+go_method	demo.o.o.T.C	{"file":"o/o.go","package":"o:o","params":[],"results":[]}
+go_package	demo.o.o	{"clause":"o"}
+module	demo.o.o	{"language":"go","path":"o/o.go"}
+simple_name	A	["demo.o.o.T.A"]
+simple_name	B	["demo.o.o.T.B"]
+simple_name	C	["demo.o.o.T.C"]
+simple_name	T	["demo.o.o.T"]
+E	CALLS	Method	"demo.o.o.T.A"	Method	"demo.o.o.T.B"	{"arg_count":0,"col":26,"end_col":29,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Method	"demo.o.o.T.C"	Method	"demo.o.o.T.B"	{"arg_count":0,"col":30,"end_col":33,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/o"	Module	"demo.o.o"	{}
+E	DEFINES	Module	"demo.o.o"	Class	"demo.o.o.T"	{}
+E	DEFINES_METHOD	Class	"demo.o.o.T"	Method	"demo.o.o.T.A"	{}
+E	DEFINES_METHOD	Class	"demo.o.o.T"	Method	"demo.o.o.T.B"	{}
+E	DEFINES_METHOD	Class	"demo.o.o.T"	Method	"demo.o.o.T.C"	{}
+E	HAS_FIELD	Class	"demo.o.o.T"	Field	"demo.o.o.T.next"	{}
+E	OF_TYPE	Field	"demo.o.o.T.next"	Class	"demo.o.o.T"	{}
+N	Class	"demo.o.o.T"	{"absolute_path":"<root>/o/o.go","anchor_hash":"ah1:b0534be43bee40706412edc16a0e95243ffd855120ab89f8978f8e242c7accaa","decorators":[],"end_line":3,"field_types":["next\tT"],"is_exported":true,"modifiers":[],"name":"T","path":"o/o.go","start_col":5,"start_line":3}
+N	Field	"demo.o.o.T.next"	{"absolute_path":"<root>/o/o.go","is_static":false,"modifiers":[],"name":"next","path":"o/o.go","start_col":15,"start_line":3,"type_name":"*T"}
+N	Method	"demo.o.o.T.A"	{"absolute_path":"<root>/o/o.go","anchor_hash":"ah1:5dbd29899dcb2934bc1059187631b01060cc7ddbec4c16f68fe1bde3097de0d5","ast_branch_fingerprints":["2e44b42e7cef6da2","6b8d81bf044fe85d"],"ast_fingerprint":"4bf09939e7714b4e","ast_fingerprint_nodes":8,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"A","name_start_col":15,"name_start_line":5,"param_types":[],"path":"o/o.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.o.o.T.B"	{"absolute_path":"<root>/o/o.go","anchor_hash":"ah1:1e482ce922427fb895bb52daff60bd411bae617d13dbe46f766efb724024660e","ast_branch_fingerprints":["e7c45b8652c7b790","f124cef414fc5e33"],"ast_fingerprint":"4685345f92a3d725","ast_fingerprint_nodes":10,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"B","name_start_col":15,"name_start_line":7,"param_types":[],"path":"o/o.go","positional_params":[],"start_col":0,"start_line":7}
+N	Method	"demo.o.o.T.C"	{"absolute_path":"<root>/o/o.go","anchor_hash":"ah1:16fc97d69ae984319ce2875a6fbdbcad7e4c2d993ca64bf1458be7f1664c25bf","ast_branch_fingerprints":["3f1ffa7140638efb","edddfd327eebfbba"],"ast_fingerprint":"bc084feb80fb1789","ast_fingerprint_nodes":12,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"C","name_start_col":12,"name_start_line":9,"param_types":[],"path":"o/o.go","positional_params":[],"start_col":0,"start_line":9}
+N	Module	"demo.o.o"	{"absolute_path":"<root>/o/o.go","flow_covered":true,"go_package":"o","name":"o.go","path":"o/o.go","unresolved_references":["A"]}

@@ -1,0 +1,93 @@
+# cgr handoff index.txt 3
+definition	demo.geo.shape.Shape	{"label":"Interface"}
+definition	demo.geo.shape.Shape.Area	{"label":"Method"}
+definition	demo.geo.square.Square	{"label":"Class"}
+definition	demo.geo.square.Square.Area	{"label":"Method"}
+definition	demo.solids.solid.Cube	{"label":"Class"}
+definition	demo.solids.solid.Cube.Area	{"label":"Method"}
+definition	demo.solids.solid.Cube.Volume	{"label":"Method"}
+definition	demo.solids.solid.Solid	{"label":"Interface"}
+definition	demo.solids.solid.Solid.Volume	{"label":"Method"}
+definition	demo.solids.solid_test.Solid	{"label":"Interface"}
+definition	demo.solids.solid_test.Solid.Weight	{"label":"Method"}
+definition	demo.tiles.hex.Hex	{"label":"Class"}
+definition	demo.tiles.hex.Hex.Area	{"label":"Method"}
+go_implements	demo.geo.square.Square	{"builds":"<always>","interface":"demo.geo.shape.Shape","source":"guessed"}
+go_implements	demo.solids.solid.Cube	{"builds":"<always>","interface":"demo.geo.shape.Shape","source":"guessed"}
+go_implements	demo.solids.solid.Cube	{"builds":"<always>","interface":"demo.solids.solid.Solid","source":"guessed"}
+go_implements	demo.tiles.hex.Hex	{"builds":"<always>","interface":"demo.geo.shape.Shape","source":"guessed"}
+go_interface	demo.geo.shape.Shape	{"embeds":[],"file":"geo/shape.go","package":"geo:geo"}
+go_interface	demo.solids.solid.Solid	{"embeds":["geo.Shape"],"file":"solids/solid.go","package":"solids:solids"}
+go_interface	demo.solids.solid_test.Solid	{"embeds":[],"file":"solids/solid_test.go","package":"solids:solids_test"}
+go_method	demo.geo.shape.Shape.Area	{"file":"geo/shape.go","package":"geo:geo","params":[],"results":["float64"]}
+go_method	demo.geo.square.Square.Area	{"file":"geo/square.go","package":"geo:geo","params":[],"results":["float64"]}
+go_method	demo.solids.solid.Cube.Area	{"file":"solids/solid.go","package":"solids:solids","params":[],"results":["float64"]}
+go_method	demo.solids.solid.Cube.Volume	{"file":"solids/solid.go","package":"solids:solids","params":[],"results":["float64"]}
+go_method	demo.solids.solid.Solid.Volume	{"file":"solids/solid.go","package":"solids:solids","params":[],"results":["float64"]}
+go_method	demo.solids.solid_test.Solid.Weight	{"file":"solids/solid_test.go","package":"solids:solids_test","params":[],"results":["int"]}
+go_method	demo.tiles.hex.Hex.Area	{"file":"tiles/hex.go","package":"tiles:tiles","params":[],"results":["float64"]}
+go_package	demo.geo.shape	{"clause":"geo"}
+go_package	demo.geo.square	{"clause":"geo"}
+go_package	demo.solids.solid	{"clause":"solids"}
+go_package	demo.solids.solid_test	{"clause":"solids_test"}
+go_package	demo.tiles.hex	{"clause":"tiles"}
+imports	demo.solids.solid	{"geo":"demo.geo"}
+inherits	demo.solids.solid.Solid	["demo.geo.shape.Shape"]
+module	demo.geo.shape	{"language":"go","path":"geo/shape.go"}
+module	demo.geo.square	{"language":"go","path":"geo/square.go"}
+module	demo.solids.solid	{"language":"go","path":"solids/solid.go"}
+module	demo.solids.solid_test	{"language":"go","path":"solids/solid_test.go"}
+module	demo.tiles.hex	{"language":"go","path":"tiles/hex.go"}
+simple_name	Area	["demo.geo.shape.Shape.Area","demo.geo.square.Square.Area","demo.solids.solid.Cube.Area","demo.tiles.hex.Hex.Area"]
+simple_name	Cube	["demo.solids.solid.Cube"]
+simple_name	Hex	["demo.tiles.hex.Hex"]
+simple_name	Shape	["demo.geo.shape.Shape"]
+simple_name	Solid	["demo.solids.solid.Solid","demo.solids.solid_test.Solid"]
+simple_name	Square	["demo.geo.square.Square"]
+simple_name	Volume	["demo.solids.solid.Cube.Volume","demo.solids.solid.Solid.Volume"]
+simple_name	Weight	["demo.solids.solid_test.Solid.Weight"]
+E	CONTAINS_MODULE	Folder	"<root>/geo"	Module	"demo.geo.shape"	{}
+E	CONTAINS_MODULE	Folder	"<root>/geo"	Module	"demo.geo.square"	{}
+E	CONTAINS_MODULE	Folder	"<root>/solids"	Module	"demo.solids.solid"	{}
+E	CONTAINS_MODULE	Folder	"<root>/solids"	Module	"demo.solids.solid_test"	{}
+E	CONTAINS_MODULE	Folder	"<root>/tiles"	Module	"demo.tiles.hex"	{}
+E	DEFINES	Module	"demo.geo.shape"	Interface	"demo.geo.shape.Shape"	{}
+E	DEFINES	Module	"demo.geo.square"	Class	"demo.geo.square.Square"	{}
+E	DEFINES	Module	"demo.solids.solid"	Class	"demo.solids.solid.Cube"	{}
+E	DEFINES	Module	"demo.solids.solid"	Interface	"demo.solids.solid.Solid"	{}
+E	DEFINES	Module	"demo.solids.solid_test"	Interface	"demo.solids.solid_test.Solid"	{}
+E	DEFINES	Module	"demo.tiles.hex"	Class	"demo.tiles.hex.Hex"	{}
+E	DEFINES_METHOD	Class	"demo.geo.square.Square"	Method	"demo.geo.square.Square.Area"	{}
+E	DEFINES_METHOD	Class	"demo.solids.solid.Cube"	Method	"demo.solids.solid.Cube.Area"	{}
+E	DEFINES_METHOD	Class	"demo.solids.solid.Cube"	Method	"demo.solids.solid.Cube.Volume"	{}
+E	DEFINES_METHOD	Class	"demo.tiles.hex.Hex"	Method	"demo.tiles.hex.Hex.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.geo.shape.Shape"	Method	"demo.geo.shape.Shape.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.solids.solid.Solid"	Method	"demo.solids.solid.Solid.Volume"	{}
+E	DEFINES_METHOD	Interface	"demo.solids.solid_test.Solid"	Method	"demo.solids.solid_test.Solid.Weight"	{}
+E	IMPLEMENTS	Class	"demo.geo.square.Square"	Interface	"demo.geo.shape.Shape"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.solids.solid.Cube"	Interface	"demo.geo.shape.Shape"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.solids.solid.Cube"	Interface	"demo.solids.solid.Solid"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.tiles.hex.Hex"	Interface	"demo.geo.shape.Shape"	{"resolution":"heuristic"}
+E	INHERITS	Interface	"demo.solids.solid.Solid"	Interface	"demo.geo.shape.Shape"	{"base_index":0}
+E	OVERRIDES	Method	"demo.geo.square.Square.Area"	Method	"demo.geo.shape.Shape.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.solids.solid.Cube.Area"	Method	"demo.geo.shape.Shape.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.solids.solid.Cube.Volume"	Method	"demo.solids.solid.Solid.Volume"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.tiles.hex.Hex.Area"	Method	"demo.geo.shape.Shape.Area"	{"resolution":"heuristic"}
+N	Class	"demo.geo.square.Square"	{"absolute_path":"<root>/geo/square.go","anchor_hash":"ah1:fab0e536a333eb96d4b319d1f98365bba5f18a9a6b0a1fd3a99f1bff58d5e825","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Square","path":"geo/square.go","start_col":5,"start_line":3}
+N	Class	"demo.solids.solid.Cube"	{"absolute_path":"<root>/solids/solid.go","anchor_hash":"ah1:9c43518ff2d8fbea55b2a67c6684d4501c68fd07a2c5fbf960469f4b1a267604","decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"Cube","path":"solids/solid.go","start_col":5,"start_line":10}
+N	Class	"demo.tiles.hex.Hex"	{"absolute_path":"<root>/tiles/hex.go","anchor_hash":"ah1:91fa0c7a0201fd7169c53d8621e3624fb567a1bdee05064e72fbe3cb761e891d","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Hex","path":"tiles/hex.go","start_col":5,"start_line":3}
+N	Interface	"demo.geo.shape.Shape"	{"absolute_path":"<root>/geo/shape.go","anchor_hash":"ah1:90ee1e91239823a125b2ee4e92521f2b818c1782d5bd3ff350e06d32c78570d8","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Shape","path":"geo/shape.go","start_col":5,"start_line":3}
+N	Interface	"demo.solids.solid.Solid"	{"absolute_path":"<root>/solids/solid.go","anchor_hash":"ah1:149363474c9d1def392b8100c223baee4184be72ce6d7b008fcdee07b29fbe07","decorators":[],"embeds":["geo.Shape"],"end_line":8,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Solid","path":"solids/solid.go","start_col":5,"start_line":5}
+N	Interface	"demo.solids.solid_test.Solid"	{"absolute_path":"<root>/solids/solid_test.go","anchor_hash":"ah1:7491bd4ab46f18f9163cf1d0ff142144855223d2a48bb9b777aee0d4da97cb6a","decorators":[],"embeds":[],"end_line":3,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Solid","path":"solids/solid_test.go","start_col":5,"start_line":3}
+N	Method	"demo.geo.shape.Shape.Area"	{"absolute_path":"<root>/geo/shape.go","anchor_hash":"ah1:898de22a3ce456a601bd63fb7dd524500fde2005de345eb026c6e2eeba6cfd34","chain_return_type":"float64","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":1,"name_start_line":4,"param_types":[],"path":"geo/shape.go","positional_params":[],"return_type":"float64","start_col":1,"start_line":4}
+N	Method	"demo.geo.square.Square.Area"	{"absolute_path":"<root>/geo/square.go","anchor_hash":"ah1:e214102dd0202fd427eaea4d94463bbf1f48c7db4ee72fd518cbfe0e8f3a9a57","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":16,"name_start_line":5,"param_types":[],"path":"geo/square.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":5}
+N	Method	"demo.solids.solid.Cube.Area"	{"absolute_path":"<root>/solids/solid.go","anchor_hash":"ah1:a950d593aeffeb4fad3f82e1a07d5f5e354832cb83ea8fd42cfae14dda0ebf85","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":12,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":14,"name_start_line":12,"param_types":[],"path":"solids/solid.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":12}
+N	Method	"demo.solids.solid.Cube.Volume"	{"absolute_path":"<root>/solids/solid.go","anchor_hash":"ah1:dde20b4164697b70c875c5b458cc3fa493327787cc900acd07fb28dc7f0c61bd","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Volume","name_start_col":14,"name_start_line":13,"param_types":[],"path":"solids/solid.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":13}
+N	Method	"demo.solids.solid.Solid.Volume"	{"absolute_path":"<root>/solids/solid.go","anchor_hash":"ah1:41be42b088024702913ab4aa0ae81558e4ad07315a8a3cb342753da3e20f430c","chain_return_type":"float64","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Volume","name_start_col":1,"name_start_line":7,"param_types":[],"path":"solids/solid.go","positional_params":[],"return_type":"float64","start_col":1,"start_line":7}
+N	Method	"demo.solids.solid_test.Solid.Weight"	{"absolute_path":"<root>/solids/solid_test.go","anchor_hash":"ah1:07294cacb7e0cd02f0cee3f631cda1dae64a7814e8fcf0ab110cb04acad4d734","chain_return_type":"int","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Weight","name_start_col":22,"name_start_line":3,"param_types":[],"path":"solids/solid_test.go","positional_params":[],"return_type":"int","start_col":22,"start_line":3}
+N	Method	"demo.tiles.hex.Hex.Area"	{"absolute_path":"<root>/tiles/hex.go","anchor_hash":"ah1:dc0ff6fdcd9aae962f54ac6a9b6cf848af1ad19383e9cf6082da46bf66542a8a","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":14,"name_start_line":5,"param_types":[],"path":"tiles/hex.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":5}
+N	Module	"demo.geo.shape"	{"absolute_path":"<root>/geo/shape.go","flow_covered":true,"go_package":"geo","name":"shape.go","path":"geo/shape.go","unresolved_references":[]}
+N	Module	"demo.geo.square"	{"absolute_path":"<root>/geo/square.go","flow_covered":true,"go_package":"geo","name":"square.go","path":"geo/square.go","unresolved_references":[]}
+N	Module	"demo.solids.solid"	{"absolute_path":"<root>/solids/solid.go","flow_covered":true,"go_package":"solids","name":"solid.go","path":"solids/solid.go","unresolved_references":["demo.geo"]}
+N	Module	"demo.solids.solid_test"	{"absolute_path":"<root>/solids/solid_test.go","flow_covered":true,"go_package":"solids_test","name":"solid_test.go","path":"solids/solid_test.go","unresolved_references":[]}
+N	Module	"demo.tiles.hex"	{"absolute_path":"<root>/tiles/hex.go","flow_covered":true,"go_package":"tiles","name":"hex.go","path":"tiles/hex.go","unresolved_references":[]}

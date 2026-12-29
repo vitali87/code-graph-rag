@@ -1,0 +1,52 @@
+# cgr handoff index.txt 3
+definition	demo.p.p.After	{"label":"Function"}
+definition	demo.p.p.Before	{"label":"Function"}
+definition	demo.p.p.helper	{"label":"Function"}
+definition	demo.p.p.run	{"label":"Function"}
+go_package	demo.p.p	{"clause":"p"}
+go_return_type	demo.p.p.helper	{"type":"bool"}
+go_return_type	demo.p.p.run	{"type":"bool"}
+imports	demo.p.p	{"sort":"sort"}
+module	demo.p.p	{"language":"go","path":"p/p.go"}
+simple_name	After	["demo.p.p.After"]
+simple_name	Before	["demo.p.p.Before"]
+simple_name	helper	["demo.p.p.helper"]
+simple_name	run	["demo.p.p.run"]
+E	CALLS	Function	"demo.p.p.After"	Function	"demo.p.p.run"	{"arg_count":1,"col":1,"end_col":12,"end_line":27,"kwarg_names":[],"line":27,"resolution":"exact"}
+E	CALLS	Function	"demo.p.p.run"	Function	"demo.p.p.helper"	{"col":46,"end_col":53,"end_line":7,"line":7,"resolution":"exact","via_param":"f"}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.p"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.After"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.Before"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.helper"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.run"	{}
+E	HAS_PARAMETER	Function	"demo.p.p.After"	Parameter	"demo.p.p.After.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.Before"	Parameter	"demo.p.p.Before.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.helper"	Parameter	"demo.p.p.helper.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.p.helper"	Parameter	"demo.p.p.helper.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.p.p.run"	Parameter	"demo.p.p.run.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.p.p"	CodeSmell	"demo.p.p.12.1.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.p.p"	CodeSmell	"demo.p.p.15.2.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.p.p"	CodeSmell	"demo.p.p.22.2.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.p.p"	CodeSmell	"demo.p.p.26.1.ignored_error_assign"	{}
+E	IMPORTS	Module	"demo.p.p"	ExternalModule	"sort"	{"alias":"sort","col":7,"end_col":13,"end_line":3,"line":3}
+E	REFERENCES	Function	"demo.p.p.After"	Function	"demo.p.p.helper"	{"col":16,"end_col":22,"end_line":24,"line":24,"resolution":"exact"}
+E	REFERENCES	Function	"demo.p.p.After"	Function	"demo.p.p.helper"	{"col":5,"end_col":11,"end_line":27,"line":27,"resolution":"exact"}
+E	REFERENCES	Function	"demo.p.p.After"	Function	"demo.p.p.helper"	{"col":8,"end_col":14,"end_line":28,"line":28,"resolution":"exact"}
+E	REFERENCES	Function	"demo.p.p.After"	Function	"demo.p.p.helper"	{"col":9,"end_col":15,"end_line":25,"line":25,"resolution":"exact"}
+E	REFERENCES	Function	"demo.p.p.Before"	Function	"demo.p.p.helper"	{"col":16,"end_col":22,"end_line":10,"line":10,"resolution":"exact"}
+E	REFERENCES	Function	"demo.p.p.Before"	Function	"demo.p.p.helper"	{"col":9,"end_col":15,"end_line":11,"line":11,"resolution":"exact"}
+N	CodeSmell	"demo.p.p.12.1.ignored_error_assign"	{"end_line":12,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"p/p.go","snippet":"_ = kept","start_line":12}
+N	CodeSmell	"demo.p.p.15.2.ignored_error_assign"	{"end_line":15,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"p/p.go","snippet":"_ = helper + 1","start_line":15}
+N	CodeSmell	"demo.p.p.22.2.ignored_error_assign"	{"end_line":22,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"p/p.go","snippet":"_ = helper + 1","start_line":22}
+N	CodeSmell	"demo.p.p.26.1.ignored_error_assign"	{"end_line":26,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"p/p.go","snippet":"_ = kept","start_line":26}
+N	ExternalModule	"sort"	{"name":"sort","path":"sort"}
+N	Function	"demo.p.p.After"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:00a1c9fb474844c2fcb89130d43ad1733eafda54d19faa71975f3ab6464cc88f","ast_branch_fingerprints":["0271b85571878aad","56fde61b449ff669","674d3756a91474c9","76ddb6923c40abff","7c840a7ebb366953","9e24024812f45e89","b4a74bfb1021dc4d","da86d28be683bc4b","da8b89508d4e2fe5"],"ast_fingerprint":"a26e676dbee80172","ast_fingerprint_nodes":51,"decorators":[],"end_line":29,"is_exported":true,"modifiers":["func"],"name":"After","name_start_col":5,"name_start_line":19,"param_types":["[]int"],"path":"p/p.go","positional_params":["xs"],"return_type":"func(int, int) bool","start_col":0,"start_line":19}
+N	Function	"demo.p.p.Before"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:45659181a80db84e2efee83c4ae97057e03adf9858be4646b73b4a9a39ae5afc","ast_branch_fingerprints":["0271b85571878aad","674d3756a91474c9","6dcaf36cedede28f","76ddb6923c40abff","7c840a7ebb366953","9e24024812f45e89","b4a74bfb1021dc4d","da86d28be683bc4b"],"ast_fingerprint":"106648572067681c","ast_fingerprint_nodes":42,"decorators":[],"end_line":17,"is_exported":true,"modifiers":["func"],"name":"Before","name_start_col":5,"name_start_line":9,"param_types":["[]int"],"path":"p/p.go","positional_params":["xs"],"start_col":0,"start_line":9}
+N	Function	"demo.p.p.helper"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:5ca511fc3a71596e1317844b6afa09558e62921d77c787bf37b0250108532ca8","ast_branch_fingerprints":["1c71dbe8013a4969","63081b90901fb016"],"ast_fingerprint":"449daaf2b3cbaa7e","ast_fingerprint_nodes":9,"chain_return_type":"bool","decorators":[],"end_line":5,"first_return_type":"bool","is_exported":false,"modifiers":["func"],"name":"helper","name_start_col":5,"name_start_line":5,"param_types":["int","int"],"path":"p/p.go","positional_params":["i","j"],"return_type":"bool","start_col":0,"start_line":5}
+N	Function	"demo.p.p.run"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:1fb735c0a301dc01f7818f94f3c9af54723456b4b9be54f2675d94ad27382f2c","ast_branch_fingerprints":["236add7c3d817ce4","a9d71101fa60054b"],"ast_fingerprint":"34eb90ed7ed2b3c1","ast_fingerprint_nodes":10,"chain_return_type":"bool","decorators":[],"end_line":7,"first_return_type":"bool","is_exported":false,"modifiers":["func"],"name":"run","name_start_col":5,"name_start_line":7,"param_types":["func(int, int) bool"],"path":"p/p.go","positional_params":["f"],"return_type":"bool","start_col":0,"start_line":7}
+N	Module	"demo.p.p"	{"absolute_path":"<root>/p/p.go","flow_covered":true,"go_package":"p","name":"p.go","path":"p/p.go","unresolved_references":["Slice","f"]}
+N	Parameter	"demo.p.p.After.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"p/p.go","start_col":11,"start_line":19,"type_name":"[]int"}
+N	Parameter	"demo.p.p.Before.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"p/p.go","start_col":12,"start_line":9,"type_name":"[]int"}
+N	Parameter	"demo.p.p.helper.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"i","path":"p/p.go","start_col":12,"start_line":5,"type_name":"int"}
+N	Parameter	"demo.p.p.helper.1"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":1,"is_variadic":false,"name":"j","path":"p/p.go","start_col":15,"start_line":5,"type_name":"int"}
+N	Parameter	"demo.p.p.run.0"	{"absolute_path":"<root>/p/p.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"p/p.go","start_col":9,"start_line":7,"type_name":"func(int, int) bool"}

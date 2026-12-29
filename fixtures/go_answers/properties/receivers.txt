@@ -1,0 +1,104 @@
+# cgr handoff index.txt 3
+definition	demo.r.r.Box	{"label":"Class"}
+definition	demo.r.r.Box.Self	{"label":"Method"}
+definition	demo.r.r.Box.Value	{"label":"Method"}
+definition	demo.r.r.Missing.Orphan	{"label":"Method"}
+definition	demo.r.r.NoReceiverType	{"label":"Function"}
+definition	demo.r.r.T	{"label":"Class"}
+definition	demo.r.r.T.Get	{"label":"Method"}
+definition	demo.r.r.T.Item	{"label":"Method"}
+definition	demo.r.r.T.Multiline	{"label":"Method"}
+definition	demo.r.r.T.Other	{"label":"Method"}
+definition	demo.r.r.T.Platform	{"label":"Method"}
+definition	demo.r.r.T.Platform@3	{"label":"Method"}
+definition	demo.r.r.T.Unnamed	{"label":"Method"}
+definition	demo.r.r.T.Variadic	{"label":"Method"}
+definition	demo.r.r.T.private	{"label":"Method"}
+go_build	r/r_linux.go	{"constraint":"linux"}
+go_build	r/r_windows.go	{"constraint":"windows"}
+go_method	demo.r.r.Box.Self	{"file":"r/r.go","package":"r:r","params":[],"results":["*Box[V]"]}
+go_method	demo.r.r.Box.Value	{"file":"r/r.go","package":"r:r","params":[],"results":["V"]}
+go_method	demo.r.r.Missing.Orphan	{"file":"r/r.go","package":"r:r","params":[],"results":[]}
+go_method	demo.r.r.T.Get	{"file":"r/r.go","package":"r:r","params":[],"results":["int"]}
+go_method	demo.r.r.T.Item	{"file":"r/r.go","package":"r:r","params":[],"results":["*pkg.Item"]}
+go_method	demo.r.r.T.Multiline	{"file":"r/r.go","package":"r:r","params":[],"results":[]}
+go_method	demo.r.r.T.Other	{"file":"r/other.go","package":"r:r","params":[],"results":["string"]}
+go_method	demo.r.r.T.Platform	{"file":"r/r_linux.go","package":"r:r","params":[],"results":[]}
+go_method	demo.r.r.T.Platform@3	{"file":"r/r_windows.go","package":"r:r","params":[],"results":[]}
+go_method	demo.r.r.T.Unnamed	{"file":"r/r.go","package":"r:r","params":["int","int"],"results":["T"]}
+go_method	demo.r.r.T.Variadic	{"file":"r/r.go","package":"r:r","params":["...string"],"results":["[]string"]}
+go_method	demo.r.r.T.private	{"file":"r/r.go","package":"r:r","params":[],"results":[]}
+go_package	demo.r.other	{"clause":"r"}
+go_package	demo.r.r	{"clause":"r"}
+go_package	demo.r.r_linux	{"clause":"r"}
+go_package	demo.r.r_windows	{"clause":"r"}
+module	demo.r.other	{"language":"go","path":"r/other.go"}
+module	demo.r.r	{"language":"go","path":"r/r.go"}
+module	demo.r.r_linux	{"language":"go","path":"r/r_linux.go"}
+module	demo.r.r_windows	{"language":"go","path":"r/r_windows.go"}
+simple_name	Box	["demo.r.r.Box"]
+simple_name	Get	["demo.r.r.T.Get"]
+simple_name	Item	["demo.r.r.T.Item"]
+simple_name	Multiline	["demo.r.r.T.Multiline"]
+simple_name	NoReceiverType	["demo.r.r.NoReceiverType"]
+simple_name	Orphan	["demo.r.r.Missing.Orphan"]
+simple_name	Other	["demo.r.r.T.Other"]
+simple_name	Platform	["demo.r.r.T.Platform","demo.r.r.T.Platform@3"]
+simple_name	Platform@3	["demo.r.r.T.Platform@3"]
+simple_name	Self	["demo.r.r.Box.Self"]
+simple_name	T	["demo.r.r.T"]
+simple_name	Unnamed	["demo.r.r.T.Unnamed"]
+simple_name	Value	["demo.r.r.Box.Value"]
+simple_name	Variadic	["demo.r.r.T.Variadic"]
+simple_name	private	["demo.r.r.T.private"]
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.other"	{}
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.r"	{}
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.r_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.r_windows"	{}
+E	DEFINES	Module	"demo.r.r"	Class	"demo.r.r.Box"	{}
+E	DEFINES	Module	"demo.r.r"	Class	"demo.r.r.T"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.NoReceiverType"	{}
+E	DEFINES	Module	"demo.r.r"	Method	"demo.r.r.Missing.Orphan"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.Box"	Method	"demo.r.r.Box.Self"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.Box"	Method	"demo.r.r.Box.Value"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.T"	Method	"demo.r.r.T.Get"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.T"	Method	"demo.r.r.T.Item"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.T"	Method	"demo.r.r.T.Multiline"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.T"	Method	"demo.r.r.T.Other"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.T"	Method	"demo.r.r.T.Platform"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.T"	Method	"demo.r.r.T.Platform@3"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.T"	Method	"demo.r.r.T.Unnamed"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.T"	Method	"demo.r.r.T.Variadic"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.T"	Method	"demo.r.r.T.private"	{}
+E	HAS_FIELD	Class	"demo.r.r.Box"	Field	"demo.r.r.Box.v"	{}
+E	HAS_FIELD	Class	"demo.r.r.T"	Field	"demo.r.r.T.n"	{}
+E	HAS_PARAMETER	Method	"demo.r.r.T.Unnamed"	Parameter	"demo.r.r.T.Unnamed.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.r.r.T.Unnamed"	Parameter	"demo.r.r.T.Unnamed.1"	{"index":1}
+E	HAS_PARAMETER	Method	"demo.r.r.T.Variadic"	Parameter	"demo.r.r.T.Variadic.0"	{"index":0}
+E	INSTANTIATES	Method	"demo.r.r.T.Unnamed"	Class	"demo.r.r.T"	{"col":38,"end_col":41,"end_line":10,"line":10,"resolution":"exact"}
+E	RETURNS	Method	"demo.r.r.Box.Self"	Class	"demo.r.r.Box"	{"col":24,"end_col":27,"end_line":14,"line":14}
+E	RETURNS	Method	"demo.r.r.T.Unnamed"	Class	"demo.r.r.T"	{"col":27,"end_col":28,"end_line":10,"line":10}
+N	Class	"demo.r.r.Box"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:bc80df7e59ba4d0b52f5ece47a6b62a1c112a3abfafd5f0839fd736792de9ba9","decorators":[],"end_line":5,"field_types":["v\tV"],"is_exported":true,"modifiers":[],"name":"Box","path":"r/r.go","start_col":5,"start_line":5}
+N	Class	"demo.r.r.T"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:c49cf37d7391b446c1ac5e3cdf1f1d18c54ca821ca4c797753a77383fc90caf8","decorators":[],"end_line":3,"field_types":["n\tint"],"is_exported":true,"modifiers":[],"name":"T","path":"r/r.go","start_col":5,"start_line":3}
+N	Field	"demo.r.r.Box.v"	{"absolute_path":"<root>/r/r.go","is_static":false,"modifiers":[],"name":"v","path":"r/r.go","start_col":24,"start_line":5,"type_name":"V"}
+N	Field	"demo.r.r.T.n"	{"absolute_path":"<root>/r/r.go","is_static":false,"modifiers":[],"name":"n","path":"r/r.go","start_col":15,"start_line":3,"type_name":"int"}
+N	Function	"demo.r.r.NoReceiverType"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:155a1d86f326acefa495e60e12f8aac3e2884464c267df35212a1acccc48f9dc","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":23,"is_exported":true,"modifiers":["func"],"name":"NoReceiverType","name_start_col":8,"name_start_line":23,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":23}
+N	Method	"demo.r.r.Box.Self"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:57b313d2437816d075b2c0b0828b02e583a895c0d19ec3be0505f147bad85a51","ast_branch_fingerprints":["a438734582b9171f","b75440a79468347c"],"ast_fingerprint":"c2bca98f0e9b8046","ast_fingerprint_nodes":8,"chain_return_type":"Box","decorators":[],"end_line":14,"is_exported":true,"modifiers":[],"name":"Self","name_start_col":16,"name_start_line":14,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"*Box[V]","start_col":0,"start_line":14}
+N	Method	"demo.r.r.Box.Value"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:671356f964e2f8c31b594a78708cbbfc95202518d258aebad41e090a78e3f470","ast_branch_fingerprints":["929f3171dee1e018","c71a01945a23ea65"],"ast_fingerprint":"989da84ad4fe59f7","ast_fingerprint_nodes":8,"decorators":[],"end_line":12,"is_exported":true,"modifiers":[],"name":"Value","name_start_col":17,"name_start_line":12,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"V","start_col":0,"start_line":12}
+N	Method	"demo.r.r.Missing.Orphan"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:1576d6a422d4b4a790d0fe78c78a990fbfca8456cbab35d1cfcfb150e5315d25","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":25,"is_exported":true,"modifiers":[],"name":"Orphan","name_start_col":17,"name_start_line":25,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":25}
+N	Method	"demo.r.r.T.Get"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:b1ff5b4435e5a53a8a5a4cb55dfd6ada85a7db5538c9bbb39af4eaff554b720d","ast_branch_fingerprints":["929f3171dee1e018","c71a01945a23ea65"],"ast_fingerprint":"989da84ad4fe59f7","ast_fingerprint_nodes":8,"chain_return_type":"int","decorators":[],"docstring":"Get gets.","end_line":8,"is_exported":true,"modifiers":[],"name":"Get","name_start_col":12,"name_start_line":8,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"int","start_col":0,"start_line":8}
+N	Method	"demo.r.r.T.Item"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:da11be4f68468fc243fdf6a4c34286d53530b67ba3c105a10db10448956a33b1","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"pkg.Item","decorators":[],"end_line":27,"is_exported":true,"modifiers":[],"name":"Item","name_start_col":11,"name_start_line":27,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"*pkg.Item","start_col":0,"start_line":27}
+N	Method	"demo.r.r.T.Multiline"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:e3871717266fe153a77fa645a43b3aa99a518a4337ff80048ca67f52257f8260","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":21,"is_exported":true,"modifiers":[],"name":"Multiline","name_start_col":1,"name_start_line":21,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":20}
+N	Method	"demo.r.r.T.Other"	{"absolute_path":"<root>/r/other.go","anchor_hash":"ah1:4265a21a37f988b9223df29f88d5fffd83f5b4a1abb94617db665c38be0b319d","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Other","name_start_col":11,"name_start_line":3,"param_types":[],"path":"r/other.go","positional_params":[],"return_type":"string","start_col":0,"start_line":3}
+N	Method	"demo.r.r.T.Platform"	{"absolute_path":"<root>/r/r_linux.go","anchor_hash":"ah1:990a9eb57b615d51ea08d2ccc46a52feeb626181bae0d644d1e3129ba0da6a7d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Platform","name_start_col":11,"name_start_line":3,"param_types":[],"path":"r/r_linux.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.r.r.T.Platform@3"	{"absolute_path":"<root>/r/r_windows.go","anchor_hash":"ah1:990a9eb57b615d51ea08d2ccc46a52feeb626181bae0d644d1e3129ba0da6a7d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Platform","name_start_col":11,"name_start_line":3,"param_types":[],"path":"r/r_windows.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.r.r.T.Unnamed"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:664602470b29b04165a98ffd358c79d346ae1313bb9e4a93ee47da86495d01c1","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T","decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"Unnamed","name_start_col":9,"name_start_line":10,"param_types":["int","int"],"path":"r/r.go","positional_params":["a","b"],"return_type":"T","start_col":0,"start_line":10}
+N	Method	"demo.r.r.T.Variadic"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:d4c079b66f171a1e307e3a754198fab7f1f82cb9244773175eff28d161cae5df","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"decorators":[],"end_line":16,"is_exported":true,"modifiers":[],"name":"Variadic","name_start_col":11,"name_start_line":16,"param_types":["...string"],"path":"r/r.go","positional_params":["...xs"],"return_type":"(out []string)","start_col":0,"start_line":16}
+N	Method	"demo.r.r.T.private"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:941572244c3f932f5084161238d937046abbadc6958f0f0a5029cc050d4c7091","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":18,"is_exported":false,"modifiers":[],"name":"private","name_start_col":11,"name_start_line":18,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":18}
+N	Module	"demo.r.other"	{"absolute_path":"<root>/r/other.go","flow_covered":true,"go_package":"r","name":"other.go","path":"r/other.go","unresolved_references":[]}
+N	Module	"demo.r.r"	{"absolute_path":"<root>/r/r.go","flow_covered":true,"go_package":"r","name":"r.go","path":"r/r.go","unresolved_references":[]}
+N	Module	"demo.r.r_linux"	{"absolute_path":"<root>/r/r_linux.go","flow_covered":true,"go_package":"r","name":"r_linux.go","path":"r/r_linux.go","unresolved_references":[]}
+N	Module	"demo.r.r_windows"	{"absolute_path":"<root>/r/r_windows.go","flow_covered":true,"go_package":"r","name":"r_windows.go","path":"r/r_windows.go","unresolved_references":[]}
+N	Parameter	"demo.r.r.T.Unnamed.0"	{"absolute_path":"<root>/r/r.go","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"r/r.go","start_col":17,"start_line":10,"type_name":"int"}
+N	Parameter	"demo.r.r.T.Unnamed.1"	{"absolute_path":"<root>/r/r.go","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"r/r.go","start_col":20,"start_line":10,"type_name":"int"}
+N	Parameter	"demo.r.r.T.Variadic.0"	{"absolute_path":"<root>/r/r.go","has_default":false,"index":0,"is_variadic":true,"name":"xs","path":"r/r.go","start_col":20,"start_line":16,"type_name":"...string"}

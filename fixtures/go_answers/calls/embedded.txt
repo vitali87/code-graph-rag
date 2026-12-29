@@ -1,0 +1,39 @@
+# cgr handoff index.txt 3
+definition	demo.e.e.Inner	{"label":"Class"}
+definition	demo.e.e.Inner.Ping	{"label":"Method"}
+definition	demo.e.e.Outer	{"label":"Class"}
+definition	demo.e.e.Outer.Run	{"label":"Method"}
+definition	demo.e.e.Use	{"label":"Function"}
+go_method	demo.e.e.Inner.Ping	{"file":"e/e.go","package":"e:e","params":[],"results":[]}
+go_method	demo.e.e.Outer.Run	{"file":"e/e.go","package":"e:e","params":[],"results":[]}
+go_package	demo.e.e	{"clause":"e"}
+module	demo.e.e	{"language":"go","path":"e/e.go"}
+simple_name	Inner	["demo.e.e.Inner"]
+simple_name	Outer	["demo.e.e.Outer"]
+simple_name	Ping	["demo.e.e.Inner.Ping"]
+simple_name	Run	["demo.e.e.Outer.Run"]
+simple_name	Use	["demo.e.e.Use"]
+E	ACCEPTS	Function	"demo.e.e.Use"	Class	"demo.e.e.Outer"	{"col":11,"end_col":16,"end_line":17,"line":17}
+E	CALLS	Function	"demo.e.e.Use"	Method	"demo.e.e.Inner.Ping"	{"arg_count":0,"col":3,"end_col":9,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact"}
+E	CALLS	Method	"demo.e.e.Outer.Run"	Method	"demo.e.e.Inner.Ping"	{"arg_count":0,"col":3,"end_col":9,"end_line":13,"kwarg_names":[],"line":13,"resolution":"exact"}
+E	CALLS	Method	"demo.e.e.Outer.Run"	Method	"demo.e.e.Inner.Ping"	{"arg_count":0,"col":9,"end_col":15,"end_line":14,"kwarg_names":[],"line":14,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/e"	Module	"demo.e.e"	{}
+E	DEFINES	Module	"demo.e.e"	Class	"demo.e.e.Inner"	{}
+E	DEFINES	Module	"demo.e.e"	Class	"demo.e.e.Outer"	{}
+E	DEFINES	Module	"demo.e.e"	Function	"demo.e.e.Use"	{}
+E	DEFINES_METHOD	Class	"demo.e.e.Inner"	Method	"demo.e.e.Inner.Ping"	{}
+E	DEFINES_METHOD	Class	"demo.e.e.Outer"	Method	"demo.e.e.Outer.Run"	{}
+E	HAS_FIELD	Class	"demo.e.e.Outer"	Field	"demo.e.e.Outer.Inner"	{}
+E	HAS_FIELD	Class	"demo.e.e.Outer"	Field	"demo.e.e.Outer.name"	{}
+E	HAS_PARAMETER	Function	"demo.e.e.Use"	Parameter	"demo.e.e.Use.0"	{"index":0}
+E	OF_TYPE	Field	"demo.e.e.Outer.Inner"	Class	"demo.e.e.Inner"	{}
+E	OF_TYPE	Parameter	"demo.e.e.Use.0"	Class	"demo.e.e.Outer"	{}
+N	Class	"demo.e.e.Inner"	{"absolute_path":"<root>/e/e.go","anchor_hash":"ah1:b3067d2e88ebe3127d377ac62c43e2483a0031f01756eb90f6b28613f2c68e5b","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Inner","path":"e/e.go","start_col":5,"start_line":3}
+N	Class	"demo.e.e.Outer"	{"absolute_path":"<root>/e/e.go","anchor_hash":"ah1:3e7c2debeb287ae975d378609cebb083f02d33b4a5bbd273e1bebdea259e6169","base_types":["Inner"],"decorators":[],"end_line":10,"field_types":["Inner\tInner","name\tstring"],"is_exported":true,"modifiers":[],"name":"Outer","path":"e/e.go","start_col":5,"start_line":7}
+N	Field	"demo.e.e.Outer.Inner"	{"absolute_path":"<root>/e/e.go","is_static":false,"modifiers":[],"name":"Inner","path":"e/e.go","start_col":1,"start_line":8,"type_name":"Inner"}
+N	Field	"demo.e.e.Outer.name"	{"absolute_path":"<root>/e/e.go","is_static":false,"modifiers":[],"name":"name","path":"e/e.go","start_col":1,"start_line":9,"type_name":"string"}
+N	Function	"demo.e.e.Use"	{"absolute_path":"<root>/e/e.go","anchor_hash":"ah1:c96ee5a8f548f6843ee16c4d3d0a5fe6a1a0b9beaffd82876e3bb54c1fab5249","ast_branch_fingerprints":["2e44b42e7cef6da2","6b8d81bf044fe85d"],"ast_fingerprint":"4bf09939e7714b4e","ast_fingerprint_nodes":8,"decorators":[],"end_line":19,"is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":17,"param_types":["Outer"],"path":"e/e.go","positional_params":["o"],"start_col":0,"start_line":17}
+N	Method	"demo.e.e.Inner.Ping"	{"absolute_path":"<root>/e/e.go","anchor_hash":"ah1:9b32b6e5d9cb9f416babd5be608cffe59043b5ba6bce652292d35b3b0303ac2d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Ping","name_start_col":15,"name_start_line":5,"param_types":[],"path":"e/e.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.e.e.Outer.Run"	{"absolute_path":"<root>/e/e.go","anchor_hash":"ah1:002045266e875ca1fbd385952bde88fdcb7615f303874980f367f133ae83fef0","ast_branch_fingerprints":["2e44b42e7cef6da2","990ceaa3d3b8d528","e7c45b8652c7b790"],"ast_fingerprint":"cde245682e4c941f","ast_fingerprint_nodes":16,"decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":15,"name_start_line":12,"param_types":[],"path":"e/e.go","positional_params":[],"start_col":0,"start_line":12}
+N	Module	"demo.e.e"	{"absolute_path":"<root>/e/e.go","flow_covered":true,"go_package":"e","name":"e.go","path":"e/e.go","unresolved_references":[]}
+N	Parameter	"demo.e.e.Use.0"	{"absolute_path":"<root>/e/e.go","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"e/e.go","start_col":9,"start_line":17,"type_name":"Outer"}

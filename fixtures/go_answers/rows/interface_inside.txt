@@ -1,0 +1,24 @@
+# cgr handoff index.txt 3
+definition	demo.i.i.F	{"label":"Function"}
+definition	demo.i.i.Local	{"label":"Interface"}
+definition	demo.i.i.Local.A	{"label":"Method"}
+definition	demo.i.i.Local.B	{"label":"Method"}
+go_interface	demo.i.i.Local	{"embeds":[],"file":"i/i.go","package":"i:i"}
+go_method	demo.i.i.Local.A	{"file":"i/i.go","package":"i:i","params":[],"results":[]}
+go_method	demo.i.i.Local.B	{"file":"i/i.go","package":"i:i","params":["int"],"results":["error"]}
+go_package	demo.i.i	{"clause":"i"}
+module	demo.i.i	{"language":"go","path":"i/i.go"}
+simple_name	A	["demo.i.i.Local.A"]
+simple_name	B	["demo.i.i.Local.B"]
+simple_name	F	["demo.i.i.F"]
+simple_name	Local	["demo.i.i.Local"]
+E	CONTAINS_MODULE	Folder	"<root>/i"	Module	"demo.i.i"	{}
+E	DEFINES	Function	"demo.i.i.F"	Interface	"demo.i.i.Local"	{}
+E	DEFINES	Module	"demo.i.i"	Function	"demo.i.i.F"	{}
+E	DEFINES_METHOD	Interface	"demo.i.i.Local"	Method	"demo.i.i.Local.A"	{}
+E	DEFINES_METHOD	Interface	"demo.i.i.Local"	Method	"demo.i.i.Local.B"	{}
+N	Function	"demo.i.i.F"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:625365c1293c2cdeff169c903d7182aeffa754ad6d35cd3716536eea905e8aa8","ast_branch_fingerprints":["d3294df720b74d63","f5d8671b019ac60e"],"ast_fingerprint":"7eb095ad01078a8c","ast_fingerprint_nodes":17,"decorators":[],"end_line":8,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":3,"param_types":[],"path":"i/i.go","positional_params":[],"start_col":0,"start_line":3}
+N	Interface	"demo.i.i.Local"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:2c55951daf4ce15ee98510ffa57df415eb1ec0b7ce2ccf820d56f8ec7e59aabe","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Local","path":"i/i.go","start_col":6,"start_line":4}
+N	Method	"demo.i.i.Local.A"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:15b01ca414868e3a0cdbcc3f3bd6564db88e136dbe6debab79a09670b4aeb8a3","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"A","name_start_col":2,"name_start_line":5,"param_types":[],"path":"i/i.go","positional_params":[],"start_col":2,"start_line":5}
+N	Method	"demo.i.i.Local.B"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:4242ca1c9cbbc51414e35ec6a3de3315ffb5021808d9cfbfd104e7d7c907d7a1","chain_return_type":"error","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B","name_start_col":2,"name_start_line":6,"param_types":["int"],"path":"i/i.go","positional_params":["_"],"return_type":"error","start_col":2,"start_line":6}
+N	Module	"demo.i.i"	{"absolute_path":"<root>/i/i.go","flow_covered":true,"go_package":"i","name":"i.go","path":"i/i.go","unresolved_references":[]}

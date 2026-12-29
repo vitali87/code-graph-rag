@@ -1,0 +1,36 @@
+# cgr handoff index.txt 3
+definition	demo.main.getUser	{"label":"Function"}
+definition	demo.main.handleInventory	{"label":"Function"}
+definition	demo.main.main	{"label":"Function"}
+go_package	demo.main	{"clause":"main"}
+imports	demo.main	{"gin":"github.com/gin-gonic/gin","http":"net/http"}
+module	demo.main	{"language":"go","path":"main.go"}
+simple_name	getUser	["demo.main.getUser"]
+simple_name	handleInventory	["demo.main.handleInventory"]
+simple_name	main	["demo.main.main"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.getUser"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.handleInventory"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.main"	{}
+E	EXPOSES	Function	"demo.main.getUser"	Resource	"resource::ENDPOINT::demo::GET /users/:id"	{}
+E	EXPOSES	Function	"demo.main.handleInventory"	Resource	"resource::ENDPOINT::demo::ANY /inventory"	{}
+E	EXPOSES	Function	"demo.main.main"	Resource	"resource::ENDPOINT::demo::GET /health"	{}
+E	HAS_PARAMETER	Function	"demo.main.getUser"	Parameter	"demo.main.getUser.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.main.handleInventory"	Parameter	"demo.main.handleInventory.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.main.handleInventory"	Parameter	"demo.main.handleInventory.1"	{"index":1}
+E	IMPORTS	Module	"demo.main"	ExternalModule	"github.com/gin-gonic/gin"	{"alias":"gin","col":1,"end_col":27,"end_line":6,"line":6}
+E	IMPORTS	Module	"demo.main"	ExternalModule	"net/http"	{"alias":"http","col":1,"end_col":11,"end_line":4,"line":4}
+E	REFERENCES	Function	"demo.main.main"	Function	"demo.main.getUser"	{"col":21,"end_col":28,"end_line":17,"line":17,"resolution":"exact"}
+E	REFERENCES	Function	"demo.main.main"	Function	"demo.main.handleInventory"	{"col":31,"end_col":46,"end_line":14,"line":14,"resolution":"exact"}
+N	ExternalModule	"github.com/gin-gonic/gin"	{"name":"com/gin-gonic/gin","path":"github.com/gin-gonic/gin"}
+N	ExternalModule	"net/http"	{"name":"net/http","path":"net/http"}
+N	Function	"demo.main.getUser"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:e4ea83819a1d77c3af74a548e1355c2ea2e3d33a28b0f7b3744027e16b3ef140","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":11,"is_exported":false,"modifiers":["func"],"name":"getUser","name_start_col":5,"name_start_line":11,"param_types":["*gin.Context"],"path":"main.go","positional_params":["c"],"start_col":0,"start_line":11}
+N	Function	"demo.main.handleInventory"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:698b75926cca7d2248dfca2c115dd0e4b0c16639944c59c23655bb4640c0a97c","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":false,"modifiers":["func"],"name":"handleInventory","name_start_col":5,"name_start_line":9,"param_types":["http.ResponseWriter","*http.Request"],"path":"main.go","positional_params":["w","r"],"start_col":0,"start_line":9}
+N	Function	"demo.main.main"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:49ec139e597abe24487e61cf8a64628bca4292fcc6531c75001adcae37b21e03","ast_branch_fingerprints":["02d83244fe7d5320","320b43b1dbd783d2","49c15ff72cf93c0e","71a433dc960e5a11"],"ast_fingerprint":"c383d6343d2aecd4","ast_fingerprint_nodes":36,"decorators":[],"end_line":18,"is_exported":false,"modifiers":["func"],"name":"main","name_start_col":5,"name_start_line":13,"param_types":[],"path":"main.go","positional_params":[],"start_col":0,"start_line":13}
+N	Module	"demo.main"	{"absolute_path":"<root>/main.go","flow_covered":true,"go_package":"main","name":"main.go","path":"main.go","unresolved_references":["Default","GET","HandleFunc"]}
+N	Parameter	"demo.main.getUser.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"c","path":"main.go","start_col":13,"start_line":11,"type_name":"*gin.Context"}
+N	Parameter	"demo.main.handleInventory.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"w","path":"main.go","start_col":21,"start_line":9,"type_name":"http.ResponseWriter"}
+N	Parameter	"demo.main.handleInventory.1"	{"absolute_path":"<root>/main.go","has_default":false,"index":1,"is_variadic":false,"name":"r","path":"main.go","start_col":44,"start_line":9,"type_name":"*http.Request"}
+N	Resource	"resource::ENDPOINT::demo::ANY /inventory"	{"kind":"ENDPOINT","name":"ANY /inventory","project":"demo"}
+N	Resource	"resource::ENDPOINT::demo::GET /health"	{"kind":"ENDPOINT","name":"GET /health","project":"demo"}
+N	Resource	"resource::ENDPOINT::demo::GET /users/:id"	{"kind":"ENDPOINT","name":"GET /users/:id","project":"demo"}

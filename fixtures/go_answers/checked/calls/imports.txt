@@ -1,0 +1,47 @@
+# cgr handoff index.txt 3
+definition	demo.main.main	{"label":"Function"}
+definition	demo.util.u.Client	{"label":"Class"}
+definition	demo.util.u.Client.Do	{"label":"Method"}
+definition	demo.util.u.Helper	{"label":"Function"}
+definition	demo.util.u.New	{"label":"Function"}
+go_method	demo.util.u.Client.Do	{"file":"util/u.go","package":"util:util","params":[],"results":[]}
+go_package	demo.main	{"clause":"main"}
+go_package	demo.util.u	{"clause":"util"}
+go_return_type	demo.util.u.Helper	{"type":"int"}
+go_return_type	demo.util.u.New	{"type":"Client"}
+imports	demo.main	{"fmt":"fmt","u":"demo.util"}
+module	demo.main	{"language":"go","path":"main.go"}
+module	demo.util.u	{"language":"go","path":"util/u.go"}
+simple_name	Client	["demo.util.u.Client"]
+simple_name	Do	["demo.util.u.Client.Do"]
+simple_name	Helper	["demo.util.u.Helper"]
+simple_name	New	["demo.util.u.New"]
+simple_name	main	["demo.main.main"]
+E	CALLS	Function	"demo.main.main"	Function	"demo.util.u.Helper"	{"arg_count":0,"col":15,"end_col":23,"end_line":13,"kwarg_names":[],"line":13,"resolution":"exact"}
+E	CALLS	Function	"demo.main.main"	Function	"demo.util.u.Helper"	{"arg_count":0,"col":3,"end_col":11,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CALLS	Function	"demo.main.main"	Function	"demo.util.u.New"	{"arg_count":0,"col":3,"end_col":8,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CALLS	Function	"demo.main.main"	Function	"demo.util.u.New"	{"arg_count":0,"col":8,"end_col":13,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.main.main"	Method	"demo.util.u.Client.Do"	{"arg_count":0,"col":3,"end_col":7,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CALLS	Function	"demo.main.main"	Method	"demo.util.u.Client.Do"	{"arg_count":0,"col":9,"end_col":13,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.u"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.main"	{}
+E	DEFINES	Module	"demo.util.u"	Class	"demo.util.u.Client"	{}
+E	DEFINES	Module	"demo.util.u"	Function	"demo.util.u.Helper"	{}
+E	DEFINES	Module	"demo.util.u"	Function	"demo.util.u.New"	{}
+E	DEFINES_METHOD	Class	"demo.util.u.Client"	Method	"demo.util.u.Client.Do"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.13.1.debug_print"	{}
+E	IMPORTS	Module	"demo.main"	ExternalModule	"fmt"	{"alias":"fmt","col":1,"end_col":6,"end_line":4,"line":4}
+E	INSTANTIATES	Function	"demo.util.u.New"	Class	"demo.util.u.Client"	{"col":29,"end_col":37,"end_line":7,"line":7,"resolution":"exact"}
+E	RETURNS	Function	"demo.util.u.New"	Class	"demo.util.u.Client"	{"col":12,"end_col":18,"end_line":7,"line":7}
+E	WRITES_TO	Function	"demo.main.main"	Resource	"resource::STDOUT::<dynamic>"	{}
+N	Class	"demo.util.u.Client"	{"absolute_path":"<root>/util/u.go","anchor_hash":"ah1:082e9aaccbe08ffdaed5bef7670f8fd7d532335f4b2801b2553590fb927ec192","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Client","path":"util/u.go","start_col":5,"start_line":5}
+N	CodeSmell	"demo.main.13.1.debug_print"	{"end_line":13,"message":"Leftover debug output: fmt.Print/Printf/Println call","name":"debug_print","path":"main.go","snippet":"fmt.Println(u.Helper())","start_line":13}
+N	ExternalModule	"fmt"	{"name":"fmt","path":"fmt"}
+N	Function	"demo.main.main"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:5986485db055ba169aba90abab1da001c071e431673e7115f7cbf4e78550b411","ast_branch_fingerprints":["1c6cb0f122d08f17","2e44b42e7cef6da2","49c15ff72cf93c0e","518771092742ecd1","8bf7d751515eeb5d"],"ast_fingerprint":"7b85a5b9666aaef6","ast_fingerprint_nodes":45,"decorators":[],"end_line":14,"is_exported":false,"modifiers":["func"],"name":"main","name_start_col":5,"name_start_line":8,"param_types":[],"path":"main.go","positional_params":[],"start_col":0,"start_line":8}
+N	Function	"demo.util.u.Helper"	{"absolute_path":"<root>/util/u.go","anchor_hash":"ah1:968ca67686aa35db01e5af3a15ae5f6bebcfc4fe2e44fade31f7a0b8ab96ef66","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Helper","name_start_col":5,"name_start_line":3,"param_types":[],"path":"util/u.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Function	"demo.util.u.New"	{"absolute_path":"<root>/util/u.go","anchor_hash":"ah1:b777c2385a884fa6834cf2f035302a81ad0fe2074c147349ad857c61d7ce7dbd","ast_branch_fingerprints":["0fc3fc5174a62965","132f70359ce512bc"],"ast_fingerprint":"79c877c43795f875","ast_fingerprint_nodes":8,"chain_return_type":"Client","decorators":[],"end_line":7,"first_return_type":"Client","is_exported":true,"modifiers":["func"],"name":"New","name_start_col":5,"name_start_line":7,"param_types":[],"path":"util/u.go","positional_params":[],"return_type":"*Client","start_col":0,"start_line":7}
+N	Method	"demo.util.u.Client.Do"	{"absolute_path":"<root>/util/u.go","anchor_hash":"ah1:f1951fa01116caf6625f9de4625d02193ead2d4bebb2540f9b4b13ac198340cd","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Do","name_start_col":17,"name_start_line":9,"param_types":[],"path":"util/u.go","positional_params":[],"start_col":0,"start_line":9}
+N	Module	"demo.main"	{"absolute_path":"<root>/main.go","flow_covered":true,"go_package":"main","name":"main.go","path":"main.go","unresolved_references":["Println","demo.util"]}
+N	Module	"demo.util.u"	{"absolute_path":"<root>/util/u.go","flow_covered":true,"go_package":"util","name":"u.go","path":"util/u.go","unresolved_references":[]}
+N	Resource	"resource::STDOUT::<dynamic>"	{"kind":"STDOUT","name":"<dynamic>"}

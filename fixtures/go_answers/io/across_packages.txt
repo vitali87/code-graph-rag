@@ -1,0 +1,32 @@
+# cgr handoff index.txt 3
+definition	demo.p.p.Run	{"label":"Function"}
+definition	demo.q.q.Write	{"label":"Function"}
+go_package	demo.p.p	{"clause":"p"}
+go_package	demo.q.q	{"clause":"q"}
+imports	demo.p.p	{"os":"os","q":"demo.q"}
+imports	demo.q.q	{"os":"os"}
+module	demo.p.p	{"language":"go","path":"p/p.go"}
+module	demo.q.q	{"language":"go","path":"q/q.go"}
+simple_name	Run	["demo.p.p.Run"]
+simple_name	Write	["demo.q.q.Write"]
+E	CALLS	Function	"demo.p.p.Run"	Function	"demo.q.q.Write"	{"arg_count":1,"col":3,"end_col":28,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact","spread_args":true}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.p"	{}
+E	CONTAINS_MODULE	Folder	"<root>/q"	Module	"demo.q.q"	{}
+E	DEFINES	Module	"demo.p.p"	Function	"demo.p.p.Run"	{}
+E	DEFINES	Module	"demo.q.q"	Function	"demo.q.q.Write"	{}
+E	FLOWS_TO	Function	"demo.p.p.Run"	Function	"demo.q.q.Write"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::TOKEN"	Resource	"resource::FILE::token.txt"	{"kind":"resource","scope":"demo.p.p.Run","through":["demo.q.q.Write"]}
+E	HAS_PARAMETER	Function	"demo.q.q.Write"	Parameter	"demo.q.q.Write.0"	{"index":0}
+E	IMPORTS	Module	"demo.p.p"	ExternalModule	"os"	{"alias":"os","col":1,"end_col":5,"end_line":4,"line":4}
+E	IMPORTS	Module	"demo.p.p"	Module	"demo.q.q"	{"alias":"q","col":1,"end_col":18,"end_line":6,"line":6}
+E	IMPORTS	Module	"demo.q.q"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	READS_FROM	Function	"demo.p.p.Run"	Resource	"resource::ENV::TOKEN"	{}
+E	WRITES_TO	Function	"demo.q.q.Write"	Resource	"resource::FILE::token.txt"	{}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Function	"demo.p.p.Run"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:419cd404ea850c1c26e773d8a72b3a43e39d7f2d16ed682dc2daab2fc9cc576b","ast_branch_fingerprints":["1690edda620cfefe","822144cb4d4e4418"],"ast_fingerprint":"4a97db8be39614b3","ast_fingerprint_nodes":14,"decorators":[],"end_line":11,"is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":9,"param_types":[],"path":"p/p.go","positional_params":[],"start_col":0,"start_line":9}
+N	Function	"demo.q.q.Write"	{"absolute_path":"<root>/q/q.go","anchor_hash":"ah1:a2209b6e38020e6c5a340919d6b13da1e98cd3c89d105ff77ec71efb6159e9e9","ast_branch_fingerprints":["31faab18b4f1caa0","77606332685500c3"],"ast_fingerprint":"f41c2d933fc9f1db","ast_fingerprint_nodes":14,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["func"],"name":"Write","name_start_col":5,"name_start_line":5,"param_types":["string"],"path":"q/q.go","positional_params":["v"],"start_col":0,"start_line":5}
+N	Module	"demo.p.p"	{"absolute_path":"<root>/p/p.go","flow_covered":true,"go_package":"p","name":"p.go","path":"p/p.go","unresolved_references":["Getenv"]}
+N	Module	"demo.q.q"	{"absolute_path":"<root>/q/q.go","flow_covered":true,"go_package":"q","name":"q.go","path":"q/q.go","unresolved_references":["WriteFile"]}
+N	Parameter	"demo.q.q.Write.0"	{"absolute_path":"<root>/q/q.go","has_default":false,"index":0,"is_variadic":false,"name":"v","path":"q/q.go","start_col":11,"start_line":5,"type_name":"string"}
+N	Resource	"resource::ENV::TOKEN"	{"kind":"ENV","name":"TOKEN"}
+N	Resource	"resource::FILE::token.txt"	{"kind":"FILE","name":"token.txt"}

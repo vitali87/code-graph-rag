@@ -1,0 +1,90 @@
+# cgr handoff index.txt 3
+definition	demo.api.api.Named	{"label":"Interface"}
+definition	demo.api.api.Named.Name	{"label":"Method"}
+definition	demo.other.other.Fake	{"label":"Class"}
+definition	demo.other.other.Fake.Name	{"label":"Method"}
+definition	demo.other.other.Fake.get	{"label":"Method"}
+definition	demo.store.named.named	{"label":"Class"}
+definition	demo.store.named.named.Name	{"label":"Method"}
+definition	demo.store.named.named.get	{"label":"Method"}
+definition	demo.store.store.Store	{"label":"Interface"}
+definition	demo.store.store.Store.get	{"label":"Method"}
+definition	demo.store.store.mem	{"label":"Class"}
+definition	demo.store.store.mem.get	{"label":"Method"}
+go_implements	demo.store.named.named	{"builds":"<always>","interface":"demo.api.api.Named","source":"guessed"}
+go_implements	demo.store.named.named	{"builds":"<always>","interface":"demo.store.store.Store","source":"guessed"}
+go_implements	demo.store.store.mem	{"builds":"<always>","interface":"demo.store.store.Store","source":"guessed"}
+go_interface	demo.api.api.Named	{"embeds":["store.Store"],"file":"api/api.go","package":"api:api"}
+go_interface	demo.store.store.Store	{"embeds":[],"file":"store/store.go","package":"store:store"}
+go_method	demo.api.api.Named.Name	{"file":"api/api.go","package":"api:api","params":[],"results":["string"]}
+go_method	demo.other.other.Fake.Name	{"file":"other/other.go","package":"other:other","params":[],"results":["string"]}
+go_method	demo.other.other.Fake.get	{"file":"other/other.go","package":"other:other","params":["string"],"results":["string"]}
+go_method	demo.store.named.named.Name	{"file":"store/named.go","package":"store:store","params":[],"results":["string"]}
+go_method	demo.store.named.named.get	{"file":"store/named.go","package":"store:store","params":["string"],"results":["string"]}
+go_method	demo.store.store.Store.get	{"file":"store/store.go","package":"store:store","params":["string"],"results":["string"]}
+go_method	demo.store.store.mem.get	{"file":"store/store.go","package":"store:store","params":["string"],"results":["string"]}
+go_package	demo.api.api	{"clause":"api"}
+go_package	demo.other.other	{"clause":"other"}
+go_package	demo.store.named	{"clause":"store"}
+go_package	demo.store.store	{"clause":"store"}
+imports	demo.api.api	{"store":"demo.store"}
+inherits	demo.api.api.Named	["demo.store.store.Store"]
+module	demo.api.api	{"language":"go","path":"api/api.go"}
+module	demo.other.other	{"language":"go","path":"other/other.go"}
+module	demo.store.named	{"language":"go","path":"store/named.go"}
+module	demo.store.store	{"language":"go","path":"store/store.go"}
+simple_name	Fake	["demo.other.other.Fake"]
+simple_name	Name	["demo.api.api.Named.Name","demo.other.other.Fake.Name","demo.store.named.named.Name"]
+simple_name	Named	["demo.api.api.Named"]
+simple_name	Store	["demo.store.store.Store"]
+simple_name	get	["demo.other.other.Fake.get","demo.store.named.named.get","demo.store.store.Store.get","demo.store.store.mem.get"]
+simple_name	mem	["demo.store.store.mem"]
+simple_name	named	["demo.store.named.named"]
+E	CONTAINS_MODULE	Folder	"<root>/api"	Module	"demo.api.api"	{}
+E	CONTAINS_MODULE	Folder	"<root>/other"	Module	"demo.other.other"	{}
+E	CONTAINS_MODULE	Folder	"<root>/store"	Module	"demo.store.named"	{}
+E	CONTAINS_MODULE	Folder	"<root>/store"	Module	"demo.store.store"	{}
+E	DEFINES	Module	"demo.api.api"	Interface	"demo.api.api.Named"	{}
+E	DEFINES	Module	"demo.other.other"	Class	"demo.other.other.Fake"	{}
+E	DEFINES	Module	"demo.store.named"	Class	"demo.store.named.named"	{}
+E	DEFINES	Module	"demo.store.store"	Class	"demo.store.store.mem"	{}
+E	DEFINES	Module	"demo.store.store"	Interface	"demo.store.store.Store"	{}
+E	DEFINES_METHOD	Class	"demo.other.other.Fake"	Method	"demo.other.other.Fake.Name"	{}
+E	DEFINES_METHOD	Class	"demo.other.other.Fake"	Method	"demo.other.other.Fake.get"	{}
+E	DEFINES_METHOD	Class	"demo.store.named.named"	Method	"demo.store.named.named.Name"	{}
+E	DEFINES_METHOD	Class	"demo.store.named.named"	Method	"demo.store.named.named.get"	{}
+E	DEFINES_METHOD	Class	"demo.store.store.mem"	Method	"demo.store.store.mem.get"	{}
+E	DEFINES_METHOD	Interface	"demo.api.api.Named"	Method	"demo.api.api.Named.Name"	{}
+E	DEFINES_METHOD	Interface	"demo.store.store.Store"	Method	"demo.store.store.Store.get"	{}
+E	HAS_PARAMETER	Method	"demo.other.other.Fake.get"	Parameter	"demo.other.other.Fake.get.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.store.named.named.get"	Parameter	"demo.store.named.named.get.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.store.store.Store.get"	Parameter	"demo.store.store.Store.get.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.store.store.mem.get"	Parameter	"demo.store.store.mem.get.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.store.named.named"	Interface	"demo.api.api.Named"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.store.named.named"	Interface	"demo.store.store.Store"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.store.store.mem"	Interface	"demo.store.store.Store"	{"resolution":"heuristic"}
+E	IMPORTS	Module	"demo.api.api"	Module	"demo.store.store"	{"alias":"store","col":7,"end_col":28,"end_line":3,"line":3}
+E	INHERITS	Interface	"demo.api.api.Named"	Interface	"demo.store.store.Store"	{"base_index":0}
+E	OVERRIDES	Method	"demo.store.named.named.Name"	Method	"demo.api.api.Named.Name"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.store.named.named.get"	Method	"demo.store.store.Store.get"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.store.store.mem.get"	Method	"demo.store.store.Store.get"	{"resolution":"heuristic"}
+N	Class	"demo.other.other.Fake"	{"absolute_path":"<root>/other/other.go","anchor_hash":"ah1:09f43df03bd9d7121121bed1459818896aa9035fb0bc559602b984eeb834238f","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Fake","path":"other/other.go","start_col":5,"start_line":3}
+N	Class	"demo.store.named.named"	{"absolute_path":"<root>/store/named.go","anchor_hash":"ah1:d90f8fab5ae5dce38f49c7ae884a393a345825b11d6d35bd5ab7a3647de1d0c8","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"named","path":"store/named.go","start_col":5,"start_line":3}
+N	Class	"demo.store.store.mem"	{"absolute_path":"<root>/store/store.go","anchor_hash":"ah1:b4b144e7e175444399af12a47d44edade9b2eb1bff3a8191f5f5b068a80b05a9","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"mem","path":"store/store.go","start_col":5,"start_line":7}
+N	Interface	"demo.api.api.Named"	{"absolute_path":"<root>/api/api.go","anchor_hash":"ah1:fedbc098d43f8e0c2d2fec7da04980030ee173516a5e5ed2fd69ffe9f0f144ef","decorators":[],"embeds":["store.Store"],"end_line":8,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Named","path":"api/api.go","start_col":5,"start_line":5}
+N	Interface	"demo.store.store.Store"	{"absolute_path":"<root>/store/store.go","anchor_hash":"ah1:91506b3b0cf5b1eab43db69b4891784603007b8354e31917919ac414fd251cf0","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Store","path":"store/store.go","start_col":5,"start_line":3}
+N	Method	"demo.api.api.Named.Name"	{"absolute_path":"<root>/api/api.go","anchor_hash":"ah1:6e53bf91b6af4d5907e17937ede34fbfcaa8339e3ad0914ac0a36c8dc5fb36ec","chain_return_type":"string","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Name","name_start_col":1,"name_start_line":7,"param_types":[],"path":"api/api.go","positional_params":[],"return_type":"string","start_col":1,"start_line":7}
+N	Method	"demo.other.other.Fake.Name"	{"absolute_path":"<root>/other/other.go","anchor_hash":"ah1:2c7f5e7fcd76da208cfb7d45a1b1ceb87ea6886d5004c050f7e41af5d6aaf7c9","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Name","name_start_col":14,"name_start_line":6,"param_types":[],"path":"other/other.go","positional_params":[],"return_type":"string","start_col":0,"start_line":6}
+N	Method	"demo.other.other.Fake.get"	{"absolute_path":"<root>/other/other.go","anchor_hash":"ah1:c2edbe671fcd72ac89e4853b672b5922164b5141c6156045145c0d7dd4184739","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"get","name_start_col":14,"name_start_line":5,"param_types":["string"],"path":"other/other.go","positional_params":["key"],"return_type":"string","start_col":0,"start_line":5}
+N	Method	"demo.store.named.named.Name"	{"absolute_path":"<root>/store/named.go","anchor_hash":"ah1:9f8c6169b8b63bb33798f3099256b2826e6465d10cc2b7e99536350a212b0613","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Name","name_start_col":15,"name_start_line":6,"param_types":[],"path":"store/named.go","positional_params":[],"return_type":"string","start_col":0,"start_line":6}
+N	Method	"demo.store.named.named.get"	{"absolute_path":"<root>/store/named.go","anchor_hash":"ah1:f70da075cccf53187db3f5dd24f4c5d958ec6018db830f336771d1bd307edf46","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"get","name_start_col":15,"name_start_line":5,"param_types":["string"],"path":"store/named.go","positional_params":["key"],"return_type":"string","start_col":0,"start_line":5}
+N	Method	"demo.store.store.Store.get"	{"absolute_path":"<root>/store/store.go","anchor_hash":"ah1:038c8869d34b27d2c409f4b4155bc53d2a27626d184290c0536beea5969c0fe7","chain_return_type":"string","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"get","name_start_col":1,"name_start_line":4,"param_types":["string"],"path":"store/store.go","positional_params":["key"],"return_type":"string","start_col":1,"start_line":4}
+N	Method	"demo.store.store.mem.get"	{"absolute_path":"<root>/store/store.go","anchor_hash":"ah1:212aeb8fa664a3e863fb0f667a09c813dc1d8a23890a4e3a4049d35b991c1ef6","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"get","name_start_col":13,"name_start_line":9,"param_types":["string"],"path":"store/store.go","positional_params":["key"],"return_type":"string","start_col":0,"start_line":9}
+N	Module	"demo.api.api"	{"absolute_path":"<root>/api/api.go","flow_covered":true,"go_package":"api","name":"api.go","path":"api/api.go","unresolved_references":[]}
+N	Module	"demo.other.other"	{"absolute_path":"<root>/other/other.go","flow_covered":true,"go_package":"other","name":"other.go","path":"other/other.go","unresolved_references":[]}
+N	Module	"demo.store.named"	{"absolute_path":"<root>/store/named.go","flow_covered":true,"go_package":"store","name":"named.go","path":"store/named.go","unresolved_references":[]}
+N	Module	"demo.store.store"	{"absolute_path":"<root>/store/store.go","flow_covered":true,"go_package":"store","name":"store.go","path":"store/store.go","unresolved_references":[]}
+N	Parameter	"demo.other.other.Fake.get.0"	{"absolute_path":"<root>/other/other.go","has_default":false,"index":0,"is_variadic":false,"name":"key","path":"other/other.go","start_col":18,"start_line":5,"type_name":"string"}
+N	Parameter	"demo.store.named.named.get.0"	{"absolute_path":"<root>/store/named.go","has_default":false,"index":0,"is_variadic":false,"name":"key","path":"store/named.go","start_col":19,"start_line":5,"type_name":"string"}
+N	Parameter	"demo.store.store.Store.get.0"	{"absolute_path":"<root>/store/store.go","has_default":false,"index":0,"is_variadic":false,"name":"key","path":"store/store.go","start_col":5,"start_line":4,"type_name":"string"}
+N	Parameter	"demo.store.store.mem.get.0"	{"absolute_path":"<root>/store/store.go","has_default":false,"index":0,"is_variadic":false,"name":"key","path":"store/store.go","start_col":17,"start_line":9,"type_name":"string"}

@@ -1,0 +1,36 @@
+# cgr handoff index.txt 3
+definition	demo.i.i._	{"label":"Function"}
+definition	demo.i.i._@13	{"label":"Function"}
+definition	demo.i.i._@15	{"label":"Class"}
+definition	demo.i.i.f	{"label":"Function"}
+definition	demo.i.i.f@17	{"label":"Function"}
+definition	demo.i.i.init	{"label":"Function"}
+definition	demo.i.i.init@9	{"label":"Function"}
+go_package	demo.i.i	{"clause":"i"}
+imports	demo.i.i	{"embed":"embed"}
+module	demo.i.i	{"language":"go","path":"i/i.go"}
+simple_name	_	["demo.i.i._","demo.i.i._@13","demo.i.i._@15"]
+simple_name	_@13	["demo.i.i._@13"]
+simple_name	_@15	["demo.i.i._@15"]
+simple_name	f	["demo.i.i.f","demo.i.i.f@17"]
+simple_name	f@17	["demo.i.i.f@17"]
+simple_name	init	["demo.i.i.init","demo.i.i.init@9"]
+simple_name	init@9	["demo.i.i.init@9"]
+E	CONTAINS_MODULE	Folder	"<root>/i"	Module	"demo.i.i"	{}
+E	DEFINES	Module	"demo.i.i"	Class	"demo.i.i._@15"	{}
+E	DEFINES	Module	"demo.i.i"	Function	"demo.i.i._"	{}
+E	DEFINES	Module	"demo.i.i"	Function	"demo.i.i._@13"	{}
+E	DEFINES	Module	"demo.i.i"	Function	"demo.i.i.f"	{}
+E	DEFINES	Module	"demo.i.i"	Function	"demo.i.i.f@17"	{}
+E	DEFINES	Module	"demo.i.i"	Function	"demo.i.i.init"	{}
+E	DEFINES	Module	"demo.i.i"	Function	"demo.i.i.init@9"	{}
+E	IMPORTS	Module	"demo.i.i"	ExternalModule	"embed"	{"alias":"embed","col":7,"end_col":16,"end_line":3,"line":3}
+N	Class	"demo.i.i._@15"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:a8021e6e49d0cf5010d32da19a8a58417c9d28de50c0989276a1bd657d4e7d51","decorators":[],"end_line":15,"is_exported":false,"modifiers":[],"name":"_","path":"i/i.go","start_col":5,"start_line":15}
+N	ExternalModule	"embed"	{"name":"embed","path":"embed"}
+N	Function	"demo.i.i._"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:a2737d122f8f34d35216b36f307808b5366c129fa84e26c5e58c8d8f74bc2f7f","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":11,"is_exported":false,"modifiers":["func"],"name":"_","name_start_col":5,"name_start_line":11,"param_types":[],"path":"i/i.go","positional_params":[],"start_col":0,"start_line":11}
+N	Function	"demo.i.i._@13"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:a2737d122f8f34d35216b36f307808b5366c129fa84e26c5e58c8d8f74bc2f7f","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":13,"is_exported":false,"modifiers":["func"],"name":"_","name_start_col":5,"name_start_line":13,"param_types":[],"path":"i/i.go","positional_params":[],"start_col":0,"start_line":13}
+N	Function	"demo.i.i.f"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:3b2a02f3b1f47e4db98de931c664c449a82eaba30f308b8c80e6d8b7f62a2dde","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":17,"is_exported":false,"modifiers":["func"],"name":"f","name_start_col":5,"name_start_line":17,"param_types":[],"path":"i/i.go","positional_params":[],"start_col":0,"start_line":17}
+N	Function	"demo.i.i.f@17"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:3b2a02f3b1f47e4db98de931c664c449a82eaba30f308b8c80e6d8b7f62a2dde","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":17,"is_exported":false,"modifiers":["func"],"name":"f","name_start_col":18,"name_start_line":17,"param_types":[],"path":"i/i.go","positional_params":[],"start_col":13,"start_line":17}
+N	Function	"demo.i.i.init"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:6cfc902c830650e5c9c4ad4e1292bdc50ac1c482c537327a3c864f0c1130445a","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":["func"],"name":"init","name_start_col":5,"name_start_line":7,"param_types":[],"path":"i/i.go","positional_params":[],"start_col":0,"start_line":7}
+N	Function	"demo.i.i.init@9"	{"absolute_path":"<root>/i/i.go","anchor_hash":"ah1:6cfc902c830650e5c9c4ad4e1292bdc50ac1c482c537327a3c864f0c1130445a","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":false,"modifiers":["func"],"name":"init","name_start_col":5,"name_start_line":9,"param_types":[],"path":"i/i.go","positional_params":[],"start_col":0,"start_line":9}
+N	Module	"demo.i.i"	{"absolute_path":"<root>/i/i.go","flow_covered":true,"go_package":"i","name":"i.go","path":"i/i.go","unresolved_references":[]}

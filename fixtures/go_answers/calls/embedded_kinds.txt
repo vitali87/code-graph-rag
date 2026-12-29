@@ -1,0 +1,256 @@
+# cgr handoff index.txt 3
+definition	demo.b.b.Inner	{"label":"Class"}
+definition	demo.b.b.Inner.Make	{"label":"Method"}
+definition	demo.b.b.Result	{"label":"Class"}
+definition	demo.b.b.Result.Run	{"label":"Method"}
+definition	demo.p.p.Alias	{"label":"Type"}
+definition	demo.p.p.Base	{"label":"Interface"}
+definition	demo.p.p.Base.Ping	{"label":"Method"}
+definition	demo.p.p.Far	{"label":"Type"}
+definition	demo.p.p.Inner	{"label":"Class"}
+definition	demo.p.p.Inner.Ping	{"label":"Method"}
+definition	demo.p.p.Knot	{"label":"Type"}
+definition	demo.p.p.Mid	{"label":"Interface"}
+definition	demo.p.p.Outer	{"label":"Class"}
+definition	demo.p.p.OverAlias	{"label":"Class"}
+definition	demo.p.p.OverBoth	{"label":"Class"}
+definition	demo.p.p.OverFar	{"label":"Class"}
+definition	demo.p.p.OverInterface	{"label":"Class"}
+definition	demo.p.p.OverKnot	{"label":"Class"}
+definition	demo.p.p.OverTwice	{"label":"Class"}
+definition	demo.p.p.Result	{"label":"Class"}
+definition	demo.p.p.Result.Run	{"label":"Method"}
+definition	demo.p.p.Tie	{"label":"Type"}
+definition	demo.p.p.Twice	{"label":"Type"}
+definition	demo.p.p_test.Inner	{"label":"Class"}
+definition	demo.p.p_test.Inner.Ping	{"label":"Method"}
+definition	demo.p.p_test.Inner.Self	{"label":"Method"}
+definition	demo.p.p_test.Outer	{"label":"Class"}
+definition	demo.p.p_test.inTest	{"label":"Function"}
+definition	demo.p.use.direct	{"label":"Function"}
+definition	demo.p.use.far	{"label":"Function"}
+definition	demo.p.use.overAlias	{"label":"Function"}
+definition	demo.p.use.overBoth	{"label":"Function"}
+definition	demo.p.use.overInterface	{"label":"Function"}
+definition	demo.p.use.overKnot	{"label":"Function"}
+definition	demo.p.use.overTwice	{"label":"Function"}
+definition	demo.p.use.promoted	{"label":"Function"}
+go_implements	demo.p.p.Inner	{"builds":"<always>","interface":"demo.p.p.Base","source":"guessed"}
+go_implements	demo.p.p.Inner	{"builds":"<always>","interface":"demo.p.p.Mid","source":"guessed"}
+go_implements	demo.p.p_test.Inner	{"builds":"<always>","interface":"demo.p.p.Base","source":"guessed"}
+go_implements	demo.p.p_test.Inner	{"builds":"<always>","interface":"demo.p.p.Mid","source":"guessed"}
+go_interface	demo.p.p.Base	{"embeds":[],"file":"p/p.go","package":"p:p"}
+go_interface	demo.p.p.Mid	{"embeds":["Base"],"file":"p/p.go","package":"p:p"}
+go_method	demo.b.b.Inner.Make	{"file":"b/b.go","package":"b:b","params":[],"results":["*Result"]}
+go_method	demo.b.b.Result.Run	{"file":"b/b.go","package":"b:b","params":[],"results":[]}
+go_method	demo.p.p.Base.Ping	{"file":"p/p.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.p.Inner.Ping	{"file":"p/p.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.p.Result.Run	{"file":"p/p.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.p_test.Inner.Ping	{"file":"p/p_test.go","package":"p:p_test","params":[],"results":[]}
+go_method	demo.p.p_test.Inner.Self	{"file":"p/p_test.go","package":"p:p_test","params":[],"results":["*Inner"]}
+go_package	demo.b.b	{"clause":"b"}
+go_package	demo.p.p	{"clause":"p"}
+go_package	demo.p.p_test	{"clause":"p_test"}
+go_package	demo.p.use	{"clause":"p"}
+imports	demo.p.p	{"b":"demo.b"}
+imports	demo.p.use	{"b":"demo.b"}
+inherits	demo.p.p.Mid	["demo.p.p.Base"]
+module	demo.b.b	{"language":"go","path":"b/b.go"}
+module	demo.p.p	{"language":"go","path":"p/p.go"}
+module	demo.p.p_test	{"language":"go","path":"p/p_test.go"}
+module	demo.p.use	{"language":"go","path":"p/use.go"}
+simple_name	Alias	["demo.p.p.Alias"]
+simple_name	Base	["demo.p.p.Base"]
+simple_name	Far	["demo.p.p.Far"]
+simple_name	Inner	["demo.b.b.Inner","demo.p.p.Inner","demo.p.p_test.Inner"]
+simple_name	Knot	["demo.p.p.Knot"]
+simple_name	Make	["demo.b.b.Inner.Make"]
+simple_name	Mid	["demo.p.p.Mid"]
+simple_name	Outer	["demo.p.p.Outer","demo.p.p_test.Outer"]
+simple_name	OverAlias	["demo.p.p.OverAlias"]
+simple_name	OverBoth	["demo.p.p.OverBoth"]
+simple_name	OverFar	["demo.p.p.OverFar"]
+simple_name	OverInterface	["demo.p.p.OverInterface"]
+simple_name	OverKnot	["demo.p.p.OverKnot"]
+simple_name	OverTwice	["demo.p.p.OverTwice"]
+simple_name	Ping	["demo.p.p.Base.Ping","demo.p.p.Inner.Ping","demo.p.p_test.Inner.Ping"]
+simple_name	Result	["demo.b.b.Result","demo.p.p.Result"]
+simple_name	Run	["demo.b.b.Result.Run","demo.p.p.Result.Run"]
+simple_name	Self	["demo.p.p_test.Inner.Self"]
+simple_name	Tie	["demo.p.p.Tie"]
+simple_name	Twice	["demo.p.p.Twice"]
+simple_name	direct	["demo.p.use.direct"]
+simple_name	far	["demo.p.use.far"]
+simple_name	inTest	["demo.p.p_test.inTest"]
+simple_name	overAlias	["demo.p.use.overAlias"]
+simple_name	overBoth	["demo.p.use.overBoth"]
+simple_name	overInterface	["demo.p.use.overInterface"]
+simple_name	overKnot	["demo.p.use.overKnot"]
+simple_name	overTwice	["demo.p.use.overTwice"]
+simple_name	promoted	["demo.p.use.promoted"]
+E	ACCEPTS	Function	"demo.p.p_test.inTest"	Class	"demo.p.p_test.Outer"	{"col":14,"end_col":19,"end_line":10,"line":10}
+E	ACCEPTS	Function	"demo.p.use.direct"	Class	"demo.b.b.Inner"	{"col":14,"end_col":21,"end_line":21,"line":21}
+E	ACCEPTS	Function	"demo.p.use.far"	Class	"demo.p.p.OverFar"	{"col":11,"end_col":18,"end_line":16,"line":16}
+E	ACCEPTS	Function	"demo.p.use.overAlias"	Class	"demo.p.p.OverAlias"	{"col":17,"end_col":26,"end_line":6,"line":6}
+E	ACCEPTS	Function	"demo.p.use.overBoth"	Class	"demo.p.p.OverBoth"	{"col":16,"end_col":24,"end_line":8,"line":8}
+E	ACCEPTS	Function	"demo.p.use.overInterface"	Class	"demo.p.p.OverInterface"	{"col":21,"end_col":34,"end_line":5,"line":5}
+E	ACCEPTS	Function	"demo.p.use.overKnot"	Class	"demo.p.p.OverKnot"	{"col":16,"end_col":24,"end_line":9,"line":9}
+E	ACCEPTS	Function	"demo.p.use.overTwice"	Class	"demo.p.p.OverTwice"	{"col":17,"end_col":26,"end_line":7,"line":7}
+E	CALLS	Function	"demo.p.p_test.inTest"	Method	"demo.p.p_test.Inner.Ping"	{"arg_count":0,"col":3,"end_col":9,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CALLS	Function	"demo.p.p_test.inTest"	Method	"demo.p.p_test.Inner.Ping"	{"arg_count":0,"col":3,"end_col":9,"end_line":13,"kwarg_names":[],"line":13,"resolution":"exact"}
+E	CALLS	Function	"demo.p.p_test.inTest"	Method	"demo.p.p_test.Inner.Self"	{"arg_count":0,"col":8,"end_col":14,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CALLS	Function	"demo.p.use.direct"	Method	"demo.b.b.Inner.Make"	{"arg_count":0,"col":8,"end_col":14,"end_line":22,"kwarg_names":[],"line":22,"resolution":"exact"}
+E	CALLS	Function	"demo.p.use.direct"	Method	"demo.b.b.Result.Run"	{"arg_count":0,"col":3,"end_col":8,"end_line":23,"kwarg_names":[],"line":23,"resolution":"exact"}
+E	CALLS	Function	"demo.p.use.far"	Method	"demo.b.b.Inner.Make"	{"arg_count":0,"col":8,"end_col":14,"end_line":17,"kwarg_names":[],"line":17,"resolution":"exact"}
+E	CALLS	Function	"demo.p.use.far"	Method	"demo.b.b.Result.Run"	{"arg_count":0,"col":3,"end_col":8,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact"}
+E	CALLS	Function	"demo.p.use.overAlias"	Method	"demo.p.p.Inner.Ping"	{"arg_count":0,"col":40,"end_col":46,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.p.use.overInterface"	Method	"demo.p.p.Base.Ping"	{"arg_count":0,"col":40,"end_col":46,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.p.use.overInterface"	Method	"demo.p.p.Inner.Ping"	{"arg_count":0,"col":40,"end_col":46,"end_line":5,"heuristic_kind":"dispatch","kwarg_names":[],"line":5,"resolution":"heuristic"}
+E	CALLS	Function	"demo.p.use.overInterface"	Method	"demo.p.p_test.Inner.Ping"	{"arg_count":0,"col":40,"end_col":46,"end_line":5,"heuristic_kind":"dispatch","kwarg_names":[],"line":5,"resolution":"heuristic"}
+E	CALLS	Function	"demo.p.use.overTwice"	Method	"demo.p.p.Inner.Ping"	{"arg_count":0,"col":40,"end_col":46,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.p.use.promoted"	Method	"demo.b.b.Inner.Make"	{"arg_count":0,"col":8,"end_col":14,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CALLS	Function	"demo.p.use.promoted"	Method	"demo.b.b.Result.Run"	{"arg_count":0,"col":3,"end_col":8,"end_line":13,"kwarg_names":[],"line":13,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.p"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.p_test"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.use"	{}
+E	DEFINES	Module	"demo.b.b"	Class	"demo.b.b.Inner"	{}
+E	DEFINES	Module	"demo.b.b"	Class	"demo.b.b.Result"	{}
+E	DEFINES	Module	"demo.p.p"	Class	"demo.p.p.Inner"	{}
+E	DEFINES	Module	"demo.p.p"	Class	"demo.p.p.Outer"	{}
+E	DEFINES	Module	"demo.p.p"	Class	"demo.p.p.OverAlias"	{}
+E	DEFINES	Module	"demo.p.p"	Class	"demo.p.p.OverBoth"	{}
+E	DEFINES	Module	"demo.p.p"	Class	"demo.p.p.OverFar"	{}
+E	DEFINES	Module	"demo.p.p"	Class	"demo.p.p.OverInterface"	{}
+E	DEFINES	Module	"demo.p.p"	Class	"demo.p.p.OverKnot"	{}
+E	DEFINES	Module	"demo.p.p"	Class	"demo.p.p.OverTwice"	{}
+E	DEFINES	Module	"demo.p.p"	Class	"demo.p.p.Result"	{}
+E	DEFINES	Module	"demo.p.p"	Interface	"demo.p.p.Base"	{}
+E	DEFINES	Module	"demo.p.p"	Interface	"demo.p.p.Mid"	{}
+E	DEFINES	Module	"demo.p.p"	Type	"demo.p.p.Alias"	{}
+E	DEFINES	Module	"demo.p.p"	Type	"demo.p.p.Far"	{}
+E	DEFINES	Module	"demo.p.p"	Type	"demo.p.p.Knot"	{}
+E	DEFINES	Module	"demo.p.p"	Type	"demo.p.p.Tie"	{}
+E	DEFINES	Module	"demo.p.p"	Type	"demo.p.p.Twice"	{}
+E	DEFINES	Module	"demo.p.p_test"	Class	"demo.p.p_test.Inner"	{}
+E	DEFINES	Module	"demo.p.p_test"	Class	"demo.p.p_test.Outer"	{}
+E	DEFINES	Module	"demo.p.p_test"	Function	"demo.p.p_test.inTest"	{}
+E	DEFINES	Module	"demo.p.use"	Function	"demo.p.use.direct"	{}
+E	DEFINES	Module	"demo.p.use"	Function	"demo.p.use.far"	{}
+E	DEFINES	Module	"demo.p.use"	Function	"demo.p.use.overAlias"	{}
+E	DEFINES	Module	"demo.p.use"	Function	"demo.p.use.overBoth"	{}
+E	DEFINES	Module	"demo.p.use"	Function	"demo.p.use.overInterface"	{}
+E	DEFINES	Module	"demo.p.use"	Function	"demo.p.use.overKnot"	{}
+E	DEFINES	Module	"demo.p.use"	Function	"demo.p.use.overTwice"	{}
+E	DEFINES	Module	"demo.p.use"	Function	"demo.p.use.promoted"	{}
+E	DEFINES_METHOD	Class	"demo.b.b.Inner"	Method	"demo.b.b.Inner.Make"	{}
+E	DEFINES_METHOD	Class	"demo.b.b.Result"	Method	"demo.b.b.Result.Run"	{}
+E	DEFINES_METHOD	Class	"demo.p.p.Inner"	Method	"demo.p.p.Inner.Ping"	{}
+E	DEFINES_METHOD	Class	"demo.p.p.Result"	Method	"demo.p.p.Result.Run"	{}
+E	DEFINES_METHOD	Class	"demo.p.p_test.Inner"	Method	"demo.p.p_test.Inner.Ping"	{}
+E	DEFINES_METHOD	Class	"demo.p.p_test.Inner"	Method	"demo.p.p_test.Inner.Self"	{}
+E	DEFINES_METHOD	Interface	"demo.p.p.Base"	Method	"demo.p.p.Base.Ping"	{}
+E	HAS_FIELD	Class	"demo.p.p.Outer"	Field	"demo.p.p.Outer.Inner"	{}
+E	HAS_FIELD	Class	"demo.p.p.OverAlias"	Field	"demo.p.p.OverAlias.Alias"	{}
+E	HAS_FIELD	Class	"demo.p.p.OverBoth"	Field	"demo.p.p.OverBoth.Inner"	{}
+E	HAS_FIELD	Class	"demo.p.p.OverBoth"	Field	"demo.p.p.OverBoth.Mid"	{}
+E	HAS_FIELD	Class	"demo.p.p.OverFar"	Field	"demo.p.p.OverFar.Far"	{}
+E	HAS_FIELD	Class	"demo.p.p.OverInterface"	Field	"demo.p.p.OverInterface.Mid"	{}
+E	HAS_FIELD	Class	"demo.p.p.OverKnot"	Field	"demo.p.p.OverKnot.Knot"	{}
+E	HAS_FIELD	Class	"demo.p.p.OverTwice"	Field	"demo.p.p.OverTwice.Twice"	{}
+E	HAS_FIELD	Class	"demo.p.p_test.Outer"	Field	"demo.p.p_test.Outer.Inner"	{}
+E	HAS_PARAMETER	Function	"demo.p.p_test.inTest"	Parameter	"demo.p.p_test.inTest.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.use.direct"	Parameter	"demo.p.use.direct.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.use.far"	Parameter	"demo.p.use.far.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.use.overAlias"	Parameter	"demo.p.use.overAlias.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.use.overBoth"	Parameter	"demo.p.use.overBoth.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.use.overInterface"	Parameter	"demo.p.use.overInterface.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.use.overKnot"	Parameter	"demo.p.use.overKnot.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.use.overTwice"	Parameter	"demo.p.use.overTwice.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.use.promoted"	Parameter	"demo.p.use.promoted.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.p.p.Inner"	Interface	"demo.p.p.Base"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.p.Inner"	Interface	"demo.p.p.Mid"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.p_test.Inner"	Interface	"demo.p.p.Base"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.p_test.Inner"	Interface	"demo.p.p.Mid"	{"resolution":"heuristic"}
+E	IMPORTS	Module	"demo.p.p"	Module	"demo.b.b"	{"alias":"b","col":7,"end_col":27,"end_line":3,"line":3}
+E	IMPORTS	Module	"demo.p.use"	Module	"demo.b.b"	{"alias":"b","col":7,"end_col":27,"end_line":3,"line":3}
+E	INHERITS	Interface	"demo.p.p.Mid"	Interface	"demo.p.p.Base"	{"base_index":0}
+E	OF_TYPE	Field	"demo.p.p.Outer.Inner"	Class	"demo.b.b.Inner"	{}
+E	OF_TYPE	Field	"demo.p.p.OverAlias.Alias"	Type	"demo.p.p.Alias"	{}
+E	OF_TYPE	Field	"demo.p.p.OverBoth.Inner"	Class	"demo.p.p.Inner"	{}
+E	OF_TYPE	Field	"demo.p.p.OverBoth.Mid"	Interface	"demo.p.p.Mid"	{}
+E	OF_TYPE	Field	"demo.p.p.OverFar.Far"	Type	"demo.p.p.Far"	{}
+E	OF_TYPE	Field	"demo.p.p.OverInterface.Mid"	Interface	"demo.p.p.Mid"	{}
+E	OF_TYPE	Field	"demo.p.p.OverKnot.Knot"	Type	"demo.p.p.Knot"	{}
+E	OF_TYPE	Field	"demo.p.p.OverTwice.Twice"	Type	"demo.p.p.Twice"	{}
+E	OF_TYPE	Field	"demo.p.p_test.Outer.Inner"	Class	"demo.p.p_test.Inner"	{}
+E	OF_TYPE	Parameter	"demo.p.p_test.inTest.0"	Class	"demo.p.p_test.Outer"	{}
+E	OF_TYPE	Parameter	"demo.p.use.direct.0"	Class	"demo.b.b.Inner"	{}
+E	OF_TYPE	Parameter	"demo.p.use.far.0"	Class	"demo.p.p.OverFar"	{}
+E	OF_TYPE	Parameter	"demo.p.use.overAlias.0"	Class	"demo.p.p.OverAlias"	{}
+E	OF_TYPE	Parameter	"demo.p.use.overBoth.0"	Class	"demo.p.p.OverBoth"	{}
+E	OF_TYPE	Parameter	"demo.p.use.overInterface.0"	Class	"demo.p.p.OverInterface"	{}
+E	OF_TYPE	Parameter	"demo.p.use.overKnot.0"	Class	"demo.p.p.OverKnot"	{}
+E	OF_TYPE	Parameter	"demo.p.use.overTwice.0"	Class	"demo.p.p.OverTwice"	{}
+E	OVERRIDES	Method	"demo.p.p.Inner.Ping"	Method	"demo.p.p.Base.Ping"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.p.p_test.Inner.Ping"	Method	"demo.p.p.Base.Ping"	{"resolution":"heuristic"}
+E	RETURNS	Method	"demo.b.b.Inner.Make"	Class	"demo.b.b.Result"	{"col":21,"end_col":27,"end_line":9,"line":9}
+E	RETURNS	Method	"demo.p.p_test.Inner.Self"	Class	"demo.p.p_test.Inner"	{"col":21,"end_col":26,"end_line":6,"line":6}
+N	Class	"demo.b.b.Inner"	{"absolute_path":"<root>/b/b.go","anchor_hash":"ah1:b3067d2e88ebe3127d377ac62c43e2483a0031f01756eb90f6b28613f2c68e5b","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Inner","path":"b/b.go","start_col":5,"start_line":7}
+N	Class	"demo.b.b.Result"	{"absolute_path":"<root>/b/b.go","anchor_hash":"ah1:741abd2db9255ea671f616a2ecf469a6188f6efa7b1b8eb29bbc170865201e3f","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Result","path":"b/b.go","start_col":5,"start_line":3}
+N	Class	"demo.p.p.Inner"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:b3067d2e88ebe3127d377ac62c43e2483a0031f01756eb90f6b28613f2c68e5b","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Inner","path":"p/p.go","start_col":5,"start_line":7}
+N	Class	"demo.p.p.Outer"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:50d7e4f6da99eb9b6cef706ce0619c45c871e5089f3d89c59d373b3d59dbd062","base_types":["b.Inner"],"decorators":[],"end_line":29,"field_types":["Inner\tb.Inner"],"is_exported":true,"modifiers":[],"name":"Outer","path":"p/p.go","start_col":5,"start_line":29}
+N	Class	"demo.p.p.OverAlias"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:1bfe40b4563ea21a2dd5be9fc977309f19ca9445c6861052d6206e4cba28775f","base_types":["Alias"],"decorators":[],"end_line":21,"field_types":["Alias\tAlias"],"is_exported":true,"modifiers":[],"name":"OverAlias","path":"p/p.go","start_col":5,"start_line":21}
+N	Class	"demo.p.p.OverBoth"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:38610589216d28e21ef17e90d138312f5665c421e4b2409e19ecfb57177b402d","base_types":["Mid","Inner"],"decorators":[],"end_line":26,"field_types":["Inner\tInner","Mid\tMid"],"is_exported":true,"modifiers":[],"name":"OverBoth","path":"p/p.go","start_col":5,"start_line":23}
+N	Class	"demo.p.p.OverFar"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:d746191b80f975263f47ebeca65e6df04462a149264d3e4369e9f9f58b8c96c4","base_types":["Far"],"decorators":[],"end_line":27,"field_types":["Far\tFar"],"is_exported":true,"modifiers":[],"name":"OverFar","path":"p/p.go","start_col":5,"start_line":27}
+N	Class	"demo.p.p.OverInterface"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:5402410b2fa77c2a53f41abf1e5113d0fd83d9af74c6f341ac3ecd2f5d15d7c5","base_types":["Mid"],"decorators":[],"end_line":20,"field_types":["Mid\tMid"],"is_exported":true,"modifiers":[],"name":"OverInterface","path":"p/p.go","start_col":5,"start_line":20}
+N	Class	"demo.p.p.OverKnot"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:0725802ceed5bed0734af6dce255566f1392a79702f86bfcd18f60e59a0c4c49","base_types":["Knot"],"decorators":[],"end_line":28,"field_types":["Knot\tKnot"],"is_exported":true,"modifiers":[],"name":"OverKnot","path":"p/p.go","start_col":5,"start_line":28}
+N	Class	"demo.p.p.OverTwice"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:bfa866b1b3db5eacbd822153465fb67f1ee73aaa923edb00ad6d8dbc571f5e4b","base_types":["Twice"],"decorators":[],"end_line":22,"field_types":["Twice\tTwice"],"is_exported":true,"modifiers":[],"name":"OverTwice","path":"p/p.go","start_col":5,"start_line":22}
+N	Class	"demo.p.p.Result"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:741abd2db9255ea671f616a2ecf469a6188f6efa7b1b8eb29bbc170865201e3f","decorators":[],"end_line":16,"is_exported":true,"modifiers":[],"name":"Result","path":"p/p.go","start_col":5,"start_line":16}
+N	Class	"demo.p.p_test.Inner"	{"absolute_path":"<root>/p/p_test.go","anchor_hash":"ah1:b3067d2e88ebe3127d377ac62c43e2483a0031f01756eb90f6b28613f2c68e5b","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Inner","path":"p/p_test.go","start_col":5,"start_line":3}
+N	Class	"demo.p.p_test.Outer"	{"absolute_path":"<root>/p/p_test.go","anchor_hash":"ah1:50555af8b317a800c62b50de54c9a0b442cac99adf48cad21b8ee2cef133173c","base_types":["Inner"],"decorators":[],"end_line":8,"field_types":["Inner\tInner"],"is_exported":true,"modifiers":[],"name":"Outer","path":"p/p_test.go","start_col":5,"start_line":8}
+N	Field	"demo.p.p.Outer.Inner"	{"absolute_path":"<root>/p/p.go","is_static":false,"modifiers":[],"name":"Inner","path":"p/p.go","start_col":19,"start_line":29,"type_name":"b.Inner"}
+N	Field	"demo.p.p.OverAlias.Alias"	{"absolute_path":"<root>/p/p.go","is_static":false,"modifiers":[],"name":"Alias","path":"p/p.go","start_col":23,"start_line":21,"type_name":"Alias"}
+N	Field	"demo.p.p.OverBoth.Inner"	{"absolute_path":"<root>/p/p.go","is_static":false,"modifiers":[],"name":"Inner","path":"p/p.go","start_col":1,"start_line":25,"type_name":"Inner"}
+N	Field	"demo.p.p.OverBoth.Mid"	{"absolute_path":"<root>/p/p.go","is_static":false,"modifiers":[],"name":"Mid","path":"p/p.go","start_col":1,"start_line":24,"type_name":"Mid"}
+N	Field	"demo.p.p.OverFar.Far"	{"absolute_path":"<root>/p/p.go","is_static":false,"modifiers":[],"name":"Far","path":"p/p.go","start_col":21,"start_line":27,"type_name":"Far"}
+N	Field	"demo.p.p.OverInterface.Mid"	{"absolute_path":"<root>/p/p.go","is_static":false,"modifiers":[],"name":"Mid","path":"p/p.go","start_col":27,"start_line":20,"type_name":"Mid"}
+N	Field	"demo.p.p.OverKnot.Knot"	{"absolute_path":"<root>/p/p.go","is_static":false,"modifiers":[],"name":"Knot","path":"p/p.go","start_col":22,"start_line":28,"type_name":"Knot"}
+N	Field	"demo.p.p.OverTwice.Twice"	{"absolute_path":"<root>/p/p.go","is_static":false,"modifiers":[],"name":"Twice","path":"p/p.go","start_col":24,"start_line":22,"type_name":"Twice"}
+N	Field	"demo.p.p_test.Outer.Inner"	{"absolute_path":"<root>/p/p_test.go","is_static":false,"modifiers":[],"name":"Inner","path":"p/p_test.go","start_col":19,"start_line":8,"type_name":"Inner"}
+N	Function	"demo.p.p_test.inTest"	{"absolute_path":"<root>/p/p_test.go","anchor_hash":"ah1:9de7e3005c81e27f5fd3e9572a60b10136d314b5a1e54c19cfc8168082c7cb01","ast_branch_fingerprints":["2e44b42e7cef6da2","49c15ff72cf93c0e","b087afe68d5ec08c"],"ast_fingerprint":"6cd1d17f91f86ab7","ast_fingerprint_nodes":24,"decorators":[],"end_line":14,"is_exported":false,"modifiers":["func"],"name":"inTest","name_start_col":5,"name_start_line":10,"param_types":["Outer"],"path":"p/p_test.go","positional_params":["o"],"start_col":0,"start_line":10}
+N	Function	"demo.p.use.direct"	{"absolute_path":"<root>/p/use.go","anchor_hash":"ah1:400c4e81ad99dc1301543cc892b486c21dfa3f5ceec69c2b933096fbcf4a8940","ast_branch_fingerprints":["056839f73f55b3ae","2e44b42e7cef6da2","49c15ff72cf93c0e"],"ast_fingerprint":"096e1ef001453d6e","ast_fingerprint_nodes":18,"decorators":[],"end_line":24,"is_exported":false,"modifiers":["func"],"name":"direct","name_start_col":5,"name_start_line":21,"param_types":["b.Inner"],"path":"p/use.go","positional_params":["i"],"start_col":0,"start_line":21}
+N	Function	"demo.p.use.far"	{"absolute_path":"<root>/p/use.go","anchor_hash":"ah1:047e63de4ef2f225b9b10b4631bc84e8a8b0db64e237ba068bbb254843dd114a","ast_branch_fingerprints":["056839f73f55b3ae","2e44b42e7cef6da2","49c15ff72cf93c0e"],"ast_fingerprint":"096e1ef001453d6e","ast_fingerprint_nodes":18,"decorators":[],"end_line":19,"is_exported":false,"modifiers":["func"],"name":"far","name_start_col":5,"name_start_line":16,"param_types":["OverFar"],"path":"p/use.go","positional_params":["o"],"start_col":0,"start_line":16}
+N	Function	"demo.p.use.overAlias"	{"absolute_path":"<root>/p/use.go","anchor_hash":"ah1:017fa9f0edd20f31a609908e8c37ea17348089638377fc9e40b1d14e58d46872","ast_branch_fingerprints":["2e44b42e7cef6da2","6b8d81bf044fe85d"],"ast_fingerprint":"4bf09939e7714b4e","ast_fingerprint_nodes":8,"decorators":[],"end_line":6,"is_exported":false,"modifiers":["func"],"name":"overAlias","name_start_col":5,"name_start_line":6,"param_types":["OverAlias"],"path":"p/use.go","positional_params":["o"],"start_col":0,"start_line":6}
+N	Function	"demo.p.use.overBoth"	{"absolute_path":"<root>/p/use.go","anchor_hash":"ah1:0d2280e1322d7abab795fc1d61db8df9107bcaf82645281afb179921aeae9294","ast_branch_fingerprints":["2e44b42e7cef6da2","6b8d81bf044fe85d"],"ast_fingerprint":"4bf09939e7714b4e","ast_fingerprint_nodes":8,"decorators":[],"end_line":8,"is_exported":false,"modifiers":["func"],"name":"overBoth","name_start_col":5,"name_start_line":8,"param_types":["OverBoth"],"path":"p/use.go","positional_params":["o"],"start_col":0,"start_line":8}
+N	Function	"demo.p.use.overInterface"	{"absolute_path":"<root>/p/use.go","anchor_hash":"ah1:c0cd9738851c9b23f5a1ddfe2740f642433ade150e0972a8a64b5629ca33a82a","ast_branch_fingerprints":["2e44b42e7cef6da2","6b8d81bf044fe85d"],"ast_fingerprint":"4bf09939e7714b4e","ast_fingerprint_nodes":8,"decorators":[],"end_line":5,"is_exported":false,"modifiers":["func"],"name":"overInterface","name_start_col":5,"name_start_line":5,"param_types":["OverInterface"],"path":"p/use.go","positional_params":["o"],"start_col":0,"start_line":5}
+N	Function	"demo.p.use.overKnot"	{"absolute_path":"<root>/p/use.go","anchor_hash":"ah1:9e58a2502a5f85db2d12e04e39a12c46be22df756dbdac8075556c72fa8dd6e8","ast_branch_fingerprints":["2e44b42e7cef6da2","6b8d81bf044fe85d"],"ast_fingerprint":"4bf09939e7714b4e","ast_fingerprint_nodes":8,"decorators":[],"end_line":9,"is_exported":false,"modifiers":["func"],"name":"overKnot","name_start_col":5,"name_start_line":9,"param_types":["OverKnot"],"path":"p/use.go","positional_params":["o"],"start_col":0,"start_line":9}
+N	Function	"demo.p.use.overTwice"	{"absolute_path":"<root>/p/use.go","anchor_hash":"ah1:3219ba589bcb54ba05ca979e45b219b183df5df47831aeca0cc15c9d9f5d2a5c","ast_branch_fingerprints":["2e44b42e7cef6da2","6b8d81bf044fe85d"],"ast_fingerprint":"4bf09939e7714b4e","ast_fingerprint_nodes":8,"decorators":[],"end_line":7,"is_exported":false,"modifiers":["func"],"name":"overTwice","name_start_col":5,"name_start_line":7,"param_types":["OverTwice"],"path":"p/use.go","positional_params":["o"],"start_col":0,"start_line":7}
+N	Function	"demo.p.use.promoted"	{"absolute_path":"<root>/p/use.go","anchor_hash":"ah1:f0cf3d412e345919b9aaffc68d45a5ebcb1d605d2678e78d9cc2b041afe19ef1","ast_branch_fingerprints":["056839f73f55b3ae","2e44b42e7cef6da2","49c15ff72cf93c0e"],"ast_fingerprint":"096e1ef001453d6e","ast_fingerprint_nodes":18,"decorators":[],"end_line":14,"is_exported":false,"modifiers":["func"],"name":"promoted","name_start_col":5,"name_start_line":11,"param_types":["Outer"],"path":"p/use.go","positional_params":["o"],"start_col":0,"start_line":11}
+N	Interface	"demo.p.p.Base"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:b2d062e9b8a5087ed8899ebceba673cee0d8ad6fa9420c0bb44e6375f4cc1171","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Base","path":"p/p.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.p.Mid"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:ff34e4b756a7d09559fe80e9ad5195047a3c3e512c4709c8af2e8893ea3f0a2d","decorators":[],"embeds":["Base"],"end_line":6,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Mid","path":"p/p.go","start_col":5,"start_line":6}
+N	Method	"demo.b.b.Inner.Make"	{"absolute_path":"<root>/b/b.go","anchor_hash":"ah1:5f7dfc877a4068efeaf8c33d02a92f2744575d1fd9a669755fce51dcc98081cc","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"Result","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Make","name_start_col":13,"name_start_line":9,"param_types":[],"path":"b/b.go","positional_params":[],"return_type":"*Result","start_col":0,"start_line":9}
+N	Method	"demo.b.b.Result.Run"	{"absolute_path":"<root>/b/b.go","anchor_hash":"ah1:cf522438a1ad3ab8fd943667a39a7fa758d71652f511b3a986c19dcecf7ed597","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":15,"name_start_line":5,"param_types":[],"path":"b/b.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.p.p.Base.Ping"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:245262460f2ea01f70de0db94a1df4446c9079875147afa2a517ab96e02ab21e","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Ping","name_start_col":21,"name_start_line":5,"param_types":[],"path":"p/p.go","positional_params":[],"start_col":21,"start_line":5}
+N	Method	"demo.p.p.Inner.Ping"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:383c8039f33565411f6650e9d7d1bb46e4fad734c26564d10f973635364a2232","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Ping","name_start_col":13,"name_start_line":9,"param_types":[],"path":"p/p.go","positional_params":[],"start_col":0,"start_line":9}
+N	Method	"demo.p.p.Result.Run"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:cf522438a1ad3ab8fd943667a39a7fa758d71652f511b3a986c19dcecf7ed597","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":18,"is_exported":true,"modifiers":[],"name":"Run","name_start_col":15,"name_start_line":18,"param_types":[],"path":"p/p.go","positional_params":[],"start_col":0,"start_line":18}
+N	Method	"demo.p.p_test.Inner.Ping"	{"absolute_path":"<root>/p/p_test.go","anchor_hash":"ah1:383c8039f33565411f6650e9d7d1bb46e4fad734c26564d10f973635364a2232","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Ping","name_start_col":13,"name_start_line":5,"param_types":[],"path":"p/p_test.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.p.p_test.Inner.Self"	{"absolute_path":"<root>/p/p_test.go","anchor_hash":"ah1:47afe75b6f1faffbd3ec7a6b61575aafc39f86240d29ac27dba01ad87b678fca","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"Inner","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Self","name_start_col":13,"name_start_line":6,"param_types":[],"path":"p/p_test.go","positional_params":[],"return_type":"*Inner","start_col":0,"start_line":6}
+N	Module	"demo.b.b"	{"absolute_path":"<root>/b/b.go","flow_covered":true,"go_package":"b","name":"b.go","path":"b/b.go","unresolved_references":[]}
+N	Module	"demo.p.p"	{"absolute_path":"<root>/p/p.go","flow_covered":true,"go_package":"p","name":"p.go","path":"p/p.go","unresolved_references":[]}
+N	Module	"demo.p.p_test"	{"absolute_path":"<root>/p/p_test.go","flow_covered":true,"go_package":"p_test","name":"p_test.go","path":"p/p_test.go","unresolved_references":[]}
+N	Module	"demo.p.use"	{"absolute_path":"<root>/p/use.go","flow_covered":true,"go_package":"p","name":"use.go","path":"p/use.go","unresolved_references":["Ping"]}
+N	Parameter	"demo.p.p_test.inTest.0"	{"absolute_path":"<root>/p/p_test.go","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"p/p_test.go","start_col":12,"start_line":10,"type_name":"Outer"}
+N	Parameter	"demo.p.use.direct.0"	{"absolute_path":"<root>/p/use.go","has_default":false,"index":0,"is_variadic":false,"name":"i","path":"p/use.go","start_col":12,"start_line":21,"type_name":"b.Inner"}
+N	Parameter	"demo.p.use.far.0"	{"absolute_path":"<root>/p/use.go","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"p/use.go","start_col":9,"start_line":16,"type_name":"OverFar"}
+N	Parameter	"demo.p.use.overAlias.0"	{"absolute_path":"<root>/p/use.go","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"p/use.go","start_col":15,"start_line":6,"type_name":"OverAlias"}
+N	Parameter	"demo.p.use.overBoth.0"	{"absolute_path":"<root>/p/use.go","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"p/use.go","start_col":14,"start_line":8,"type_name":"OverBoth"}
+N	Parameter	"demo.p.use.overInterface.0"	{"absolute_path":"<root>/p/use.go","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"p/use.go","start_col":19,"start_line":5,"type_name":"OverInterface"}
+N	Parameter	"demo.p.use.overKnot.0"	{"absolute_path":"<root>/p/use.go","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"p/use.go","start_col":14,"start_line":9,"type_name":"OverKnot"}
+N	Parameter	"demo.p.use.overTwice.0"	{"absolute_path":"<root>/p/use.go","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"p/use.go","start_col":15,"start_line":7,"type_name":"OverTwice"}
+N	Parameter	"demo.p.use.promoted.0"	{"absolute_path":"<root>/p/use.go","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"p/use.go","start_col":14,"start_line":11,"type_name":"Outer"}
+N	Type	"demo.p.p.Alias"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:86482da63c1dba48f7d7f7d140a0460bcb9a4a68bb7fb15d0a791547e14dae51","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Alias","path":"p/p.go","start_col":5,"start_line":11}
+N	Type	"demo.p.p.Far"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:7b7c6f027db0707f7807f585bafb0e5be09069f8ee7b12452f8f42ca9b2bf5b3","decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Far","path":"p/p.go","start_col":5,"start_line":13}
+N	Type	"demo.p.p.Knot"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:55119e03d1180923665e77f3aecd7c53124be6c664a0afb91b43dae30344bb10","decorators":[],"end_line":14,"is_exported":true,"modifiers":[],"name":"Knot","path":"p/p.go","start_col":5,"start_line":14}
+N	Type	"demo.p.p.Tie"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:c8a46606c09e284f398d83f8ee7cef14770d5ec6c99dfb07f1dc72e2dfa1d958","decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"Tie","path":"p/p.go","start_col":5,"start_line":15}
+N	Type	"demo.p.p.Twice"	{"absolute_path":"<root>/p/p.go","anchor_hash":"ah1:bc79d2f0ce9d4b2776f29479f2e535e5f03afea6ba2c7db6e1c4a3df68b1412b","decorators":[],"end_line":12,"is_exported":true,"modifiers":[],"name":"Twice","path":"p/p.go","start_col":5,"start_line":12}

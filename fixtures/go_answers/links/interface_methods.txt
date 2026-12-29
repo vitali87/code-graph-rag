@@ -1,0 +1,115 @@
+# cgr handoff index.txt 3
+definition	demo.p.a_linux.G	{"label":"Interface"}
+definition	demo.p.a_linux.G.N	{"label":"Method"}
+definition	demo.p.a_other.G	{"label":"Interface"}
+definition	demo.p.a_other.G.N	{"label":"Method"}
+definition	demo.p.h.H	{"label":"Interface"}
+definition	demo.p.h.H.N	{"label":"Method"}
+definition	demo.p.i.A	{"label":"Interface"}
+definition	demo.p.i.A.M	{"label":"Method"}
+definition	demo.p.i.B	{"label":"Interface"}
+definition	demo.p.i.B.M	{"label":"Method"}
+definition	demo.p.i.C	{"label":"Interface"}
+definition	demo.p.i.C.M	{"label":"Method"}
+definition	demo.p.i.D	{"label":"Interface"}
+definition	demo.p.i.D.M	{"label":"Method"}
+definition	demo.p.i.E	{"label":"Interface"}
+definition	demo.p.i.E.M	{"label":"Method"}
+definition	demo.p.i.F	{"label":"Interface"}
+go_build	p/a_linux.go	{"constraint":"linux"}
+go_build	p/a_other.go	{"constraint":"!linux"}
+go_interface	demo.p.a_linux.G	{"embeds":[],"file":"p/a_linux.go","package":"p:p"}
+go_interface	demo.p.a_other.G	{"embeds":[],"file":"p/a_other.go","package":"p:p"}
+go_interface	demo.p.h.H	{"embeds":["G"],"file":"p/h.go","package":"p:p"}
+go_interface	demo.p.i.A	{"embeds":[],"file":"p/i.go","package":"p:p"}
+go_interface	demo.p.i.B	{"embeds":["A"],"file":"p/i.go","package":"p:p"}
+go_interface	demo.p.i.C	{"embeds":["A"],"file":"p/i.go","package":"p:p"}
+go_interface	demo.p.i.D	{"embeds":["B","C"],"file":"p/i.go","package":"p:p"}
+go_interface	demo.p.i.E	{"embeds":[],"file":"p/i.go","package":"p:p"}
+go_interface	demo.p.i.F	{"embeds":["E","B"],"file":"p/i.go","package":"p:p"}
+go_method	demo.p.a_linux.G.N	{"file":"p/a_linux.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.a_other.G.N	{"file":"p/a_other.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.h.H.N	{"file":"p/h.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.i.A.M	{"file":"p/i.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.i.B.M	{"file":"p/i.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.i.C.M	{"file":"p/i.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.i.D.M	{"file":"p/i.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.i.E.M	{"file":"p/i.go","package":"p:p","params":[],"results":[]}
+go_package	demo.p.a_linux	{"clause":"p"}
+go_package	demo.p.a_other	{"clause":"p"}
+go_package	demo.p.h	{"clause":"p"}
+go_package	demo.p.i	{"clause":"p"}
+inherits	demo.p.h.H	["demo.p.a_linux.G"]
+inherits	demo.p.i.B	["demo.p.i.A"]
+inherits	demo.p.i.C	["demo.p.i.A"]
+inherits	demo.p.i.D	["demo.p.i.B","demo.p.i.C"]
+inherits	demo.p.i.F	["demo.p.i.E","demo.p.i.B"]
+module	demo.p.a_linux	{"language":"go","path":"p/a_linux.go"}
+module	demo.p.a_other	{"language":"go","path":"p/a_other.go"}
+module	demo.p.h	{"language":"go","path":"p/h.go"}
+module	demo.p.i	{"language":"go","path":"p/i.go"}
+simple_name	A	["demo.p.i.A"]
+simple_name	B	["demo.p.i.B"]
+simple_name	C	["demo.p.i.C"]
+simple_name	D	["demo.p.i.D"]
+simple_name	E	["demo.p.i.E"]
+simple_name	F	["demo.p.i.F"]
+simple_name	G	["demo.p.a_linux.G","demo.p.a_other.G"]
+simple_name	H	["demo.p.h.H"]
+simple_name	M	["demo.p.i.A.M","demo.p.i.B.M","demo.p.i.C.M","demo.p.i.D.M","demo.p.i.E.M"]
+simple_name	N	["demo.p.a_linux.G.N","demo.p.a_other.G.N","demo.p.h.H.N"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a_other"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.h"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.i"	{}
+E	DEFINES	Module	"demo.p.a_linux"	Interface	"demo.p.a_linux.G"	{}
+E	DEFINES	Module	"demo.p.a_other"	Interface	"demo.p.a_other.G"	{}
+E	DEFINES	Module	"demo.p.h"	Interface	"demo.p.h.H"	{}
+E	DEFINES	Module	"demo.p.i"	Interface	"demo.p.i.A"	{}
+E	DEFINES	Module	"demo.p.i"	Interface	"demo.p.i.B"	{}
+E	DEFINES	Module	"demo.p.i"	Interface	"demo.p.i.C"	{}
+E	DEFINES	Module	"demo.p.i"	Interface	"demo.p.i.D"	{}
+E	DEFINES	Module	"demo.p.i"	Interface	"demo.p.i.E"	{}
+E	DEFINES	Module	"demo.p.i"	Interface	"demo.p.i.F"	{}
+E	DEFINES_METHOD	Interface	"demo.p.a_linux.G"	Method	"demo.p.a_linux.G.N"	{}
+E	DEFINES_METHOD	Interface	"demo.p.a_other.G"	Method	"demo.p.a_other.G.N"	{}
+E	DEFINES_METHOD	Interface	"demo.p.h.H"	Method	"demo.p.h.H.N"	{}
+E	DEFINES_METHOD	Interface	"demo.p.i.A"	Method	"demo.p.i.A.M"	{}
+E	DEFINES_METHOD	Interface	"demo.p.i.B"	Method	"demo.p.i.B.M"	{}
+E	DEFINES_METHOD	Interface	"demo.p.i.C"	Method	"demo.p.i.C.M"	{}
+E	DEFINES_METHOD	Interface	"demo.p.i.D"	Method	"demo.p.i.D.M"	{}
+E	DEFINES_METHOD	Interface	"demo.p.i.E"	Method	"demo.p.i.E.M"	{}
+E	INHERITS	Interface	"demo.p.h.H"	Interface	"demo.p.a_linux.G"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.i.B"	Interface	"demo.p.i.A"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.i.C"	Interface	"demo.p.i.A"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.i.D"	Interface	"demo.p.i.B"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.i.D"	Interface	"demo.p.i.C"	{"base_index":1}
+E	INHERITS	Interface	"demo.p.i.F"	Interface	"demo.p.i.B"	{"base_index":1}
+E	INHERITS	Interface	"demo.p.i.F"	Interface	"demo.p.i.E"	{"base_index":0}
+E	OVERRIDES	Method	"demo.p.h.H.N"	Method	"demo.p.a_linux.G.N"	{}
+E	OVERRIDES	Method	"demo.p.h.H.N"	Method	"demo.p.a_other.G.N"	{}
+E	OVERRIDES	Method	"demo.p.i.B.M"	Method	"demo.p.i.A.M"	{}
+E	OVERRIDES	Method	"demo.p.i.C.M"	Method	"demo.p.i.A.M"	{}
+E	OVERRIDES	Method	"demo.p.i.D.M"	Method	"demo.p.i.B.M"	{}
+E	OVERRIDES	Method	"demo.p.i.E.M"	Method	"demo.p.i.B.M"	{}
+N	Interface	"demo.p.a_linux.G"	{"absolute_path":"<root>/p/a_linux.go","anchor_hash":"ah1:f98503d12e65135ea35ea682b05ff95458f5b3b63928fb8b74341b5d667f7149","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"G","path":"p/a_linux.go","start_col":5,"start_line":3}
+N	Interface	"demo.p.a_other.G"	{"absolute_path":"<root>/p/a_other.go","anchor_hash":"ah1:f98503d12e65135ea35ea682b05ff95458f5b3b63928fb8b74341b5d667f7149","decorators":[],"embeds":[],"end_line":7,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"G","path":"p/a_other.go","start_col":5,"start_line":5}
+N	Interface	"demo.p.h.H"	{"absolute_path":"<root>/p/h.go","anchor_hash":"ah1:51443a39e2d6f394ec850b6691bfbb280938b867b883db94849c9cac01cc83b2","decorators":[],"embeds":["G"],"end_line":6,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"H","path":"p/h.go","start_col":5,"start_line":3}
+N	Interface	"demo.p.i.A"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:17426d6695a5e5c2f8853c5b3deee0e4e9a83fa977896d08e1f79ed5de2faa36","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"A","path":"p/i.go","start_col":5,"start_line":3}
+N	Interface	"demo.p.i.B"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:8a4814e3da706f3662003e0cda246331317a52e79529bcba4f7505a4a66e71d6","decorators":[],"embeds":["A"],"end_line":10,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"B","path":"p/i.go","start_col":5,"start_line":7}
+N	Interface	"demo.p.i.C"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:16ef7eb42366a440d862190439f1e0c237f1d79f61980eccd140d7fbe5a1903a","decorators":[],"embeds":["A"],"end_line":15,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"C","path":"p/i.go","start_col":5,"start_line":12}
+N	Interface	"demo.p.i.D"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:84bc2f1a1c145b581d46da8eb0f4226ca7fcdcf6613c1cf79a4a966f0e198a91","decorators":[],"embeds":["B","C"],"end_line":21,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"D","path":"p/i.go","start_col":5,"start_line":17}
+N	Interface	"demo.p.i.E"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:48df91eb1b531d4096079856a5f7d8b3565620d10d96525e7a20265e00ab7c75","decorators":[],"embeds":[],"end_line":25,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"E","path":"p/i.go","start_col":5,"start_line":23}
+N	Interface	"demo.p.i.F"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:02379eefaa75e9380d1d44fee33bdd2383442b1c99391ce10d8d5a64da6575d9","decorators":[],"embeds":["E","B"],"end_line":30,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"F","path":"p/i.go","start_col":5,"start_line":27}
+N	Method	"demo.p.a_linux.G.N"	{"absolute_path":"<root>/p/a_linux.go","anchor_hash":"ah1:e0d4fc5b9591566f30a88f4a60416775ac42edb395125de8a63278a352c837a6","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"N","name_start_col":1,"name_start_line":4,"param_types":[],"path":"p/a_linux.go","positional_params":[],"start_col":1,"start_line":4}
+N	Method	"demo.p.a_other.G.N"	{"absolute_path":"<root>/p/a_other.go","anchor_hash":"ah1:e0d4fc5b9591566f30a88f4a60416775ac42edb395125de8a63278a352c837a6","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"N","name_start_col":1,"name_start_line":6,"param_types":[],"path":"p/a_other.go","positional_params":[],"start_col":1,"start_line":6}
+N	Method	"demo.p.h.H.N"	{"absolute_path":"<root>/p/h.go","anchor_hash":"ah1:e0d4fc5b9591566f30a88f4a60416775ac42edb395125de8a63278a352c837a6","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"N","name_start_col":1,"name_start_line":5,"param_types":[],"path":"p/h.go","positional_params":[],"start_col":1,"start_line":5}
+N	Method	"demo.p.i.A.M"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:efca18a1ee74cea6d3b7f9c4637639d123e575e04d7c14ce53b67b97cc5ab1f4","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":4,"param_types":[],"path":"p/i.go","positional_params":[],"start_col":1,"start_line":4}
+N	Method	"demo.p.i.B.M"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:efca18a1ee74cea6d3b7f9c4637639d123e575e04d7c14ce53b67b97cc5ab1f4","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":9,"param_types":[],"path":"p/i.go","positional_params":[],"start_col":1,"start_line":9}
+N	Method	"demo.p.i.C.M"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:efca18a1ee74cea6d3b7f9c4637639d123e575e04d7c14ce53b67b97cc5ab1f4","decorators":[],"end_line":14,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":14,"param_types":[],"path":"p/i.go","positional_params":[],"start_col":1,"start_line":14}
+N	Method	"demo.p.i.D.M"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:efca18a1ee74cea6d3b7f9c4637639d123e575e04d7c14ce53b67b97cc5ab1f4","decorators":[],"end_line":20,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":20,"param_types":[],"path":"p/i.go","positional_params":[],"start_col":1,"start_line":20}
+N	Method	"demo.p.i.E.M"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:efca18a1ee74cea6d3b7f9c4637639d123e575e04d7c14ce53b67b97cc5ab1f4","decorators":[],"end_line":24,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":24,"param_types":[],"path":"p/i.go","positional_params":[],"start_col":1,"start_line":24}
+N	Module	"demo.p.a_linux"	{"absolute_path":"<root>/p/a_linux.go","flow_covered":true,"go_package":"p","name":"a_linux.go","path":"p/a_linux.go","unresolved_references":[]}
+N	Module	"demo.p.a_other"	{"absolute_path":"<root>/p/a_other.go","flow_covered":true,"go_package":"p","name":"a_other.go","path":"p/a_other.go","unresolved_references":[]}
+N	Module	"demo.p.h"	{"absolute_path":"<root>/p/h.go","flow_covered":true,"go_package":"p","name":"h.go","path":"p/h.go","unresolved_references":[]}
+N	Module	"demo.p.i"	{"absolute_path":"<root>/p/i.go","flow_covered":true,"go_package":"p","name":"i.go","path":"p/i.go","unresolved_references":[]}

@@ -1,0 +1,35 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util.Failure	{"label":"Class"}
+definition	demo.Core.Util.Failure.Code	{"label":"Method"}
+definition	demo.Core.Util.Failure.Error	{"label":"Method"}
+definition	demo.Core.Util.Fault	{"label":"Interface"}
+definition	demo.Core.Util.Fault.Code	{"label":"Method"}
+definition	demo.Core.Util.error	{"label":"Class"}
+go_interface	demo.Core.Util.Fault	{"embeds":["error"],"file":"Core/Util.go","package":"Core:util"}
+go_method	demo.Core.Util.Failure.Code	{"file":"Core/Util.go","package":"Core:util","params":[],"results":["int"]}
+go_method	demo.Core.Util.Failure.Error	{"file":"Core/Util.go","package":"Core:util","params":[],"results":["string"]}
+go_method	demo.Core.Util.Fault.Code	{"file":"Core/Util.go","package":"Core:util","params":[],"results":["int"]}
+go_package	demo.Core.Util	{"clause":"util"}
+module	demo.Core	{"language":"c_sharp","path":"Core.cs"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+simple_name	Code	["demo.Core.Util.Failure.Code","demo.Core.Util.Fault.Code"]
+simple_name	Error	["demo.Core.Util.Failure.Error"]
+simple_name	Failure	["demo.Core.Util.Failure"]
+simple_name	Fault	["demo.Core.Util.Fault"]
+simple_name	error	["demo.Core.Util.error"]
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Class	"demo.Core.Util.error"	{}
+E	DEFINES	Module	"demo.Core.Util"	Class	"demo.Core.Util.Failure"	{}
+E	DEFINES	Module	"demo.Core.Util"	Interface	"demo.Core.Util.Fault"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util.Failure"	Method	"demo.Core.Util.Failure.Code"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util.Failure"	Method	"demo.Core.Util.Failure.Error"	{}
+E	DEFINES_METHOD	Interface	"demo.Core.Util.Fault"	Method	"demo.Core.Util.Fault.Code"	{}
+N	Class	"demo.Core.Util.Failure"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:709e7b5d0533d0fd0a9d19d5f5cf9818cf515c1fb1a7cd0375b1e2e462bf95ab","decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"Failure","path":"Core/Util.go","start_col":5,"start_line":8}
+N	Class	"demo.Core.Util.error"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:d234ca797b7cc43f694739a730fe0cc949b75ea41ad4d900c6f0e8e9f77d1feb","decorators":[],"end_line":2,"is_exported":true,"modifiers":["public"],"name":"error","namespace":"Util","path":"Core.cs","start_col":4,"start_line":2}
+N	Interface	"demo.Core.Util.Fault"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:114d3a89c1c542151d5d6e21c2037e3975703a8916ef8f0b5f9951ece3912507","decorators":[],"embeds":["error"],"end_line":6,"implementers_unknown":"embeds","is_exported":true,"modifiers":[],"name":"Fault","path":"Core/Util.go","start_col":5,"start_line":3}
+N	Method	"demo.Core.Util.Failure.Code"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:30ce2ba1b1b684368480c3953b491b4b13a5f8c6ef6cab9175045528cec41f48","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Code","name_start_col":15,"name_start_line":11,"param_types":[],"path":"Core/Util.go","positional_params":[],"return_type":"int","start_col":0,"start_line":11}
+N	Method	"demo.Core.Util.Failure.Error"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:513a343cc1b8ff340055f7136d73c301b7dc797b6c0c80c66b86b91f793d825c","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"Error","name_start_col":15,"name_start_line":10,"param_types":[],"path":"Core/Util.go","positional_params":[],"return_type":"string","start_col":0,"start_line":10}
+N	Method	"demo.Core.Util.Fault.Code"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:eb13daa2bf152f5a8759a5aae8bb9beeb773e963d2fb3a329697dd01c41f5c15","chain_return_type":"int","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Code","name_start_col":1,"name_start_line":5,"param_types":[],"path":"Core/Util.go","positional_params":[],"return_type":"int","start_col":1,"start_line":5}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.cs","flow_covered":true,"name":"Core.cs","path":"Core.cs","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":[]}

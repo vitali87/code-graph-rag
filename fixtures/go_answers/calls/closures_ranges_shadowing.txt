@@ -1,0 +1,47 @@
+# cgr handoff index.txt 3
+definition	demo.r.r.Circle	{"label":"Class"}
+definition	demo.r.r.Circle.Area	{"label":"Method"}
+definition	demo.r.r.Square	{"label":"Class"}
+definition	demo.r.r.Square.Area	{"label":"Method"}
+definition	demo.r.r.Total	{"label":"Function"}
+definition	demo.r.r.area	{"label":"Function"}
+go_method	demo.r.r.Circle.Area	{"file":"r/r.go","package":"r:r","params":[],"results":["float64"]}
+go_method	demo.r.r.Square.Area	{"file":"r/r.go","package":"r:r","params":[],"results":["float64"]}
+go_package	demo.r.r	{"clause":"r"}
+go_return_type	demo.r.r.Total	{"type":"float64"}
+go_return_type	demo.r.r.area	{"type":"float64"}
+module	demo.r.r	{"language":"go","path":"r/r.go"}
+simple_name	Area	["demo.r.r.Circle.Area","demo.r.r.Square.Area"]
+simple_name	Circle	["demo.r.r.Circle"]
+simple_name	Square	["demo.r.r.Square"]
+simple_name	Total	["demo.r.r.Total"]
+simple_name	area	["demo.r.r.area"]
+E	ACCEPTS	Function	"demo.r.r.Total"	Class	"demo.r.r.Circle"	{"col":16,"end_col":22,"end_line":13,"line":13}
+E	ACCEPTS	Function	"demo.r.r.Total"	Class	"demo.r.r.Square"	{"col":30,"end_col":36,"end_line":13,"line":13}
+E	CALLS	Function	"demo.r.r.Total"	Function	"demo.r.r.area"	{"arg_count":0,"col":30,"end_col":36,"end_line":27,"kwarg_names":[],"line":27,"resolution":"exact"}
+E	CALLS	Function	"demo.r.r.Total"	Method	"demo.r.r.Circle.Area"	{"arg_count":0,"col":3,"end_col":9,"end_line":26,"kwarg_names":[],"line":26,"resolution":"exact"}
+E	CALLS	Function	"demo.r.r.Total"	Method	"demo.r.r.Circle.Area"	{"arg_count":0,"col":9,"end_col":15,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
+E	CALLS	Function	"demo.r.r.Total"	Method	"demo.r.r.Square.Area"	{"arg_count":0,"col":4,"end_col":10,"end_line":24,"kwarg_names":[],"line":24,"resolution":"exact"}
+E	CALLS	Function	"demo.r.r.Total"	Method	"demo.r.r.Square.Area"	{"arg_count":0,"col":9,"end_col":15,"end_line":19,"kwarg_names":[],"line":19,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.r"	{}
+E	DEFINES	Module	"demo.r.r"	Class	"demo.r.r.Circle"	{}
+E	DEFINES	Module	"demo.r.r"	Class	"demo.r.r.Square"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.Total"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.area"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.Circle"	Method	"demo.r.r.Circle.Area"	{}
+E	DEFINES_METHOD	Class	"demo.r.r.Square"	Method	"demo.r.r.Square.Area"	{}
+E	HAS_PARAMETER	Function	"demo.r.r.Total"	Parameter	"demo.r.r.Total.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.r.r.Total"	Parameter	"demo.r.r.Total.1"	{"index":1}
+E	INSTANTIATES	Function	"demo.r.r.Total"	Class	"demo.r.r.Circle"	{"col":6,"end_col":14,"end_line":21,"line":21,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.r.r.Total"	Class	"demo.r.r.Square"	{"col":7,"end_col":15,"end_line":23,"line":23,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.r.r.Total.0"	Class	"demo.r.r.Circle"	{}
+E	OF_TYPE	Parameter	"demo.r.r.Total.1"	Class	"demo.r.r.Square"	{}
+N	Class	"demo.r.r.Circle"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:c164e26bca7b32a027395c3193a51c90e380c8d7004f6e0590ec24b8365ff4a8","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Circle","path":"r/r.go","start_col":5,"start_line":3}
+N	Class	"demo.r.r.Square"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:fab0e536a333eb96d4b319d1f98365bba5f18a9a6b0a1fd3a99f1bff58d5e825","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Square","path":"r/r.go","start_col":5,"start_line":7}
+N	Function	"demo.r.r.Total"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:714e629247542ea28f98336dc1d612a5d8a2bd47c8288136dc8fee6bd240f024","ast_branch_fingerprints":["2e44b42e7cef6da2","33bc203de1bb3263","4b6953eca6bbd4dd","674d3756a91474c9","84f646f1f2067117","932762debe1f27dc","9b251f60b059c340","c1e5619f6481b7aa","d6bf8b05b8bfc93e"],"ast_fingerprint":"306b4aef8c73fd9a","ast_fingerprint_nodes":104,"chain_return_type":"float64","decorators":[],"end_line":31,"first_return_type":"float64","is_exported":true,"modifiers":["func"],"name":"Total","name_start_col":5,"name_start_line":13,"param_types":["[]Circle","[]*Square"],"path":"r/r.go","positional_params":["cs","qs"],"return_type":"float64","start_col":0,"start_line":13}
+N	Function	"demo.r.r.area"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:243a1b6b08f6b07b0bcffa86fb53b200e55d0c4d3370790a87816c8934a6ddc0","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":11,"first_return_type":"float64","is_exported":false,"modifiers":["func"],"name":"area","name_start_col":5,"name_start_line":11,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":11}
+N	Method	"demo.r.r.Circle.Area"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:40ef4f7157094141d166f3d3a1f19e705d75c90049eaabd465d95aff4415a038","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":16,"name_start_line":5,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":5}
+N	Method	"demo.r.r.Square.Area"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:01f91c380657c2b0353876c5bd23fd0634656bb4bcd7a21edd6fb8b00d67a868","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":16,"name_start_line":9,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":9}
+N	Module	"demo.r.r"	{"absolute_path":"<root>/r/r.go","flow_covered":true,"go_package":"r","name":"r.go","path":"r/r.go","unresolved_references":["area","f"]}
+N	Parameter	"demo.r.r.Total.0"	{"absolute_path":"<root>/r/r.go","has_default":false,"index":0,"is_variadic":false,"name":"cs","path":"r/r.go","start_col":11,"start_line":13,"type_name":"[]Circle"}
+N	Parameter	"demo.r.r.Total.1"	{"absolute_path":"<root>/r/r.go","has_default":false,"index":1,"is_variadic":false,"name":"qs","path":"r/r.go","start_col":24,"start_line":13,"type_name":"[]*Square"}

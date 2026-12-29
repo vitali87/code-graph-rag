@@ -1,0 +1,47 @@
+# cgr handoff index.txt 3
+definition	demo.p.a_linux.T	{"label":"Class"}
+definition	demo.p.a_linux.T.M	{"label":"Method"}
+definition	demo.p.a_linux.impl	{"label":"Function"}
+definition	demo.p.a_windows.T	{"label":"Class"}
+definition	demo.p.a_windows.T.M	{"label":"Method"}
+definition	demo.p.a_windows.impl	{"label":"Function"}
+definition	demo.p.run.Run	{"label":"Function"}
+go_build	p/a_linux.go	{"constraint":"linux"}
+go_build	p/a_windows.go	{"constraint":"windows"}
+go_method	demo.p.a_linux.T.M	{"file":"p/a_linux.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.a_windows.T.M	{"file":"p/a_windows.go","package":"p:p","params":[],"results":[]}
+go_package	demo.p.a_linux	{"clause":"p"}
+go_package	demo.p.a_windows	{"clause":"p"}
+go_package	demo.p.run	{"clause":"p"}
+module	demo.p.a_linux	{"language":"go","path":"p/a_linux.go"}
+module	demo.p.a_windows	{"language":"go","path":"p/a_windows.go"}
+module	demo.p.run	{"language":"go","path":"p/run.go"}
+simple_name	M	["demo.p.a_linux.T.M","demo.p.a_windows.T.M"]
+simple_name	Run	["demo.p.run.Run"]
+simple_name	T	["demo.p.a_linux.T","demo.p.a_windows.T"]
+simple_name	impl	["demo.p.a_linux.impl","demo.p.a_windows.impl"]
+E	CALLS	Function	"demo.p.run.Run"	Function	"demo.p.a_linux.impl"	{"arg_count":0,"col":1,"end_col":7,"end_line":4,"heuristic_kind":"build_variant","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CALLS	Function	"demo.p.run.Run"	Function	"demo.p.a_windows.impl"	{"arg_count":0,"col":1,"end_col":7,"end_line":4,"heuristic_kind":"build_variant","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CALLS	Function	"demo.p.run.Run"	Method	"demo.p.a_linux.T.M"	{"arg_count":0,"col":3,"end_col":6,"end_line":5,"heuristic_kind":"build_variant","kwarg_names":[],"line":5,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.run"	{}
+E	DEFINES	Module	"demo.p.a_linux"	Class	"demo.p.a_linux.T"	{}
+E	DEFINES	Module	"demo.p.a_linux"	Function	"demo.p.a_linux.impl"	{}
+E	DEFINES	Module	"demo.p.a_windows"	Class	"demo.p.a_windows.T"	{}
+E	DEFINES	Module	"demo.p.a_windows"	Function	"demo.p.a_windows.impl"	{}
+E	DEFINES	Module	"demo.p.run"	Function	"demo.p.run.Run"	{}
+E	DEFINES_METHOD	Class	"demo.p.a_linux.T"	Method	"demo.p.a_linux.T.M"	{}
+E	DEFINES_METHOD	Class	"demo.p.a_windows.T"	Method	"demo.p.a_windows.T.M"	{}
+E	HAS_PARAMETER	Function	"demo.p.run.Run"	Parameter	"demo.p.run.Run.0"	{"index":0}
+N	Class	"demo.p.a_linux.T"	{"absolute_path":"<root>/p/a_linux.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"T","path":"p/a_linux.go","start_col":5,"start_line":5}
+N	Class	"demo.p.a_windows.T"	{"absolute_path":"<root>/p/a_windows.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"T","path":"p/a_windows.go","start_col":5,"start_line":5}
+N	Function	"demo.p.a_linux.impl"	{"absolute_path":"<root>/p/a_linux.go","anchor_hash":"ah1:f44a47342d4e7b66994581b62ad3fdb3b6345c2b757253f93b462e4420cfcc39","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":false,"modifiers":["func"],"name":"impl","name_start_col":5,"name_start_line":3,"param_types":[],"path":"p/a_linux.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.p.a_windows.impl"	{"absolute_path":"<root>/p/a_windows.go","anchor_hash":"ah1:f44a47342d4e7b66994581b62ad3fdb3b6345c2b757253f93b462e4420cfcc39","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":false,"modifiers":["func"],"name":"impl","name_start_col":5,"name_start_line":3,"param_types":[],"path":"p/a_windows.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.p.run.Run"	{"absolute_path":"<root>/p/run.go","anchor_hash":"ah1:353d2557d69331ebb6d5518fa4b1621cda5bf19b89636878800e5876eaaccf70","ast_branch_fingerprints":["27a57b3e2a3af328","2e44b42e7cef6da2"],"ast_fingerprint":"0fddacc5ceb22edb","ast_fingerprint_nodes":12,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":3,"param_types":["T"],"path":"p/run.go","positional_params":["t"],"start_col":0,"start_line":3}
+N	Method	"demo.p.a_linux.T.M"	{"absolute_path":"<root>/p/a_linux.go","anchor_hash":"ah1:58620c05bae4736bfd2bf96dfaf6caaaccb1aa03b694827f377c24b9cb721f5d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":7,"param_types":[],"path":"p/a_linux.go","positional_params":[],"start_col":0,"start_line":7}
+N	Method	"demo.p.a_windows.T.M"	{"absolute_path":"<root>/p/a_windows.go","anchor_hash":"ah1:58620c05bae4736bfd2bf96dfaf6caaaccb1aa03b694827f377c24b9cb721f5d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":7,"param_types":[],"path":"p/a_windows.go","positional_params":[],"start_col":0,"start_line":7}
+N	Module	"demo.p.a_linux"	{"absolute_path":"<root>/p/a_linux.go","flow_covered":true,"go_package":"p","name":"a_linux.go","path":"p/a_linux.go","unresolved_references":[]}
+N	Module	"demo.p.a_windows"	{"absolute_path":"<root>/p/a_windows.go","flow_covered":true,"go_package":"p","name":"a_windows.go","path":"p/a_windows.go","unresolved_references":[]}
+N	Module	"demo.p.run"	{"absolute_path":"<root>/p/run.go","flow_covered":true,"go_package":"p","name":"run.go","path":"p/run.go","unresolved_references":[]}
+N	Parameter	"demo.p.run.Run.0"	{"absolute_path":"<root>/p/run.go","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"p/run.go","start_col":9,"start_line":3,"type_name":"T"}

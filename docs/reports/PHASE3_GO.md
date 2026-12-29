@@ -631,6 +631,17 @@ two cells become three shards, as PHASE1_SEAMS.md decided.
 | Tests that count ingestor calls where Rust's stream differs | The same assertion on the stored graph | Both engines |
 | Tests that read the shared registries after indexing Go | Unchanged | The hand-back fills the registries |
 
+The tests that index a repository on both engines and compare them would
+compare the engine with itself once Python's Go code is gone. Before it
+goes, what Python answers on their repositories is recorded in
+`fixtures/go_answers` (`codebase_rag/tests/go_recorded.py`): the project
+index and the graph with every capture group on, for each corner of
+`test_go_engine_*.py`, for 12 of them with the type checker, and for one
+repository of 1,161 Go sources, with what `builds.py` and
+`read_package_clause` answer on `test_engine_go.py`'s corpus. The pull
+request that records them holds both engines to them; the deletion then
+drops Python's side alone.
+
 Each removed test gets its entry in `removed_tests.toml` naming its
 replacements. No entry uses `obsolete`: every behaviour those tests
 checked still exists, in Rust.

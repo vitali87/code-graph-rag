@@ -1,0 +1,1101 @@
+# cgr handoff index.txt 3
+definition	demo.p.chain.I0	{"label":"Interface"}
+definition	demo.p.chain.I0.M	{"label":"Method"}
+definition	demo.p.chain.I1	{"label":"Interface"}
+definition	demo.p.chain.I10	{"label":"Interface"}
+definition	demo.p.chain.I100	{"label":"Interface"}
+definition	demo.p.chain.I101	{"label":"Interface"}
+definition	demo.p.chain.I102	{"label":"Interface"}
+definition	demo.p.chain.I103	{"label":"Interface"}
+definition	demo.p.chain.I104	{"label":"Interface"}
+definition	demo.p.chain.I105	{"label":"Interface"}
+definition	demo.p.chain.I106	{"label":"Interface"}
+definition	demo.p.chain.I107	{"label":"Interface"}
+definition	demo.p.chain.I108	{"label":"Interface"}
+definition	demo.p.chain.I109	{"label":"Interface"}
+definition	demo.p.chain.I11	{"label":"Interface"}
+definition	demo.p.chain.I110	{"label":"Interface"}
+definition	demo.p.chain.I111	{"label":"Interface"}
+definition	demo.p.chain.I112	{"label":"Interface"}
+definition	demo.p.chain.I113	{"label":"Interface"}
+definition	demo.p.chain.I114	{"label":"Interface"}
+definition	demo.p.chain.I115	{"label":"Interface"}
+definition	demo.p.chain.I116	{"label":"Interface"}
+definition	demo.p.chain.I117	{"label":"Interface"}
+definition	demo.p.chain.I118	{"label":"Interface"}
+definition	demo.p.chain.I119	{"label":"Interface"}
+definition	demo.p.chain.I12	{"label":"Interface"}
+definition	demo.p.chain.I13	{"label":"Interface"}
+definition	demo.p.chain.I14	{"label":"Interface"}
+definition	demo.p.chain.I15	{"label":"Interface"}
+definition	demo.p.chain.I16	{"label":"Interface"}
+definition	demo.p.chain.I17	{"label":"Interface"}
+definition	demo.p.chain.I18	{"label":"Interface"}
+definition	demo.p.chain.I19	{"label":"Interface"}
+definition	demo.p.chain.I2	{"label":"Interface"}
+definition	demo.p.chain.I20	{"label":"Interface"}
+definition	demo.p.chain.I21	{"label":"Interface"}
+definition	demo.p.chain.I22	{"label":"Interface"}
+definition	demo.p.chain.I23	{"label":"Interface"}
+definition	demo.p.chain.I24	{"label":"Interface"}
+definition	demo.p.chain.I25	{"label":"Interface"}
+definition	demo.p.chain.I26	{"label":"Interface"}
+definition	demo.p.chain.I27	{"label":"Interface"}
+definition	demo.p.chain.I28	{"label":"Interface"}
+definition	demo.p.chain.I29	{"label":"Interface"}
+definition	demo.p.chain.I3	{"label":"Interface"}
+definition	demo.p.chain.I30	{"label":"Interface"}
+definition	demo.p.chain.I31	{"label":"Interface"}
+definition	demo.p.chain.I32	{"label":"Interface"}
+definition	demo.p.chain.I33	{"label":"Interface"}
+definition	demo.p.chain.I34	{"label":"Interface"}
+definition	demo.p.chain.I35	{"label":"Interface"}
+definition	demo.p.chain.I36	{"label":"Interface"}
+definition	demo.p.chain.I37	{"label":"Interface"}
+definition	demo.p.chain.I38	{"label":"Interface"}
+definition	demo.p.chain.I39	{"label":"Interface"}
+definition	demo.p.chain.I4	{"label":"Interface"}
+definition	demo.p.chain.I40	{"label":"Interface"}
+definition	demo.p.chain.I41	{"label":"Interface"}
+definition	demo.p.chain.I42	{"label":"Interface"}
+definition	demo.p.chain.I43	{"label":"Interface"}
+definition	demo.p.chain.I44	{"label":"Interface"}
+definition	demo.p.chain.I45	{"label":"Interface"}
+definition	demo.p.chain.I46	{"label":"Interface"}
+definition	demo.p.chain.I47	{"label":"Interface"}
+definition	demo.p.chain.I48	{"label":"Interface"}
+definition	demo.p.chain.I49	{"label":"Interface"}
+definition	demo.p.chain.I5	{"label":"Interface"}
+definition	demo.p.chain.I50	{"label":"Interface"}
+definition	demo.p.chain.I51	{"label":"Interface"}
+definition	demo.p.chain.I52	{"label":"Interface"}
+definition	demo.p.chain.I53	{"label":"Interface"}
+definition	demo.p.chain.I54	{"label":"Interface"}
+definition	demo.p.chain.I55	{"label":"Interface"}
+definition	demo.p.chain.I56	{"label":"Interface"}
+definition	demo.p.chain.I57	{"label":"Interface"}
+definition	demo.p.chain.I58	{"label":"Interface"}
+definition	demo.p.chain.I59	{"label":"Interface"}
+definition	demo.p.chain.I6	{"label":"Interface"}
+definition	demo.p.chain.I60	{"label":"Interface"}
+definition	demo.p.chain.I61	{"label":"Interface"}
+definition	demo.p.chain.I62	{"label":"Interface"}
+definition	demo.p.chain.I63	{"label":"Interface"}
+definition	demo.p.chain.I64	{"label":"Interface"}
+definition	demo.p.chain.I65	{"label":"Interface"}
+definition	demo.p.chain.I66	{"label":"Interface"}
+definition	demo.p.chain.I67	{"label":"Interface"}
+definition	demo.p.chain.I68	{"label":"Interface"}
+definition	demo.p.chain.I69	{"label":"Interface"}
+definition	demo.p.chain.I7	{"label":"Interface"}
+definition	demo.p.chain.I70	{"label":"Interface"}
+definition	demo.p.chain.I71	{"label":"Interface"}
+definition	demo.p.chain.I72	{"label":"Interface"}
+definition	demo.p.chain.I73	{"label":"Interface"}
+definition	demo.p.chain.I74	{"label":"Interface"}
+definition	demo.p.chain.I75	{"label":"Interface"}
+definition	demo.p.chain.I76	{"label":"Interface"}
+definition	demo.p.chain.I77	{"label":"Interface"}
+definition	demo.p.chain.I78	{"label":"Interface"}
+definition	demo.p.chain.I79	{"label":"Interface"}
+definition	demo.p.chain.I8	{"label":"Interface"}
+definition	demo.p.chain.I80	{"label":"Interface"}
+definition	demo.p.chain.I81	{"label":"Interface"}
+definition	demo.p.chain.I82	{"label":"Interface"}
+definition	demo.p.chain.I83	{"label":"Interface"}
+definition	demo.p.chain.I84	{"label":"Interface"}
+definition	demo.p.chain.I85	{"label":"Interface"}
+definition	demo.p.chain.I86	{"label":"Interface"}
+definition	demo.p.chain.I87	{"label":"Interface"}
+definition	demo.p.chain.I88	{"label":"Interface"}
+definition	demo.p.chain.I89	{"label":"Interface"}
+definition	demo.p.chain.I9	{"label":"Interface"}
+definition	demo.p.chain.I90	{"label":"Interface"}
+definition	demo.p.chain.I91	{"label":"Interface"}
+definition	demo.p.chain.I92	{"label":"Interface"}
+definition	demo.p.chain.I93	{"label":"Interface"}
+definition	demo.p.chain.I94	{"label":"Interface"}
+definition	demo.p.chain.I95	{"label":"Interface"}
+definition	demo.p.chain.I96	{"label":"Interface"}
+definition	demo.p.chain.I97	{"label":"Interface"}
+definition	demo.p.chain.I98	{"label":"Interface"}
+definition	demo.p.chain.I99	{"label":"Interface"}
+definition	demo.p.t.T	{"label":"Class"}
+definition	demo.p.t.T.M	{"label":"Method"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I0","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I1","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I10","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I100","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I101","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I102","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I103","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I104","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I105","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I106","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I107","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I108","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I109","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I11","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I110","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I111","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I112","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I113","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I114","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I115","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I116","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I117","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I118","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I119","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I12","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I13","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I14","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I15","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I16","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I17","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I18","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I19","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I2","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I20","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I21","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I22","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I23","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I24","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I25","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I26","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I27","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I28","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I29","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I3","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I30","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I31","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I32","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I33","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I34","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I35","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I36","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I37","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I38","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I39","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I4","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I40","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I41","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I42","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I43","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I44","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I45","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I46","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I47","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I48","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I49","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I5","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I50","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I51","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I52","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I53","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I54","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I55","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I56","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I57","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I58","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I59","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I6","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I60","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I61","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I62","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I63","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I64","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I65","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I66","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I67","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I68","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I69","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I7","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I70","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I71","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I72","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I73","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I74","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I75","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I76","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I77","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I78","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I79","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I8","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I80","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I81","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I82","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I83","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I84","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I85","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I86","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I87","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I88","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I89","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I9","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I90","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I91","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I92","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I93","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I94","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I95","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I96","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I97","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I98","source":"guessed"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.chain.I99","source":"guessed"}
+go_interface	demo.p.chain.I0	{"embeds":[],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I1	{"embeds":["I0"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I10	{"embeds":["I9"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I100	{"embeds":["I99"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I101	{"embeds":["I100"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I102	{"embeds":["I101"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I103	{"embeds":["I102"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I104	{"embeds":["I103"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I105	{"embeds":["I104"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I106	{"embeds":["I105"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I107	{"embeds":["I106"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I108	{"embeds":["I107"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I109	{"embeds":["I108"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I11	{"embeds":["I10"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I110	{"embeds":["I109"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I111	{"embeds":["I110"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I112	{"embeds":["I111"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I113	{"embeds":["I112"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I114	{"embeds":["I113"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I115	{"embeds":["I114"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I116	{"embeds":["I115"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I117	{"embeds":["I116"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I118	{"embeds":["I117"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I119	{"embeds":["I118"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I12	{"embeds":["I11"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I13	{"embeds":["I12"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I14	{"embeds":["I13"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I15	{"embeds":["I14"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I16	{"embeds":["I15"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I17	{"embeds":["I16"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I18	{"embeds":["I17"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I19	{"embeds":["I18"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I2	{"embeds":["I1"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I20	{"embeds":["I19"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I21	{"embeds":["I20"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I22	{"embeds":["I21"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I23	{"embeds":["I22"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I24	{"embeds":["I23"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I25	{"embeds":["I24"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I26	{"embeds":["I25"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I27	{"embeds":["I26"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I28	{"embeds":["I27"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I29	{"embeds":["I28"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I3	{"embeds":["I2"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I30	{"embeds":["I29"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I31	{"embeds":["I30"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I32	{"embeds":["I31"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I33	{"embeds":["I32"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I34	{"embeds":["I33"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I35	{"embeds":["I34"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I36	{"embeds":["I35"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I37	{"embeds":["I36"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I38	{"embeds":["I37"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I39	{"embeds":["I38"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I4	{"embeds":["I3"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I40	{"embeds":["I39"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I41	{"embeds":["I40"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I42	{"embeds":["I41"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I43	{"embeds":["I42"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I44	{"embeds":["I43"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I45	{"embeds":["I44"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I46	{"embeds":["I45"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I47	{"embeds":["I46"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I48	{"embeds":["I47"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I49	{"embeds":["I48"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I5	{"embeds":["I4"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I50	{"embeds":["I49"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I51	{"embeds":["I50"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I52	{"embeds":["I51"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I53	{"embeds":["I52"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I54	{"embeds":["I53"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I55	{"embeds":["I54"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I56	{"embeds":["I55"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I57	{"embeds":["I56"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I58	{"embeds":["I57"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I59	{"embeds":["I58"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I6	{"embeds":["I5"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I60	{"embeds":["I59"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I61	{"embeds":["I60"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I62	{"embeds":["I61"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I63	{"embeds":["I62"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I64	{"embeds":["I63"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I65	{"embeds":["I64"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I66	{"embeds":["I65"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I67	{"embeds":["I66"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I68	{"embeds":["I67"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I69	{"embeds":["I68"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I7	{"embeds":["I6"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I70	{"embeds":["I69"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I71	{"embeds":["I70"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I72	{"embeds":["I71"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I73	{"embeds":["I72"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I74	{"embeds":["I73"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I75	{"embeds":["I74"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I76	{"embeds":["I75"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I77	{"embeds":["I76"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I78	{"embeds":["I77"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I79	{"embeds":["I78"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I8	{"embeds":["I7"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I80	{"embeds":["I79"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I81	{"embeds":["I80"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I82	{"embeds":["I81"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I83	{"embeds":["I82"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I84	{"embeds":["I83"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I85	{"embeds":["I84"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I86	{"embeds":["I85"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I87	{"embeds":["I86"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I88	{"embeds":["I87"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I89	{"embeds":["I88"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I9	{"embeds":["I8"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I90	{"embeds":["I89"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I91	{"embeds":["I90"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I92	{"embeds":["I91"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I93	{"embeds":["I92"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I94	{"embeds":["I93"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I95	{"embeds":["I94"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I96	{"embeds":["I95"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I97	{"embeds":["I96"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I98	{"embeds":["I97"],"file":"p/chain.go","package":"p:p"}
+go_interface	demo.p.chain.I99	{"embeds":["I98"],"file":"p/chain.go","package":"p:p"}
+go_method	demo.p.chain.I0.M	{"file":"p/chain.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.t.T.M	{"file":"p/t.go","package":"p:p","params":[],"results":[]}
+go_package	demo.p.chain	{"clause":"p"}
+go_package	demo.p.t	{"clause":"p"}
+inherits	demo.p.chain.I1	["demo.p.chain.I0"]
+inherits	demo.p.chain.I10	["demo.p.chain.I9"]
+inherits	demo.p.chain.I100	["demo.p.chain.I99"]
+inherits	demo.p.chain.I101	["demo.p.chain.I100"]
+inherits	demo.p.chain.I102	["demo.p.chain.I101"]
+inherits	demo.p.chain.I103	["demo.p.chain.I102"]
+inherits	demo.p.chain.I104	["demo.p.chain.I103"]
+inherits	demo.p.chain.I105	["demo.p.chain.I104"]
+inherits	demo.p.chain.I106	["demo.p.chain.I105"]
+inherits	demo.p.chain.I107	["demo.p.chain.I106"]
+inherits	demo.p.chain.I108	["demo.p.chain.I107"]
+inherits	demo.p.chain.I109	["demo.p.chain.I108"]
+inherits	demo.p.chain.I11	["demo.p.chain.I10"]
+inherits	demo.p.chain.I110	["demo.p.chain.I109"]
+inherits	demo.p.chain.I111	["demo.p.chain.I110"]
+inherits	demo.p.chain.I112	["demo.p.chain.I111"]
+inherits	demo.p.chain.I113	["demo.p.chain.I112"]
+inherits	demo.p.chain.I114	["demo.p.chain.I113"]
+inherits	demo.p.chain.I115	["demo.p.chain.I114"]
+inherits	demo.p.chain.I116	["demo.p.chain.I115"]
+inherits	demo.p.chain.I117	["demo.p.chain.I116"]
+inherits	demo.p.chain.I118	["demo.p.chain.I117"]
+inherits	demo.p.chain.I119	["demo.p.chain.I118"]
+inherits	demo.p.chain.I12	["demo.p.chain.I11"]
+inherits	demo.p.chain.I13	["demo.p.chain.I12"]
+inherits	demo.p.chain.I14	["demo.p.chain.I13"]
+inherits	demo.p.chain.I15	["demo.p.chain.I14"]
+inherits	demo.p.chain.I16	["demo.p.chain.I15"]
+inherits	demo.p.chain.I17	["demo.p.chain.I16"]
+inherits	demo.p.chain.I18	["demo.p.chain.I17"]
+inherits	demo.p.chain.I19	["demo.p.chain.I18"]
+inherits	demo.p.chain.I2	["demo.p.chain.I1"]
+inherits	demo.p.chain.I20	["demo.p.chain.I19"]
+inherits	demo.p.chain.I21	["demo.p.chain.I20"]
+inherits	demo.p.chain.I22	["demo.p.chain.I21"]
+inherits	demo.p.chain.I23	["demo.p.chain.I22"]
+inherits	demo.p.chain.I24	["demo.p.chain.I23"]
+inherits	demo.p.chain.I25	["demo.p.chain.I24"]
+inherits	demo.p.chain.I26	["demo.p.chain.I25"]
+inherits	demo.p.chain.I27	["demo.p.chain.I26"]
+inherits	demo.p.chain.I28	["demo.p.chain.I27"]
+inherits	demo.p.chain.I29	["demo.p.chain.I28"]
+inherits	demo.p.chain.I3	["demo.p.chain.I2"]
+inherits	demo.p.chain.I30	["demo.p.chain.I29"]
+inherits	demo.p.chain.I31	["demo.p.chain.I30"]
+inherits	demo.p.chain.I32	["demo.p.chain.I31"]
+inherits	demo.p.chain.I33	["demo.p.chain.I32"]
+inherits	demo.p.chain.I34	["demo.p.chain.I33"]
+inherits	demo.p.chain.I35	["demo.p.chain.I34"]
+inherits	demo.p.chain.I36	["demo.p.chain.I35"]
+inherits	demo.p.chain.I37	["demo.p.chain.I36"]
+inherits	demo.p.chain.I38	["demo.p.chain.I37"]
+inherits	demo.p.chain.I39	["demo.p.chain.I38"]
+inherits	demo.p.chain.I4	["demo.p.chain.I3"]
+inherits	demo.p.chain.I40	["demo.p.chain.I39"]
+inherits	demo.p.chain.I41	["demo.p.chain.I40"]
+inherits	demo.p.chain.I42	["demo.p.chain.I41"]
+inherits	demo.p.chain.I43	["demo.p.chain.I42"]
+inherits	demo.p.chain.I44	["demo.p.chain.I43"]
+inherits	demo.p.chain.I45	["demo.p.chain.I44"]
+inherits	demo.p.chain.I46	["demo.p.chain.I45"]
+inherits	demo.p.chain.I47	["demo.p.chain.I46"]
+inherits	demo.p.chain.I48	["demo.p.chain.I47"]
+inherits	demo.p.chain.I49	["demo.p.chain.I48"]
+inherits	demo.p.chain.I5	["demo.p.chain.I4"]
+inherits	demo.p.chain.I50	["demo.p.chain.I49"]
+inherits	demo.p.chain.I51	["demo.p.chain.I50"]
+inherits	demo.p.chain.I52	["demo.p.chain.I51"]
+inherits	demo.p.chain.I53	["demo.p.chain.I52"]
+inherits	demo.p.chain.I54	["demo.p.chain.I53"]
+inherits	demo.p.chain.I55	["demo.p.chain.I54"]
+inherits	demo.p.chain.I56	["demo.p.chain.I55"]
+inherits	demo.p.chain.I57	["demo.p.chain.I56"]
+inherits	demo.p.chain.I58	["demo.p.chain.I57"]
+inherits	demo.p.chain.I59	["demo.p.chain.I58"]
+inherits	demo.p.chain.I6	["demo.p.chain.I5"]
+inherits	demo.p.chain.I60	["demo.p.chain.I59"]
+inherits	demo.p.chain.I61	["demo.p.chain.I60"]
+inherits	demo.p.chain.I62	["demo.p.chain.I61"]
+inherits	demo.p.chain.I63	["demo.p.chain.I62"]
+inherits	demo.p.chain.I64	["demo.p.chain.I63"]
+inherits	demo.p.chain.I65	["demo.p.chain.I64"]
+inherits	demo.p.chain.I66	["demo.p.chain.I65"]
+inherits	demo.p.chain.I67	["demo.p.chain.I66"]
+inherits	demo.p.chain.I68	["demo.p.chain.I67"]
+inherits	demo.p.chain.I69	["demo.p.chain.I68"]
+inherits	demo.p.chain.I7	["demo.p.chain.I6"]
+inherits	demo.p.chain.I70	["demo.p.chain.I69"]
+inherits	demo.p.chain.I71	["demo.p.chain.I70"]
+inherits	demo.p.chain.I72	["demo.p.chain.I71"]
+inherits	demo.p.chain.I73	["demo.p.chain.I72"]
+inherits	demo.p.chain.I74	["demo.p.chain.I73"]
+inherits	demo.p.chain.I75	["demo.p.chain.I74"]
+inherits	demo.p.chain.I76	["demo.p.chain.I75"]
+inherits	demo.p.chain.I77	["demo.p.chain.I76"]
+inherits	demo.p.chain.I78	["demo.p.chain.I77"]
+inherits	demo.p.chain.I79	["demo.p.chain.I78"]
+inherits	demo.p.chain.I8	["demo.p.chain.I7"]
+inherits	demo.p.chain.I80	["demo.p.chain.I79"]
+inherits	demo.p.chain.I81	["demo.p.chain.I80"]
+inherits	demo.p.chain.I82	["demo.p.chain.I81"]
+inherits	demo.p.chain.I83	["demo.p.chain.I82"]
+inherits	demo.p.chain.I84	["demo.p.chain.I83"]
+inherits	demo.p.chain.I85	["demo.p.chain.I84"]
+inherits	demo.p.chain.I86	["demo.p.chain.I85"]
+inherits	demo.p.chain.I87	["demo.p.chain.I86"]
+inherits	demo.p.chain.I88	["demo.p.chain.I87"]
+inherits	demo.p.chain.I89	["demo.p.chain.I88"]
+inherits	demo.p.chain.I9	["demo.p.chain.I8"]
+inherits	demo.p.chain.I90	["demo.p.chain.I89"]
+inherits	demo.p.chain.I91	["demo.p.chain.I90"]
+inherits	demo.p.chain.I92	["demo.p.chain.I91"]
+inherits	demo.p.chain.I93	["demo.p.chain.I92"]
+inherits	demo.p.chain.I94	["demo.p.chain.I93"]
+inherits	demo.p.chain.I95	["demo.p.chain.I94"]
+inherits	demo.p.chain.I96	["demo.p.chain.I95"]
+inherits	demo.p.chain.I97	["demo.p.chain.I96"]
+inherits	demo.p.chain.I98	["demo.p.chain.I97"]
+inherits	demo.p.chain.I99	["demo.p.chain.I98"]
+module	demo.p.chain	{"language":"go","path":"p/chain.go"}
+module	demo.p.t	{"language":"go","path":"p/t.go"}
+simple_name	I0	["demo.p.chain.I0"]
+simple_name	I1	["demo.p.chain.I1"]
+simple_name	I10	["demo.p.chain.I10"]
+simple_name	I100	["demo.p.chain.I100"]
+simple_name	I101	["demo.p.chain.I101"]
+simple_name	I102	["demo.p.chain.I102"]
+simple_name	I103	["demo.p.chain.I103"]
+simple_name	I104	["demo.p.chain.I104"]
+simple_name	I105	["demo.p.chain.I105"]
+simple_name	I106	["demo.p.chain.I106"]
+simple_name	I107	["demo.p.chain.I107"]
+simple_name	I108	["demo.p.chain.I108"]
+simple_name	I109	["demo.p.chain.I109"]
+simple_name	I11	["demo.p.chain.I11"]
+simple_name	I110	["demo.p.chain.I110"]
+simple_name	I111	["demo.p.chain.I111"]
+simple_name	I112	["demo.p.chain.I112"]
+simple_name	I113	["demo.p.chain.I113"]
+simple_name	I114	["demo.p.chain.I114"]
+simple_name	I115	["demo.p.chain.I115"]
+simple_name	I116	["demo.p.chain.I116"]
+simple_name	I117	["demo.p.chain.I117"]
+simple_name	I118	["demo.p.chain.I118"]
+simple_name	I119	["demo.p.chain.I119"]
+simple_name	I12	["demo.p.chain.I12"]
+simple_name	I13	["demo.p.chain.I13"]
+simple_name	I14	["demo.p.chain.I14"]
+simple_name	I15	["demo.p.chain.I15"]
+simple_name	I16	["demo.p.chain.I16"]
+simple_name	I17	["demo.p.chain.I17"]
+simple_name	I18	["demo.p.chain.I18"]
+simple_name	I19	["demo.p.chain.I19"]
+simple_name	I2	["demo.p.chain.I2"]
+simple_name	I20	["demo.p.chain.I20"]
+simple_name	I21	["demo.p.chain.I21"]
+simple_name	I22	["demo.p.chain.I22"]
+simple_name	I23	["demo.p.chain.I23"]
+simple_name	I24	["demo.p.chain.I24"]
+simple_name	I25	["demo.p.chain.I25"]
+simple_name	I26	["demo.p.chain.I26"]
+simple_name	I27	["demo.p.chain.I27"]
+simple_name	I28	["demo.p.chain.I28"]
+simple_name	I29	["demo.p.chain.I29"]
+simple_name	I3	["demo.p.chain.I3"]
+simple_name	I30	["demo.p.chain.I30"]
+simple_name	I31	["demo.p.chain.I31"]
+simple_name	I32	["demo.p.chain.I32"]
+simple_name	I33	["demo.p.chain.I33"]
+simple_name	I34	["demo.p.chain.I34"]
+simple_name	I35	["demo.p.chain.I35"]
+simple_name	I36	["demo.p.chain.I36"]
+simple_name	I37	["demo.p.chain.I37"]
+simple_name	I38	["demo.p.chain.I38"]
+simple_name	I39	["demo.p.chain.I39"]
+simple_name	I4	["demo.p.chain.I4"]
+simple_name	I40	["demo.p.chain.I40"]
+simple_name	I41	["demo.p.chain.I41"]
+simple_name	I42	["demo.p.chain.I42"]
+simple_name	I43	["demo.p.chain.I43"]
+simple_name	I44	["demo.p.chain.I44"]
+simple_name	I45	["demo.p.chain.I45"]
+simple_name	I46	["demo.p.chain.I46"]
+simple_name	I47	["demo.p.chain.I47"]
+simple_name	I48	["demo.p.chain.I48"]
+simple_name	I49	["demo.p.chain.I49"]
+simple_name	I5	["demo.p.chain.I5"]
+simple_name	I50	["demo.p.chain.I50"]
+simple_name	I51	["demo.p.chain.I51"]
+simple_name	I52	["demo.p.chain.I52"]
+simple_name	I53	["demo.p.chain.I53"]
+simple_name	I54	["demo.p.chain.I54"]
+simple_name	I55	["demo.p.chain.I55"]
+simple_name	I56	["demo.p.chain.I56"]
+simple_name	I57	["demo.p.chain.I57"]
+simple_name	I58	["demo.p.chain.I58"]
+simple_name	I59	["demo.p.chain.I59"]
+simple_name	I6	["demo.p.chain.I6"]
+simple_name	I60	["demo.p.chain.I60"]
+simple_name	I61	["demo.p.chain.I61"]
+simple_name	I62	["demo.p.chain.I62"]
+simple_name	I63	["demo.p.chain.I63"]
+simple_name	I64	["demo.p.chain.I64"]
+simple_name	I65	["demo.p.chain.I65"]
+simple_name	I66	["demo.p.chain.I66"]
+simple_name	I67	["demo.p.chain.I67"]
+simple_name	I68	["demo.p.chain.I68"]
+simple_name	I69	["demo.p.chain.I69"]
+simple_name	I7	["demo.p.chain.I7"]
+simple_name	I70	["demo.p.chain.I70"]
+simple_name	I71	["demo.p.chain.I71"]
+simple_name	I72	["demo.p.chain.I72"]
+simple_name	I73	["demo.p.chain.I73"]
+simple_name	I74	["demo.p.chain.I74"]
+simple_name	I75	["demo.p.chain.I75"]
+simple_name	I76	["demo.p.chain.I76"]
+simple_name	I77	["demo.p.chain.I77"]
+simple_name	I78	["demo.p.chain.I78"]
+simple_name	I79	["demo.p.chain.I79"]
+simple_name	I8	["demo.p.chain.I8"]
+simple_name	I80	["demo.p.chain.I80"]
+simple_name	I81	["demo.p.chain.I81"]
+simple_name	I82	["demo.p.chain.I82"]
+simple_name	I83	["demo.p.chain.I83"]
+simple_name	I84	["demo.p.chain.I84"]
+simple_name	I85	["demo.p.chain.I85"]
+simple_name	I86	["demo.p.chain.I86"]
+simple_name	I87	["demo.p.chain.I87"]
+simple_name	I88	["demo.p.chain.I88"]
+simple_name	I89	["demo.p.chain.I89"]
+simple_name	I9	["demo.p.chain.I9"]
+simple_name	I90	["demo.p.chain.I90"]
+simple_name	I91	["demo.p.chain.I91"]
+simple_name	I92	["demo.p.chain.I92"]
+simple_name	I93	["demo.p.chain.I93"]
+simple_name	I94	["demo.p.chain.I94"]
+simple_name	I95	["demo.p.chain.I95"]
+simple_name	I96	["demo.p.chain.I96"]
+simple_name	I97	["demo.p.chain.I97"]
+simple_name	I98	["demo.p.chain.I98"]
+simple_name	I99	["demo.p.chain.I99"]
+simple_name	M	["demo.p.chain.I0.M","demo.p.t.T.M"]
+simple_name	T	["demo.p.t.T"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.chain"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.t"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I0"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I1"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I10"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I100"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I101"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I102"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I103"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I104"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I105"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I106"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I107"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I108"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I109"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I11"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I110"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I111"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I112"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I113"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I114"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I115"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I116"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I117"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I118"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I119"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I12"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I13"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I14"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I15"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I16"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I17"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I18"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I19"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I2"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I20"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I21"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I22"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I23"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I24"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I25"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I26"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I27"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I28"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I29"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I3"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I30"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I31"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I32"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I33"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I34"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I35"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I36"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I37"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I38"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I39"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I4"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I40"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I41"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I42"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I43"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I44"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I45"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I46"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I47"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I48"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I49"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I5"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I50"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I51"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I52"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I53"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I54"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I55"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I56"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I57"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I58"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I59"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I6"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I60"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I61"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I62"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I63"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I64"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I65"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I66"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I67"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I68"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I69"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I7"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I70"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I71"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I72"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I73"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I74"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I75"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I76"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I77"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I78"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I79"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I8"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I80"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I81"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I82"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I83"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I84"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I85"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I86"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I87"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I88"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I89"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I9"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I90"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I91"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I92"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I93"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I94"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I95"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I96"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I97"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I98"	{}
+E	DEFINES	Module	"demo.p.chain"	Interface	"demo.p.chain.I99"	{}
+E	DEFINES	Module	"demo.p.t"	Class	"demo.p.t.T"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.M"	{}
+E	DEFINES_METHOD	Interface	"demo.p.chain.I0"	Method	"demo.p.chain.I0.M"	{}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I0"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I1"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I10"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I100"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I101"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I102"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I103"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I104"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I105"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I106"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I107"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I108"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I109"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I11"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I110"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I111"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I112"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I113"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I114"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I115"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I116"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I117"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I118"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I119"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I12"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I13"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I14"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I15"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I16"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I17"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I18"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I19"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I2"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I20"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I21"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I22"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I23"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I24"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I25"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I26"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I27"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I28"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I29"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I3"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I30"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I31"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I32"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I33"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I34"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I35"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I36"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I37"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I38"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I39"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I4"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I40"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I41"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I42"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I43"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I44"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I45"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I46"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I47"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I48"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I49"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I5"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I50"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I51"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I52"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I53"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I54"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I55"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I56"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I57"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I58"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I59"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I6"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I60"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I61"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I62"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I63"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I64"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I65"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I66"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I67"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I68"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I69"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I7"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I70"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I71"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I72"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I73"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I74"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I75"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I76"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I77"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I78"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I79"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I8"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I80"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I81"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I82"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I83"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I84"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I85"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I86"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I87"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I88"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I89"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I9"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I90"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I91"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I92"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I93"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I94"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I95"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I96"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I97"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I98"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.chain.I99"	{"resolution":"heuristic"}
+E	INHERITS	Interface	"demo.p.chain.I1"	Interface	"demo.p.chain.I0"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I10"	Interface	"demo.p.chain.I9"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I100"	Interface	"demo.p.chain.I99"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I101"	Interface	"demo.p.chain.I100"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I102"	Interface	"demo.p.chain.I101"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I103"	Interface	"demo.p.chain.I102"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I104"	Interface	"demo.p.chain.I103"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I105"	Interface	"demo.p.chain.I104"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I106"	Interface	"demo.p.chain.I105"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I107"	Interface	"demo.p.chain.I106"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I108"	Interface	"demo.p.chain.I107"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I109"	Interface	"demo.p.chain.I108"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I11"	Interface	"demo.p.chain.I10"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I110"	Interface	"demo.p.chain.I109"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I111"	Interface	"demo.p.chain.I110"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I112"	Interface	"demo.p.chain.I111"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I113"	Interface	"demo.p.chain.I112"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I114"	Interface	"demo.p.chain.I113"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I115"	Interface	"demo.p.chain.I114"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I116"	Interface	"demo.p.chain.I115"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I117"	Interface	"demo.p.chain.I116"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I118"	Interface	"demo.p.chain.I117"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I119"	Interface	"demo.p.chain.I118"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I12"	Interface	"demo.p.chain.I11"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I13"	Interface	"demo.p.chain.I12"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I14"	Interface	"demo.p.chain.I13"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I15"	Interface	"demo.p.chain.I14"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I16"	Interface	"demo.p.chain.I15"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I17"	Interface	"demo.p.chain.I16"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I18"	Interface	"demo.p.chain.I17"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I19"	Interface	"demo.p.chain.I18"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I2"	Interface	"demo.p.chain.I1"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I20"	Interface	"demo.p.chain.I19"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I21"	Interface	"demo.p.chain.I20"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I22"	Interface	"demo.p.chain.I21"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I23"	Interface	"demo.p.chain.I22"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I24"	Interface	"demo.p.chain.I23"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I25"	Interface	"demo.p.chain.I24"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I26"	Interface	"demo.p.chain.I25"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I27"	Interface	"demo.p.chain.I26"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I28"	Interface	"demo.p.chain.I27"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I29"	Interface	"demo.p.chain.I28"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I3"	Interface	"demo.p.chain.I2"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I30"	Interface	"demo.p.chain.I29"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I31"	Interface	"demo.p.chain.I30"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I32"	Interface	"demo.p.chain.I31"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I33"	Interface	"demo.p.chain.I32"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I34"	Interface	"demo.p.chain.I33"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I35"	Interface	"demo.p.chain.I34"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I36"	Interface	"demo.p.chain.I35"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I37"	Interface	"demo.p.chain.I36"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I38"	Interface	"demo.p.chain.I37"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I39"	Interface	"demo.p.chain.I38"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I4"	Interface	"demo.p.chain.I3"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I40"	Interface	"demo.p.chain.I39"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I41"	Interface	"demo.p.chain.I40"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I42"	Interface	"demo.p.chain.I41"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I43"	Interface	"demo.p.chain.I42"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I44"	Interface	"demo.p.chain.I43"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I45"	Interface	"demo.p.chain.I44"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I46"	Interface	"demo.p.chain.I45"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I47"	Interface	"demo.p.chain.I46"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I48"	Interface	"demo.p.chain.I47"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I49"	Interface	"demo.p.chain.I48"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I5"	Interface	"demo.p.chain.I4"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I50"	Interface	"demo.p.chain.I49"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I51"	Interface	"demo.p.chain.I50"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I52"	Interface	"demo.p.chain.I51"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I53"	Interface	"demo.p.chain.I52"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I54"	Interface	"demo.p.chain.I53"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I55"	Interface	"demo.p.chain.I54"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I56"	Interface	"demo.p.chain.I55"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I57"	Interface	"demo.p.chain.I56"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I58"	Interface	"demo.p.chain.I57"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I59"	Interface	"demo.p.chain.I58"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I6"	Interface	"demo.p.chain.I5"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I60"	Interface	"demo.p.chain.I59"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I61"	Interface	"demo.p.chain.I60"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I62"	Interface	"demo.p.chain.I61"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I63"	Interface	"demo.p.chain.I62"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I64"	Interface	"demo.p.chain.I63"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I65"	Interface	"demo.p.chain.I64"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I66"	Interface	"demo.p.chain.I65"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I67"	Interface	"demo.p.chain.I66"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I68"	Interface	"demo.p.chain.I67"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I69"	Interface	"demo.p.chain.I68"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I7"	Interface	"demo.p.chain.I6"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I70"	Interface	"demo.p.chain.I69"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I71"	Interface	"demo.p.chain.I70"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I72"	Interface	"demo.p.chain.I71"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I73"	Interface	"demo.p.chain.I72"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I74"	Interface	"demo.p.chain.I73"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I75"	Interface	"demo.p.chain.I74"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I76"	Interface	"demo.p.chain.I75"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I77"	Interface	"demo.p.chain.I76"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I78"	Interface	"demo.p.chain.I77"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I79"	Interface	"demo.p.chain.I78"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I8"	Interface	"demo.p.chain.I7"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I80"	Interface	"demo.p.chain.I79"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I81"	Interface	"demo.p.chain.I80"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I82"	Interface	"demo.p.chain.I81"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I83"	Interface	"demo.p.chain.I82"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I84"	Interface	"demo.p.chain.I83"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I85"	Interface	"demo.p.chain.I84"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I86"	Interface	"demo.p.chain.I85"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I87"	Interface	"demo.p.chain.I86"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I88"	Interface	"demo.p.chain.I87"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I89"	Interface	"demo.p.chain.I88"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I9"	Interface	"demo.p.chain.I8"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I90"	Interface	"demo.p.chain.I89"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I91"	Interface	"demo.p.chain.I90"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I92"	Interface	"demo.p.chain.I91"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I93"	Interface	"demo.p.chain.I92"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I94"	Interface	"demo.p.chain.I93"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I95"	Interface	"demo.p.chain.I94"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I96"	Interface	"demo.p.chain.I95"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I97"	Interface	"demo.p.chain.I96"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I98"	Interface	"demo.p.chain.I97"	{"base_index":0}
+E	INHERITS	Interface	"demo.p.chain.I99"	Interface	"demo.p.chain.I98"	{"base_index":0}
+E	OVERRIDES	Method	"demo.p.t.T.M"	Method	"demo.p.chain.I0.M"	{"resolution":"heuristic"}
+N	Class	"demo.p.t.T"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T","path":"p/t.go","start_col":5,"start_line":3}
+N	Interface	"demo.p.chain.I0"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:89c99b462f697534ee415e5e2314ec5fd8241d6be91161c9898943bdc3d2c872","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I0","path":"p/chain.go","start_col":5,"start_line":3}
+N	Interface	"demo.p.chain.I1"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:d03f99ba2f72a47e355159dedce919cdda52b231e99ce3acd5586102cd3998ba","decorators":[],"embeds":["I0"],"end_line":9,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I1","path":"p/chain.go","start_col":5,"start_line":7}
+N	Interface	"demo.p.chain.I10"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:179993a3d59b657231ac94d0d549e25b3e56081ae906aa07563c508f570c5629","decorators":[],"embeds":["I9"],"end_line":45,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I10","path":"p/chain.go","start_col":5,"start_line":43}
+N	Interface	"demo.p.chain.I100"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:f356131300795d41d3c2a0bb7646dd551b21c4ec4ca035cce796cf2f8e4ade1b","decorators":[],"embeds":["I99"],"end_line":405,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I100","path":"p/chain.go","start_col":5,"start_line":403}
+N	Interface	"demo.p.chain.I101"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:4a7fc84635f3837557abca4da9242c371c89c6dd21dd65c38ab4896a18e2fe9b","decorators":[],"embeds":["I100"],"end_line":409,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I101","path":"p/chain.go","start_col":5,"start_line":407}
+N	Interface	"demo.p.chain.I102"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:3639441c07b5aaebae71b57c89aec1f80c86c4279a24a54c560a210414625a52","decorators":[],"embeds":["I101"],"end_line":413,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I102","path":"p/chain.go","start_col":5,"start_line":411}
+N	Interface	"demo.p.chain.I103"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:fcf2032aac55c79b4b8d00faf4e05611ead97381585021edf1e4e0fa6b435fff","decorators":[],"embeds":["I102"],"end_line":417,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I103","path":"p/chain.go","start_col":5,"start_line":415}
+N	Interface	"demo.p.chain.I104"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:8ad24799397f2091d60f5c1f5f6c38c0dbde2dd89816f25b4a186b9ea568f674","decorators":[],"embeds":["I103"],"end_line":421,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I104","path":"p/chain.go","start_col":5,"start_line":419}
+N	Interface	"demo.p.chain.I105"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:0fafcc8ae0873fe64e14960e8172cb301c47ad46fdfbf056a2e05ad1248f0728","decorators":[],"embeds":["I104"],"end_line":425,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I105","path":"p/chain.go","start_col":5,"start_line":423}
+N	Interface	"demo.p.chain.I106"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:b146195b357123962c0fbd2b363d6a5b338b50a7fb205a69f4dae49b904cd292","decorators":[],"embeds":["I105"],"end_line":429,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I106","path":"p/chain.go","start_col":5,"start_line":427}
+N	Interface	"demo.p.chain.I107"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:e020aa4f4405f6c6ead4d1414a0f01c9903d808d3235b9ec424868f160ab08c2","decorators":[],"embeds":["I106"],"end_line":433,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I107","path":"p/chain.go","start_col":5,"start_line":431}
+N	Interface	"demo.p.chain.I108"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:2dfd7432bf7c23d894fcb7658f40d3c68c676c7870ca5f77186140b5b5e4ad9b","decorators":[],"embeds":["I107"],"end_line":437,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I108","path":"p/chain.go","start_col":5,"start_line":435}
+N	Interface	"demo.p.chain.I109"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:00df10443f9b8e6cb8bbc90441e4880e6763feb93f31a2543a6a957c5bf72614","decorators":[],"embeds":["I108"],"end_line":441,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I109","path":"p/chain.go","start_col":5,"start_line":439}
+N	Interface	"demo.p.chain.I11"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:471ebfc64433176f0199eb9f95185e856c87fde3ed127a794080405e57e67a3f","decorators":[],"embeds":["I10"],"end_line":49,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I11","path":"p/chain.go","start_col":5,"start_line":47}
+N	Interface	"demo.p.chain.I110"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:0793b2572e80f96d56b5d14019983b88fb4420c790767d6316c403dea6785f12","decorators":[],"embeds":["I109"],"end_line":445,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I110","path":"p/chain.go","start_col":5,"start_line":443}
+N	Interface	"demo.p.chain.I111"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:c0722c804709fe2ab3ca4a898cfbf3829b825763a8cb379a8439d2da68a26315","decorators":[],"embeds":["I110"],"end_line":449,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I111","path":"p/chain.go","start_col":5,"start_line":447}
+N	Interface	"demo.p.chain.I112"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:e2974f95219dbfe006c4c31e18e5016d8bcd64856d87b0157cc014232b3d4212","decorators":[],"embeds":["I111"],"end_line":453,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I112","path":"p/chain.go","start_col":5,"start_line":451}
+N	Interface	"demo.p.chain.I113"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:26ac7be3a1fd3bdf87cc95a076c3832dd713b5267bfdcaef5c4c6c491777afd0","decorators":[],"embeds":["I112"],"end_line":457,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I113","path":"p/chain.go","start_col":5,"start_line":455}
+N	Interface	"demo.p.chain.I114"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:6a407915e7eb851c6ae82a1726237dfcf04f80d3a97e5accf371cba54d41a427","decorators":[],"embeds":["I113"],"end_line":461,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I114","path":"p/chain.go","start_col":5,"start_line":459}
+N	Interface	"demo.p.chain.I115"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:6092a936072873d0995ef5b0e10bdffd94662449f8d2fceaa0b4cc68fff6cf8c","decorators":[],"embeds":["I114"],"end_line":465,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I115","path":"p/chain.go","start_col":5,"start_line":463}
+N	Interface	"demo.p.chain.I116"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:0e5bec213a3222b37b476337923bf6d94301bc59472affaec5deac06b3d2cbfa","decorators":[],"embeds":["I115"],"end_line":469,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I116","path":"p/chain.go","start_col":5,"start_line":467}
+N	Interface	"demo.p.chain.I117"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:2c5f28e6c9f891b23dda7539939af8a46fe8df3812dcd4819e568805992862f5","decorators":[],"embeds":["I116"],"end_line":473,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I117","path":"p/chain.go","start_col":5,"start_line":471}
+N	Interface	"demo.p.chain.I118"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:aad65632064b4da1dac1920a67089c46b7a7dc4fdb2f21d61cc5e6f1647e1937","decorators":[],"embeds":["I117"],"end_line":477,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I118","path":"p/chain.go","start_col":5,"start_line":475}
+N	Interface	"demo.p.chain.I119"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:7456984b2f7199597debec3bf12e5c12130d5984b75beb522487f50bf556cb56","decorators":[],"embeds":["I118"],"end_line":481,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I119","path":"p/chain.go","start_col":5,"start_line":479}
+N	Interface	"demo.p.chain.I12"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:412259167f9f7461c1251f8c29f9a7a9cca289c7a271f282c309331ed2cda3a0","decorators":[],"embeds":["I11"],"end_line":53,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I12","path":"p/chain.go","start_col":5,"start_line":51}
+N	Interface	"demo.p.chain.I13"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:c9fe860a331800bc8898146848c92329c525ebde8f5b4de74b577fbad9a4d47b","decorators":[],"embeds":["I12"],"end_line":57,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I13","path":"p/chain.go","start_col":5,"start_line":55}
+N	Interface	"demo.p.chain.I14"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:f90c8744e0f772d7d610e739c1e3c47b6e2f71a179b58015788ac187538219b6","decorators":[],"embeds":["I13"],"end_line":61,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I14","path":"p/chain.go","start_col":5,"start_line":59}
+N	Interface	"demo.p.chain.I15"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:53bc35518eb3fbc281ec824907572fb83a90736b5b853fb1c30ad6ee1f9bd19e","decorators":[],"embeds":["I14"],"end_line":65,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I15","path":"p/chain.go","start_col":5,"start_line":63}
+N	Interface	"demo.p.chain.I16"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:c6e24b1dfc8df1b25c80fc1fea2fae9556c43d6bb88a780c9b7298c19cae7926","decorators":[],"embeds":["I15"],"end_line":69,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I16","path":"p/chain.go","start_col":5,"start_line":67}
+N	Interface	"demo.p.chain.I17"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:7c4113fa4b67d0c459e4a2a310dea993be4b9c2273b4174c403fd616e1ee106e","decorators":[],"embeds":["I16"],"end_line":73,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I17","path":"p/chain.go","start_col":5,"start_line":71}
+N	Interface	"demo.p.chain.I18"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:e111d02d9ea844d773cce1d19357d38083b53a5476f6520468969acb24f37e86","decorators":[],"embeds":["I17"],"end_line":77,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I18","path":"p/chain.go","start_col":5,"start_line":75}
+N	Interface	"demo.p.chain.I19"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:b33e1f4dca80d2ea27cdacd9d45ef37bdd7c933fb92ebb6765d6771c8b2f65eb","decorators":[],"embeds":["I18"],"end_line":81,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I19","path":"p/chain.go","start_col":5,"start_line":79}
+N	Interface	"demo.p.chain.I2"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:5af6a2054e1891249fd2bf263d2ec1a6200e67c87cd5e44fc00c9b93f7bec7a4","decorators":[],"embeds":["I1"],"end_line":13,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I2","path":"p/chain.go","start_col":5,"start_line":11}
+N	Interface	"demo.p.chain.I20"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:bd450532872cd6e341babc17b19f46c8090e6575d7a8c5318f57b6f7457151b7","decorators":[],"embeds":["I19"],"end_line":85,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I20","path":"p/chain.go","start_col":5,"start_line":83}
+N	Interface	"demo.p.chain.I21"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:d57ca01b542014bc1b00f10d69dd8820f85ec8c9e16c818563f812e9e4fe6057","decorators":[],"embeds":["I20"],"end_line":89,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I21","path":"p/chain.go","start_col":5,"start_line":87}
+N	Interface	"demo.p.chain.I22"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:51d6b82c30893e70846f2c27b1a7719ac8df664d0d75587f6c15ce4f9554994d","decorators":[],"embeds":["I21"],"end_line":93,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I22","path":"p/chain.go","start_col":5,"start_line":91}
+N	Interface	"demo.p.chain.I23"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:95e6cc58fe4485ae4518f04ad4428ad2b1fe7ecf956dd940932c592ffab1b839","decorators":[],"embeds":["I22"],"end_line":97,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I23","path":"p/chain.go","start_col":5,"start_line":95}
+N	Interface	"demo.p.chain.I24"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:891a9164490870b595e89bad4ace37a8c3117e095afe06af9ce160a691512cde","decorators":[],"embeds":["I23"],"end_line":101,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I24","path":"p/chain.go","start_col":5,"start_line":99}
+N	Interface	"demo.p.chain.I25"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:bcc0e48299012cf1b15132c76f3690d966d9d1025c3f855d4ebb1775ffce8a44","decorators":[],"embeds":["I24"],"end_line":105,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I25","path":"p/chain.go","start_col":5,"start_line":103}
+N	Interface	"demo.p.chain.I26"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:90f8173da888b90c6a8e042bd27a6e572aaad03fddf53c39ef74863c8d6ae818","decorators":[],"embeds":["I25"],"end_line":109,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I26","path":"p/chain.go","start_col":5,"start_line":107}
+N	Interface	"demo.p.chain.I27"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:9e1403dea4c485108d07125f56c18f7c9ba4d9fea29fd23b683cafb0b83018bf","decorators":[],"embeds":["I26"],"end_line":113,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I27","path":"p/chain.go","start_col":5,"start_line":111}
+N	Interface	"demo.p.chain.I28"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:468a2f0019f7944c08ca5499e4ca371cd3f3ac8b6db5e0893db9ad1b050dd559","decorators":[],"embeds":["I27"],"end_line":117,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I28","path":"p/chain.go","start_col":5,"start_line":115}
+N	Interface	"demo.p.chain.I29"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:8c461a44d2c452f7245543a8916fea7a09c7215ff0423ca511b2ffa8679e8a7c","decorators":[],"embeds":["I28"],"end_line":121,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I29","path":"p/chain.go","start_col":5,"start_line":119}
+N	Interface	"demo.p.chain.I3"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:6af2cf77453cf78cc3a6270ad655c5b69f81edb871fd346947003d705348e94a","decorators":[],"embeds":["I2"],"end_line":17,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I3","path":"p/chain.go","start_col":5,"start_line":15}
+N	Interface	"demo.p.chain.I30"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:b6a9101d39644b618ff388eed28b1d7421cdd3b62097ba0fc9cc4626fb425649","decorators":[],"embeds":["I29"],"end_line":125,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I30","path":"p/chain.go","start_col":5,"start_line":123}
+N	Interface	"demo.p.chain.I31"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:3e5427d8fc43e67371836f600dd2f80e30002b556f3c91136ae84788737d7782","decorators":[],"embeds":["I30"],"end_line":129,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I31","path":"p/chain.go","start_col":5,"start_line":127}
+N	Interface	"demo.p.chain.I32"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:6a4fab886d634f16b0c1084f103ff8c9badd6628cba058368c3d2df35e45b6af","decorators":[],"embeds":["I31"],"end_line":133,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I32","path":"p/chain.go","start_col":5,"start_line":131}
+N	Interface	"demo.p.chain.I33"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:959cd3bdff5bec72c07b59437799eaec06cc16ec84795ab109505e161c355d8c","decorators":[],"embeds":["I32"],"end_line":137,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I33","path":"p/chain.go","start_col":5,"start_line":135}
+N	Interface	"demo.p.chain.I34"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:30170e1b19fe4d31601119442c0887e5449cb6ddb13ad1092367b67464f19e65","decorators":[],"embeds":["I33"],"end_line":141,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I34","path":"p/chain.go","start_col":5,"start_line":139}
+N	Interface	"demo.p.chain.I35"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:5819bd846af1c8c39a1c3e58c71b6761a01d2fcb2ae6e768e72303d883e77c7b","decorators":[],"embeds":["I34"],"end_line":145,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I35","path":"p/chain.go","start_col":5,"start_line":143}
+N	Interface	"demo.p.chain.I36"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:3ff715e13150204cbc9a5ce1ff7b851f3dab2f3b737d3d263be34c79e4d4f12d","decorators":[],"embeds":["I35"],"end_line":149,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I36","path":"p/chain.go","start_col":5,"start_line":147}
+N	Interface	"demo.p.chain.I37"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:b14dd90952bf09569ab8ad5f3a9aadca8b0c6829af8c5ee9dd0f4b7cf899fdd2","decorators":[],"embeds":["I36"],"end_line":153,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I37","path":"p/chain.go","start_col":5,"start_line":151}
+N	Interface	"demo.p.chain.I38"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:5e6c8db44d63918cf64489031de30c3de24cccc6e11afe4526a60d92218b54f2","decorators":[],"embeds":["I37"],"end_line":157,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I38","path":"p/chain.go","start_col":5,"start_line":155}
+N	Interface	"demo.p.chain.I39"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:389a9d83f97550df13841a9c3ba7b941bcc60a8e78ac5a550e7141d332bc3a7e","decorators":[],"embeds":["I38"],"end_line":161,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I39","path":"p/chain.go","start_col":5,"start_line":159}
+N	Interface	"demo.p.chain.I4"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:5ee6584c0d0bcc060123d037313fb53f538316ccf78f44b72ee9916cc8958dd9","decorators":[],"embeds":["I3"],"end_line":21,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I4","path":"p/chain.go","start_col":5,"start_line":19}
+N	Interface	"demo.p.chain.I40"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:34eff4be045372607245b7cf1fffbe3ce9d049fd2d0fc4bd8519d04cb94c5565","decorators":[],"embeds":["I39"],"end_line":165,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I40","path":"p/chain.go","start_col":5,"start_line":163}
+N	Interface	"demo.p.chain.I41"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:c67f30c88913eb3a05be2f56525bc6832b1289a03fdf6a80819d5fb4face89b6","decorators":[],"embeds":["I40"],"end_line":169,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I41","path":"p/chain.go","start_col":5,"start_line":167}
+N	Interface	"demo.p.chain.I42"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:46175a4d545ca98c2eb41691060a4c35c4806c7046c278e40fd055cf0cb37ba0","decorators":[],"embeds":["I41"],"end_line":173,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I42","path":"p/chain.go","start_col":5,"start_line":171}
+N	Interface	"demo.p.chain.I43"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:52a9475eb5b8cf81a7161d7a8a604b4be1e14fbff5a0218e86ee647d16dd19bc","decorators":[],"embeds":["I42"],"end_line":177,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I43","path":"p/chain.go","start_col":5,"start_line":175}
+N	Interface	"demo.p.chain.I44"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:098108f8c157dce197abc1880be10efedc41beb135bca4e55e85874e5f4c7324","decorators":[],"embeds":["I43"],"end_line":181,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I44","path":"p/chain.go","start_col":5,"start_line":179}
+N	Interface	"demo.p.chain.I45"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:499fe807508e6c787919e8708ad12801b7dd927e1ea2f2f738b632b6ed4b15c7","decorators":[],"embeds":["I44"],"end_line":185,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I45","path":"p/chain.go","start_col":5,"start_line":183}
+N	Interface	"demo.p.chain.I46"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:ac2f99a71dd228d35fc9da5e52ed5cfa76dc25eb5a604e660c27ec3c14e1fce4","decorators":[],"embeds":["I45"],"end_line":189,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I46","path":"p/chain.go","start_col":5,"start_line":187}
+N	Interface	"demo.p.chain.I47"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:6c8e46e13957ddd17f16dad9c73e2577c123505a1b0e3b283574b36d8ea6793e","decorators":[],"embeds":["I46"],"end_line":193,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I47","path":"p/chain.go","start_col":5,"start_line":191}
+N	Interface	"demo.p.chain.I48"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:3b7c86e6005dfbd019b2f2f2d314b6738ef6fc4347746ee24dedfaa9a0b1a38b","decorators":[],"embeds":["I47"],"end_line":197,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I48","path":"p/chain.go","start_col":5,"start_line":195}
+N	Interface	"demo.p.chain.I49"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:c15292ca760a08e60db3608a98aef56fdebd8ba49f8d86d0456e487b72f6cab0","decorators":[],"embeds":["I48"],"end_line":201,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I49","path":"p/chain.go","start_col":5,"start_line":199}
+N	Interface	"demo.p.chain.I5"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:48905b63e568aa1b263cf9f01617f78286d8f885e82a01b474fb6ada3e27e242","decorators":[],"embeds":["I4"],"end_line":25,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I5","path":"p/chain.go","start_col":5,"start_line":23}
+N	Interface	"demo.p.chain.I50"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:6fcbfd6bcacf7a2d063abfea2ac3ec2e2889c567bacc2180c35b83c3f67e2e07","decorators":[],"embeds":["I49"],"end_line":205,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I50","path":"p/chain.go","start_col":5,"start_line":203}
+N	Interface	"demo.p.chain.I51"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:fab708ea16ce3d0202edcca0a7f5b186bb3dc5cc84260719baa57586980cfad6","decorators":[],"embeds":["I50"],"end_line":209,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I51","path":"p/chain.go","start_col":5,"start_line":207}
+N	Interface	"demo.p.chain.I52"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:afb24cc4bb194c81c873b1abde86f8978e5e880bd40d907674c9445ddf8c9cc7","decorators":[],"embeds":["I51"],"end_line":213,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I52","path":"p/chain.go","start_col":5,"start_line":211}
+N	Interface	"demo.p.chain.I53"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:29d61d95570a6d00218ebf5d4f9f73187ea21367b68898246bf65d3f6df726df","decorators":[],"embeds":["I52"],"end_line":217,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I53","path":"p/chain.go","start_col":5,"start_line":215}
+N	Interface	"demo.p.chain.I54"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:e3b368204249d32dbaf714d3ab817526f794cf6078104adffb9f4808fd9eba6a","decorators":[],"embeds":["I53"],"end_line":221,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I54","path":"p/chain.go","start_col":5,"start_line":219}
+N	Interface	"demo.p.chain.I55"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:fb41acec74da1834f28399e4aaa7f9d6693b2a399f732758b49250f2b50ad84f","decorators":[],"embeds":["I54"],"end_line":225,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I55","path":"p/chain.go","start_col":5,"start_line":223}
+N	Interface	"demo.p.chain.I56"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:cfbd3f32dd0c211963e175743dcae254167b7f41c8620ecc14ce86219e67f3ec","decorators":[],"embeds":["I55"],"end_line":229,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I56","path":"p/chain.go","start_col":5,"start_line":227}
+N	Interface	"demo.p.chain.I57"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:18f49ba698cfdab2d95d8001a9b38feb978b3ea40929aa364c3fee1a00ac0407","decorators":[],"embeds":["I56"],"end_line":233,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I57","path":"p/chain.go","start_col":5,"start_line":231}
+N	Interface	"demo.p.chain.I58"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:2b7d44b158d708525f31bf6f1e7003bb0c338a1bb402fde8d29b27dd577bf527","decorators":[],"embeds":["I57"],"end_line":237,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I58","path":"p/chain.go","start_col":5,"start_line":235}
+N	Interface	"demo.p.chain.I59"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:d58fbaa25ddfa10ba3b3371c1985d924d47e3672ae772ff555ff92bcbdebbb3c","decorators":[],"embeds":["I58"],"end_line":241,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I59","path":"p/chain.go","start_col":5,"start_line":239}
+N	Interface	"demo.p.chain.I6"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:785dd2bca8d39a640e52ae77db793067d8e861dbf1c4529c5276c0a9a6415291","decorators":[],"embeds":["I5"],"end_line":29,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I6","path":"p/chain.go","start_col":5,"start_line":27}
+N	Interface	"demo.p.chain.I60"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:fef4722b06ce8f41382db8354439cf1abeca267376e402d93aeb28a49aef0f80","decorators":[],"embeds":["I59"],"end_line":245,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I60","path":"p/chain.go","start_col":5,"start_line":243}
+N	Interface	"demo.p.chain.I61"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:fb574541446b11bb4404f40c31aa19cf4dd4d404dc01c07e1268efc487f54b49","decorators":[],"embeds":["I60"],"end_line":249,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I61","path":"p/chain.go","start_col":5,"start_line":247}
+N	Interface	"demo.p.chain.I62"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:27feb699cfc4c5cefb5e4cec99914a380fe19754cda41255757e73091caea8f4","decorators":[],"embeds":["I61"],"end_line":253,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I62","path":"p/chain.go","start_col":5,"start_line":251}
+N	Interface	"demo.p.chain.I63"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:ba81660a1efcea50e46cd1ee99c999847f2e2e7379ca77e477e62486e80c75ea","decorators":[],"embeds":["I62"],"end_line":257,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I63","path":"p/chain.go","start_col":5,"start_line":255}
+N	Interface	"demo.p.chain.I64"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:ac8d18546bf4b9b1892eb057d34bf8cb9db71ccd1e64626e435a27cd59ce1ab3","decorators":[],"embeds":["I63"],"end_line":261,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I64","path":"p/chain.go","start_col":5,"start_line":259}
+N	Interface	"demo.p.chain.I65"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:7b5b9333930f8ea355c99894889ed1889a0413d023e32cb29b9df617729149d7","decorators":[],"embeds":["I64"],"end_line":265,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I65","path":"p/chain.go","start_col":5,"start_line":263}
+N	Interface	"demo.p.chain.I66"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:2840289ebc26a356a6775a92084600f2b6cbde5a617d7db3f4a972da3ab35342","decorators":[],"embeds":["I65"],"end_line":269,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I66","path":"p/chain.go","start_col":5,"start_line":267}
+N	Interface	"demo.p.chain.I67"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:6d2f531531a8d886ad98bc1efdcf5565156353c79bb8f16ff304b75c01235910","decorators":[],"embeds":["I66"],"end_line":273,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I67","path":"p/chain.go","start_col":5,"start_line":271}
+N	Interface	"demo.p.chain.I68"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:0ae1c3c1e232b8e025e6a10a494e09c7e680df1c45052d6bcd7f4fa9505fd3a5","decorators":[],"embeds":["I67"],"end_line":277,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I68","path":"p/chain.go","start_col":5,"start_line":275}
+N	Interface	"demo.p.chain.I69"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:60bfaaa5ebceecdfb758fa214c2a740c1f3dee912e5897b8af3238ca76350ba8","decorators":[],"embeds":["I68"],"end_line":281,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I69","path":"p/chain.go","start_col":5,"start_line":279}
+N	Interface	"demo.p.chain.I7"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:8356680730aa7c413adf6311ad19d5d9dc6a02ed76f4a286af407bbcdb3193b1","decorators":[],"embeds":["I6"],"end_line":33,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I7","path":"p/chain.go","start_col":5,"start_line":31}
+N	Interface	"demo.p.chain.I70"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:1db041bf1417fa7d66940548b6c031ad26cc686bde62266ecca8ace01457d83a","decorators":[],"embeds":["I69"],"end_line":285,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I70","path":"p/chain.go","start_col":5,"start_line":283}
+N	Interface	"demo.p.chain.I71"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:726e64f98f9b0b2bd31bd4abeed65e96637857603995bef92ba232888ecb3645","decorators":[],"embeds":["I70"],"end_line":289,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I71","path":"p/chain.go","start_col":5,"start_line":287}
+N	Interface	"demo.p.chain.I72"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:cd6b1e495271cbeda3993e7bf7bc18d6775716f04e65bd187aac748c72c7f6b4","decorators":[],"embeds":["I71"],"end_line":293,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I72","path":"p/chain.go","start_col":5,"start_line":291}
+N	Interface	"demo.p.chain.I73"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:3884b1899457d62dae6dbdd6cd86e12df79f5479c66052a80b1d1fcfe207e375","decorators":[],"embeds":["I72"],"end_line":297,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I73","path":"p/chain.go","start_col":5,"start_line":295}
+N	Interface	"demo.p.chain.I74"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:1a51e351c51e9d99f6dfdd0a2d5a0d6ee8939563ee6789e71216f3c7a0d3c34a","decorators":[],"embeds":["I73"],"end_line":301,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I74","path":"p/chain.go","start_col":5,"start_line":299}
+N	Interface	"demo.p.chain.I75"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:60d0ded89e83a6460b8b2e13907bc5c0f5b1b1fa63f628cdffeae0cabbf91436","decorators":[],"embeds":["I74"],"end_line":305,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I75","path":"p/chain.go","start_col":5,"start_line":303}
+N	Interface	"demo.p.chain.I76"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:8398513e2e678544e8c35283cc66ce49f3152d6c8e4b97ccb2f4f5c090320807","decorators":[],"embeds":["I75"],"end_line":309,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I76","path":"p/chain.go","start_col":5,"start_line":307}
+N	Interface	"demo.p.chain.I77"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:dc5fc78602204e6e6dc97afa9348b2e9ebe8ab07c28f2f97047a0a9a64b03c09","decorators":[],"embeds":["I76"],"end_line":313,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I77","path":"p/chain.go","start_col":5,"start_line":311}
+N	Interface	"demo.p.chain.I78"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:6772d3d7dae691b58040bbfbc72b429033a054179fbf5d42a2a3b33897eab6ae","decorators":[],"embeds":["I77"],"end_line":317,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I78","path":"p/chain.go","start_col":5,"start_line":315}
+N	Interface	"demo.p.chain.I79"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:5ee264137cee45d39576bc75b63e14df93d7a284e388a2bd3acf817ef968ec5b","decorators":[],"embeds":["I78"],"end_line":321,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I79","path":"p/chain.go","start_col":5,"start_line":319}
+N	Interface	"demo.p.chain.I8"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:7fc0c1e791c9d20962fa2898c106e209de7db77f0d7b48a85a5904203694982f","decorators":[],"embeds":["I7"],"end_line":37,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I8","path":"p/chain.go","start_col":5,"start_line":35}
+N	Interface	"demo.p.chain.I80"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:2a7d410cb563bd9d2419fef9d8dcb3e1190d634584fd9e846ac4bb3b71be335e","decorators":[],"embeds":["I79"],"end_line":325,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I80","path":"p/chain.go","start_col":5,"start_line":323}
+N	Interface	"demo.p.chain.I81"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:e9e94805218211b4e27947f55e9b2677f8381bf93967bc5477ce0caf98599ca8","decorators":[],"embeds":["I80"],"end_line":329,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I81","path":"p/chain.go","start_col":5,"start_line":327}
+N	Interface	"demo.p.chain.I82"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:967db85c643588e40e0060e95e9c17be1ad9b4b8bcf10a03c06810d77311d96e","decorators":[],"embeds":["I81"],"end_line":333,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I82","path":"p/chain.go","start_col":5,"start_line":331}
+N	Interface	"demo.p.chain.I83"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:e5e65b58451b855df8f9b553b36d54e775cf91b5db73073055bb43e5cffde095","decorators":[],"embeds":["I82"],"end_line":337,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I83","path":"p/chain.go","start_col":5,"start_line":335}
+N	Interface	"demo.p.chain.I84"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:435c6f59b7128768b7230114440ab068e6d8dac33223dfe08ad30ca3b5651481","decorators":[],"embeds":["I83"],"end_line":341,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I84","path":"p/chain.go","start_col":5,"start_line":339}
+N	Interface	"demo.p.chain.I85"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:010439caac7432e1ea36c699b4ce12e27cbfd2ca160542af94c844b872996082","decorators":[],"embeds":["I84"],"end_line":345,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I85","path":"p/chain.go","start_col":5,"start_line":343}
+N	Interface	"demo.p.chain.I86"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:4fb26161afbf496b4199173548b6a1d38406b7efa4a14496cf45ff4afd433864","decorators":[],"embeds":["I85"],"end_line":349,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I86","path":"p/chain.go","start_col":5,"start_line":347}
+N	Interface	"demo.p.chain.I87"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:4af6131c68b0f89f84f01a076d3130252cb4f0e9cc779ca2ef6b2d7e70b730ad","decorators":[],"embeds":["I86"],"end_line":353,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I87","path":"p/chain.go","start_col":5,"start_line":351}
+N	Interface	"demo.p.chain.I88"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:4a5f76a4ab096f6852ef30fdabfe7d1da34877c715e33edeff5fe2e6ab53f051","decorators":[],"embeds":["I87"],"end_line":357,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I88","path":"p/chain.go","start_col":5,"start_line":355}
+N	Interface	"demo.p.chain.I89"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:8ef3b6d61a59cb6a5ff053e467549bb0e1821996eb270b494531a78046ae0042","decorators":[],"embeds":["I88"],"end_line":361,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I89","path":"p/chain.go","start_col":5,"start_line":359}
+N	Interface	"demo.p.chain.I9"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:7bd46c7dd481c1e47eeaeabeb1a42658c0af9d0c5c2c87c0a547b8e10f306bda","decorators":[],"embeds":["I8"],"end_line":41,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I9","path":"p/chain.go","start_col":5,"start_line":39}
+N	Interface	"demo.p.chain.I90"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:9972044f4bb981e48eac425b15d25c8700eb5c6977128302e5a76d1313cdbdfc","decorators":[],"embeds":["I89"],"end_line":365,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I90","path":"p/chain.go","start_col":5,"start_line":363}
+N	Interface	"demo.p.chain.I91"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:322ef78944384d1e397f00d466b7ea643abe4ce7daa6cc51957b4d02d86bd6a2","decorators":[],"embeds":["I90"],"end_line":369,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I91","path":"p/chain.go","start_col":5,"start_line":367}
+N	Interface	"demo.p.chain.I92"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:9cad0d9abb6d672629590eb1873b85ffe8e88f05b69d589bbb99dc24fcaa70f1","decorators":[],"embeds":["I91"],"end_line":373,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I92","path":"p/chain.go","start_col":5,"start_line":371}
+N	Interface	"demo.p.chain.I93"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:56a3dc0f1a5e7b3ba08eaf77a720cb1a70fa5967a2605934b0405b810182a1d8","decorators":[],"embeds":["I92"],"end_line":377,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I93","path":"p/chain.go","start_col":5,"start_line":375}
+N	Interface	"demo.p.chain.I94"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:db34d60681de92637eca2dda43372124765dd567676d67505ef4a28d152d3482","decorators":[],"embeds":["I93"],"end_line":381,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I94","path":"p/chain.go","start_col":5,"start_line":379}
+N	Interface	"demo.p.chain.I95"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:67e1147ccb31891aa12b9fee8fd06ef3d172020dc6cd5745bc5382ff7e0f3c06","decorators":[],"embeds":["I94"],"end_line":385,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I95","path":"p/chain.go","start_col":5,"start_line":383}
+N	Interface	"demo.p.chain.I96"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:27a8671da6defd1fe165ebd7768f5640c138e12cb41051eed6bb89f7514eb663","decorators":[],"embeds":["I95"],"end_line":389,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I96","path":"p/chain.go","start_col":5,"start_line":387}
+N	Interface	"demo.p.chain.I97"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:c6fd889003c089c7401aaba893ae9b1b6808e0885083cd3a0e37f74764976f77","decorators":[],"embeds":["I96"],"end_line":393,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I97","path":"p/chain.go","start_col":5,"start_line":391}
+N	Interface	"demo.p.chain.I98"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:b7f7dc66ae2495b97cfe734cb7b877163dd5ea50717b1e1ad6468d121797b5fa","decorators":[],"embeds":["I97"],"end_line":397,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I98","path":"p/chain.go","start_col":5,"start_line":395}
+N	Interface	"demo.p.chain.I99"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:1fe06ba5f96dbddd111424ceb34b5242151f8ff0923b15aa4a2df73c37ab22cb","decorators":[],"embeds":["I98"],"end_line":401,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I99","path":"p/chain.go","start_col":5,"start_line":399}
+N	Method	"demo.p.chain.I0.M"	{"absolute_path":"<root>/p/chain.go","anchor_hash":"ah1:efca18a1ee74cea6d3b7f9c4637639d123e575e04d7c14ce53b67b97cc5ab1f4","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":4,"param_types":[],"path":"p/chain.go","positional_params":[],"start_col":1,"start_line":4}
+N	Method	"demo.p.t.T.M"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:58620c05bae4736bfd2bf96dfaf6caaaccb1aa03b694827f377c24b9cb721f5d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":5,"param_types":[],"path":"p/t.go","positional_params":[],"start_col":0,"start_line":5}
+N	Module	"demo.p.chain"	{"absolute_path":"<root>/p/chain.go","flow_covered":true,"go_package":"p","name":"chain.go","path":"p/chain.go","unresolved_references":[]}
+N	Module	"demo.p.t"	{"absolute_path":"<root>/p/t.go","flow_covered":true,"go_package":"p","name":"t.go","path":"p/t.go","unresolved_references":[]}

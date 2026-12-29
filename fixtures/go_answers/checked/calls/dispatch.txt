@@ -1,0 +1,49 @@
+# cgr handoff index.txt 3
+definition	demo.s.s.Circle	{"label":"Class"}
+definition	demo.s.s.Circle.Area	{"label":"Method"}
+definition	demo.s.s.Shape	{"label":"Interface"}
+definition	demo.s.s.Shape.Area	{"label":"Method"}
+definition	demo.s.s.Square	{"label":"Class"}
+definition	demo.s.s.Square.Area	{"label":"Method"}
+definition	demo.s.s.Total	{"label":"Function"}
+go_implements	demo.s.s.Circle	{"builds":"<always>","interface":"demo.s.s.Shape","source":"proven"}
+go_implements	demo.s.s.Square	{"builds":"<always>","interface":"demo.s.s.Shape","source":"proven"}
+go_interface	demo.s.s.Shape	{"embeds":[],"file":"s/s.go","package":"s:s"}
+go_method	demo.s.s.Circle.Area	{"file":"s/s.go","package":"s:s","params":[],"results":["float64"]}
+go_method	demo.s.s.Shape.Area	{"file":"s/s.go","package":"s:s","params":[],"results":["float64"]}
+go_method	demo.s.s.Square.Area	{"file":"s/s.go","package":"s:s","params":[],"results":["float64"]}
+go_package	demo.s.s	{"clause":"s"}
+go_return_type	demo.s.s.Total	{"type":"float64"}
+module	demo.s.s	{"language":"go","path":"s/s.go"}
+simple_name	Area	["demo.s.s.Circle.Area","demo.s.s.Shape.Area","demo.s.s.Square.Area"]
+simple_name	Circle	["demo.s.s.Circle"]
+simple_name	Shape	["demo.s.s.Shape"]
+simple_name	Square	["demo.s.s.Square"]
+simple_name	Total	["demo.s.s.Total"]
+E	ACCEPTS	Function	"demo.s.s.Total"	Interface	"demo.s.s.Shape"	{"col":13,"end_col":18,"end_line":15,"line":15}
+E	CALLS	Function	"demo.s.s.Total"	Method	"demo.s.s.Circle.Area"	{"arg_count":0,"col":10,"end_col":16,"end_line":16,"kwarg_names":[],"line":16,"resolution":"overload"}
+E	CALLS	Function	"demo.s.s.Total"	Method	"demo.s.s.Shape.Area"	{"arg_count":0,"col":10,"end_col":16,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
+E	CALLS	Function	"demo.s.s.Total"	Method	"demo.s.s.Square.Area"	{"arg_count":0,"col":10,"end_col":16,"end_line":16,"kwarg_names":[],"line":16,"resolution":"overload"}
+E	CONTAINS_MODULE	Folder	"<root>/s"	Module	"demo.s.s"	{}
+E	DEFINES	Module	"demo.s.s"	Class	"demo.s.s.Circle"	{}
+E	DEFINES	Module	"demo.s.s"	Class	"demo.s.s.Square"	{}
+E	DEFINES	Module	"demo.s.s"	Function	"demo.s.s.Total"	{}
+E	DEFINES	Module	"demo.s.s"	Interface	"demo.s.s.Shape"	{}
+E	DEFINES_METHOD	Class	"demo.s.s.Circle"	Method	"demo.s.s.Circle.Area"	{}
+E	DEFINES_METHOD	Class	"demo.s.s.Square"	Method	"demo.s.s.Square.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.s.s.Shape"	Method	"demo.s.s.Shape.Area"	{}
+E	HAS_PARAMETER	Function	"demo.s.s.Total"	Parameter	"demo.s.s.Total.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.s.s.Circle"	Interface	"demo.s.s.Shape"	{}
+E	IMPLEMENTS	Class	"demo.s.s.Square"	Interface	"demo.s.s.Shape"	{}
+E	OF_TYPE	Parameter	"demo.s.s.Total.0"	Interface	"demo.s.s.Shape"	{}
+E	OVERRIDES	Method	"demo.s.s.Circle.Area"	Method	"demo.s.s.Shape.Area"	{}
+E	OVERRIDES	Method	"demo.s.s.Square.Area"	Method	"demo.s.s.Shape.Area"	{}
+N	Class	"demo.s.s.Circle"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:c164e26bca7b32a027395c3193a51c90e380c8d7004f6e0590ec24b8365ff4a8","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Circle","path":"s/s.go","start_col":5,"start_line":11}
+N	Class	"demo.s.s.Square"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:fab0e536a333eb96d4b319d1f98365bba5f18a9a6b0a1fd3a99f1bff58d5e825","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Square","path":"s/s.go","start_col":5,"start_line":7}
+N	Function	"demo.s.s.Total"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:5858f12274b98a5aa211e9569c9c40efbcb22489386b64651f13e4adb3c23669","ast_branch_fingerprints":["449df1c165f11671","cf6762190646c271"],"ast_fingerprint":"bd8f7550dddb3765","ast_fingerprint_nodes":10,"chain_return_type":"float64","decorators":[],"end_line":17,"first_return_type":"float64","is_exported":true,"modifiers":["func"],"name":"Total","name_start_col":5,"name_start_line":15,"param_types":["Shape"],"path":"s/s.go","positional_params":["x"],"return_type":"float64","start_col":0,"start_line":15}
+N	Interface	"demo.s.s.Shape"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:90ee1e91239823a125b2ee4e92521f2b818c1782d5bd3ff350e06d32c78570d8","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Shape","path":"s/s.go","start_col":5,"start_line":3}
+N	Method	"demo.s.s.Circle.Area"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:2d52938d722eb70b0bded4fd6208b843e7dd04a79c3541f12cc66b22aea0f3e2","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":17,"name_start_line":13,"param_types":[],"path":"s/s.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":13}
+N	Method	"demo.s.s.Shape.Area"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:898de22a3ce456a601bd63fb7dd524500fde2005de345eb026c6e2eeba6cfd34","chain_return_type":"float64","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":1,"name_start_line":4,"param_types":[],"path":"s/s.go","positional_params":[],"return_type":"float64","start_col":1,"start_line":4}
+N	Method	"demo.s.s.Square.Area"	{"absolute_path":"<root>/s/s.go","anchor_hash":"ah1:a512ad5d3fa35f88503152c55228f7bf958464dce7fb32e8709076c0c800b7fe","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":16,"name_start_line":9,"param_types":[],"path":"s/s.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":9}
+N	Module	"demo.s.s"	{"absolute_path":"<root>/s/s.go","flow_covered":true,"go_package":"s","name":"s.go","path":"s/s.go","unresolved_references":[]}
+N	Parameter	"demo.s.s.Total.0"	{"absolute_path":"<root>/s/s.go","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"s/s.go","start_col":11,"start_line":15,"type_name":"Shape"}

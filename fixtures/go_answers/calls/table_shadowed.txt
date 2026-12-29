@@ -1,0 +1,33 @@
+# cgr handoff index.txt 3
+definition	demo.p.a.handler	{"label":"Function"}
+definition	demo.p.b.TableParam	{"label":"Function"}
+definition	demo.p.b.TablePkg	{"label":"Function"}
+go_package	demo.p.a	{"clause":"p"}
+go_package	demo.p.b	{"clause":"p"}
+go_return_type	demo.p.a.handler	{"type":"bool"}
+module	demo.p.a	{"language":"go","path":"p/a.go"}
+module	demo.p.b	{"language":"go","path":"p/b.go"}
+simple_name	TableParam	["demo.p.b.TableParam"]
+simple_name	TablePkg	["demo.p.b.TablePkg"]
+simple_name	handler	["demo.p.a.handler"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.b"	{}
+E	DEFINES	Module	"demo.p.a"	Function	"demo.p.a.handler"	{}
+E	DEFINES	Module	"demo.p.b"	Function	"demo.p.b.TableParam"	{}
+E	DEFINES	Module	"demo.p.b"	Function	"demo.p.b.TablePkg"	{}
+E	HAS_PARAMETER	Function	"demo.p.a.handler"	Parameter	"demo.p.a.handler.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.a.handler"	Parameter	"demo.p.a.handler.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.p.b.TableParam"	Parameter	"demo.p.b.TableParam.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.p.b"	CodeSmell	"demo.p.b.10.1.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.p.b"	CodeSmell	"demo.p.b.5.1.ignored_error_assign"	{}
+E	REFERENCES	Function	"demo.p.b.TablePkg"	Function	"demo.p.a.handler"	{"col":29,"end_col":36,"end_line":9,"line":9,"resolution":"exact"}
+N	CodeSmell	"demo.p.b.10.1.ignored_error_assign"	{"end_line":10,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"p/b.go","snippet":"_ = xs","start_line":10}
+N	CodeSmell	"demo.p.b.5.1.ignored_error_assign"	{"end_line":5,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"p/b.go","snippet":"_ = xs","start_line":5}
+N	Function	"demo.p.a.handler"	{"absolute_path":"<root>/p/a.go","anchor_hash":"ah1:652e0297d72c5486800fb1ef95ba824670e8445c88d1a4c4fbb1e1e1a05d0f85","ast_branch_fingerprints":["1c71dbe8013a4969","63081b90901fb016"],"ast_fingerprint":"449daaf2b3cbaa7e","ast_fingerprint_nodes":9,"chain_return_type":"bool","decorators":[],"end_line":3,"first_return_type":"bool","is_exported":false,"modifiers":["func"],"name":"handler","name_start_col":5,"name_start_line":3,"param_types":["int","int"],"path":"p/a.go","positional_params":["i","j"],"return_type":"bool","start_col":0,"start_line":3}
+N	Function	"demo.p.b.TableParam"	{"absolute_path":"<root>/p/b.go","anchor_hash":"ah1:4d1acbfd5b06c994dff2ee8f4d1d88046ee4497ec807927b3e53e85afe2e4e45","ast_branch_fingerprints":["243dac0c8e57ad1f","674d3756a91474c9","7c840a7ebb366953"],"ast_fingerprint":"c976c91fc078b163","ast_fingerprint_nodes":14,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["func"],"name":"TableParam","name_start_col":5,"name_start_line":3,"param_types":["func(int, int) bool"],"path":"p/b.go","positional_params":["handler"],"start_col":0,"start_line":3}
+N	Function	"demo.p.b.TablePkg"	{"absolute_path":"<root>/p/b.go","anchor_hash":"ah1:9d1f115ea0a910779a4d8bb883347f783bee409c58eafd72dd9c71425dadc43e","ast_branch_fingerprints":["243dac0c8e57ad1f","674d3756a91474c9","7c840a7ebb366953"],"ast_fingerprint":"c976c91fc078b163","ast_fingerprint_nodes":14,"decorators":[],"end_line":11,"is_exported":true,"modifiers":["func"],"name":"TablePkg","name_start_col":5,"name_start_line":8,"param_types":[],"path":"p/b.go","positional_params":[],"start_col":0,"start_line":8}
+N	Module	"demo.p.a"	{"absolute_path":"<root>/p/a.go","flow_covered":true,"go_package":"p","name":"a.go","path":"p/a.go","unresolved_references":[]}
+N	Module	"demo.p.b"	{"absolute_path":"<root>/p/b.go","flow_covered":true,"go_package":"p","name":"b.go","path":"p/b.go","unresolved_references":[]}
+N	Parameter	"demo.p.a.handler.0"	{"absolute_path":"<root>/p/a.go","has_default":false,"index":0,"is_variadic":false,"name":"i","path":"p/a.go","start_col":13,"start_line":3,"type_name":"int"}
+N	Parameter	"demo.p.a.handler.1"	{"absolute_path":"<root>/p/a.go","has_default":false,"index":1,"is_variadic":false,"name":"j","path":"p/a.go","start_col":16,"start_line":3,"type_name":"int"}
+N	Parameter	"demo.p.b.TableParam.0"	{"absolute_path":"<root>/p/b.go","has_default":false,"index":0,"is_variadic":false,"name":"handler","path":"p/b.go","start_col":16,"start_line":3,"type_name":"func(int, int) bool"}

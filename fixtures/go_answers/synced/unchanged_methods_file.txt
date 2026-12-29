@@ -1,0 +1,56 @@
+# cgr handoff index.txt 3
+definition	demo.box.box.Box	{"label":"Class"}
+definition	demo.box.box.Box.Grow	{"label":"Method"}
+definition	demo.box.other.Other	{"label":"Function"}
+definition	demo.box.tag.Tag	{"label":"Class"}
+definition	demo.box.tag.Tag.Label	{"label":"Method"}
+definition	demo.util.util.Double	{"label":"Function"}
+go_method	demo.box.box.Box.Grow	{"file":"box/box_extra.go","package":"box:box","params":[],"results":["int"]}
+go_method	demo.box.tag.Tag.Label	{"file":"box/tag.go","package":"box:box","params":[],"results":["string"]}
+go_package	demo.box.box	{"clause":"box"}
+go_package	demo.box.box_extra	{"clause":"box"}
+go_package	demo.box.other	{"clause":"box"}
+go_package	demo.box.tag	{"clause":"box"}
+go_package	demo.util.util	{"clause":"util"}
+go_return_type	demo.box.other.Other	{"type":"int"}
+go_return_type	demo.util.util.Double	{"type":"int"}
+imports	demo.box.box_extra	{"util":"demo.util"}
+module	demo.box.box	{"language":"go","path":"box/box.go"}
+module	demo.box.box_extra	{"language":"go","path":"box/box_extra.go"}
+module	demo.box.other	{"language":"go","path":"box/other.go"}
+module	demo.box.tag	{"language":"go","path":"box/tag.go"}
+module	demo.util.util	{"language":"go","path":"util/util.go"}
+simple_name	Box	["demo.box.box.Box"]
+simple_name	Double	["demo.util.util.Double"]
+simple_name	Grow	["demo.box.box.Box.Grow"]
+simple_name	Label	["demo.box.tag.Tag.Label"]
+simple_name	Other	["demo.box.other.Other"]
+simple_name	Tag	["demo.box.tag.Tag"]
+E	CALLS	Method	"demo.box.box.Box.Grow"	Function	"demo.util.util.Double"	{"arg_count":1,"col":39,"end_col":50,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/box"	Module	"demo.box.box"	{}
+E	CONTAINS_MODULE	Folder	"<root>/box"	Module	"demo.box.box_extra"	{}
+E	CONTAINS_MODULE	Folder	"<root>/box"	Module	"demo.box.other"	{}
+E	CONTAINS_MODULE	Folder	"<root>/box"	Module	"demo.box.tag"	{}
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.util"	{}
+E	DEFINES	Module	"demo.box.box"	Class	"demo.box.box.Box"	{}
+E	DEFINES	Module	"demo.box.other"	Function	"demo.box.other.Other"	{}
+E	DEFINES	Module	"demo.box.tag"	Class	"demo.box.tag.Tag"	{}
+E	DEFINES	Module	"demo.util.util"	Function	"demo.util.util.Double"	{}
+E	DEFINES_METHOD	Class	"demo.box.box.Box"	Method	"demo.box.box.Box.Grow"	{}
+E	DEFINES_METHOD	Class	"demo.box.tag.Tag"	Method	"demo.box.tag.Tag.Label"	{}
+E	HAS_FIELD	Class	"demo.box.box.Box"	Field	"demo.box.box.Box.n"	{}
+E	HAS_PARAMETER	Function	"demo.util.util.Double"	Parameter	"demo.util.util.Double.0"	{"index":0}
+E	IMPORTS	Module	"demo.box.box_extra"	Module	"demo.util.util"	{"alias":"util","col":7,"end_col":27,"end_line":3,"line":3}
+N	Class	"demo.box.box.Box"	{"absolute_path":"<root>/box/box.go","anchor_hash":"ah1:a5b5acb5998478107e1895964971b26c3dd859617ef11e27b0d5918f75674816","decorators":[],"end_line":3,"field_types":["n\tint"],"is_exported":true,"modifiers":[],"name":"Box","path":"box/box.go","start_col":5,"start_line":3}
+N	Class	"demo.box.tag.Tag"	{"absolute_path":"<root>/box/tag.go","anchor_hash":"ah1:42bf3177ff87445bef32c3281eecd9977108ab210a667d25ef76568893e70404","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Tag","path":"box/tag.go","start_col":5,"start_line":3}
+N	Field	"demo.box.box.Box.n"	{"absolute_path":"<root>/box/box.go","is_static":false,"modifiers":[],"name":"n","path":"box/box.go","start_col":17,"start_line":3,"type_name":"int"}
+N	Function	"demo.box.other.Other"	{"absolute_path":"<root>/box/other.go","anchor_hash":"ah1:698d3e37308e1813ab6c749570cb1bdfe99a2c24311d9f64b1a44319d4155c62","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Other","name_start_col":5,"name_start_line":3,"param_types":[],"path":"box/other.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Function	"demo.util.util.Double"	{"absolute_path":"<root>/util/util.go","anchor_hash":"ah1:b7bff862f7a07b5410893cce11636e264df942638e639e000ace8a9444759687","ast_branch_fingerprints":["1fdcf259dcc2750c","cb3fb082cbc87b5c"],"ast_fingerprint":"585d22b0c2ae8b4c","ast_fingerprint_nodes":9,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Double","name_start_col":5,"name_start_line":3,"param_types":["int"],"path":"util/util.go","positional_params":["n"],"return_type":"int","start_col":0,"start_line":3}
+N	Method	"demo.box.box.Box.Grow"	{"absolute_path":"<root>/box/box_extra.go","anchor_hash":"ah1:ddd106b2cbde3d5d8d60d022ae5a384af2501cb5a0b3fbbef8d46b9a2631183e","ast_branch_fingerprints":["69f234ee173b6292","dc6a7fc0b1f11b44"],"ast_fingerprint":"56033297332fb4eb","ast_fingerprint_nodes":13,"chain_return_type":"int","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Grow","name_start_col":14,"name_start_line":5,"param_types":[],"path":"box/box_extra.go","positional_params":[],"return_type":"int","start_col":0,"start_line":5}
+N	Method	"demo.box.tag.Tag.Label"	{"absolute_path":"<root>/box/tag.go","anchor_hash":"ah1:098da6689fbc7bed68a4ab961449662d5345840f0c02c98328a14544977ea971","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"string","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Label","name_start_col":13,"name_start_line":5,"param_types":[],"path":"box/tag.go","positional_params":[],"return_type":"string","start_col":0,"start_line":5}
+N	Module	"demo.box.box"	{"absolute_path":"<root>/box/box.go","flow_covered":true,"go_package":"box","name":"box.go","path":"box/box.go","unresolved_references":[]}
+N	Module	"demo.box.box_extra"	{"absolute_path":"<root>/box/box_extra.go","flow_covered":true,"go_package":"box","name":"box_extra.go","path":"box/box_extra.go","unresolved_references":[]}
+N	Module	"demo.box.other"	{"absolute_path":"<root>/box/other.go","flow_covered":true,"go_package":"box","name":"other.go","path":"box/other.go","unresolved_references":[]}
+N	Module	"demo.box.tag"	{"absolute_path":"<root>/box/tag.go","flow_covered":true,"go_package":"box","name":"tag.go","path":"box/tag.go","unresolved_references":[]}
+N	Module	"demo.util.util"	{"absolute_path":"<root>/util/util.go","flow_covered":true,"go_package":"util","name":"util.go","path":"util/util.go","unresolved_references":[]}
+N	Parameter	"demo.util.util.Double.0"	{"absolute_path":"<root>/util/util.go","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"util/util.go","start_col":12,"start_line":3,"type_name":"int"}

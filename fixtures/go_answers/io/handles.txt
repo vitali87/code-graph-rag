@@ -1,0 +1,18 @@
+# cgr handoff index.txt 3
+definition	demo.h.h.Log	{"label":"Function"}
+go_package	demo.h.h	{"clause":"h"}
+go_return_type	demo.h.h.Log	{"type":"error"}
+imports	demo.h.h	{"os":"os"}
+module	demo.h.h	{"language":"go","path":"h/h.go"}
+simple_name	Log	["demo.h.h.Log"]
+E	CONTAINS_MODULE	Folder	"<root>/h"	Module	"demo.h.h"	{}
+E	DEFINES	Module	"demo.h.h"	Function	"demo.h.h.Log"	{}
+E	FLOWS_TO	Resource	"resource::ENV::Y"	Resource	"resource::FILE::app.log"	{"kind":"resource","scope":"demo.h.h.Log"}
+E	IMPORTS	Module	"demo.h.h"	ExternalModule	"os"	{"alias":"os","col":7,"end_col":11,"end_line":3,"line":3}
+E	READS_FROM	Function	"demo.h.h.Log"	Resource	"resource::ENV::Y"	{}
+E	WRITES_TO	Function	"demo.h.h.Log"	Resource	"resource::FILE::app.log"	{}
+N	ExternalModule	"os"	{"name":"os","path":"os"}
+N	Function	"demo.h.h.Log"	{"absolute_path":"<root>/h/h.go","anchor_hash":"ah1:dd3630d150044cc708cf170c84ded2b36947b986801c69fa955abe2bf742a5b8","ast_branch_fingerprints":["3568889fd2d90ba6","85a8e5fdd7582c25","8d03496344df337e","b061bf5ee1d853df","d02f3b93d76facd4","f4a471903f11d8c0"],"ast_fingerprint":"4bcd25358b29309c","ast_fingerprint_nodes":57,"chain_return_type":"error","decorators":[],"end_line":13,"first_return_type":"error","is_exported":true,"modifiers":["func"],"name":"Log","name_start_col":5,"name_start_line":5,"param_types":[],"path":"h/h.go","positional_params":[],"return_type":"error","start_col":0,"start_line":5}
+N	Module	"demo.h.h"	{"absolute_path":"<root>/h/h.go","flow_covered":true,"go_package":"h","name":"h.go","path":"h/h.go","unresolved_references":["Close","Create","Getenv","Write"]}
+N	Resource	"resource::ENV::Y"	{"kind":"ENV","name":"Y"}
+N	Resource	"resource::FILE::app.log"	{"kind":"FILE","name":"app.log"}

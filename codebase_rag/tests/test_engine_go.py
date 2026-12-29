@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import json
 import random
 from collections.abc import Iterable, Iterator
 from functools import cache
@@ -36,16 +37,18 @@ from codebase_rag.parsers.go.builds import (
 from codebase_rag.parsers.go.module_paths import read_package_clause
 from codebase_rag.parsers.native_trees import describe
 from codebase_rag.tests.go_engine_corpus import (
+    ANSWERS,
     EXTRA_SOURCES,
     HAND_CLAUSE_HEADS,
     HAND_HEADS,
     HAND_NAMES,
+    RECORDING,
     generated_clause_heads,
     generated_heads,
     generated_names,
     whitespace_heads,
 )
-from codebase_rag.types_defs import DescribedNode
+from codebase_rag.types_defs import DescribedNode, JsonValue
 
 # Python's Go grammar, which only the treesitter-full extra installs.
 GO_GRAMMAR_PACKAGE = "tree_sitter_go"
@@ -76,6 +79,7 @@ MAX_TOKENS = 1000
 MAX_EXPR_SIZE = 4096
 MAX_FREE_TAGS = 10
 GO_FILE = "a.go"
+_ANSWERS = ANSWERS / "builds.json"
 
 type Answer = object
 
@@ -301,6 +305,42 @@ class PythonAnswers(NamedTuple):
     parses: list[list[DescribedNode] | None]
 
 
+def _constraint(held: list[JsonValue]) -> RawGoConstraint:
+    op, name, parts, size, depth = held
+    return op, name, tuple(_constraint(part) for part in parts), size, depth
+
+
+def _recorded() -> tuple[list[RawGoConstraint], list[bool | None], list[str | None]]:
+    """The constraints, decisions and clauses `builds.py` and
+    `read_package_clause` answered on the corpus (`go_recorded.py`), each
+    different constraint and clause held once."""
+    held = json.loads(_ANSWERS.read_text(encoding=cs.ENCODING_UTF8))
+    constraints = [_constraint(answer) for answer in held["constraints"]]
+    clauses = held["clauses"]
+    return (
+        [constraints[place] for place in held["constraint_of"]],
+        held["decisions"],
+        [clauses[place] for place in held["clause_of"]],
+    )
+
+
+def _record(answers: PythonAnswers) -> None:
+    constraints = list(dict.fromkeys(answers.constraints))
+    clauses = list(dict.fromkeys(answers.clauses))
+    held = {
+        "constraints": constraints,
+        "constraint_of": [constraints.index(one) for one in answers.constraints],
+        "decisions": answers.decisions,
+        "clauses": clauses,
+        "clause_of": [clauses.index(one) for one in answers.clauses],
+    }
+    _ANSWERS.write_text(
+        json.dumps(held, separators=(",", ":")) + "\n",
+        encoding=cs.ENCODING_UTF8,
+        newline="\n",
+    )
+
+
 def _decision(builds: GoBuilds, group: Iterable[str]) -> bool | None:
     paths = tuple(group)
     if builds.together(paths):
@@ -322,12 +362,16 @@ def python(corpus: Corpus) -> PythonAnswers:
     # The base install has no Go grammar package: only the parse comparison
     # needs one, and it skips there; the rest compare Python's text readers.
     parser = _go_parser()
-    return PythonAnswers(
+    answers = PythonAnswers(
         [_as_raw(builds.constraint(path)) for path in corpus.rel_paths],
         [_decision(builds, group) for group in corpus.groups],
         [read_package_clause(path) for path in corpus.clause_paths],
         [_python_parse(parser, path) for path in corpus.sources] if parser else [],
     )
+    if RECORDING:
+        _record(answers)
+    assert _recorded() == answers[:3]
+    return answers
 
 
 def _assert_same(
