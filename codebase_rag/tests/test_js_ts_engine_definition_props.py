@@ -427,6 +427,14 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
         ),
         "app.js": "const { Base } = require('./util/x');\nclass A extends Base {}\n",
     },
+    # Of two on one line, the first to register took the plain `@line`.
+    "bases_on_one_line_beside_another_languages_class": {
+        "util.py": "class x:\n    class Base:\n        pass\n",
+        "util/x.js": (
+            "let Base = class Base {}; Base = function Base() {}; "
+            "class Child extends Base {}\n"
+        ),
+    },
     # Issue #4324: an import reaches a file JavaScript can load, or nothing.
     "own_language_only_python": {
         "util/x.py": "class Greeter:\n    pass\n",
