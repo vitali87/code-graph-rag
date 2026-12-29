@@ -436,6 +436,26 @@ CORNERS: dict[str, Corner] = {
             ),
         },
     ),
+    # The file's first call has them worked out, and is no guess for it.
+    "an_alias_of_a_guess": Corner(
+        {
+            "a.ts": (
+                "import { make } from './gone';\n"
+                "export * from './dom';\n"
+                "const shared = make;\n"
+                "function own() {}\n"
+                "function f() { own(); shared(); make(); }\n"
+            ),
+            "dom.ts": "export function make() {}\n",
+        },
+        {
+            "a.f": (
+                "own: a.own",
+                "shared: dom.make",
+                "make: dom.make ~wildcard",
+            ),
+        },
+    ),
     # A parameter or a local of the name is no class.
     "a_default_import_hidden": Corner(
         {

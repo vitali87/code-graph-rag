@@ -540,7 +540,11 @@ impl<'c, 't> Resolver<'c, 't> {
 
     fn bare_bindings(&self) -> Option<&BareBindings> {
         let bindings = self.bare.get_or_init(|| {
+            // Worked out once, for whichever call asks first: how sure an
+            // alias is says nothing of that call.
+            let judged = self.verdict.borrow().clone();
             let bindings = self.typer.bare_bindings(&self.import_aliases());
+            self.verdict.replace(judged);
             (!self.typer.is_giving_up()).then_some(bindings)
         });
         self.typer.noted(bindings.as_ref())
