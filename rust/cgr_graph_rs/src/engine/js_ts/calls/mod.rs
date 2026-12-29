@@ -24,28 +24,41 @@
 //!    its instances and by its prototype.
 //!    `codebase_rag/tests/test_js_ts_engine_names.py` compares them with
 //!    `CallResolver.resolve_function_call`.
+//! 4. What the call then calls (`judge`): `call_names` says what name a call
+//!    is written by, and `receivers` what the receiver of one is declared as
+//!    where it stands, by the types written for it (`annotations`), the
+//!    fields and parameters around it (`fields`) or the value it holds
+//!    (`values`), which proves what the name resolved to or names another
+//!    definition. `codebase_rag/tests/test_js_ts_engine_callees.py` compares
+//!    them with `CallProcessor._resolve_call_callee`.
 //!
-//! What the call pass makes of the answer, and the rows, follow.
+//! The call edges, and the rows, follow.
 
 pub mod accessors;
+pub mod annotations;
 pub mod bare;
+pub mod call_names;
 pub mod captured;
 pub mod chains;
 pub mod classes;
 pub mod closures;
+pub mod fields;
 pub mod file;
 pub mod intros;
+pub mod judge;
 pub mod locals;
 pub mod loops;
 pub mod names;
 pub mod nodes;
 pub mod reach;
+pub mod receivers;
 pub mod resolver;
 pub mod returns;
 pub mod scopes;
 pub mod sides;
 pub mod spans;
 pub mod types;
+pub mod values;
 pub mod view;
 pub mod writes;
 
@@ -60,8 +73,10 @@ use tree_sitter::Node;
 
 use self::accessors::{accessor_uses, candidates, AccessorUse, Caller};
 use self::file::{Arena, File, Source};
+use self::judge::Callee;
 use self::locals::FileScopes;
 use self::names::Names;
+use self::receivers::Scene;
 use self::resolver::{Receiver, Resolved, Resolver, Site};
 use self::spans::SpanBinding;
 use self::types::{Files, Typer, Types};
@@ -104,6 +119,19 @@ pub struct NameQuery {
     pub receiver: Receiver,
     pub binds_bare: bool,
 }
+
+/// A caller whose calls are asked for: its node, its qualified name, the
+/// class it is a member of, and each call's node.
+#[derive(Debug, Clone)]
+pub struct CallsQuery {
+    pub node: CallerNode,
+    pub qualified_name: String,
+    pub class_context: Option<String>,
+    pub calls: Vec<CallerNode>,
+}
+
+/// What each call of a caller calls, None for one whose lookup gave up.
+pub type Callees = Vec<Option<Callee>>;
 
 impl Engine {
     /// The types of the variables of the callers asked for, by module, in
@@ -151,6 +179,22 @@ impl Engine {
         let view = View::new(linked, &members, facts);
         self.map_ordered(asked, |(module_qn, queries)| {
             resolved_names(&view, module_qn, queries).unwrap_or_else(|| vec![None; queries.len()])
+        })
+    }
+
+    /// What the calls of the callers asked for call, by module, in the order
+    /// asked, which is the order the module's calls are resolved in: None as
+    /// in `js_ts_local_types`.
+    pub fn js_ts_callees(
+        &self,
+        linked: &Linked,
+        facts: &Facts,
+        asked: &[(String, Vec<CallsQuery>)],
+    ) -> Vec<Vec<Option<Callees>>> {
+        let members = linked.member_names();
+        let view = View::new(linked, &members, facts);
+        self.map_ordered(asked, |(module_qn, callers)| {
+            callees(&view, module_qn, callers).unwrap_or_else(|| vec![None; callers.len()])
         })
     }
 }
@@ -249,6 +293,34 @@ fn resolved_names(
                     receiver: query.receiver,
                     binds_bare: query.binds_bare,
                 })
+            })
+            .collect()
+    })
+}
+
+/// What the calls of one file's callers call.
+fn callees(
+    view: &View<'_>,
+    module_qn: &str,
+    callers: &[CallsQuery],
+) -> Option<Vec<Option<Callees>>> {
+    in_file(view, module_qn, |typer, node_of| {
+        let resolver = Resolver::new(typer);
+        callers
+            .iter()
+            .map(|caller| {
+                let node = node_of(&caller.node)?;
+                let calls: Vec<Node<'_>> =
+                    caller.calls.iter().map(node_of).collect::<Option<_>>()?;
+                let types = typer.types_or_none(node);
+                let class = caller.class_context.as_deref();
+                let scene = Scene::new(node, &caller.qualified_name, class, &types);
+                Some(
+                    calls
+                        .into_iter()
+                        .map(|call| resolver.callee(&scene, call))
+                        .collect(),
+                )
             })
             .collect()
     })

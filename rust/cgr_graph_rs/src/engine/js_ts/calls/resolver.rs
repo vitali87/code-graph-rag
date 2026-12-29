@@ -20,7 +20,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use tree_sitter::Node;
 
 use super::bare::{unwrapped, BareBinding, BareBindings};
-use super::classes::without_none;
+use super::call_names::INVOKED;
+use super::classes::{project_of, without_none};
 use super::intros::{Introduction, Introductions};
 use super::nodes::{field_text, name_of, DOT};
 use super::scopes::bound_by_scope;
@@ -50,13 +51,10 @@ const GUESSED: &str = "heuristic";
 const OWN_RECEIVERS: [&str; 3] = [SELF, "cls", sx::THIS];
 /// The receivers that stand for the module (`cs.JS_MODULE_RECEIVERS`).
 const MODULE_RECEIVERS: [&str; 3] = ["exports", "module", sx::THIS];
-/// The names an invoked function expression registers under
-/// (`cs.IIFE_FUNC_PREFIX` and its like).
-const INVOKED: [&str; 3] = ["iife_func_", "iife_arrow_", "iife_direct_"];
 /// `cs.JS_CONST_KEYWORD`.
 const CONST: &str = "const";
 /// `cs.JS_BUILTIN_TYPES`, whose members are the language's.
-const BUILTIN_TYPES: [&str; 12] = [
+pub(super) const BUILTIN_TYPES: [&str; 12] = [
     "Array", "Object", "String", "Number", "Date", "RegExp", "Function", "Map", "Set", "Promise",
     "Error", "Boolean",
 ];
@@ -91,6 +89,8 @@ pub enum Verdict {
     Guess,
     ModuleMember,
     WildcardImport,
+    /// The receiver is read by the name of a class it is not known to be.
+    ReceiverName,
     /// The winner among so many definitions of the name (`NameMatch`).
     Name {
         target: String,
@@ -107,6 +107,7 @@ impl Verdict {
             Verdict::Guess => (GUESSED, None),
             Verdict::ModuleMember => ("module_member", None),
             Verdict::WildcardImport => ("wildcard_import", None),
+            Verdict::ReceiverName => ("receiver_name", None),
             Verdict::Name { target, candidates } => (GUESSED, Some((target, candidates))),
         }
     }
@@ -152,9 +153,9 @@ type Answer = (Option<String>, Verdict);
 /// answer kept for the file is the first caller's.
 pub struct Resolver<'c, 't> {
     pub typer: Typer<'c, 't>,
-    introductions: Introductions<'c, 't>,
+    pub(super) introductions: Introductions<'c, 't>,
     pub(super) verdict: RefCell<Verdict>,
-    bound: RefCell<Option<String>>,
+    pub(super) bound: RefCell<Option<String>>,
     kept: RefCell<HashMap<(String, Receiver), Answer>>,
     /// The file's bare bindings, and what it imports; None where a lookup
     /// gave up.
@@ -181,11 +182,6 @@ fn is_chain(name: &str) -> bool {
         && name
             .split(DOT)
             .any(|part| part.contains(OPEN) && part.contains(CLOSE))
-}
-
-/// The first segment of a qualified name, a project's.
-fn project_of(qualified_name: &str) -> &str {
-    head_and_rest(qualified_name).0
 }
 
 /// `qualified_name.rpartition(".")[0]`, empty without a dot.
@@ -217,6 +213,12 @@ impl<'c, 't> Resolver<'c, 't> {
     pub fn resolve(&self, site: Site<'_, 't>) -> Option<Resolved> {
         self.typer.gave_up();
         let found = self.target(site);
+        self.answer(found)
+    }
+
+    /// What was found, with how sure it is; None when a re-export lookup
+    /// gave up on the way.
+    pub(super) fn answer(&self, found: Option<String>) -> Option<Resolved> {
         if self.typer.gave_up() {
             return None;
         }
@@ -230,11 +232,11 @@ impl<'c, 't> Resolver<'c, 't> {
         })
     }
 
-    fn view(&self) -> &'c super::view::View<'c> {
+    pub(super) fn view(&self) -> &'c super::view::View<'c> {
         self.typer.view
     }
 
-    fn module_qn(&self) -> &'c str {
+    pub(super) fn module_qn(&self) -> &'c str {
         self.typer.module_qn()
     }
 
@@ -250,11 +252,11 @@ impl<'c, 't> Resolver<'c, 't> {
         self.verdict.replace(verdict);
     }
 
-    fn registered(&self, qualified_name: String) -> Option<String> {
+    pub(super) fn registered(&self, qualified_name: String) -> Option<String> {
         Some(qualified_name).filter(|name| self.view().is_registered(name))
     }
 
-    fn imported(&self, name: &str) -> Option<&'c String> {
+    pub(super) fn imported(&self, name: &str) -> Option<&'c String> {
         self.view().imported(self.module_qn(), name)
     }
 
@@ -419,7 +421,15 @@ impl<'c, 't> Resolver<'c, 't> {
             return (None, true);
         }
         let found = if site.name.contains(DOT) {
-            self.only_member(site.name)
+            self.guess(Verdict::Guess);
+            let only = self.only_member(site.name, None);
+            if let Some(target) = &only {
+                self.guess(Verdict::Name {
+                    target: target.clone(),
+                    candidates: 1,
+                });
+            }
+            only
         } else {
             self.best_named(site)
         };
@@ -944,27 +954,12 @@ impl<'c, 't> Resolver<'c, 't> {
         if view.is_registered(target) {
             return Some(target.to_owned());
         }
-        self.whole_export(target).or_else(|| {
+        self.typer.whole_export(target).or_else(|| {
             let module_qn = target.strip_suffix(DEFAULT_SUFFIX)?;
             let declaring = view.js_ts_module(module_qn);
             let exported = view.default_export(declaring.as_deref().unwrap_or(module_qn))?;
             self.registered(exported.clone())
         })
-    }
-
-    /// `follow_js_whole_export`: the definition a module is as a whole,
-    /// through the modules that pass another one on whole.
-    fn whole_export(&self, target: &str) -> Option<String> {
-        let mut seen = HashSet::new();
-        let mut current = target.to_owned();
-        while let Some(module) = self.view().js_ts_module(&current) {
-            if !seen.insert(module.clone()) {
-                break;
-            }
-            let whole = self.view().whole_export(&module)?;
-            current = self.typer.followed(&whole, false, false)?;
-        }
-        self.registered(current)
     }
 
     /// `follow_js_default_import`: the definition a default import names.
@@ -1146,7 +1141,12 @@ impl<'c, 't> Resolver<'c, 't> {
 
     /// `_try_resolve_js_namespace_member`: what a module, or a namespace it
     /// passes on, exports as the member.
-    fn namespace_member(&self, target: &str, member: &str, is_member: bool) -> Option<String> {
+    pub(super) fn namespace_member(
+        &self,
+        target: &str,
+        member: &str,
+        is_member: bool,
+    ) -> Option<String> {
         let is_member = is_member || self.view().js_ts_module(target).is_some();
         let followed = self
             .typer
@@ -1244,26 +1244,13 @@ impl<'c, 't> Resolver<'c, 't> {
     /// is what it calls.
     fn is_external(&self, site: Site<'_, 't>) -> bool {
         let (head, rest) = head_and_rest(site.name);
-        let is_name = rest.is_none() && self.names_external(site.name);
+        let is_name = rest.is_none() && self.typer.names_external(site.name);
         is_name
             || self
                 .followed_import(site.name)
                 .is_some_and(|followed| !has_aliased_scheme(&followed))
             || (rest.is_some() && self.is_path_import(head))
             || self.is_typed_external(head, rest, site.types)
-    }
-
-    /// `_is_external_import`.
-    fn names_external(&self, name: &str) -> bool {
-        let Some(target) = self.imported(name) else {
-            return false;
-        };
-        let project = project_of(self.module_qn());
-        !target.is_empty()
-            && !self.view().is_bare_import(self.module_qn(), name)
-            && !target.contains(PATH)
-            && project_of(target) != project
-            && !self.view().is_registered(&member_of(project, target))
     }
 
     /// `_is_external_path_import`: a path left as it is written names no
@@ -1294,13 +1281,14 @@ impl<'c, 't> Resolver<'c, 't> {
 
     /// `_resolve_js_member_call_unique`: the one member of the name among
     /// the file's own classes and those it imports, on a receiver of no
-    /// known type.
-    fn only_member(&self, name: &str) -> Option<String> {
-        self.guess(Verdict::Guess);
+    /// known type. `in_view` is a class the receiver is declared as where the
+    /// call stands, in view there as an imported one is.
+    pub(super) fn only_member(&self, name: &str, in_view: Option<&str>) -> Option<String> {
         let imported = self.imported_names()?;
         let member = last_part(name);
         let view = self.view();
         let own = member_of(self.module_qn(), "");
+        let above = in_view.map(|class| view.lineage(class)).unwrap_or_default();
         let visible: Vec<&String> = view
             .index
             .registry
@@ -1309,8 +1297,11 @@ impl<'c, 't> Resolver<'c, 't> {
                 let parent = container_of(found);
                 last_part(found) == member
                     && view.is_registered(parent)
-                    && !view.is_signature(found)
-                    && (found.starts_with(&own) || is_within(parent, imported))
+                    && (!view.is_signature(found) || above.contains(&parent))
+                    && (found.starts_with(&own)
+                        || is_within(parent, |name| {
+                            imported.contains(name) || in_view == Some(name)
+                        }))
             })
             .collect();
         let bodied: Vec<&String> = visible
@@ -1319,14 +1310,10 @@ impl<'c, 't> Resolver<'c, 't> {
             .filter(|found| !view.is_bodiless(found))
             .collect();
         let choice = if bodied.is_empty() { &visible } else { &bodied };
-        let [only] = choice.as_slice() else {
-            return None;
-        };
-        self.guess(Verdict::Name {
-            target: (*only).clone(),
-            candidates: 1,
-        });
-        Some((*only).clone())
+        match choice.as_slice() {
+            [only] => Some((*only).clone()),
+            _ => None,
+        }
     }
 
     /// What the file imports, by the target and by the definition a default
@@ -1418,10 +1405,10 @@ fn decides(local: &Introduction, introduced: &[Introduction]) -> bool {
 }
 
 /// Whether the holder is one of the names, or under one.
-fn is_within(holder: &str, names: &HashSet<String>) -> bool {
+fn is_within(holder: &str, is_name: impl Fn(&str) -> bool) -> bool {
     let mut current = Some(holder);
     while let Some(here) = current {
-        if names.contains(here) {
+        if is_name(here) {
             return true;
         }
         current = here.rfind(DOT).map(|at| &here[..at]);

@@ -95,7 +95,7 @@ impl<'t> Resolver<'_, 't> {
     }
 
     /// `_infer_chained_object_type`.
-    fn chain_type(&self, chain: &str, site: Site<'_, 't>) -> Option<String> {
+    pub(super) fn chain_type(&self, chain: &str, site: Site<'_, 't>) -> Option<String> {
         let mut parts = hops(chain)?;
         let constructed: String;
         if is_split_construction(&parts) {
@@ -161,23 +161,8 @@ impl<'t> Resolver<'_, 't> {
             .filter(|receiver| is_missing && !receiver.is_empty())
             .and_then(|receiver| self.typer.inherited_member(receiver, last_part(callable)));
         let callable = inherited.as_deref().unwrap_or(callable);
-        let returned = self.returned_class(callable, is_static)?;
+        let returned = self.typer.result_class(callable, is_static, false)?;
         bound_to(returned, receiver.filter(|receiver| !receiver.is_empty()))
-    }
-
-    /// `_js_return_class` and `js_returned_class`: the registered class a
-    /// callable hands back, or the marker of the receiver.
-    fn returned_class(&self, callable: &str, is_static: bool) -> Option<String> {
-        let returned = self.typer.callable_result(callable, is_static, false)?;
-        if [RECEIVER_INSTANCE, RECEIVER_CLASS].contains(&returned.as_str()) {
-            return Some(returned);
-        }
-        if !returned.contains(DOT) {
-            return None;
-        }
-        self.typer
-            .reexported(&returned, false)
-            .filter(|class| self.typer.view.label(class) == Some(Label::Class))
     }
 
     /// `_infer_call_base_type`: what `make()` or `new Store()` gives.
@@ -232,7 +217,7 @@ impl<'t> Resolver<'_, 't> {
 
     /// `_named_class`: the class a name written where the call starts is,
     /// no parameter or local around it holding the name.
-    fn class_written(&self, name: &str, point: Option<usize>) -> Option<String> {
+    pub(super) fn class_written(&self, name: &str, point: Option<usize>) -> Option<String> {
         let (typer, file) = (self.typer, self.typer.file);
         let point = point?;
         file.root

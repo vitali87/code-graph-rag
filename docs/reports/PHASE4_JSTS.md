@@ -929,7 +929,7 @@ it is next to merge, in a commit of its own on top.
      four JS/TS evaluations on both engines in Toolchain Tests.
    - Tests: body-parser's, ky's and zustand's graphs and answers on the
      preview equal the recorded ones; the preview count posted.
-   - In six pull requests, by what each answers. All but the last hold
+   - In seven pull requests, by what each answers. All but the last hold
      the engine's answers to Python's on every JS/TS source the tests write
      and on generated ones; no run asks for them until the last.
      1. *The types of a caller's variables* (`engine/js_ts/calls/`): the
@@ -951,7 +951,7 @@ it is next to merge, in a commit of its own on top.
         a `case` or a `finally` holds after a write in the part before it, a
         loop over an array parameter, and a static accessor behind an
         instance one of its name two classes up.
-     3. *The target of each call*, in three:
+     3. *The target of each call*, in four:
         - 3a, what its name resolves to: the scopes around the call, the
           file's imports and re-exports, `this` and `super`, the class of a
           typed receiver, chains, and the search by name with its nearest
@@ -974,8 +974,17 @@ it is next to merge, in a commit of its own on top.
           places outside the project no longer keeps the name of a class of
           the project, and an import is named alike by a sync and a clean
           index where two files share a stem.
-        - 3c, the checks the call processor makes on 3a's answer and the
-          edges it becomes, with the compiler's facts on calls.
+        - 3c, the checks the call processor makes on 3a's answer: the
+          receiver's declared type and the class of the value it holds,
+          with the type annotations, JSDoc and aliases they read; what a
+          member of the instance is declared as; a global's methods; and
+          the exact or by-name verdict each leaves
+          (`_judge_js_callee`). `js_ts_callees` answers with the name a
+          call goes by, the definition, how sure it is and the bound
+          member. *Worked when:* `test_js_ts_engine_callees.py` finds no
+          difference, on 1, 2 and every thread, and neither do NPM npm
+          packages (NCALLS calls).
+        - 3d, the edges it becomes, with the compiler's facts on calls.
      4. *Functions as values, JSX, the callable flow and the two
         pre-passes*; then the preview takes its call rows from the engine,
         and the four evaluations run on both engines.
@@ -1050,7 +1059,7 @@ path it runs has a Go port to generalise (section 8), and module
 resolution, the export tables and the type inference are new. Phase 3's
 steps 4 to 10 were developed stacked from 27 November and merged between
 10 and 12 December. By lines, phase 4's first family is about twice that
-work, with step 4 here in four pull requests and step 7 in six.
+work, with step 4 here in four pull requests and step 7 in seven.
 
 Each step records, in a table appended here by its pull request, the
 Python lines it ports, the Rust lines it adds (code and tests apart), its

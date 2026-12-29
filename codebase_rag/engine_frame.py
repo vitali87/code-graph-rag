@@ -60,6 +60,7 @@ from .types_defs import (
     GoLinkNode,
     GoLinkRelationship,
     JsTsAccessorCaller,
+    JsTsCallsQuery,
     JsTsCompilerLinks,
     JsTsNameQuery,
     NodeIdentifier,
@@ -535,6 +536,10 @@ type RawJsTsAccessorUse = tuple[int, int, str, str, bool]
 type RawJsTsResolvedName = tuple[
     tuple[str, str] | None, str, tuple[str, int] | None, str | None
 ]
+# `Engine.js_ts_callees`: what a call calls, `JsTsCallee`'s fields.
+type RawJsTsCallee = tuple[
+    str | None, tuple[str, str] | None, str, tuple[str, int] | None, str | None
+]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
 # resolution's `js_package` and `js_tsconfig` lines, and each manifest and
@@ -876,6 +881,16 @@ class Engine(Protocol):
         expression_types: Mapping[tuple[str, int, int], str],
         asked: Sequence[tuple[str, Sequence[JsTsNameQuery]]],
     ) -> list[list[RawJsTsResolvedName | None]]: ...
+
+    # What JS/TS callers call, each module's callers in the order asked, which
+    # is the order their calls are resolved in (`JsTsCallsQuery`), and each
+    # call in its caller's: None as above.
+    def js_ts_callees(
+        self,
+        linked: JsTsLinkedHandle,
+        expression_types: Mapping[tuple[str, int, int], str],
+        asked: Sequence[tuple[str, Sequence[JsTsCallsQuery]]],
+    ) -> list[list[list[RawJsTsCallee | None] | None]]: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
     # specifier, require)` resolved against the manifests and tsconfigs

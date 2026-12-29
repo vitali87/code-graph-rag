@@ -497,7 +497,7 @@ impl<'c, 't> Typer<'c, 't> {
 
     /// `_infer_js_method_return_type`: what `Class.method()` returns, read
     /// in the file that declares the class.
-    fn method_return_type(self, called: &str) -> Option<String> {
+    pub fn method_return_type(self, called: &str) -> Option<String> {
         let (class, method) = called.split_once(DOT)?;
         if method.contains(DOT) {
             return None;

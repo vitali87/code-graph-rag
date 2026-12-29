@@ -131,6 +131,8 @@ from .types_defs import (
     GoFileProps,
     JsTsAccessorCaller,
     JsTsAccessorUse,
+    JsTsCallee,
+    JsTsCallsQuery,
     JsTsClaim,
     JsTsClassParents,
     JsTsCompilerLinks,
@@ -388,6 +390,30 @@ def js_ts_resolved_names(
     )
     return {
         module_qn: [None if one is None else JsTsResolvedName(*one) for one in answers]
+        for module_qn, answers in zip(asked, found, strict=True)
+    }
+
+
+def js_ts_callees(
+    linked: JsTsLinkedHandle,
+    asked: Mapping[str, Sequence[JsTsCallsQuery]],
+    expression_types: Mapping[tuple[str, int, int], str] | None = None,
+) -> dict[str, list[list[JsTsCallee | None] | None]]:
+    """What each call of the JS/TS callers `asked` calls, by module, as
+    `CallProcessor._resolve_call_callee` answers a module's calls in that
+    order: None for a call whose lookup gave up; the rest as in
+    `js_ts_local_types`."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_CALLEES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    found = made.js_ts_callees(linked, expression_types or {}, list(asked.items()))
+    return {
+        module_qn: [
+            None
+            if callees is None
+            else [None if one is None else JsTsCallee(*one) for one in callees]
+            for callees in answers
+        ]
         for module_qn, answers in zip(asked, found, strict=True)
     }
 

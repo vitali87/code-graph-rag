@@ -52,10 +52,11 @@ use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::js_ts::calls::accessors::AccessorUse;
+use super::js_ts::calls::judge::Callee;
 use super::js_ts::calls::resolver::{Receiver, Resolved};
 use super::js_ts::calls::spans::SpanBinding;
 use super::js_ts::calls::view::{self as js_ts_view, ModuleTables, Place};
-use super::js_ts::calls::{AccessorCaller, CallerNode, CallerTypes, NameQuery};
+use super::js_ts::calls::{AccessorCaller, CallerNode, CallerTypes, CallsQuery, NameQuery};
 use super::js_ts::{
     bases as js_ts_bases, component as js_ts_component, facts as js_ts_facts, fold as js_ts_fold,
     imports as js_ts_imports, index_lines as js_ts_index_lines, parents as js_ts_parents,
@@ -1182,6 +1183,43 @@ impl PyEngine {
                     found
                         .into_iter()
                         .map(|one| one.map(resolved_name))
+                        .collect()
+                })
+                .collect()
+        })
+    }
+
+    /// What JS/TS callers call, as Python's call pass resolves it
+    /// (`engine::js_ts::calls::judge`): each `(module, [caller])` of `asked`
+    /// answered, in order, a caller with the calls it writes
+    /// (`RawCallsQuery`), and answered with each call's `(the name it is
+    /// written by or None, (label, qualified name) or None, verdict, the
+    /// winner of several with their number or None, the definition a binding
+    /// named or None)`, None for a call whose lookup gave up, or as in
+    /// `js_ts_local_types`.
+    fn js_ts_callees(
+        &self,
+        py: Python<'_>,
+        linked: &PyJsTsLinked,
+        expression_types: HashMap<Place, String>,
+        asked: Vec<(String, Vec<RawCallsQuery>)>,
+    ) -> Vec<Vec<Option<Vec<Option<JsTsCallee>>>>> {
+        let facts = js_ts_view::Facts { expression_types };
+        let asked: Vec<(String, Vec<CallsQuery>)> = asked
+            .into_iter()
+            .map(|(module_qn, callers)| (module_qn, callers.into_iter().map(calls_query).collect()))
+            .collect();
+        py.detach(|| {
+            let crossing = |found: Vec<Option<Callee>>| -> Vec<Option<JsTsCallee>> {
+                found.into_iter().map(|one| one.map(js_ts_callee)).collect()
+            };
+            self.engine
+                .js_ts_callees(&linked.linked, &facts, &asked)
+                .into_iter()
+                .map(|callers| {
+                    callers
+                        .into_iter()
+                        .map(|found| found.map(crossing))
                         .collect()
                 })
                 .collect()
@@ -2899,6 +2937,35 @@ fn resolved_name(resolved: Resolved) -> JsTsResolvedName {
     let target = resolved.target.map(|(label, name)| (label.name(), name));
     let (verdict, winner) = resolved.verdict.named();
     (target, verdict, winner, resolved.bound)
+}
+
+/// A caller whose calls are asked for, as it crosses from Python (see
+/// `js_ts_callees`): its node, its qualified name, the class it is a member
+/// of, and its calls' nodes.
+type RawCallsQuery = (CallerNode, String, Option<String>, Vec<CallerNode>);
+
+fn calls_query(raw: RawCallsQuery) -> CallsQuery {
+    let (node, qualified_name, class_context, calls) = raw;
+    CallsQuery {
+        node,
+        qualified_name,
+        class_context,
+        calls,
+    }
+}
+
+/// What a call calls (see `js_ts_callees`).
+type JsTsCallee = (
+    Option<String>,
+    Option<(&'static str, String)>,
+    &'static str,
+    Option<(String, usize)>,
+    Option<String>,
+);
+
+fn js_ts_callee(callee: Callee) -> JsTsCallee {
+    let (target, verdict, winner, bound) = resolved_name(callee.resolved);
+    (callee.name, target, verdict, winner, bound)
 }
 
 /// The fold's index as it crosses to Python (see `js_ts_index`).

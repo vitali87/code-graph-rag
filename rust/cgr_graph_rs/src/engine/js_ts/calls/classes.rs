@@ -7,16 +7,25 @@
 use std::collections::{HashSet, VecDeque};
 
 use super::nodes::DOT;
-use super::types::{member_of, Typer};
+use super::types::{member_of, Typer, RECEIVER_CLASS, RECEIVER_INSTANCE};
 use super::view::{Marks, View};
 use crate::engine::ignore::python_str::strip;
 use crate::engine::merge::registry::last_part;
+use crate::engine::merge::Label;
 
 /// Between a union's members, and the member that says a value may be none
 /// (`cs.PY_UNION_SEPARATOR`, `cs.PY_NONE`): the resolver reads every
 /// language's types by one rule.
 const UNION: char = '|';
 const NONE: &str = "None";
+const PATH: &str = "::";
+
+/// The first segment of a qualified name, a project's.
+pub fn project_of(qualified_name: &str) -> &str {
+    qualified_name
+        .split_once(DOT)
+        .map_or(qualified_name, |(project, _)| project)
+}
 
 /// `_strip_optional`: `X | None` as `X`, any other union as it is written.
 pub fn without_none(written: &str) -> &str {
@@ -129,6 +138,54 @@ impl Typer<'_, '_> {
     /// `View::reexported`; None costs the caller its answer.
     pub fn reexported(self, qualified_name: &str, member: bool) -> Option<String> {
         self.noted(self.view.reexported(qualified_name, member))
+    }
+
+    /// `follow_js_whole_export`: the definition a module is as a whole,
+    /// through the modules that pass another one on whole.
+    pub fn whole_export(self, target: &str) -> Option<String> {
+        let mut seen = HashSet::new();
+        let mut current = target.to_owned();
+        while let Some(module) = self.view.js_ts_module(&current) {
+            if !seen.insert(module.clone()) {
+                break;
+            }
+            let whole = self.view.whole_export(&module)?;
+            current = self.followed(&whole, false, false)?;
+        }
+        Some(current).filter(|found| self.view.is_registered(found))
+    }
+
+    /// `_is_external_import`: whether the file imports the name from outside
+    /// the project.
+    pub fn names_external(self, name: &str) -> bool {
+        let (view, module_qn) = (self.view, self.module_qn());
+        let Some(target) = view.imported(module_qn, name) else {
+            return false;
+        };
+        let project = project_of(module_qn);
+        !target.is_empty()
+            && !view.is_bare_import(module_qn, name)
+            && !target.contains(PATH)
+            && project_of(target) != project
+            && !view.is_registered(&member_of(project, target))
+    }
+
+    /// `_js_return_class`: the registered class a callable hands back, or the
+    /// marker of the receiver.
+    pub fn result_class(self, callable: &str, is_static: bool, awaited: bool) -> Option<String> {
+        self.returned_class(self.callable_result(callable, is_static, awaited)?)
+    }
+
+    /// `js_returned_class`: the same of what a callable was found to return.
+    pub fn returned_class(self, returned: String) -> Option<String> {
+        if [RECEIVER_INSTANCE, RECEIVER_CLASS].contains(&returned.as_str()) {
+            return Some(returned);
+        }
+        if !returned.contains(DOT) {
+            return None;
+        }
+        self.reexported(&returned, false)
+            .filter(|class| self.view.label(class) == Some(Label::Class))
     }
 
     /// `_try_resolve_method`: the class's member of the name, or the nearest

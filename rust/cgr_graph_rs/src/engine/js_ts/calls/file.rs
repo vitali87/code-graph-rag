@@ -17,10 +17,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tree_sitter::{Node, Tree};
 
 use super::closures::OwnScopes;
+use super::intros::OwnNames;
 use super::nodes::{self, HOISTED};
 use super::scopes::{self, BindingIndex};
 use crate::engine::go::extract::named_children;
 use crate::engine::js_ts::ancestry::Ancestry;
+use crate::engine::js_ts::docs::{definition_docstring, SiblingIndex};
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::syntax as sx;
 use crate::engine::js_ts::{read_source, Grammar, Parsers};
@@ -146,6 +148,15 @@ impl<T> Drop for Arena<T> {
     }
 }
 
+/// The declarations of a type (`cs.TS_TYPE_DECLARATION_NODES`).
+const TYPE_DECLARATIONS: [&str; 5] = [
+    sx::CLASS_DECLARATION,
+    sx::ABSTRACT_CLASS_DECLARATION,
+    sx::INTERFACE_DECLARATION,
+    sx::TYPE_ALIAS_DECLARATION,
+    sx::ENUM_DECLARATION,
+];
+
 /// The declarations of a block, by the name each binds.
 type BlockMembers<'t> = HashMap<String, Vec<Node<'t>>>;
 
@@ -160,6 +171,7 @@ pub struct File<'t> {
     ancestry: Ancestry<'t>,
     strict: OnceCell<bool>,
     declared_types: OnceCell<HashSet<String>>,
+    types_in: RefCell<HashMap<usize, HashSet<String>>>,
     functions: OnceCell<HashMap<String, Vec<Node<'t>>>>,
     module_blocks: OnceCell<BindingIndex>,
     bindings: RefCell<HashMap<usize, Rc<BindingIndex>>>,
@@ -167,6 +179,11 @@ pub struct File<'t> {
     pub(super) own_names: RefCell<HashMap<usize, Rc<HashSet<String>>>>,
     pub(super) assigned_names: RefCell<HashMap<usize, Rc<HashSet<String>>>>,
     pub(super) own_scopes: RefCell<HashMap<usize, Rc<OwnScopes>>>,
+    pub(super) introduced: RefCell<HashMap<usize, Rc<OwnNames<'t>>>>,
+    named_values: OnceCell<HashMap<String, Node<'t>>>,
+    writes: OnceCell<HashMap<String, Vec<Node<'t>>>>,
+    siblings: SiblingIndex<'t>,
+    docs: RefCell<HashMap<usize, Option<Rc<str>>>>,
 }
 
 impl<'t> File<'t> {
@@ -194,6 +211,7 @@ impl<'t> File<'t> {
             },
             strict: OnceCell::new(),
             declared_types: OnceCell::new(),
+            types_in: RefCell::default(),
             functions: OnceCell::new(),
             module_blocks: OnceCell::new(),
             bindings: RefCell::default(),
@@ -201,6 +219,11 @@ impl<'t> File<'t> {
             own_names: RefCell::default(),
             assigned_names: RefCell::default(),
             own_scopes: RefCell::default(),
+            introduced: RefCell::default(),
+            named_values: OnceCell::new(),
+            writes: OnceCell::new(),
+            siblings: SiblingIndex::default(),
+            docs: RefCell::default(),
         }
     }
 
@@ -246,6 +269,34 @@ impl<'t> File<'t> {
             .contains(name)
     }
 
+    /// Whether one of the statements right under a node, exported or not,
+    /// declares a type of the name.
+    pub fn declares_type_in(&self, scope: Node<'t>, name: &str) -> bool {
+        if let Some(held) = self.types_in.borrow().get(&scope.id()) {
+            return held.contains(name);
+        }
+        let held: HashSet<String> = named_children(scope)
+            .into_iter()
+            .map(nodes::exported_declaration)
+            .filter(|statement| kind_in(*statement, &TYPE_DECLARATIONS))
+            .filter_map(|statement| nodes::field_name(statement, sx::FIELD_NAME, self.source))
+            .collect();
+        let is_held = held.contains(name);
+        self.types_in.borrow_mut().insert(scope.id(), held);
+        is_held
+    }
+
+    /// `ts_type_alias`: the module's own `type name = ..`.
+    pub fn type_alias(&self, name: &str) -> Option<Node<'t>> {
+        named_children(self.root)
+            .into_iter()
+            .map(nodes::exported_declaration)
+            .filter(|statement| statement.kind() == sx::TYPE_ALIAS_DECLARATION)
+            .find(|alias| {
+                nodes::field_text(*alias, sx::FIELD_NAME, self.source).as_deref() == Some(name)
+            })
+    }
+
     /// `_function_declarations`: every free function of the file of the
     /// name, in source order.
     pub fn functions_named(&self, name: &str) -> &[Node<'t>] {
@@ -270,6 +321,56 @@ impl<'t> File<'t> {
             [only] => Some(*only),
             _ => None,
         }
+    }
+
+    /// `_js_function_node_by_qn`: the function the file names so, the one
+    /// Python's walk meets first of several: it takes the last child of a
+    /// node before the others.
+    pub fn first_function_named(&self, name: &str) -> Option<Node<'t>> {
+        self.named_values
+            .get_or_init(|| {
+                let mut first = HashMap::new();
+                for node in nodes::from_the_end(self.root) {
+                    if let Some((name, function)) = named_function(node, self.source) {
+                        first.entry(name).or_insert(function);
+                    }
+                }
+                first
+            })
+            .get(name)
+            .copied()
+    }
+
+    /// `js_ts_writes`: the targets the file writes the name through after
+    /// its declaration.
+    pub fn writes_of(&self, name: &str) -> &[Node<'t>] {
+        self.writes
+            .get_or_init(|| {
+                let mut found: HashMap<String, Vec<Node<'t>>> = HashMap::new();
+                for target in nodes::preorder(self.root).filter_map(written_target) {
+                    for name in nodes::pattern_names(target, self.source) {
+                        found.entry(name).or_default().push(target);
+                    }
+                }
+                found
+            })
+            .get(name)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// `extract_definition_docstring`: the documentation above a
+    /// declaration, read once.
+    pub fn documentation(&self, declaration: Node<'t>) -> Option<Rc<str>> {
+        if let Some(known) = self.docs.borrow().get(&declaration.id()) {
+            return known.clone();
+        }
+        let found = definition_docstring(declaration, self.source, &self.siblings)
+            .filter(|doc| !doc.is_empty())
+            .map(Rc::from);
+        self.docs
+            .borrow_mut()
+            .insert(declaration.id(), found.clone());
+        found
     }
 
     /// `_js_binding_index`: what a callable's own declarations bind, and
@@ -336,4 +437,32 @@ fn declared_function<'t>(node: Node<'t>, source: &[u8]) -> Option<(String, Node<
         .child_by_field_name(sx::FIELD_VALUE)
         .filter(|value| kind_in(*value, &nodes::FUNCTION_VALUES))?;
     Some((nodes::field_name(node, sx::FIELD_NAME, source)?, value))
+}
+
+/// `_js_named_function`: the function a declaration or a declarator names, a
+/// generator only as a value.
+fn named_function<'t>(node: Node<'t>, source: &[u8]) -> Option<(String, Node<'t>)> {
+    let function = match node.kind() {
+        sx::FUNCTION_DECLARATION => node,
+        sx::VARIABLE_DECLARATOR => node
+            .child_by_field_name(sx::FIELD_VALUE)
+            .filter(|value| kind_in(*value, &nodes::CALLABLES))?,
+        _ => return None,
+    };
+    Some((nodes::field_name(node, sx::FIELD_NAME, source)?, function))
+}
+
+/// `_written_target`: what an assignment, an update or a loop over a
+/// variable declared before it writes.
+fn written_target(node: Node<'_>) -> Option<Node<'_>> {
+    match node.kind() {
+        sx::UPDATE_EXPRESSION => node.child_by_field_name(sx::FIELD_ARGUMENT),
+        sx::ASSIGNMENT_EXPRESSION | sx::AUGMENTED_ASSIGNMENT_EXPRESSION => {
+            node.child_by_field_name(sx::FIELD_LEFT)
+        }
+        sx::FOR_IN_STATEMENT if node.child_by_field_name(sx::FIELD_KIND).is_none() => {
+            node.child_by_field_name(sx::FIELD_LEFT)
+        }
+        _ => None,
+    }
 }

@@ -1,7 +1,11 @@
-//! What a caller and each function around it introduce under a name, and
-//! where it holds (`_js_enclosing_introductions` in `call_processor.py`):
-//! `api.run()` on a parameter or a local `api` is that value's, never the
-//! object literal the module or an import binds to the name.
+//! What each function introduces under a name, where it holds and what it
+//! gives the name (`_js_scope_introductions` in `call_processor.py`):
+//!
+//! * for the caller of a call and each function around it
+//!   (`_js_enclosing_introductions`): `api.run()` on a parameter or a local
+//!   `api` is that value's, never the object literal the module or an import
+//!   binds to the name;
+//! * for a name where it is read (`_js_innermost_introduction`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -11,10 +15,152 @@ use tree_sitter::Node;
 
 use super::file::File;
 use super::nodes::{field_name, inner_children, pattern_names, CALLABLES, FUNCTION_VALUES};
-use super::scopes::{declarator_span, loop_span, parameter_names, span_of, Span};
+use super::scopes::{declarator_span, loop_span, names_itself, parameter_names, span_of, Span};
 use crate::engine::go::extract::named_children;
 use crate::engine::js_ts::extract::{kind_in, object_literal_binding, FileWrites, OBJECT_WRAPPERS};
 use crate::engine::js_ts::syntax as sx;
+
+/// What an introduction gives its name (the kinds `_JS_DECL_PARAM` and its
+/// like, with their value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Given<'t> {
+    /// What the callable is called with.
+    Argument(Node<'t>),
+    /// The value it is declared with.
+    Value(Node<'t>),
+    /// A part of the value it is destructured from.
+    Part(Node<'t>),
+    /// What the text does not tell.
+    Unknown,
+}
+
+/// One introduction of a name by a function, a static block or the module
+/// (`_JsIntroduction`): the bytes it governs and what it gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Introduced<'t> {
+    pub span: Span,
+    pub given: Given<'t>,
+}
+
+impl Introduced<'_> {
+    pub fn covers(&self, at: usize) -> bool {
+        self.span.0 <= at && at < self.span.1
+    }
+}
+
+/// What a scope itself introduces, by name.
+pub type OwnNames<'t> = HashMap<String, Vec<Introduced<'t>>>;
+
+/// `_js_scope_introductions`: what the scope itself binds, a nested callable
+/// keeping its own; read once for each scope.
+pub fn introduced_by<'t>(file: &File<'t>, scope: Node<'t>) -> Rc<OwnNames<'t>> {
+    if let Some(names) = file.introduced.borrow().get(&scope.id()) {
+        return Rc::clone(names);
+    }
+    let names = Rc::new(read_scope(file, scope));
+    file.introduced
+        .borrow_mut()
+        .insert(scope.id(), Rc::clone(&names));
+    names
+}
+
+fn read_scope<'t>(file: &File<'t>, scope: Node<'t>) -> OwnNames<'t> {
+    let mut names = OwnNames::new();
+    let mut hold = |name: String, span, given| {
+        if !name.is_empty() {
+            names
+                .entry(name)
+                .or_default()
+                .push(Introduced { span, given });
+        }
+    };
+    if kind_in(scope, &CALLABLES) {
+        for name in parameter_names(scope, file.source) {
+            hold(name, span_of(scope), Given::Argument(scope));
+        }
+    }
+    let mut pending = inner_children(scope);
+    while let Some(node) = pending.pop() {
+        if is_scope(node) {
+            continue;
+        }
+        if let Some((target, span, given)) = introduced_at(file, node, scope) {
+            for name in pattern_names(target, file.source) {
+                hold(name, span, given);
+            }
+        }
+        pending.extend(inner_children(node));
+    }
+    names
+}
+
+/// What a declarator, a loop or a `catch` binds: the target, where it holds
+/// and what it is given.
+fn introduced_at<'t>(
+    file: &File<'t>,
+    node: Node<'t>,
+    scope: Node<'t>,
+) -> Option<(Node<'t>, Span, Given<'t>)> {
+    match node.kind() {
+        sx::VARIABLE_DECLARATOR => {
+            let target = node.child_by_field_name(sx::FIELD_NAME)?;
+            let given = match node.child_by_field_name(sx::FIELD_VALUE) {
+                Some(value) if target.kind() == sx::IDENTIFIER => Given::Value(value),
+                Some(value) => Given::Part(value),
+                None => Given::Unknown,
+            };
+            Some((target, declarator_span(file, node, scope), given))
+        }
+        sx::FOR_IN_STATEMENT => Some((
+            node.child_by_field_name(sx::FIELD_LEFT)?,
+            loop_span(node, scope)?,
+            Given::Unknown,
+        )),
+        sx::CATCH_CLAUSE => Some((
+            node.child_by_field_name(sx::FIELD_PARAMETER)?,
+            span_of(node),
+            Given::Unknown,
+        )),
+        _ => None,
+    }
+}
+
+/// `_js_innermost_introduction`: what the name read at `site` is given, and
+/// the scope that introduces it. The first scope out whose introductions
+/// hold there decides, for nothing when its innermost ones tie.
+pub fn introduction_at<'t>(
+    file: &File<'t>,
+    site: Node<'t>,
+    name: &str,
+) -> Option<(Node<'t>, Given<'t>)> {
+    let at = site.start_byte();
+    let mut current = file.parent(site);
+    while let Some(scope) = current {
+        let outer = file.parent(scope);
+        if is_scope(scope) || outer.is_none() {
+            let names = introduced_by(file, scope);
+            let mut holding: Vec<Introduced<'t>> = names
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|found| found.covers(at))
+                .copied()
+                .collect();
+            if let Some(start) = holding.iter().map(|found| found.span.0).max() {
+                holding.retain(|found| found.span.0 == start);
+                return match holding.as_slice() {
+                    [only] => Some((scope, only.given)),
+                    _ => None,
+                };
+            }
+        }
+        if names_itself(scope, name, file.source) {
+            return Some((scope, Given::Unknown));
+        }
+        current = outer;
+    }
+    None
+}
 
 /// One introduction of a name by a function (`JsLocalIntro`): the bytes it
 /// governs, whether the name binds an object literal there whose members are
@@ -147,53 +293,23 @@ impl<'c, 't> Introductions<'c, 't> {
         found
     }
 
-    /// `_js_scope_introductions`: what the scope itself binds, a nested
-    /// callable keeping its own.
+    /// What the scope itself binds.
     fn own_names(&self, scope: Node<'t>) -> ByName {
-        let source = self.file.source;
         let mut names = ByName::new();
-        if kind_in(scope, &CALLABLES) {
-            for name in parameter_names(scope, source) {
-                add(&mut names, name, Introduction::new(span_of(scope), scope));
+        for (name, own) in introduced_by(self.file, scope).iter() {
+            for introduced in own {
+                let is_literal = match introduced.given {
+                    Given::Value(value) => self.binds_literal(value),
+                    _ => false,
+                };
+                let introduction = Introduction {
+                    is_literal,
+                    ..Introduction::new(introduced.span, scope)
+                };
+                add(&mut names, name.clone(), introduction);
             }
-        }
-        let mut pending = inner_children(scope);
-        while let Some(node) = pending.pop() {
-            if is_scope(node) {
-                continue;
-            }
-            self.note_introduced(node, scope, &mut names);
-            pending.extend(inner_children(node));
         }
         names
-    }
-
-    /// What a declarator, a loop or a `catch` of the scope binds.
-    fn note_introduced(&self, node: Node<'t>, scope: Node<'t>, names: &mut ByName) {
-        let (field, span) = match node.kind() {
-            sx::VARIABLE_DECLARATOR => (
-                sx::FIELD_NAME,
-                Some(declarator_span(self.file, node, scope)),
-            ),
-            sx::FOR_IN_STATEMENT => (sx::FIELD_LEFT, loop_span(node, scope)),
-            sx::CATCH_CLAUSE => (sx::FIELD_PARAMETER, Some(span_of(node))),
-            _ => return,
-        };
-        let (Some(target), Some(span)) = (node.child_by_field_name(field), span) else {
-            return;
-        };
-        let is_literal = node.kind() == sx::VARIABLE_DECLARATOR
-            && target.kind() == sx::IDENTIFIER
-            && node
-                .child_by_field_name(sx::FIELD_VALUE)
-                .is_some_and(|value| self.binds_literal(value));
-        for name in pattern_names(target, self.file.source) {
-            let introduction = Introduction {
-                is_literal,
-                ..Introduction::new(span, scope)
-            };
-            add(names, name, introduction);
-        }
     }
 
     /// `binds_object_literal`: whether the value is an object literal some

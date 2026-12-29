@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use tree_sitter::Node;
 
+use super::locals::JAVASCRIPT_CLASSES;
 use super::nodes::{
     class_body_at, field_text, is_static_member, preorder, receiver_operand, CALLABLES, DOT,
+    FIELDS, REBINDING,
 };
 use super::types::{member_of, Typer};
 use super::view::remembered;
@@ -24,21 +26,6 @@ use crate::engine::merge::registry::last_part;
 
 const CONSTRUCTOR: &str = "constructor";
 const NEW: &str = "new";
-/// The callables with a `this` of their own (`_OWN_THIS_CALLABLES`); an
-/// arrow takes the one around it.
-const OWN_THIS_CALLABLES: [&str; 4] = [
-    sx::FUNCTION_DECLARATION,
-    sx::FUNCTION_EXPRESSION,
-    sx::GENERATOR_FUNCTION,
-    sx::GENERATOR_FUNCTION_DECLARATION,
-];
-/// The class members whose `this` is the class when they are static
-/// (`_CLASS_THIS_MEMBERS`).
-const CLASS_THIS_MEMBERS: [&str; 3] = [
-    sx::METHOD_DEFINITION,
-    sx::PUBLIC_FIELD_DEFINITION,
-    sx::FIELD_DEFINITION,
-];
 /// The receiver prefix of an instance's own member
 /// (`cs.JS_THIS_CALL_PREFIX`).
 pub const THIS_PREFIX: &str = "this.";
@@ -59,6 +46,9 @@ pub struct ClassMembers {
     /// Each property's sides, but for a `declare` field, which emits none
     /// (`member_sides` with `runtime`).
     sides: HashMap<String, Sides>,
+    /// Each member's sides as TypeScript reads the class, `declare` fields
+    /// too (`member_sides`).
+    declared: HashMap<String, Sides>,
     /// Each static member's name with the line of its body, None for one
     /// that is no function (`static_member`).
     statics: HashMap<String, Option<usize>>,
@@ -97,6 +87,14 @@ fn property_name(member: Node<'_>, source: &[u8]) -> Option<String> {
         .collect()
 }
 
+impl Sides {
+    /// These with a member's.
+    fn note(&mut self, is_static: bool) {
+        self.instance |= !is_static;
+        self.is_static |= is_static;
+    }
+}
+
 impl<'c, 't> Typer<'c, 't> {
     /// The members of the class of the name; None when it names no class
     /// body this can read.
@@ -107,10 +105,16 @@ impl<'c, 't> Typer<'c, 't> {
         .flatten()
     }
 
-    fn read_members(self, class_qn: &str) -> Option<ClassMembers> {
+    /// The body of the class of the name, and the reading of its file.
+    pub fn class_body(self, class_qn: &str) -> Option<(Typer<'c, 't>, Node<'t>)> {
         let (module_qn, path) = self.view.path_below(class_qn)?;
         let there = self.in_module(module_qn)?;
         let body = class_body_at(there.file.root, &path, there.source())?;
+        Some((there, body))
+    }
+
+    fn read_members(self, class_qn: &str) -> Option<ClassMembers> {
+        let (there, body) = self.class_body(class_qn)?;
         let mut members = ClassMembers::default();
         let mut settled: HashSet<String> = HashSet::new();
         for member in named_children(body) {
@@ -129,13 +133,15 @@ impl<'c, 't> Typer<'c, 't> {
     ) {
         let source = self.source();
         let is_static = is_static_member(member);
-        let is_declared = children(member)
-            .iter()
-            .any(|child| child.kind() == sx::DECLARE);
-        if let Some(name) = property_name(member, source).filter(|_| !is_declared) {
-            let sides = members.sides.entry(name).or_default();
-            sides.instance |= !is_static;
-            sides.is_static |= is_static;
+        if let Some(name) = property_name(member, source) {
+            let is_type_only = children(member)
+                .iter()
+                .any(|child| child.kind() == sx::DECLARE);
+            if !is_type_only {
+                let sides = members.sides.entry(name.clone()).or_default();
+                sides.note(is_static);
+            }
+            members.declared.entry(name).or_default().note(is_static);
         }
         let Some(name) = key_node(member).map(|key| text(key, source)) else {
             return;
@@ -201,6 +207,24 @@ impl<'c, 't> Typer<'c, 't> {
     fn sides(self, class_qn: &str, member: &str) -> Option<Sides> {
         let members = self.class_members(class_qn)?;
         Some(members.sides.get(member).copied().unwrap_or_default())
+    }
+
+    /// `js_member_sides`: the same as TypeScript reads the class; None when
+    /// the name is no class's whose body this can read.
+    pub fn declared_sides(self, class_qn: &str, member: &str) -> Option<Sides> {
+        let members = self.class_members(class_qn)?;
+        Some(members.declared.get(member).copied().unwrap_or_default())
+    }
+
+    /// `member_sides` of a class's body.
+    pub fn sides_in(self, body: Node<'t>, name: &str) -> Sides {
+        let mut sides = Sides::default();
+        for member in named_children(body) {
+            if property_name(member, self.source()).as_deref() == Some(name) {
+                sides.note(is_static_member(member));
+            }
+        }
+        sides
     }
 
     /// `_js_needs_instance_lookup`: whether the class's member of the name is
@@ -311,6 +335,22 @@ impl<'c, 't> Typer<'c, 't> {
     /// `js_prototype_members`: whether the module of a constructor function
     /// gives its prototype the member.
     pub fn is_prototype_member(self, constructor_qn: &str, member: &str) -> bool {
+        self.of_prototype(constructor_qn, |names| names.contains(member))
+    }
+
+    /// `_js_has_prototype_members`: whether the function constructs: its
+    /// module gives its prototype a member, or it inherits.
+    pub fn is_constructor(self, function_qn: &str) -> bool {
+        !self.view.parents(function_qn).is_empty() || self.of_prototype(function_qn, |_| true)
+    }
+
+    /// What `read` says of the members the module gives the function's
+    /// prototype, false when it gives none.
+    fn of_prototype(
+        self,
+        constructor_qn: &str,
+        read: impl FnOnce(&HashSet<String>) -> bool,
+    ) -> bool {
         let Some((module_qn, _)) = self.view.path_below(constructor_qn) else {
             return false;
         };
@@ -325,7 +365,7 @@ impl<'c, 't> Typer<'c, 't> {
         members.is_some_and(|members| {
             members
                 .get(last_part(natural_qn(constructor_qn)))
-                .is_some_and(|names| names.contains(member))
+                .is_some_and(read)
         })
     }
 
@@ -347,6 +387,26 @@ impl<'c, 't> Typer<'c, 't> {
         members
     }
 
+    /// `_js_this_binds_to_enclosing_class`: whether `this` at a node is of
+    /// the class around it, not a function's or an object's method's own.
+    pub fn this_is_of_class(self, node: Node<'t>) -> bool {
+        let mut current = self.file.parent(node);
+        while let Some(here) = current {
+            let parent = self.file.parent(here);
+            if here.kind() == sx::METHOD_DEFINITION {
+                return parent.is_some_and(|parent| parent.kind() == sx::CLASS_BODY);
+            }
+            if kind_in(here, &JAVASCRIPT_CLASSES) {
+                return true;
+            }
+            if kind_in(here, &REBINDING) {
+                return false;
+            }
+            current = parent;
+        }
+        false
+    }
+
     /// `this_names_class_at`: what `this` written at a byte is: the class
     /// itself, an instance, or neither. An arrow reads `this` from where it
     /// is written.
@@ -357,13 +417,13 @@ impl<'c, 't> Typer<'c, 't> {
             if node.kind() == sx::CLASS_STATIC_BLOCK {
                 return Some(true);
             }
-            if kind_in(node, &CLASS_THIS_MEMBERS) {
+            if node.kind() == sx::METHOD_DEFINITION || kind_in(node, &FIELDS) {
                 // An object literal's method reads the object.
                 return parent
                     .is_some_and(|parent| parent.kind() == sx::CLASS_BODY)
                     .then(|| is_static_member(node));
             }
-            if kind_in(node, &OWN_THIS_CALLABLES) {
+            if kind_in(node, &REBINDING) {
                 return None;
             }
             current = parent;

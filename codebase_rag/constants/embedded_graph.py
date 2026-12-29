@@ -519,6 +519,9 @@ EG_RUST_JS_TS_ACCESSOR_USES = "js_ts_accessor_uses"
 # What the names of JS/TS calls resolve to, which an extension from before the
 # third part of that step lacks.
 EG_RUST_JS_TS_RESOLVED_NAMES = "js_ts_resolved_names"
+# What JS/TS callers call, which an extension from before the third part of
+# that step's third part lacks.
+EG_RUST_JS_TS_CALLEES = "js_ts_callees"
 # Its module resolution alone, which an extension from before phase 4's step
 # 5 lacks.
 EG_RUST_JS_TS_RESOLVE = "js_ts_resolve"

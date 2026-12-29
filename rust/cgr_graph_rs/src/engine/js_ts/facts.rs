@@ -681,43 +681,27 @@ fn annotation_type(node: Node<'_>, source: &[u8]) -> Option<String> {
     Some(text(inner, source)).filter(|written| !written.is_empty())
 }
 
-/// `_declared_field`: a field named by `name`'s text, at `name`, or None
-/// with no name.
-fn declared_field<'t>(
-    name: Option<Node<'t>>,
-    declaration: Node<'t>,
+/// Where a class declares a field: the node that names it, the declaration,
+/// and what its keywords say.
+pub struct FieldNode<'t> {
+    name: Node<'t>,
+    pub node: Node<'t>,
     modifiers: Vec<String>,
-    is_static: bool,
-    (source, siblings): (&[u8], &SiblingIndex<'t>),
-) -> Option<DeclaredField> {
-    let name = name?;
-    let written = text(name, source);
-    if written.is_empty() {
-        return None;
+    pub is_static: bool,
+}
+
+impl FieldNode<'_> {
+    pub fn name(&self, source: &[u8]) -> String {
+        text(self.name, source)
     }
-    let start = name.start_position();
-    Some(DeclaredField {
-        name: written,
-        line: start.row + 1,
-        column: start.column,
-        type_name: annotation_type(declaration, source),
-        modifiers,
-        is_static,
-        docstring: docs::definition_docstring(declaration, source, siblings)
-            .filter(|doc| !doc.is_empty()),
-    })
 }
 
 /// `js_declared_fields` for JavaScript, `ts_declared_fields` for
 /// TypeScript and TSX: each field declaration in the body of `class` (a
 /// TypeScript interface's property signatures among them), then, for
 /// TypeScript, each constructor parameter a modifier makes a property.
-pub fn declared_fields<'t>(
-    class: Node<'t>,
-    typescript: bool,
-    source: &[u8],
-    siblings: &SiblingIndex<'t>,
-) -> Vec<DeclaredField> {
+/// One with no name is none.
+pub fn field_nodes<'t>(class: Node<'t>, typescript: bool, source: &[u8]) -> Vec<FieldNode<'t>> {
     let Some(body) = class.child_by_field_name(sx::FIELD_BODY) else {
         return Vec::new();
     };
@@ -731,20 +715,18 @@ pub fn declared_fields<'t>(
         (&[sx::FIELD_DEFINITION], sx::FIELD_PROPERTY, &JS_KEYWORDS)
     };
     let members = children(body);
-    let mut fields: Vec<DeclaredField> = members
+    let mut fields: Vec<FieldNode<'t>> = members
         .iter()
         // A property holding a function is a method of the type.
         .filter(|member| kinds.contains(&member.kind()) && !callable_property(**member))
         .filter_map(|member| {
             let modifiers = keyword_modifiers(*member, keywords, source);
-            let is_static = modifiers.iter().any(|modifier| modifier == sx::STATIC);
-            declared_field(
-                member.child_by_field_name(name_field),
-                *member,
+            Some(FieldNode {
+                name: member.child_by_field_name(name_field)?,
+                node: *member,
+                is_static: modifiers.iter().any(|modifier| modifier == sx::STATIC),
                 modifiers,
-                is_static,
-                (source, siblings),
-            )
+            })
         })
         .collect();
     if typescript {
@@ -757,17 +739,42 @@ pub fn declared_fields<'t>(
                     if modifiers.is_empty() {
                         return None;
                     }
-                    declared_field(
-                        param.child_by_field_name(sx::FIELD_PATTERN),
-                        param,
+                    Some(FieldNode {
+                        name: param.child_by_field_name(sx::FIELD_PATTERN)?,
+                        node: param,
                         modifiers,
-                        false,
-                        (source, siblings),
-                    )
+                        is_static: false,
+                    })
                 }),
         );
     }
+    fields.retain(|field| !field.name(source).is_empty());
     fields
+}
+
+/// Each field of a class with its type and documentation, for the graph.
+pub fn declared_fields<'t>(
+    class: Node<'t>,
+    typescript: bool,
+    source: &[u8],
+    siblings: &SiblingIndex<'t>,
+) -> Vec<DeclaredField> {
+    field_nodes(class, typescript, source)
+        .into_iter()
+        .map(|field| {
+            let start = field.name.start_position();
+            DeclaredField {
+                name: field.name(source),
+                line: start.row + 1,
+                column: start.column,
+                type_name: annotation_type(field.node, source),
+                modifiers: field.modifiers,
+                is_static: field.is_static,
+                docstring: docs::definition_docstring(field.node, source, siblings)
+                    .filter(|doc| !doc.is_empty()),
+            }
+        })
+        .collect()
 }
 
 /// `_constructor_parameters`: every child of each `constructor` method's

@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use super::annotations::Declared;
 use super::file::Store;
 use super::nodes::DOT;
 use super::sides::{ClassMembers, PrototypeMembers};
@@ -309,6 +310,11 @@ pub struct View<'a> {
     pub(super) module_types: Kept<String, Arc<Types>>,
     pub(super) class_members: Kept<String, Option<Arc<ClassMembers>>>,
     pub(super) prototypes: Kept<String, Arc<PrototypeMembers>>,
+    /// The class a call to each factory hands back
+    /// (`_js_factory_return_class`), and what each class declares each of
+    /// its properties as (`_js_property_type`).
+    pub(super) factories: Kept<String, Option<String>>,
+    pub(super) properties: Kept<(String, String), Option<Declared>>,
     /// What few calls ask, made when the first does: the registered names in
     /// order, for a search by their start; which class runs for a
     /// protocol's; and the classes below each class.
@@ -366,6 +372,8 @@ impl<'a> View<'a> {
             module_types: Mutex::default(),
             class_members: Mutex::default(),
             prototypes: Mutex::default(),
+            factories: Mutex::default(),
+            properties: Mutex::default(),
             names: OnceLock::new(),
             protocols: OnceLock::new(),
             subclasses: OnceLock::new(),

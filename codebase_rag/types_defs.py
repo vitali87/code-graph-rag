@@ -1469,6 +1469,29 @@ class JsTsResolvedName(NamedTuple):
     bound_member: str | None
 
 
+class JsTsCallsQuery(NamedTuple):
+    """A JS/TS caller whose calls the Rust engine resolves: its node by its
+    start byte, end byte and kind, its qualified name, the class it is a
+    member of, and its calls' nodes in the order they are resolved in."""
+
+    node: tuple[int, int, str]
+    qualified_name: str
+    class_qn: str | None
+    calls: list[tuple[int, int, str]]
+
+
+class JsTsCallee(NamedTuple):
+    """What a JS/TS call calls: the name it is written by, None for one that
+    has none, and what the call pass makes of the name, as
+    `JsTsResolvedName` has it."""
+
+    name: str | None
+    callee: tuple[str, str] | None
+    verdict: str
+    winner: tuple[str, int] | None
+    bound_member: str | None
+
+
 class GoDefinitionLink(NamedTuple):
     """A relationship row the Rust engine builds for a Go file: what
     contains its Module or one of its definitions, or declares one of its

@@ -18,7 +18,7 @@ use super::locals::{
     declaration_of, FileScopes, Reading, Visible, DECLARATIONS, JAVASCRIPT_CLASSES,
 };
 use super::names::{Env, Name, NameSet, UNKNOWN};
-use super::nodes::{field_text, is_static_member, name_of, preorder};
+use super::nodes::{field_text, is_static_member, name_of, preorder, FIELDS, REBINDING};
 use super::types::Types;
 use super::view::Marks;
 use crate::engine::go::extract::{named_children, text};
@@ -42,15 +42,6 @@ const WRITES: [&str; 3] = [
     sx::ASSIGNMENT_EXPRESSION,
     sx::AUGMENTED_ASSIGNMENT_EXPRESSION,
     sx::UPDATE_EXPRESSION,
-];
-const FIELDS: [&str; 2] = [sx::PUBLIC_FIELD_DEFINITION, sx::FIELD_DEFINITION];
-/// The functions whose `this` is not their surroundings'
-/// (`_JS_THIS_REBINDING_FUNC_TYPES`).
-const REBINDING: [&str; 4] = [
-    sx::FUNCTION_DECLARATION,
-    sx::GENERATOR_FUNCTION_DECLARATION,
-    sx::GENERATOR_FUNCTION,
-    sx::FUNCTION_EXPRESSION,
 ];
 
 /// An access that runs an accessor: where it is, the accessor's label and
@@ -750,27 +741,13 @@ impl<'a, 't> Walk<'a, '_, 't> {
     }
 
     /// The class `this` and `super` speak of at a node, None in a function
-    /// or an object's method with a `this` of its own
-    /// (`_js_this_binds_to_enclosing_class`).
+    /// or an object's method with a `this` of its own.
     fn enclosing_class<'s>(&self, node: Node<'t>, scope: &'s Scope) -> Option<&'s str> {
-        let class = scope
+        scope
             .class_context
             .as_deref()
-            .filter(|class| !class.is_empty())?;
-        let mut current = self.scopes.parent(node);
-        while let Some(here) = current {
-            if here.kind() == sx::METHOD_DEFINITION {
-                return self.is_class_member(here).then_some(class);
-            }
-            if kind_in(here, &JAVASCRIPT_CLASSES) {
-                return Some(class);
-            }
-            if kind_in(here, &REBINDING) {
-                return None;
-            }
-            current = self.scopes.parent(here);
-        }
-        None
+            .filter(|class| !class.is_empty())
+            .filter(|_| self.scopes.typer.this_is_of_class(node))
     }
 
     fn is_class_member(&self, member: Node<'t>) -> bool {
