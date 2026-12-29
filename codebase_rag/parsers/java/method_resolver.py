@@ -838,11 +838,6 @@ class JavaMethodResolverMixin:
     @abstractmethod
     def _java_call_scope(self, node: ASTNode, module_qn: str) -> JavaCallScope: ...
 
-    @abstractmethod
-    def _local_type(
-        self, type_name: str, module_qn: str, scope: ASTNode
-    ) -> str | None: ...
-
     def _java_this_type(
         self, context_node: ASTNode | None, module_qn: str
     ) -> str | None:
@@ -964,17 +959,16 @@ class JavaMethodResolverMixin:
     ) -> str | None:
         if context_node is None:
             return None
-        names = self._java_call_scope(context_node, module_qn).receivers
-        if not names:
+        scope = self._java_call_scope(context_node, module_qn)
+        if not scope.receivers:
             return None
-        # The declarations around the call say which class it is in; the
-        # simple name alone may be another nested class's of this file, or an
-        # import's.
-        return (
-            self._local_type(names[0], module_qn, context_node)
-            or self._enclosing_class_named(names[0], module_qn, context_node)
-            or self._resolve_java_type_name(names[0], module_qn)
-        )
+        # The simple name alone may mean another nested class of this file, or
+        # an import.
+        if scope.path:
+            class_qn = f"{module_qn}{cs.SEPARATOR_DOT}{scope.path}"
+            if self.function_registry.get(class_qn) in _JAVA_TYPE_NODE_TYPES:
+                return class_qn
+        return self._resolve_java_type_name(scope.receivers[0], module_qn)
 
     def _enclosing_anon_base_qn(
         self, context_node: ASTNode | None, module_qn: str

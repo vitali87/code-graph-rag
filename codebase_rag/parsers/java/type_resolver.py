@@ -87,6 +87,9 @@ class JavaCallScope(NamedTuple):
     names: tuple[str, ...] = ()
     receivers: tuple[str, ...] = ()
     anonymous_base: str | None = None
+    # The innermost receiver class's qualified name below the module, set by
+    # the walk over a whole file.
+    path: str | None = None
 
     def enter(self, node: ASTNode, parent: ASTNode | None) -> JavaCallScope:
         if node.type in cs.JAVA_CLASS_NODE_TYPES and (name := _declared_name(node)):
@@ -109,8 +112,7 @@ class JavaLocalType(NamedTuple):
     start: int
     line: int
     block_end: int
-    # The enclosing types and methods, then the type itself, as its
-    # qualified name spells them below the module.
+    # Its qualified name below the module, without a repeat's line.
     path: str
 
 
@@ -164,42 +166,18 @@ def _interface_type_names(class_node: ASTNode) -> tuple[str, ...]:
     )
 
 
-def _record_supertypes(
-    class_node: ASTNode,
-    path: str,
-    supertypes: dict[str, tuple[str | None, tuple[str, ...]]],
-) -> None:
-    # Two blocks of one method may each declare the name: a later
-    # declaration is filed under its line, as the registry files it.
-    if path in supertypes:
-        path = f"{path}{cs.DUP_QN_MARKER}{class_node.start_point[0] + 1}"
-    supertypes[path] = (
-        extract_superclass(class_node),
-        _interface_type_names(class_node),
-    )
-
-
 def _record_local_type(
     node: ASTNode,
     parent: ASTNode | None,
-    path: tuple[str, ...],
+    name: str,
+    path: str,
     local_types: dict[str, list[JavaLocalType]],
 ) -> None:
-    if (
-        node.type not in cs.JAVA_CLASS_NODE_TYPES
-        or parent is None
-        or parent.type in _JAVA_MEMBER_TYPE_PARENTS
-    ):
+    if parent is None or parent.type in _JAVA_MEMBER_TYPE_PARENTS:
         return
-    if name := _declared_name(node):
-        local_types.setdefault(name, []).append(
-            JavaLocalType(
-                node.start_byte,
-                node.start_point[0] + 1,
-                parent.end_byte,
-                cs.SEPARATOR_DOT.join(path),
-            )
-        )
+    local_types.setdefault(name, []).append(
+        JavaLocalType(node.start_byte, node.start_point[0] + 1, parent.end_byte, path)
+    )
 
 
 def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
@@ -211,27 +189,39 @@ def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
     starts = [0]
     scopes = [JavaCallScope()]
     local_types: dict[str, list[JavaLocalType]] = {}
-    # The names of the types and methods around a node, which a type's
-    # qualified name spells out below the module.
+    type_paths: set[str] = set()
+    # The names around a node that a type's qualified name spells out below
+    # the module: a record's or an annotation type's is not among them.
     stack: list[tuple[ASTNode, ASTNode | None, tuple[str, ...], JavaCallScope]] = [
         (root, None, (), scopes[0])
     ]
     while stack:
         node, parent, path, outer = stack.pop()
         scope = outer.enter(node, parent)
+        if node.type in cs.JAVA_CLASS_NODE_TYPES and (name := _declared_name(node)):
+            natural = cs.SEPARATOR_DOT.join((*path, name))
+            _record_local_type(node, parent, name, natural, local_types)
+            # The registry files a later declaration of a name under its line.
+            type_path = (
+                f"{natural}{cs.DUP_QN_MARKER}{node.start_point[0] + 1}"
+                if natural in type_paths
+                else natural
+            )
+            type_paths.add(type_path)
+            if node.type in _JAVA_TYPE_DECL_AST_TYPES:
+                scope = scope._replace(path=type_path)
+            if node.type in _JAVA_HEADER_DECL_TYPES:
+                type_names.append(name)
+            if node.type == cs.TS_CLASS_DECLARATION:
+                supertypes[type_path] = (
+                    extract_superclass(node),
+                    _interface_type_names(node),
+                )
         if scope is not scopes[-1]:
             starts.append(node.start_byte)
             scopes.append(scope)
-        if (
-            node.type in cs.JAVA_CLASS_NODE_TYPES
-            or node.type in cs.JAVA_METHOD_NODE_TYPES
-        ) and (declared := _declared_name(node)):
+        if node.type in cs.FQN_JAVA_SCOPE_TYPES and (declared := _declared_name(node)):
             path = (*path, declared)
-        _record_local_type(node, parent, path, local_types)
-        if node.type in _JAVA_HEADER_DECL_TYPES and (name := _declared_name(node)):
-            type_names.append(name)
-            if node.type == cs.TS_CLASS_DECLARATION:
-                _record_supertypes(node, cs.SEPARATOR_DOT.join(path), supertypes)
         stack.extend((child, node, path, scope) for child in reversed(node.children))
     return JavaClassHeaders(tuple(type_names), supertypes, starts, scopes, local_types)
 

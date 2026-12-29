@@ -102,6 +102,45 @@ public class Locals {
     }
 }
 """,
+    # A record's and an annotation type's name is no part of its members'
+    # qualified names, so these nested classes are the file's own.
+    "u/Holders.java": """package u;
+import m.Base;
+import m.Other;
+record First() {
+    static class Child extends Base {
+        String recordBare() { return run(); }
+        String recordSelf() { return this.run(); }
+    }
+    static String recordOutside(Child c) { return c.run(); }
+    static class Same extends Base { String firstSame() { return this.run(); } }
+}
+record Second() {
+    static class Same extends Other { String secondSame() { return this.run(); } }
+}
+@interface Marker {
+    class Held extends Base { String annotationSelf() { return this.run(); } }
+}
+""",
+    "u/Hidden.java": """package u;
+import m.Base;
+public class Hidden {
+    void method() {
+        class Inner { String run() { return "local"; } }
+        class Local {
+            class Inner {
+                String run() { return "member"; }
+                String memberBare() { return run(); }
+                String memberSelf() { return this.run(); }
+            }
+        }
+    }
+    static class Named { String run() { return "member"; } }
+    void other() {
+        class Named extends Base { String localNamed() { return this.run(); } }
+    }
+}
+""",
     "u/Api.java": """package u;
 public interface Api {
     String header();
@@ -181,9 +220,34 @@ def test_nested_class_inherits(
         ("bOutside", _OTHER_RUN),
         ("firstLocal", _BASE_RUN),
         ("secondLocal", _OTHER_RUN),
+        ("firstSame", _BASE_RUN),
+        ("secondSame", _OTHER_RUN),
     ],
 )
 def test_same_named_classes_keep_their_own_superclass(
+    calls: dict[str, dict[str, str]], caller: str, callee: str
+) -> None:
+    assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
+
+
+@pytest.mark.parametrize(
+    "caller", ["recordBare", "recordSelf", "recordOutside", "annotationSelf"]
+)
+def test_class_nested_in_a_record_or_annotation_inherits(
+    calls: dict[str, dict[str, str]], caller: str
+) -> None:
+    assert calls.get(caller) == {_BASE_RUN: cs.EdgeResolution.EXACT}
+
+
+@pytest.mark.parametrize(
+    ("caller", "callee"),
+    [
+        ("memberBare", "u.Hidden.Hidden.method.Local.Inner.run()"),
+        ("memberSelf", "u.Hidden.Hidden.method.Local.Inner.run()"),
+        ("localNamed", _BASE_RUN),
+    ],
+)
+def test_this_is_the_class_around_the_call(
     calls: dict[str, dict[str, str]], caller: str, callee: str
 ) -> None:
     assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
