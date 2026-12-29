@@ -2202,13 +2202,11 @@ def _register_method_qn(
         return cpp_member.qualified_name, cpp_member
     # TypeScript keeps a type and a same-named value as two nodes (#2520).
     kind = NodeType.METHOD if language in cs.JS_TS_LANGUAGES else None
-    # A Go method's natural qn is its receiver type's, which each build file
-    # declaring the method again shares (#3360 review). A Rust one's is the
-    # type its impl block names, wherever the block is written (#3170).
+    # A Rust method's natural qn is the type its impl block names, wherever
+    # the block is written (#3170).
     origin = (
         str(file_path)
-        if language in (cs.SupportedLanguage.GO, cs.SupportedLanguage.RUST)
-        and file_path is not None
+        if language == cs.SupportedLanguage.RUST and file_path is not None
         else None
     )
     registered = function_registry.register_unique_qn(
@@ -2244,18 +2242,6 @@ def _record_member_aliases(
         function_registry.add_member_alias(
             f"{container_qn}{cs.SEPARATOR_DOT}{alias}", method_qn
         )
-
-
-def _go_chain_return_props(method_node: ASTNode) -> PropertyDict:
-    # A Go method's chained-call return type, stored so an incremental run
-    # restores it for a file it does not re-parse (issue #3272); only that
-    # name, the first-result map is free functions'.
-    # Local import, like type_facts': the Go helpers import this module.
-    from .go.utils import extract_return_type_name
-
-    if chain := extract_return_type_name(method_node):
-        return {cs.KEY_CHAIN_RETURN_TYPE: chain}
-    return {}
 
 
 def dart_chain_return_props(node: ASTNode) -> PropertyDict:
@@ -2309,8 +2295,6 @@ def _language_method_props(
 
         if java_utils.is_main_declaration(method_node):
             return {cs.KEY_IS_PROGRAM_MAIN: True}
-    if language == cs.SupportedLanguage.GO:
-        return _go_chain_return_props(method_node)
     if language == cs.SupportedLanguage.DART:
         return dart_chain_return_props(method_node)
     return {}

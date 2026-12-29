@@ -991,10 +991,6 @@ def test_a_reused_updater_joins_a_go_fact_against_the_renamed_module(
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
     monkeypatch.setattr(
-        go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: holder["facts"]
-    )
-    # The same answer from the engine's driver, which Go on Rust reads.
-    monkeypatch.setattr(
         go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: holder["facts"]
     )
 

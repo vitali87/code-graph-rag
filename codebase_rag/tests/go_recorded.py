@@ -3,9 +3,9 @@
 `fixtures/go_answers` holds a file for each repository: the lines of its
 project index (`index.txt`), and those of its stored graph with every capture
 group on, as `canonical_graph.py` writes them, but for the folders, files and
-patterns, which no Go code writes. They are recorded from Python's Go code
-while it still runs beside the Rust engine, to hold the engine to it once it
-is deleted (docs/reports/PHASE3_GO.md, section 6).
+patterns, which no Go code writes. They were recorded from Python's Go code
+before it was deleted, while it still ran beside the Rust engine, and hold
+the engine to it (docs/reports/PHASE3_GO.md, section 6).
 `sources.json` holds the Go files of the `corpus` repository: every Go source
 the Go tests wrote when the answers were recorded, declarations generated
 from the pieces a definition's properties are read from, and sources that are

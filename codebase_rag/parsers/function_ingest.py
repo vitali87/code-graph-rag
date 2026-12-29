@@ -14,7 +14,6 @@ from .. import logs as ls
 from ..language_spec import (
     LANGUAGE_FQN_SPECS,
     LanguageSpec,
-    get_language_for_extension,
 )
 from ..types_defs import (
     ASTNode,
@@ -51,9 +50,6 @@ from .dart import (
     dart_return_type_name,
 )
 from .endpoints import emit_endpoints, queue_endpoints
-from .go import interfaces as go_interfaces
-from .go import utils as go_utils
-from .go.builds import GoBuilds
 from .js_ts import prototypes
 from .js_ts import utils as js_ts_utils
 from .lean import utils as lean_utils
@@ -258,16 +254,6 @@ class _DeferredMethod(NamedTuple):
     signature: OverloadSignature | None = None
 
 
-class _DeferredGoMethod(NamedTuple):
-    """Go receiver method, linked to its receiver type once all types are known."""
-
-    method_node: Node
-    module_qn: str
-    receiver_type: str
-    file_path: Path | None
-    lang_queries: LanguageQueries | None = None
-
-
 class _DeferredCppContainment(NamedTuple):
     """A child of an out-of-class method whose final binding is still pending."""
 
@@ -310,10 +296,6 @@ def _is_cpp_block_declaration(node: Node) -> bool:
     return False
 
 
-# Go node labels a receiver type can resolve to (struct -> Class, defined
-# type/alias -> Type, interface -> Interface); picks the declaring type out of
-# same-named candidates when binding a cross-file method.
-_GO_TYPE_NODE_TYPES = frozenset({NodeType.CLASS, NodeType.TYPE, NodeType.INTERFACE})
 # What a C++ qualifier can name as a class: a class/struct, or a type node.
 _CPP_CLASS_NODE_TYPES = frozenset({NodeType.CLASS, NodeType.TYPE})
 # Registered definitions a C++ class can be declared inside. One of these
@@ -342,20 +324,15 @@ class FunctionIngestMixin:
     import_processor: ImportProcessor
     simple_name_lookup: SimpleNameLookup
     module_qn_to_file_path: dict[str, Path]
-    go_package_names: dict[str, str]
-    go_builds: GoBuilds
     java_anon_overrides: list[tuple[str, str, str, str]]
     pending_endpoints: list[tuple[cs.NodeLabel, str, list[str], str | None]]
     pending_type_facts: list[PendingTypeFact]
     pending_parameter_types: list[PendingParameterType]
     _handler: LanguageHandler
     _deferred_cpp_methods: list[_DeferredMethod]
-    _deferred_go_methods: list[_DeferredGoMethod]
     _deferred_cpp_containment: list[_DeferredCppContainment]
     _deferred_parent_links: list[DeferredParentLink]
     method_return_types: dict[str, str]
-    go_function_return_types: dict[str, str]
-    go_methods: dict[str, go_interfaces.GoMethodSpec]
     cpp_out_of_class_methods: dict[tuple[str, int], tuple[str, str]]
     function_locations: FunctionLocations
     cpp_definition_spans: dict[str, list[CppDefinitionSpan]]
@@ -499,8 +476,6 @@ class FunctionIngestMixin:
                 return self._skip_cpp_function(
                     func_node, module_qn, lang_config, lang_queries
                 )
-            case cs.SupportedLanguage.GO:
-                return self._defer_go_receiver_method(func_node, module_qn)
             case cs.SupportedLanguage.LEAN:
                 # A declaration the source gives no name (`theorem : P`, an
                 # `instance` with no type to be named after) is not given
@@ -684,25 +659,6 @@ class FunctionIngestMixin:
         # this map.
         if language == cs.SupportedLanguage.DART and (
             return_type := dart_return_type_name(func_node)
-        ):
-            self.method_return_types[qualified_name] = return_type
-
-        # Go free functions record their FIRST return type in a
-        # dedicated map so `cm, err := getManager()` types cm under the
-        # (T, error) idiom (viper's false Get->Get self edge). Not
-        # method_return_types: chaining must keep skipping uncallable
-        # multi-return callees.
-        if language == cs.SupportedLanguage.GO and (
-            return_type := go_utils.extract_first_return_type_name(func_node)
-        ):
-            self.go_function_return_types[qualified_name] = return_type
-
-        # Its SINGLE result does go there, as a Go method's does, so that
-        # `NewBox().Bump()` types its receiver the way `c.Root().Run()`
-        # does (issue #2467). Same extractor as the methods: a multi-value
-        # or container result records nothing, so the skip above holds.
-        if language == cs.SupportedLanguage.GO and (
-            return_type := go_utils.extract_return_type_name(func_node)
         ):
             self.method_return_types[qualified_name] = return_type
 
@@ -1377,24 +1333,6 @@ class FunctionIngestMixin:
             return class_qn, True
         return entry.fallback_class_qn, False
 
-    def _defer_go_receiver_method(self, func_node: Node, module_qn: str) -> bool:
-        if not go_utils.is_receiver_method(func_node):
-            return False
-        receiver_type = go_utils.extract_receiver_type_name(func_node)
-        if not receiver_type:
-            return False
-        if not hasattr(self, "_deferred_go_methods"):
-            self._deferred_go_methods = []
-        self._deferred_go_methods.append(
-            _DeferredGoMethod(
-                method_node=func_node,
-                module_qn=module_qn,
-                receiver_type=receiver_type,
-                file_path=self.module_qn_to_file_path.get(module_qn),
-            )
-        )
-        return True
-
     def resolve_deferred_cpp_artifacts(self) -> int:
         """Decide held-back artifact-shaped nodes now every class is known.
 
@@ -1553,205 +1491,6 @@ class FunctionIngestMixin:
             method_qn,
         )
         return True
-
-    def _resolve_go_container_qn(self, module_qn: str, receiver_type: str) -> str:
-        # A method binds to its receiver type. Prefer the same-file type, but a Go
-        # package spans every file in its directory, so fall back to a sibling-file
-        # type with the same name in the same package. This keeps the method's qn
-        # and DEFINES_METHOD parent anchored to the real type node, not a phantom
-        # under the method's own module.
-        same_file = f"{module_qn}{cs.SEPARATOR_DOT}{receiver_type}"
-        if (
-            self.function_registry.get(same_file) is not None
-            and self._go_type_module(same_file) == module_qn
-        ):
-            return same_file
-        method_file = self.module_qn_to_file_path.get(module_qn)
-        visible = sorted(
-            qn
-            for qn in self.simple_name_lookup.get(receiver_type, set())
-            if self.function_registry.get(qn) in _GO_TYPE_NODE_TYPES
-            and self._go_type_visible_from(
-                self._go_type_module(qn), module_qn, method_file
-            )
-        )
-        if len(visible) > 1:
-            # A type each build declares again (`t_linux.go`, `t_windows.go`):
-            # the one a build compiling this file holds, else the first by
-            # name, never whichever a set yields first, which changes with
-            # the process (#3360 review).
-            method_rel = go_utils.rel_file(method_file, self.repo_path)
-            building = [
-                qn
-                for qn in visible
-                if self.go_builds.together((method_rel, self._go_type_rel_file(qn)))
-            ]
-            visible = building or visible
-        return visible[0] if visible else same_file
-
-    def _go_type_module(self, type_qn: str) -> str:
-        # The module whose file the visibility checks read: the type's qn's
-        # parent, as Go declares types at a package's top level, unless
-        # another language declared it. A C# class `proj.Core.Util.T` of
-        # `namespace Util` in `Core.cs` sits under Go's module
-        # `proj.Core.Util` (`Core/Util.go`) and is `Core.cs`'s all the same,
-        # so it takes no Go method there (#3944).
-        derived = type_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
-        owner = self.class_owner_module.get(type_qn)
-        if owner is None or owner == derived:
-            return derived
-        owner_file = self.module_qn_to_file_path.get(owner)
-        if (
-            owner_file is not None
-            and get_language_for_extension(owner_file.suffix) != cs.SupportedLanguage.GO
-        ):
-            return owner
-        return derived
-
-    def _go_type_rel_file(self, type_qn: str) -> str:
-        return go_utils.rel_file(
-            self.module_qn_to_file_path.get(self._go_type_module(type_qn)),
-            self.repo_path,
-        )
-
-    def _go_type_visible_from(
-        self, type_module: str, method_module: str, method_file: Path | None
-    ) -> bool:
-        # Go package membership is (directory, `package` clause). A `_test.go`
-        # declaration is additionally compiled only under `go test`, so it is
-        # invisible to non-test files even inside the same package.
-        type_file = self.module_qn_to_file_path.get(type_module)
-        # Only a Go type takes a Go method: `class T` of an `a.py` beside the
-        # package's `type T` is no receiver, and the Rust engine, which reads
-        # Go's files alone, never offers it (#3944 review).
-        if (
-            type_file is not None
-            and get_language_for_extension(type_file.suffix) != cs.SupportedLanguage.GO
-        ):
-            return False
-        method_is_test = method_file is not None and method_file.stem.endswith(
-            cs.GO_TEST_FILE_SUFFIX
-        )
-        if (
-            not method_is_test
-            and type_file is not None
-            and type_file.stem.endswith(cs.GO_TEST_FILE_SUFFIX)
-        ):
-            return False
-        method_package = self.go_package_names.get(method_module)
-        type_package = self.go_package_names.get(type_module)
-        if (
-            method_package is not None
-            and type_package is not None
-            and method_package != type_package
-        ):
-            return False
-        if type_file is not None and method_file is not None:
-            return type_file.parent == method_file.parent
-        # Path-less registrations (mock harnesses) fall back to qn-prefix
-        # grouping.
-        return (
-            type_module.rsplit(cs.SEPARATOR_DOT, 1)[0]
-            == method_module.rsplit(cs.SEPARATOR_DOT, 1)[0]
-        )
-
-    def resolve_deferred_go_methods(self) -> int:
-        """Ingest Go receiver methods now that every receiver type is registered.
-
-        A Go method (``func (p Point) Area()``) is declared at file scope, not
-        inside its receiver type, so the receiver's node may not exist yet when
-        the method is first seen. Deferring to after Pass 2 lets the method bind
-        to the actual node label (``Class`` for structs, ``Type`` for defined
-        types, ``Interface`` for interfaces). Returns the number ingested.
-        """
-        deferred = getattr(self, "_deferred_go_methods", None)
-        if not deferred:
-            return 0
-
-        # After every file's own pass: what it registers is Go's (issue #3954).
-        with self.function_registry.in_language(cs.SupportedLanguage.GO):
-            for entry in deferred:
-                container_qn = self._resolve_go_container_qn(
-                    entry.module_qn, entry.receiver_type
-                )
-                container_type = self.function_registry.get(container_qn)
-                container_label = (
-                    cs.NodeLabel(container_type.value)
-                    if container_type is not None
-                    else cs.NodeLabel.CLASS
-                )
-                method_qn = ingest_method(
-                    method_node=entry.method_node,
-                    container_qn=container_qn,
-                    container_type=container_label,
-                    ingestor=self.ingestor,
-                    function_registry=self.function_registry,
-                    simple_name_lookup=self.simple_name_lookup,
-                    get_docstring_func=self._get_docstring,
-                    language=cs.SupportedLanguage.GO,
-                    file_path=entry.file_path,
-                    repo_path=self.repo_path,
-                    # An undeclared receiver keeps the same-file fallback qn; the
-                    # deferred link verifies the container and anchors to the
-                    # module instead of a phantom the database would drop.
-                    defer_containment=self._deferred_parent_links,
-                    module_qn=entry.module_qn,
-                    type_fact_sink=self.pending_type_facts,
-                    parameter_type_sink=self.pending_parameter_types,
-                )
-                if method_qn is not None:
-                    location = FunctionLocation(
-                        label=cs.NodeLabel.METHOD.value,
-                        qualified_name=method_qn,
-                        container_qn=container_qn,
-                    )
-                    # Keyed at the declaration as well, as a plain function is:
-                    # the call pass and a type declared in the body find their
-                    # method there. Rebuilt from the receiver instead, a second
-                    # build's copy (`T.M@3`) was taken for the first's `T.M`
-                    # (issue #3951).
-                    self.function_locations[
-                        function_span_key(entry.module_qn, entry.method_node)
-                    ] = location
-                    self._register_go_name_alias(
-                        entry.module_qn, entry.method_node, location
-                    )
-                    rel_file = go_utils.rel_file(entry.file_path, self.repo_path)
-                    self.go_methods[method_qn] = go_interfaces.GoMethodSpec(
-                        go_interfaces.signature(entry.method_node),
-                        go_utils.package_key(
-                            rel_file, self.go_package_names.get(entry.module_qn)
-                        ),
-                        rel_file,
-                    )
-                # Record the method's return type so a chained call `c.Root().Run()`
-                # resolves `Run` on the type `Root()` returns.
-                method_name = self._extract_function_name(entry.method_node)
-                if method_name and (
-                    return_type := go_utils.extract_return_type_name(entry.method_node)
-                ):
-                    self.method_return_types[
-                        f"{container_qn}{cs.SEPARATOR_DOT}{method_name}"
-                    ] = return_type
-        ingested = len(deferred)
-        self._deferred_go_methods = []
-        return ingested
-
-    def _register_go_name_alias(
-        self, module_qn: str, decl_node: Node, location: FunctionLocation
-    ) -> None:
-        # The go/types frontend (issue #1179) keys a call target at the callee
-        # NAME identifier, but function_span_key keys at the `func` keyword
-        # (col 0); register a SECOND location at the name token so the semantic
-        # join resolves. The name col is never 0, so this never collides with the
-        # span-key entry, and FunctionLocations.drop_module forgets it on an
-        # incremental re-parse.
-        name_node = decl_node.child_by_field_name(cs.FIELD_NAME)
-        if name_node is None:
-            return
-        self.function_locations[
-            (module_qn, name_node.start_point[0] + 1, name_node.start_point[1])
-        ] = location
 
     def _resolve_cpp_function(
         self, func_node: Node, module_qn: str
@@ -1966,8 +1705,6 @@ class FunctionIngestMixin:
             is_named=not resolution.is_anonymous,
         )
         self.function_locations[function_span_key(module_qn, func_node)] = location
-        if language == cs.SupportedLanguage.GO:
-            self._register_go_name_alias(module_qn, func_node, location)
         # Pin a C# local function to its HOST scope (method/ctor/enclosing local
         # fn) by span, plus its declared parameter count, so bare-name call
         # resolution honours C# scoping and arity (the host's signatured identity
@@ -2151,8 +1888,6 @@ class FunctionIngestMixin:
             props.update(dart_chain_return_props(func_node))
             if dart_is_top_level_main(func_node):
                 props[cs.KEY_IS_PROGRAM_MAIN] = True
-        if language == cs.SupportedLanguage.GO:
-            props.update(go_utils.return_type_props(func_node))
         if language == cs.SupportedLanguage.RUST:
             props.update(rs_utils.function_visibility_props(func_node))
         props.update(fingerprint_props(func_node))
@@ -2830,28 +2565,6 @@ class FunctionIngestMixin:
         # callback: anonymous scopes contribute no segment to the child qn,
         # so trimming would skip the callback and hoist the child to the
         # nearest named ancestor.
-        # A Go receiver method's node lives under its receiver type
-        # (module.Type.Method); identity resolution alone gives the
-        # receiver-dropping module.Method, a phantom, so a local type
-        # declared in the method body would fall back to the module instead
-        # of its true lexical parent. The method registers only after every
-        # file, so the span carries the parent to the deferred link, which
-        # reads the method's own record: a second build's copy (`T.M@3`),
-        # and a receiver type in a file parsed later than this one, are
-        # beyond the name rebuilt here (issue #3951).
-        if (
-            language == cs.SupportedLanguage.GO
-            and go_utils.is_receiver_method(current)
-            and (name_node := current.child_by_field_name(cs.FIELD_NAME)) is not None
-            and (method_name := safe_decode_text(name_node))
-            and (receiver_type := go_utils.extract_receiver_type_name(current))
-        ):
-            container_qn = self._resolve_go_container_qn(module_qn, receiver_type)
-            return (
-                cs.NodeLabel.METHOD,
-                f"{container_qn}{cs.SEPARATOR_DOT}{method_name}",
-                function_span_key(module_qn, current),
-            )
         # Reuse the enclosing function's REGISTERED identity when its span is
         # claimed: structural re-derivation produces the pre-claim qn (an
         # anonymous name whose node no longer exists for

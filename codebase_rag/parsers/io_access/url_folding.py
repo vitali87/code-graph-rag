@@ -23,7 +23,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...types_defs import ASTCacheProtocol
-from ..go.utils import _bound_names
+from ..go_bindings import bound_names
 from ..js_ts.utils import js_ts_pattern_names
 from ..utils import safe_decode_text
 from .constants import (
@@ -109,7 +109,7 @@ def _go_constants(spec: Node) -> Iterator[tuple[str, Node]]:
 
 
 def _go_names_bound_by(node: Node) -> set[str]:
-    return set(_bound_names(node))
+    return set(bound_names(node))
 
 
 def _class_candidates(root: Node, grammar: UrlGrammar) -> list[tuple[str, Node]]:

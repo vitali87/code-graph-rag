@@ -25,6 +25,7 @@ from ...types_defs import (
     FunctionLocation,
     FunctionLocations,
     FunctionSpanKey,
+    GoInterfaceDecl,
     NodeType,
     PendingTypeFact,
     PropertyDict,
@@ -49,8 +50,6 @@ from ..field_nodes import (
     cpp_callable_field_names,
     emit_declared_fields,
 )
-from ..go import GoTypeInferenceEngine
-from ..go import interfaces as go_ifaces
 from ..java import utils as java_utils
 from ..js_ts import utils as js_ts_utils
 from ..parameter_nodes import PendingParameterType, csharp_call_shape
@@ -424,7 +423,6 @@ class ClassIngestMixin:
     csharp_base_kinds: dict[tuple[str, int], dict[str, str]]
     csharp_type_locations: dict[tuple[str, int], str]
     csharp_type_positions: dict[tuple[str, int, int], str]
-    go_type_locations: dict[tuple[str, int, int], tuple[str, str]]
     class_field_guard_inner: dict[str, dict[str, str]]
     class_field_element_types: dict[str, dict[str, str]]
     rust_variant_payload_types: dict[str, dict[str, str]]
@@ -433,8 +431,7 @@ class ClassIngestMixin:
     rehydrated_interface_implementers: dict[str, set[str]]
     rust_impl_owner_module: dict[str, str]
     rehydrated_definition_paths: dict[str, str]
-    go_struct_embeds: dict[str, tuple[str, ...]]
-    go_interfaces: dict[str, go_ifaces.GoInterfaceDecl]
+    go_interfaces: dict[str, GoInterfaceDecl]
     function_locations: FunctionLocations
     cpp_definition_spans: dict[str, list[CppDefinitionSpan]]
     _deferred_forward_decls: list[_DeferredForwardDecl]
@@ -487,15 +484,6 @@ class ClassIngestMixin:
 
     @abstractmethod
     def _extract_decorators(self, node: ASTNode) -> list[str]: ...
-
-    @abstractmethod
-    def _ingest_go_interface_methods(
-        self,
-        type_spec: Node,
-        interface_qn: str,
-        module_qn: str,
-        file_path: Path | None,
-    ) -> None: ...
 
     @abstractmethod
     def _emit_or_defer_defines(
@@ -1827,7 +1815,6 @@ class ClassIngestMixin:
             class_node,
             class_qn,
             class_name,
-            node_type,
             language,
             class_props,
             module_qn,
@@ -1955,10 +1942,6 @@ class ClassIngestMixin:
         self._record_declared_type_members(
             member_node, class_qn, module_qn, node_type, language, class_props
         )
-        if language == cs.SupportedLanguage.GO and node_type == NodeType.INTERFACE:
-            self._ingest_go_interface_methods(
-                class_node, class_qn, module_qn, file_path
-            )
         self._ingest_class_methods(
             member_node,
             class_qn,
@@ -2055,7 +2038,6 @@ class ClassIngestMixin:
         class_node: Node,
         class_qn: str,
         class_name: str,
-        node_type: NodeType,
         language: cs.SupportedLanguage,
         class_props: PropertyDict,
         module_qn: str,
@@ -2073,10 +2055,6 @@ class ClassIngestMixin:
             self._record_csharp_namespace(class_node, class_qn, class_props)
             class_props.update(csharp_graph_facts.type_props(class_node))
             self._record_csharp_arity(class_node, class_name, class_props)
-        elif language == cs.SupportedLanguage.GO and node_type == NodeType.INTERFACE:
-            # Stored so an incremental run that does not re-parse the
-            # interface still knows what its method set is built from.
-            class_props.update(go_ifaces.embeds_props(class_node))
         elif language == cs.SupportedLanguage.PYTHON and under_type_checking(
             class_node
         ):
@@ -2231,17 +2209,6 @@ class ClassIngestMixin:
                 csharp_base_kinds = self.csharp_base_kinds.get(
                     (rel_path, class_start_line)
                 )
-        elif language == cs.SupportedLanguage.GO and file_path is not None:
-            # Reverse index for the go/types frontend's implements facts: each
-            # ImplementsPair end (a declaring identifier position) joins back to
-            # this type's qn + node label after Pass 2. A Go type_spec's
-            # start_point IS the name token, so the position matches directly --
-            # no name alias (unlike Go funcs, keyed at the func keyword).
-            rel_path = cached_relative_path(file_path, self.repo_path).as_posix()
-            self.go_type_locations[(rel_path, class_start_line, class_start_col)] = (
-                class_qn,
-                str(node_type),
-            )
         return csharp_base_kinds
 
     def _record_class_field_types(
@@ -2262,17 +2229,6 @@ class ClassIngestMixin:
                 member_node
             ):
                 self.class_field_types[class_qn] = field_types
-        elif language == cs.SupportedLanguage.GO:
-            # Record Go struct field types so a field-hop receiver
-            # (`engine.trees.get()`) resolves, and a local bound from such a call
-            # (`root := engine.trees.get(m)`) picks up the return type.
-            embedded: list[str] = []
-            if field_types := GoTypeInferenceEngine().build_field_type_map(
-                class_node, embedded
-            ):
-                self.class_field_types[class_qn] = field_types
-            if embedded:
-                self.go_struct_embeds[class_qn] = tuple(embedded)
         elif language == cs.SupportedLanguage.RUST:
             self._record_rust_class_field_types(class_node, class_qn)
         elif language == cs.SupportedLanguage.DART:
@@ -2300,10 +2256,6 @@ class ClassIngestMixin:
         # a C# interface's properties and a union's fields type a field hop
         # as a class's fields do, and a Rust guard field's inner type
         # (`state: Mutex<State>` -> State) is what a `.lock()` hop reaches.
-        if embedded := self.go_struct_embeds.get(class_qn):
-            # Go's base type of an embedded field is T for both T and
-            # *T. Preserve the spelling that identifies its package.
-            class_props[cs.KEY_BASE_TYPES] = list(embedded)
         if not (fields := self.class_field_types.get(class_qn)):
             return
         guard_inner = self.class_field_guard_inner.get(class_qn, {})
@@ -3439,7 +3391,7 @@ class ClassIngestMixin:
         # inherent method sharing the trait method's name. An unchanged impl
         # keeps the edges its own parse wrote.
         #
-        # Nor do a Go interface's (issue #2483): link_go_interfaces gave each
+        # Nor do a Go interface's (issue #2483): the Rust engine's link gave each
         # implementer its OVERRIDES, one per interface satisfied and labelled
         # with the pair's confidence, from every method set, read back ones
         # included. The walk would add an unlabelled copy, and a pair the

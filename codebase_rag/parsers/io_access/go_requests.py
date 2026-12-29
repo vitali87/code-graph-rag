@@ -3,7 +3,7 @@
 from tree_sitter import Node
 
 from ... import constants as cs
-from ..go.utils import GoLocalBindings, declaration_at, local_bindings
+from ..go_bindings import GoLocalBindings, declaration_at, local_bindings
 from ..utils import safe_decode_text
 from .constants import (
     GO_HTTP_CLIENT,

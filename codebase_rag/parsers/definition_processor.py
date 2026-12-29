@@ -20,6 +20,9 @@ from ..types_defs import (
     FunctionLocations,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
+    GoBuildConstraint,
+    GoInterfaceDecl,
+    GoMethodSpec,
     JsTsModuleTables,
     PendingTypeFact,
     PropertyDict,
@@ -43,11 +46,6 @@ from .field_nodes import PendingFieldType
 from .frontends.protocol import ImplementsPair, ResolvedCallSite
 from .function_ingest import FunctionIngestMixin
 from .generated import generated_props
-from .go import utils as go_utils
-from .go.builds import Expr, GoBuilds
-from .go.interface_ingest import GoInterfaceMixin
-from .go.interfaces import GoInterfaceDecl, GoMethodSpec
-from .go.link_state import GoLinkState
 from .handlers import get_handler
 from .interface_fingerprint import interface_fingerprint
 from .java_generated import generator_hint
@@ -110,9 +108,6 @@ def _ts_folded_overloads(
 
 class DefinitionProcessor(
     FunctionIngestMixin,
-    # Before ClassIngestMixin, whose abstract stub for the Go interface
-    # ingest would otherwise shadow the implementation.
-    GoInterfaceMixin,
     ClassIngestMixin,
     JsTsIngestMixin,
 ):
@@ -151,8 +146,9 @@ class DefinitionProcessor(
         # will actually be indexed, not merely one that exists on disk.
         self.exclude_paths = exclude_paths
         self.unignore_paths = unignore_paths
-        # {go module qn: its `package` clause name}; Go package membership is
-        # (directory, clause), so receiver binding needs both.
+        # What the Rust engine's index says of Go (go_engine.py), for the
+        # stages that are still Python's: {go module qn: its `package` clause
+        # name}, as a Go package is a directory and a clause.
         self.go_package_names: dict[str, str] = {}
         # {SQL file: the bytes its tree was parsed from}, kept only where the
         # tree's text is the statement-isolated copy (issue #3180), which
@@ -160,10 +156,8 @@ class DefinitionProcessor(
         # #3181). Written at every parse, an evicted tree's reload included,
         # so they always belong to the tree the call pass walks.
         self.sql_sources: dict[Path, bytes] = {}
-        # Each Go file's build constraint, for telling a name each build
-        # declares again (`i_linux.go`, `i_windows.go`) from a redeclaration
-        # (shared with the call resolver and type inference).
-        self.go_builds = GoBuilds(repo_path)
+        # Each Go file's build constraint, by its path from the root.
+        self.go_builds: dict[str, GoBuildConstraint] = {}
         self.class_inheritance: dict[str, list[str]] = {}
         # {class qn: module qn of the file that DECLARED it}, written for
         # EVERY language at class ingest. `class_inheritance` and
@@ -331,8 +325,7 @@ class DefinitionProcessor(
         # Go go/types frontend (issue #1179): the same two call families as C#
         # -- per-invocation exact first-party call targets keyed on the callee
         # NAME token location, and sites the compiler resolved OUTSIDE the module
-        # (stdlib, deps). Same in-place mutation discipline; the Go type-inference
-        # engine holds the reference.
+        # (stdlib, deps). The Rust engine's call pass reads them.
         self.go_call_sites: dict[CallSiteKey, ResolvedCallSite] = {}
         self.go_external_sites: set[CallSiteKey] = set()
         # javac frontend facts (issue #1181): an exact first-party callee the
@@ -342,7 +335,7 @@ class DefinitionProcessor(
         self.java_external_sites: set[CallSiteKey] = set()
         # go/types-proven implementer->interface pairs (each end a declaring
         # identifier position), stashed here at frontend time and resolved to
-        # IMPLEMENTS edges after Pass 2 fills go_type_locations below.
+        # IMPLEMENTS edges by the Rust engine's link.
         self.go_implements: list[ImplementsPair] = []
         # Jedi Python frontend (issue #1183): the same two call families,
         # keyed on the callee NAME token like C#/Go. Same in-place mutation
@@ -352,21 +345,13 @@ class DefinitionProcessor(
         # Repo-relative prefixes of annotation-processor output (issue #1140):
         # modules under one are stamped generated with a processor hint.
         self.generated_source_prefixes: list[str] = []
-        # (rel_file, type_start_line, type_start_col) -> (class qn, node label)
-        # for every ingested Go type. Go's type_spec start_point IS the name
-        # token, so the frontend's pair positions join here directly (no alias).
-        self.go_type_locations: dict[tuple[str, int, int], tuple[str, str]] = {}
-        # Go interfaces as method sets (issue #2483): each Go method's
-        # parameter count and package, each interface's embedded types as
-        # written, and the interfaces this run parsed, from which implicit
-        # satisfaction is computed once every type is registered.
+        # Each Go method's signature and package, and each interface's
+        # embedded types as written.
         self.go_methods: dict[str, GoMethodSpec] = {}
-        self.go_struct_embeds: dict[str, tuple[str, ...]] = {}
         self.go_interfaces: dict[str, GoInterfaceDecl] = {}
-        self.go_interfaces_parsed: dict[str, str] = {}
         # The Go pairs in interface_implementers by source, replaced each
         # pass: go/types proofs, and name-and-arity matches (whose edges are
-        # labelled heuristic, and which the resolver reads to say so).
+        # labelled heuristic).
         self.go_proven_pairs: set[tuple[str, str]] = set()
         self.go_guessed_pairs: set[tuple[str, str]] = set()
         # The module roots the go/types frontend analysed in this run (`.`
@@ -380,21 +365,8 @@ class DefinitionProcessor(
         self.go_compared_types: set[tuple[str, int, int]] = set()
         # The pairs across two modules those runs refused.
         self.go_refuted: list[ImplementsPair] = []
-        # Go package (`dir:clause`, or its test files' scope) -> the
-        # predeclared type names (`int`, `error`) it declares itself, refilled
-        # by each link (shared with the call resolver): there the name is the
-        # package's own type.
-        self.go_builtin_shadows: dict[str, frozenset[str]] = {}
-        # Go type -> method name -> the declarations its build variants hold
-        # in files its build compiles too, refilled by each link (shared with
-        # the call resolver).
-        self.go_variant_methods: dict[str, dict[str, list[str]]] = {}
-        # Go interface -> the declarations of its name each build makes
-        # (shared with the call resolver).
-        self.go_declaration_variants: dict[str, tuple[str, ...]] = {}
-        # (Go interface, implementer) -> the builds holding the pair (shared
-        # with the call resolver).
-        self.go_pair_builds: dict[tuple[str, str], Expr] = {}
+        # (Go interface, implementer) -> the builds holding the pair.
+        self.go_pair_builds: dict[tuple[str, str], GoBuildConstraint] = {}
         # (rel_file, type_start_line) -> class qn for every ingested C# type,
         # the reverse of the Roslyn fact keys, so partial declaration groups
         # join back to the Pass-2 Class nodes.
@@ -424,15 +396,14 @@ class DefinitionProcessor(
         # type `foo()` returns. Read by the resolver's chained-call path.
         self.method_return_types: dict[str, str] = {}
         # {go_free_fn_qn: first_return_type} for typing `v, err := f()`
-        # bindings. Kept OFF method_return_types deliberately: that map
-        # feeds chained-call resolution, where a multi-return callee is
-        # uncallable and first-type recording would shift edge behavior.
+        # bindings, which the RPC walk reads. Kept OFF method_return_types
+        # deliberately: that map feeds chained-call resolution, where a
+        # multi-return callee is uncallable.
         self.go_function_return_types: dict[str, str] = {}
         # Alias names seen with conflicting underlying types across scopes/files;
         # dropped from type_aliases so their receivers fall back to name-only.
         self._type_alias_conflicts: set[str] = set()
         self._deferred_cpp_methods: list = []
-        self._deferred_go_methods: list = []
         self._deferred_cpp_containment: list = []
         self._deferred_parent_links: list = []
         self._deferred_forward_decls: list = []
@@ -537,20 +508,6 @@ class DefinitionProcessor(
         self._handler = get_handler(cs.SupportedLanguage.PYTHON)
         self._func_class_captures_cache = func_class_captures_cache
 
-    def go_link_state(self) -> GoLinkState:
-        """The Go interface link's containers call resolution reads, by
-        reference: the link refills them in place."""
-        return GoLinkState(
-            guessed_implementations=self.go_guessed_pairs,
-            methods=self.go_methods,
-            checked_files=self.go_checked_files,
-            builtin_shadows=self.go_builtin_shadows,
-            variant_methods=self.go_variant_methods,
-            declaration_variants=self.go_declaration_variants,
-            pair_builds=self.go_pair_builds,
-            builds=self.go_builds,
-        )
-
     def reset_interface_implementers(self) -> None:
         """Forget every implementer pair, parsed or read back from the graph.
 
@@ -560,13 +517,34 @@ class DefinitionProcessor(
         a deleted implementer still counted: the remaining one lost the
         sole-implementer edge a fresh build emits.
         """
-        # In place: the call resolver holds both maps by reference, and the
-        # guessed Go pairs too.
+        # In place: the call resolver holds both maps by reference.
         self.interface_implementers.clear()
         self.rehydrated_interface_implementers.clear()
         self.rust_impl_owner_module.clear()
         self.go_proven_pairs.clear()
         self.go_guessed_pairs.clear()
+
+    def replace_go_implementers(
+        self,
+        previous: set[tuple[str, str]],
+        current: list[tuple[str, str]],
+        keep: set[tuple[str, str]],
+    ) -> None:
+        """Swap one source's Go (interface, implementer) pairs in
+        `interface_implementers` for this pass's. The map only ever gained
+        entries, so an updater reused across an edit (the watcher, a second
+        sync) kept a type the edit had taken out of an interface, with its
+        OVERRIDES and dispatch edges, where a clean index has none. A pair
+        the other source holds (`keep`) stays: one guessed while go/types
+        failed and proven once it ran is still an implementer."""
+        for interface_qn, implementer_qn in previous - keep:
+            self.interface_implementers.get(interface_qn, set()).discard(implementer_qn)
+        previous.clear()
+        for interface_qn, implementer_qn in current:
+            self.interface_implementers.setdefault(interface_qn, set()).add(
+                implementer_qn
+            )
+            previous.add((interface_qn, implementer_qn))
 
     def _module_qn(self, relative_path: Path, file_path: Path) -> str:
         # Python's naming always runs: on a run with the frame's plan it is
@@ -746,10 +724,6 @@ class DefinitionProcessor(
             self._warn_lost_lean_declarations(
                 file_path, relative_path_str, root_node, source_bytes
             )
-        elif language == cs.SupportedLanguage.GO and (
-            package_name := go_utils.extract_package_name(root_node)
-        ):
-            self.go_package_names[module_qn] = package_name
 
     def _process_file(
         self,
@@ -1079,8 +1053,6 @@ class DefinitionProcessor(
             module_props[cs.KEY_DOCSTRING] = docstring
         if fingerprint := interface_fingerprint(root_node, language):
             module_props[cs.KEY_INTERFACE_FINGERPRINT] = fingerprint
-        if package := self.go_package_names.get(module_qn):
-            module_props[cs.KEY_GO_PACKAGE] = package
         if language == cs.SupportedLanguage.PHP and (
             namespace := declared_namespace(root_node)
         ):

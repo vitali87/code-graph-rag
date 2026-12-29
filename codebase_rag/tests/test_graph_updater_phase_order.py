@@ -99,26 +99,11 @@ _ORDER: tuple[tuple[str, str, str, str], ...] = (
         "filled during Pass 2, so they must load before it",
     ),
     (
-        "_rehydrate_go_type_locations",
-        "_join_go_implements",
-        # Stated above the earlier call, in the block that follows it.
-        "earlier:col-keyed indexes",
-        "the Go IMPLEMENTS join resolves against locations Pass 2 filled "
-        "only for re-parsed files, so the col-keyed indexes must be "
-        "rehydrated first (issue #1240)",
-    ),
-    (
         "_process_files",
         "_join_csharp_partials",
         "after pass 2",
         "the Roslyn declaration locations resolve against the Class qns "
         "Pass 2 just registered",
-    ),
-    (
-        "_process_files",
-        "_join_go_implements",
-        "after pass 2",
-        "both ends resolve against the go_type_locations index Pass 2 just registered",
     ),
     (
         "_process_files",
@@ -213,11 +198,25 @@ _ORDER: tuple[tuple[str, str, str, str], ...] = (
         "verified against the registry",
     ),
     (
-        "resolve_deferred_go_methods",
+        "_hand_back_go_index",
         "resolve_deferred_parent_links",
         "go receivers",
         "every node-registering pass must finish before parent qns are "
         "verified against the registry",
+    ),
+    (
+        "_hand_back_go_index",
+        "_link_go_interfaces",
+        "method sets are complete",
+        "a Go type implements an interface by its method set, so the link "
+        "needs every type and method registered (issue #2483)",
+    ),
+    (
+        "_write_go_definition_rows",
+        "_link_go_interfaces",
+        "earlier:before any stage that writes an edge into a go definition",
+        "the link's IMPLEMENTS and OVERRIDES edges end at Go definitions, "
+        "whose rows the engine writes",
     ),
     (
         "resolve_deferred_forward_declarations",

@@ -48,7 +48,6 @@ def test_python_alias_imports_and_empty_resolution(tmp_path: Path) -> None:
         "_parse_js_ts_imports",
         "_parse_java_imports",
         "_parse_rust_imports",
-        "_parse_go_imports",
         "_parse_generic_imports",
         "_resolve_relative_import",
     ):

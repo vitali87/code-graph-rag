@@ -37,7 +37,7 @@ from .. import constants as cs
 from ..language_spec import LANGUAGE_SPECS
 from ..types_defs import GoFlowScan, JsonValue, ResultRow
 from .cpp import utils as cpp_utils
-from .go import utils as go_utils
+from .go_bindings import binds_locally, extract_receiver_type_name, is_receiver_method
 from .handlers import get_handler
 from .py.constructor_fields import (
     constructor_fields,
@@ -1051,7 +1051,7 @@ def _record_return_value(
     if (
         language == cs.SupportedLanguage.GO
         and value.type == cs.TS_PY_IDENTIFIER
-        and go_utils.binds_locally(value, name)
+        and binds_locally(value, name)
     ):
         return
     into.add(name)
@@ -1299,9 +1299,7 @@ def _caller_identity(node: Node, language: cs.SupportedLanguage) -> str | None:
     if not fn_name:
         return None
     if language == cs.SupportedLanguage.GO:
-        if go_utils.is_receiver_method(node) and (
-            recv := go_utils.extract_receiver_type_name(node)
-        ):
+        if is_receiver_method(node) and (recv := extract_receiver_type_name(node)):
             return f"{recv}{cs.SEPARATOR_DOT}{fn_name}"
         return fn_name
     if language == cs.SupportedLanguage.CPP:

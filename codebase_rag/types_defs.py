@@ -45,8 +45,6 @@ if TYPE_CHECKING:
     from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
-    from .parsers.go.builds import Expr, GoBuilds
-    from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec
     from .parsers.js_ts.reexports import JsExport
 
 type LanguageLoader = Callable[[], Language] | None
@@ -1008,6 +1006,47 @@ class HeldName(NamedTuple):
     origin: str | None
 
 
+class GoBuildConstraint(NamedTuple):
+    """Which builds compile a Go file, or hold a pair of an interface and its
+    implementer: a tag (`op` "tag", `name` set), its negation ("not"), or an
+    all-of ("and") or any-of ("or") of `parts`, an empty all-of holding in
+    every build and an empty any-of in none; "unknown" for one the engine
+    does not read. `size` counts its nodes and `depth` its nesting."""
+
+    op: str
+    name: str = ""
+    parts: tuple[GoBuildConstraint, ...] = ()
+    size: int = 1
+    depth: int = 1
+
+
+class GoSignature(NamedTuple):
+    """A Go method's parameter and result types as declared, one per
+    parameter or result (`a, b int` declares two). `results` is None when the
+    declaration could not be read."""
+
+    params: tuple[str, ...]
+    results: tuple[str, ...] | None
+
+
+class GoMethodSpec(NamedTuple):
+    """A Go method's signature, its package (`dir:clause`) and its
+    repo-relative file."""
+
+    signature: GoSignature
+    package: str
+    file: str
+
+
+class GoInterfaceDecl(NamedTuple):
+    """The types a Go interface embeds, as written, its package and its
+    repo-relative file."""
+
+    embeds: tuple[str, ...]
+    package: str
+    file: str
+
+
 class GoIndexParts(NamedTuple):
     """Go's part of the Rust engine's project index (docs/reports/
     PHASE3_GO.md, section 3), as Python's registries hold it: the Go
@@ -1024,7 +1063,7 @@ class GoIndexParts(NamedTuple):
     packages: Mapping[str, str]
     methods: Mapping[str, GoMethodSpec]
     return_types: Mapping[str, str]
-    builds: Mapping[str, Expr]
+    builds: Mapping[str, GoBuildConstraint]
     interfaces: Mapping[str, GoInterfaceDecl]
     # The names other languages held, which the engine named around.
     held: Sequence[HeldName] = ()
@@ -1048,19 +1087,14 @@ class GoLinkParts(NamedTuple):
     reports/PHASE3_GO.md, section 3, stages 5 and 6): their rows, in the
     order Python writes them, the (interface, implementer) pairs go/types
     proved and those matched by name, each interface's embedded
-    first-party interfaces, the builds each pair holds in, the predeclared
-    names each package declares, the methods each type's build variants
-    hold for it, and the interfaces each build declares again."""
+    first-party interfaces, and the builds each pair holds in."""
 
     relationships: Sequence[GoLinkRelationship]
     nodes: Sequence[GoLinkNode]
     proven: Sequence[tuple[str, str]]
     guessed: Sequence[tuple[str, str]]
     parents: Mapping[str, list[str]]
-    pair_builds: Mapping[tuple[str, str], Expr]
-    shadows: Mapping[str, frozenset[str]]
-    variant_methods: Mapping[str, dict[str, list[str]]]
-    declaration_variants: Mapping[str, tuple[str, ...]]
+    pair_builds: Mapping[tuple[str, str], GoBuildConstraint]
 
 
 # A row the Go engine's call pass writes, as the ingestor takes it: `(start
@@ -1395,9 +1429,9 @@ class GoProjectIndex(NamedTuple):
     interfaces: Mapping[str, GoInterfaceDecl]
     proven: Iterable[tuple[str, str]]
     guessed: Iterable[tuple[str, str]]
-    pair_builds: Mapping[tuple[str, str], Expr]
+    pair_builds: Mapping[tuple[str, str], GoBuildConstraint]
     return_types: Mapping[str, str]
-    builds: GoBuilds
+    builds: Mapping[str, GoBuildConstraint]
 
 
 # The prefix a specifier starts with, or the whole of one, the path it stands

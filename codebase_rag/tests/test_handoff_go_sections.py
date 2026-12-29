@@ -1,14 +1,13 @@
 """Go's own sections of the project index hand-off, from format version 2.
 
-docs/reports/PHASE3_GO.md, sections 6 and 10 (step 2). The index Python
-writes holds, beside the five sections every language fills, the tables Go's
-analysis keeps: each module's package clause, each method's signature, each
-interface's embeds, each implementation pair with who paired it and the
+docs/reports/PHASE3_GO.md, sections 6 and 10 (step 2). The index holds,
+beside the five sections every language fills, the tables the Rust engine's
+Go analysis keeps: each module's package clause, each method's signature,
+each interface's embeds, each implementation pair with who paired it and the
 builds it holds in, each free function's first result and each file's build
-constraint. The Rust engine writes the same from its index, so a difference
-names the stage at which the two part. These tests read the sections Python
-writes for small modules, each line exactly, and hold the constraint's text
-to the `//go:build` grammar it reads back through.
+constraint. These tests read the sections written for small modules, each
+line exactly. The constraint's text is tested beside the engine's reader of
+it (`rust/cgr_graph_rs/src/engine/go/builds/tests.rs`).
 """
 
 from __future__ import annotations
@@ -24,14 +23,6 @@ from codebase_rag.config import settings
 from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.go.builds import (
-    ALWAYS,
-    NEVER,
-    UNKNOWN,
-    canonical_text,
-    header_constraint,
-    name_constraint,
-)
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_graph_updater_index_engine import LANGUAGE_FIXTURES, _write
@@ -269,7 +260,7 @@ class TestAfterADeletion:
     # A reused updater, as the watcher and the MCP server keep one, after a
     # Go file is deleted: its definitions leave the index with it, so Go's
     # sections are a fresh index's of what is left. (The `imports` line of a
-    # deleted module stays in Python's map on such an updater too, a section
+    # deleted module stays in the import map on such an updater, a section
     # every language fills and one this does not change.)
     @pytest.mark.parametrize(
         ("files", "deleted"),
@@ -296,65 +287,3 @@ class TestAfterADeletion:
             _updater(repo, ingestor, fresh).run()
 
         assert _go_lines(_written(reused)) == _go_lines(_written(fresh))
-
-
-# Constraints as `//go:build` lines write them, each with its canonical text:
-# operands in the order written, compound operands of a compound grouped.
-_CONSTRAINTS = [
-    ("linux", "linux"),
-    ("!windows", "!windows"),
-    ("linux && amd64", "linux && amd64"),
-    ("linux || darwin", "linux || darwin"),
-    ("!windows && (amd64 || arm64)", "!windows && (amd64 || arm64)"),
-    ("(linux && cgo) || go1.21", "(linux && cgo) || go1.21"),
-    ("linux && cgo || go1.21", "(linux && cgo) || go1.21"),
-    ("!(linux && amd64)", "!(linux && amd64)"),
-    ("((linux))", "linux"),
-    ("linux && linux", "linux"),
-    ("custom_tag && !other.tag", "custom_tag && !other.tag"),
-]
-
-
-def _go_build(expression: str) -> str:
-    return f"//go:build {expression}\n\npackage p\n"
-
-
-class TestTheConstraintText:
-    @pytest.mark.parametrize(("expression", "text"), _CONSTRAINTS)
-    def test_it_reads_back_as_the_same_constraint(
-        self, expression: str, text: str
-    ) -> None:
-        constraint = header_constraint(_go_build(expression))
-
-        assert canonical_text(constraint) == text
-        assert header_constraint(_go_build(text)) == constraint
-
-    @pytest.mark.parametrize(("pairs", "reads_back"), [(166, True), (167, False)])
-    def test_it_reads_back_only_within_the_reader_s_limits(
-        self, pairs: int, reads_back: bool
-    ) -> None:
-        # `a0 && b0 || ...` is 4 tokens a pair; its text groups each pair, 6
-        # tokens a pair, so from 167 pairs on it passes the reader's 1,000.
-        expression = " || ".join(f"a{i} && b{i}" for i in range(pairs))
-        constraint = header_constraint(_go_build(expression))
-        assert constraint != UNKNOWN
-
-        again = header_constraint(_go_build(canonical_text(constraint)))
-
-        assert again == (constraint if reads_back else UNKNOWN)
-
-    def test_a_file_name_reads_as_its_build(self) -> None:
-        assert canonical_text(name_constraint("x/poll_linux_arm64.go")) == (
-            "linux && arm64"
-        )
-        assert canonical_text(name_constraint("x/poll_windows_test.go")) == "windows"
-
-    def test_what_the_grammar_cannot_spell_has_words_no_tag_can_be(self) -> None:
-        texts = [canonical_text(constraint) for constraint in (ALWAYS, NEVER, UNKNOWN)]
-
-        assert texts == ["<always>", "<never>", "<unknown>"]
-        assert canonical_text(header_constraint(_go_build("linux && !linux"))) == (
-            "<never>"
-        )
-        assert canonical_text(header_constraint(_go_build("linux &&"))) == "<unknown>"
-        assert canonical_text(header_constraint("package p\n")) == "<always>"

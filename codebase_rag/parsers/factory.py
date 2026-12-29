@@ -173,17 +173,8 @@ class ProcessorFactory:
                     self.definition_processor.rehydrated_definition_paths
                 ),
                 method_return_types=self.definition_processor.method_return_types,
-                go_function_return_types=self.definition_processor.go_function_return_types,
-                go_methods=self.definition_processor.go_methods,
-                go_package_names=self.definition_processor.go_package_names,
-                go_struct_embeds=self.definition_processor.go_struct_embeds,
-                go_declaration_variants=(
-                    self.definition_processor.go_declaration_variants
-                ),
-                go_call_sites=self.definition_processor.go_call_sites,
                 python_call_sites=self.definition_processor.python_call_sites,
                 python_external_sites=self.definition_processor.python_external_sites,
-                go_external_sites=self.definition_processor.go_external_sites,
                 java_call_sites=self.definition_processor.java_call_sites,
                 java_external_sites=self.definition_processor.java_external_sites,
                 csharp_partial_groups=self.definition_processor.csharp_partial_groups,
@@ -231,6 +222,9 @@ class ProcessorFactory:
                 cpp_callable_fields=self.definition_processor.cpp_callable_fields,
                 ast_cache=self.ast_cache,
                 go_package_names=self.definition_processor.go_package_names,
+                go_function_return_types=(
+                    self.definition_processor.go_function_return_types
+                ),
                 sql_sources=self.definition_processor.sql_sources,
                 rehydrated_definition_paths=(
                     self.definition_processor.rehydrated_definition_paths
@@ -240,6 +234,5 @@ class ProcessorFactory:
                 rehydrated_interface_implementers=(
                     self.definition_processor.rehydrated_interface_implementers
                 ),
-                go_links=self.definition_processor.go_link_state(),
             )
         return self._call_processor

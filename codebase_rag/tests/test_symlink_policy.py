@@ -25,6 +25,7 @@ from codebase_rag import logs as ls
 from codebase_rag.capture import resolve_capture
 from codebase_rag.checkout_state import state_file
 from codebase_rag.config import settings
+from codebase_rag.go_sources import discover_go_module_paths
 from codebase_rag.go_type_checker import engine_go_run, go_type_event_text
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.ignore_setup import detect_excludable_directories
@@ -37,7 +38,6 @@ from codebase_rag.parsers.csharp_frontend.frontend import (
     uncovered_csharp_projects,
 )
 from codebase_rag.parsers.dart.package_paths import discover_dart_packages
-from codebase_rag.parsers.go.module_paths import discover_go_module_paths
 from codebase_rag.parsers.go_frontend import GoCallSite, GoSemanticFacts
 from codebase_rag.parsers.java_lombok import _overlay_from_root, overlay_identity
 from codebase_rag.parsers.js_ts.module_paths import (
@@ -1627,7 +1627,7 @@ def test_sibling_predicates_and_other_walks_skip_links_and_junction_loops(
     _link(r_ex / "linked", "../shared_ex", directory=True)
     assert detect_excludable_directories(r_ex) == {"node_modules"}
 
-    # None of the discovery walks (or go _special_files) loop on a junction.
+    # None of the discovery walks loop on a junction.
     for idx, (files, find) in enumerate(
         [
             ({"pkg/__init__.py": ""}, discover_python_source_roots),
@@ -1651,18 +1651,6 @@ def test_sibling_predicates_and_other_walks_skip_links_and_junction_loops(
         with monkeypatch.context() as mp:
             _as_junctions(mp, {loop: rj / "F"})
             assert not find(rj)
-
-    if sys.platform != "win32":
-        from codebase_rag.parsers.go_frontend import frontend as go_frontend
-
-        rg = tmp_path / "jloop_go"
-        loop_g = rg / "F" / "J1"
-        loop_g.mkdir(parents=True)
-        os.mkfifo(loop_g / "p.go")
-        assert go_frontend._special_files(rg) == [str(loop_g / "p.go")]
-        with monkeypatch.context() as mp:
-            _as_junctions(mp, {loop_g: rg / "F"})
-            assert go_frontend._special_files(rg) == []
 
 
 def test_package_prune_scope_across_projects_checkouts_and_links(

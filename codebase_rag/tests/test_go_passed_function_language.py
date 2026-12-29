@@ -20,7 +20,8 @@ declares the same name, or after that block closes, it is the package's
 function again (PR #3829 review).
 
 The resolver's cache did not key on the language either, so a call made
-after the pass reused the pass's answer.
+after the pass reused the pass's answer (`Direct`). Python's resolver, which
+C still goes through, is held to that in `test_c_static_linkage.py`.
 
 Each case runs on tree-sitter alone and with the go/types helper when Go is
 installed: the helper gives no fact for a function value, so both modes take
@@ -277,27 +278,6 @@ def test_a_passed_bare_name_in_a_method_is_not_the_method(edges: Edges) -> None:
     assert not any(caller == printf for _, caller, _ in edges), edges
     assert (CALLS, bound, FORMAT) not in edges, edges
     assert edges[(REFERENCES, bound, FORMAT)] == {cs.EdgeResolution.EXACT}, edges
-
-
-def test_the_cache_keeps_answers_with_and_without_a_language_apart(
-    indexed: Indexed,
-) -> None:
-    # A resolve that names no language skips Go's rules and guesses; the
-    # same name resolved for a Go caller afterwards must not get that guess
-    # back from the cache.
-    resolver = indexed[0].factory.call_processor._resolver
-    resolver.reset_resolution_caches()
-    module = "proj.sorted.sorted"
-    bare = resolver.resolve_function_call("handler", module)
-    assert bare is not None
-    assert bare[1] == HANDLER_QN
-    assert resolver.last_resolution == cs.EdgeResolution.HEURISTIC
-    go = resolver.resolve_function_call(
-        "handler", module, language=cs.SupportedLanguage.GO
-    )
-    assert go is not None
-    assert go[1] == HANDLER_QN
-    assert resolver.last_resolution == cs.EdgeResolution.EXACT
 
 
 def test_a_passed_name_outside_the_block_of_its_local_is_the_function(

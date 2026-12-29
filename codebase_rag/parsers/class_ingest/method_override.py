@@ -105,8 +105,8 @@ def process_all_method_overrides(
     module_qns: Collection[str] = (),
     linked_apart: Collection[str] = (),
 ) -> None:
-    # `linked_apart`: the types whose overrides another pass links (Go's
-    # interfaces, link_go_interfaces), which neither walk below visits. A
+    # `linked_apart`: the types whose overrides are linked elsewhere (Go's
+    # interfaces, by the Rust engine), which neither walk below visits. A
     # walk per type up a chain of embeds was quadratic in its length.
     logger.info(ls.CLASS_PASS_4)
 

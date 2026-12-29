@@ -718,7 +718,8 @@ to no node; fixed by `_go_receiver_method_caller`. (2) Go receiver dispatch
 local) resolved to no callee at all, because Go calls were not typed and the Go
 `selector_expression` callee node was never read by `_get_call_target_name`.
 Fixed by adding Go to the typed-language set, a Go local-variable type inference
-engine (`parsers/go/type_inference.py`) that maps receivers/parameters/`:=`
+engine (since phase 3 of the Rust rewrite, `engine/go/calls/infer.rs` in
+`rust/cgr_graph_rs`) that maps receivers/parameters/`:=`
 locals to their type, and reading the selector callee name. On `encoding/json`,
 precision/recall went from 1.0/0.55 to 1.0/1.0 (110/110 call edges, zero false
 positives).

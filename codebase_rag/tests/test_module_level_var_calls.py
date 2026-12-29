@@ -9,10 +9,10 @@ import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
+from codebase_rag.go_sources import exported_functions
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import call_resolver
-from codebase_rag.parsers.go.package_vars import exported_functions
 from codebase_rag.parsers.py.module_vars import ModuleName
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
@@ -460,7 +460,7 @@ def test_a_sync_moves_the_edges_as_a_fresh_index_does(
 ) -> None:
     files, edit = _SYNCS[change]
     repo = _repo(tmp_path / "repo", files)
-    synced = Synced(repo, tmp_path / "synced", cs.SupportedLanguage.PYTHON)
+    synced = Synced(repo, tmp_path / "synced")
 
     _write(repo, edit)
     synced.run()
@@ -476,9 +476,7 @@ def test_only_a_class_of_the_project_is_waited_on_for_a_call(tmp_path: Path) -> 
         "def run():\n    pack(1)\n    packer()\n",
     }
 
-    graph = Synced(
-        _repo(tmp_path / "repo", files), tmp_path, cs.SupportedLanguage.PYTHON
-    ).graph
+    graph = Synced(_repo(tmp_path / "repo", files), tmp_path).graph
 
     assert graph
     assert not [line for line in graph if cs.PY_DUNDER_CALL in line]

@@ -1,20 +1,18 @@
-"""The Rust engine's Go skeleton against the Python it ports.
+"""The Rust engine's readers of Go files and heads.
 
-Phase 3's step 3 (docs/reports/PHASE3_GO.md, section 10) starts the Go
-engine in `rust/cgr_graph_rs/src/engine/go`: Go files parsed on the engine's
-pool, the build constraints of `parsers/go/builds.py` (each file's, and
-whether files build together), and the package clause `editing/rename.py`
-reads with `read_package_clause`. Each must answer exactly as the Python
-does, on one thread, two and every core. A corpus of file names and heads
-(`go_engine_corpus.py`) is asked of both, and so is each limit the reader
-stops at, on both sides of it: Python's answer changes there, and Rust's
-must change at the same input.
+docs/reports/PHASE3_GO.md, section 10 (step 3): in
+`rust/cgr_graph_rs/src/engine/go`, Go files are parsed on the engine's pool,
+and it reads each file's build constraint, whether files build together, and
+the package clause `editing/rename.py` asks for. On a corpus of file names
+and heads (`go_engine_corpus.py`), and at each limit the reader stops at, on
+both sides of it, it must give the answers recorded from the Python code it
+replaced (`fixtures/go_answers/builds.json`), on one thread, two and every
+core. The parse is compared with py-tree-sitter's.
 """
 
 from __future__ import annotations
 
 import ast
-import importlib
 import json
 import random
 from collections.abc import Iterable, Iterator
@@ -28,13 +26,6 @@ from tree_sitter import Language, Parser
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame
 from codebase_rag.engine_frame import RawGoConstraint
-from codebase_rag.parsers.go.builds import (
-    ALWAYS,
-    UNKNOWN,
-    Expr,
-    GoBuilds,
-)
-from codebase_rag.parsers.go.module_paths import read_package_clause
 from codebase_rag.parsers.native_trees import describe
 from codebase_rag.tests.go_engine_corpus import (
     ANSWERS,
@@ -54,18 +45,14 @@ from codebase_rag.types_defs import DescribedNode, JsonValue
 GO_GRAMMAR_PACKAGE = "tree_sitter_go"
 
 
-def _go_parser() -> Parser | None:
-    """A parser on Python's Go grammar, or None on the base install."""
-    try:
-        grammar = importlib.import_module(GO_GRAMMAR_PACKAGE)
-    except ImportError:
-        return None
-    return Parser(Language(grammar.language()))
-
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TESTS = Path(__file__).resolve().parent
-GO_PARSERS = REPO_ROOT / "codebase_rag" / "parsers" / "go"
+# The modules that read a Go tree in Python still, and no other language's.
+GO_READERS = (
+    REPO_ROOT / "codebase_rag" / "go_sources.py",
+    REPO_ROOT / "codebase_rag" / "parsers" / "go_bindings.py",
+    REPO_ROOT / "codebase_rag" / "parsers" / "io_access" / "go_requests.py",
+)
 AST_GO = REPO_ROOT / "codebase_rag" / "constants" / "ast_go.py"
 SEED = 3629
 SHOWN = 15
@@ -80,18 +67,11 @@ MAX_EXPR_SIZE = 4096
 MAX_FREE_TAGS = 10
 GO_FILE = "a.go"
 _ANSWERS = ANSWERS / "builds.json"
+# The constraint every build meets, and one the reader does not read.
+ALWAYS: RawGoConstraint = ("and", "", (), 1, 1)
+UNKNOWN: RawGoConstraint = ("unknown", "", (), 1, 1)
 
 type Answer = object
-
-
-def _as_raw(expr: Expr) -> RawGoConstraint:
-    return (
-        expr.op,
-        expr.name,
-        tuple(_as_raw(part) for part in expr.parts),
-        expr.size,
-        expr.depth,
-    )
 
 
 def _go_build(expression: str) -> str:
@@ -123,8 +103,8 @@ def _code_at(offset: int) -> str:
     return _blank_head(offset) + "package p\n"
 
 
-# Each limit as the head at it and the head one step past it: Python reads
-# the first and not the second.
+# Each limit as the head at it and the head one step past it: the reader
+# reads the first and not the second.
 HEAD_LIMITS: dict[str, tuple[str, str]] = {
     "nesting of groups": (
         _go_build("(" * MAX_DEPTH + "linux" + ")" * MAX_DEPTH),
@@ -298,11 +278,10 @@ def _clause_at_edge(name: str, offset: int) -> str:
     return "\n" * (HEAD_BYTES - len("package pkg\n") + offset) + f"package {name}\n"
 
 
-class PythonAnswers(NamedTuple):
+class Answers(NamedTuple):
     constraints: list[RawGoConstraint]
     decisions: list[bool | None]
     clauses: list[str | None]
-    parses: list[list[DescribedNode] | None]
 
 
 def _constraint(held: list[JsonValue]) -> RawGoConstraint:
@@ -310,21 +289,20 @@ def _constraint(held: list[JsonValue]) -> RawGoConstraint:
     return op, name, tuple(_constraint(part) for part in parts), size, depth
 
 
-def _recorded() -> tuple[list[RawGoConstraint], list[bool | None], list[str | None]]:
-    """The constraints, decisions and clauses `builds.py` and
-    `read_package_clause` answered on the corpus (`go_recorded.py`), each
-    different constraint and clause held once."""
+def _recorded() -> Answers:
+    """The constraints, decisions and clauses recorded on the corpus
+    (`go_recorded.py`), each different constraint and clause held once."""
     held = json.loads(_ANSWERS.read_text(encoding=cs.ENCODING_UTF8))
     constraints = [_constraint(answer) for answer in held["constraints"]]
     clauses = held["clauses"]
-    return (
+    return Answers(
         [constraints[place] for place in held["constraint_of"]],
         held["decisions"],
         [clauses[place] for place in held["clause_of"]],
     )
 
 
-def _record(answers: PythonAnswers) -> None:
+def _record(answers: Answers) -> None:
     constraints = list(dict.fromkeys(answers.constraints))
     clauses = list(dict.fromkeys(answers.clauses))
     held = {
@@ -341,13 +319,6 @@ def _record(answers: PythonAnswers) -> None:
     )
 
 
-def _decision(builds: GoBuilds, group: Iterable[str]) -> bool | None:
-    paths = tuple(group)
-    if builds.together(paths):
-        return True
-    return False if builds.apart(paths) else None
-
-
 def _python_parse(parser: Parser, path: Path) -> list[DescribedNode] | None:
     try:
         source = path.read_bytes()
@@ -356,36 +327,35 @@ def _python_parse(parser: Parser, path: Path) -> list[DescribedNode] | None:
     return describe(parser.parse(source).root_node)
 
 
-@pytest.fixture(scope="module")
-def python(corpus: Corpus) -> PythonAnswers:
-    builds = GoBuilds(corpus.root)
-    # The base install has no Go grammar package: only the parse comparison
-    # needs one, and it skips there; the rest compare Python's text readers.
-    parser = _go_parser()
-    answers = PythonAnswers(
-        [_as_raw(builds.constraint(path)) for path in corpus.rel_paths],
-        [_decision(builds, group) for group in corpus.groups],
-        [read_package_clause(path) for path in corpus.clause_paths],
-        [_python_parse(parser, path) for path in corpus.sources] if parser else [],
+def _asked(engine: engine_frame.Engine, corpus: Corpus) -> Answers:
+    return Answers(
+        list(engine.go_build_constraints(corpus.root, corpus.rel_paths)),
+        list(engine.go_build_decisions(corpus.root, corpus.groups)),
+        list(engine.go_package_clauses(corpus.clause_paths)),
     )
+
+
+@pytest.fixture(scope="module")
+def recorded(corpus: Corpus) -> Answers:
     if RECORDING:
-        _record(answers)
-    assert _recorded() == answers[:3]
-    return answers
+        engine = engine_frame.new_engine(1)
+        assert engine is not None, "the extension lacks the engine; rebuild the crate"
+        _record(_asked(engine, corpus))
+    return _recorded()
 
 
 def _assert_same(
     cases: Iterable[object],
-    python: Iterable[Answer],
+    expected_answers: Iterable[Answer],
     rust: Iterable[Answer],
     at_least: int,
 ) -> None:
     count = 0
     differing = []
-    for case, expected, actual in zip(cases, python, rust, strict=True):
+    for case, expected, actual in zip(cases, expected_answers, rust, strict=True):
         count += 1
         if expected != actual:
-            differing.append(f"{case!r}: Python {expected!r}, Rust {actual!r}")
+            differing.append(f"{case!r}: expected {expected!r}, got {actual!r}")
     assert not differing, f"{len(differing)} of {count} answers differ:\n" + "\n".join(
         differing[:SHOWN]
     )
@@ -393,69 +363,63 @@ def _assert_same(
     assert count >= at_least, count
 
 
-def test_go_constraints_decisions_and_clauses_match_python(
-    corpus: Corpus, python: PythonAnswers
+def test_go_constraints_decisions_and_clauses_are_the_recorded_ones(
+    corpus: Corpus, recorded: Answers
 ) -> None:
     for workers in (1, 2, 0):
         engine = engine_frame.new_engine(workers)
         assert engine is not None, "the extension lacks the engine; rebuild the crate"
+        asked = _asked(engine, corpus)
         _assert_same(
-            corpus.rel_paths,
-            python.constraints,
-            engine.go_build_constraints(corpus.root, corpus.rel_paths),
-            at_least=2200,
+            corpus.rel_paths, recorded.constraints, asked.constraints, at_least=2200
         )
         _assert_same(
-            corpus.groups,
-            python.decisions,
-            engine.go_build_decisions(corpus.root, corpus.groups),
-            at_least=GROUPS,
+            corpus.groups, recorded.decisions, asked.decisions, at_least=GROUPS
         )
         _assert_same(
-            corpus.clause_paths,
-            python.clauses,
-            engine.go_package_clauses(corpus.clause_paths),
-            at_least=2800,
+            corpus.clause_paths, recorded.clauses, asked.clauses, at_least=2800
         )
 
-    assert {constraint[0] for constraint in python.constraints} == {
+    assert {constraint[0] for constraint in recorded.constraints} == {
         "tag",
         "not",
         "and",
         "or",
         "unknown",
     }
-    assert set(python.decisions) == {True, False, None}
-    assert None in python.clauses
-    assert len(set(python.clauses)) > 15
+    assert set(recorded.decisions) == {True, False, None}
+    assert None in recorded.clauses
+    assert len(set(recorded.clauses)) > 15
 
 
-def test_go_reader_limits_and_unread_files_match_python(
-    corpus: Corpus, python: PythonAnswers
+def test_go_reader_limits_and_unread_files_are_the_recorded_ones(
+    corpus: Corpus, recorded: Answers
 ) -> None:
     engine = engine_frame.engine()
     assert engine is not None
 
     for limit in sorted(HEAD_LIMITS):
         paths = corpus.head_limits[limit]
-        expected = [python.constraints[corpus.rel_paths.index(path)] for path in paths]
+        expected = [
+            recorded.constraints[corpus.rel_paths.index(path)] for path in paths
+        ]
         below, above = expected
-        assert below != _as_raw(UNKNOWN), limit
-        assert above == _as_raw(UNKNOWN), limit
+        assert below != UNKNOWN, limit
+        assert above == UNKNOWN, limit
         assert engine.go_build_constraints(corpus.root, paths) == expected, limit
 
     for limit in sorted(GROUP_LIMITS):
         groups = corpus.group_limits[limit]
-        expected = [python.decisions[corpus.groups.index(group)] for group in groups]
+        expected = [recorded.decisions[corpus.groups.index(group)] for group in groups]
         assert expected == [True, None], limit
         assert engine.go_build_decisions(corpus.root, groups) == expected, limit
 
     # Nothing, a missing file and a folder ask nothing beyond their names; a
     # trailing slash pathlib drops still names the file.
     unread = corpus.rel_paths[-4:]
-    answers = [python.constraints[corpus.rel_paths.index(path)] for path in unread]
-    assert answers[:3] == [_as_raw(ALWAYS), ("tag", "linux", (), 1, 1), _as_raw(ALWAYS)]
-    assert answers[3] == python.constraints[corpus.rel_paths.index(unread[3][:-1])]
+    answers = [recorded.constraints[corpus.rel_paths.index(path)] for path in unread]
+    assert answers[:3] == [ALWAYS, ("tag", "linux", (), 1, 1), ALWAYS]
+    assert answers[3] == recorded.constraints[corpus.rel_paths.index(unread[3][:-1])]
 
 
 def _module_names(path: Path) -> Iterator[str]:
@@ -479,24 +443,24 @@ def _strings(value: object) -> list[str]:
     return []
 
 
-def test_go_parse_and_grammar_symbols_match_python(
-    corpus: Corpus, python: PythonAnswers
-) -> None:
+def test_go_parse_and_grammar_symbols_match_python(corpus: Corpus) -> None:
     go = Language(pytest.importorskip(GO_GRAMMAR_PACKAGE).language())
+    parser = Parser(go)
+    parses = [_python_parse(parser, path) for path in corpus.sources]
     for workers in (1, 2, 0):
         engine = engine_frame.new_engine(workers)
         assert engine is not None, "the extension lacks the engine; rebuild the crate"
         _assert_same(
             corpus.sources,
-            python.parses,
+            parses,
             engine.go_parse(corpus.sources),
             at_least=100,
         )
-    assert sum(len(tree) for tree in python.parses if tree) > 10_000
+    assert sum(len(tree) for tree in parses if tree) > 10_000
 
     names = set(_module_names(AST_GO))
     names.update(name for name in dir(cs) if name.startswith("SPEC_GO_"))
-    for path in sorted(GO_PARSERS.glob("*.py")):
+    for path in GO_READERS:
         names.update(
             node.attr
             for node in ast.walk(ast.parse(path.read_text(encoding=cs.ENCODING_UTF8)))
@@ -504,20 +468,21 @@ def test_go_parse_and_grammar_symbols_match_python(
             and isinstance(node.value, ast.Name)
             and node.value.id == "cs"
         )
-    kinds, tokens, fields = set(), set(), set()
+    kinds, fields = set(), set()
     for name in names:
         for value in _strings(getattr(cs, name, None)):
             if go.id_for_node_kind(value, True):
                 kinds.add(value)
-            elif name.startswith("TS_GO_") and go.id_for_node_kind(value, False):
-                tokens.add(value)
             if go.field_id_for_name(value):
                 fields.add(value)
     engine_type = type(engine_frame.new_engine(1))
 
-    assert len(kinds) > 60
-    assert tokens
-    assert len(fields) > 15
+    assert len(kinds) > 50
+    assert len(fields) > 10
     assert kinds <= set(getattr(engine_type, "GO_NODE_KINDS"))
-    assert tokens <= set(getattr(engine_type, "GO_TOKENS"))
+    # What Python still reads names no token, so the engine's are held to the
+    # grammar alone.
+    assert getattr(engine_type, "GO_TOKENS")
+    for token in getattr(engine_type, "GO_TOKENS"):
+        assert go.id_for_node_kind(token, False), token
     assert fields <= set(getattr(engine_type, "GO_FIELDS"))

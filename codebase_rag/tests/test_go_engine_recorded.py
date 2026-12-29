@@ -1,7 +1,6 @@
 """The Go engine against the answers recorded from Python's Go code.
 
-Every repository the Go tests index to compare the engines on
-(`go_recorded.py`) is indexed afresh with every capture group on, and its
+Every repository `go_recorded.py` holds is indexed afresh with every capture group on, and its
 project index and stored graph must be the recorded ones, line for line.
 """
 
@@ -19,7 +18,6 @@ from codebase_rag.canonical_graph import canonical, difference
 from codebase_rag.capture import ALL_ENABLED
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.language_spec import get_language_for_extension
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests import go_recorded
@@ -32,7 +30,6 @@ from codebase_rag.tests.go_recorded import (
 )
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
 
-L = cs.SupportedLanguage
 _PROJECT = "demo"
 _INDEX = "index.txt"
 _SHOWN = 40
@@ -60,7 +57,7 @@ def _is_gos(line: str) -> bool:
     return label not in _OTHERS
 
 
-def _indexed(repo: Path, scratch: Path, spec: str) -> list[str]:
+def _indexed(repo: Path, scratch: Path) -> list[str]:
     parsers, queries = load_parsers()
     written = {
         language
@@ -79,7 +76,6 @@ def _indexed(repo: Path, scratch: Path, spec: str) -> list[str]:
             skip_embeddings=True,
             state_dir=scratch / "state",
             handoff_dir=scratch / "handoffs",
-            index_engine=parse_index_engine(spec),
         ).run(force=True)
         export = json.loads(
             json.dumps(ingestor.export_graph_to_dict(), ensure_ascii=False)
@@ -91,16 +87,15 @@ def _indexed(repo: Path, scratch: Path, spec: str) -> list[str]:
 
 def _hold_to_the_record(name: str, scratch: Path) -> None:
     repo = go_recorded.write_repository(scratch / "repo", name)
+    found = _indexed(repo, scratch)
     if RECORDING:
-        go_recorded.record(name, _indexed(repo, scratch / "python", L.PYTHON))
+        go_recorded.record(name, found)
         return
-    expected = go_recorded.answer(name)
-    for engine, spec in (("Python", L.PYTHON), ("the engine", f"{L.GO}=rust")):
-        differs = difference(expected, _indexed(repo, scratch / engine, spec))
-        assert not differs, (
-            f"{len(differs)} lines differ, - recorded, + {engine}'s:\n"
-            + "\n".join(differs[:_SHOWN])
-        )
+    differs = difference(go_recorded.answer(name), found)
+    assert not differs, (
+        f"{len(differs)} lines differ, - recorded, + the engine's:\n"
+        + "\n".join(differs[:_SHOWN])
+    )
 
 
 @pytest.mark.parametrize("name", [*sorted(REPOSITORIES), CORPUS])

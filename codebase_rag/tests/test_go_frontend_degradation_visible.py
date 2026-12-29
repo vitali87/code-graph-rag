@@ -41,12 +41,13 @@ from codebase_rag.go_type_checker import (
     go_type_event_text,
 )
 from codebase_rag.parsers.frontends import go as go_adapter
-from codebase_rag.parsers.go_frontend import GoSemanticFacts, frontend
+from codebase_rag.parsers.go_frontend import GoSemanticFacts
 from codebase_rag.tests.fake_go_toolchain import (
     BUILD_FAILS,
     BUILD_OK,
     FLOOR,
     FakeGo,
+    helper_cache,
     needs_posix,
 )
 from codebase_rag.tests.test_cli_smoke import run_cli_process
@@ -338,7 +339,7 @@ _GUESSED_LINE = (
 
 
 class _Degraded(NamedTuple):
-    """A run whose type check was killed, on a graph indexed under `spec`:
+    """A run whose type check was killed, on a graph indexed:
     its updater's records, what it warned, and the fresh index's graph of
     the repository it left."""
 
@@ -364,12 +365,11 @@ _EDITED = "q/q.go"
 def _checker_off(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    spec: str,
     off_in: str,
     off: Callable[[], AbstractContextManager[None]],
     sources: Mapping[str, str] = _SOURCES,
 ) -> _Degraded:
-    """The repository of `sources` indexed under `spec` with the type
+    """The repository of `sources` indexed with the type
     checker, which `off` keeps from answering for the fresh index (`off_in`
     "index"), or, after an edit beside the pair, for a sync ("sync") or a
     re-ingest of the edited file ("reingest"); and a fresh index of the
@@ -383,10 +383,10 @@ def _checker_off(
     if off_in == "index":
         made: list[Synced] = []
         with off():
-            warned = _warnings(lambda: made.append(Synced(repo, scratch, spec)))
+            warned = _warnings(lambda: made.append(Synced(repo, scratch)))
         (synced,) = made
     else:
-        synced = Synced(repo, scratch, spec)
+        synced = Synced(repo, scratch)
         (repo / _EDITED).write_text(
             sources[_EDITED] + "\nfunc R() int { return 2 }\n",
             encoding=cs.ENCODING_UTF8,
@@ -394,7 +394,7 @@ def _checker_off(
         run = synced.run if off_in == "sync" else lambda: synced.reingest([_EDITED], [])
         with off():
             warned = _warnings(run)
-    fresh = Synced(repo, tmp_path / "fresh", spec)
+    fresh = Synced(repo, tmp_path / "fresh")
     return _Degraded(synced, warned, fresh)
 
 
@@ -402,16 +402,15 @@ def _degraded(
     tmp_path: Path,
     fake_go: FakeGo,
     monkeypatch: pytest.MonkeyPatch,
-    spec: str,
     killed_in: str,
 ) -> _Degraded:
-    """The repository indexed under `spec` with the type checker, its
+    """The repository indexed with the type checker, its
     helper killed in the fresh index (`killed_in` "index"), or after an
     edit beside the pair in a sync ("sync") or a re-ingest of the edited
     file ("reingest")."""
     killed = _killable_helper(fake_go)
     return _checker_off(
-        tmp_path, monkeypatch, spec, killed_in, lambda: _while_present(killed)
+        tmp_path, monkeypatch, killed_in, lambda: _while_present(killed)
     )
 
 
@@ -432,7 +431,6 @@ def _summary(monkeypatch: pytest.MonkeyPatch, modules: tuple[str, ...]) -> list[
     return printed
 
 
-_SPECS = pytest.mark.parametrize("spec", ["go=python", "go=rust"])
 _KILLED_IN = pytest.mark.parametrize("killed_in", ["index", "sync", "reingest"])
 
 
@@ -447,17 +445,15 @@ class TestAModuleWhoseTypeCheckDidNotFinish:
     again only added to the edge the guess wrote, which kept its label: the
     graph stayed so until an edit touched each file."""
 
-    @_SPECS
     @_KILLED_IN
     def test_the_next_run_leaves_what_a_fresh_index_does(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         killed_in: str,
     ) -> None:
-        degraded = _degraded(tmp_path, fake_go, monkeypatch, spec, killed_in)
+        degraded = _degraded(tmp_path, fake_go, monkeypatch, killed_in)
         assert _implements_lines(degraded.fresh) == [_PROVEN_LINE]
         assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
 
@@ -467,17 +463,15 @@ class TestAModuleWhoseTypeCheckDidNotFinish:
             degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
         )
 
-    @_SPECS
     @_KILLED_IN
     def test_is_warned_of_marked_and_reported(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         killed_in: str,
     ) -> None:
-        degraded = _degraded(tmp_path, fake_go, monkeypatch, spec, killed_in)
+        degraded = _degraded(tmp_path, fake_go, monkeypatch, killed_in)
 
         hashes = _hashes(degraded.synced)
         assert {rel: hashes[rel] for rel in _GO_FILES} == dict.fromkeys(
@@ -545,15 +539,8 @@ def _built_helper(fake_go: FakeGo, version: str = FLOOR) -> None:
     )
 
 
-def _quick(
-    patch: pytest.MonkeyPatch,
-    constants: Mapping[str, float],
-    limits: dict[str, float | int],
-) -> None:
-    """Python's driver given `constants`, and the engine's `limits`, the
-    same short wait on either side, until `patch` is undone."""
-    for name, value in constants.items():
-        patch.setattr(frontend, name, value)
+def _quick(patch: pytest.MonkeyPatch, limits: dict[str, float | int]) -> None:
+    """The driver given `limits`, until `patch` is undone."""
     patch.setattr(
         go_adapter,
         "engine_go_facts",
@@ -566,8 +553,8 @@ def _build_runs_out(fake_go: FakeGo) -> Generator[None]:
     """No helper in the cache, and a build of it that never ends, given a
     second."""
     with pytest.MonkeyPatch.context() as patch:
-        _quick(patch, {"_BUILD_TIMEOUT": 1}, {"build_timeout": 1})
-        shutil.rmtree(frontend._cache_dir(), ignore_errors=True)
+        _quick(patch, {"build_timeout": 1})
+        shutil.rmtree(helper_cache(), ignore_errors=True)
         with _while_present(fake_go.folder / _HANG):
             yield
 
@@ -577,12 +564,8 @@ def _lock_wait_runs_out(_fake_go: FakeGo) -> Generator[None]:
     """No helper in the cache, and its build lock held throughout, as a cgr
     building the helper holds it, past three short tries."""
     with pytest.MonkeyPatch.context() as patch:
-        _quick(
-            patch,
-            {"_LOCK_TRIES": 3, "_LOCK_POLL_SECONDS": 0.01},
-            {"lock_tries": 3, "lock_poll": 0.01},
-        )
-        shutil.rmtree(frontend._cache_dir(), ignore_errors=True)
+        _quick(patch, {"lock_tries": 3, "lock_poll": 0.01})
+        shutil.rmtree(helper_cache(), ignore_errors=True)
         with _held_lock():
             yield
 
@@ -604,7 +587,6 @@ class TestATypeCheckThatRanOutOfTimeForTheWholeRun:
     Recorded for none, as it was, the heuristic links stayed until an edit
     touched each file, across the whole repository."""
 
-    @_SPECS
     @_OFF_IN
     @pytest.mark.parametrize("runs_out", sorted(_RUNS_OUT))
     def test_every_module_is_named_marked_and_read_again(
@@ -612,7 +594,6 @@ class TestATypeCheckThatRanOutOfTimeForTheWholeRun:
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         off_in: str,
         runs_out: str,
     ) -> None:
@@ -621,7 +602,6 @@ class TestATypeCheckThatRanOutOfTimeForTheWholeRun:
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             off_in,
             lambda: _RUNS_OUT[runs_out](fake_go),
             _TWO_MODULES,
@@ -675,7 +655,7 @@ def _old_go(fake_go: FakeGo) -> Generator[None]:
 @contextmanager
 def _failed_build(fake_go: FakeGo) -> Generator[None]:
     """No helper in the cache, and a build of it that fails."""
-    shutil.rmtree(frontend._cache_dir(), ignore_errors=True)
+    shutil.rmtree(helper_cache(), ignore_errors=True)
     with _while_present(fake_go.folder / _FAIL):
         yield
 
@@ -684,7 +664,7 @@ def _failed_build(fake_go: FakeGo) -> Generator[None]:
 def _unusable_lock(_fake_go: FakeGo) -> Generator[None]:
     """A file where the helper's cache must be, so its build lock cannot be
     made."""
-    cache = frontend._cache_dir()
+    cache = helper_cache()
     shutil.rmtree(cache, ignore_errors=True)
     with _while_present(cache):
         yield
@@ -735,21 +715,19 @@ class TestATypeCheckOffForAReasonTheNextRunMeetsAgain:
     a type check has the first run that checks them read them again
     (`TestATypeCheckStillOwedOutlivesTheRun`)."""
 
-    @_SPECS
     @pytest.mark.parametrize("configuration", sorted(_CONFIGURATIONS))
     def test_no_file_is_marked(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         configuration: str,
     ) -> None:
         _built_helper(fake_go)
         off, warning = _CONFIGURATIONS[configuration]
 
         degraded = _checker_off(
-            tmp_path, monkeypatch, spec, "sync", lambda: off(fake_go), _TWO_MODULES
+            tmp_path, monkeypatch, "sync", lambda: off(fake_go), _TWO_MODULES
         )
 
         assert any(warning in line for line in degraded.warned), degraded.warned
@@ -807,7 +785,7 @@ def _unread_and_unpublished(*rels: str) -> Generator[None]:
 def _hour_passes() -> None:
     """The hour a failed build of the helper is remembered for passes: the
     helper's cache goes, and the failure it records with it."""
-    shutil.rmtree(frontend._cache_dir(), ignore_errors=True)
+    shutil.rmtree(helper_cache(), ignore_errors=True)
 
 
 @contextmanager
@@ -839,7 +817,6 @@ class TestATypeCheckStillOwedOutlivesTheRun:
     folder, until a run checks it and reads its files again, however many
     runs come between that cannot."""
 
-    @_SPECS
     @_CARRIERS
     @pytest.mark.parametrize("runs_out", sorted(_RUNS_OUT))
     def test_a_run_that_cannot_check_them_carries_the_retry(
@@ -847,7 +824,6 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         carrier: str,
         runs_out: str,
     ) -> None:
@@ -855,7 +831,6 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "sync",
             lambda: _RUNS_OUT[runs_out](fake_go),
             _TWO_MODULES,
@@ -874,21 +849,18 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         )
         _assert_in_sync_next(degraded.synced)
 
-    @_SPECS
     @pytest.mark.parametrize("off_in", ["sync", "reingest"])
     def test_a_retry_outlives_a_hash_cache_that_was_not_published(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         off_in: str,
     ) -> None:
         killed = _killable_helper(fake_go)
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             off_in,
             lambda: _killed_and_unpublished(killed),
         )
@@ -902,14 +874,12 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         )
         _assert_in_sync_next(degraded.synced)
 
-    @_SPECS
     @_CARRIERS
     def test_a_build_that_starts_working_reads_them_again(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         carrier: str,
     ) -> None:
         """A build that failed, or a lock that could not be made, holds for
@@ -920,7 +890,7 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         _built_helper(fake_go)
         off, _warning = _CONFIGURATIONS[carrier]
         degraded = _checker_off(
-            tmp_path, monkeypatch, spec, "sync", lambda: off(fake_go), _TWO_MODULES
+            tmp_path, monkeypatch, "sync", lambda: off(fake_go), _TWO_MODULES
         )
         assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
         _hour_passes()
@@ -933,18 +903,16 @@ class TestATypeCheckStillOwedOutlivesTheRun:
 
         degraded.synced.run()
 
-        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        fresh = Synced(repo, tmp_path / "fresh-after")
         assert _implements_lines(fresh) == [_PROVEN_LINE]
         _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
 
-    @_SPECS
     @_CARRIERS
     def test_a_file_the_check_could_not_read_again_keeps_it_owed(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         carrier: str,
     ) -> None:
         """A run that checks a module owed a check, but cannot read its
@@ -954,7 +922,7 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         _built_helper(fake_go)
         off, _warning = _CONFIGURATIONS[carrier]
         degraded = _checker_off(
-            tmp_path, monkeypatch, spec, "sync", lambda: off(fake_go), _TWO_MODULES
+            tmp_path, monkeypatch, "sync", lambda: off(fake_go), _TWO_MODULES
         )
         assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
         _hour_passes()
@@ -968,24 +936,21 @@ class TestATypeCheckStillOwedOutlivesTheRun:
 
         degraded.synced.run()
 
-        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        fresh = Synced(repo, tmp_path / "fresh-after")
         assert _implements_lines(fresh) == [_PROVEN_LINE]
         _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
         _assert_in_sync_next(degraded.synced)
 
-    @_SPECS
     def test_a_run_that_checks_them_clears_the_record(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
     ) -> None:
         _built_helper(fake_go)
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _build_runs_out(fake_go),
             _TWO_MODULES,
@@ -1005,7 +970,6 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         assert not state.exists()
         _assert_in_sync_next(degraded.synced)
 
-    @_SPECS
     @pytest.mark.parametrize(
         "record",
         [
@@ -1021,7 +985,6 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         record: str,
     ) -> None:
         """Read as owing nothing, with a warning; the marks the hash cache
@@ -1031,7 +994,6 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _build_runs_out(fake_go),
             _TWO_MODULES,
@@ -1049,19 +1011,16 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         assert not state.exists()
         _assert_in_sync_next(degraded.synced)
 
-    @_SPECS
     def test_a_missing_record_owes_nothing_and_is_not_warned_of(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
     ) -> None:
         _built_helper(fake_go)
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _build_runs_out(fake_go),
             _TWO_MODULES,
@@ -1077,14 +1036,12 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         )
         _assert_in_sync_next(degraded.synced)
 
-    @_SPECS
     @pytest.mark.parametrize("turned_off", sorted(_TURNED_OFF))
     def test_a_type_checker_turned_off_settles_the_record(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         turned_off: str,
     ) -> None:
         """With the type checker off by setting, or for want of a toolchain,
@@ -1095,7 +1052,6 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _build_runs_out(fake_go),
             _TWO_MODULES,
@@ -1142,7 +1098,7 @@ def _nested_module_hangs(fake_go: FakeGo) -> None:
 def _nested_module_runs_out(fake_go: FakeGo) -> Generator[None]:
     """The nested module's run of the helper out of time, given a second."""
     with pytest.MonkeyPatch.context() as patch:
-        _quick(patch, {"_RUN_TIMEOUT": 1}, {"run_timeout": 1})
+        _quick(patch, {"run_timeout": 1})
         with _while_present(fake_go.folder / _HANG_SUB):
             yield
 
@@ -1170,21 +1126,18 @@ class TestADebtOfAModuleThatIsGone:
     A run whose type check ran settles it, or passes it to the modules that
     now hold its Go files; a module still there stays owed."""
 
-    @_SPECS
     @pytest.mark.parametrize("gone", ["deleted", "moved away", "its go.mod removed"])
     def test_a_healthy_sync_settles_it(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         gone: str,
     ) -> None:
         _nested_module_hangs(fake_go)
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _nested_module_runs_out(fake_go),
             _TWO_MODULES,
@@ -1197,23 +1150,20 @@ class TestADebtOfAModuleThatIsGone:
 
         _assert_in_sync_next(degraded.synced)
         assert not _owed_state(degraded.synced).exists()
-        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        fresh = Synced(repo, tmp_path / "fresh-after")
         assert _implements_lines(fresh) == [_PROVEN_LINE]
         _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
 
-    @_SPECS
     def test_a_module_degraded_again_stays_owed(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
     ) -> None:
         _nested_module_hangs(fake_go)
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _nested_module_runs_out(fake_go),
             _TWO_MODULES,
@@ -1229,13 +1179,11 @@ class TestADebtOfAModuleThatIsGone:
         )
         _assert_in_sync_next(degraded.synced)
 
-    @_SPECS
     def test_a_reingest_leaves_it_to_the_next_sync(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
     ) -> None:
         """A re-ingest only adds to the record: it reads the files it is
         given, not the repository, so the sync after it settles the debt."""
@@ -1243,7 +1191,6 @@ class TestADebtOfAModuleThatIsGone:
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _nested_module_runs_out(fake_go),
             _TWO_MODULES,
@@ -1261,7 +1208,7 @@ class TestADebtOfAModuleThatIsGone:
 
         _assert_in_sync_next(degraded.synced)
         assert not _owed_state(degraded.synced).exists()
-        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        fresh = Synced(repo, tmp_path / "fresh-after")
         _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
 
 
@@ -1324,21 +1271,18 @@ class TestAModuleTheDiscoveryCannotRead:
     it. Read as gone, the debt was settled, and the next healthy sync left
     the module's name-matched links alone."""
 
-    @_SPECS
     @_CARRIERS
     def test_its_retry_is_kept_until_a_run_checks_it(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         carrier: str,
     ) -> None:
         _nested_pair_checked(fake_go)
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _nested_module_runs_out(fake_go),
             _NESTED_PAIR,
@@ -1360,14 +1304,12 @@ class TestAModuleTheDiscoveryCannotRead:
         _assert_in_sync_next(degraded.synced)
         assert not _owed_state(degraded.synced).exists()
 
-    @_SPECS
     @pytest.mark.parametrize("off_in", ["sync", "reingest"])
     def test_unchecked_modules_are_marked_when_the_owed_record_cannot_save(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
         off_in: str,
     ) -> None:
         """When the type checker leaves modules unchecked and saving the debt
@@ -1386,7 +1328,6 @@ class TestAModuleTheDiscoveryCannotRead:
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             off_in,
             failed_build_and_unsaved_owed,
             _TWO_MODULES,
@@ -1401,18 +1342,16 @@ class TestAModuleTheDiscoveryCannotRead:
         _hour_passes()
         degraded.synced.run()
 
-        fresh = Synced(degraded.synced.repo, tmp_path / "fresh-after", spec)
+        fresh = Synced(degraded.synced.repo, tmp_path / "fresh-after")
         assert _implements_lines(fresh) == [_PROVEN_LINE]
         _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
         _assert_in_sync_next(degraded.synced)
 
-    @_SPECS
     def test_an_unreadable_only_go_mod_keeps_the_retry_until_readable(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
     ) -> None:
         """When the repository's only go.mod cannot be read during discovery,
         the Go frontend returns no facts, yet the checker is still enabled and
@@ -1421,7 +1360,6 @@ class TestAModuleTheDiscoveryCannotRead:
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _build_runs_out(fake_go),
             _SOURCES,
@@ -1516,19 +1454,16 @@ class TestADebtPassedToAModuleTheDiscoveryCannotRead:
     take its place, and the next healthy sync left the name-matched links
     alone."""
 
-    @_SPECS
     def test_the_holder_owes_it_until_a_run_checks_it(
         self,
         tmp_path: Path,
         fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
-        spec: str,
     ) -> None:
         _deep_pair_checked(fake_go)
         degraded = _checker_off(
             tmp_path,
             monkeypatch,
-            spec,
             "index",
             lambda: _nested_module_runs_out(fake_go),
             _DEEP_PAIR,
@@ -1542,7 +1477,7 @@ class TestADebtPassedToAModuleTheDiscoveryCannotRead:
 
         degraded.synced.run()
 
-        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        fresh = Synced(repo, tmp_path / "fresh-after")
         assert _implements_lines(fresh)
         assert not _heuristic(fresh)
         _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")

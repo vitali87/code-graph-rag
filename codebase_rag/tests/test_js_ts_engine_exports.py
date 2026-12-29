@@ -405,8 +405,8 @@ class TestASyncHoldsEveryModulesTables:
         repo = _repo(tmp_path / "repo", _SYNCED)
         with ExitStack() as held_open:
             opened = held_open if held else None
-            python = Synced(repo, tmp_path / "python", L.PYTHON, opened)
-            rust = Synced(repo, tmp_path / "rust", _SELECTION, opened)
+            python = Synced(repo, tmp_path / "python", opened, spec=L.PYTHON)
+            rust = Synced(repo, tmp_path / "rust", opened, spec=_SELECTION)
             for rel, text in _SYNC_EDIT.items():
                 (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
             for synced in (python, rust):

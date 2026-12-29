@@ -151,29 +151,31 @@ def test_go_crossfile_method_binds_to_declaring_type(temp_repo: Path) -> None:
     assert f"{decoy.name}.decoy_test.Point.Scale" not in decoy_qns, decoy_qns
 
 
-def test_container_resolution_uses_directory_for_disambiguated_modules() -> None:
-    # The declaring module's qn carries an appended extension
-    # (`proj.svc.types.go` beside a same-stem file of another language), so
-    # qn-prefix package comparison places it in a phantom package. Directory
-    # grouping must still bind the method to the real type node.
-    from codebase_rag.parsers.function_ingest import FunctionIngestMixin
-    from codebase_rag.types_defs import NodeType
-
-    class _Stub(FunctionIngestMixin):
-        function_registry = {"proj.svc.types.go.Point": NodeType.CLASS}  # type: ignore[assignment]
-        simple_name_lookup = {"Point": {"proj.svc.types.go.Point"}}
-        module_qn_to_file_path = {
-            "proj.svc.ops": Path("/repo/svc/ops.go"),
-            "proj.svc.types.go": Path("/repo/svc/types.go"),
-        }
-        go_package_names = {
-            "proj.svc.ops": "shapes",
-            "proj.svc.types.go": "shapes",
-        }
-        class_owner_module = {"proj.svc.types.go.Point": "proj.svc.types.go"}
-
-        def _get_docstring(self, node: object, language: object) -> str | None:
-            return None
-
-    resolved = _Stub()._resolve_go_container_qn("proj.svc.ops", "Point")
-    assert resolved == "proj.svc.types.go.Point", resolved
+def test_container_resolution_uses_directory_for_disambiguated_modules(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # `svc/types.go` beside `svc/types.py` is the module `svc.types.go`, one
+    # segment deeper than its package's other files, so a package read off the
+    # qualified names would hold `ops.go` and `types.go` apart. The method
+    # still belongs to the type of its directory.
+    root = temp_repo / "proj"
+    (root / "svc").mkdir(parents=True)
+    for name, source in (
+        ("go.mod", "module example.com/proj\n\ngo 1.22\n"),
+        ("svc/types.go", "package shapes\n\ntype Point struct{ X int }\n"),
+        ("svc/types.py", "class Point:\n    pass\n"),
+        (
+            "svc/ops.go",
+            "package shapes\n\nfunc (p Point) Scale(k int) int { return p.X * k }\n",
+        ),
+    ):
+        (root / name).write_text(source, encoding="utf-8")
+    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
+    owners = {
+        call[0][0][2]
+        for call in get_relationships(
+            mock_ingestor, RelationshipType.DEFINES_METHOD.value
+        )
+        if call[0][2][2].endswith(".Scale")
+    }
+    assert owners == {"proj.svc.types.go.Point"}
