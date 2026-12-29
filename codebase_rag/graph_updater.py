@@ -2854,6 +2854,9 @@ class GraphUpdater:
         # deferred containment Python resolves at the end of stage 6 and the
         # engine wrote already.
         self._go_rows_written: frozenset[tuple[str, str]] = frozenset()
+        # Whether the store refused a node of them, whose run stops: an edge
+        # captured into it finds nothing to hang on (`_restore_inbound_edges`).
+        self._go_rows_refused = False
         # The same for JS/TS (js_ts_engine.py): the files pass 2 re-parsed
         # while their rows are the engine's, each with its language and the
         # md5 of the bytes it parsed, and the definitions the engine wrote.
@@ -2888,9 +2891,6 @@ class GraphUpdater:
         # them.
         self._go_left_alone: set[str] = set()
         self._go_slots: dict[str, list[go_engine.GoSlotDefinition] | None] | None = None
-        # Whether the repository declares string dispatchers, read before the
-        # call processor exists (`_declares_string_calls`).
-        self._string_calls_declared: bool | None = None
         # The parser fingerprint a full build will stamp, also deferred to the
         # commit point (issue #1634): stamped inside `_process_files` it
         # outlived a build that died before its final flush, and the next run
@@ -4057,7 +4057,7 @@ class GraphUpdater:
             self._go_facts.holding(
                 self._go_pending,
                 None,
-                engine_go and self._go_facts_on_the_engine(),
+                engine_go,
             ),
         ):
             # Where pass 2 read no Go file, the engine places them at the
@@ -4832,11 +4832,6 @@ class GraphUpdater:
         (`_release_engine_facts`). On a run whose Go index is not the
         engine's, Python's own.
 
-        When the engine read any of them other than pass 2 parsed it, as it
-        could not read it or it was edited in between, every one keeps pass
-        2's rows and facts, which agree with the rest pass 2 wrote, and the
-        next run reads them again (`_hand_back_go_index`).
-
         The files stay pending until their rows are written: a run stopped
         in between writes them on its way out (`_write_go_rows_on_the_way_out`),
         and writing them again changes nothing the first write wrote."""
@@ -4845,7 +4840,6 @@ class GraphUpdater:
 
     def _write_go_rows_of(self, files: Sequence[tuple[Path, str | None]]) -> None:
         held = self._go_engine_index
-        facts = self._go_facts_on_the_engine()
         if held is None or not files:
             self._go_rows.release()
             self._release_engine_facts()
@@ -4872,39 +4866,14 @@ class GraphUpdater:
             ),
             go_engine.other_definitions(self._go_registries()),
         )
+        # The engine's read is the run's only one, so its rows agree with its
+        # index, its link and its calls, and are written whatever the digests
+        # say; a file it read other bytes of than the run's own read hashed is
+        # read again by the next run.
         unmatched = go_engine.unmatched_reads(found, parsed)
-        if self._go_slots is not None:
-            # Pass 2 read no Go file: the engine's read is the run's only one,
-            # so its rows agree with its index, its link and its calls, and
-            # are written whatever the digests say; a file it read other bytes
-            # of than the run's own read hashed is read again by the next run.
-            apart = [rows for rows in found if rows.path in unmatched]
-            self._note_go_reads_apart(unmatched, go_engine.defined_simple_names(apart))
-            self._write_engine_go_rows(found, props, held, facts)
-            return
-        # Pass 2 read Go too, as it does where Python's call pass walks Go
-        # (`_read_go_ahead`), and the run took Python's facts and members.
-        # What a file declares places what other files hang off it (a
-        # receiver's type its methods), so one file read apart, or one the run
-        # did not re-parse edited in between, leaves no file's rows the
-        # engine's to trust: the engine's definitions must be those pass 2
-        # wrote.
-        differ = not unmatched and (
-            go_engine.engine_definitions(found)
-            != self._go_rows.held_definitions(frozenset(props))
-        )
-        if unmatched or differ:
-            logger.warning(
-                "The Rust engine could not read {count} Go file(s) as pass 2 parsed them (changed or unreadable in between): every Go file keeps pass 2's definition rows, and the next update reads them again",
-                count=len(unmatched) if unmatched else len(found),
-            )
-            self._mark_unreadable_for_retry(
-                sorted({*unmatched, *self._reparsed_file_keys})
-            )
-            self._go_rows.release()
-            self._release_engine_facts()
-            return
-        self._write_engine_go_rows(found, props, held, facts)
+        apart = [rows for rows in found if rows.path in unmatched]
+        self._note_go_reads_apart(unmatched, go_engine.defined_simple_names(apart))
+        self._write_engine_go_rows(found, props, held)
 
     def _note_go_reads_apart(
         self, keys: Collection[str], names: Collection[str] = ()
@@ -4934,12 +4903,10 @@ class GraphUpdater:
         found: Sequence[GoDefinitionRows],
         props: Mapping[str, GoFileProps],
         held: engine_frame.GoIndexHandle,
-        facts: bool,
     ) -> None:
         """Write the engine's rows of `found`, each with what `props` holds of
         its file, then what Python held back but those, and put the engine's
-        facts of the same files in the run's lists where it was asked for
-        them (`facts`)."""
+        facts of the same files in the run's lists."""
         files_written = frozenset(props)
 
         def release_the_rest(
@@ -4948,9 +4915,10 @@ class GraphUpdater:
             # Before the engine's relationship rows: a node Python's rows
             # still write (a type of a file pass 2 failed on) may start one.
             # A file one of whose engine nodes the store refused keeps
-            # Python's rows, that node's among them.
+            # what else was held of it.
+            self._go_rows_refused = self._go_rows_refused or bool(refused)
             self._go_rows.release(
-                files=files_written - refused, written=written, members=facts
+                files=files_written - refused, written=written, members=True
             )
 
         self._go_rows_written = go_engine.write_definition_rows(
@@ -4963,8 +4931,6 @@ class GraphUpdater:
                 read.path: read
                 for read in go_engine.go_definition_facts(held, list(props))
             }
-            if facts
-            else None,
         )
 
     def _write_go_rows_on_the_way_out(self) -> None:
@@ -4992,6 +4958,7 @@ class GraphUpdater:
         self._go_facts.discard()
         self._go_rows_files = []
         self._go_rows_written = frozenset()
+        self._go_rows_refused = False
         self._go_engine_parts = None
         self._go_read = None
         self._go_read_rows = []
@@ -5000,20 +4967,11 @@ class GraphUpdater:
         self._go_left_alone = set()
         self._go_route_sources = {}
 
-    def _go_facts_on_the_engine(self) -> bool:
-        """Whether a run takes from the Rust engine what pass 2 hands on of
-        Go's files besides their definition rows: their type facts, their
-        IMPORTS entries, and their parameters and fields with their types
-        (go_engine.py). With Go's index the engine's, but not where Python's
-        call pass walks Go too (`_python_walks_go_calls`), whose run keeps
-        Python's own, as it keeps Go's tables (`_go_read_back`)."""
-        return self._go_on_the_engine() and not self._python_walks_go_calls()
-
     def _go_members(self, rel_type: cs.RelationshipType) -> bool:
         """Whether the engine reads the Go members whose edges are
         `rel_type` (HAS_PARAMETER, HAS_FIELD): with the capture group on,
         where its facts are the run's."""
-        return self.capture.rel_enabled(rel_type) and self._go_facts_on_the_engine()
+        return self.capture.rel_enabled(rel_type) and self._go_on_the_engine()
 
     def _go_pending(self) -> go_engine.GoPendingFacts:
         """The run's lists of what the passes after stage 6 read, which hold
@@ -5672,7 +5630,6 @@ class GraphUpdater:
         self._go_index_unreadable = frozenset()
         self._go_read_apart = False
         self._go_engine_digests = {}
-        self._string_calls_declared = None
         self._js_ts_preview = self._js_ts_preview_ready()
         self._clear_python_inference_caches()
         self._missing_grammar_files.clear()
@@ -11353,6 +11310,14 @@ class GraphUpdater:
             )
         if self._go_index_unreadable or self._go_read_apart:
             self._mark_unreadable_for_retry(sorted(self._callers_left_out(rejected)))
+        if self._go_rows_refused:
+            # The run stops and publishes no cache, so the mark goes into the
+            # one on disk: the store drops an edge whose target it refused,
+            # and no later run would find the unchanged caller again.
+            self._checkpoint_unchanged_reparse(
+                self.state_dir / cs.HASH_CACHE_FILENAME,
+                self._callers_left_out(captured),
+            )
 
     @staticmethod
     def _callers_left_out(rejected: Sequence[ResultRow]) -> set[str]:
@@ -13014,10 +12979,16 @@ class GraphUpdater:
         # read as the hash pass read it is left alone, as the hash pass
         # leaves a file it cannot read, so the inbound edges below are
         # captured around it.
+        reparsed = {file_key for _fp, file_key, _new, _b in scan.changed_entries}
+        go_walk = self._go_engine_walk(eligible_files, reparsed)
         self._read_go_ahead(
-            eligible_files,
-            {file_key for _fp, file_key, _new, _b in scan.changed_entries},
-            scan.new_hashes,
+            go_walk,
+            reparsed,
+            # A single-file run hashes its target alone: what the graph holds
+            # of the files read beside it is what an earlier run committed.
+            {**dict(chosen.merge_base or ()), **scan.new_hashes}
+            if self._single_file is not None
+            else scan.new_hashes,
         )
         # Only the packages the graph holds a file of: a first build has
         # nothing of them to keep, and writes what the engine read, which the
@@ -13130,7 +13101,7 @@ class GraphUpdater:
         )
         # Before the first file: a run stopped inside the loop writes the rows
         # of the Go files it registered on its way out, from this plan.
-        self._go_engine_files = eligible_files if self._go_on_the_engine() else None
+        self._go_engine_files = go_walk
         changed_count = 0
         processed_since_flush = 0
         with (
@@ -13514,9 +13485,8 @@ class GraphUpdater:
         against the names the files it leaves alone hold, and a difference
         between the two is an incremental run naming a file otherwise than a
         fresh index would, which `_compare_module_plan` reports. A
-        single-file run walks its target alone, so the Go engine reads no
-        index for it either (`_go_on_the_engine`), and keeps Python's
-        naming, as `reingest` does.
+        single-file run walks its target alone and keeps Python's naming, as
+        `reingest` does.
 
         The plan is made before any file is parsed, so each notebook the
         run parses is read here to tell whether it claims a module
@@ -15227,7 +15197,6 @@ class GraphUpdater:
         # file's rows, under the family's preview (js_ts_engine.py).
         engine_rows = language == cs.SupportedLanguage.GO and self._go_on_the_engine()
         js_ts_rows = language in cs.JS_TS_LANGUAGES and self._js_ts_preview
-        engine_facts = engine_rows and self._go_facts_on_the_engine()
         key: str | None = None
         digest: str | None = None
         if engine_rows or js_ts_rows:
@@ -15238,11 +15207,11 @@ class GraphUpdater:
             digest = _md5_hex(file_bytes)
         # The facts gate keeps the file's place in each list even where pass
         # 2 queues nothing: the engine's go there.
-        slotted = engine_facts and self._go_slots is not None
+        slotted = engine_rows and self._go_slots is not None
         with (
             self._go_rows.holding(engine_rows, key),
             self._js_ts_rows.holding(js_ts_rows, key),
-            self._go_facts.holding(self._go_pending, key, engine_facts or js_ts_rows),
+            self._go_facts.holding(self._go_pending, key, engine_rows or js_ts_rows),
         ):
             # Where the engine read the Go files ahead, pass 2 reads none: the
             # file's place in the walk registers what pass 2 would.
@@ -15397,12 +15366,12 @@ class GraphUpdater:
 
     def _read_go_ahead(
         self,
-        walked: Sequence[tuple[Path, str]],
+        walked: Sequence[tuple[Path, str]] | None,
         reparsed: Collection[str],
         committed: Mapping[str, str],
     ) -> None:
         """Read the run's Go files on the engine before pass 2, where Go's
-        index, rows and facts are all the engine's (`_go_facts_on_the_engine`):
+        index, rows and facts are the engine's (`_go_on_the_engine`):
         pass 2 then reads no Go file, and registers each one it re-parses from
         this read at its place in the walk (`_register_go_slot`). The fold at
         stage 6 takes the same read, so the run reads each Go file once. On
@@ -15414,7 +15383,7 @@ class GraphUpdater:
         self._go_slots = None
         self._go_committed = committed
         self._go_left_alone = set()
-        if not self._go_facts_on_the_engine():
+        if walked is None:
             return
         go_files = [
             key
@@ -15583,6 +15552,20 @@ class GraphUpdater:
             return
         self._carry_trace_edges(captured, gone_paths)
 
+    def _reingest_go_walk(
+        self, present: Collection[str]
+    ) -> list[tuple[Path, str]] | None:
+        """The files a re-ingest on the engine reads Go's index from: the
+        repository's walk, or, on a single file's updater, those the graph
+        holds and those it re-parses (`_go_engine_walk`)."""
+        if not self._go_on_the_engine():
+            return None
+        walked = self._walked_files()
+        if self._single_file is None:
+            return walked
+        held = {*(self._existing_module_paths() or ()), *present}
+        return [entry for entry in walked if entry[1] in held]
+
     def _reingest_prepare_go_ahead(
         self,
         walked: list[tuple[Path, str]] | None,
@@ -15596,9 +15579,11 @@ class GraphUpdater:
         the single inbound/trace edge capture match what this call will
         rewrite. The re-ingest marks left-alone files for the next run
         (`_go_unread_ahead`)."""
+        go_walked: list[tuple[Path, str]] | None = None
         if walked is not None:
             walked = _with_unwalked_go_files(walked, reparse)
-        self._read_go_ahead(walked or (), reparse.keys(), hashes)
+            go_walked = walked if self._go_on_the_engine() else None
+        self._read_go_ahead(go_walked, reparse.keys(), hashes)
         self._go_left_alone = self._go_packages_read_apart(
             self._pin_reingest_go_sources(reparse)
         )
@@ -15959,11 +15944,8 @@ class GraphUpdater:
     def _go_calls_on_the_engine(self) -> list[Path] | None:
         """An empty list to gather the run's Go files in when the Rust engine
         walks their calls (go_engine.py): a run or a re-ingest whose Go index
-        and link were the engine's, where Python's pass does not walk Go's
-        calls (`_python_walks_go_calls`). None on any other."""
-        if self._go_engine_calls is None or self._python_walks_go_calls():
-            return None
-        return []
+        and link were the engine's. None on any other."""
+        return None if self._go_engine_calls is None else []
 
     def _io_group_on(self) -> bool:
         """Whether the run captures any relationship of the I/O group."""
@@ -15971,34 +15953,38 @@ class GraphUpdater:
             self.capture.enabled_rels & cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.IO]
         )
 
-    def _python_walks_go_calls(self) -> bool:
-        """Whether Python's call pass walks Go's calls even where the engine
-        holds Go's index: with a `[[string_calls]]` dispatcher declared,
-        whose edges to the routine a string names only Python's pass emits
-        (CodeRabbit, PR #3950). The I/O group's walks run on the engine's
-        callers instead (step 9 of phase 3, `_walk_go_io_on_the_engine`)."""
-        return self._declares_string_calls()
-
-    def _declares_string_calls(self) -> bool:
-        """Whether the repository declares `[[string_calls]]` dispatchers, as
-        the call processor reads them, without building one: a sync clears a
-        changed file's state before the definition pass and asks this there,
-        and a processor built then snapshots half-built state (C# methods
-        under bare, unnamespaced names). Read once per run or re-ingest."""
-        built = self.factory._call_processor
-        if built is not None:
-            return built.declares_string_calls
-        if self._string_calls_declared is None:
-            self._string_calls_declared = bool(load_string_call_specs(self.repo_path))
-        return self._string_calls_declared
-
     def _go_on_the_engine(self) -> bool:
         """Whether a run or a re-ingest reads Go's index from the Rust engine
-        (go_engine.py): Go on Rust, which only a preview makes, on any run
-        but a single file's, whose walk holds its target alone."""
-        return (
-            cs.SupportedLanguage.GO in self.rust_languages and self._single_file is None
-        )
+        (go_engine.py): Go on Rust."""
+        return cs.SupportedLanguage.GO in self.rust_languages
+
+    def _go_engine_walk(
+        self, eligible_files: list[tuple[Path, str]], reparsed: Collection[str]
+    ) -> list[tuple[Path, str]] | None:
+        """The files a run on the engine reads Go's index from, and names its
+        modules by: the run's walk. None with Go on Python.
+
+        A single-file run walks its target alone, while what its calls and
+        its types name is in the files the graph holds: those are read beside
+        it, and no other of the disk's, whose definitions no node stands for
+        yet. A target the graph does not hold claims its module after them,
+        as its own naming does (`file_module_qn`). None where the run
+        re-parses no Go file, as nothing of Go's index is written then.
+        """
+        if not self._go_on_the_engine():
+            return None
+        if self._single_file is None:
+            return eligible_files
+        if not any(key.endswith(cs.EXT_GO) for key in reparsed):
+            return None
+        held = self._existing_module_paths()
+        if held is None:
+            # Placed without the graph's files, a method would hang off its
+            # own file's module, and the next sync would skip the file.
+            raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN)
+        beside = [(path, key) for path, key in self._walked_files() if key in held]
+        walked = {key for _path, key in beside}
+        return beside + [entry for entry in eligible_files if entry[1] not in walked]
 
     def _go_read_back(self) -> bool:
         """Whether an incremental run or a re-ingest reads Go's own tables
@@ -16006,9 +15992,8 @@ class GraphUpdater:
         types, method sets, package clauses and type locations), and prunes
         a re-parsed file's return types. Not when the Rust engine walks Go's
         calls: it re-reads every walked Go file on every run, so its index is
-        a fresh one's (docs/reports/PHASE3_GO.md, section 4). Where Python's
-        call pass walks Go (`_python_walks_go_calls`), it reads them."""
-        return not self._go_on_the_engine() or self._python_walks_go_calls()
+        a fresh one's (docs/reports/PHASE3_GO.md, section 4)."""
+        return not self._go_on_the_engine()
 
     def _go_siblings(
         self, keys: Iterable[str], eligible_by_key: Mapping[str, Path]
@@ -16043,6 +16028,11 @@ class GraphUpdater:
                 checked_files=dp.go_checked_files,
             ),
             io=io,
+            strings=go_engine.string_call_names(
+                load_string_call_specs(self.repo_path),
+                self.function_registry,
+                self.simple_name_lookup,
+            ),
         )
         go_engine.hand_back_calls(
             found, self.factory.import_processor.unresolved_references, self._sink
@@ -17936,7 +17926,7 @@ class GraphUpdater:
             affected.update(named)
             # Go's same-folder rule names the files beside the changed ones
             # from the walk when Go's index is the engine's.
-            go_walked = self._walked_files() if self._go_on_the_engine() else None
+            go_walked = self._reingest_go_walk(present)
             affected.update(
                 self._reingest_go_package_files(
                     {*present, *gone, *survivors, *affected}, go_walked

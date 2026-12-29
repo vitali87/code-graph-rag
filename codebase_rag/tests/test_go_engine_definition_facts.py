@@ -691,17 +691,21 @@ class TestTheRunTakesTheEnginesFacts:
         assert not any(pythons), "Python queued Go's"
         assert all(_go_only(recorder.last(rust.held)))
 
-    def test_where_pythons_call_pass_walks_go_the_run_keeps_pythons_own(
+    def test_a_declared_string_dispatcher_leaves_gos_facts_the_engines(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
     ) -> None:
-        # With a `[[string_calls]]` dispatcher declared, Python's call pass
-        # walks Go and reads Go's tables back, and nothing of this changes.
-        def refused(
+        # The engine reads what a dispatcher's string names, so a declared
+        # one takes none of Go's facts back to Python's passes.
+        asked: list[Sequence[str]] = []
+        real = go_engine.go_definition_facts
+
+        def counted(
             held: engine_frame.GoIndexHandle, paths: Sequence[str]
         ) -> list[go_engine.GoDefinitionFacts]:
-            raise AssertionError("asked the engine for Go's facts")
+            asked.append(paths)
+            return real(held, paths)
 
-        monkeypatch.setattr(go_engine, "go_definition_facts", refused)
+        monkeypatch.setattr(go_engine, "go_definition_facts", counted)
         monkeypatch.setattr(graph_updater, "default_capture", lambda: _MEMBERS)
         files = {
             **_MIXED,
@@ -711,14 +715,16 @@ class TestTheRunTakesTheEnginesFacts:
         with ExitStack() as held_open:
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
             rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
-            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
+            # `--engine-mode both` asks for its scratch graph's facts too.
+            assert asked
             assert _go_only(recorder.last(rust.held)).type_facts
             _assert_engines_agree(python, rust, fresh=True)
 
             _edited(repo, _MIXED_EDIT)
+            asked.clear()
             for synced in (python, rust):
                 synced.run()
-            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
+            assert asked
             _assert_engines_agree(python, rust)
 
     def test_a_file_edited_before_the_engines_read_is_read_again(

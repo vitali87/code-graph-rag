@@ -4425,12 +4425,6 @@ class CallProcessor:
         for param, attr in attrs.items():
             self._resolver.record_ctor_param_attr(class_qn, param, attr)
 
-    @property
-    def declares_string_calls(self) -> bool:
-        """Whether the repository declares `[[string_calls]]` dispatchers,
-        whose edges only this pass emits."""
-        return bool(self._string_call_specs)
-
     def reset_resolution_caches(self) -> None:
         self._resolver.reset_resolution_caches()
         self._rpc_exposure.reset()

@@ -862,6 +862,13 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
+        # The declared dispatchers and what each simple name finds
+        # (`go_engine.StringCallNames`).
+        strings: tuple[
+            Sequence[tuple[str, int]],
+            Sequence[tuple[str, Sequence[tuple[str, bool]]]],
+        ]
+        | None = None,
     ) -> tuple[list[RawGoFileCalls], Sequence[GoCallRow], list[str], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked

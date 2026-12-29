@@ -18,6 +18,7 @@ use crate::engine::go::link::{link, Facts, Others};
 use crate::engine::go::GO_LANGUAGE;
 use crate::engine::ignore::IgnoreRules;
 use crate::engine::merge::{Held, NamingInputs, NamingRules};
+use crate::engine::string_calls::StringCalls;
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
 
@@ -152,6 +153,7 @@ fn calls_with(
         others: &others,
         facts,
         checked_files: &checked,
+        strings: &StringCalls::default(),
         io,
     };
     let mut paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();

@@ -5,10 +5,7 @@ run writes each Go file it re-parses as the engine reads it: its Module, its
 definitions and what contains each of them, CONTAINS_MODULE, DEFINES and
 DEFINES_METHOD (`go_engine.go_definition_rows`), the receiver methods' and
 those of what a function declares inside it included. Python's pass 2 reads
-no Go file then; where it does, beside a `[[string_calls]]` dispatcher, the
-run's sink holds back what it writes for a Go file until the engine's rows
-are written, then lets through all but what those replace
-(`go_engine.GoRowsGate`). These tests hold the
+no Go file then. These tests hold the
 engine's containment rows to the edges Python writes into Go's nodes, on
 corners of what contains what, every Go corner and snippet the tests write
 and generated declarations; check that Python's pass 2, its receiver methods
@@ -154,8 +151,7 @@ _RACES: dict[str, tuple[dict[str, str], str, str]] = {
         "demo.p.t.U",
     ),
 }
-# A `[[string_calls]]` dispatcher: Python's call pass walks Go then, and pass
-# 2 reads Go's files beside the engine.
+# A `[[string_calls]]` dispatcher, whose strings the engine reads.
 _STRING_CALLS = {
     STRING_CALL_CONFIG: '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n'
 }
@@ -467,8 +463,7 @@ class TestTheRunWritesTheEnginesRows:
     ) -> None:
         # The engine reads the run's Go files ahead of pass 2, fresh, on a
         # sync and on a re-ingest: pass 2 parses none, and stage 6 places no
-        # receiver method. Where Python's call pass walks Go, pass 2 still
-        # reads them beside the engine.
+        # receiver method, whether a string dispatcher is declared or not.
         parsed: list[tuple[DefinitionProcessor, cs.SupportedLanguage]] = []
         placed: list[DefinitionProcessor] = []
         real_parse = DefinitionProcessor.process_file
@@ -507,53 +502,8 @@ class TestTheRunWritesTheEnginesRows:
 
         languages = {language for by, language in parsed if by is processor}
         assert L.PYTHON in languages
-        assert (L.GO in languages) is string_calls
-        assert (processor in placed) is string_calls
-
-    @pytest.mark.parametrize("race", sorted(_RACES))
-    def test_a_file_edited_between_the_two_reads_keeps_pass_2s_rows_until_read_again(
-        self,
-        race: str,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        written: Written,
-    ) -> None:
-        # Where Python's call pass walks Go, pass 2 parsed the file before
-        # the edit and the engine read it after: its rows would describe
-        # another source than what else pass 2 wrote of it, and, a receiver's
-        # type renamed, other files' methods would hang off another name.
-        # Every Go file keeps pass 2's rows, and the next sync reads them
-        # again.
-        edit, kept, _read = _RACES[race]
-        repo = _repo(tmp_path / "repo", {**_EDITED, **_STRING_CALLS})
-        real = GraphUpdater._hand_back_go_index
-
-        def edited_first(updater: GraphUpdater) -> None:
-            _edited(repo, edit)
-            real(updater)
-
-        with ExitStack() as held_open:
-            with monkeypatch.context() as racing:
-                racing.setattr(GraphUpdater, "_hand_back_go_index", edited_first)
-                rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
-            assert written.of(rust.held) == []
-            assert any(f'"{kept}"' in line for line in rust.graph), kept
-            # The one method p/m.go declares, under pass 2's name alone.
-            methods = [
-                line
-                for line in rust.graph
-                if line.startswith(f"N\t{cs.NodeLabel.METHOD}\t")
-                and '"path":"p/m.go"' in line
-            ]
-            assert len(methods) == 1, methods
-
-            rust.run()
-
-            # Every file the run re-parsed, as it marked each to be read
-            # again.
-            assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
+        assert L.GO not in languages
+        assert processor not in placed
 
     @pytest.mark.parametrize("race", sorted(_RACES))
     def test_a_file_edited_before_the_engines_read_is_read_again(
@@ -809,6 +759,7 @@ class TestTheRunWritesTheEnginesRows:
             paths: Sequence[str],
             facts: go_engine.GoCallFacts,
             io: bool = False,
+            strings: go_engine.StringCallNames | None = None,
         ) -> GoCallParts:
             if not any(racing_now):
                 return real_calls(held, paths, facts, io=io)
@@ -885,6 +836,7 @@ class TestTheRunWritesTheEnginesRows:
             paths: Sequence[str],
             facts: go_engine.GoCallFacts,
             io: bool = False,
+            strings: go_engine.StringCallNames | None = None,
         ) -> GoCallParts:
             if not any(racing_now):
                 return real_calls(held, paths, facts, io=io)
@@ -917,38 +869,6 @@ class TestTheRunWritesTheEnginesRows:
             rust.run()
 
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
-
-    def test_the_engines_definitions_must_be_those_pass_2_wrote(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        written: Written,
-    ) -> None:
-        # Where Python's call pass walks Go, pass 2 reads Go's files beside
-        # the engine, and a file the run did not re-parse, edited in between,
-        # can move a re-parsed file's method under another type: where the
-        # engine's definitions are not pass 2's, every Go file keeps pass 2's
-        # rows.
-        repo = _repo(tmp_path / "repo", {**_EDITED, **_STRING_CALLS})
-        real = go_engine.engine_definitions
-
-        def one_more(
-            found: Sequence[GoDefinitionRows],
-        ) -> frozenset[tuple[str, str]]:
-            return real(found) | {(cs.NodeLabel.METHOD, "demo.p.t.T.Moved")}
-
-        with ExitStack() as held_open:
-            with monkeypatch.context() as moved:
-                moved.setattr(go_engine, "engine_definitions", one_more)
-                rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
-            assert written.of(rust.held) == []
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            _assert_same(python.graph, rust.graph, "graph")
-
-            rust.run()
-
-            assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
             _assert_same(python.graph, rust.graph, "graph")
 
     def test_a_run_stopped_before_the_engines_rows_keeps_pythons_own(
@@ -986,21 +906,16 @@ class TestTheRunWritesTheEnginesRows:
         assert any("DEFINES" in line and "p.t.New" in line for line in graph)
 
     @pytest.mark.parametrize("how", ["sync", "reingest"])
-    def test_a_file_whose_node_the_store_refuses_keeps_pythons_rows(
+    def test_a_node_the_store_refuses_is_written_by_the_next_run(
         self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # CodeRabbit on PR #3986: with a `[[string_calls]]` dispatcher, pass
-        # 2 holds Python's rows beside the engine's. The store refuses the
-        # engine's `New`, so p/t.go keeps Python's rows, `New` among them, and
-        # a sync restores the edge from r's unchanged caller into it on its
-        # way out; the other files take the engine's. The graph is the one a
-        # run stopped at the same place with nothing refused leaves, and so
-        # is the one the next run leaves, Python's after a sync.
+        # CodeRabbit on PR #3986: the store refuses `New` once. The other
+        # rows are written, the run says so, and the next one leaves the
+        # graph of a run nothing was refused.
         repo = _repo(
             tmp_path / "repo",
             {
                 **_EDITED,
-                **_STRING_CALLS,
                 "r/r.go": (
                     'package r\n\nimport "example.com/m/p"\n\n'
                     "func Use() *p.T {\n\treturn p.New()\n}\n"
@@ -1082,19 +997,8 @@ class TestTheRunWritesTheEnginesRows:
                 synced._read(synced.held.ingestor)
             armed.clear()
             refusing_run.clear()
-            assert any(f'"{refused}"' in line for line in rust.graph)
-            assert any(
-                "DEFINES" in line and f'Function\t"{refused}"' in line
-                for line in rust.graph
-            )
-            # A re-ingest stopped before it resolves its re-parse restores no
-            # edge it captured, refused or not; a sync stopped so restores
-            # them on its way out.
-            assert any(
-                "CALLS" in line and "r.r.Use" in line and refused in line
-                for line in rust.graph
-            ) is (how == "sync")
-            _assert_same(accepted.graph, rust.graph, "graph")
+            assert not any(f'N\tFunction\t"{refused}"' in line for line in rust.graph)
+            assert any(f'"{_PROJECT}.p.t.T"' in line for line in rust.graph)
 
             for synced in (rust, accepted):
                 synced.run()
@@ -1178,12 +1082,11 @@ class TestTheRunWritesTheEnginesRows:
                 found: Sequence[GoDefinitionRows],
                 props: Mapping[str, GoFileProps],
                 held: engine_frame.GoIndexHandle,
-                facts: bool,
             ) -> None:
                 if self is updater and not stopped:
                     stopped.append(True)
                     raise _Stopped
-                real(self, found, props, held, facts)
+                real(self, found, props, held)
 
             monkeypatch.setattr(GraphUpdater, "_write_engine_go_rows", stopped_once)
             with pytest.raises(_Stopped):
@@ -1680,26 +1583,6 @@ class TestTheGate:
             ("Parameter", "m.G.0"),
             ("HAS_PARAMETER", "m.G.0"),
         ]
-
-    def test_what_is_held_names_the_definitions_of_the_files_asked_for(
-        self,
-    ) -> None:
-        gate = go_engine.GoRowsGate(_Calls(), ALL_ENABLED)
-        with gate.holding(path="f.go"):
-            _go_file_rows(gate, "F")
-        with gate.holding(path="g.go"):
-            _go_file_rows(gate, "G")
-        with gate.holding():
-            for qn, path in (("m.T.M", "f.go"), ("m.T.N", "g.go")):
-                gate.ensure_node_batch(
-                    "Method", {cs.KEY_QUALIFIED_NAME: qn, cs.KEY_PATH: path}
-                )
-
-        assert gate.held_definitions({"f.go"}) == {
-            ("Module", "m"),
-            ("Function", "m.F"),
-            ("Method", "m.T.M"),
-        }
 
     def test_a_new_run_forgets_what_an_earlier_one_held(self) -> None:
         inner = _Calls()

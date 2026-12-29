@@ -22,6 +22,7 @@ use cgr_graph_rs::engine::go::link::{link, Facts, Link, Others};
 use cgr_graph_rs::engine::go::GO_LANGUAGE;
 use cgr_graph_rs::engine::ignore::IgnoreRules;
 use cgr_graph_rs::engine::merge::{NamingInputs, NamingRules, ProjectIndex};
+use cgr_graph_rs::engine::string_calls::{Callable, StringCalls};
 use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs_fuzz::{require, Input};
 use libfuzzer_sys::fuzz_target;
@@ -43,6 +44,8 @@ const FRAGMENTS: &[&str] = &[
     "func (t *T) ",
     "func (t T) ",
     "func New() *T { return &T{} }\n",
+    "f(\"g\")\n",
+    "f(`{call \\u{67}}`)\n",
     "type T struct{ n int; next *T }\n",
     "type Shape interface{ Area() float64 }\n",
     "type Box[T any] struct{ v T }\n",
@@ -164,6 +167,17 @@ fn run(root: &PathBuf, threads: usize) -> (ProjectIndex, Link, Calls) {
     );
     let facts = SiteFacts::default();
     let checked = BTreeSet::new();
+    // The fuzzed file's `f` is a dispatcher too, and its string may name `g`.
+    let strings = StringCalls::new(
+        vec![("f".to_owned(), 0)],
+        [(
+            "g".to_owned(),
+            vec![Callable {
+                qualified_name: "fuzz.caller.g".to_owned(),
+                is_method: false,
+            }],
+        )],
+    );
     let call_inputs = CallInputs {
         index: &index,
         link: &linked,
@@ -173,6 +187,7 @@ fn run(root: &PathBuf, threads: usize) -> (ProjectIndex, Link, Calls) {
         others: &Others::default(),
         facts: &facts,
         checked_files: &checked,
+        strings: &strings,
         // The callers the I/O group's walks read are listed too.
         io: true,
     };
