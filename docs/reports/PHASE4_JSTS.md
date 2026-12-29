@@ -258,12 +258,13 @@ until phase 5. Each fact goes to the step that reads it:
 | Fact (`SemanticFacts`) | Read by | Handed to the engine |
 |---|---|---|
 | `expression_types` | The types of a caller's variables | Step 7, part 1 (`js_ts_local_types`) |
-| `resolved_call_sites`, `external_sites`, `ambiguous_sites`, `member_sites` | The target of a call | Step 7, part 3 |
-| `module_resolutions` | An import's module | Step 7, part 3: the fold resolves every specifier itself until then |
-| `base_targets` | A class's parents | Step 7, part 3, with the resolutions |
+| `resolved_call_sites`, `external_sites`, `ambiguous_sites`, `member_sites` | The target of a call | Step 7, part 3b |
+| `module_resolutions` | An import's module | Step 7, part 3b: the fold resolves every specifier itself until then |
+| `base_targets` | A class's parents | Step 7, part 3b, with the resolutions |
 
-Until part 3 is in, the engine's index of a project the compiler read can
-differ from Python's in the last two, so the comparisons of section 7 run
+Until part 3b is in, the engine's index of a project the compiler read can
+differ from Python's in the last two, and so can what a call reaches through
+an import or an inherited member, so the comparisons of section 7 run
 without the compiler, as the suite does. The switch (step 12) needs them run
 with it too.
 
@@ -929,9 +930,9 @@ it is next to merge, in a commit of its own on top.
      four JS/TS evaluations on both engines in Toolchain Tests.
    - Tests: body-parser's, ky's and zustand's graphs and answers on the
      preview equal the recorded ones; the preview count posted.
-   - In four pull requests, by what each answers. The first three hold the
-     engine's answers to Python's on every JS/TS source the tests write and
-     on generated ones; no run asks for them until the last.
+   - In five pull requests, by what each answers. All but the last hold
+     the engine's answers to Python's on every JS/TS source the tests write
+     and on generated ones; no run asks for them until the last.
      1. *The types of a caller's variables* (`engine/js_ts/calls/`): the
         caller's own, those it reads from the functions around it, and
         where in the source each holds another type, with the compiler's
@@ -951,7 +952,21 @@ it is next to merge, in a commit of its own on top.
         a `case` or a `finally` holds after a write in the part before it, a
         loop over an array parameter, and a static accessor behind an
         instance one of its name two classes up.
-     3. *The target of each call*, with the rest of the compiler's facts.
+     3. *The target of each call*, in two:
+        - 3a, what its name resolves to: the scopes around the call, the
+          file's imports and re-exports, `this` and `super`, the class of a
+          typed receiver, chains, and the search by name with its nearest
+          winner (`CallResolver.resolve_function_call`).
+          `js_ts_resolved_names` answers with the definition and how sure
+          it is. *Worked when:* `test_js_ts_engine_names.py` finds no
+          difference, on 1, 2 and every thread, and neither do 15 npm
+          packages (1.03 million names). It changes Python twice: a class
+          called without `new` types no receiver, and an import the parser
+          repaired without a local name no longer costs its file's calls. It
+          keeps, for a change of its own, that `super.m()` reaches a static
+          member from an instance's and the other way round.
+        - 3b, the checks the call processor makes on that answer and the
+          edges it becomes, with the rest of the compiler's facts.
      4. *Functions as values, JSX, the callable flow and the two
         pre-passes*; then the preview takes its call rows from the engine,
         and the four evaluations run on both engines.
@@ -1026,7 +1041,7 @@ path it runs has a Go port to generalise (section 8), and module
 resolution, the export tables and the type inference are new. Phase 3's
 steps 4 to 10 were developed stacked from 27 November and merged between
 10 and 12 December. By lines, phase 4's first family is about twice that
-work, with step 4 here in four pull requests and step 7 likely in four.
+work, with step 4 here in four pull requests and step 7 in five.
 
 Each step records, in a table appended here by its pull request, the
 Python lines it ports, the Rust lines it adds (code and tests apart), its
@@ -1086,7 +1101,7 @@ accident of Python's (an iteration order, a reused updater's state).
    way back is gone.
 5. **The way back's spelling** (above): three tokens, or a family token.
    *Recommendation:* three tokens.
-6. **Step 7's size.** Four pull requests (section 11): the first alone is
+6. **Step 7's size.** Five pull requests (section 11): the first alone is
    about 4,200 lines of Rust.
 7. **The timing repositories.** zod v4.6.7 and nest v12.6.3 measure gate 7
    by hand in the pull requests, as `golang/tools` did for Go; neither is

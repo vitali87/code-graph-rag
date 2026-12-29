@@ -202,7 +202,7 @@ impl<'a> Tables<'a> {
     }
 
     /// `module_qn`'s `export *` sources, in the order its map holds them.
-    fn stars(&self, module_qn: &str) -> &[&'a String] {
+    pub fn stars(&self, module_qn: &str) -> &[&'a String] {
         self.lookup
             .stars
             .get(module_qn)

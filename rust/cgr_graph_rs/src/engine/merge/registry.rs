@@ -211,12 +211,10 @@ impl Registry {
         }
         let last = last_part(&qualified_name).to_owned();
         for key in [last, name.clone()] {
-            if !key.is_empty() {
-                self.simple_names
-                    .entry(key)
-                    .or_default()
-                    .insert(qualified_name.clone());
-            }
+            self.simple_names
+                .entry(key)
+                .or_default()
+                .insert(qualified_name.clone());
         }
         self.registered.push(Registered {
             qualified_name: qualified_name.clone(),

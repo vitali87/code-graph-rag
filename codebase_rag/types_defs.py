@@ -1399,6 +1399,37 @@ class JsTsAccessorUse(NamedTuple):
     is_overload: bool
 
 
+class JsTsNameQuery(NamedTuple):
+    """The name of a JS/TS call the Rust engine resolves: the name with its
+    receiver, the classes of the variables its caller sees, the class the
+    caller is a member of, its qualified name and its node by its start byte,
+    end byte and kind, the byte the call starts at, what the call is made on
+    (`cs.CallReceiver`), and whether the declarations the module binds bare
+    names to count."""
+
+    name: str
+    local_types: dict[str, str] = {}
+    class_qn: str | None = None
+    caller_qn: str | None = None
+    caller: tuple[int, int, str] | None = None
+    point: int | None = None
+    receiver: str = "other"
+    binds_bare: bool = True
+
+
+class JsTsResolvedName(NamedTuple):
+    """What the name of a JS/TS call resolves to: the callee's label and
+    qualified name, or None; how it was found (`cs.EdgeResolution` or
+    `cs.HeuristicKind`); for a pick among definitions of the name, the pick
+    and how many they were; and the definition a binding named, which no
+    later step may spread over its namesakes."""
+
+    callee: tuple[str, str] | None
+    verdict: str
+    winner: tuple[str, int] | None
+    bound_member: str | None
+
+
 class GoDefinitionLink(NamedTuple):
     """A relationship row the Rust engine builds for a Go file: what
     contains its Module or one of its definitions, or declares one of its

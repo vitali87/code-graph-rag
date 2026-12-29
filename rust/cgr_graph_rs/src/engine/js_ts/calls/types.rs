@@ -17,8 +17,8 @@ use super::nodes::{
     DOT,
 };
 use super::returns;
-use super::scopes::{bound_by_callable, bound_by_scope};
-use super::view::{method_parts, View};
+use super::scopes::{bound_by_callable, bound_by_scope, span_of};
+use super::view::{method_parts, remembered, View};
 use crate::engine::go::extract::{children, named_children, text};
 use crate::engine::js_ts::extract::{class_identity, kind_in, same};
 use crate::engine::js_ts::syntax as sx;
@@ -118,7 +118,7 @@ impl<'c, 't> Typer<'c, 't> {
 
     /// The type inference reading the file of another module; None when the
     /// module is no JS/TS file of the run that can be read.
-    fn in_module(self, module_qn: &str) -> Option<Typer<'c, 't>> {
+    pub fn in_module(self, module_qn: &str) -> Option<Typer<'c, 't>> {
         if module_qn == self.file.module_qn {
             return Some(self);
         }
@@ -452,11 +452,38 @@ impl<'c, 't> Typer<'c, 't> {
     /// `follow_js_reexports`; None when the lookup gave up, which costs the
     /// caller its types.
     pub fn followed(self, qualified_name: &str, member: bool, exported: bool) -> Option<String> {
-        let found = self.view.followed(qualified_name, member, exported);
+        self.noted(self.view.followed(qualified_name, member, exported))
+    }
+
+    /// What a lookup found, None noted as one that gave up.
+    pub fn noted<T>(self, found: Option<T>) -> Option<T> {
         if found.is_none() {
             self.files.gave_up.set(true);
         }
         found
+    }
+
+    /// Whether a lookup has given up since `gave_up` was last asked.
+    pub fn is_giving_up(self) -> bool {
+        self.files.gave_up.get()
+    }
+
+    /// `module_variable_types`: the types of a module's own variables.
+    pub fn module_types(self, module_qn: &str) -> Arc<Types> {
+        remembered(&self.view.module_types, module_qn.to_owned(), || {
+            let types = self.in_module(module_qn).map(|there| {
+                let root = there.file.root;
+                there
+                    .own_scopes(root)
+                    .get(&span_of(root))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(name, held)| Some((name.clone(), held.clone()?)))
+                    .collect()
+            });
+            (!self.is_giving_up()).then(|| Arc::new(types.unwrap_or_default()))
+        })
+        .unwrap_or_default()
     }
 
     /// `_find_method_ast_node`: a method's node, and the reading of the file

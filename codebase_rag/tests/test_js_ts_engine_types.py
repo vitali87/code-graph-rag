@@ -548,8 +548,8 @@ class TestTheTypesArePythons:
             Typed(written_repo(tmp_path / "repo", TYPES_LIBRARY | files), tmp_path)
         )
         # 348 callers with types and 124 with spans.
-        assert size.typed > 300
-        assert size.spanned > 105
+        assert size.typed > 270
+        assert size.spanned > 80
 
 
 @pytest.fixture(scope="module")

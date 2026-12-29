@@ -19,7 +19,7 @@ const UNION: char = '|';
 const NONE: &str = "None";
 
 /// `_strip_optional`: `X | None` as `X`, any other union as it is written.
-fn without_none(written: &str) -> &str {
+pub fn without_none(written: &str) -> &str {
     if !written.contains(UNION) {
         return written;
     }
@@ -38,7 +38,7 @@ impl<'a> View<'a> {
     /// definition of the name in the module or a package around it, else
     /// one found by the name alone, the module's own before another's. Of
     /// any kind, and of the family's languages alone (`is_nameable`).
-    fn nearest_definition(&self, name: &str, module_qn: &str) -> Option<String> {
+    pub fn nearest_definition(&self, name: &str, module_qn: &str) -> Option<String> {
         let registry = &self.index.registry;
         let is_own = |qualified_name: &str| registry.label(qualified_name).is_some();
         let mut around = Some(module_qn);
@@ -49,10 +49,11 @@ impl<'a> View<'a> {
             }
             around = package.rfind(DOT).map(|at| &package[..at]);
         }
+        let ending = member_of("", name);
         let found = || {
             registry
-                .named(name)
-                .filter(|found| last_part(found) == name && is_own(found))
+                .named(last_part(name))
+                .filter(|found| found.ends_with(&ending) && is_own(found))
         };
         let within = member_of(module_qn, "");
         found()
@@ -62,10 +63,37 @@ impl<'a> View<'a> {
             .cloned()
     }
 
+    /// `resolve_class_name`: what the module imports as the name when that is
+    /// a definition, else `nearest_definition`.
+    pub fn definition_named(&self, name: &str, module_qn: &str) -> Option<String> {
+        self.imported(module_qn, name)
+            .filter(|target| self.is_registered(target))
+            .cloned()
+            .or_else(|| self.nearest_definition(name, module_qn))
+    }
+
+    /// `_follow_reexports`: the definition of the name, or where the JS/TS
+    /// module it is a name of leads, any other name as it is; None when the
+    /// lookup gives up.
+    pub fn reexported(&self, qualified_name: &str, member: bool) -> Option<String> {
+        let is_export = !self.is_registered(qualified_name)
+            && qualified_name
+                .rfind(DOT)
+                .is_some_and(|at| self.js_ts_module(&qualified_name[..at]).is_some());
+        if is_export {
+            self.followed(qualified_name, member, false)
+        } else {
+            Some(qualified_name.to_owned())
+        }
+    }
+
     /// The accessors and the static members among the definitions that share
     /// a member's natural name, in the order `variants` gives them. A name
     /// only another language's definition holds has no mark here.
-    pub fn variants(&self, natural: &'a str) -> Vec<(&'a str, Marks)> {
+    pub fn variants<'q>(&self, natural: &'q str) -> Vec<(&'q str, Marks)>
+    where
+        'a: 'q,
+    {
         let registry = &self.index.registry;
         let own = registry.label(natural).map(|_| natural);
         let mut found: Vec<&str> = own
@@ -77,7 +105,7 @@ impl<'a> View<'a> {
         }
         found
             .into_iter()
-            .map(|name| (name, self.marks.get(name).copied().unwrap_or_default()))
+            .map(|name| (name, self.marks_of(name)))
             .collect()
     }
 }
@@ -98,13 +126,9 @@ impl Typer<'_, '_> {
         found.filter(|found| !found.is_empty())
     }
 
-    /// `_follow_reexports`: the definition of the name, or where the modules
-    /// that pass it on lead.
-    fn reexported(self, qualified_name: &str, member: bool) -> Option<String> {
-        if self.view.is_registered(qualified_name) {
-            return Some(qualified_name.to_owned());
-        }
-        self.followed(qualified_name, member, false)
+    /// `View::reexported`; None costs the caller its answer.
+    pub fn reexported(self, qualified_name: &str, member: bool) -> Option<String> {
+        self.noted(self.view.reexported(qualified_name, member))
     }
 
     /// `_try_resolve_method`: the class's member of the name, or the nearest

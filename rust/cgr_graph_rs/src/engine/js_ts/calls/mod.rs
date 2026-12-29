@@ -17,21 +17,33 @@
 //!    `classes` which class a type names and which member it has.
 //!    `codebase_rag/tests/test_js_ts_engine_accessors.py` compares them with
 //!    `CallProcessor._ingest_js_ts_getter_reads`.
+//! 3. What the name a call is written by resolves to (`resolver`, and
+//!    `chains` for a chain of calls): `bare` says which declaration a bare
+//!    name is bound to where it is called, `intros` which parameter or local
+//!    value hides a name, `sides` which members a class has on itself, on
+//!    its instances and by its prototype.
+//!    `codebase_rag/tests/test_js_ts_engine_names.py` compares them with
+//!    `CallResolver.resolve_function_call`.
 //!
-//! The resolver and the rows follow.
+//! What the call pass makes of the answer, and the rows, follow.
 
 pub mod accessors;
+pub mod bare;
 pub mod captured;
+pub mod chains;
 pub mod classes;
 pub mod closures;
 pub mod file;
+pub mod intros;
 pub mod locals;
 pub mod loops;
 pub mod names;
 pub mod nodes;
 pub mod reach;
+pub mod resolver;
 pub mod returns;
 pub mod scopes;
+pub mod sides;
 pub mod spans;
 pub mod types;
 pub mod view;
@@ -50,6 +62,7 @@ use self::accessors::{accessor_uses, candidates, AccessorUse, Caller};
 use self::file::{Arena, File, Source};
 use self::locals::FileScopes;
 use self::names::Names;
+use self::resolver::{Receiver, Resolved, Resolver, Site};
 use self::spans::SpanBinding;
 use self::types::{Files, Typer, Types};
 use self::view::{Facts, Linked, View};
@@ -76,6 +89,20 @@ pub struct AccessorCaller {
     pub class_context: Option<String>,
     pub include_root: bool,
     pub is_typed: bool,
+}
+
+/// A call whose name is asked for: the name, what is known of it, and its
+/// caller (`resolver::Site`).
+#[derive(Debug, Clone, Default)]
+pub struct NameQuery {
+    pub name: String,
+    pub types: Types,
+    pub class_context: Option<String>,
+    pub caller: Option<String>,
+    pub node: Option<CallerNode>,
+    pub point: Option<usize>,
+    pub receiver: Receiver,
+    pub binds_bare: bool,
 }
 
 impl Engine {
@@ -108,6 +135,22 @@ impl Engine {
         let view = View::new(linked, &members, facts);
         self.map_ordered(asked, |(module_qn, callers)| {
             caller_accessors(&view, module_qn, callers).unwrap_or_else(|| vec![None; callers.len()])
+        })
+    }
+
+    /// What the names asked for resolve to, by module, in the order asked,
+    /// which is the order the module's calls are resolved in: None for one
+    /// whose lookup gave up, or as in `js_ts_local_types`.
+    pub fn js_ts_resolved_names(
+        &self,
+        linked: &Linked,
+        facts: &Facts,
+        asked: &[(String, Vec<NameQuery>)],
+    ) -> Vec<Vec<Option<Resolved>>> {
+        let members = linked.member_names();
+        let view = View::new(linked, &members, facts);
+        self.map_ordered(asked, |(module_qn, queries)| {
+            resolved_names(&view, module_qn, queries).unwrap_or_else(|| vec![None; queries.len()])
         })
     }
 }
@@ -176,6 +219,36 @@ fn caller_accessors(
                 );
                 // A lookup that gave up costs the caller its accesses.
                 Some(if typer.gave_up() { Vec::new() } else { found })
+            })
+            .collect()
+    })
+}
+
+/// What the names of one file's calls resolve to.
+fn resolved_names(
+    view: &View<'_>,
+    module_qn: &str,
+    queries: &[NameQuery],
+) -> Option<Vec<Option<Resolved>>> {
+    in_file(view, module_qn, |typer, node_of| {
+        let resolver = Resolver::new(typer);
+        queries
+            .iter()
+            .map(|query| {
+                let node = match &query.node {
+                    Some(node) => Some(node_of(node)?),
+                    None => None,
+                };
+                resolver.resolve(Site {
+                    name: &query.name,
+                    types: &query.types,
+                    class_context: query.class_context.as_deref(),
+                    caller: query.caller.as_deref(),
+                    node,
+                    point: query.point,
+                    receiver: query.receiver,
+                    binds_bare: query.binds_bare,
+                })
             })
             .collect()
     })

@@ -52,9 +52,10 @@ use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::js_ts::calls::accessors::AccessorUse;
+use super::js_ts::calls::resolver::{Receiver, Resolved};
 use super::js_ts::calls::spans::SpanBinding;
 use super::js_ts::calls::view::{self as js_ts_view, ModuleTables, Place};
-use super::js_ts::calls::{AccessorCaller, CallerNode, CallerTypes};
+use super::js_ts::calls::{AccessorCaller, CallerNode, CallerTypes, NameQuery};
 use super::js_ts::{
     bases as js_ts_bases, component as js_ts_component, facts as js_ts_facts, fold as js_ts_fold,
     imports as js_ts_imports, index_lines as js_ts_index_lines, parents as js_ts_parents,
@@ -1055,6 +1056,7 @@ impl PyEngine {
         let linked = PyJsTsLinked {
             linked: js_ts_view::Linked {
                 root,
+                project_name,
                 index,
                 modules,
                 private,
@@ -1139,6 +1141,39 @@ impl PyEngine {
                             .collect()
                     };
                     found.into_iter().map(|one| one.map(crossing)).collect()
+                })
+                .collect()
+        })
+    }
+
+    /// What the names of JS/TS calls resolve to, as Python's resolver
+    /// answers them (`engine::js_ts::calls::resolver`): each `(module,
+    /// [name])` of `asked` answered, in order, a name with what is known
+    /// where it is called (`RawNameQuery`), and answered with its
+    /// `((label, qualified name) or None, verdict, the winner of several with
+    /// their number or None, the definition a binding named or None)`, or
+    /// None for one whose lookup gave up or as in `js_ts_local_types`.
+    fn js_ts_resolved_names(
+        &self,
+        py: Python<'_>,
+        linked: &PyJsTsLinked,
+        expression_types: HashMap<Place, String>,
+        asked: Vec<(String, Vec<RawNameQuery>)>,
+    ) -> Vec<Vec<Option<JsTsResolvedName>>> {
+        let facts = js_ts_view::Facts { expression_types };
+        let asked: Vec<(String, Vec<NameQuery>)> = asked
+            .into_iter()
+            .map(|(module_qn, names)| (module_qn, names.into_iter().map(name_query).collect()))
+            .collect();
+        py.detach(|| {
+            self.engine
+                .js_ts_resolved_names(&linked.linked, &facts, &asked)
+                .into_iter()
+                .map(|found| {
+                    found
+                        .into_iter()
+                        .map(|one| one.map(resolved_name))
+                        .collect()
                 })
                 .collect()
         })
@@ -2786,6 +2821,51 @@ fn accessor_caller(raw: RawAccessorCaller) -> AccessorCaller {
 
 /// An access that runs an accessor (see `js_ts_accessor_uses`).
 type JsTsAccessorUse = (usize, usize, &'static str, String, bool);
+
+/// A name asked for as it crosses from Python (see `js_ts_resolved_names`):
+/// the name, the types of the variables its caller sees, the class it is a
+/// member of, its qualified name and its node, the byte the call starts at,
+/// what it is made on (`cs.CallReceiver`), and whether the declarations bare
+/// names are bound to count.
+type RawNameQuery = (
+    String,
+    HashMap<String, String>,
+    Option<String>,
+    Option<String>,
+    Option<CallerNode>,
+    Option<usize>,
+    String,
+    bool,
+);
+
+fn name_query(raw: RawNameQuery) -> NameQuery {
+    let (name, types, class_context, caller, node, point, receiver, binds_bare) = raw;
+    let named = |name: Option<String>| name.filter(|name| !name.is_empty());
+    NameQuery {
+        name,
+        types,
+        class_context: named(class_context),
+        caller: named(caller),
+        node,
+        point,
+        receiver: Receiver::of(&receiver),
+        binds_bare,
+    }
+}
+
+/// What a name resolves to (see `js_ts_resolved_names`).
+type JsTsResolvedName = (
+    Option<(&'static str, String)>,
+    &'static str,
+    Option<(String, usize)>,
+    Option<String>,
+);
+
+fn resolved_name(resolved: Resolved) -> JsTsResolvedName {
+    let target = resolved.target.map(|(label, name)| (label.name(), name));
+    let (verdict, winner) = resolved.verdict.named();
+    (target, verdict, winner, resolved.bound)
+}
 
 /// The fold's index as it crosses to Python (see `js_ts_index`).
 fn js_ts_index_tuple<'py>(

@@ -142,9 +142,11 @@ from .types_defs import (
     JsTsIndexParts,
     JsTsLocalTypes,
     JsTsMemberGroups,
+    JsTsNameQuery,
     JsTsParentRef,
     JsTsResolution,
     JsTsResolved,
+    JsTsResolvedName,
     NodeIdentifier,
     NodeType,
     PropertyDict,
@@ -359,6 +361,27 @@ def js_ts_accessor_uses(
             for uses in answers
         ]
         for module_qn, answers in zip(callers, found, strict=True)
+    }
+
+
+def js_ts_resolved_names(
+    linked: JsTsLinkedHandle,
+    asked: Mapping[str, Sequence[JsTsNameQuery]],
+    expression_types: Mapping[tuple[str, int, int], str] | None = None,
+) -> dict[str, list[JsTsResolvedName | None]]:
+    """What the name of each JS/TS call of `asked` resolves to, by module, as
+    `CallResolver.resolve_function_call` answers a module's calls in that
+    order: None for one whose lookup gave up; the rest as in
+    `js_ts_local_types`."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_RESOLVED_NAMES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    found = made.js_ts_resolved_names(
+        linked, expression_types or {}, list(asked.items())
+    )
+    return {
+        module_qn: [None if one is None else JsTsResolvedName(*one) for one in answers]
+        for module_qn, answers in zip(asked, found, strict=True)
     }
 
 

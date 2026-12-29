@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use super::file::{Arena, Store};
 use super::nodes::{preorder, CALLABLES};
 use super::reach::{guarded_regions, write_reach};
+use super::resolver::{Receiver, Resolved, Verdict};
 use super::view::{method_parts, Facts, Linked, ModuleTables};
-use super::{file::File, AccessorCaller, CallerNode, CallerTypes};
+use super::{file::File, AccessorCaller, CallerNode, CallerTypes, NameQuery};
 use crate::engine::go::extract::text;
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::facts::Groups;
@@ -59,6 +60,7 @@ impl Project {
             filled(&scratch, files, nothing, (Groups::default(), true), |_| {});
         let linked = Linked {
             root: scratch.0.clone(),
+            project_name: "proj".to_owned(),
             index,
             modules: ModuleTables::of(&folded),
             private,
@@ -832,4 +834,279 @@ fn deep_and_wide_sources_are_read_in_time() {
         let elapsed = started.elapsed();
         assert!(elapsed < BUDGET, "{name}: {elapsed:?}");
     }
+}
+
+/// The call `written(` of a caller, the only one the source holds: a `void`
+/// before the name tells it from the name's declaration.
+fn name_query(source: &str, name: &str, class: Option<&str>, written: &str) -> NameQuery {
+    let call = format!("{written}(");
+    assert_eq!(source.matches(&call).count(), 1, "{call} is written once");
+    let called = written.trim_start_matches("void ");
+    let held = class.map_or(String::new(), |class| format!("{class}."));
+    NameQuery {
+        name: called.to_owned(),
+        types: Default::default(),
+        class_context: class.map(|class| format!("proj.a.{class}")),
+        caller: Some(format!("proj.a.{held}{name}")),
+        node: Some(caller(source, name)),
+        point: Some(source.find(&call).unwrap() + written.len() - called.len()),
+        receiver: Receiver::Other,
+        binds_bare: true,
+    }
+}
+
+impl Project {
+    /// What the names resolve to in `proj.a`, each with its caller's types:
+    /// the definition after the project's name, `?` after a guess and `~3`
+    /// after one of three; `-` for none.
+    fn resolved(&self, queries: Vec<NameQuery>) -> Vec<String> {
+        let engine = Engine::new(1).unwrap();
+        let facts = Facts::default();
+        let nodes = queries.iter().filter_map(|query| query.node.clone());
+        let asked = [("proj.a".to_owned(), nodes.collect())];
+        let types = engine.js_ts_local_types(&self.linked, &facts, &asked);
+        let typed = |(query, types): (NameQuery, &Option<CallerTypes>)| NameQuery {
+            types: types
+                .as_ref()
+                .expect("the caller is in the file")
+                .types
+                .clone(),
+            ..query
+        };
+        let queries = queries.into_iter().zip(&types[0]).map(typed).collect();
+        let asked = [("proj.a".to_owned(), queries)];
+        let mut found = engine.js_ts_resolved_names(&self.linked, &facts, &asked);
+        let shown = |found: Option<Resolved>| {
+            let found = found.expect("the caller is in the file");
+            let Some((_, target)) = found.target else {
+                return "-".to_owned();
+            };
+            let sure = match found.verdict {
+                Verdict::Exact => String::new(),
+                Verdict::Name { candidates, .. } => format!("~{candidates}"),
+                _ => "?".to_owned(),
+            };
+            format!("{}{sure}", target.trim_start_matches("proj."))
+        };
+        found.remove(0).into_iter().map(shown).collect()
+    }
+}
+
+/// What each `(call, definition)` of a function `f`, or of the member `f`
+/// of a class, resolves to in the first of the files.
+fn assert_resolves(
+    name: &str,
+    files: &[(&str, &str)],
+    class: Option<&str>,
+    calls: &[(&str, &str)],
+) {
+    let project = Project::new(name, files);
+    let source = files[0].1;
+    let queries = calls
+        .iter()
+        .map(|(written, _)| name_query(source, "f", class, written))
+        .collect();
+    let expected: Vec<&str> = calls.iter().map(|(_, target)| *target).collect();
+
+    assert_eq!(project.resolved(queries), expected, "{source}");
+}
+
+const KIT: &str = "\
+export class Lid { seal() {} }
+export class Box {
+  static create() { return new Box(); }
+  open() { return new Lid(); }
+  self() { return this; }
+}
+export function pack() { return new Box(); }
+export default pack;
+";
+
+#[test]
+fn a_bare_name_is_what_the_scopes_around_the_call_bind() {
+    assert_resolves(
+        "names-bare",
+        &[(
+            "a.ts",
+            "function go() {}\nfunction stop() {}\nclass Kit { held() {} }\n\
+             function f(stop) { function inner() {}\n\
+             void inner(); void go(); void stop(); void held(); Kit(); }\n",
+        )],
+        None,
+        &[
+            ("void inner", "a.f.inner"),
+            ("void go", "a.go"),
+            ("void stop", "-"),
+            ("void held", "-"),
+            ("Kit", "a.Kit"),
+        ],
+    );
+}
+
+#[test]
+fn an_import_is_followed_to_where_its_name_is_declared() {
+    assert_resolves(
+        "names-imports",
+        &[
+            (
+                "a.ts",
+                "import wrap, { pack as bundle } from './barrel';\nimport { Box } from './kit';\n\
+                 import * as kit from './barrel';\nimport { gone } from './barrel';\n\
+                 function f() { wrap(); bundle(); Box.create(); kit.pack();\n\
+                 void gone(); kit.gone(); }\n",
+            ),
+            (
+                "barrel.ts",
+                "export { pack } from './kit';\nexport { default } from './kit';\n",
+            ),
+            ("kit.ts", KIT),
+        ],
+        None,
+        &[
+            ("wrap", "kit.pack"),
+            ("bundle", "kit.pack"),
+            ("Box.create", "kit.Box.create"),
+            ("kit.pack", "kit.pack"),
+            ("void gone", "-"),
+            ("kit.gone", "-"),
+        ],
+    );
+}
+
+#[test]
+fn a_name_nothing_binds_is_a_guess_among_its_namesakes() {
+    assert_resolves(
+        "names-guess",
+        &[
+            (
+                "a.ts",
+                "import { go, stop } from './gone';\nfunction f() { go(); stop(); }\n",
+            ),
+            ("near.ts", "export function go() {}\n"),
+            (
+                "q/far.ts",
+                "export function go() {}\nexport function stop() {}\n",
+            ),
+        ],
+        None,
+        &[("go", "near.go~2"), ("stop", "q.far.stop~1")],
+    );
+}
+
+#[test]
+fn this_and_super_reach_the_side_the_member_is_on() {
+    const BASE: &str = "class Base { go() {} static of() {} }\n\
+                        class Kit extends Base { seal() {} static made() {}\n";
+    let calls = "{ this.seal(); this.go(); this.made(); super.go(); super.of(); } }\n";
+    let sides = [
+        (
+            "f()",
+            ["a.Kit.seal", "a.Base.go", "-", "a.Base.go"],
+            "super.go",
+        ),
+        (
+            "static f()",
+            ["-", "-", "a.Kit.made", "a.Base.of"],
+            "super.of",
+        ),
+    ];
+    for (member, targets, inherited) in sides {
+        let names = ["this.seal", "this.go", "this.made", inherited];
+        assert_resolves(
+            &format!("names-side-{}", member.len()),
+            &[("a.ts", &format!("{BASE}{member} {calls}"))],
+            Some("Kit"),
+            &[0, 1, 2, 3].map(|at| (names[at], targets[at])),
+        );
+    }
+}
+
+#[test]
+fn each_call_of_a_chain_types_what_the_next_is_made_on() {
+    assert_resolves(
+        "names-chains",
+        &[
+            (
+                "a.ts",
+                "import { Box, pack } from './kit';\nclass Decoy { open() {} seal() {} }\n\
+                 function f(k) { const box = new Box(); box.open().seal();\n\
+                 pack().self().open(); new Box().self().self(); k().seal();\n\
+                 Box.create().open(); }\n",
+            ),
+            ("kit.ts", KIT),
+        ],
+        None,
+        &[
+            ("box.open().seal", "kit.Lid.seal"),
+            ("pack().self().open", "kit.Box.open"),
+            ("new Box().self().self", "kit.Box.self"),
+            ("k().seal", "-"),
+            ("Box.create().open", "kit.Box.open"),
+        ],
+    );
+}
+
+#[test]
+fn a_chain_past_the_bound_types_nothing() {
+    let source = "class Kit { go() { return this; } }\nfunction f() { new Kit().go(); }\n";
+    let project = Project::new("names-bound", &[("a.ts", source)]);
+    let of = |hops: usize| NameQuery {
+        name: format!("new Kit(){}.go", ".go()".repeat(hops - 1)),
+        ..name_query(source, "f", None, "new Kit().go")
+    };
+
+    assert_eq!(project.resolved(vec![of(64), of(65)]), ["a.Kit.go", "-"]);
+}
+
+#[test]
+fn a_caller_no_file_holds_resolves_no_name() {
+    let source = "function go() {}\nfunction f() { void go(); }\n";
+    let project = Project::new("names-missing", &[("a.ts", source)]);
+    let query = name_query(source, "f", None, "void go");
+    let beside = NameQuery {
+        node: Some((0, 3, "function_declaration".to_owned())),
+        ..query.clone()
+    };
+    let asked = [
+        ("proj.a".to_owned(), vec![beside]),
+        ("proj.gone".to_owned(), vec![query]),
+    ];
+
+    let found =
+        Engine::new(1)
+            .unwrap()
+            .js_ts_resolved_names(&project.linked, &Facts::default(), &asked);
+
+    assert_eq!(found, [vec![None], vec![None]]);
+}
+
+#[test]
+fn names_deep_in_a_file_and_of_many_definitions_resolve_in_time() {
+    const DEEP: usize = 300;
+    const WIDE: usize = 1_500;
+    let opened: String = (0..DEEP)
+        .map(|at| format!("function n{at}() {{ "))
+        .collect();
+    let source = format!(
+        "function go() {{}}\n{opened}function f(k) {{ void go(); void lost(); k.lost();\n\
+         new C{}().first(); }}{}\n",
+        WIDE - 1,
+        " }".repeat(DEEP),
+    );
+    let heirs: String = (1..WIDE)
+        .map(|at| format!("class C{at} extends C{} {{ lost() {{}} }}\n", at - 1))
+        .collect();
+    let source = format!("class C0 {{ first() {{}} }}\n{heirs}{source}");
+    let project = Project::new("names-in-time", &[("a.ts", &source)]);
+    let chain = format!("new C{}().first", WIDE - 1);
+    let names = ["void go", "void lost", "k.lost", &chain];
+    let queries = names.map(|name| name_query(&source, "f", None, name));
+    let queries = queries.into_iter().cycle().take(1_200);
+    let started = Instant::now();
+
+    let found = project.resolved(queries.collect());
+
+    let elapsed = started.elapsed();
+    assert_eq!(found[..4], ["a.go", "-", "-", "a.C0.first"]);
+    assert!(elapsed < BUDGET, "{elapsed:?}");
 }

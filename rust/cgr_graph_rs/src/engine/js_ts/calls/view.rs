@@ -3,24 +3,35 @@
 //! read (`Linked`), read-only, the type checker's facts, and the lookups
 //! `import_processor.py`, `type_inference.py` and the registry answer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::file::Store;
 use super::nodes::DOT;
-use crate::engine::go::props::{NodeRow, Value, MODIFIERS};
+use super::sides::{ClassMembers, PrototypeMembers};
+use super::types::Types;
+use crate::engine::go::props::{NodeRow, Value, MODIFIERS, NAME};
 use crate::engine::js_ts::extract::{Location, Span};
 use crate::engine::js_ts::extras::{natural_qn, Site};
 use crate::engine::js_ts::fold::Folded;
 use crate::engine::js_ts::imports::ImportSite;
-use crate::engine::js_ts::props::IS_PROPERTY;
+use crate::engine::js_ts::props::{
+    IS_BODY_SCOPED_NAME, IS_OBJECT_MEMBER, IS_PROPERTY, OBJECT_BINDING,
+};
 use crate::engine::js_ts::reexports::{Members, Tables, Walk};
 use crate::engine::js_ts::syntax as sx;
 use crate::engine::js_ts::tables::Exports;
 use crate::engine::js_ts::Grammar;
-use crate::engine::merge::registry::last_part;
+use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
+
+/// A default import's target, and what TypeScript's `import x = require()`
+/// reads (`cs.IMPORT_DEFAULT_SUFFIX`, `cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX`).
+pub const DEFAULT_SUFFIX: &str = ".default";
+pub const ASSIGNMENT_SUFFIX: &str = ".=";
+/// What a class whose methods never run is named after (`cs.PY_PROTOCOL`).
+const PROTOCOL: &str = "Protocol";
 
 /// Where an expression starts: the file's path from the root, the line from
 /// 1 and the byte column.
@@ -38,37 +49,126 @@ pub struct ModuleTables {
     /// Where each function and method of a module landed, by its start
     /// (`function_locations`).
     pub locations: HashMap<String, HashMap<Span, Location>>,
-    /// The marks of the methods that have one.
+    /// The marks of the functions and methods that have one.
     pub marks: HashMap<String, Marks>,
+    /// The locals bound to a non-standard scheme's module
+    /// (`js_ts_bare_imports`), and those bound to a package's
+    /// (`js_ts_package_imports`).
+    pub bare: HashMap<String, Vec<String>>,
+    pub package: HashMap<String, Vec<String>>,
+    /// The definition a module's ESM default export names
+    /// (`esm_default_exports`), and the one its `module.exports` is
+    /// (`commonjs_direct_exports`).
+    pub default_exports: HashMap<String, String>,
+    pub direct_exports: HashMap<String, String>,
+    pub object_bindings: ObjectBindings,
 }
 
-/// What the registry marks a method as (`_mark_registered_method`).
+/// The object literals' members by the name each literal is bound to and
+/// the member's key (`mark_object_binding`).
+#[derive(Default)]
+pub struct ObjectBindings {
+    members: HashMap<String, HashMap<String, BTreeSet<String>>>,
+}
+
+impl ObjectBindings {
+    /// The bindings of `rows`' definitions, one written twice by its last
+    /// row.
+    fn of<'r>(rows: impl Iterator<Item = &'r NodeRow>) -> ObjectBindings {
+        let mut bound: HashMap<&str, (&str, &str)> = HashMap::new();
+        for row in rows {
+            let text = |wanted: &str| {
+                row.properties.iter().find_map(|(key, value)| match value {
+                    Value::Text(text) if *key == wanted => Some(text.as_str()),
+                    _ => None,
+                })
+            };
+            if let (Some(binding), Some(key)) = (text(OBJECT_BINDING), text(NAME)) {
+                bound.insert(&row.qualified_name, (binding, key));
+            }
+        }
+        let mut bindings = ObjectBindings::default();
+        for (member, (binding, key)) in bound {
+            bindings
+                .members
+                .entry(binding.to_owned())
+                .or_default()
+                .entry(key.to_owned())
+                .or_default()
+                .insert(member.to_owned());
+        }
+        bindings
+    }
+
+    /// `has_object_bindings`.
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+
+    /// `has_object_binding`.
+    pub fn has(&self, binding: &str) -> bool {
+        self.members.contains_key(binding)
+    }
+
+    /// `object_binding_member`: the one member `binding.key` names, none when
+    /// literals of sibling blocks share the binding.
+    pub fn member(&self, binding: &str, key: &str) -> Option<&str> {
+        let mut found = self.members.get(binding)?.get(key)?.iter();
+        let only = found.next()?;
+        found.next().is_none().then_some(only.as_str())
+    }
+}
+
+/// What the registry marks a function or method as
+/// (`_mark_registered_method`, `mark_object_member`,
+/// `mark_body_scoped_name`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Marks {
     pub is_getter: bool,
     pub is_setter: bool,
     pub is_static: bool,
+    /// Whether it is a class's `abstract` member; an interface's is told by
+    /// its owner.
+    pub is_abstract: bool,
+    /// Whether it is reached through the object literal that holds it.
+    pub is_object_member: bool,
+    /// Whether only the function expression's own body knows its name.
+    pub is_body_scoped: bool,
 }
 
 impl Marks {
     /// The marks of a definition's row.
     fn of(row: &NodeRow) -> Marks {
         let mut marks = Marks::default();
-        if row.label != Label::Method.name() {
-            return marks;
-        }
+        let is_method = row.label == Label::Method.name();
         for (key, value) in &row.properties {
             match value {
-                Value::Bool(true) if *key == IS_PROPERTY => marks.is_getter = true,
-                Value::List(modifiers) if *key == MODIFIERS => {
+                Value::Bool(true) => match *key {
+                    IS_PROPERTY => marks.is_getter = is_method,
+                    IS_OBJECT_MEMBER => marks.is_object_member = true,
+                    IS_BODY_SCOPED_NAME => marks.is_body_scoped = true,
+                    _ => {}
+                },
+                Value::List(modifiers) if is_method && *key == MODIFIERS => {
                     let has = |keyword: &str| modifiers.iter().any(|held| held == keyword);
                     marks.is_setter = has(sx::SET);
                     marks.is_static = has(sx::STATIC);
+                    marks.is_abstract = has(sx::ABSTRACT);
                 }
                 _ => {}
             }
         }
         marks
+    }
+
+    /// Adds what another row of the same name marks.
+    fn join(&mut self, other: Marks) {
+        self.is_getter |= other.is_getter;
+        self.is_setter |= other.is_setter;
+        self.is_static |= other.is_static;
+        self.is_abstract |= other.is_abstract;
+        self.is_object_member |= other.is_object_member;
+        self.is_body_scoped |= other.is_body_scoped;
     }
 }
 
@@ -89,17 +189,36 @@ impl ModuleTables {
             tables
                 .locations
                 .insert(module_qn.clone(), file.extracted.locations.clone());
+            tables
+                .bare
+                .insert(module_qn.clone(), file.imports.bare.clone());
+            tables
+                .package
+                .insert(module_qn.clone(), file.imports.package.clone());
+            let extras = &file.extracted.extras;
+            if let Some(exported) = &extras.default_export {
+                tables
+                    .default_exports
+                    .insert(module_qn.clone(), exported.clone());
+            }
+            if let Some(exported) = &extras.direct_export {
+                tables
+                    .direct_exports
+                    .insert(module_qn.clone(), exported.clone());
+            }
             for row in &file.extracted.rows {
                 let marks = Marks::of(row);
-                if marks == Marks::default() {
-                    continue;
+                if marks != Marks::default() {
+                    tables
+                        .marks
+                        .entry(row.qualified_name.clone())
+                        .or_default()
+                        .join(marks);
                 }
-                let held = tables.marks.entry(row.qualified_name.clone()).or_default();
-                held.is_getter |= marks.is_getter;
-                held.is_setter |= marks.is_setter;
-                held.is_static |= marks.is_static;
             }
         }
+        tables.object_bindings =
+            ObjectBindings::of(files.iter().flat_map(|file| &file.extracted.rows));
         tables
     }
 }
@@ -108,6 +227,8 @@ impl ModuleTables {
 /// left it and the tables of the import processor beside it.
 pub struct Linked {
     pub root: PathBuf,
+    /// The name every qualified name starts with.
+    pub project_name: String,
     pub index: ProjectIndex,
     pub modules: ModuleTables,
     /// The definitions their modules do not export (`is_module_private`).
@@ -158,11 +279,16 @@ pub struct Facts {
 /// or not (`js_callable_return_type`).
 type Asked = (String, bool, bool);
 
+/// What one file's reading of another is kept by for the run: answers by
+/// the name of the module, class or callable they are about.
+type Kept<K, T> = Mutex<HashMap<K, T>>;
+
 /// Everything the call pass reads, built once per run.
 pub struct View<'a> {
     pub index: &'a ProjectIndex,
     pub facts: &'a Facts,
     pub store: Store<'a>,
+    linked: &'a Linked,
     tables: Tables<'a>,
     sites: HashMap<&'a str, HashMap<&'a str, &'a ImportSite>>,
     /// The type aliases some method is registered under
@@ -176,8 +302,19 @@ pub struct View<'a> {
     /// What each method another file asked about returns
     /// (`_infer_js_method_return_type`), and what a call to each callable
     /// evaluates to.
-    method_returns: Mutex<HashMap<String, Option<String>>>,
-    results: Mutex<HashMap<Asked, Option<String>>>,
+    method_returns: Kept<String, Option<String>>,
+    results: Kept<Asked, Option<String>>,
+    /// The types of each module's own variables, and the members of each
+    /// class and of each module's constructors.
+    pub(super) module_types: Kept<String, Arc<Types>>,
+    pub(super) class_members: Kept<String, Option<Arc<ClassMembers>>>,
+    pub(super) prototypes: Kept<String, Arc<PrototypeMembers>>,
+    /// What few calls ask, made when the first does: the registered names in
+    /// order, for a search by their start; which class runs for a
+    /// protocol's; and the classes below each class.
+    names: OnceLock<Vec<String>>,
+    protocols: OnceLock<HashMap<String, String>>,
+    subclasses: OnceLock<Option<HashMap<String, Vec<String>>>>,
 }
 
 impl<'a> View<'a> {
@@ -200,6 +337,7 @@ impl<'a> View<'a> {
             index: &linked.index,
             facts,
             store: Store::new(&linked.root),
+            linked,
             tables: linked.tables(members),
             sites: linked
                 .modules
@@ -225,6 +363,12 @@ impl<'a> View<'a> {
             locations: &linked.modules.locations,
             method_returns: Mutex::default(),
             results: Mutex::default(),
+            module_types: Mutex::default(),
+            class_members: Mutex::default(),
+            prototypes: Mutex::default(),
+            names: OnceLock::new(),
+            protocols: OnceLock::new(),
+            subclasses: OnceLock::new(),
         }
     }
 
@@ -287,12 +431,13 @@ impl<'a> View<'a> {
     /// `follow_js_reexports`: where an import of the name leads through the
     /// barrels re-exporting it; None when the lookup gives up.
     pub fn followed(&self, qualified_name: &str, member: bool, exported: bool) -> Option<String> {
-        let mut walk = if exported {
-            Walk::exported(&self.tables)
-        } else {
-            Walk::new(&self.tables)
-        };
-        walk.try_follow(qualified_name, member).ok()
+        if exported {
+            let found = Walk::exported(&self.tables).try_follow_exported(qualified_name);
+            return found.ok().map(Option::unwrap_or_default);
+        }
+        Walk::new(&self.tables)
+            .try_follow(qualified_name, member)
+            .ok()
     }
 
     /// `is_js_member_import`.
@@ -337,6 +482,174 @@ impl<'a> View<'a> {
         Some((name, &module.path, Grammar::of(&module.language)?))
     }
 
+    /// The name the project's qualified names start with.
+    pub fn project_name(&self) -> &'a str {
+        &self.linked.project_name
+    }
+
+    /// What the registry marks the name as.
+    pub fn marks_of(&self, qualified_name: &str) -> Marks {
+        self.marks.get(qualified_name).copied().unwrap_or_default()
+    }
+
+    pub fn object_bindings(&self) -> &'a ObjectBindings {
+        &self.linked.modules.object_bindings
+    }
+
+    /// Whether the module has an import map at all.
+    pub fn imports_any(&self, module_qn: &str) -> bool {
+        self.index.imports.contains_key(module_qn)
+    }
+
+    /// The module's `export *` and wildcard imports, in its map's order.
+    pub fn stars(&self, module_qn: &str) -> &[&'a String] {
+        self.tables.stars(module_qn)
+    }
+
+    /// `js_ts_module_qn`.
+    pub fn js_ts_module(&self, module_qn: &str) -> Option<String> {
+        self.tables.js_ts_module(module_qn)
+    }
+
+    /// Whether the export table of `module_qn` holds the name.
+    pub fn exports(&self, module_qn: &str, name: &str) -> bool {
+        self.tables.export(module_qn, name).is_some()
+    }
+
+    /// The module's import map (`import_mapping[module_qn]`).
+    pub fn import_map(&self, module_qn: &str) -> &'a [(String, String)] {
+        self.index.imports.get(module_qn).map_or(&[], Vec::as_slice)
+    }
+
+    /// `js_ts_bare_imports`.
+    pub fn is_bare_import(&self, module_qn: &str, name: &str) -> bool {
+        holds(&self.linked.modules.bare, module_qn, name)
+    }
+
+    /// `js_ts_package_imports`.
+    pub fn is_package_import(&self, module_qn: &str, name: &str) -> bool {
+        holds(&self.linked.modules.package, module_qn, name)
+    }
+
+    /// `esm_default_exports`.
+    pub fn default_export(&self, module_qn: &str) -> Option<&'a String> {
+        self.linked.modules.default_exports.get(module_qn)
+    }
+
+    /// `js_whole_export`: the binding a module's `module.exports = Base`
+    /// names, as the export the walk follows, else the function written
+    /// there.
+    pub fn whole_export(&self, module_qn: &str) -> Option<String> {
+        if self.tables.assigns_exports(module_qn) {
+            return Some(format!("{module_qn}{ASSIGNMENT_SUFFIX}"));
+        }
+        self.linked.modules.direct_exports.get(module_qn).cloned()
+    }
+
+    /// `_import_target_is_a_namespace`: whether the name is a class's, or one
+    /// that definitions are held under.
+    pub fn is_namespace(&self, qualified_name: &str) -> bool {
+        if let Some(label) = self.label(qualified_name) {
+            return label == Label::Class;
+        }
+        let names = self.names.get_or_init(|| {
+            let mut names: Vec<String> = self.index.registry.names().map(str::to_owned).collect();
+            names.sort_unstable();
+            names
+        });
+        let below = format!("{qualified_name}{DOT}");
+        let at = names.partition_point(|name| *name < below);
+        names.get(at).is_some_and(|name| name.starts_with(&below))
+    }
+
+    /// `bfs_mro`: the class and every class above it, each once.
+    pub fn lineage<'q>(&self, class_qn: &'q str) -> Vec<&'q str>
+    where
+        'a: 'q,
+    {
+        let mut order: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut waiting: VecDeque<&str> = VecDeque::from([class_qn]);
+        while let Some(class) = waiting.pop_front() {
+            if seen.insert(class) {
+                order.push(class);
+                waiting.extend(self.parents(class).iter().map(String::as_str));
+            }
+        }
+        order
+    }
+
+    /// `class_inheritance.get(class_qn, [])`.
+    pub fn parents(&self, class_qn: &str) -> &'a [String] {
+        self.index.parents.get(class_qn).map_or(&[], Vec::as_slice)
+    }
+
+    /// `_protocol_impl_map`: the one class named `Xxx` that runs for
+    /// `XxxProtocol`, a class with a base `Protocol`.
+    pub fn implementer(&self, class_qn: &str) -> Option<&str> {
+        self.protocols
+            .get_or_init(|| {
+                let parents = &self.index.parents;
+                let is_protocol =
+                    |bases: &[String]| bases.iter().any(|base| last_part(base) == PROTOCOL);
+                let mut named: HashMap<&str, Vec<&str>> = HashMap::new();
+                for (class, bases) in parents {
+                    if !is_protocol(bases) {
+                        named.entry(last_part(class)).or_default().push(class);
+                    }
+                }
+                parents
+                    .iter()
+                    .filter(|(_, bases)| is_protocol(bases))
+                    .filter_map(|(class, _)| {
+                        let base = last_part(class).strip_suffix(PROTOCOL)?;
+                        match named.get(base).filter(|_| !base.is_empty())?.as_slice() {
+                            [only] => Some((class.clone(), (*only).to_owned())),
+                            _ => None,
+                        }
+                    })
+                    .collect()
+            })
+            .get(class_qn)
+            .map(String::as_str)
+    }
+
+    /// `_subclass_map`: the classes naming each class as a base, through
+    /// what re-exports it; None when a lookup gave up.
+    pub fn subclasses(&self) -> Option<&HashMap<String, Vec<String>>> {
+        self.subclasses
+            .get_or_init(|| {
+                let mut named: HashMap<String, Vec<String>> = HashMap::new();
+                for (class, bases) in &self.index.parents {
+                    for base in bases {
+                        let base = self.reexported(base, false)?;
+                        named.entry(base).or_default().push(class.clone());
+                    }
+                }
+                Some(named)
+            })
+            .as_ref()
+    }
+
+    /// `_is_bodiless_declaration`: an `abstract` member, or one an interface
+    /// or an object type declares.
+    pub fn is_bodiless(&self, qualified_name: &str) -> bool {
+        self.marks_of(qualified_name).is_abstract
+            || matches!(
+                self.label(container_of(qualified_name)),
+                Some(Label::Interface | Label::Type)
+            )
+    }
+
+    /// `_ts_type_signature`.
+    pub fn is_signature(&self, qualified_name: &str) -> bool {
+        self.index.registry.label(qualified_name) == Some(Label::Method)
+            && matches!(
+                self.label(container_of(qualified_name)),
+                Some(Label::Interface | Label::Type)
+            )
+    }
+
     /// What `find` works out of the method, asked of a run once; an answer it
     /// gives up on (None) is kept from no other file. Two workers may ask at
     /// the same time, and work it out the same.
@@ -345,7 +658,7 @@ impl<'a> View<'a> {
         method_qn: &str,
         find: impl FnOnce() -> Option<Option<String>>,
     ) -> Option<String> {
-        remembered(&self.method_returns, method_qn.to_owned(), find)
+        remembered(&self.method_returns, method_qn.to_owned(), find).flatten()
     }
 
     /// The same of a callable's result.
@@ -354,27 +667,31 @@ impl<'a> View<'a> {
         asked: Asked,
         find: impl FnOnce() -> Option<Option<String>>,
     ) -> Option<String> {
-        remembered(&self.results, asked, find)
+        remembered(&self.results, asked, find).flatten()
     }
 }
 
-fn remembered<K: std::hash::Hash + Eq + Clone>(
-    kept: &Mutex<HashMap<K, Option<String>>>,
+fn holds(names: &HashMap<String, Vec<String>>, module_qn: &str, name: &str) -> bool {
+    names
+        .get(module_qn)
+        .is_some_and(|names| names.iter().any(|held| held == name))
+}
+
+/// The answer kept under `key`, else what `find` works out, kept unless it
+/// gave up (None).
+pub(super) fn remembered<K: std::hash::Hash + Eq, T: Clone>(
+    kept: &Kept<K, T>,
     key: K,
-    find: impl FnOnce() -> Option<Option<String>>,
-) -> Option<String> {
-    let known = |kept: &Mutex<HashMap<K, Option<String>>>| {
-        let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.get(&key).cloned()
-    };
-    if let Some(found) = known(kept) {
-        return found;
+    find: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let held = || kept.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = held().get(&key).cloned();
+    if known.is_some() {
+        return known;
     }
     let found = find()?;
-    kept.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(key, found.clone());
-    found
+    held().insert(key, found.clone());
+    Some(found)
 }
 
 /// A class's name and the method's of `Class.method`'s qualified name, and

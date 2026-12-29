@@ -60,6 +60,7 @@ from .types_defs import (
     GoLinkNode,
     GoLinkRelationship,
     JsTsAccessorCaller,
+    JsTsNameQuery,
     NodeIdentifier,
     PropertyValue,
     TreeRules,
@@ -528,6 +529,11 @@ type RawJsTsLocalTypes = tuple[dict[str, str], list[tuple[int, int, str, str]]]
 # `Engine.js_ts_accessor_uses`: an access that runs an accessor, `(start byte,
 # end byte, label, qualified name, is one of several)`.
 type RawJsTsAccessorUse = tuple[int, int, str, str, bool]
+# `Engine.js_ts_resolved_names`: what a call's name resolves to,
+# `JsTsResolvedName`'s fields.
+type RawJsTsResolvedName = tuple[
+    tuple[str, str] | None, str, tuple[str, int] | None, str | None
+]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
 # resolution's `js_package` and `js_tsconfig` lines, and each manifest and
@@ -858,6 +864,16 @@ class Engine(Protocol):
         expression_types: Mapping[tuple[str, int, int], str],
         callers: Sequence[tuple[str, Sequence[JsTsAccessorCaller]]],
     ) -> list[list[list[RawJsTsAccessorUse] | None]]: ...
+
+    # What the names of JS/TS calls resolve to, each module's in the order
+    # asked, which is the order its calls are resolved in (`JsTsNameQuery`);
+    # None as above, or for a name whose lookup gave up.
+    def js_ts_resolved_names(
+        self,
+        linked: JsTsLinkedHandle,
+        expression_types: Mapping[tuple[str, int, int], str],
+        asked: Sequence[tuple[str, Sequence[JsTsNameQuery]]],
+    ) -> list[list[RawJsTsResolvedName | None]]: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
     # specifier, require)` resolved against the manifests and tsconfigs

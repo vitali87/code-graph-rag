@@ -143,7 +143,7 @@ const BINDING_WRAPPERS: [&str; 4] = [
     sx::NON_NULL_EXPRESSION,
 ];
 /// Wrappers an object literal sits in (`_OBJECT_LITERAL_WRAPPERS`).
-const OBJECT_WRAPPERS: [&str; 3] = [
+pub(super) const OBJECT_WRAPPERS: [&str; 3] = [
     sx::AS_EXPRESSION,
     sx::SATISFIES_EXPRESSION,
     sx::PARENTHESIZED_EXPRESSION,
@@ -627,7 +627,7 @@ fn js_scope_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> 
 
 /// `scoped_name_parts(start, JS)`: the names of the named scopes from
 /// `start` out, outermost first.
-fn scoped_name_parts<'t>(
+pub(super) fn scoped_name_parts<'t>(
     start: Option<Node<'t>>,
     source: &[u8],
     ancestry: &Ancestry<'t>,
@@ -1007,6 +1007,10 @@ impl<'t> FileWrites<'t> {
             .member_written(identifier, key, mutable, source)
     }
 
+    pub(super) fn is_shadowed_at(&mut self, at: usize, name: &str, source: &[u8]) -> bool {
+        self.members.is_shadowed_at(at, name, source)
+    }
+
     /// `_overridden_later`: a later spread, same key or computed key of
     /// `object` may replace `member`'s value.
     fn overridden_later(&mut self, object: Node<'_>, member: Node<'_>, source: &[u8]) -> bool {
@@ -1053,7 +1057,7 @@ fn object_holder_name<'t>(
 
 /// `object_literal_binding`: the name an object literal holding the
 /// function is bound to.
-fn object_literal_binding<'t>(
+pub(super) fn object_literal_binding<'t>(
     node: Node<'t>,
     source: &[u8],
     writes: &mut FileWrites<'t>,

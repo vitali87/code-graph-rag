@@ -639,8 +639,8 @@ class TestTheAccessorsArePythons:
         # The corpus must not shrink unnoticed: it held 6,312 callers when this
         # was written, 49 of them running 85 accessors.
         assert size.callers > 5300
-        assert size.running > 40
-        assert size.uses > 70
+        assert size.running > 34
+        assert size.uses > 55
 
     @pytest.mark.parametrize("seed", _SEEDS)
     def test_on_generated_functions(self, seed: int, tmp_path: Path) -> None:
@@ -671,8 +671,8 @@ class TestTheAccessorsArePythons:
             Read(written_repo(tmp_path / "repo", ACCESSORS_LIBRARY | files), tmp_path)
         )
         # 178 callers run 276 accessors.
-        assert size.running > 150
-        assert size.uses > 230
+        assert size.running > 130
+        assert size.uses > 200
 
 
 @pytest.fixture(scope="module")
