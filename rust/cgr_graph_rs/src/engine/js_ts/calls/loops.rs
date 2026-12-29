@@ -186,15 +186,10 @@ impl<'t> FileScopes<'_, 't> {
         false
     }
 
-    /// `_js_ts_fn_visible_names`: what a function and all around it bind.
+    /// `_js_ts_fn_visible_names`: what an arrow of no block and all around it
+    /// bind.
     fn names_visible_in(&self, function: Node<'t>) -> NameSet {
         let mut names: NameSet = self.parameter_names(function).into_iter().collect();
-        let body = function
-            .child_by_field_name(sx::FIELD_BODY)
-            .filter(|body| body.kind() == sx::STATEMENT_BLOCK);
-        if let Some(body) = body {
-            names.extend(self.bound(body, false).iter());
-        }
         let mut current = self.parent(function);
         while let Some(here) = current {
             match here.kind() {

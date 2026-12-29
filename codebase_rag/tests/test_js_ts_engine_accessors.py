@@ -247,6 +247,24 @@ CORNERS: dict[str, Corner] = {
             "h.size: a.Box.size",
         ),
     ),
+    "a_var_in_a_block": _corner(
+        "function f(k) {\n"
+        "  var a = new Box(); { var a; a = new Lid(); a.size; } a.size;\n"
+        "  let b = new Box(); { let b; b = new Lid(); b.size; } b.size;\n"
+        "  var c = new Box(); { { var c; c = new Lid(); } c.size; } c.size;\n"
+        "  { var d; d = new Lid(); } d.size;\n"
+        "  { { var e; } e = new Box(); } e.size;\n}\n",
+        (
+            "a.size: a.Lid.size",
+            "a.size: a.Lid.size",
+            "b.size: a.Lid.size",
+            "b.size: a.Box.size",
+            "c.size: a.Lid.size",
+            "c.size: a.Lid.size",
+            "d.size: a.Lid.size",
+            "e.size: a.Box.size",
+        ),
+    ),
     # A part that may not run takes away what it writes, but not where the
     # name written is one it declares itself.
     "a_write_of_a_name_declared_there": _corner(
@@ -304,6 +322,17 @@ CORNERS: dict[str, Corner] = {
                 "d.last: lib.Box.last",
             )
         },
+    ),
+    "a_loop_over_what_a_hidden_name_makes": _corner(
+        "function f(k) {\n"
+        "  { const Box = k; const a = () => [new Box()]; for (const x of a()) x.size; }\n"
+        "  { var Lid = k; const a = () => [new Lid()]; for (const x of a()) x.size; }\n"
+        "  for (const Box of k) { const a = () => [new Box()]; for (const x of a()) x.size; }\n"
+        "  for (let Box = k; k; ) { const a = () => [new Box()]; for (const x of a()) x.size; }\n"
+        "  try { k(); } catch (Box) { const a = () => [new Box()]; for (const x of a()) x.size; }\n"
+        "  const b = (Box) => [new Box()]; for (const x of b()) x.size;\n"
+        "  const c = () => [new Box()]; for (const x of c()) x.size;\n}\n",
+        ("x.size: a.Box.size",),
     ),
     # A variable captured from around a caller holds what the whole of its
     # scope leaves it, one written again nothing.
