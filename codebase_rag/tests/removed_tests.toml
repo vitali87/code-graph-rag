@@ -95084,3 +95084,39 @@ test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheGate::t
 replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheGate::test_a_members_place_is_passed_by_keyword"]
 reason = "The replacement still checks that a member's place is passed by keyword. The engine's rows no longer hold a prototype link's INHERITS, which stage 6 writes with the classes', so there is no prototype site to pass by position."
 pull_request = 4354
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_calls.py::TestTheRunTakesTheEnginesCalls::test_a_declared_string_dispatch_keeps_pythons_pass"
+replaced_by = ["codebase_rag/tests/test_go_engine_calls.py::TestTheRunTakesTheEnginesCalls::test_a_declared_dispatchers_string_names_its_target"]
+reason = "The same repository and the same comparison with Python's graph, renamed: the engine now emits the edge to what a dispatcher's string names, so the run takes its call pass where the old test expected Python's."
+pull_request = 4366
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_where_pythons_call_pass_walks_go_the_run_keeps_pythons_own"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_declared_string_dispatcher_leaves_gos_facts_the_engines"]
+reason = "Checked that a repository with a string dispatcher kept Python's facts on Go, on a build and a sync. No run leaves Go's calls to Python any more; the replacement checks the same repository and edit against Python's graph with the engine's facts."
+pull_request = 4366
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_edited_between_the_two_reads_keeps_pass_2s_rows_until_read_again"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_edited_before_the_engines_read_is_read_again"]
+reason = "With a string dispatcher declared, pass 2 read Go's files beside the engine, and the test edited one between the two reads. Now every run reads each Go file once; the replacement makes the same edits (`_RACES`) around that one read and checks the same: rows of one source, and a next sync equal to Python's graph."
+pull_request = 4366
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_the_engines_definitions_must_be_those_pass_2_wrote"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_the_run_leaves_alone_edited_before_the_engines_read_is_read_again"]
+reason = "Checked that where a file the run left alone was edited in between, and moved a method the engine placed otherwise than pass 2 had, pass 2's rows stayed. Pass 2 places no Go method any more; the replacement edits such a file before the one read and checks that the next sync leaves Python's graph."
+pull_request = 4366
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_whose_node_the_store_refuses_keeps_pythons_rows"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_node_the_store_refuses_is_written_by_the_next_run"]
+reason = "The same refused node, on a sync and a re-ingest. Python held rows of its own for it only beside a string dispatcher, where pass 2 still read Go; now the next run writes the node and the edge of its unchanged caller, which the replacement checks against a run nothing was refused."
+pull_request = 4366
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_what_is_held_names_the_definitions_of_the_files_asked_for"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheGate::test_what_is_held_is_named_by_file"]
+reason = "Checked `GoRowsGate.held_definitions`, which only the comparison with pass 2's Go rows used and which went with it. The replacement checks the sibling that is left, `held_by_file`: the definitions held for each file asked for, and none of another's."
+pull_request = 4366

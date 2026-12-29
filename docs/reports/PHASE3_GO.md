@@ -424,14 +424,8 @@ its annotations' spans (RETURNS, ACCEPTS), each parameter's and field's type
 engine reads them while it extracts the file, and the run puts them in its
 lists where Python queued its own (`go_engine.GoFactsGate`), so the shared
 resolution, which stays Python's, reads the same entries in the same order.
-Where Python's call pass walks Go (a `[[string_calls]]` dispatcher), the run
-keeps Python's own of these. There pass 2 still reads Go, and when the
-engine could not read one of those files, or read other bytes than pass 2
-parsed, edited in between, every Go file keeps pass 2's rows and facts
-instead, since a file's declarations place what other files hang off them,
-and the next run reads them again. Everywhere else pass 2 reads no Go file:
-the engine reads the run's Go files on its pool before pass 2
-(`go_engine.go_read`), each Go file's place in pass 2 registers its module
+Pass 2 reads no Go file: the engine reads the run's Go files on its pool
+before pass 2 (`go_engine.go_read`), each Go file's place in pass 2 registers its module
 and its definitions from that read as pass 2 would, so a file of another
 language walked after it takes the names it takes with Go on Python, and
 the fold at stage 6 takes the same read. That one read is where Go's rows,
@@ -527,6 +521,20 @@ Python, with "each language's dependents" moving with it.
   plan's names and fail the test. A sync compares the names of the files
   it re-parses, so a difference there is the incremental-against-fresh bug
   of section 12. A single-file run and a re-ingest keep Python's naming.
+- **A single file's run** (`cgr index path/to/file.go`) walks its target
+  alone, while what the target's calls and types name is in the files the
+  graph holds. The engine reads those Go files beside the target
+  (`GraphUpdater._go_engine_walk`), and no other of the disk's, for whose
+  definitions no node stands yet, and the run writes the target's rows. A
+  target that is no Go file reads none. A file beside it that has changed
+  since the graph took it is told from the committed hashes, as on a sync:
+  the target is written and marked, and the next sync reads both again.
+- **`[[string_calls]]` dispatchers** (`.cgr.toml`) name the routine they
+  call in a string, of any language. The run hands the engine's call pass
+  the declared dispatchers and what each simple name of the registry finds
+  (`go_engine.string_call_names`), and the engine reads the string as
+  `parsers/string_call.py` does (`engine/string_calls.rs`) and emits the
+  CALLS edge at the call's place in the stream.
 
 ## 5. What the I/O group reads from Go until phase 5
 

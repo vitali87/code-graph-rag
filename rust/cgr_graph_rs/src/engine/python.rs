@@ -60,6 +60,7 @@ use super::js_ts::{
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
 use super::state::{self, json, Entries};
+use super::string_calls::{self, Callable, StringCalls};
 use super::structure;
 use crate::trees::python::{interface_rules_of, rules_from};
 use crate::trees::{describe, Described};
@@ -1084,6 +1085,14 @@ impl PyEngine {
         PyBytes::new(py, &js_ts_component::component_source(source, suffix))
     }
 
+    /// The routine a dispatcher's argument, written `written`, names
+    /// (`engine::string_calls`), for a test to hold to Python's
+    /// `literal_target`.
+    #[staticmethod]
+    fn string_call_target(written: &str) -> Option<String> {
+        string_calls::literal_target(written)
+    }
+
     /// Python's constants module resolution holds a copy of, each `(name in
     /// codebase_rag/constants, its values)`, a set's sorted
     /// (`engine::js_ts::resolve::names`).
@@ -1451,10 +1460,13 @@ impl PyEngine {
     /// `(kind, start byte, end byte, qn, label, class context, [(name,
     /// type), ...], ([slot, ...], variadic), [((line, col, name), (label,
     /// qn) or None, verdict), ...])`; without it, nothing.
+    /// `strings` are the dispatchers the repository declares, each `(name,
+    /// argument)`, and what each simple name finds, `(name, [(qualified name,
+    /// is a method), ...])` (`engine::string_calls`); none without it.
     /// The interpreter lock is released meanwhile. Raises `RuntimeError`
     /// before `go_link` has run on the index.
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-    #[pyo3(signature = (index, paths, calls, externals, checked, io = false))]
+    #[pyo3(signature = (index, paths, calls, externals, checked, io = false, strings = None))]
     fn go_calls<'py>(
         &self,
         py: Python<'py>,
@@ -1464,6 +1476,7 @@ impl PyEngine {
         externals: Vec<(String, usize, usize, String)>,
         checked: Vec<String>,
         io: bool,
+        strings: Option<RawStringCalls>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let linked = index
             .linked
@@ -1486,6 +1499,7 @@ impl PyEngine {
             externals: externals.into_iter().collect(),
         };
         let checked: BTreeSet<String> = checked.into_iter().collect();
+        let strings = strings.map(string_calls_of).unwrap_or_default();
         let found = py.detach(|| {
             let inputs = calls::CallInputs {
                 index: &index.index,
@@ -1496,6 +1510,7 @@ impl PyEngine {
                 others: &linked.others,
                 facts: &facts,
                 checked_files: &checked,
+                strings: &strings,
                 io,
             };
             self.engine.go_calls(&inputs, &paths)
@@ -1993,6 +2008,25 @@ struct Linked {
 /// rules or for other rows or members than the fold asks for.
 const GO_READ_NOT_COVERED: &str =
     "go_index was handed a read of another root, or one read with other rules or for other rows or members";
+
+/// The dispatchers and the names `go_calls` takes for them.
+type RawStringCalls = (Vec<(String, usize)>, Vec<(String, Vec<(String, bool)>)>);
+
+fn string_calls_of((specs, named): RawStringCalls) -> StringCalls {
+    StringCalls::new(
+        specs,
+        named.into_iter().map(|(name, found)| {
+            let found = found
+                .into_iter()
+                .map(|(qualified_name, is_method)| Callable {
+                    qualified_name,
+                    is_method,
+                })
+                .collect();
+            (name, found)
+        }),
+    )
+}
 
 /// What `go_calls` says when stage 6 has not run on the index.
 const GO_CALLS_BEFORE_LINK: &str = "go_calls needs the link go_link runs on the index first";

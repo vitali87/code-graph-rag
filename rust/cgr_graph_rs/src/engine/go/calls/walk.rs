@@ -1483,6 +1483,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             self.argument_references(caller, label, call);
             return;
         };
+        self.string_call(caller, label, call, &call_name);
         let locals = self.overlay_span_binding(caller, &call_name, call);
         let callee = self.go_callee(caller, call, &call_name, locals.as_ref());
         if instantiated_callee(call).is_some()
@@ -1507,6 +1508,34 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 self.set_site(call);
                 self.resolved_call(caller, label, call, &call_name, callee);
             }
+        }
+    }
+
+    /// `_emit_string_call_edges`: the edges to what a declared dispatcher's
+    /// string names, beside the dispatcher's own.
+    fn string_call(
+        &mut self,
+        caller: &Caller<'_>,
+        label: Option<Label>,
+        call: Node<'_>,
+        name: &str,
+    ) {
+        let strings = self.view().strings;
+        if strings.is_empty() {
+            return;
+        }
+        for target in strings.targets(call, name, self.source) {
+            self.set_site(call);
+            let label_of = if target.is_method {
+                Label::Method
+            } else {
+                Label::Function
+            };
+            self.emit(
+                self.spec(caller, label),
+                CALLS,
+                (label_of, &target.qualified_name),
+            );
         }
     }
 

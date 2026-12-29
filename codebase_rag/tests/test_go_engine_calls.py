@@ -624,12 +624,11 @@ class TestTheRunTakesTheEnginesCalls:
         (found,) = called.of(rust)
         assert all(file.callers for file in found.files)
 
-    def test_a_declared_string_dispatch_keeps_pythons_pass(
+    def test_a_declared_dispatchers_string_names_its_target(
         self, tmp_path: Path, called: Calls
     ) -> None:
-        # Python's pass adds an edge to what a declared dispatcher names in a
-        # string beside the edge to the dispatcher; the engine has no such
-        # edge, so such a run walks Go's calls in Python (PR #3950 review).
+        # The edge to what the string names stands beside the edge to the
+        # dispatcher, whatever language the routine is in.
         repo = _write(tmp_path / "repo", STRING_DISPATCH)
 
         python, rust = _both(repo, tmp_path)
@@ -641,7 +640,7 @@ class TestTheRunTakesTheEnginesCalls:
                 for line in python.graph
             )
         _assert_same(python, rust)
-        assert called.of(rust) == []
+        assert len(called.of(rust)) == 1
 
     def test_a_file_it_cannot_read_again_is_marked_for_the_next_sync(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls

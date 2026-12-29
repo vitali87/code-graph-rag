@@ -67,8 +67,7 @@ for Go, for the registries and tables it records, so the run's sink holds back
 what it writes for a Go file and its receiver methods (`GoRowsGate`) and lets
 through, once the engine's rows are written, all but what those replace; a run
 that stops before then writes Python's own. The I/O group's walks still read
-Go's trees in Python. Only with a `[[string_calls]]` dispatcher declared does
-Python's call pass walk Go too, and read Go's tables back on a sync.
+Go's trees in Python.
 
 Then the engine supplies the rest of what pass 2 and stage 6 hand on for a Go
 file (`go_definition_facts`): each function's and method's type facts with
@@ -81,9 +80,7 @@ passes after stage 6 read (`emit_type_edges`, `emit_of_type_edges`,
 `flush_deferred_import_edges`), which stay Python's: while pass 2 still runs
 for Go, `GoFactsGate` takes out of the run's lists what it queues for a Go file
 and its receiver methods, and puts the engine's in its place, so each list
-holds the same entries in the same order as with Go on Python. Where Python's
-call pass walks Go, the run keeps Python's own of these. With no preview nothing
-here runs.
+holds the same entries in the same order as with Go on Python.
 
 Then pass 2 stops reading Go wherever the engine's facts are the run's: the
 engine reads the run's Go files on its pool before pass 2 (`go_read`), and
@@ -97,12 +94,18 @@ definitions besides the registry (`hand_back_records`). The gates keep each
 file's place in the run's lists and stream, which hold nothing of Python's
 for Go then. With one read, its rows agree with its index, link and calls,
 and are written whatever the bytes the run's own read hashed: a file read
-apart from those is read again by the next run. Pass 2 still reads Go where
-Python's call pass walks it, and on a single file's run.
+apart from those is read again by the next run.
+
+A single file's run reads its target and the Go files the graph holds, as what
+its calls and types name is in those (`GraphUpdater._go_engine_walk`), and
+writes the target's rows. A `[[string_calls]]` dispatcher's strings are the
+engine's to read too (`string_call_names`), so no run of Go on Rust leaves any
+of its passes to Python.
 """
 
 from __future__ import annotations
 
+import sys
 from collections.abc import (
     Callable,
     Collection,
@@ -150,6 +153,7 @@ from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.import_processor import ImportProcessor
 from .parsers.native_trees import rules as tree_rules
 from .parsers.parameter_nodes import PendingParameterType
+from .parsers.string_call import StringCallSpec
 from .services import FilteringIngestor, IngestorProtocol
 from .types_defs import (
     AnnotationSpan,
@@ -972,14 +976,6 @@ def _written_nodes(
     )
 
 
-def engine_definitions(
-    found: Sequence[GoDefinitionRows],
-) -> frozenset[tuple[str, str]]:
-    """Each Module and definition the engine's rows of `found` write,
-    `(label, qualified name)`."""
-    return _written_nodes(found, cs.GO_ENGINE_DEFINITION_LABELS)
-
-
 def defined_simple_names(found: Iterable[GoDefinitionRows]) -> set[str]:
     """The name each definition the engine's rows of `found` write is found
     by, as a caller records one it could not resolve: its qualified name's
@@ -1319,32 +1315,6 @@ class GoRowsGate(FilteringIngestor):
             return
         self._batches = [batch for batch in self._batches if batch.path not in files]
 
-    def held_definitions(
-        self,
-        files: Collection[str],
-        labels: Collection[str] | None = None,
-    ) -> frozenset[tuple[str, str]]:
-        """Each definition and Module what is held writes for the files of
-        `files` (by their path from the root), or each node of the other
-        `labels` (their parameters and fields), `(label, qualified name)`:
-        in their own pass 2's rows, and the receiver methods' rows of
-        theirs."""
-        if labels is None:
-            labels = self.DEFINITION_LABELS
-        found: set[tuple[str, str]] = set()
-        for batch in self._batches:
-            for row in batch.rows:
-                if not (isinstance(row, _HeldNode) and row.label in labels):
-                    continue
-                path = batch.path
-                if path is None:
-                    path = row.properties.get(cs.KEY_PATH)
-                if path in files:
-                    found.add(
-                        (row.label, str(row.properties.get(cs.KEY_QUALIFIED_NAME)))
-                    )
-        return frozenset(found)
-
     def held_by_file(
         self, files: Collection[str], labels: Collection[str] | None = None
     ) -> dict[str, frozenset[tuple[str, str]]]:
@@ -1529,16 +1499,61 @@ def _caller(path: str, raw: RawGoCaller) -> GoCaller:
     )
 
 
+class StringCallNames(NamedTuple):
+    """The dispatchers a repository's `.cgr.toml` declares, and what each
+    simple name of the run's registry finds, by the name: its functions and
+    methods, each with whether it is a method."""
+
+    specs: Sequence[tuple[str, int]]
+    named: Sequence[tuple[str, Sequence[tuple[str, bool]]]]
+
+
+def string_call_names(
+    specs: Iterable[StringCallSpec],
+    registry: FunctionRegistryTrie,
+    simple_names: Mapping[str, Collection[str]],
+) -> StringCallNames | None:
+    """What the engine's call pass reads to find the routine a declared
+    dispatcher's string names, of any language; None with none declared, as
+    no string names one then. A name that finds no function or method is
+    there with none: it answers for itself, whatever longer names end in it
+    (`FunctionRegistryTrie.find_ending_with`)."""
+    # No call has the argument a number past the engine's range names.
+    declared = [(spec.callee, min(spec.arg_index, sys.maxsize)) for spec in specs]
+    if not declared:
+        return None
+    callables = (NodeType.FUNCTION, NodeType.METHOD)
+    return StringCallNames(
+        declared,
+        [
+            (
+                name,
+                [
+                    (qn, label == NodeType.METHOD)
+                    for qn in found
+                    if (label := registry.get(qn)) in callables
+                ],
+            )
+            for name, found in simple_names.items()
+        ],
+    )
+
+
 def go_calls(
-    held: GoIndexHandle, paths: Sequence[str], facts: GoCallFacts, io: bool = False
+    held: GoIndexHandle,
+    paths: Sequence[str],
+    facts: GoCallFacts,
+    io: bool = False,
+    strings: StringCallNames | None = None,
 ) -> GoCallParts:
     """The engine's call pass over the index it read and linked for a run
     (`held`), at stage 7: `paths` are the run's Go files from the root, in
     walk order, and `facts` the type checker's. The engine reads each file
     again; those it no longer can come back in `unreadable`. With `io`, each
     file's callers as the I/O group's walks read them
-    (docs/reports/PHASE3_GO.md, section 5). Raises `RuntimeError` when the
-    extension holds no Go call pass."""
+    (docs/reports/PHASE3_GO.md, section 5). `strings` are the dispatchers
+    whose strings name what they call (`string_call_names`). Raises
+    `RuntimeError` when the extension holds no Go call pass."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
@@ -1552,6 +1567,7 @@ def go_calls(
         sorted(facts.external_sites),
         sorted(facts.checked_files),
         io,
+        strings=strings,
     )
     return GoCallParts(
         files=[

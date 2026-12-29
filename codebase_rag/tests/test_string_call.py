@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import random
 from collections import defaultdict
 from pathlib import Path
 
 import pytest
+from cgr_graph_rs import Engine
 
 from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.parsers.string_call import (
     StringCallSpec,
+    literal_target,
     load_string_call_specs,
     string_call_target,
 )
@@ -145,3 +148,31 @@ def test_qualified_and_unqualified_registry_lookup() -> None:
         "proj.db.app.usp_invoice_list",
         "proj.db.audit.usp_invoice_list",
     ]
+
+
+# What a literal is made of, weighted to what the reading turns on: quotes,
+# escapes whole and cut short, a JDBC expression's parts, the spaces Python
+# strips and the characters that fold or are encoded.
+_PIECES = [
+    *"'\"`\\uUxN{}()?=. \n\t\x1c\x85\xa0aB0%$",
+    *("5f", "137", "d800", "110000", "0000005f", "é", "中", "😀", "İ", "Σ"),
+    *("\u2024", "\u2025", "${", "%s", "call", "CALL", "u{5f}", "\\u005f"),
+    *("{call usp(?)}", "{? = call f}", '"App"."My.Fn"'),
+]
+
+
+@pytest.mark.filterwarnings("ignore:.*invalid (octal )?escape sequence")
+def test_the_engine_reads_a_literal_as_python_does() -> None:
+    rng = random.Random(3629)
+    named = 0
+    for _ in range(40_000):
+        quote = rng.choice("'\"`")
+        body = "".join(rng.choice(_PIECES) for _ in range(rng.randrange(9)))
+        written = quote + body + (quote if rng.random() < 0.95 else "")
+        expected = literal_target(written)
+        if expected is not None and any("\ud800" <= c <= "\udfff" for c in expected):
+            # Half of a surrogate pair is in no routine's name.
+            expected = None
+        assert Engine.string_call_target(written) == expected, repr(written)
+        named += expected is not None
+    assert named > 10_000

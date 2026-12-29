@@ -222,7 +222,7 @@ _NOTEBOOK_GO = "package m\n\nfunc Plot() int { return 1 }\n"
 _NOTEBOOK_GO_EDITED = {"analysis.ipynb.go": _NOTEBOOK_GO + "\n// edited\n"}
 
 # A dispatcher `.cgr.toml` declares; no corner calls it, so it changes no
-# edge, only which pass walks Go's calls.
+# edge.
 _STRING_CALLS = '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n'
 
 _HOOKS = {
@@ -829,7 +829,7 @@ def _out_of_reach_at_stage_6(
         reparsed: Collection[str],
         committed: Mapping[str, str],
     ) -> None:
-        if taken or not updater._go_facts_on_the_engine():
+        if taken or not updater._go_on_the_engine():
             real(updater, walked, reparsed, committed)
             return
         taken.append(path)
@@ -2069,17 +2069,14 @@ class TestNothingOfGoIsReadBack:
 
         assert [name for updater, name in made if updater is rust.held] == []
 
-    @pytest.mark.parametrize("declared", [False, True], ids=["none", "string_calls"])
     def test_whether_to_read_back_builds_no_call_processor(
-        self, declared: bool, tmp_path: Path
+        self, tmp_path: Path
     ) -> None:
-        # The answer turns on a declared string dispatcher, which the call
-        # processor reads, but a sync clears a changed file's state before
-        # the definition pass, and a processor built there snapshots
-        # half-built state (test_callable_flow_reingest.py).
+        # A sync clears a changed file's state before the definition pass,
+        # and a processor built there snapshots half-built state
+        # (test_callable_flow_reingest.py).
         files, _edit = SYNC_CORNERS["deleted_file"]
-        extra = {STRING_CALL_CONFIG: _STRING_CALLS} if declared else {}
-        repo = _repo(tmp_path / "repo", {**files, **extra})
+        repo = _repo(tmp_path / "repo", {**files, STRING_CALL_CONFIG: _STRING_CALLS})
         parsers, queries = load_parsers()
         with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
             updater = GraphUpdater(
@@ -2096,8 +2093,7 @@ class TestNothingOfGoIsReadBack:
             updater.remove_file_from_state(repo / "p" / "m.go")
 
             assert updater.factory._call_processor is None
-            assert updater._go_read_back() is declared
-            assert updater.factory._call_processor is None
+            assert not updater._go_read_back()
 
 
 @pytest.mark.usefixtures("go_previewed")
@@ -2199,9 +2195,8 @@ class TestGosSyncFixesOnTheEngine:
     def test_with_a_string_dispatcher_declared(
         self, corner: str, tmp_path: Path, called: Calls
     ) -> None:
-        # Python's call pass walks Go then, for the edges to what a string
-        # names (PR #3950 review), so it reads Go's tables back as it does
-        # on Python.
+        # The engine reads what a string names too, so a declared dispatcher
+        # takes nothing of the sync back to Python's call pass.
         files, edit = SYNC_CORNERS[corner]
         repo = _repo(tmp_path / "repo", {**files, STRING_CALL_CONFIG: _STRING_CALLS})
         python, rust = _synced(repo, tmp_path)
@@ -2211,7 +2206,7 @@ class TestGosSyncFixesOnTheEngine:
         rust.run()
 
         assert rust.held is not None
-        assert called.of(rust.held) == []
+        assert len(called.of(rust.held)) == 1
         _assert_engines_agree(python, rust)
         _assert_fresh(rust, tmp_path / "fresh")
 

@@ -387,7 +387,7 @@ phase 5's, the edit tools are phase 7's, and so are the analyses
 | What the I/O group imports from `parsers/py/`: `under_type_checking` and `case_always_matches` (`flow_access/processor.py`) | Moved into `flow_access/` | Phase 5 |
 | What the shared passes import from `parsers/py/`: `local_names`, `names_bound_within` (`interface_fingerprint.py`); `names_bound_more_than_once`, `own_scope_names` (`type_inference.py`) | Moved beside the fingerprint and the type inference, and kept while other languages' passes call them. Section 8 measures them: 610 lines of `parsers/py/` run for Go or JS/TS files | The last language that calls them |
 | What the edit tools and analyses import: `overload_stub_names` (`editing/rename.py`), `_overload_stubs` (`editing/crud_shared.py`), `sole_bound_call` (`structural_delta.py`, 32 lines) | The first two through the extension, from the Rust port; `sole_bound_call` moved into `structural_delta.py` | Phase 7 |
-| `[[string_calls]]` dispatchers on Python files (`string_call.py`) | As for Go (`_python_walks_go_calls`): Python's call pass keeps walking Python files when a repository declares one, for those edges only | Phase 5 |
+| `[[string_calls]]` dispatchers on Python files (`string_call.py`) | As for Go: the engine's call pass reads the dispatchers' strings (`engine/string_calls.rs`, `go_engine.string_call_names`) and emits their edges | Phase 4, with the calls |
 | `pyproject.toml`, `setup.py` and the requirements files as dependency manifests (the `manifest` route) | Unchanged | Phase 5, with the other manifests |
 | `editing/pyi_stubs.py`, the Python edit tools, `unresolved_references.py`'s own Python readers | Unchanged: they parse with py-tree-sitter and read the graph | Phase 7 |
 

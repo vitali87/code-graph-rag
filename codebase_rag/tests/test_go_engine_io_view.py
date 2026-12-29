@@ -546,6 +546,7 @@ class TestTheRunReadsGoFromTheEngine:
             paths: Sequence[str],
             facts: go_engine.GoCallFacts,
             io: bool = False,
+            strings: go_engine.StringCallNames | None = None,
         ) -> GoCallParts:
             found = real(held, paths, facts, io)
             if dropped:
