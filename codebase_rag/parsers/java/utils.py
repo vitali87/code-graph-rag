@@ -72,14 +72,14 @@ def package_member_key(package: str, name: str) -> str:
     return f"{package}{cs.SEPARATOR_DOT}{name}"
 
 
-def _extract_superclass(class_node: ASTNode) -> str | None:
+def extract_superclass(class_node: ASTNode) -> str | None:
     superclass_node = class_node.child_by_field_name(cs.TS_FIELD_SUPERCLASS)
     if not superclass_node:
         return None
-    return _extract_type_identifier_name(superclass_node)
+    return extract_type_identifier_name(superclass_node)
 
 
-def _extract_type_identifier_name(node: ASTNode) -> str | None:
+def extract_type_identifier_name(node: ASTNode) -> str | None:
     match node.type:
         case cs.TS_TYPE_IDENTIFIER:
             return safe_decode_text(node)
@@ -103,7 +103,7 @@ def _extract_type_identifier_name(node: ASTNode) -> str | None:
             # `extends X` exposes a `superclass` wrapper node, not the type itself;
             # descend to reach the type_identifier/generic_type.
             for child in node.children:
-                if name := _extract_type_identifier_name(child):
+                if name := extract_type_identifier_name(child):
                     return name
             return None
 
@@ -231,7 +231,7 @@ def extract_class_info(class_node: ASTNode) -> JavaClassInfo:
     return JavaClassInfo(
         name=name,
         type=class_node.type.replace("_declaration", ""),
-        superclass=_extract_superclass(class_node),
+        superclass=extract_superclass(class_node),
         interfaces=_extract_interfaces(class_node),
         modifiers=_extract_class_modifiers(class_node),
         type_parameters=_extract_type_parameters(class_node),

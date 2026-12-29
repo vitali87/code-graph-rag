@@ -1,0 +1,225 @@
+"""A nested Java class's inherited methods are found where its header says (#4358)."""
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.tests.conftest import create_and_run_updater, get_relationships
+
+_PROJECT = "nested_inheritance"
+_BASE_RUN = "m.Base.Base.run()"
+_OTHER_RUN = "m.Other.Other.run()"
+_GREET = "m.Greeter.Greeter.greet()"
+_FILES = {
+    "m/Base.java": """package m;
+public class Base { public String run() { return "Base"; } }
+""",
+    "m/Other.java": """package m;
+public class Other { public String run() { return "Other"; } }
+""",
+    "m/Greeter.java": """package m;
+public interface Greeter { default String greet() { return "Greeter"; } }
+""",
+    "u/Use.java": """package u;
+import m.Base;
+import m.Greeter;
+public class Use {
+    static String run() { return "Use"; }
+    static String greet() { return "Use"; }
+    static class Nested extends Base implements Greeter {
+        String bare() { return run(); }
+        String self() { return this.run(); }
+        String bareDefault() { return greet(); }
+        String selfDefault() { return this.greet(); }
+        static class Deep extends Base {
+            String deepBare() { return run(); }
+            String deepSelf() { return this.run(); }
+        }
+    }
+    static class Own extends Base {
+        public String run() { return "Own"; }
+        String ownBare() { return run(); }
+        String ownSelf() { return this.run(); }
+    }
+    static class Plain {
+        String plainBare() { return run(); }
+    }
+    static String outside(Nested n) { return n.run(); }
+    static String outsideDefault(Nested n) { return n.greet(); }
+    static String outsideDeep(Nested.Deep d) { return d.run(); }
+    static String outsideOwn(Own o) { return o.run(); }
+}
+class Top extends Base implements Greeter {
+    String topBare() { return run(); }
+    String topSelf() { return this.run(); }
+    String topDefault() { return greet(); }
+}
+""",
+    "u/Twins.java": """package u;
+import m.Base;
+import m.Other;
+public class Twins {
+    static class A {
+        static class Node extends Base {
+            String aBare() { return run(); }
+            String aSelf() { return this.run(); }
+        }
+        static String aOutside(Node n) { return n.run(); }
+    }
+    static class B {
+        static class Node extends Other {
+            String bBare() { return run(); }
+            String bSelf() { return this.run(); }
+        }
+        static String bOutside(Node n) { return n.run(); }
+    }
+}
+""",
+    "u/Siblings.java": """package u;
+public class Siblings {
+    static class Left {
+        static class Base { String run() { return "Left"; } }
+        static class Leaf extends Base { String leftLeaf() { return this.run(); } }
+    }
+    static class Right {
+        static class Base { String run() { return "Right"; } }
+        static class Leaf extends Base { String rightLeaf() { return this.run(); } }
+    }
+}
+""",
+    "u/Locals.java": """package u;
+import m.Base;
+import m.Other;
+public class Locals {
+    void blocks(boolean flag) {
+        if (flag) {
+            class Local extends Base { String firstLocal() { return this.run(); } }
+        } else {
+            class Local extends Other { String secondLocal() { return this.run(); } }
+        }
+    }
+}
+""",
+    "u/Api.java": """package u;
+public interface Api {
+    String header();
+    interface Base<T extends Base<T>> { String header(); }
+    interface Request extends Base<Request> { }
+}
+""",
+    # jsoup's HttpConnection: the superclass is written through its outer
+    # class, beside an interface nested in a type that declares `header` too.
+    "u/Impl.java": """package u;
+public class Impl {
+    static abstract class Base<T extends Api.Base<T>> implements Api.Base<T> {
+        public String header() { return "Impl.Base"; }
+    }
+    static class Request extends Impl.Base<Api.Request> implements Api.Request { }
+    static String scoped(Impl.Request req) { return req.header(); }
+}
+""",
+    "u/Arguments.java": """package u;
+import m.Base;
+public class Arguments {
+    static class Item implements Comparable<Base> {
+        public int compareTo(Base other) { return 0; }
+    }
+    static Object typeArgument(Item item) { return item.run(); }
+}
+""",
+}
+
+
+@pytest.fixture(scope="module")
+def calls(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, str]]:
+    root: Path = tmp_path_factory.mktemp("java") / _PROJECT
+    for name, source in _FILES.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    mock = MagicMock()
+    create_and_run_updater(root, mock, skip_if_missing="java")
+    targets: dict[str, dict[str, str]] = {}
+    for call in get_relationships(mock, cs.RelationshipType.CALLS):
+        caller = str(call.args[0][2]).split("(", 1)[0].rsplit(".", 1)[-1]
+        callee = str(call.args[2][2]).removeprefix(f"{_PROJECT}.")
+        resolution = (call.kwargs.get("properties") or {}).get(cs.KEY_RESOLUTION)
+        targets.setdefault(caller, {})[callee] = str(resolution)
+    return targets
+
+
+@pytest.mark.parametrize(
+    ("caller", "callee"),
+    [
+        ("bare", _BASE_RUN),
+        ("self", _BASE_RUN),
+        ("outside", _BASE_RUN),
+        ("bareDefault", _GREET),
+        ("selfDefault", _GREET),
+        ("outsideDefault", _GREET),
+        ("deepBare", _BASE_RUN),
+        ("deepSelf", _BASE_RUN),
+        ("outsideDeep", _BASE_RUN),
+    ],
+)
+def test_nested_class_inherits(
+    calls: dict[str, dict[str, str]], caller: str, callee: str
+) -> None:
+    assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
+
+
+@pytest.mark.parametrize(
+    ("caller", "callee"),
+    [
+        ("aBare", _BASE_RUN),
+        ("aSelf", _BASE_RUN),
+        ("aOutside", _BASE_RUN),
+        ("bBare", _OTHER_RUN),
+        ("bSelf", _OTHER_RUN),
+        ("bOutside", _OTHER_RUN),
+        ("firstLocal", _BASE_RUN),
+        ("secondLocal", _OTHER_RUN),
+    ],
+)
+def test_same_named_classes_keep_their_own_superclass(
+    calls: dict[str, dict[str, str]], caller: str, callee: str
+) -> None:
+    assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
+
+
+@pytest.mark.parametrize(
+    ("caller", "callee"),
+    [
+        ("leftLeaf", "u.Siblings.Siblings.Left.Base.run()"),
+        ("rightLeaf", "u.Siblings.Siblings.Right.Base.run()"),
+        ("scoped", "u.Impl.Impl.Base.header()"),
+    ],
+)
+def test_supertype_is_read_where_it_is_written(
+    calls: dict[str, dict[str, str]], caller: str, callee: str
+) -> None:
+    assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
+
+
+def test_type_argument_is_no_supertype(calls: dict[str, dict[str, str]]) -> None:
+    assert "typeArgument" not in calls
+
+
+@pytest.mark.parametrize(
+    ("caller", "callee"),
+    [
+        ("ownBare", "u.Use.Use.Own.run()"),
+        ("ownSelf", "u.Use.Use.Own.run()"),
+        ("outsideOwn", "u.Use.Use.Own.run()"),
+        ("plainBare", "u.Use.Use.run()"),
+        ("topBare", _BASE_RUN),
+        ("topSelf", _BASE_RUN),
+        ("topDefault", _GREET),
+    ],
+)
+def test_own_outer_and_top_level_calls_stay(
+    calls: dict[str, dict[str, str]], caller: str, callee: str
+) -> None:
+    assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
