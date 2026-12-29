@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.types_defs import PropertyDict, PropertyValue, ResultRow
@@ -291,3 +293,43 @@ def test_destructuring_reads_do_not_shadow(tmp_path: Path) -> None:
     assert "p.content-type.ContentType.parameters" in _send_targets(
         _run(tmp_path, "destr", {"content-type.js": src, "reply.js": REPLY})
     )
+
+
+FACTORY = """class Widget {
+  render() { return 1 }
+}
+class Shop {
+  render() { return 2 }
+  static make() { const made = new Widget(); return made }
+  static direct() { return new Widget() }
+  static self() { return this }
+}
+"""
+
+SEND = """function send() {
+  const made = Shop.make()
+  return made.render()
+}
+function sendDirect() {
+  const direct = Shop.direct()
+  return direct.render()
+}
+function sendSelf() {
+  const own = Shop.self()
+  return own.render()
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", [".js", ".ts", ".tsx"])
+def test_unannotated_factory_types_its_local_in_every_grammar(
+    tmp_path: Path, suffix: str
+) -> None:
+    # The returns were searched with the JavaScript grammar's query, whose
+    # node ids name other nodes in TypeScript's and TSX's trees, so a
+    # TypeScript factory with no return annotation typed nothing.
+    cap = _run(tmp_path, "grammar", {f"shop{suffix}": FACTORY + SEND})
+    calls = {(str(frm), str(to)) for frm, rel, to in cap.rels if rel == "CALLS"}
+    assert ("p.shop.send", "p.shop.Widget.render") in calls
+    assert ("p.shop.sendDirect", "p.shop.Widget.render") in calls
+    assert ("p.shop.sendSelf", "p.shop.Shop.render") in calls
