@@ -868,9 +868,12 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if not element:
             return None
         name = reduce_optional_annotation(element)
+        # An element already resolved carries its folders' names, and `my-shop`
+        # is no identifier; the class being indexed says it is a name (#4360).
         return (
             name
-            if all(part.isidentifier() for part in name.split(cs.SEPARATOR_DOT))
+            if name in self.function_registry
+            or all(part.isidentifier() for part in name.split(cs.SEPARATOR_DOT))
             else None
         )
 

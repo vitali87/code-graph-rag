@@ -272,3 +272,35 @@ class Loops {
     assert [dst.rpartition(".")[2] for line, dst, _ in calls if line == 16] == [
         "use(int[])"
     ]
+
+
+@pytest.mark.parametrize(
+    ("project", "folder"),
+    [("shop", "lib"), ("my-shop", "lib"), ("3shop", "lib"), ("shop", "my-lib")],
+)
+def test_python_element_types_do_not_depend_on_the_folder_name(
+    tmp_path: Path, project: str, folder: str
+) -> None:
+    # The element of `self.items` is stored as a qualified name, which starts
+    # with the folders' names, and those need not be Python identifiers (#4360).
+    root = tmp_path / project
+    _write(
+        root,
+        f"{folder}/loops.py",
+        """class Widget:
+    def render(self): pass
+class Other:
+    def render(self): pass
+class Page:
+    def __init__(self):
+        self.items: list[Widget] = [Widget()]
+    def run(self):
+        for w in self.items:
+            w.render()
+        [w.render() for w in self.items]
+        for _, w in enumerate(self.items):
+            w.render()
+        next(iter(self.items)).render()
+""",
+    )
+    assert _renders(root) == {(n, "Widget", "exact") for n in (10, 11, 13, 14)}
