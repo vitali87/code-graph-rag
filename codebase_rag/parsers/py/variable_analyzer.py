@@ -502,6 +502,7 @@ else:
     _VarBase = object
 
 
+_DOTTED_NAME = re.compile(r"\w+(?:\.\w+)+")
 _UNION_WRAPPER_RE = re.compile(r"^(?:[\w.]+\.)?(?:Union|Optional)\[(.+)\]$")
 
 
@@ -710,6 +711,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
             self._process_parameter(param, local_var_types)
         self._apply_parameter_bounds(caller_node, module_qn, local_var_types)
         self._qualify_rebound_annotations(caller_node, module_qn, local_var_types)
+        self._qualify_dotted_annotations(caller_node, module_qn, local_var_types)
         # An untyped parameter's name guess comes from the one list the call
         # resolver labels heuristic, so no guess binds a call exactly (#2608).
         guessed = self.name_typed_parameters(caller_node, module_qn)
@@ -720,6 +722,35 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 param=param_name,
                 type=class_name,
             )
+
+    def _qualify_dotted_annotations(
+        self, caller_node: ASTNode, module_qn: str, local_var_types: dict[str, str]
+    ) -> None:
+        """Store a first-party class a parameter's dotted annotation names by
+        its qn. `x: shapes.Square` under `import shapes` was kept as written,
+        which names no registry entry, so a call on `x` fell to the bare-name
+        fallback and bound to the first class with such a method (#4359). A
+        head the def binds itself is a local, not the import, and keeps the
+        text as written."""
+        shadowed: frozenset[str] | None = None
+        for name, annotation in local_var_types.items():
+            if not _DOTTED_NAME.fullmatch(annotation):
+                continue
+            head = annotation.partition(cs.SEPARATOR_DOT)[0]
+            if head in local_var_types or not (
+                class_qn := resolve_dotted_class(
+                    annotation,
+                    module_qn,
+                    self.import_processor,
+                    self.function_registry,
+                    self.own_class_rebinds_import(module_qn, head, caller_node),
+                )
+            ):
+                continue
+            if shadowed is None:
+                shadowed = self.shadowed_import_names(caller_node, module_qn)
+            if head not in shadowed:
+                local_var_types[name] = class_qn
 
     def _process_parameter(
         self, param: ASTNode, local_var_types: dict[str, str]
