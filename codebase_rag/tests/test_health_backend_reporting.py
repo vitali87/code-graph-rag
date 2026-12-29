@@ -230,3 +230,40 @@ def test_probe_query_roundtrip_and_neo4j_laziness(
             cursor.execute("RETURN 1")
     finally:
         driver.close()
+
+
+def test_check_memgraph_connection_closes_cursor_before_single_conn_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    class TrackingCursor(FakeCursor):
+        def close(self) -> None:
+            events.append("cursor.close")
+
+    class TrackingConn(FakeConn):
+        def cursor(self) -> TrackingCursor:
+            return TrackingCursor()
+
+        def close(self) -> None:
+            self.closed = True
+            events.append("conn.close")
+
+    monkeypatch.setattr(health_checker.settings, "GRAPH_BACKEND", DIALECT_MEMGRAPH)
+    monkeypatch.setattr(
+        health_checker.MemgraphIngestor,
+        "_create_connection",
+        lambda self: TrackingConn(),
+    )
+    monkeypatch.setattr(
+        health_checker.MemgraphIngestor,
+        "close_driver",
+        lambda self: events.append("driver.close"),
+    )
+
+    result = HealthChecker().check_memgraph_connection()
+
+    assert result.passed is True
+    # Probe cursor and version-check cursor must both close before conn.close,
+    # and conn.close must run exactly once (via _backend_connection.__exit__).
+    assert events == ["cursor.close", "cursor.close", "conn.close", "driver.close"]
