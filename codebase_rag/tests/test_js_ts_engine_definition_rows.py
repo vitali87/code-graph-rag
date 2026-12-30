@@ -525,10 +525,14 @@ class TestTheRunWritesTheEnginesRows:
         written: Written,
     ) -> None:
         # The rows read none of the bases stage 6 names: a sync or re-ingest
-        # asks the fold for no project index, so an unchanged file's bases
-        # are not walked through every barrel again, where Python's stage 6
-        # names only a re-parsed file's. A full build asks, as Python's
-        # names every class's bases again.
+        # whose calls Python walks (it captures the I/O group) asks the fold
+        # for no project index, so an unchanged file's bases are not walked
+        # through every barrel again, where Python's stage 6 names only a
+        # re-parsed file's. A full build asks, as Python's names every
+        # class's bases again, and so does any run whose calls the engine
+        # walks (`test_js_ts_engine_call_pass.py`).
+        captured = resolve_capture(["+io"])
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: captured)
         asked: list[tuple[ImportProcessor, bool]] = []
         real = js_ts_engine.js_ts_index
         signature = inspect.signature(real)

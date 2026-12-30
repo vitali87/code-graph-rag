@@ -120,6 +120,7 @@ from . import engine_frame
 from . import exceptions as ex
 from . import logs as ls
 from .engine_frame import (
+    JsTsFlowsHandle,
     JsTsLinkedHandle,
     ModuleClaim,
     RawGoDefinitionLink,
@@ -479,6 +480,7 @@ def js_ts_file_edges(
     modules: Sequence[str],
     compiler: JsTsCompilerCalls | None = None,
     strings: StringCallNames | None = None,
+    before: JsTsFlowsHandle | None = None,
 ) -> JsTsRunEdges:
     """What each JS/TS file of `modules` writes of its calls and of what it
     refers to, as `CallProcessor.process_calls_in_file` writes it but for the
@@ -486,12 +488,15 @@ def js_ts_file_edges(
     `CallProcessor.finalize_callable_param_flow` writes once all of them are
     walked. A module that is no JS/TS file of the run writes nothing.
     `compiler` is as in `js_ts_call_edges`; `strings` are the dispatchers
-    `.cgr.toml` declares (`string_call_names`)."""
+    `.cgr.toml` declares (`string_call_names`). `before` is what the same
+    updater's last run left (`JsTsRunEdges.flows`) of the files `modules`
+    leaves out, one of which may hand on or return a function that one of
+    `modules` calls."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_JS_TS_FILE_EDGES):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
-    files, followed = made.js_ts_file_edges(
-        linked, compiler or JsTsCompilerCalls(), modules, strings
+    files, followed, flows = made.js_ts_file_edges(
+        linked, compiler or JsTsCompilerCalls(), modules, strings, before
     )
     return JsTsRunEdges(
         {
@@ -499,6 +504,7 @@ def js_ts_file_edges(
             for module_qn, written in zip(modules, files, strict=True)
         },
         followed,
+        flows,
     )
 
 
@@ -813,11 +819,15 @@ def with_pass_2s_imports(
 
 def missing_files_as_pass_2(linked: JsTsLinkedHandle, imports: ImportProcessor) -> bool:
     """Whether the engine finds a file behind an import written with its
-    extension (`./fmt.js`) just where pass 2 did. One made or deleted between
-    the two reads leaves the import's module its name, and so its IMPORTS
-    entry, while a call through it reaches the folder's index on one of them
-    alone."""
-    return linked.missing_modules() == imports.js_missing_file_modules
+    extension (`./fmt.js`) just where the run's pass 2 did, which read the
+    files it re-parsed alone. One made or deleted between the two reads leaves
+    the import's module its name, and so its IMPORTS entry, while a call
+    through it reaches the folder's index on one of them alone."""
+    missing = linked.missing_modules()
+    return all(
+        (module_qn in missing) == is_missing
+        for module_qn, is_missing in imports.js_file_modules_checked.items()
+    )
 
 
 def _named(found: JsTsDefinitionRows, labels: Collection[str]) -> set[tuple[str, str]]:

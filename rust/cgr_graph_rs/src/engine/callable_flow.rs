@@ -106,9 +106,9 @@ pub trait Definitions {
     /// (`callable_params`).
     fn invoked_parameters(&self, qualified_name: &str) -> &[(String, usize)];
 
-    /// Whether a callback handed to a function that no walk of this run read
-    /// has an edge all the same, at no place.
-    fn keeps_unwalked(&self) -> bool;
+    /// Whether a callback handed to `function`, which no walk of this run
+    /// read, has an edge all the same, at no place.
+    fn keeps_unwalked(&self, function: &str) -> bool;
 
     /// The edge from a caller to a function it runs, as sure as `verdict`,
     /// or sure where there is none.
@@ -199,7 +199,8 @@ pub fn finalize<D: Definitions>(definitions: &D, flows: &[&FileFlow<D::Verdict>]
     for passed in flows.iter().flat_map(|flow| &flow.passed) {
         let (label, function) = &passed.source;
         let invoked = definitions.invoked_parameters(function);
-        if !(definitions.keeps_unwalked() || parameters.names.contains_key(function.as_str()))
+        if !(parameters.names.contains_key(function.as_str())
+            || definitions.keeps_unwalked(function))
             || !invoked.iter().any(|(name, _)| *name == passed.param_name)
             || definitions.label_of(&passed.target.1).is_none()
         {

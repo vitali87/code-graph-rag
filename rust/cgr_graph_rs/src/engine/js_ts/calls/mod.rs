@@ -97,7 +97,8 @@ pub mod writes;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::mem::take;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -106,7 +107,7 @@ use tree_sitter::Node;
 use self::accessors::{accessor_uses, candidates, AccessorUse, Caller};
 use self::edges::CallEdges;
 use self::file::{Arena, File, Source};
-use self::flow::JsTsFlow;
+use self::flow::{Flows, Walked};
 use self::judge::Callee;
 use self::locals::FileScopes;
 use self::names::Names;
@@ -261,19 +262,32 @@ impl Engine {
 
     /// What each file writes of its calls and of what it refers to, in the
     /// order Python writes it; then the edges that take all of them, to the
-    /// functions handed on from one to another (`callable_flow`).
+    /// functions handed on from one to another (`callable_flow`). Those take
+    /// what `before` holds of the run's other files too, as the walks of
+    /// earlier runs left it. Returns what the next run then starts from.
     pub fn js_ts_file_edges(
         &self,
         linked: &Linked,
         facts: &Facts,
         modules: &[String],
-    ) -> (Vec<FileEdges>, Vec<Row>) {
+        before: &Flows,
+    ) -> (Vec<FileEdges>, Vec<Row>, Flows) {
         let members = linked.member_names();
         let view = View::new(linked, &members, facts);
-        let files = self.map_ordered(modules, |module_qn| whole_file(&view, module_qn));
-        let flows: Vec<&JsTsFlow> = files.iter().map(|file| &file.flow).collect();
-        let followed = finalize(&view, &flows);
-        (files, followed)
+        let mut files = self.map_ordered(modules, |module_qn| whole_file(&view, module_qn));
+        let walked = modules
+            .iter()
+            .zip(&mut files)
+            .filter_map(|(module_qn, file)| {
+                let (_, path, _) = view.js_ts_file(module_qn)?;
+                Some((path.to_owned(), Arc::new(take(&mut file.flow))))
+            });
+        let held: HashSet<&str> = (linked.index.modules.values())
+            .map(|module| module.path.as_str())
+            .collect();
+        let flows = before.with(walked, |path| held.contains(path));
+        let followed = finalize(&Walked::new(&view, &flows), &flows.files());
+        (files, followed, flows)
     }
 }
 

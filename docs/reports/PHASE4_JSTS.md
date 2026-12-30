@@ -1040,8 +1040,8 @@ it is next to merge, in a commit of its own on top.
         - 4c, the switch: on a run that parses every file, the preview
           writes the engine's call rows and keeps the names it left
           unresolved, and Python's call pass neither walks nor parses a
-          JS/TS file. Python's pass stays on a sync and a re-ingest (step
-          8), on a run that captures the I/O group (step 9), and where the
+          JS/TS file. Python's pass stays on a sync and a re-ingest until
+          step 8, on a run that captures the I/O group (step 9), and where the
           engine read, named or resolved a file otherwise than pass 2 did or
           its own pass fails. *Worked when:* `test_js_ts_engine_call_pass.py`
           finds Python's graph with no JS/TS file walked or parsed for its
@@ -1050,10 +1050,36 @@ it is next to merge, in a commit of its own on top.
           both` on the preview; `scripts/handoff.py compare` finds none
           on body-parser, ky and zustand; and the four evaluations, which
           already run on both engines in Toolchain Tests, score the same.
-8. **Incremental runs and the watcher.**
-   - Adds: no read-back for JS/TS, the `reingest` entry, the callable-flow
-     scan of JS/TS files on the engine, `both`'s incremental comparison for
-     JS/TS.
+8. **Incremental runs and the watcher.** In three pull requests:
+   - 8a, the calls of a sync and of a re-ingest: the engine walks the files
+     the run re-parses, through the index of every file, and Python's call
+     pass walks no JS/TS file but in the cases 4c lists for a full run. The
+     callable flow takes every file, so an updater that lives on holds what
+     the walks of its earlier runs recorded (`Flows` in
+     `js_ts/calls/flow.rs`), as Python's holds `_callable_flow`; a new one
+     starts with none, as Python's does, and leaves the edges of a function
+     whose file it did not walk as they are. *Worked when:*
+     `test_js_ts_engine_call_pass.py` finds Python's graph after each edit,
+     by one updater that syncs, by one that re-ingests and by a new one each
+     time; every test that syncs after an edit finds no difference with
+     `--engine-mode both` on the preview; and neither do random edits
+     (append, delete, rename, add a file, add a call) of generated files and
+     of real repositories. One bug of Python's sync is not copied, since the
+     engine's index holds every file: a call through a Symbol key is lost
+     from a re-parsed file when the file that puts the member there is not
+     re-parsed with it.
+     After one edit a sync takes 17 s in place of 28 s on zod 4's npm
+     package (828 files, 108 re-parsed) and 9 to 13 s in place of 36 to
+     39 s on typeorm's (1,961 files, 37 re-parsed). The call pass is 1.2 to
+     1.8 s of that where Python's is 15 to 31 s; the largest part left is
+     8b's scan.
+   - 8b, the callable-flow scan of JS/TS files on the engine
+     (`_scan_flow_file`), as #3977 did for Go. It is to see a factory that
+     is assigned to an export (`exports.pick = () => { return show; }`):
+     the scan misses it, so a new updater that re-parses a caller alone
+     loses the caller's edge to `show`, on both engines.
+   - 8c, no read-back for JS/TS, with 4d: until then pass 2 reads the
+     re-parsed files in Python, and needs what it reads back.
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of zod and of nest after one edit timed against Python's.
 9. **The I/O group's view.**

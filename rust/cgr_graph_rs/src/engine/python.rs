@@ -53,6 +53,7 @@ use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::js_ts::calls::accessors::AccessorUse;
 use super::js_ts::calls::edges::CallEdges;
+use super::js_ts::calls::flow::Flows;
 use super::js_ts::calls::judge::Callee;
 use super::js_ts::calls::resolver::{Receiver, Resolved};
 use super::js_ts::calls::spans::SpanBinding;
@@ -1275,7 +1276,9 @@ impl PyEngine {
     /// that take every file, to the functions one hands to another
     /// (`engine::callable_flow`). `strings` is what `go_calls` takes: the
     /// project's dispatchers, and the functions their strings can name.
-    #[pyo3(signature = (linked, compiler, modules, strings=None))]
+    /// `before` is what the last call left of the files `modules` leaves
+    /// out, and the last item returned what this one leaves.
+    #[pyo3(signature = (linked, compiler, modules, strings=None, before=None))]
     fn js_ts_file_edges<'py>(
         &self,
         py: Python<'py>,
@@ -1283,14 +1286,17 @@ impl PyEngine {
         compiler: RawCompilerCalls,
         modules: Vec<String>,
         strings: Option<RawStringCalls>,
+        before: Option<&PyJsTsFlows>,
     ) -> PyResult<JsTsRunEdges<'py>> {
         let facts = js_ts_view::Facts {
             strings: strings.map(string_calls_of).unwrap_or_default(),
             ..compiler_facts(compiler)
         };
-        let (files, followed) = py.detach(|| {
+        let nothing = Flows::default();
+        let before = before.map_or(&nothing, |held| &held.flows);
+        let (files, followed, flows) = py.detach(|| {
             self.engine
-                .js_ts_file_edges(&linked.linked, &facts, &modules)
+                .js_ts_file_edges(&linked.linked, &facts, &modules, before)
         });
         let rows_of = |rows: &[calls::Row]| -> PyResult<Vec<CallRow<'py>>> {
             rows.iter().map(|row| call_row(py, row)).collect()
@@ -1299,7 +1305,7 @@ impl PyEngine {
             .into_iter()
             .map(|file| Ok((rows_of(&file.rows)?, file.unresolved)))
             .collect::<PyResult<Vec<_>>>()?;
-        Ok((files, rows_of(&followed)?))
+        Ok((files, rows_of(&followed)?, PyJsTsFlows { flows }))
     }
 
     /// Module resolution on the engine (`engine::js_ts::resolve`), the
@@ -2653,8 +2659,9 @@ type CallRow<'py> = (
 
 /// What a file writes (see `js_ts_file_edges`).
 type JsTsFileEdges<'py> = (Vec<CallRow<'py>>, Vec<String>);
-/// What each file writes, and the rows that take all of them.
-type JsTsRunEdges<'py> = (Vec<JsTsFileEdges<'py>>, Vec<CallRow<'py>>);
+/// What each file writes, the rows that take all of them, and what the next
+/// run's take.
+type JsTsRunEdges<'py> = (Vec<JsTsFileEdges<'py>>, Vec<CallRow<'py>>, PyJsTsFlows);
 
 fn call_row<'py>(py: Python<'py>, row: &calls::Row) -> PyResult<CallRow<'py>> {
     let properties = row
@@ -2942,6 +2949,14 @@ fn js_ts_rows_tuple(py: Python<'_>, found: js_ts_rows::FileRows) -> PyResult<JsT
             .collect::<PyResult<Vec<_>>>()?,
         facts,
     ))
+}
+
+/// What the walks of a project's JS/TS files read of the functions one hands
+/// to another, held for the next run of the same updater, which walks the
+/// files it re-parses alone (`Engine.js_ts_file_edges`).
+#[pyclass(frozen, name = "JsTsFlows", module = "cgr_graph_rs")]
+pub struct PyJsTsFlows {
+    flows: Flows,
 }
 
 /// What the fold leaves for the run's JS/TS call pass, held until the engine
@@ -3706,6 +3721,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyModuleNaming>()?;
     m.add_class::<PyGoIndex>()?;
     m.add_class::<PyJsTsLinked>()?;
+    m.add_class::<PyJsTsFlows>()?;
     m.add_class::<PyGoRead>()?;
     m.add_class::<PyGoRows>()
 }

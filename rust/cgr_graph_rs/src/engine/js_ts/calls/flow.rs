@@ -8,8 +8,9 @@
 //! it or it is written again.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use tree_sitter::Node;
 
@@ -36,6 +37,47 @@ use crate::engine::merge::Label;
 
 /// One file's records.
 pub type JsTsFlow = FileFlow<Verdict>;
+
+/// The records of a project's files by their paths, in the order the files
+/// were first walked (`_callable_flow`). A sync walks the files it re-parses
+/// alone, while a function one of them calls may come from a file it does
+/// not: an updater that lives on keeps what that file's last walk read.
+#[derive(Debug, Clone, Default)]
+pub struct Flows {
+    by_path: Vec<(String, Arc<JsTsFlow>)>,
+}
+
+impl Flows {
+    /// These records with those of the files just walked in place of their
+    /// old ones, less those of files that are gone.
+    pub fn with(
+        &self,
+        walked: impl IntoIterator<Item = (String, Arc<JsTsFlow>)>,
+        is_held: impl Fn(&str) -> bool,
+    ) -> Flows {
+        let mut by_path: Vec<_> = self.by_path.clone();
+        by_path.retain(|(path, _)| is_held(path));
+        let mut places: HashMap<String, usize> = by_path
+            .iter()
+            .enumerate()
+            .map(|(place, (path, _))| (path.clone(), place))
+            .collect();
+        for (path, flow) in walked {
+            match places.get(&path) {
+                Some(&place) => by_path[place].1 = flow,
+                None => {
+                    places.insert(path.clone(), by_path.len());
+                    by_path.push((path, flow));
+                }
+            }
+        }
+        Flows { by_path }
+    }
+
+    pub fn files(&self) -> Vec<&JsTsFlow> {
+        self.by_path.iter().map(|(_, flow)| flow.as_ref()).collect()
+    }
+}
 
 /// What a function that is handed on is registered as
 /// (`_CALLABLE_NODE_LABELS`): a class is run by constructing it.
@@ -552,24 +594,46 @@ fn called_for(declarator: Node<'_>, source: &[u8]) -> Option<(String, String)> {
     Some((variable, name_of(callee, source)?))
 }
 
-impl Definitions for View<'_> {
+/// The run's definitions, and the files whose records are at hand.
+pub struct Walked<'v, 'a> {
+    view: &'v View<'a>,
+    paths: HashSet<&'v str>,
+}
+
+impl<'v, 'a> Walked<'v, 'a> {
+    pub fn new(view: &'v View<'a>, flows: &'v Flows) -> Walked<'v, 'a> {
+        let paths = flows.by_path.iter().map(|(path, _)| path.as_str());
+        Walked {
+            view,
+            paths: paths.collect(),
+        }
+    }
+}
+
+impl Definitions for Walked<'_, '_> {
     type Verdict = Verdict;
 
     fn label_of(&self, qualified_name: &str) -> Option<Label> {
-        self.label(qualified_name)
+        self.view.label(qualified_name)
     }
 
     fn variants_of(&self, qualified_name: &str) -> Vec<String> {
-        let variants = self.variants(qualified_name).into_iter();
+        let variants = self.view.variants(qualified_name).into_iter();
         variants.map(|(name, _)| name.to_owned()).collect()
     }
 
     fn invoked_parameters(&self, qualified_name: &str) -> &[(String, usize)] {
-        self.callable_params(qualified_name)
+        self.view.callable_params(qualified_name)
     }
 
-    fn keeps_unwalked(&self) -> bool {
-        true
+    /// A function of a file that was walked, while none of its callers was
+    /// the function, calls its parameter at no place. One of a file that a
+    /// sync left alone keeps the edges that file's last walk wrote, at their
+    /// places, as with Python, whose registry holds the callable parameters
+    /// of the files it parsed alone; one at none would stand beside them.
+    fn keeps_unwalked(&self, function: &str) -> bool {
+        let file = (self.view.module_of(function)).and_then(|module| self.view.js_ts_file(module));
+        file.is_some_and(|(_, path, _)| self.paths.contains(path))
     }
 
     fn row(
@@ -579,7 +643,7 @@ impl Definitions for View<'_> {
         site: SiteProperties,
         verdict: Option<&Verdict>,
     ) -> Row {
-        let label = self.own_label(label, end);
+        let label = self.view.own_label(label, end);
         let mut properties: Properties = site;
         properties.extend(certainty(verdict.unwrap_or(&Verdict::Exact), end));
         Row {

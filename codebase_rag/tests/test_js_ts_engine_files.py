@@ -204,11 +204,11 @@ class Read(Indexed[_Recorder]):
         }
 
     def engine(self) -> JsTsRunEdges:
-        files, followed = js_ts_engine.js_ts_file_edges(
+        found = js_ts_engine.js_ts_file_edges(
             self.linked, list(self.paths), self.python.compiler, self.strings
         )
-        named = {self.paths[module]: edges for module, edges in files.items()}
-        return JsTsRunEdges(named, followed)
+        named = {self.paths[module]: edges for module, edges in found.files.items()}
+        return found._replace(files=named)
 
 
 _WRITTEN = {
@@ -274,7 +274,7 @@ def _differences(
 
 def compared(read: Read) -> tuple[int, list[str]]:
     """How many rows Python wrote, and where the engine's are not they."""
-    files, followed = read.engine()
+    files, followed, _ = read.engine()
     found: list[str] = []
     for path, python in read.python.files.items():
         found += _differences(path, python, files.get(path))
@@ -990,6 +990,16 @@ CORNERS: dict[str, Corner] = {
             },
         },
     ),
+    # `=>` is followed by a call and then by the body, as the parser reads it.
+    "a_call_beside_a_functions_body_in_broken_code_is_the_functions_alone": Corner(
+        {"a.js": "function run() {}\nconst go = { open: () => run() at = 1 };\n"},
+        {
+            "a.js": {
+                "a.open": ("run(): a.run",),
+                "a": ("() => run() at = 1: &a.open",),
+            }
+        },
+    ),
     "a_class_without_a_name_owns_what_its_members_do": Corner(
         {
             "a.js": (
@@ -1152,8 +1162,8 @@ class TestTheEngineIsAsked:
 
         one = on(1)
 
-        assert one == generated.engine()
-        assert on(2) == one
+        for many in (generated.engine(), on(2)):
+            assert (many.files, many.followed) == (one.files, one.followed)
 
     def test_a_file_it_cannot_read_writes_nothing(self, tmp_path: Path) -> None:
         source = "function go() {}\ngo();\n"

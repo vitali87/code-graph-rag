@@ -30,7 +30,7 @@ impl Definitions for View<'_> {
     /// edges its own last walk wrote, at their sites, as with Go on Python,
     /// whose registry holds the callable parameters of the files it parsed
     /// alone; a siteless edge would stand beside them.
-    fn keeps_unwalked(&self) -> bool {
+    fn keeps_unwalked(&self, _: &str) -> bool {
         false
     }
 

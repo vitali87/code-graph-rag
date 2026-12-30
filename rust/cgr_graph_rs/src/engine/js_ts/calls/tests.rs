@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use super::bindings::{applied, is_name, type_text};
 use super::edges::{CallEdges, Edge};
 use super::file::{Arena, Store};
+use super::flow::Flows;
 use super::mro::linearized;
 use super::nodes::{preorder, CALLABLES};
 use super::reach::{guarded_regions, write_reach};
@@ -1435,10 +1436,11 @@ impl Project {
     /// What the module `proj.a` writes: each caller with the ends of its
     /// edges, in the order the file writes them.
     fn file_rows(&self) -> Vec<String> {
-        let (mut files, _) = Engine::new(1).unwrap().js_ts_file_edges(
+        let (mut files, ..) = Engine::new(1).unwrap().js_ts_file_edges(
             &self.linked,
             &Facts::default(),
             &["proj.a".to_owned()],
+            &Flows::default(),
         );
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let mut callers: Vec<(String, Vec<String>)> = Vec::new();
@@ -1570,35 +1572,47 @@ fn a_file_of_deep_and_of_wide_values_is_walked_in_time() {
     assert!(elapsed < BUDGET, "{elapsed:?}");
 }
 
-/// What the functions of a run's files run through a parameter or a factory,
-/// sorted: `caller@line target`, the line left out where it is not known.
-fn followed(name: &str, files: &[(&str, &str)]) -> Vec<String> {
-    let project = Project::new(name, files);
-    let modules: Vec<String> = files
-        .iter()
-        .map(|(path, _)| format!("proj.{}", path.split('.').next().unwrap()))
-        .collect();
-    let (_, rows) =
-        Engine::new(1)
-            .unwrap()
-            .js_ts_file_edges(&project.linked, &Facts::default(), &modules);
-    let short = |name: &str| name.trim_start_matches("proj.").to_owned();
-    let shown = rows.into_iter().map(|row| {
-        let line = row.properties.iter().find_map(|(key, value)| match value {
-            Property::Number(line) if *key == "line" => Some(format!("@{line}")),
-            _ => None,
+impl Project {
+    /// What the functions of the files run through a parameter or a factory,
+    /// sorted, after a run that walks `modules` alone and holds `before` of
+    /// the others: `caller@line target`, the line left out where it is not
+    /// known. And what the next run starts from.
+    fn followed(&self, modules: &[&str], before: &Flows) -> (Vec<String>, Flows) {
+        let modules: Vec<String> = (modules.iter().map(|name| format!("proj.{name}"))).collect();
+        let (_, rows, flows) = Engine::new(1).unwrap().js_ts_file_edges(
+            &self.linked,
+            &Facts::default(),
+            &modules,
+            before,
+        );
+        let short = |name: &str| name.trim_start_matches("proj.").to_owned();
+        let shown = rows.into_iter().map(|row| {
+            let line = row.properties.iter().find_map(|(key, value)| match value {
+                Property::Number(line) if *key == "line" => Some(format!("@{line}")),
+                _ => None,
+            });
+            let target = format!("{}{}", mark(row.rel_type), short(&row.end.1));
+            format!(
+                "{}{} {target}",
+                short(&row.start.1),
+                line.unwrap_or_default()
+            )
         });
-        let target = format!("{}{}", mark(row.rel_type), short(&row.end.1));
-        format!(
-            "{}{} {target}",
-            short(&row.start.1),
-            line.unwrap_or_default()
-        )
-    });
-    let mut shown: Vec<String> = shown.collect();
-    shown.sort();
-    shown.dedup();
-    shown
+        let mut shown: Vec<String> = shown.collect();
+        shown.sort();
+        shown.dedup();
+        (shown, flows)
+    }
+}
+
+/// What `Project::followed` finds in a run that walks every file.
+fn followed(name: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let stems = files
+        .iter()
+        .map(|(path, _)| path.split('.').next().unwrap());
+    let modules: Vec<&str> = stems.collect();
+    let project = Project::new(name, files);
+    project.followed(&modules, &Flows::default()).0
 }
 
 #[test]
@@ -1648,6 +1662,91 @@ fn a_function_is_followed_to_the_call_of_the_parameter_that_holds_it() {
         let code = format!("function f(cb) {{ {body} }}\nf(show);");
         assert!(followed(name, &code).is_empty(), "{body}");
     }
+}
+
+#[test]
+fn a_symbols_member_is_found_with_no_walk_of_the_file_that_sets_it() {
+    // A sync walks the files it re-parses alone. Python then loses the call,
+    // as it learns what a symbol names from the files it walks.
+    let files = [
+        (
+            "a.js",
+            "import { kRun } from './keys';\nexport function go(held) { held[kRun].drain(); }\n",
+        ),
+        ("keys.js", "export const kRun = Symbol('run');\n"),
+        (
+            "tin.js",
+            "import { kRun } from './keys';\nclass Tin { drain() {} }\n\
+             export class Held { constructor() { this[kRun] = new Tin(); } }\n",
+        ),
+    ];
+    assert_file_writes("symbol-elsewhere", &files, &["a.go: tin.Tin.drain"]);
+}
+
+/// `a.ts` calls what a function of `make.ts` returns, and hands a function
+/// to one of `each.ts`.
+const HANDED: [(&str, &str); 3] = [
+    (
+        "a.ts",
+        "import { pick } from './make';\nimport { each } from './each';\nfunction note() {}\n\
+         function use() { const run = pick(); run(); }\nfunction list() { each(note); }\n",
+    ),
+    ("each.ts", "export function each(fn) { fn(); }\n"),
+    (
+        "make.ts",
+        "function show() {}\nexport function pick() { return show; }\n",
+    ),
+];
+
+#[test]
+fn a_run_follows_what_an_earlier_one_read_of_the_files_it_leaves_alone() {
+    let project = Project::new("flow-held", &HANDED);
+    let every = ["a.use make.show", "each.each@1 a.note"];
+    let (rows, held) = project.followed(&["a", "each", "make"], &Flows::default());
+    assert_eq!(rows, every);
+
+    for walked in [vec!["a"], vec!["make"], vec!["each"], vec![]] {
+        assert_eq!(project.followed(&walked, &held).0, every, "{walked:?}");
+    }
+    // What a run leaves holds the files it did not walk too.
+    let (_, held) = project.followed(&["a"], &held);
+    assert_eq!(project.followed(&["make"], &held).0, every);
+}
+
+#[test]
+fn a_run_follows_no_text_a_file_no_longer_has() {
+    let (_, held) =
+        Project::new("flow-old", &HANDED).followed(&["a", "each", "make"], &Flows::default());
+    let [a, each, (path, make)] = HANDED;
+
+    let edited = make.replace("return show", "return 1");
+    let project = Project::new("flow-edited", &[a, each, (path, &edited)]);
+    assert_eq!(project.followed(&["make"], &held).0, ["each.each@1 a.note"]);
+
+    let project = Project::new("flow-gone", &[each, (path, make)]);
+    let (rows, left) = project.followed(&[], &held);
+    assert!(rows.is_empty(), "{rows:?}");
+    // Neither does one that finds the file again, unread.
+    let project = Project::new("flow-back", &HANDED);
+    assert!(project.followed(&["make"], &left).0.is_empty());
+}
+
+#[test]
+fn a_callback_of_a_function_no_walk_read_is_left_to_the_edges_it_has() {
+    // `each.ts` wrote its call of `note`, at its place, when it was walked;
+    // this updater did not walk it.
+    let project = Project::new("flow-unwalked", &HANDED);
+    assert!(project.followed(&["a"], &Flows::default()).0.is_empty());
+    let (rows, _) = project.followed(&["a", "each"], &Flows::default());
+    assert_eq!(rows, ["each.each@1 a.note"]);
+
+    // The walk of the function's own file reads no call of a parameter where
+    // it is called on the spot: that one has no other edge.
+    let source = "(function (make) {\n  make();\n})(function () {});\n";
+    let project = Project::new("flow-on-the-spot", &[("a.js", source)]);
+    let (rows, held) = project.followed(&["a"], &Flows::default());
+    assert_eq!(rows, ["a.iife_func_0_1 a.anonymous_2_3"]);
+    assert_eq!(project.followed(&[], &held).0, rows);
 }
 
 #[test]

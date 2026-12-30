@@ -36,7 +36,7 @@ impl Definitions for Known {
         self.invoked.get(qualified_name).map_or(&[], Vec::as_slice)
     }
 
-    fn keeps_unwalked(&self) -> bool {
+    fn keeps_unwalked(&self, _: &str) -> bool {
         self.keeps_unwalked
     }
 

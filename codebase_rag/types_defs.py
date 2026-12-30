@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from rich.style import Style
     from tree_sitter import Language, Node, Parser, Query
 
-    from .engine_frame import JsTsLinkedHandle
+    from .engine_frame import JsTsFlowsHandle, JsTsLinkedHandle
     from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
@@ -1539,10 +1539,12 @@ class JsTsRunEdges(NamedTuple):
     """What a run's JS/TS files write of their calls: each file's by its
     module, and the rows that take all of them, from a function that calls
     its parameter to what the parameter was given, and from the call of what
-    a factory returned to that."""
+    a factory returned to that; and what those rows take of each file walked
+    so far, which the updater's next run starts from."""
 
     files: dict[str, JsTsFileEdges]
     followed: list[GoCallRow]
+    flows: JsTsFlowsHandle
 
 
 class GoDefinitionLink(NamedTuple):

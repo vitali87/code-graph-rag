@@ -4068,6 +4068,7 @@ class ImportProcessor:
         "js_export_bindings",
         "js_dynamic_imports",
         "_js_missing_file_modules",
+        "js_file_modules_checked",
         "_import_sites",
         "_import_site_owners",
         "_import_site_writers",
@@ -4214,6 +4215,8 @@ class ImportProcessor:
         self.js_dynamic_imports: dict[str, dict[int, str | None]] = {}
         # Explicit-extension JS/TS targets (`./fmt.js`) that do not exist as files (must not fall back to `fmt/index`).
         self._js_missing_file_modules: set[str] = set()
+        # The modules such an import named in this run -> whether no file stands for one.
+        self.js_file_modules_checked: dict[str, bool] = {}
         # Import site metadata per scope (#1522), plus owner/writer tracking so re-parses retract only owned entries.
         self._import_sites: dict[str, dict[str, PropertyDict]] = {}
         self._import_site_owners: dict[str, set[tuple[str, str]]] = {}
@@ -9364,7 +9367,9 @@ class ImportProcessor:
             # a file made since would clear one, and a call through the
             # specifier would then reach the directory's index.
             return JsImportTarget(module_qn, False)
-        if self._js_names_directory_only(parts):
+        is_missing = self._js_names_directory_only(parts)
+        self.js_file_modules_checked[module_qn] = is_missing
+        if is_missing:
             self._js_missing_file_modules.add(module_qn)
         else:
             # The file exists now: a watcher run read it again.
@@ -9820,12 +9825,6 @@ class ImportProcessor:
             member_imports=self.js_member_imports,
             require_exported=require_exported,
         )
-
-    @property
-    def js_missing_file_modules(self) -> frozenset[str]:
-        """The modules an import written with its extension names that no file
-        stands for, only a folder's index."""
-        return frozenset(self._js_missing_file_modules)
 
     def js_whole_export(self, module_qn: str) -> str | None:
         """What a `require` of the JS/TS module `module_qn` holds, when one

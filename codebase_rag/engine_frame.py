@@ -547,7 +547,9 @@ type RawJsTsCallee = tuple[
 type RawJsTsCallEdges = tuple[list[tuple[str, str, str, PropertyDict]], list[str]]
 # `Engine.js_ts_file_edges`: what each file writes, `JsTsFileEdges`' fields,
 # and the rows that take all of them.
-type RawJsTsRunEdges = tuple[list[tuple[list[GoCallRow], list[str]]], list[GoCallRow]]
+type RawJsTsRunEdges = tuple[
+    list[tuple[list[GoCallRow], list[str]]], list[GoCallRow], JsTsFlowsHandle
+]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
 # resolution's `js_package` and `js_tsconfig` lines, and each manifest and
@@ -596,6 +598,11 @@ class GoIndexHandle(Protocol):
     # registry: their locations, single results' types, structs' fields and
     # callables' invoked parameters (`RawGoRecords`).
     def go_records(self) -> RawGoRecords: ...
+
+
+class JsTsFlowsHandle(Protocol):
+    """What the walks of a project's JS/TS files read of the functions one
+    hands to another, held for the next run's `Engine.js_ts_file_edges`."""
 
 
 class JsTsLinkedHandle(Protocol):
@@ -913,7 +920,8 @@ class Engine(Protocol):
 
     # What JS/TS files write of their calls and of what they refer to, by
     # their modules, in the order asked, and the rows that take all of them.
-    # `strings` is what `go_calls` takes.
+    # `strings` is what `go_calls` takes; `before` what the last call left of
+    # the files `modules` leaves out.
     def js_ts_file_edges(
         self,
         linked: JsTsLinkedHandle,
@@ -924,6 +932,7 @@ class Engine(Protocol):
             Sequence[tuple[str, Sequence[tuple[str, bool]]]],
         ]
         | None,
+        before: JsTsFlowsHandle | None,
     ) -> RawJsTsRunEdges: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
