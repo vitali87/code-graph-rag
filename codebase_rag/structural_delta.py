@@ -4175,7 +4175,7 @@ def _js_this(root: Node, this: Node) -> str | None:
     # it a definition of its own: in a static method it is the class (bot
     # review on PR #3311). A plain function's own `this` is neither. The
     # parsers package is deferred: the CLI imports this module at startup.
-    from .parsers.js_ts.utils import this_names_class_at
+    from .parsers.js_bindings import this_names_class_at
 
     names_class = this_names_class_at(root, this.start_byte)
     if names_class is None:

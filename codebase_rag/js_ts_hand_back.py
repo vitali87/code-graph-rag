@@ -1,18 +1,16 @@
-"""What a run's own tables hold of its JavaScript, TypeScript and TSX files
-while the Rust engine reads them (docs/reports/PHASE4_JSTS.md, steps 4d and
-8c).
+"""What a run's own tables hold of its JavaScript, TypeScript and TSX files,
+which the Rust engine reads (docs/reports/PHASE4_JSTS.md, steps 4d and 8c).
 
-Python's pass 2 parses no JS/TS file then. The engine reads the family's files
+Python's pass 2 parses no JS/TS file. The engine reads the family's files
 ahead of it (`js_ts_engine.js_ts_read_ahead`), and each one the run re-parses
-registers, at its place in the walk, what pass 2 would have registered
-(`register_slot`), so that a file of another language walked after it takes
-the names it takes beside pass 2's. Right after the fold, `hand_back` fills
-what pass 2 and the import walk record besides: the import maps and what goes
-with them, the export tables, each class's bases, the interfaces' classes,
-the registry's marks, where each function starts, the folded overloads and
-the route handlers. The passes that are still Python's read these: the
-deferred bases, the type edges, the overrides, the routes, and the call pass
-where the I/O group is on.
+registers its definitions at its place in the walk (`register_slot`), so that
+a file of another language walked after it takes the names it would take
+beside them. Right after the fold, `hand_back` fills what pass 2 and the
+import walk record besides: the import maps and what goes with them, the
+export tables, each class's bases, the interfaces' classes, the registry's
+marks, where each function starts, the folded overloads and the route
+handlers. The passes that are still Python's read these: the deferred bases,
+the type edges, the overrides, the routes and the I/O walks.
 
 A table a fresh index fills for every module is filled for every one here too,
 so a sync parses no unchanged JS/TS file to read its imports back. What pass 2
@@ -292,7 +290,7 @@ def _hand_back_locations(tables: RawJsTsTables, into: JsTsTables) -> None:
 def _mark(tables: RawJsTsTables, registry: FunctionRegistryTrie) -> None:
     """Mark the definitions in the registry as pass 2 marks them when it
     registers them."""
-    _locations, marks, bindings, private, twins, params = tables
+    _locations, marks, private, twins, params = tables
     marking = {
         cs.JsTsMark.GETTER: registry.mark_property,
         cs.JsTsMark.SETTER: registry.mark_setter,
@@ -305,8 +303,6 @@ def _mark(tables: RawJsTsTables, registry: FunctionRegistryTrie) -> None:
         mark = marking[cs.JsTsMark(name)]
         for qn in marked:
             mark(qn)
-    for member, binding, key in bindings:
-        registry.mark_object_binding(member, binding, key)
     for qn in private:
         registry.mark_module_private(qn)
     for first, second in twins:

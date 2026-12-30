@@ -91,10 +91,6 @@ def access(call: Node, language: cs.SupportedLanguage) -> Access | None:
         or not receiver.named_child_count
     ):
         return None
-    if language in cs.JS_TS_LANGUAGES:
-        index = receiver.child_by_field_name(cs.TS_FIELD_INDEX)
-        if not index or index.type in cs.TS_PROPERTY_NAME_INDEX_TYPES:
-            return None
     is_slice = language == cs.SupportedLanguage.PYTHON and any(
         child.type == cs.TS_PY_SLICE for child in receiver.named_children
     )
@@ -279,12 +275,6 @@ class Elements:
             # A closure's own parameter, which the caller's types leave out.
             return None
         resolved = locals_.get(name, "")
-        if language in cs.JS_TS_LANGUAGES:
-            # Use the same marker as for-of. It records homogeneous
-            # literals and excludes locally shadowed Array constructors.
-            marked = resolved.removeprefix(cs.JS_LIST_TYPE_PREFIX)
-            if marked != resolved and marked.endswith("]"):
-                return marked[:-1]
         written = None if rebound else scope.parameters.get(name)
         if language == cs.SupportedLanguage.JAVA and not written:
             # Already the class's full name, which starts with the project's:
@@ -292,6 +282,4 @@ class Elements:
             return _java_element(resolved)
         if written is None:
             return _element(resolved, language)
-        if language in cs.JS_TS_LANGUAGES and not written.endswith("[]"):
-            return None
         return _element(written, language)

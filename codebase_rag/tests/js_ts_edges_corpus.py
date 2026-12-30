@@ -1,5 +1,5 @@
-"""JS/TS files whose calls write edges in every way
-`test_js_ts_engine_call_edges.py` compares: through a generic's method, an
+"""JS/TS files whose calls write edges in every way the recorded answers
+(`js_ts_recorded.py`) hold: through a generic's method, an
 element of an array, a function a factory built, a module loaded where it is
 called, a key that is a Symbol, a function written where it is called, a
 member a subclass overrides or a prototype holds under two names.

@@ -55,7 +55,7 @@ from ..language_spec import (
 from ..parser_loader import load_parsers
 from ..parsers.csharp import utils as csharp_utils
 from ..parsers.java import utils as java_utils
-from ..parsers.js_ts.overloads import overload_signatures
+from ..parsers.js_overloads import overload_signatures
 from ..parsers.py.overloads import overload_stub_names
 from ..parsers.utils import go_instantiated_callee
 from ..types_defs import PropertyParams, ResultRow

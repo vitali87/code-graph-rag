@@ -1553,7 +1553,6 @@ CYPHER_ALL_DEFINITION_QNS = (
     "n.return_type AS return_type, n.param_types AS param_types, "
     "n.chain_return_type AS chain_return_type, "
     "n.namespace AS namespace, n.is_object_member AS is_object_member, "
-    "n.object_binding AS object_binding, "
     "n.signature AS signature, n.declared_in_class AS declared_in_class, "
     "n.generic_arity AS generic_arity, "
     "n.is_exported AS is_exported, n.rust_visibility AS rust_visibility, "

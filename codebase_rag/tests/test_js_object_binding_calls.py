@@ -9,12 +9,10 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.editing.rename import rename
-from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import create_and_run_updater, get_relationships
 from codebase_rag.tests.test_rename_op import _index
-from codebase_rag.types_defs import NodeType
 from evals.cgr_graph import _StatefulIngestor
 
 _API = (
@@ -420,14 +418,31 @@ def test_an_incremental_sync_of_the_caller_keeps_the_edge(temp_repo: Path) -> No
     assert any(t.endswith(".api.fetchUser") for t in sync(force=False))
 
 
-def test_a_member_marked_under_a_new_binding_leaves_the_old_one() -> None:
-    registry = FunctionRegistryTrie()
-    registry["m.run"] = NodeType.FUNCTION
-    registry.mark_object_binding("m.run", "m.api", "run")
-    registry.mark_object_binding("m.run", "m.service", "run")
+def test_an_object_bound_to_another_name_leaves_its_old_one(temp_repo: Path) -> None:
+    parsers, queries = load_parsers()
+    if "javascript" not in parsers:
+        pytest.skip("javascript parser not available")
+    held = "const {name} = {{ run() {{ return 1; }} }};\n"
+    calls = "function old() { return api.run(); }\nfunction now() { return service.run(); }\n"
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store, repo_path=temp_repo, parsers=parsers, queries=queries
+    )
 
-    assert registry.object_binding_member("m.api", "run") is None
-    assert registry.object_binding_member("m.service", "run") == "m.run"
+    def exact_callers(name: str) -> set[str]:
+        (temp_repo / "held.js").write_text(held.format(name=name) + calls)
+        updater.run()
+        return {
+            str(source).rpartition(cs.SEPARATOR_DOT)[2]
+            for edge in store.edges
+            for _, source, rel, _, target in (edge[:5],)
+            if rel == cs.RelationshipType.CALLS.value
+            and str(target).endswith(".run")
+            and store.props_for(edge).get(cs.KEY_RESOLUTION) == cs.EdgeResolution.EXACT
+        }
+
+    assert exact_callers("api") == {"old"}
+    assert exact_callers("service") == {"now"}
 
 
 def test_member_writes_invalidate_only_the_written_keys_and_binding(
@@ -470,53 +485,3 @@ def test_destructuring_defaults_stay_exact_while_targets_invalidate(
         if verdict == cs.EdgeResolution.EXACT
     }
     assert exact == {"destructure.run", "destructure.keep"}
-
-
-def test_namespace_ambient_and_static_block_var_scopes_stay_isolated() -> None:
-    from codebase_rag.parsers.js_ts.commonjs_exports import LocalBindings
-
-    parsers, _ = load_parsers()
-    if "typescript" not in parsers:
-        pytest.skip("typescript parser not available")
-    parser = parsers["typescript"]
-
-    def require_bases(source: str) -> dict[str, str | None]:
-        tree = parser.parse(source.encode("utf-8"))
-        bindings = LocalBindings(tree.root_node)
-        found: dict[str, str | None] = {}
-        pending = [tree.root_node]
-        while pending:
-            node = pending.pop()
-            if node.type == cs.TS_CALL_EXPRESSION:
-                callee = node.child_by_field_name(cs.FIELD_FUNCTION)
-                args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
-                if (
-                    callee is not None
-                    and callee.text == b"require"
-                    and args is not None
-                    and args.named_children
-                ):
-                    spec = (
-                        (args.named_children[0].text or b"")
-                        .decode("utf-8")
-                        .strip("\"'")
-                    )
-                    found[spec] = bindings.loader_base(callee)
-            pending.extend(node.named_children)
-        return found
-
-    ns_bases = require_bases(
-        'namespace N { var require = customLoader; require("./inner"); }\n'
-        "module M { var require = customLoader; }\n"
-        "declare var require: any;\n"
-        'require("./outer");\n'
-    )
-    assert ns_bases == {"./inner": None, "./outer": cs.PATH_CURRENT_DIR}
-
-    static_bases = require_bases(
-        "function outer() {\n"
-        '  class C { static { var require = fake; require("./inner"); } }\n'
-        '  require("./outer");\n'
-        "}\n"
-    )
-    assert static_bases == {"./inner": None, "./outer": cs.PATH_CURRENT_DIR}

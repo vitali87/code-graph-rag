@@ -23,12 +23,10 @@ from ..services import IngestorProtocol
 from .cpp.utils import extract_namespace_path
 from .definition_docstring import extract_definition_docstring
 from .field_nodes import (
-    _ts_annotation_text,
     _type_text,
     dart_field_type,
     java_field_declarators,
 )
-from .js_ts.commonjs_exports import _pattern_identifiers
 from .utils import safe_decode_text, safe_decode_with_fallback
 
 # `MAX`, `MAX_SIZE`, `HTTP2_PREFACE`. A single leading uppercase letter, then
@@ -118,8 +116,6 @@ def declared_constants(
         return list(_lua_constants(module_root))
     if language is not None and language in cs.C_FAMILY_LANGUAGES:
         return list(_c_family_constants(module_root, language, member=False))
-    if language is not None and language in cs.JS_TS_LANGUAGES:
-        return list(_js_ts_constants(module_root, language))
     return []
 
 
@@ -207,43 +203,6 @@ def _rust_constants(root: Node) -> Iterator[DeclaredConstant]:
             item.child_by_field_name(cs.FIELD_VALUE),
             extract_definition_docstring(item, cs.SupportedLanguage.RUST),
         )
-
-
-def _js_ts_constants(
-    root: Node, language: cs.SupportedLanguage
-) -> Iterator[DeclaredConstant]:
-    for outer in root.named_children:
-        if (statement := _js_const_statement(outer)) is None:
-            continue
-        doc = extract_definition_docstring(statement, language)
-        for binding in statement.named_children:
-            if binding.type == cs.TS_VARIABLE_DECLARATOR:
-                yield from _js_binding_constants(binding, doc)
-
-
-def _js_const_statement(outer: Node) -> Node | None:
-    """The `const` declaration a module-level statement is or wraps."""
-    statement: Node | None = outer
-    if outer.type == cs.TS_EXPORT_STATEMENT:
-        statement = outer.child_by_field_name(cs.FIELD_DECLARATION)
-    if statement is not None and statement.type == cs.TS_AMBIENT_DECLARATION:
-        statement = _child(statement, cs.TS_LEXICAL_DECLARATION)
-    if statement is None or statement.type != cs.TS_LEXICAL_DECLARATION:
-        return None
-    kind = statement.child_by_field_name(cs.FIELD_KIND)
-    return statement if kind is not None and kind.type == cs.JS_CONST_KEYWORD else None
-
-
-def _js_binding_constants(binding: Node, doc: str | None) -> Iterator[DeclaredConstant]:
-    target = binding.child_by_field_name(cs.FIELD_NAME)
-    # A destructuring pattern's initializer and annotation describe
-    # the entire object, not any one of the names it binds.
-    direct = target is not None and target.type == cs.TS_IDENTIFIER
-    value = binding.child_by_field_name(cs.FIELD_VALUE) if direct else None
-    type_name = _ts_annotation_text(binding) if direct else None
-    for name in _pattern_identifiers(target):
-        if not name.is_missing:
-            yield _constant(binding, name, type_name, value, doc)
 
 
 def _java_constants(owner: Node) -> Iterator[DeclaredConstant]:

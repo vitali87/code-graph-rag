@@ -88,7 +88,7 @@ The default is `auto`.
 | Value | Meaning |
 |---|---|
 | `auto` (default) | Each language on the engine this release runs it on by default. In phase 1, all Python |
-| `python` | Every language on Python, but one Python no longer indexes (Go, since phase 3's step 13) |
+| `python` | Every language on Python, but those Python no longer indexes (Go since phase 3's step 13, JavaScript, TypeScript and TSX since phase 4's) |
 | `rust` | Every language this build can run on Rust, on Rust; the rest on Python |
 | `go=rust` | Go on Rust, every other language `auto` |
 | `python,java=rust` | Java on Rust once a build can run it there, every other language on Python |
@@ -101,7 +101,9 @@ Rules:
   changes and the setting's default stays `auto`. `go=python` was then the
   way back, for one release: since Python's Go code was deleted (phase 3's
   step 13) it warns once and runs Go on Rust, so a `.env` that names it
-  keeps working. `go=auto` is allowed and means the release's choice.
+  keeps working. JavaScript, TypeScript and TSX went the same way in phase 4
+  (PHASE4_JSTS.md, steps 12 and 13). `go=auto` is allowed and means the
+  release's choice.
 - Values are read in any case and stored lower-case.
 - At start-up, like any invalid setting, cgr refuses an unknown language,
   an unknown engine, a language named twice, two bare engines, and a token

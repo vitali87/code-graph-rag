@@ -20,7 +20,6 @@ from . import parent_extraction as pe
 if TYPE_CHECKING:
     from ...services import IngestorProtocol
     from ...types_defs import FunctionRegistryTrieProtocol
-    from ..import_processor import ImportProcessor
 
 
 def create_class_relationships(
@@ -32,7 +31,6 @@ def create_class_relationships(
     language: cs.SupportedLanguage,
     class_inheritance: dict[str, list[str]],
     ingestor: IngestorProtocol,
-    import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
     function_registry: FunctionRegistryTrieProtocol,
     interface_implementers: dict[str, set[str]] | None = None,
@@ -48,7 +46,7 @@ def create_class_relationships(
         ]
     else:
         parent_entries = pe.extract_parent_classes_with_sites(
-            class_node, module_qn, import_processor, resolve_to_qn, csharp_base_kinds
+            class_node, module_qn, resolve_to_qn, csharp_base_kinds
         )
     parent_classes = [qn for qn, _ in parent_entries]
     base_offset = 0
@@ -75,8 +73,6 @@ def create_class_relationships(
         # The names each base can stand for where it is written, for the
         # deferred pass to look up once every type is registered.
         inherited_refs = pe.lean_base_refs(class_node)
-    elif language in cs.JS_TS_LANGUAGES:
-        inherited_refs, implemented_refs = pe.js_ts_base_refs(class_node)
 
     # The DEFINES containment edge is emitted by the caller via
     # _emit_or_defer_defines, so a non-module parent is verified against

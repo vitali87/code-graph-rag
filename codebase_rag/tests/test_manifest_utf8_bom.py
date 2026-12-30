@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from codebase_rag.parsers.dependency_parser import read_manifest
-from codebase_rag.parsers.js_ts.module_paths import _read_manifest as _read_package_json
+from codebase_rag.parsers.js_configs import workspace_packages
 from codebase_rag.parsers.python_source_roots import _setuptools_package_dir
 
 BOM = b"\xef\xbb\xbf"
@@ -71,10 +71,7 @@ def test_module_path_and_source_root_readers_strip_bom(tmp_path: Path) -> None:
         (sub / "package.json").write_bytes(
             prefix + b'{"name": "lib", "exports": {".": "./src/index.js"}}'
         )
-        assert _read_package_json(sub) == {
-            "name": "lib",
-            "exports": {".": "./src/index.js"},
-        }
+        assert workspace_packages(sub) == [("lib", sub)]
         pyproject = sub / "pyproject.toml"
         pyproject.write_bytes(prefix + b'[tool.setuptools.package-dir]\n"" = "src"\n')
         assert _setuptools_package_dir(pyproject) == {"": "src"}

@@ -15,15 +15,6 @@ if TYPE_CHECKING:
 class BaseLanguageHandler:
     __slots__ = ()
 
-    def is_inside_method_with_object_literals(self, node: ASTNode) -> bool:
-        return False
-
-    def is_class_method(self, node: ASTNode) -> bool:
-        return False
-
-    def is_export_inside_function(self, node: ASTNode) -> bool:
-        return False
-
     def extract_function_name(self, node: ASTNode) -> str | None:
         return self._extract_node_name(node)
 

@@ -13,12 +13,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag import js_ts_engine
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.js_ts.module_paths import (
-    discover_js_workspace_packages,
-    resolve_js_workspace_import,
-)
+from codebase_rag.parsers.js_configs import workspace_packages
 from codebase_rag.tests.test_symlink_policy import _make_undecodable
 from codebase_rag.types_defs import JsonValue
 
@@ -37,6 +35,16 @@ CALLER_SOURCE = (
 
 def _manifest(name: str, **fields: object) -> str:
     return json.dumps({"name": name, "version": "0.0.0", **fields})
+
+
+def _resolved(repo: Path, specifier: str, require: bool = False) -> str | None:
+    """The repo-relative path, without its extension, of the module `main.ts`
+    reaches by `specifier`, as the Rust engine resolves it; None for one that
+    is no module of the repository."""
+    asked = [("main.ts", specifier, require)]
+    (answer,) = js_ts_engine.js_ts_resolve(repo, "repo", asked).answers
+    _, inside, module = answer.module_qn.partition("repo.")
+    return module.replace(".", "/").replace("//", "/.") if inside else None
 
 
 def _run_rels(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str, str]]:
@@ -153,7 +161,7 @@ class TestWorkspaceDiscovery:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(content, encoding="utf-8")
 
-        packages = discover_js_workspace_packages(tmp_path)
+        packages = workspace_packages(tmp_path)
         assert [n for n, _ in packages] == [
             "@acme/sdk-inner",
             "@acme/dup",
@@ -205,20 +213,13 @@ class TestWorkspaceResolver:
         )
         (pkg / "dist").mkdir()
         (pkg / "dist/admin.js").write_text("module.exports = {};\n", encoding="utf-8")
-        pkgs = discover_js_workspace_packages(r1)
         assert (
-            resolve_js_workspace_import(pkgs, "@acme/sdk/openapi/admin", r1)
+            _resolved(r1, "@acme/sdk/openapi/admin")
             == "packages/sdk/gen/openapi/admin/index"
         )
-        assert (
-            resolve_js_workspace_import(pkgs, "@acme/sdk/admin", r1)
-            == "packages/sdk/src/admin"
-        )
-        assert (
-            resolve_js_workspace_import(pkgs, "@acme/sdk/a/b", r1)
-            == "packages/sdk/src/right"
-        )
-        assert resolve_js_workspace_import(pkgs, "@acme/sdk/missing", r1) is None
+        assert _resolved(r1, "@acme/sdk/admin") == "packages/sdk/src/admin"
+        assert _resolved(r1, "@acme/sdk/a/b") == "packages/sdk/src/right"
+        assert _resolved(r1, "@acme/sdk/missing") is None
 
     def test_exports_condition_selection_ordering_and_module_system(
         self, tmp_path: Path
@@ -257,26 +258,16 @@ class TestWorkspaceResolver:
                 "src/fallback.ts": ADMIN_SOURCE,
             },
         )
-        pkgs = discover_js_workspace_packages(r1)
+        assert _resolved(r1, "@acme/sdk/admin") == "packages/sdk/src/esm/admin"
         assert (
-            resolve_js_workspace_import(pkgs, "@acme/sdk/admin", r1)
-            == "packages/sdk/src/esm/admin"
-        )
-        assert (
-            resolve_js_workspace_import(pkgs, "@acme/sdk/admin", r1, require=True)
+            _resolved(r1, "@acme/sdk/admin", require=True)
             == "packages/sdk/src/cjs/admin"
         )
+        assert _resolved(r1, "@acme/sdk/ordered") == "packages/sdk/src/universal"
+        assert _resolved(r1, "@acme/sdk/nested") == "packages/sdk/src/fallback"
+        assert _resolved(r1, "@acme/sdk/cjs_only") is None
         assert (
-            resolve_js_workspace_import(pkgs, "@acme/sdk/ordered", r1)
-            == "packages/sdk/src/universal"
-        )
-        assert (
-            resolve_js_workspace_import(pkgs, "@acme/sdk/nested", r1)
-            == "packages/sdk/src/fallback"
-        )
-        assert resolve_js_workspace_import(pkgs, "@acme/sdk/cjs_only", r1) is None
-        assert (
-            resolve_js_workspace_import(pkgs, "@acme/sdk/cjs_only", r1, require=True)
+            _resolved(r1, "@acme/sdk/cjs_only", require=True)
             == "packages/sdk/src/cjs/admin"
         )
 
@@ -289,12 +280,8 @@ class TestWorkspaceResolver:
             _manifest("@acme/sdk", exports={"import": "./dist/entry.js"}),
             {"src/entry.ts": ADMIN_SOURCE, "src/admin.ts": ADMIN_SOURCE},
         )
-        pkgs1 = discover_js_workspace_packages(r1)
-        assert (
-            resolve_js_workspace_import(pkgs1, "@acme/sdk", r1)
-            == "packages/sdk/src/entry"
-        )
-        assert resolve_js_workspace_import(pkgs1, "@acme/sdk/admin", r1) is None
+        assert _resolved(r1, "@acme/sdk") == "packages/sdk/src/entry"
+        assert _resolved(r1, "@acme/sdk/admin") is None
 
         r2 = tmp_path / "restricted"
         self._package(
@@ -319,15 +306,10 @@ class TestWorkspaceResolver:
                 "src/legacy.ts": ADMIN_SOURCE,
             },
         )
-        pkgs2 = discover_js_workspace_packages(r2)
-        assert resolve_js_workspace_import(pkgs2, "@acme/sdk", r2) is None
-        assert (
-            resolve_js_workspace_import(pkgs2, "@acme/sdk/internal/secret", r2) is None
-        )
-        assert resolve_js_workspace_import(pkgs2, "@acme/sdk/env", r2) is None
-        assert (
-            resolve_js_workspace_import(pkgs2, "@acme/sdk/missing_import", r2) is None
-        )
+        assert _resolved(r2, "@acme/sdk") is None
+        assert _resolved(r2, "@acme/sdk/internal/secret") is None
+        assert _resolved(r2, "@acme/sdk/env") is None
+        assert _resolved(r2, "@acme/sdk/missing_import") is None
 
     def test_path_escape_hidden_dir_and_prefix_boundary_guards(
         self, tmp_path: Path
@@ -338,12 +320,7 @@ class TestWorkspaceResolver:
             _manifest("@acme/sdk", main="../shared/index.js"),
             {"shared/index.ts": ADMIN_SOURCE},
         )
-        assert (
-            resolve_js_workspace_import(
-                discover_js_workspace_packages(r1), "@acme/sdk", r1
-            )
-            is None
-        )
+        assert _resolved(r1, "@acme/sdk") is None
 
         r2 = tmp_path / "hidden"
         self._package(
@@ -351,12 +328,8 @@ class TestWorkspaceResolver:
             _manifest("@acme/sdk", main="./.generated/index.js"),
             {".generated/index.ts": ADMIN_SOURCE, "src/admin.ts": ADMIN_SOURCE},
         )
-        pkgs2 = discover_js_workspace_packages(r2)
-        assert (
-            resolve_js_workspace_import(pkgs2, "@acme/sdk", r2)
-            == "packages/sdk/.generated/index"
-        )
-        assert resolve_js_workspace_import(pkgs2, "@acme/sdk-extras/admin", r2) is None
+        assert _resolved(r2, "@acme/sdk") == "packages/sdk/.generated/index"
+        assert _resolved(r2, "@acme/sdk-extras/admin") is None
 
     @pytest.mark.parametrize("held", ["\ud800", "\x00"])
     def test_a_target_no_path_can_hold_resolves_to_nothing(
@@ -369,9 +342,8 @@ class TestWorkspaceResolver:
             _manifest("@acme/sdk", exports={".": f"./src{held}/admin.js"}),
             {"src/admin.ts": ADMIN_SOURCE},
         )
-        packages = discover_js_workspace_packages(tmp_path)
 
-        assert resolve_js_workspace_import(packages, "@acme/sdk", tmp_path) is None
+        assert _resolved(tmp_path, "@acme/sdk") is None
 
     def test_a_target_naming_a_file_that_is_not_utf8_resolves_to_nothing(
         self, tmp_path: Path
@@ -386,11 +358,8 @@ class TestWorkspaceResolver:
         )
         (pkg / "src").mkdir()
         _make_undecodable(pkg / "src", b"admin\xff.ts", ADMIN_SOURCE)
-        packages = discover_js_workspace_packages(tmp_path)
 
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path) is None
-        )
+        assert _resolved(tmp_path, "@acme/sdk/admin") is None
 
     def test_conditions_nested_past_the_recursion_limit_still_resolve(
         self, tmp_path: Path
@@ -407,12 +376,8 @@ class TestWorkspaceResolver:
             _manifest("@acme/sdk", exports={"./*": target}),
             {"src/admin.ts": ADMIN_SOURCE},
         )
-        packages = discover_js_workspace_packages(tmp_path)
 
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path)
-            == "packages/sdk/src/admin"
-        )
+        assert _resolved(tmp_path, "@acme/sdk/admin") == "packages/sdk/src/admin"
 
     def test_a_null_in_a_fallback_list_is_passed_over(self, tmp_path: Path) -> None:
         self._package(
@@ -422,9 +387,5 @@ class TestWorkspaceResolver:
             ),
             {"src/admin.ts": ADMIN_SOURCE},
         )
-        packages = discover_js_workspace_packages(tmp_path)
 
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk", tmp_path)
-            == "packages/sdk/src/admin"
-        )
+        assert _resolved(tmp_path, "@acme/sdk") == "packages/sdk/src/admin"

@@ -13,13 +13,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tree_sitter import Node
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.call_resolver import CallResolver
-from codebase_rag.types_defs import FunctionRegistryTrieProtocol
 from evals.cgr_graph import _StatefulIngestor
 
 TYPES = (
@@ -245,27 +242,6 @@ def test_aliases_that_name_each_other_type_no_receiver(temp_repo: Path) -> None:
     assert calls.get("nsLoop") == {("Box", cs.EdgeResolution.HEURISTIC)}
     assert calls.get("unionLoop") == {("Box", cs.EdgeResolution.HEURISTIC)}
     assert calls.get("direct") == {("Box", cs.EdgeResolution.EXACT)}
-
-
-@pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
-def test_recursive_and_union_cycle_aliases_terminate_linearly(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Counted for this run's resolver alone: the `both` engine mode indexes
-    # the repository twice more inside the run, with resolvers of its own.
-    # The engine's own: `aliases_that_name_each_other_type_nothing_in_time`.
-    reads: list[tuple[FunctionRegistryTrieProtocol, str]] = []
-    read_alias = CallResolver.ts_type_alias
-
-    def counting(resolver: CallResolver, module_qn: str, name: str) -> Node | None:
-        reads.append((resolver.function_registry, name))
-        return read_alias(resolver, module_qn, name)
-
-    monkeypatch.setattr(CallResolver, "ts_type_alias", counting)
-    _, updater = _index(_CYCLIC_ALIASES, temp_repo / "proj")
-    own = [name for registry, name in reads if registry is updater.function_registry]
-    assert own
-    assert len(own) <= 3 * (cs.TS_ALIAS_MAX_DEPTH + 1), len(own)
 
 
 def _calls_through_alias(subclass: str, temp_repo: Path) -> set[tuple[str, str]]:

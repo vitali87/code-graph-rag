@@ -250,16 +250,7 @@ def _written(
     if not name.isidentifier():
         return
     assigns = node.type in _ASSIGNMENTS
-    if (
-        assigns
-        or language == cs.SupportedLanguage.PYTHON
-        or (
-            # `var` belongs to the function, not to its block.
-            language in cs.JS_TS_LANGUAGES
-            and node.parent is not None
-            and node.parent.type == cs.TS_VARIABLE_DECLARATION
-        )
-    ):
+    if assigns or language == cs.SupportedLanguage.PYTHON:
         end = whole
     else:
         sure = end

@@ -25,7 +25,7 @@ from ... import constants as cs
 from ...language_spec import decode_node_text
 from ...types_defs import ASTCacheProtocol
 from ..go_bindings import bound_names
-from ..js_ts.utils import js_ts_pattern_names
+from ..js_bindings import js_ts_pattern_names
 from ..utils import safe_decode_text
 from .constants import (
     DYNAMIC_TARGET,

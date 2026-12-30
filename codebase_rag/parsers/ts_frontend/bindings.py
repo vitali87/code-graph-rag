@@ -50,16 +50,6 @@ class TsBindings(LocationBindings):
         super().__init__(repo, paths, cs.TS_COMPILER_SOURCES)
         self.project = project
 
-    def imported_module(
-        self, module: str, specifier: str, require: bool
-    ) -> tuple[str, bool] | None:
-        if not self.facts or not (file := self._key(module)):
-            return None
-        key = file, specifier, require
-        if key not in self.facts.module_resolutions:
-            return None
-        return self._import_target(specifier, self.facts.module_resolutions[key])
-
     def _import_target(
         self, specifier: str, path: str | None
     ) -> tuple[str, bool] | None:
@@ -136,16 +126,6 @@ class TsBindings(LocationBindings):
         if site and (target := self._target(site)):
             return TsCall(target)
         return None
-
-    def member_functions(self, module: str, node: Node) -> list[_Target]:
-        """The functions the checker saw assigned to the member `node` calls,
-        for one that a type only declares."""
-        if not self.facts or not (file := self._key(module)):
-            return []
-        name = _token(node)
-        row, col = name.start_point
-        key = file, row + 1, col, safe_decode_text(name) or ""
-        return self._targets(self.facts.member_sites.get(key, ()))
 
     def _targets(self, sites: Iterable[ResolvedCallSite]) -> list[_Target]:
         found = map(self._target, sites)

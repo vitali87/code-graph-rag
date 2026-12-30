@@ -12,7 +12,7 @@ from ..dart.utils import (
     dart_parameter_names,
     dart_string_literal,
 )
-from ..js_ts.utils import js_ts_pattern_names
+from ..js_bindings import js_ts_pattern_names
 from ..utils import safe_decode_text
 from .constants import DYNAMIC_TARGET, ResourceKind
 from .descriptor import LanguageDescriptor

@@ -33,7 +33,7 @@
 //! claims give them, beside the names other languages hold, resolves each
 //! class's bases against that registry as pass 2's class pass saw it, and
 //! fills JS/TS's own tables (`tables`); `index_lines` writes them as the
-//! project index hand-off's JS/TS sections.
+//! lines the project index hand-off has for them.
 //!
 //! Step 4b writes the definitions' rows from it (`rows`): each JS/TS file
 //! pass 2 re-parses gets its Module, its definitions and what contains

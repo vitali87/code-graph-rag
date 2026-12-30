@@ -1,21 +1,17 @@
-"""JS/TS's export tables handed back from the Rust engine in place of Python's.
+"""JS/TS's export tables, handed back from the Rust engine.
 
-docs/reports/PHASE4_JSTS.md, step 6: where the family runs on Rust, the fold
-builds each JS/TS module's export table, as the imports pass fills it from
-its `export` statements and what its `module.exports` publishes, its ESM
-default export and the function a direct `module.exports = function`
-exports; right after the fold, those are the run's own for every module the
-fold read (`js_ts_engine.hand_back_exports`), before stage 6's deferred bases
-and the call pass follow a re-export through them.
+docs/reports/PHASE4_JSTS.md, step 6: the fold builds each JS/TS module's
+export table from its `export` statements and what its `module.exports`
+publishes, its ESM default export and the function a direct
+`module.exports = function` exports; right after the fold, those are the run's
+own for every module the fold read (`js_ts_engine.hand_back_exports`), before
+stage 6's deferred bases and the call pass follow a re-export through them.
 
-These tests index the repositories of the re-export, barrel, CommonJS and
-default-import tests on Python and on the engine with the run's own
-tables emptied, or holding entries no module exports, just before the
-hand-back: the run's tables, its stored graph and the project index
-hand-off it writes are Python's, so they come from the engine's tables
-alone. A sync holds every module's, as a fresh index does; with the family on
-Python nothing is handed back. JS/TS writes no EXPORTS or EXPORTS_MODULE row
-on either engine.
+The repositories of the re-export, barrel, CommonJS and default-import tests
+are held by the recorded answers (`js_ts_recorded.py`). These tests hold that
+the tables are the fold's alone, whatever a held updater has of an earlier
+run, and that a sync holds every module's, as a fresh index does. JS/TS writes
+no EXPORTS or EXPORTS_MODULE row.
 """
 
 from __future__ import annotations
@@ -29,24 +25,19 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag import js_ts_engine, js_ts_hand_back
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.import_processor import ImportProcessor
-from codebase_rag.parsers.js_ts.reexports import JsExport
-from codebase_rag.tests.js_ts_calls_harness import SELECTION
+from codebase_rag.parsers.js_exports import JsExport
+from codebase_rag.tests.js_ts_calls_harness import written_repo
+from codebase_rag.tests.js_ts_definitions_corners import FOLD_CORNERS
 from codebase_rag.tests.test_esm_default_import_calls import (
     FILES as DEFAULT_IMPORT_FILES,
 )
-from codebase_rag.tests.test_go_engine_incremental import (
-    Synced,
-    _assert_engines_agree,
-)
+from codebase_rag.tests.test_go_engine_incremental import Synced, _assert_fresh
 from codebase_rag.tests.test_incremental_js_module_exports import CASES
 from codebase_rag.tests.test_js_namespace_barrel import (
     FILES as NAMESPACE_BARREL_FILES,
 )
-from codebase_rag.tests.test_js_ts_engine_definition_props import FOLD_CORNERS, _repo
-from codebase_rag.tests.test_js_ts_engine_definition_rows import _Recording
 from codebase_rag.tests.test_ts_barrel_reexport_calls import (
     CHAIN_FILES,
     COMMENT_FILES,
@@ -63,6 +54,7 @@ from codebase_rag.tests.test_ts_reexport_visibility import (
     SHARED_STAR_FILES,
 )
 from codebase_rag.types_defs import JsTsExport, JsTsIndexParts
+from evals.cgr_graph import _StatefulIngestor
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
@@ -120,17 +112,16 @@ def _parsers() -> None:
         pytest.skip("the JS/TS parsers are not available")
 
 
-def _updater(repo: Path, scratch: Path, spec: str) -> GraphUpdater:
+def _updater(repo: Path, scratch: Path) -> GraphUpdater:
     parsers, queries = load_parsers()
     return GraphUpdater(
-        ingestor=_Recording(),
+        ingestor=_StatefulIngestor(),
         repo_path=repo,
         parsers=parsers,
         queries=queries,
         project_name=_PROJECT,
         skip_embeddings=True,
         state_dir=scratch / "state",
-        index_engine=parse_index_engine(spec),
         handoff_dir=scratch / "handoffs",
     )
 
@@ -152,50 +143,33 @@ def _tables(updater: GraphUpdater) -> _Tables:
     )
 
 
-def _index_text(scratch: Path) -> str:
-    return (scratch / "handoffs" / _INDEX).read_text(encoding=cs.ENCODING_UTF8)
-
-
-def _store(updater: GraphUpdater) -> _Recording:
+def _stored(updater: GraphUpdater) -> _StatefulIngestor:
     store = updater.ingestor
-    assert isinstance(store, _Recording)
+    assert isinstance(store, _StatefulIngestor)
     return store
-
-
-class HandBacks:
-    """The hand-backs of the test's own run: `--engine-mode both` indexes a
-    repository twice more inside it, with updaters of its own."""
-
-    def __init__(self) -> None:
-        self.imports: ImportProcessor | None = None
-        self.modules: list[int] = []
 
 
 def _handing_back(
     patch: pytest.MonkeyPatch,
     updater: GraphUpdater,
     before: Callable[[ImportProcessor], None],
-) -> HandBacks:
-    """Hand the engine's tables back after `before` has changed the run's."""
-    made = HandBacks()
-    made.imports = updater.factory.import_processor
+) -> list[int]:
+    """Hand the engine's tables back after `before` has changed the run's:
+    how many modules' each time, of the test's own run (`--engine-mode both`
+    can index the repository again inside it)."""
+    made: list[int] = []
+    own = updater.factory.import_processor
     real = js_ts_hand_back.hand_back_exports
 
     def handed(parts: JsTsIndexParts, imports: ImportProcessor) -> int:
-        if imports is made.imports:
-            before(imports)
-            made.modules.append(real(parts, imports))
-            return made.modules[-1]
-        return real(parts, imports)
+        if imports is not own:
+            return real(parts, imports)
+        before(imports)
+        made.append(real(parts, imports))
+        return made[-1]
 
     patch.setattr(js_ts_hand_back, "hand_back_exports", handed)
     return made
-
-
-def _emptied(imports: ImportProcessor) -> None:
-    imports.js_export_bindings.clear()
-    imports.esm_default_exports.clear()
-    imports.commonjs_direct_exports.clear()
 
 
 def _stale(imports: ImportProcessor) -> None:
@@ -208,61 +182,46 @@ def _stale(imports: ImportProcessor) -> None:
         imports.commonjs_direct_exports[module_qn] = _MARKER
 
 
-def _indexed_both_ways(
-    files: Mapping[str, str | bytes],
-    scratch: Path,
-    before: Callable[[ImportProcessor], None],
-) -> tuple[GraphUpdater, GraphUpdater, HandBacks]:
-    """`files` indexed on Python, then on the engine with `before`
-    changing the run's tables just before the hand-back."""
-    repo = _repo(scratch / "repo", dict(files))
-    python = _updater(repo, scratch / "python", L.PYTHON)
-    python.run(force=True)
-    with pytest.MonkeyPatch.context() as patch:
-        rust = _updater(repo, scratch / "rust", SELECTION)
-        made = _handing_back(patch, rust, before)
-        rust.run(force=True)
-    return python, rust, made
+def _indexed(files: Mapping[str, str | bytes], scratch: Path) -> GraphUpdater:
+    updater = _updater(written_repo(scratch / "repo", files), scratch)
+    updater.run(force=True)
+    return updater
 
 
 class TestTheRunsExportTablesAreTheEngines:
-    @pytest.mark.parametrize("name", sorted(REPOSITORIES))
-    def test_on_each_repository_with_pythons_tables_emptied(
-        self, name: str, tmp_path: Path
-    ) -> None:
-        python, rust, made = _indexed_both_ways(REPOSITORIES[name], tmp_path, _emptied)
-
-        # Handed back once, for every JS/TS module the fold read.
-        assert len(made.modules) == 1
-        assert made.modules[0] >= 1
-        assert _tables(rust) == _tables(python)
-        assert _store(rust).stored() == _store(python).stored()
-        assert _index_text(tmp_path / "rust") == _index_text(tmp_path / "python")
-
     @pytest.mark.parametrize(
         "name", ["barrel_issue", "barrel_local", "visibility_commonjs"]
     )
-    def test_python_s_entries_no_module_exports_are_dropped(
+    def test_entries_no_module_exports_are_dropped(
         self, name: str, tmp_path: Path
     ) -> None:
-        python, rust, _made = _indexed_both_ways(REPOSITORIES[name], tmp_path, _stale)
+        plain = _indexed(REPOSITORIES[name], tmp_path / "plain")
+        updater = _updater(plain.repo_path, tmp_path / "stale")
+        with pytest.MonkeyPatch.context() as patch:
+            made = _handing_back(patch, updater, _stale)
+            updater.run(force=True)
 
-        assert _MARKER not in repr(_tables(rust))
-        assert _tables(rust) == _tables(python)
-        assert _store(rust).stored() == _store(python).stored()
+        # Handed back once, for every JS/TS module the fold read.
+        assert len(made) == 1
+        assert made[0] >= 1
+        assert _MARKER not in repr(_tables(updater))
+        assert _tables(updater) == _tables(plain)
+        found, expected = _stored(updater), _stored(plain)
+        assert found.keyed_edges == expected.keyed_edges
+        assert found.edge_props == expected.edge_props
 
     def test_the_tables_hold_every_kind_of_export(self, tmp_path: Path) -> None:
-        # The repositories hold a local, a re-exported and a namespace
-        # export, a property destructured from another module's object, an ESM
-        # default and a direct CommonJS export.
+        # A local, a re-exported and a namespace export, a property
+        # destructured from another module's object, an ESM default and a
+        # direct CommonJS export.
         files = {
             **ISSUE_FILES,
             **FOLD_CORNERS["bases_through_export_assignments"],
             **{f"cjs/{path}": text for path, text in CASES["direct_named"][0].items()},
         }
-        _python, rust, _made = _indexed_both_ways(files, tmp_path, _emptied)
 
-        exports, defaults, direct = _tables(rust)
+        exports, defaults, direct = _tables(_indexed(files, tmp_path))
+
         kinds = {
             (kind, local)
             for table in exports.values()
@@ -280,34 +239,31 @@ class TestTheRunsExportTablesAreTheEngines:
         )
         assert direct == {f"{_PROJECT}.cjs.m": f"{_PROJECT}.cjs.m.f"}
 
-    def test_js_ts_writes_no_exports_rows_on_either_engine(
-        self, tmp_path: Path
-    ) -> None:
-        # The plan's step 6 names EXPORTS and EXPORTS_MODULE rows: pass 2
-        # writes them for C++'s module exports alone, so the engine has none
-        # to write for JS/TS either.
+    def test_js_ts_writes_no_exports_rows(self, tmp_path: Path) -> None:
+        # The plan's step 6 names EXPORTS and EXPORTS_MODULE rows: a run
+        # writes them for C++'s module exports alone.
         files = {
             path: text
             for name in ("barrel_issue", "visibility_commonjs", "default_imports")
             for path, text in REPOSITORIES[name].items()
         }
-        python, rust, _made = _indexed_both_ways(files, tmp_path, _emptied)
 
-        for store in (_store(python), _store(rust)):
-            relationships = {edge[2] for edge in store.keyed_edges}
-            assert cs.RelationshipType.CALLS in relationships
-            assert cs.RelationshipType.EXPORTS not in relationships
-            assert cs.RelationshipType.EXPORTS_MODULE not in relationships
+        store = _stored(_indexed(files, tmp_path))
+
+        relationships = {edge[2] for edge in store.keyed_edges}
+        assert cs.RelationshipType.CALLS in relationships
+        assert cs.RelationshipType.EXPORTS not in relationships
+        assert cs.RelationshipType.EXPORTS_MODULE not in relationships
 
 
 class TestTheTablesAreTheFoldsAlone:
     def test_a_run_holds_what_the_fold_names(self, tmp_path: Path) -> None:
         # Every module of the fold exports the marker alone, as no pass of
         # Python's could name it.
-        repo = _repo(tmp_path / "repo", dict(LOCAL_FILES))
+        repo = written_repo(tmp_path / "repo", dict(LOCAL_FILES))
         marker = {"marker": JsTsExport(_MARKER, str(cs.JsExportKind.LOCAL))}
         with pytest.MonkeyPatch.context() as patch:
-            rust = _updater(repo, tmp_path / "rust", SELECTION)
+            rust = _updater(repo, tmp_path / "rust")
             real = js_ts_hand_back.hand_back
 
             def marking(
@@ -335,12 +291,12 @@ class TestTheTablesAreTheFoldsAlone:
 
 # A barrel's source a sync edits, beside a CommonJS module and an ESM
 # default export no re-parsed file reaches.
-_SYNCED = {
+SYNCED = {
     **ISSUE_FILES,
     "cjs/m.js": "module.exports = function f() {\n  return 1;\n};\n",
     "esm/d.ts": "export default function shown(): number {\n  return 1;\n}\n",
 }
-_SYNC_EDIT = {
+SYNC_EDIT = {
     "src/lib/math/add.ts": (
         "export function add(a: number, b: number): number {\n  return a + b;\n}\n"
         "function sum(a: number, b: number): number {\n  return a + b;\n}\n"
@@ -353,22 +309,16 @@ class TestASyncHoldsEveryModulesTables:
     @pytest.mark.parametrize("held", [False, True], ids=["new_updater", "held"])
     def test_the_tables_are_a_fresh_index_s(self, held: bool, tmp_path: Path) -> None:
         # The engine reads every JS/TS file on every run, so a sync's tables
-        # are a fresh index's, a module no re-parsed file reaches included,
-        # where Python's sync holds what it re-parsed and restored; the graph
-        # is Python's sync's all the same.
-        repo = _repo(tmp_path / "repo", _SYNCED)
+        # are a fresh index's, a module no re-parsed file reaches included.
+        repo = written_repo(tmp_path / "repo", SYNCED)
         with ExitStack() as held_open:
-            opened = held_open if held else None
-            python = Synced(repo, tmp_path / "python", opened, spec=L.PYTHON)
-            rust = Synced(repo, tmp_path / "rust", opened, spec=SELECTION)
-            for rel, text in _SYNC_EDIT.items():
-                (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
-            for synced in (python, rust):
-                synced.run()
-            assert rust.held is not None
-            tables = _tables(rust.held)
-            _assert_engines_agree(python, rust)
-        fresh = _updater(repo, tmp_path / "fresh", L.PYTHON)
+            synced = Synced(repo, tmp_path / "run", held_open if held else None)
+            written_repo(repo, SYNC_EDIT)
+            synced.run()
+            assert synced.held is not None
+            tables = _tables(synced.held)
+            _assert_fresh(synced, tmp_path / "fresh_graph")
+        fresh = _updater(repo, tmp_path / "fresh")
         fresh.run(force=True)
 
         assert tables == _tables(fresh)
@@ -382,24 +332,6 @@ class TestASyncHoldsEveryModulesTables:
         assert direct[f"{_PROJECT}.cjs.m"] == f"{_PROJECT}.cjs.m.f"
 
 
-class TestOnPython:
-    def test_nothing_is_handed_back(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        handed: list[JsTsIndexParts] = []
-
-        def recorded(parts: JsTsIndexParts, imports: ImportProcessor) -> int:
-            handed.append(parts)
-            return 0
-
-        monkeypatch.setattr(js_ts_hand_back, "hand_back_exports", recorded)
-        updater = _updater(_repo(tmp_path / "repo", ISSUE_FILES), tmp_path, L.PYTHON)
-        updater.run(force=True)
-
-        assert handed == []
-        assert _tables(updater)[0]
-
-
 class TestWhenTheTablesAreHandedBack:
     def test_a_resolution_file_that_changed_since_the_walk_is_named(self) -> None:
         walked = {"package.json": "bbbb", "tsconfig.json": "cccc"}
@@ -411,14 +343,14 @@ class TestWhenTheTablesAreHandedBack:
     def test_unrelated_scoped_reingest_skips_js_ts_fold(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        repo = _repo(
+        repo = written_repo(
             tmp_path / "repo",
             {
                 **ISSUE_FILES,
                 "main.py": "def run() -> int:\n    return 1\n",
             },
         )
-        updater = _updater(repo, tmp_path / "state", SELECTION)
+        updater = _updater(repo, tmp_path / "state")
         updater.run(force=True)
 
         handed: list[js_ts_hand_back.JsTsTables] = []

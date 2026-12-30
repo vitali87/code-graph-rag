@@ -59,7 +59,7 @@ from pathlib import Path
 from . import constants as cs
 from .canonical_graph import canonical_json
 from .language_spec import get_language_for_extension, parser_extension
-from .parsers.js_ts.reexports import JsExport, JsMemberExport, JsNamespaceExport
+from .parsers.js_exports import JsExport, JsMemberExport, JsNamespaceExport
 from .parsers.notebook import is_notebook_path
 from .types_defs import (
     GoBuildConstraint,

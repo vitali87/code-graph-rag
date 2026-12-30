@@ -1399,35 +1399,6 @@ func (B) Next() A { return A{} }
     }
 
 
-def test_loop_initializers_do_not_recurse_through_caller_names(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    _write(temp_repo, {"a.ts": "class A {}\nclass B {}\n"})
-    updater = create_and_run_updater(temp_repo, mock_ingestor)
-    depth = 501
-    source = (
-        "function f() {\n"
-        + "".join(f"{{ let v{i} = new B(); }}\n" for i in range(depth, 0, -1))
-        + "".join(f"for (const v{i} of v{i - 1}) {{\n" for i in range(1, depth + 1))
-        + "}\n" * (depth + 1)
-    )
-    parsers, _ = load_parsers()
-    tree = parsers[cs.SupportedLanguage.TS].parse(source.encode())
-    module = f"{updater.project_name}.a"
-    container = cs.JS_LIST_TYPE_PREFIX * depth + f"{module}.A" + "]" * depth
-    spans = (
-        updater.factory.type_inference.js_type_inference.collect_scoped_declarations(
-            tree.root_node.named_children[0],
-            module,
-            cs.SupportedLanguage.TS,
-            {"v0": container},
-        )
-    )
-    assert any(
-        name == f"v{depth}" and typed == f"{module}.A" for _, _, name, typed in spans
-    )
-
-
 def test_local_parameters_and_hoisted_factories_hide_outer_functions(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:

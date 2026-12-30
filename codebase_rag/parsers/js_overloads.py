@@ -21,28 +21,22 @@ renaming one must not touch the other's signatures (bot review, PR #3357).
 
 A class body spells its overloads `method_signature`, which the function
 query never captures as a member there (issue #2524), and an interface's or
-abstract class's repeated member registers once
-(`js_ts.utils.repeats_member_signature`, by name alone, which is enough
-there: an abstract member cannot be `static` (TS1243) and an interface has
-no static side); `rename` reads the signatures of all of these through
+abstract class's repeated member registers once (the engine's
+`repeats_member_signature`, by name alone, which is enough there: an
+abstract member cannot be `static` (TS1243) and an interface has no static
+side); `rename` reads the signatures of all of these through
 `overload_signatures`, so what it rewrites is exactly what the graph folded.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
-
 from tree_sitter import Node
 
-from ... import constants as cs
-from ..utils import safe_decode_text
+from .. import constants as cs
+from .utils import safe_decode_text
 
 # Each wraps one declaration: `export ...`, `declare ...`, `export declare ...`.
 _WRAPPERS = frozenset({cs.TS_EXPORT_STATEMENT, cs.TS_AMBIENT_DECLARATION})
-_IMPLEMENTATIONS = frozenset(
-    {cs.TS_FUNCTION_DECLARATION, cs.TS_GENERATOR_FUNCTION_DECLARATION}
-)
-_BLOCK_FUNCTIONS = _IMPLEMENTATIONS | {cs.TS_FUNCTION_SIGNATURE}
 # What may stand between two overloads of one member: a comment, and in a
 # class body the implementation's decorators.
 _BETWEEN_OVERLOADS = frozenset({cs.TS_COMMENT, cs.TS_DECORATOR})
@@ -50,21 +44,6 @@ _BETWEEN_OVERLOADS = frozenset({cs.TS_COMMENT, cs.TS_DECORATOR})
 # What makes two declarations one function's: the name and whether it is
 # `static`.
 type _Key = tuple[str | None, bool]
-
-
-def folded_overload_signatures(functions: Iterable[Node]) -> frozenset[int]:
-    """Start bytes of the `function_signature`s among `functions` that fold
-    into another declaration of their function.
-
-    Each block holding a signature is read once, however many it holds.
-    """
-    blocks: dict[int, Node] = {}
-    for node in functions:
-        if node.type == cs.TS_FUNCTION_SIGNATURE:
-            block = _statement_of(node).parent
-            if block is not None:
-                blocks.setdefault(block.id, block)
-    return frozenset(start for block in blocks.values() for start in _folded(block))
 
 
 def overload_signatures(declaration: Node) -> list[Node]:
@@ -127,22 +106,6 @@ def implementation_signatures(declaration: Node) -> list[Node]:
         sibling = sibling.prev_named_sibling
     found.reverse()
     return found
-
-
-def _folded(block: Node) -> Iterator[int]:
-    declarations = [
-        (node, key)
-        for node in _declarations(block)
-        if node.type in _BLOCK_FUNCTIONS and (key := _key(node))[0] is not None
-    ]
-    implemented = {key for node, key in declarations if node.type in _IMPLEMENTATIONS}
-    seen: set[_Key] = set()
-    for node, key in declarations:
-        if node.type != cs.TS_FUNCTION_SIGNATURE:
-            continue
-        if key in implemented or key in seen:
-            yield node.start_byte
-        seen.add(key)
 
 
 def _declarations(block: Node) -> list[Node]:

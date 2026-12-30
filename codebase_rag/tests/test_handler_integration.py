@@ -6,12 +6,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.handlers import get_handler
 from codebase_rag.parsers.handlers.cpp import CppHandler
 from codebase_rag.parsers.handlers.java import JavaHandler
-from codebase_rag.parsers.handlers.js_ts import JsTsHandler
 from codebase_rag.parsers.handlers.lua import LuaHandler
 from codebase_rag.parsers.handlers.python import PythonHandler
 from codebase_rag.parsers.handlers.rust import RustHandler
@@ -19,62 +17,6 @@ from codebase_rag.tests.conftest import get_node_names, get_nodes, run_updater
 
 
 class TestHandlerDelegationInPipeline:
-    def test_js_handler_used_for_javascript_files(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        project_path = temp_repo / "js_handler_test"
-        project_path.mkdir()
-        (project_path / "test.js").write_text(
-            encoding="utf-8", data="function foo() {}"
-        )
-
-        parsers, queries = load_parsers()
-        if cs.SupportedLanguage.JS not in parsers:
-            pytest.skip("JavaScript parser not available")
-
-        updater = GraphUpdater(
-            ingestor=mock_ingestor,
-            repo_path=project_path,
-            parsers=parsers,
-            queries=queries,
-        )
-
-        handler = get_handler(cs.SupportedLanguage.JS)
-        assert isinstance(handler, JsTsHandler)
-
-        updater.run()
-
-        function_nodes = get_nodes(mock_ingestor, "Function")
-        assert len(function_nodes) >= 1
-
-    def test_ts_handler_used_for_typescript_files(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        project_path = temp_repo / "ts_handler_test"
-        project_path.mkdir()
-        (project_path / "test.ts").write_text(
-            encoding="utf-8", data="function bar(): void {}"
-        )
-
-        parsers, queries = load_parsers()
-        if cs.SupportedLanguage.TS not in parsers:
-            pytest.skip("TypeScript parser not available")
-
-        updater = GraphUpdater(
-            ingestor=mock_ingestor,
-            repo_path=project_path,
-            parsers=parsers,
-            queries=queries,
-        )
-
-        handler = get_handler(cs.SupportedLanguage.TS)
-        assert isinstance(handler, JsTsHandler)
-
-        updater.run()
-
-        function_nodes = get_nodes(mock_ingestor, "Function")
-        assert len(function_nodes) >= 1
-
     def test_cpp_handler_used_for_cpp_files(
         self, temp_repo: Path, mock_ingestor: MagicMock
     ) -> None:

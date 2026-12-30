@@ -16,8 +16,8 @@ from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import NamedTuple
 
-from ... import constants as cs
-from ...types_defs import FunctionRegistryTrieProtocol
+from .. import constants as cs
+from ..types_defs import FunctionRegistryTrieProtocol
 
 
 class JsExport(NamedTuple):

@@ -4,10 +4,10 @@ tree-sitter returns query captures in.
 `QueryCursor.captures()` returns each capture's nodes in no fixed order: it
 differs between processes. `sorted_captures` puts them in document order,
 but five analyses read the raw result: Python local and return typing, Python
-`self.x` typing, and JS/TS declarators and returns. Each takes the first or
-last match it sees, so a third of rich's indexes lost four CALLS edges, and
-`cgr rename` intermittently rolled back a correct rename on the count. JS/TS
-returns are now walked, which needs no captures.
+`self.x` typing, and JS/TS declarators and returns. Each took the first or
+last match it saw, so a third of rich's indexes lost four CALLS edges, and
+`cgr rename` intermittently rolled back a correct rename on the count. The
+Rust engine reads the JS/TS ones now, by walking the tree.
 
 The test stands in for tree-sitter's order by reversing every capture list,
 and asks for the edges document order gives.
@@ -24,9 +24,6 @@ import pytest
 from tree_sitter import Node, Query, QueryCursor
 
 import codebase_rag
-from codebase_rag import constants as cs
-from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.js_ts import utils as js_utils
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
 
 PY = """\
@@ -104,7 +101,6 @@ _Calls = set[tuple[str, str]]
 ORDER_READERS = (
     "codebase_rag.parsers.py.ast_analyzer",
     "codebase_rag.parsers.py.variable_analyzer",
-    "codebase_rag.parsers.js_ts.type_inference",
 )
 
 
@@ -167,20 +163,6 @@ def test_capture_order_determinism_and_js_returns(runs: dict[bool, _Calls]) -> N
     for caller, callee in DOCUMENT_ORDER:
         assert (caller, callee) in runs[True]
         assert (caller, callee) in runs[False]
-
-    parsers, _ = load_parsers()
-    source = (
-        b"function pick(flag) {\n  if (flag) return new A();\n  return new B();\n}\n"
-    )
-    for language in cs.JS_TS_LANGUAGES:
-        returns: list[Node] = []
-        js_utils.find_return_statements(
-            parsers[language].parse(source).root_node, returns
-        )
-        assert [node.text for node in returns] == [
-            b"return new A();",
-            b"return new B();",
-        ]
 
 
 def _modules_calling(pattern: str) -> list[str]:

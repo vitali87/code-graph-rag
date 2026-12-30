@@ -154,7 +154,7 @@ def is_js_resolution_config(key: str) -> bool:
     """Whether the rules a JS/TS import resolves by are read from the file at
     the repo-relative `key` by its name and place alone: a Vite config, tsconfig
     or jsconfig the search for them finds, or a package.json the workspace walk
-    (`discover_js_workspace`) reads. A base that only an `extends` names, and
+    (`workspace_packages`) reads. A base that only an `extends` names, and
     the file a config reached through a link resolves to, are in
     `ExtendedConfigs.keys` instead."""
     *folders, name = PurePosixPath(key).parts

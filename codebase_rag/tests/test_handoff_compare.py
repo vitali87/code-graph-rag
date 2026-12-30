@@ -163,15 +163,15 @@ def test_compare_agreement_planted_diffs_and_preview(
 def test_compare_parted_languages_and_cli_validation(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Every selection puts Go on Rust, so no two part on it.
+    # Every selection puts these on Rust, so no two part on them.
     family = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
     for first, second, expected in [
         ("python", "python;java=rust", {L.JAVA}),
-        ("python", "java=rust", {L.JAVA, *cs.JS_TS_LANGUAGES}),
+        ("python", "java=rust", {L.JAVA}),
         ("java=python", "java=rust", {L.JAVA}),
-        ("python", "rust", set(L) - {L.GO}),
-        ("python", family, set(cs.JS_TS_LANGUAGES)),
-        ("auto", "python", set(cs.JS_TS_LANGUAGES)),
+        ("python", "rust", set(L) - cs.RUST_ONLY_LANGUAGES),
+        ("python", family, set()),
+        ("auto", "python", set()),
         ("auto", "go=rust", set()),
         ("go=python", "go=rust", set()),
         ("python", "python;java=python", set()),

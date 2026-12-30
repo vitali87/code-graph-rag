@@ -124,18 +124,6 @@ impl ObjectBindings {
         bindings
     }
 
-    /// Each binding a member is known by: `(member, binding, key)`.
-    pub fn triples(&self) -> Vec<(String, String, String)> {
-        let mut found = Vec::new();
-        for (binding, keys) in &self.members {
-            for (key, members) in keys {
-                let one = |member: &String| (member.clone(), binding.clone(), key.clone());
-                found.extend(members.iter().map(one));
-            }
-        }
-        found
-    }
-
     /// `has_object_bindings`.
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()

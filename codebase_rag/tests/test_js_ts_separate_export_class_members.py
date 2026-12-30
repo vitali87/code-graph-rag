@@ -6,14 +6,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
 
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag.dead_code import collect_dead_code, default_dead_code_config
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import export_detection
 from codebase_rag.types_defs import PropertyDict, PropertyParams, ResultRow
 
 PROJECT = "p"
@@ -350,28 +348,3 @@ def test_property_arrows_visibility_matches_methods(tmp_path: Path) -> None:
         assert members["paint"] is members["layout"] is True, case_id
         assert members["show"] is True, case_id
         assert members["open"] is True, case_id
-
-
-def test_export_name_scan_runs_once_per_file() -> None:
-    parsers, _ = load_parsers()
-    tree = parsers[cs.SupportedLanguage.JS].parse(
-        b"function a() {}\nfunction b() {}\nfunction c() {}\nmodule.exports = { a }\n"
-    )
-    declarations = [
-        (c, c.child_by_field_name(cs.FIELD_NAME))
-        for c in tree.root_node.children
-        if c.type == cs.TS_FUNCTION_DECLARATION
-    ]
-    with patch.object(
-        export_detection,
-        "_commonjs_export_local_names",
-        wraps=export_detection._commonjs_export_local_names,
-    ) as spy:
-        exported = [
-            export_detection._named_by_module_export(
-                node, name.text.decode() if name is not None and name.text else ""
-            )
-            for node, name in declarations
-        ]
-    assert exported == [True, False, False]
-    assert spy.call_count == 1

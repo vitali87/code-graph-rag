@@ -20,8 +20,8 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from ..services import IngestorProtocol
+from . import js_bindings
 from .definition_docstring import extract_definition_docstring
-from .js_ts import utils as js_ts_utils
 from .lean import utils as lean_utils
 from .utils import safe_decode_text
 
@@ -467,7 +467,7 @@ def _js_ts_fields(
         return []
     out: list[DeclaredField] = []
     for member in body.children:
-        if member.type not in member_types or js_ts_utils.callable_property(member):
+        if member.type not in member_types or js_bindings.callable_property(member):
             continue
         name_node = member.child_by_field_name(name_field)
         modifiers = _keyword_modifiers(member, keywords)

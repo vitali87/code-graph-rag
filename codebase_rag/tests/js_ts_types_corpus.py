@@ -1,5 +1,5 @@
-"""Sources whose variables the JS/TS call pass types, for
-`test_js_ts_engine_types.py`: a library of classes and the callables that
+"""Sources whose variables the JS/TS call pass types, for the recorded answers
+(`js_ts_recorded.py`): a library of classes and the callables that
 hand them back (`TYPES_LIBRARY`), and files of nested functions that bind,
 write, narrow and read variables of them (`generated_typed_sources`).
 

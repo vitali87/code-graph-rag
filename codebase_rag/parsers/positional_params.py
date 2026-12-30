@@ -38,7 +38,7 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from . import param_slots as ps
-from .js_ts.overloads import implementation_signatures
+from .js_overloads import implementation_signatures
 from .utils import safe_decode_text
 
 

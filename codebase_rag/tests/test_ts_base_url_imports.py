@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import js_ts_engine
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.import_processor import ImportProcessor
 from evals.cgr_graph import _StatefulIngestor
 
 _CALLS = cs.RelationshipType.CALLS.value
@@ -128,17 +128,14 @@ def test_without_base_url_bare_specifiers_stay_external(tmp_path: Path) -> None:
 
 def _resolved(root: Path, files: dict[str, str], importer: str, specifier: str) -> str:
     """The module `specifier` names from the file `importer`, by the rules
-    an import processor reads of `files`."""
+    the engine reads of `files`."""
     for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    processor = ImportProcessor(
-        repo_path=root, project_name="tsb", ingestor=None, function_registry=None
-    )
-    module_qn = "tsb." + importer.rsplit(".", 1)[0].replace("/", ".")
-    processor.module_qn_to_file_path[module_qn] = root / importer
-    return processor._resolve_js_import_target(specifier, module_qn).module_qn
+    asked = [(importer, specifier, False)]
+    (answer,) = js_ts_engine.js_ts_resolve(root, "tsb", asked).answers
+    return answer.module_qn
 
 
 def test_a_config_governs_the_files_in_its_folder_not_a_dotted_sibling(
