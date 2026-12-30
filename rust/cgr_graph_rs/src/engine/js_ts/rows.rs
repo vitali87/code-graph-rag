@@ -28,7 +28,9 @@
 //!   function's and method's Parameter nodes with HAS_PARAMETER and its
 //!   place, each class's and interface's Field nodes with HAS_FIELD, and
 //!   each TypeScript enum's EnumVariant nodes with HAS_VARIANT and its
-//!   place, after the definitions' rows (`facts`).
+//!   place, after the definitions' rows (`facts`); and before those, the
+//!   module's Constant nodes with DEFINES_CONSTANT, whose declared types the
+//!   run queues from their rows.
 //! - **What pass 2 queues for after stage 6** (`facts::Pending`): each
 //!   function's and method's type facts, each parameter's and field's
 //!   declared type, and the file's IMPORTS entries from its import tables,

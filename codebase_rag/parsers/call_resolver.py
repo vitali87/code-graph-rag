@@ -8863,7 +8863,11 @@ class CallResolver:
         if map_id not in self._wildcard_cache:
             self._wildcard_cache[map_id] = (
                 # A name can be empty: `import { a as , b }` is an edit half made.
-                [(k, v) for k, v in import_map.items() if k.startswith("*")]
+                [
+                    (k, v)
+                    for k, v in import_map.items()
+                    if k.startswith(cs.IMPORTED_NAME_WILDCARD)
+                ]
                 if import_map
                 else []
             )
@@ -13612,20 +13616,23 @@ class CallResolver:
 
         object_expr = call_name[: match.start()]
 
-        object_type = (
-            self.type_inference.python_type_inference._infer_expression_return_type(
+        object_type = None
+        if language not in cs.JS_TS_LANGUAGES:
+            # Python reads `Box(k)` as a construction, which JS/TS, whose
+            # classes nothing calls without `new`, does not.
+            python = self.type_inference.python_type_inference
+            object_type = python._infer_expression_return_type(
                 object_expr, module_qn, local_var_types
             )
-            or self._infer_chained_object_type(
-                object_expr,
-                module_qn,
-                local_var_types,
-                class_context,
-                caller_qn,
-                language,
-                call_point,
-                receiver,
-            )
+        object_type = object_type or self._infer_chained_object_type(
+            object_expr,
+            module_qn,
+            local_var_types,
+            class_context,
+            caller_qn,
+            language,
+            call_point,
+            receiver,
         )
         if object_type and (class_value := _class_value_of(object_type)):
             # The class itself, not an instance: only a static member binds.

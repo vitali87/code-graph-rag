@@ -1446,16 +1446,22 @@ def _scope_qn_candidates(scope_qn: str) -> list[str]:
     return [scope_qn, natural]
 
 
-def _scoped_candidates(scope_qn: str, names: Iterable[str]) -> set[str]:
+def _scoped_candidates(
+    scope_qn: str, names: Iterable[str], module_member: str | None = None
+) -> list[str]:
     # Every reference path that names a member of the caller's scope must try
     # the variant-stripped scope too; building the candidates in one place
     # keeps a new path from repeating the object-literal gap, where only the
-    # inline-argument path tried it.
-    return {
+    # inline-argument path tried it. In order and once each, `module_member`
+    # last, so that every run writes the edges in the same order.
+    scoped = [
         f"{scope}{cs.SEPARATOR_DOT}{name}"
         for scope in _scope_qn_candidates(scope_qn)
         for name in names
-    }
+    ]
+    if module_member is not None:
+        scoped.append(module_member)
+    return list(dict.fromkeys(scoped))
 
 
 def _names_a_callable(node: Node) -> bool:
@@ -3852,6 +3858,15 @@ class CallProcessor:
         ):
             # JS defaults run when invoked, not when declared (#2688).
             parts.append(parameters)
+            if func_node.has_error:
+                # Broken code can parse with a call between the two, which
+                # the function owns (`_func_body_span`).
+                parts.extend(
+                    child
+                    for child in func_node.children
+                    if child.type == cs.TS_ERROR
+                    and child.start_byte >= parameters.end_byte
+                )
         parts.append(body)
         return parts
 
@@ -7706,7 +7721,11 @@ class CallProcessor:
         if language == cs.SupportedLanguage.PYTHON:
             ordered_params = python_parameter_names(caller_node)
         elif language in _JS_TS_LANGUAGES:
-            ordered_params = js_ts_parameter_names(caller_node)
+            # A field's initializer is walked in its constructor's name and
+            # has no parameters: recorded, it would leave the constructor
+            # with none to follow a callback into.
+            if caller_node.type not in _JS_TS_FIELD_NODE_TYPES:
+                ordered_params = js_ts_parameter_names(caller_node)
         elif language in _C_FAMILY_LANGUAGES:
             ordered_params = cpp_parameter_names(caller_node)
         if ordered_params is not None:
@@ -15160,9 +15179,11 @@ class CallProcessor:
         own = safe_decode_text(name_node) if name_node is not None else None
         if own:
             names.append(own)
-        candidates = _scoped_candidates(caller_spec[2], names)
-        if own:
-            candidates.add(f"{module_qn}{cs.SEPARATOR_DOT}{own}")
+        candidates = _scoped_candidates(
+            caller_spec[2],
+            names,
+            f"{module_qn}{cs.SEPARATOR_DOT}{own}" if own else None,
+        )
         self._reference_registered(
             caller_spec, candidates, ensure_rel, cs.RelationshipType.REFERENCES
         )
@@ -15212,9 +15233,11 @@ class CallProcessor:
         name = safe_decode_text(name_node) if name_node is not None else None
         if name:
             names.append(name)
-        candidates = _scoped_candidates(caller_spec[2], names)
-        if name:
-            candidates.add(f"{module_qn}{cs.SEPARATOR_DOT}{name}")
+        candidates = _scoped_candidates(
+            caller_spec[2],
+            names,
+            f"{module_qn}{cs.SEPARATOR_DOT}{name}" if name else None,
+        )
         self._reference_registered(
             caller_spec, candidates, ensure_rel, cs.RelationshipType.REFERENCES
         )

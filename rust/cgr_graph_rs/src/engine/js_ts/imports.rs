@@ -174,7 +174,7 @@ fn specifier_of(string: Node<'_>, source: &[u8]) -> String {
 
 /// `_js_destructured_names`: the (local, imported) pairs an object pattern
 /// binds.
-fn destructured_names(pattern: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
+pub(super) fn destructured_names(pattern: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for entry in named_children(pattern) {
         let child = if entry.kind() == sx::OBJECT_ASSIGNMENT_PATTERN {

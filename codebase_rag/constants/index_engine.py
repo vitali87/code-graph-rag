@@ -103,11 +103,16 @@ JS_TS_ENGINE_DEFINITION_LABELS = GO_ENGINE_DEFINITION_LABELS | {NodeLabel.ENUM}
 JS_TS_ENGINE_DEFINITION_RELATIONSHIPS = GO_ENGINE_DEFINITION_RELATIONSHIPS | {
     RelationshipType.CALLS
 }
-# And the members the `parameters`, `fields` and `enum_variants` capture
-# groups ask pass 2 for, which the engine's rows replace too: each callable's
-# Parameter nodes, each class's and interface's Field nodes and each
-# TypeScript enum's EnumVariant nodes, and what declares each.
-JS_TS_ENGINE_MEMBER_LABELS = GO_ENGINE_MEMBER_LABELS | {NodeLabel.ENUM_VARIANT}
+# And the members the `parameters`, `fields`, `enum_variants` and `constants`
+# capture groups ask pass 2 for, which the engine's rows replace too: each
+# callable's Parameter nodes, each class's and interface's Field nodes, each
+# TypeScript enum's EnumVariant nodes and each module's Constant nodes, and
+# what declares each.
+JS_TS_ENGINE_MEMBER_LABELS = GO_ENGINE_MEMBER_LABELS | {
+    NodeLabel.ENUM_VARIANT,
+    NodeLabel.CONSTANT,
+}
 JS_TS_ENGINE_MEMBER_RELATIONSHIPS = GO_ENGINE_MEMBER_RELATIONSHIPS | {
-    RelationshipType.HAS_VARIANT
+    RelationshipType.HAS_VARIANT,
+    RelationshipType.DEFINES_CONSTANT,
 }

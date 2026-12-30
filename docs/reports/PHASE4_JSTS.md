@@ -258,14 +258,14 @@ until phase 5. Each fact goes to the step that reads it:
 | Fact (`SemanticFacts`) | Read by | Handed to the engine |
 |---|---|---|
 | `expression_types` | The types of a caller's variables | Step 7, part 1 (`js_ts_local_types`) |
-| `resolved_call_sites`, `external_sites`, `ambiguous_sites`, `member_sites` | The target of a call | Step 7, part 3 |
-| `module_resolutions` | An import's module | Step 7, part 3: the fold resolves every specifier itself until then |
-| `base_targets` | A class's parents | Step 7, part 3, with the resolutions |
+| `module_resolutions` | An import's module | Step 7, part 3b (`js_ts_index`, `compiler`), before the fold's own resolution |
+| `base_targets` | A class's parents | Step 7, part 3b, with the resolutions |
+| `resolved_call_sites`, `external_sites`, `ambiguous_sites`, `member_sites` | The target of a call | Step 7, part 3d (`js_ts_call_edges`, `compiler`) |
 
-Until part 3 is in, the engine's index of a project the compiler read can
-differ from Python's in the last two, so the comparisons of section 7 run
-without the compiler, as the suite does. The switch (step 12) needs them run
-with it too.
+The comparisons of section 7 still run without the compiler, as the suite
+does; `test_js_ts_engine_compiler_links.py` holds the fold to Python with
+answers of its own making, and the switch (step 12) needs every comparison
+run with the compiler too.
 
 ## 3. The Rust JS/TS engine, stage by stage
 
@@ -413,8 +413,8 @@ Each re-parsed JS/TS file is parsed again on a worker and walked as
   them (#1522).
 - **After calls.** The deferred IMPORTS edges, each module's
   `unresolved_references`, and the callable flow's finalize
-  (`finalize_callable_param_flow`), as `engine/go/calls/flow.rs` does it
-  for Go.
+  (`finalize_callable_param_flow`), which `engine/callable_flow.rs` does for
+  Go and JS/TS alike.
 
 ### What is generalised and what is new
 
@@ -429,7 +429,7 @@ JS/TS uses it:
 | Definition properties (#3971): docstrings' shared rules, modifiers from a highlights query, positional parameters, the fingerprint walks' rules | `engine/definitions/` | Every language |
 | The definition rows and their containment rules (`engine/go/rows.rs`, #3972), the type facts and member rows (`engine/go/facts.rs`, #3974) | `engine/rows/` | Every language |
 | The call pass's skeleton: workers, per-worker caches, the site recorder, edge properties, the fan-out over one language's definitions, `last_resolution` verdicts, the unresolved names | `engine/calls/` | Every language |
-| The callable flow's finalize (`engine/go/calls/flow.rs`) and the sync's flow scan (#3977) | `engine/calls/flow.rs` | Every language with callable parameters |
+| The callable flow's finalize (moved in step 7, part 4b) and the sync's flow scan (#3977) | `engine/callable_flow.rs` | Every language with callable parameters |
 | The I/O group's view (`engine/go/calls/io.rs`, `view.rs`, `parsers/engine_io_view.py`) | Shared, keyed by language | Every language until phase 5 |
 | The incremental hooks (`changes.rs`'s plan lines and reasons) | Shared | Every language |
 
@@ -901,6 +901,10 @@ it is next to merge, in a commit of its own on top.
    - 4c, the type facts, IMPORTS entries, parameters and fields, put in
      Python's lists where pass 2 queued its own, as #3974 does. *Tests:* the
      same, with `CGR_CAPTURE=+parameters,+fields` too.
+   - 4d's first part, the constants of the `constants` group, which only
+     pass 2 read: each name a `const` at the module's own level binds, in
+     the engine's rows with its declared type for the OF_TYPE pass. *Tests:*
+     the rows and the types held to Python's as 4c's are.
    - 4d, pass 2 reads no JS/TS file: the read before pass 2, the slot
      registration, the digest check, as #3975 does. *Tests:* no JS/TS file
      parsed by pass 2 under the preview with the `io` group off; a file
@@ -908,7 +912,7 @@ it is next to merge, in a commit of its own on top.
      index timed against Python's. The call pass still parses each
      re-parsed JS/TS file with py-tree-sitter until step 7 moves it, as it
      did for Go before stage 7 moved (section 3, stage 7); the test that no
-     JS/TS file is parsed by Python at all belongs to step 7.
+     JS/TS file is parsed for its calls belongs to step 7, part 4c.
 5. **Module resolution.**
    - Adds: section 4, the digest of every manifest and tsconfig read, the
      `js_module_resolution` and `jsonc` fuzz targets; step 4a's bridge to
@@ -929,9 +933,9 @@ it is next to merge, in a commit of its own on top.
      four JS/TS evaluations on both engines in Toolchain Tests.
    - Tests: body-parser's, ky's and zustand's graphs and answers on the
      preview equal the recorded ones; the preview count posted.
-   - In four pull requests, by what each answers. The first three hold the
-     engine's answers to Python's on every JS/TS source the tests write and
-     on generated ones; no run asks for them until the last.
+   - In nine pull requests, by what each answers. All but the last hold
+     the engine's answers to Python's on every JS/TS source the tests write
+     and on generated ones; no run asks for them until the last.
      1. *The types of a caller's variables* (`engine/js_ts/calls/`): the
         caller's own, those it reads from the functions around it, and
         where in the source each holds another type, with the compiler's
@@ -951,14 +955,149 @@ it is next to merge, in a commit of its own on top.
         a `case` or a `finally` holds after a write in the part before it, a
         loop over an array parameter, and a static accessor behind an
         instance one of its name two classes up.
-     3. *The target of each call*, with the rest of the compiler's facts.
-     4. *Functions as values, JSX, the callable flow and the two
-        pre-passes*; then the preview takes its call rows from the engine,
-        and the four evaluations run on both engines.
-8. **Incremental runs and the watcher.**
-   - Adds: no read-back for JS/TS, the `reingest` entry, the callable-flow
-     scan of JS/TS files on the engine, `both`'s incremental comparison for
-     JS/TS.
+     3. *The target of each call*, in four:
+        - 3a, what its name resolves to: the scopes around the call, the
+          file's imports and re-exports, `this` and `super`, the class of a
+          typed receiver, chains, and the search by name with its nearest
+          winner (`CallResolver.resolve_function_call`).
+          `js_ts_resolved_names` answers with the definition and how sure
+          it is. *Worked when:* `test_js_ts_engine_names.py` finds no
+          difference, on 1, 2 and every thread, and neither do 15 npm
+          packages (1.03 million names). It changes Python twice: a class
+          called without `new` types no receiver, and an import the parser
+          repaired without a local name no longer costs its file's calls. It
+          keeps, for a change of its own, that `super.m()` reaches a static
+          member from an instance's and the other way round.
+        - 3b, what the TypeScript compiler says an import and a base name:
+          the fold takes both from Python, joined to the graph's names
+          (`TsBindings.links`), before what it finds itself. Without them
+          half of pixi.js's class parents differed on a machine with Node.
+          *Worked when:* `test_js_ts_engine_compiler_links.py` finds no
+          difference, whatever the compiler answers, and neither do 11 npm
+          packages with it on. It changes Python twice: a base the compiler
+          places outside the project no longer keeps the name of a class of
+          the project, and an import is named alike by a sync and a clean
+          index where two files share a stem.
+        - 3c, the checks the call processor makes on 3a's answer: the
+          receiver's declared type and the class of the value it holds,
+          with the type annotations, JSDoc and aliases they read; what a
+          member of the instance is declared as; a global's methods; and
+          the exact or by-name verdict each leaves
+          (`_judge_js_callee`). `js_ts_callees` answers with the name a
+          call goes by, the definition, how sure it is and the bound
+          member. *Worked when:* `test_js_ts_engine_callees.py` finds no
+          difference, on 1, 2 and every thread, and neither do 15 npm
+          packages (333,871 calls). It keeps, for a change of its own, that
+          `p.help()` on what a constructor function makes reaches a function
+          nested in it.
+        - 3d, the edges it becomes: a CALLS to each definition of the name
+          the call can reach, a class's INSTANTIATES and the CALLS to its
+          constructor, the overrides `this.run()` can run, the one class
+          that implements an interface, and the other name of a prototype's
+          function, each with where the call stands, what it passes and how
+          sure it is. Some calls say what they run before their name does,
+          and are read here too: one the compiler answers for, one of a
+          module `import()` loads, one of a function written where it is
+          called, of `run.call(..)`, of a member kept under a Symbol, of
+          what a factory returned, of an array's element or of what a
+          generic's method hands back. *Worked when:*
+          `test_js_ts_engine_call_edges.py` finds no difference, on 1, 2
+          and every thread, whatever the compiler answers, and neither do 14
+          npm packages (345,141 calls), four of them also with the compiler
+          on. What a call does with the functions passed to it is part 4's.
+          It keeps, for a change of its own, that an element of a parameter
+          given another array is still read by the parameter's own type.
+     4. *Whole files*, in three:
+        - 4a, all a file writes, in Python's order: which callers it has,
+          the functions and members with a name, the classes for what their
+          fields are set to and the file itself, which calls each owns, and
+          the REFERENCES to what a caller names without calling it, a
+          function it passes on, stores, returns or puts in a table, and a
+          component its JSX renders. `js_ts_file_edges` answers them.
+          *Worked when:* `test_js_ts_engine_files.py` finds no difference,
+          on 1, 2 and every thread, whatever the compiler answers, and
+          neither do 21 npm packages, eight of them also with the compiler
+          on. It changes Python once: the names a function can be
+          registered under are tried in one order, not in a set's, so every
+          run writes the edges to it in the same order. It keeps, for a
+          change of its own, that a JSX tag is looked up without its
+          language, so a name of another language can answer, and that its
+          edge always says `exact`. The language alone is not the fix: on
+          ra-ui-materialui it gives 212 better edges and loses about 980,
+          where a component's default export is wrapped and only its name
+          leads to it.
+        - 4b, the callable flow: a function followed through the parameters it
+          is passed to, to where one is called, and out of the factory that
+          returns it, to the call of what the factory returned. Each file's
+          walk records what its callers hand on (`js_ts/calls/flow.rs`), and
+          once every file is walked Go's finalize, now shared
+          (`engine/callable_flow.rs`), writes the edges. The calls named in a
+          string (`.cgr.toml`) come with it. `js_ts_file_edges` answers both.
+          *Worked when:* `test_js_ts_engine_flow.py` finds no difference, on
+          code written to hand functions on in every way, and neither do 16
+          npm packages with the compiler on (387,580 edges, 4,502 of them
+          followed). It changes Python once: a class with a field that is set
+          to something no longer loses its constructor's parameters. It keeps,
+          for a change of its own, that `cb => cb()` is not seen to call `cb`,
+          and that neither `new Panel(run)` nor `super(run)` is followed into
+          the constructor.
+        - 4c, the switch: on a run that parses every file, the preview
+          writes the engine's call rows and keeps the names it left
+          unresolved, and Python's call pass neither walks nor parses a
+          JS/TS file. Python's pass stays on a sync and a re-ingest until
+          step 8, on a run that captures the I/O group (step 9), and where the
+          engine read, named or resolved a file otherwise than pass 2 did or
+          its own pass fails. *Worked when:* `test_js_ts_engine_call_pass.py`
+          finds Python's graph with no JS/TS file walked or parsed for its
+          calls, and Python's graph again after every edit; every test file
+          that holds JS/TS source finds no difference with `--engine-mode
+          both` on the preview; `scripts/handoff.py compare` finds none
+          on body-parser, ky and zustand; and the four evaluations, which
+          already run on both engines in Toolchain Tests, score the same.
+8. **Incremental runs and the watcher.** In three pull requests:
+   - 8a, the calls of a sync and of a re-ingest: the engine walks the files
+     the run re-parses, through the index of every file, and Python's call
+     pass walks no JS/TS file but in the cases 4c lists for a full run. The
+     callable flow takes every file, so an updater that lives on holds what
+     the walks of its earlier runs recorded (`Flows` in
+     `js_ts/calls/flow.rs`), as Python's holds `_callable_flow`; a new one
+     starts with none, as Python's does, and leaves the edges of a function
+     whose file it did not walk as they are. *Worked when:*
+     `test_js_ts_engine_call_pass.py` finds Python's graph after each edit,
+     by one updater that syncs, by one that re-ingests and by a new one each
+     time; every test that syncs after an edit finds no difference with
+     `--engine-mode both` on the preview; and neither do random edits
+     (append, delete, rename, add a file, add a call) of generated files and
+     of real repositories. One bug of Python's sync is not copied, since the
+     engine's index holds every file: a call through a Symbol key is lost
+     from a re-parsed file when the file that puts the member there is not
+     re-parsed with it.
+     After one edit a sync takes 17 s in place of 28 s on zod 4's npm
+     package (828 files, 108 re-parsed) and 9 to 13 s in place of 36 to
+     39 s on typeorm's (1,961 files, 37 re-parsed). The call pass is 1.2 to
+     1.8 s of that where Python's is 15 to 31 s; the largest part left is
+     8b's scan.
+   - 8b, the callable-flow scan of JS/TS files on the engine
+     (`_scan_flow_file`), as #3977 did for Go: `js_ts/flow_scan.rs` reads
+     the files a round of the closure reaches in one batch on the pool, and
+     the closure itself stays Python's. *Worked when:*
+     `test_js_ts_flow_scan.py` finds what Python's scan reads in every
+     source the tests write, in generated and in damaged ones, and a sync
+     that plans the same files. After one edit a sync takes 13 s in place
+     of 19 s on zod 4's npm package (103 files re-parsed) and 16 to 18 s in
+     place of 22 to 24 s on typeorm's (76 re-parsed, for an edit of another
+     file than the one 8a was timed with).
+     It also fixes a bug of the scan in both engines: a function took part
+     in callable flow only under a name of its own or a declared variable's,
+     so an update lost the callback edges of one stored in a constant
+     (`const run = function (cb) {}`), a class field, an object's key, an
+     export (`exports.pick = () => { return show; }`) or a default export.
+     The scan now names a function as pass 2 registers it. A factory that is
+     a whole module (`module.exports = () => { return show; }`) is still
+     missed by a new updater that re-parses a caller alone: the caller knows
+     it by a name of its own.
+   - 8c, no read-back for JS/TS, with 4d: until then pass 2 reads the
+     re-parsed files in Python, and needs what it reads back.
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of zod and of nest after one edit timed against Python's.
 9. **The I/O group's view.**
@@ -1026,7 +1165,7 @@ path it runs has a Go port to generalise (section 8), and module
 resolution, the export tables and the type inference are new. Phase 3's
 steps 4 to 10 were developed stacked from 27 November and merged between
 10 and 12 December. By lines, phase 4's first family is about twice that
-work, with step 4 here in four pull requests and step 7 likely in four.
+work, with step 4 here in four pull requests and step 7 in nine.
 
 Each step records, in a table appended here by its pull request, the
 Python lines it ports, the Rust lines it adds (code and tests apart), its
@@ -1086,7 +1225,7 @@ accident of Python's (an iteration order, a reused updater's state).
    way back is gone.
 5. **The way back's spelling** (above): three tokens, or a family token.
    *Recommendation:* three tokens.
-6. **Step 7's size.** Four pull requests (section 11): the first alone is
+6. **Step 7's size.** Nine pull requests (section 11): the first alone is
    about 4,200 lines of Rust.
 7. **The timing repositories.** zod v4.6.7 and nest v12.6.3 measure gate 7
    by hand in the pull requests, as `golang/tools` did for Go; neither is

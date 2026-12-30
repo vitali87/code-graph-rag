@@ -95696,3 +95696,9 @@ test = "codebase_rag/tests/test_go_passed_function_language.py::test_the_cache_k
 replaced_by = ["codebase_rag/tests/test_c_static_linkage.py::test_the_cache_keeps_answers_with_and_without_a_language_apart", "codebase_rag/tests/test_go_passed_function_language.py::test_a_passed_function_of_a_sibling_file_is_exact"]
 reason = "Resolved one bare name with no language and then for a Go caller, both in call_resolver.py, which Go no longer goes through. C asks the same cache the same question, and the graph test holds the Go call made after the function is passed."
 pull_request = 4371
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestPythonsPassWalksThem::test_on_a_sync_and_a_re_ingest"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::TestASyncAndAReIngest::test_the_engine_walks_the_files_parsed_again_alone"]
+reason = "Checked that Python's pass took over on a sync and a re-ingest; the engine now walks them, and the replacement makes the same edits and holds the graph to Python's the same way."
+pull_request = 4400

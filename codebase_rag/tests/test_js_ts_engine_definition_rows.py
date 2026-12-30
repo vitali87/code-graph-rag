@@ -82,7 +82,7 @@ _LABELS = cs.JS_TS_ENGINE_DEFINITION_LABELS
 _RELATIONSHIPS = cs.JS_TS_ENGINE_DEFINITION_RELATIONSHIPS
 # Every language of the family on Rust, which the preview allows.
 _SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
-_JS_TS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+_JS_TS_SUFFIXES = cs.JS_TS_ALL_EXTENSIONS
 
 # What a value is, with its type: `True == 1` in Python.
 type _Frozen = tuple[str, str | int | float | bool | tuple[str, ...] | None]
@@ -103,6 +103,7 @@ _MEMBERS = {
         "  grow(by: number, ...rest: number[]): Box { return this; }\n}\n"
         "export function make(a: string, { b }: { b: number } = { b: 1 }) {\n"
         "  const inner = (x: number) => x;\n  return inner(1);\n}\n"
+        "/** The first. */\nexport const FIRST: Shape = new Box(1);\n"
     ),
     "p.js": (
         "function Animal(name) { this.name = name; }\n"
@@ -146,9 +147,10 @@ def previewed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def members_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Every member group on, as `CGR_CAPTURE=+parameters,+fields,+enum_variants`
-    # sets them: the engine's Parameter, Field and EnumVariant rows replace
-    # Python's.
+    # Every member group on, as
+    # `CGR_CAPTURE=+parameters,+fields,+enum_variants,+constants`
+    # sets them: the engine's Parameter, Field, EnumVariant and Constant rows
+    # replace Python's.
     def with_members() -> CaptureSelection:
         return MEMBERS
 
@@ -357,7 +359,9 @@ class TestTheIngestorCallsArePythons:
     ) -> None:
         # The engine's members, written after the definitions' nodes they
         # hang off, in place of Python's (step 4c).
-        captured = resolve_capture(["+parameters", "+fields", "+enum_variants"])
+        captured = resolve_capture(
+            ["+parameters", "+fields", "+enum_variants", "+constants"]
+        )
 
         def with_groups() -> CaptureSelection:
             return captured
@@ -525,10 +529,14 @@ class TestTheRunWritesTheEnginesRows:
         written: Written,
     ) -> None:
         # The rows read none of the bases stage 6 names: a sync or re-ingest
-        # asks the fold for no project index, so an unchanged file's bases
-        # are not walked through every barrel again, where Python's stage 6
-        # names only a re-parsed file's. A full build asks, as Python's
-        # names every class's bases again.
+        # whose calls Python walks (it captures the I/O group) asks the fold
+        # for no project index, so an unchanged file's bases are not walked
+        # through every barrel again, where Python's stage 6 names only a
+        # re-parsed file's. A full build asks, as Python's names every
+        # class's bases again, and so does any run whose calls the engine
+        # walks (`test_js_ts_engine_call_pass.py`).
+        captured = resolve_capture(["+io"])
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: captured)
         asked: list[tuple[ImportProcessor, bool]] = []
         real = js_ts_engine.js_ts_index
         signature = inspect.signature(real)

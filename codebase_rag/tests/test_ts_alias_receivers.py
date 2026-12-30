@@ -224,6 +224,7 @@ def test_negative_non_element_wide_union_and_local_array_shadow(
     assert "ro" not in calls
 
 
+@pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
 def test_recursive_and_union_cycle_aliases_terminate_linearly(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

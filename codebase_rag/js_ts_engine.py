@@ -86,14 +86,30 @@ EXPORTS_MODULE row on either engine: those are C++'s module exports alone.
 Step 7 moves the call pass, in parts. Asked with `calls`, the fold leaves
 what the call pass reads (`JsTsIndexParts.linked`), and it is asked with it:
 `js_ts_local_types` answers what types a caller's variables hold, as the
-call pass types a receiver, and `js_ts_accessor_uses` which getters and
-setters its member accesses run. No run asks yet: the tests hold the answers
-to Python's.
+call pass types a receiver, `js_ts_accessor_uses` which getters and setters
+its member accesses run, `js_ts_resolved_names` what a call's name resolves
+to, `js_ts_callees` what the call then calls, `js_ts_call_edges` the edges it
+writes, and `js_ts_file_edges` all that whole files write of their calls, of
+the functions they pass on as values and of what their JSX renders, with the
+edges to the functions one file hands to another's parameter. A run that
+parses every file asks for the last, and writes what it answers
+(`hand_back_calls`) in place of Python's call pass, which then neither walks
+nor parses a JS/TS file (`GraphUpdater._run_js_ts_calls_on_the_engine`).
+Python's pass still walks them on a sync or a re-ingest (step 8), on a run
+that captures the I/O group (step 9), and where the engine read, named or
+resolved a file otherwise than pass 2, as its index then is not the run's.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
@@ -104,10 +120,12 @@ from . import engine_frame
 from . import exceptions as ex
 from . import logs as ls
 from .engine_frame import (
+    JsTsFlowsHandle,
     JsTsLinkedHandle,
     ModuleClaim,
     RawGoDefinitionLink,
     RawGoDefinitionRow,
+    RawJsTsCallEdges,
     RawJsTsCaller,
     RawJsTsDefinitionRows,
     RawJsTsFolded,
@@ -117,34 +135,53 @@ from .engine_frame import (
     RawJsTsPending,
     RawNodeId,
 )
-from .go_engine import GoPendingFacts, GoRowsGate, pending_facts
+from .go_engine import (
+    GoPendingFacts,
+    GoRowsGate,
+    StringCallNames,
+    pending_facts,
+    write_call_rows,
+)
 from .language_spec import get_language_for_extension
 from .parsers.class_ingest.base_targets import base_target_kinds
+from .parsers.constant_nodes import PendingConstantType
 from .parsers.js_ts.reexports import JsExport, JsMemberExport, JsNamespaceExport
 from .parsers.native_trees import rules as tree_rules
 from .services import IngestorProtocol
 from .types_defs import (
     DeferredImportEdge,
     EngineDefinition,
+    EngineFlowScan,
     GoDefinitionLink,
     GoDefinitionRow,
     GoFileProps,
     JsTsAccessorCaller,
     JsTsAccessorUse,
+    JsTsCallEdge,
+    JsTsCallEdges,
+    JsTsCallee,
+    JsTsCallsQuery,
     JsTsClaim,
     JsTsClassParents,
+    JsTsCompilerCalls,
+    JsTsCompilerLinks,
     JsTsDefinitionFile,
     JsTsDefinitionRows,
     JsTsExport,
     JsTsExtras,
+    JsTsFileEdges,
     JsTsFoldedFile,
     JsTsImports,
+    JsTsIndexOptions,
     JsTsIndexParts,
     JsTsLocalTypes,
     JsTsMemberGroups,
+    JsTsNameQuery,
     JsTsParentRef,
     JsTsResolution,
     JsTsResolved,
+    JsTsResolvedName,
+    JsTsRunEdges,
     NodeIdentifier,
     NodeType,
     PropertyDict,
@@ -212,7 +249,7 @@ def fold_available() -> bool:
 
 
 def js_ts_index(
-    repo_path: Path,
+    repo_path: Path,  # NOSONAR
     project_name: str,
     claims: Sequence[ModuleClaim],
     exclude: frozenset[str] | None,
@@ -225,6 +262,7 @@ def js_ts_index(
     groups: JsTsMemberGroups | None = None,
     index: bool = True,
     calls: bool = False,
+    compiler: JsTsCompilerLinks | None = None,
 ) -> JsTsIndexParts:
     """The engine's fold of a run's files: `claims` are every file the run
     parses, in walk order; `held` the names other languages hold under a
@@ -242,7 +280,9 @@ def js_ts_index(
     stage 6 names no deferred base and the parts hold no parents or index
     text: the rows read neither. With `calls`, which needs the index, the
     parts hold what the run's calls are asked with
-    (`js_ts_local_types`). Raises `RuntimeError` when the extension
+    (`js_ts_local_types`). `compiler` is what the TypeScript compiler
+    answered for the files' imports and bases, which stands before what the
+    engine finds. Raises `RuntimeError` when the extension
     holds no JS/TS fold, and `ValueError` where Python raises on a
     pattern."""
     made = engine_frame.engine()
@@ -257,9 +297,13 @@ def js_ts_index(
     ):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
     groups = groups or JsTsMemberGroups()
-    # Asked for only when wanted: an extension from before step 7 knows no
-    # such argument.
-    linked = {cs.EG_RUST_JS_TS_CALLS: True} if calls else {}
+    wanted: JsTsIndexOptions = {}
+    if calls:
+        wanted["calls"] = True
+    if compiler is not None:
+        wanted["compiler"] = compiler
+    if groups.constants:
+        wanted["constant_limit"] = cs.CONSTANT_VALUE_MAX_CHARS
     (
         modules,
         files,
@@ -289,7 +333,7 @@ def js_ts_index(
         fields=groups.fields,
         variants=groups.variants,
         index=index,
-        **linked,
+        **wanted,
     )
     folded = [_folded_file(file) for file in files]
     digests = {file.file.path: file.file.digest for file in folded}
@@ -360,6 +404,156 @@ def js_ts_accessor_uses(
         ]
         for module_qn, answers in zip(callers, found, strict=True)
     }
+
+
+def js_ts_resolved_names(
+    linked: JsTsLinkedHandle,
+    asked: Mapping[str, Sequence[JsTsNameQuery]],
+    expression_types: Mapping[tuple[str, int, int], str] | None = None,
+) -> dict[str, list[JsTsResolvedName | None]]:
+    """What the name of each JS/TS call of `asked` resolves to, by module, as
+    `CallResolver.resolve_function_call` answers a module's calls in that
+    order: None for one whose lookup gave up; the rest as in
+    `js_ts_local_types`."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_RESOLVED_NAMES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    found = made.js_ts_resolved_names(
+        linked, expression_types or {}, list(asked.items())
+    )
+    return {
+        module_qn: [None if one is None else JsTsResolvedName(*one) for one in answers]
+        for module_qn, answers in zip(asked, found, strict=True)
+    }
+
+
+def js_ts_callees(
+    linked: JsTsLinkedHandle,
+    asked: Mapping[str, Sequence[JsTsCallsQuery]],
+    expression_types: Mapping[tuple[str, int, int], str] | None = None,
+) -> dict[str, list[list[JsTsCallee | None] | None]]:
+    """What each call of the JS/TS callers `asked` calls, by module, as
+    `CallProcessor._resolve_call_callee` answers a module's calls in that
+    order: None for a call whose lookup gave up; the rest as in
+    `js_ts_local_types`."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_CALLEES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    found = made.js_ts_callees(linked, expression_types or {}, list(asked.items()))
+    return {
+        module_qn: [
+            None
+            if callees is None
+            else [None if one is None else JsTsCallee(*one) for one in callees]
+            for callees in answers
+        ]
+        for module_qn, answers in zip(asked, found, strict=True)
+    }
+
+
+def js_ts_call_edges(
+    linked: JsTsLinkedHandle,
+    asked: Mapping[str, Sequence[JsTsCallsQuery]],
+    compiler: JsTsCompilerCalls | None = None,
+) -> dict[str, list[list[JsTsCallEdges | None] | None]]:
+    """The edges each call of the JS/TS callers `asked` writes, by module, as
+    `CallProcessor._ingest_call_node` writes a module's calls in that order,
+    but for the functions it follows through parameters and returns: None for
+    a call whose lookup gave up; the rest as in `js_ts_local_types`.
+    `compiler` is what the TypeScript compiler says of the calls
+    (`TsBindings.calls`)."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_CALL_EDGES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    found = made.js_ts_call_edges(
+        linked, compiler or JsTsCompilerCalls(), list(asked.items())
+    )
+    return {
+        module_qn: [
+            None
+            if calls is None
+            else [None if one is None else _call_edges(one) for one in calls]
+            for calls in answers
+        ]
+        for module_qn, answers in zip(asked, found, strict=True)
+    }
+
+
+def js_ts_file_edges(
+    linked: JsTsLinkedHandle,
+    modules: Sequence[str],
+    compiler: JsTsCompilerCalls | None = None,
+    strings: StringCallNames | None = None,
+    before: JsTsFlowsHandle | None = None,
+) -> JsTsRunEdges:
+    """What each JS/TS file of `modules` writes of its calls and of what it
+    refers to, as `CallProcessor.process_calls_in_file` writes it but for the
+    edges other passes write from there; and what
+    `CallProcessor.finalize_callable_param_flow` writes once all of them are
+    walked. A module that is no JS/TS file of the run writes nothing.
+    `compiler` is as in `js_ts_call_edges`; `strings` are the dispatchers
+    `.cgr.toml` declares (`string_call_names`). `before` is what the same
+    updater's last run left (`JsTsRunEdges.flows`) of the files `modules`
+    leaves out, one of which may hand on or return a function that one of
+    `modules` calls."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_FILE_EDGES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    files, followed, flows = made.js_ts_file_edges(
+        linked, compiler or JsTsCompilerCalls(), modules, strings, before
+    )
+    return JsTsRunEdges(
+        {
+            module_qn: JsTsFileEdges(*written)
+            for module_qn, written in zip(modules, files, strict=True)
+        },
+        followed,
+        flows,
+    )
+
+
+def reads_flow() -> bool:
+    """Whether the extension reads a file for `js_ts_flow_scans`."""
+    made = engine_frame.engine()
+    return made is not None and hasattr(made, cs.EG_RUST_JS_TS_FLOW_SCANS)
+
+
+def js_ts_flow_scans(
+    sources: Sequence[tuple[str, cs.SupportedLanguage, bytes]],
+) -> list[EngineFlowScan | None]:
+    """What the callable-flow closure of a sync reads of each JS/TS file of
+    `sources`, its path, language and bytes, as `go_engine.go_flow_scans`
+    reads Go's: in order, None for a parse that did not finish. Raises
+    `RuntimeError` when the extension does not read them (`reads_flow`)."""
+    made = engine_frame.engine()
+    if made is None or not reads_flow():
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    return made.js_ts_flow_scans(sources)
+
+
+def hand_back_calls(
+    found: JsTsRunEdges,
+    unresolved: MutableMapping[str, set[str]],
+    sink: IngestorProtocol,
+) -> None:
+    """Write the engine's call pass into a run, as Go's
+    (`go_engine.hand_back_calls`): each file's rows through `sink`, then those
+    that take every file, and the names each file's calls left unresolved
+    beside those the run recorded for its module."""
+    relationships = 0
+    for module_qn, edges in found.files.items():
+        relationships += write_call_rows(edges.rows, sink)
+        if edges.unresolved:
+            unresolved.setdefault(module_qn, set()).update(edges.unresolved)
+    relationships += write_call_rows(found.followed, sink)
+    logger.debug(
+        f"The Rust engine wrote JS/TS's calls: {len(found.files)} files, {relationships} relationships"
+    )
+
+
+def _call_edges(raw: RawJsTsCallEdges) -> JsTsCallEdges:
+    edges, unresolved = raw
+    return JsTsCallEdges([JsTsCallEdge(*edge) for edge in edges], unresolved)
 
 
 def _row(raw: RawGoDefinitionRow) -> GoDefinitionRow:
@@ -609,9 +803,9 @@ class JsTsRowsGate(GoRowsGate):
     holds Go's: each JS/TS file's rows wait inside `holding`, and once the
     engine's rows are written, `release` lets through all but its Module,
     definition, CONTAINS_MODULE, DEFINES, DEFINES_METHOD and load-time CALLS
-    rows, and, with `members`, its Parameter, Field and
-    EnumVariant rows and what declares each, which the engine's rows hold
-    too (step 4c). Inside `replacing`, the deferred containment edges into
+    rows, and, with `members`, its Parameter, Field, EnumVariant and Constant
+    rows and what declares each, which the engine's rows hold too (steps 4c
+    and 4d). Inside `replacing`, the deferred containment edges into
     the engine's definitions are dropped."""
 
     DEFINITION_LABELS: ClassVar[frozenset[str]] = cs.JS_TS_ENGINE_DEFINITION_LABELS
@@ -646,6 +840,43 @@ def with_pass_2s_imports(
     return facts
 
 
+def constant_types(found: Sequence[JsTsDefinitionRows]) -> list[PendingConstantType]:
+    """The declared types of the constants the engine's rows of `found`
+    write, as `emit_constant_rows` queues them for the OF_TYPE pass: each
+    typed constant with the module that defines it and the file's path."""
+    queued = []
+    for rows in found:
+        types = {
+            row.qualified_name: row.properties.get(cs.KEY_TYPE_NAME)
+            for row in rows.nodes
+            if row.label == cs.NodeLabel.CONSTANT
+        }
+        for link in rows.relationships:
+            if link.rel_type != cs.RelationshipType.DEFINES_CONSTANT:
+                continue
+            _, _, module_qn = link.start
+            _, _, constant_qn = link.end
+            type_name = types.get(constant_qn or "")
+            if module_qn and constant_qn and isinstance(type_name, str):
+                queued.append(
+                    PendingConstantType(constant_qn, module_qn, type_name, rows.path)
+                )
+    return queued
+
+
+def missing_files_as_pass_2(linked: JsTsLinkedHandle, imports: ImportProcessor) -> bool:
+    """Whether the engine finds a file behind an import written with its
+    extension (`./fmt.js`) just where the run's pass 2 did, which read the
+    files it re-parsed alone. One made or deleted between the two reads leaves
+    the import's module its name, and so its IMPORTS entry, while a call
+    through it reaches the folder's index on one of them alone."""
+    missing = linked.missing_modules()
+    return all(
+        (module_qn in missing) == is_missing
+        for module_qn, is_missing in imports.js_file_modules_checked.items()
+    )
+
+
 def _named(found: JsTsDefinitionRows, labels: Collection[str]) -> set[tuple[str, str]]:
     return {
         (row.label, row.qualified_name)
@@ -661,9 +892,9 @@ def engine_definitions(found: JsTsDefinitionRows) -> set[tuple[str, str]]:
 
 
 def engine_members(found: JsTsDefinitionRows) -> set[tuple[str, str]]:
-    """Each parameter, field and enum variant the engine's rows of one file
-    write, when the capture groups asked for them, `(label, qualified
-    name)`."""
+    """Each constant, parameter, field and enum variant the engine's rows of
+    one file write, when the capture groups asked for them, `(label,
+    qualified name)`."""
     return _named(found, cs.JS_TS_ENGINE_MEMBER_LABELS)
 
 
@@ -677,9 +908,9 @@ def kept_files(
     of the bytes pass 2 parsed) that keep pass 2's rows: one the engine
     built no rows for, as it could not read it; one it read other bytes of,
     edited in between; and one whose Modules and definitions its rows name
-    otherwise than pass 2's held rows do (`held`), or whose parameters,
-    fields and enum variants they name otherwise (`held_members`). A digest
-    missing on either side matches nothing."""
+    otherwise than pass 2's held rows do (`held`), or whose constants,
+    parameters, fields and enum variants they name otherwise
+    (`held_members`). A digest missing on either side matches nothing."""
     built = {rows.path: rows for rows in found}
     held_members = held_members or {}
     kept = set()

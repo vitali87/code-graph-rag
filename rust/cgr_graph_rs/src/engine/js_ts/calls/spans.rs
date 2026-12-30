@@ -4,6 +4,7 @@
 //! `instanceof` test narrows. Each stretch of source gives a name one type,
 //! or none where the reads after a branch cannot know which write ran.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
@@ -109,6 +110,9 @@ struct ScopedNames<'n, 't> {
     assigned: ByName<Assigned<'t>>,
     local: &'n Types,
     spans: ByName<Typed>,
+    /// What each callable's parameters are, by its node: they are read as
+    /// one, for each of them.
+    parameters: RefCell<HashMap<usize, Types>>,
 }
 
 /// The innermost of the stretches around a byte, the first of two of one
@@ -156,6 +160,7 @@ impl<'t> Typer<'_, 't> {
             assigned: ByName::new(),
             local,
             spans: ByName::new(),
+            parameters: RefCell::default(),
         };
         let mut narrowed: Vec<Vec<SpanBinding>> = Vec::new();
         self.declare_parameters(caller, &mut names);
@@ -414,7 +419,13 @@ impl<'t> Typer<'_, 't> {
                 container_element(held.as_deref()).map(str::to_owned)
             }
             sx::CATCH_CLAUSE => None,
-            _ => self.parameter_types(node).remove(name),
+            _ => names
+                .parameters
+                .borrow_mut()
+                .entry(node.id())
+                .or_insert_with(|| self.parameter_types(node))
+                .get(name)
+                .cloned(),
         }
     }
 

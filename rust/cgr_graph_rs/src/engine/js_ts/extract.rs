@@ -45,6 +45,7 @@ use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 use super::ancestry::Ancestry;
+use super::callables::invoked_parameters;
 use super::exports::Exports;
 use super::extras::{self, Extras};
 use super::facts::{self, Groups, Member, Members, Owner, Pending};
@@ -97,7 +98,7 @@ const FUNCTIONS: [&str; 6] = [
 ];
 /// The specs' function node types: the query's, and TypeScript's
 /// signatures, which only its grammars hold (`_TS_FUNCTION_NODE_TYPES`).
-const FUNCTION_TYPES: [&str; 7] = [
+pub(super) const FUNCTION_TYPES: [&str; 7] = [
     sx::FUNCTION_DECLARATION,
     sx::GENERATOR_FUNCTION_DECLARATION,
     sx::GENERATOR_FUNCTION,
@@ -108,7 +109,7 @@ const FUNCTION_TYPES: [&str; 7] = [
 ];
 /// The specs' class node types (`JS_TS_CLASS_NODES`, and
 /// `_TS_CLASS_NODE_TYPES`'s, which only TypeScript's grammars hold).
-const CLASSES: [&str; 7] = [
+pub(super) const CLASSES: [&str; 7] = [
     sx::CLASS_DECLARATION,
     sx::CLASS,
     sx::ABSTRACT_CLASS_DECLARATION,
@@ -143,7 +144,7 @@ const BINDING_WRAPPERS: [&str; 4] = [
     sx::NON_NULL_EXPRESSION,
 ];
 /// Wrappers an object literal sits in (`_OBJECT_LITERAL_WRAPPERS`).
-const OBJECT_WRAPPERS: [&str; 3] = [
+pub(super) const OBJECT_WRAPPERS: [&str; 3] = [
     sx::AS_EXPRESSION,
     sx::SATISFIES_EXPRESSION,
     sx::PARENTHESIZED_EXPRESSION,
@@ -469,11 +470,12 @@ fn is_function_capture(node: Node<'_>, grammar: Grammar) -> bool {
     if !grammar.is_typescript() {
         return false;
     }
-    let parent = node.parent().map(|parent| parent.kind());
+    // Tree-sitter finds a node's parent from the root, so only where it says.
+    let is_in = |kind: &str| node.parent().is_some_and(|parent| parent.kind() == kind);
     match node.kind() {
         sx::FUNCTION_SIGNATURE => true,
-        sx::METHOD_SIGNATURE => parent == Some(sx::INTERFACE_BODY),
-        sx::ABSTRACT_METHOD_SIGNATURE => parent == Some(sx::CLASS_BODY),
+        sx::METHOD_SIGNATURE => is_in(sx::INTERFACE_BODY),
+        sx::ABSTRACT_METHOD_SIGNATURE => is_in(sx::CLASS_BODY),
         _ => false,
     }
 }
@@ -587,7 +589,11 @@ fn is_default_export_value<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool 
 
 /// `class_binding_name`: a class expression's own name, its binding's, the
 /// default export's, or its position's.
-fn class_binding_name<'t>(class: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> String {
+pub(super) fn class_binding_name<'t>(
+    class: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> String {
     if let Some(name) = own_name(class, source) {
         return name;
     }
@@ -627,7 +633,7 @@ fn js_scope_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> 
 
 /// `scoped_name_parts(start, JS)`: the names of the named scopes from
 /// `start` out, outermost first.
-fn scoped_name_parts<'t>(
+pub(super) fn scoped_name_parts<'t>(
     start: Option<Node<'t>>,
     source: &[u8],
     ancestry: &Ancestry<'t>,
@@ -718,7 +724,7 @@ fn function_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> 
 }
 
 /// `_get_name_from_function_ancestor`.
-fn ancestor_function_name<'t>(
+pub(super) fn ancestor_function_name<'t>(
     node: Node<'t>,
     source: &[u8],
     ancestry: &Ancestry<'t>,
@@ -816,7 +822,11 @@ fn class_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Opt
 
 /// `build_module_path` with the classes: the `name` field of each class
 /// type around a declaration, outermost first.
-fn class_path<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Vec<String> {
+pub(super) fn class_path<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = ancestry.parent(node);
     while let Some(here) = current {
@@ -1007,6 +1017,10 @@ impl<'t> FileWrites<'t> {
             .member_written(identifier, key, mutable, source)
     }
 
+    pub(super) fn is_shadowed_at(&mut self, at: usize, name: &str, source: &[u8]) -> bool {
+        self.members.is_shadowed_at(at, name, source)
+    }
+
     /// `_overridden_later`: a later spread, same key or computed key of
     /// `object` may replace `member`'s value.
     fn overridden_later(&mut self, object: Node<'_>, member: Node<'_>, source: &[u8]) -> bool {
@@ -1053,7 +1067,7 @@ fn object_holder_name<'t>(
 
 /// `object_literal_binding`: the name an object literal holding the
 /// function is bound to.
-fn object_literal_binding<'t>(
+pub(super) fn object_literal_binding<'t>(
     node: Node<'t>,
     source: &[u8],
     writes: &mut FileWrites<'t>,
@@ -1153,7 +1167,7 @@ fn wrapped_value<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> (Node<'t>, Opti
 
 /// `named_expression_binding`: the public name of a named function stored
 /// under a local or a member.
-pub(super) fn named_expression_binding<'t>(
+pub fn named_expression_binding<'t>(
     node: Node<'t>,
     source: &[u8],
     ancestry: &Ancestry<'t>,
@@ -1170,14 +1184,42 @@ pub(super) fn named_expression_binding<'t>(
     }
     if let Some(target) = assignment_target(holder, value) {
         // Constructor-parented prototype members have a dedicated pass.
-        if !kind_in(target, &[sx::IDENTIFIER, sx::MEMBER_EXPRESSION])
-            || text(target, source).contains(PROTOTYPE)
-        {
+        if !kind_in(target, &NAMED_TARGETS) || text(target, source).contains(PROTOTYPE) {
             return None;
         }
     }
     stored_under_name(holder, value, source)
 }
+
+/// `registered_function_name`: the simple name pass 2 registers a function
+/// under, its own, that of what it is stored in, or its position's.
+pub(super) fn registered_name<'t>(
+    function: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> String {
+    if let Some(name) =
+        named_expression_binding(function, source, ancestry).or_else(|| own_name(function, source))
+    {
+        return name;
+    }
+    let (value, holder) = wrapped_value(function, ancestry);
+    holder
+        .filter(|holder| !holds_module_export(*holder, value, source))
+        .filter(|holder| {
+            assignment_target(*holder, value).is_none_or(|target| kind_in(target, &NAMED_TARGETS))
+        })
+        .and_then(|holder| stored_under_name(holder, value, source))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            let start = function.start_position();
+            format!("{ANONYMOUS}{}_{}", start.row, start.column)
+        })
+}
+
+/// The targets an assigned function takes its name from: `run = ...` and
+/// `exports.run = ...`, not `exports['run'] = ...`.
+const NAMED_TARGETS: [&str; 2] = [sx::IDENTIFIER, sx::MEMBER_EXPRESSION];
 
 /// Whether `node` is a function expression with a name of its own.
 fn is_named_expression(node: Node<'_>) -> bool {
@@ -1187,7 +1229,11 @@ fn is_named_expression(node: Node<'_>) -> bool {
 
 /// `name_is_body_scoped`: a named function expression stored under another
 /// name, or none, whose name only its own body can call.
-fn name_is_body_scoped<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> bool {
+pub(super) fn name_is_body_scoped<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> bool {
     if !is_named_expression(node) {
         return false;
     }
@@ -1256,6 +1302,20 @@ pub struct Location {
     /// Whether a pass named it: false for a function known by its position
     /// alone (`is_named`).
     pub is_named: bool,
+    /// The class a member is registered for (`container_qn`).
+    pub container: Option<String>,
+}
+
+impl Location {
+    /// One a pass named, for no class.
+    pub fn named(kind: Kind, qualified_name: &str) -> Location {
+        Location {
+            kind,
+            qualified_name: qualified_name.to_owned(),
+            is_named: true,
+            container: None,
+        }
+    }
 }
 
 /// `_generate_anonymous_function_name`: a function no pass names is known
@@ -1402,6 +1462,12 @@ pub struct File<'r, 't> {
     pub reader: Reader<'r, 't>,
     pub names: Names<'r>,
     pub locations: HashMap<Span, Location>,
+    /// Two names one function is registered under
+    /// (`mark_same_definition`).
+    pub same_definitions: Vec<(String, String)>,
+    /// The parameters each function and method calls
+    /// (`mark_callable_params`), of those that call one.
+    pub callable_params: Vec<(String, Vec<(String, usize)>)>,
     pub rows: Vec<NodeRow>,
     pub writes: FileWrites<'t>,
     pub prototypes: Prototypes<'t>,
@@ -1414,8 +1480,8 @@ pub struct File<'r, 't> {
     pub containment: Vec<Containment>,
     /// The capture groups the run asks members for.
     pub groups: Groups,
-    /// The definitions' parameters, fields and enum variants, and what pass
-    /// 2 queues of them for after stage 6, in its order (`facts`).
+    /// The module's constants, then the definitions' parameters, fields and
+    /// enum variants, and what pass 2 queues of them for after stage 6, in its order (`facts`).
     pub members: Vec<Member>,
     pub pending: Pending,
 }
@@ -1431,14 +1497,17 @@ impl<'t> File<'_, 't> {
 
     /// `function_locations[span] = location`.
     pub fn locate(&mut self, node: Node<'_>, kind: Kind, qualified_name: &str) {
-        self.locations.insert(
-            span(node),
-            Location {
-                kind,
-                qualified_name: qualified_name.to_owned(),
-                is_named: true,
-            },
-        );
+        self.locations
+            .insert(span(node), Location::named(kind, qualified_name));
+    }
+
+    /// `mark_callable_params`.
+    fn mark_callable_params(&mut self, function: Node<'t>, qualified_name: &str) {
+        let invoked = invoked_parameters(function, self.reader.source);
+        if !invoked.is_empty() {
+            self.callable_params
+                .push((qualified_name.to_owned(), invoked));
+        }
     }
 
     /// A definition's row, and what contains it.
@@ -1464,22 +1533,24 @@ impl<'t> File<'_, 't> {
 /// What the engine extracts of one file: its rows in pass 2's order, what
 /// contains each definition among them, its definitions' members and
 /// pending facts (`facts`), where each function and method landed, the
-/// tables the module extras fill, each class's parents, its registrations
-/// with what they read (`Names`) and where each class's parents were read
-/// among them, and the start bytes of the overload signatures folded
-/// (TypeScript's alone, sorted).
+/// tables the module extras fill, the parameters its functions call, each
+/// class's parents, its registrations with what they read (`Names`) and
+/// where each class's parents were read among them, and the start bytes of
+/// the overload signatures folded (TypeScript's alone, sorted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Extracted {
     pub rows: Vec<NodeRow>,
     /// One for each row but the Module's, in order.
     pub containment: Vec<Containment>,
-    /// The definitions' parameters, fields and enum variants, in the order
-    /// pass 2 writes them.
+    /// The module's constants, then the definitions' parameters, fields and
+    /// enum variants, in the order pass 2 writes them.
     pub members: Vec<Member>,
     /// Their type facts and declared types, in the order pass 2 queues
     /// them; the file's IMPORTS entries are the fold's (`rows`).
     pub pending: Pending,
     pub locations: HashMap<Span, Location>,
+    pub same_definitions: Vec<(String, String)>,
+    pub callable_params: Vec<(String, Vec<(String, usize)>)>,
     pub extras: Extras,
     pub classes: Vec<parents::ClassParents>,
     pub registrations: Vec<Registration>,
@@ -1521,6 +1592,8 @@ pub fn extract<'r>(
         },
         names,
         locations: HashMap::new(),
+        same_definitions: Vec::new(),
+        callable_params: Vec::new(),
         rows: vec![NodeRow::new(MODULE, module_qn, module)],
         writes: FileWrites::new(root),
         prototypes: Prototypes::default(),
@@ -1532,6 +1605,10 @@ pub fn extract<'r>(
         members: Vec::new(),
         pending: Pending::default(),
     };
+    if let Some(limit) = file.groups.constants {
+        let declared = facts::declared_constants(root, source, &file.reader.siblings, limit);
+        file.members = facts::constant_members(module_qn, declared);
+    }
     let captures = Captures::of(root, grammar);
     let folded = if grammar.is_typescript() {
         overloads::folded(&captures.functions, source)
@@ -1585,6 +1662,8 @@ pub fn extract<'r>(
         members: file.members,
         pending: file.pending,
         locations: file.locations,
+        same_definitions: file.same_definitions,
+        callable_params: file.callable_params,
         extras,
         classes: file.classes,
         registrations,
@@ -1646,6 +1725,7 @@ pub(super) fn register_function<'t>(file: &mut File<'_, 't>, node: Node<'t>, ide
     );
     let declared = facts::callable(node, file.reader.source, file.groups);
     file.declare(Kind::Function, &name, declared);
+    file.mark_callable_params(node, &name);
 }
 
 /// The captures that start and end inside `body`. The captures are sorted
@@ -1702,6 +1782,11 @@ fn members<'t>(
         );
         let declared = facts::callable(member, source, file.groups);
         file.declare(Kind::Method, &name, declared);
-        file.locate(member, Kind::Method, &name);
+        file.mark_callable_params(member, &name);
+        let landed = Location {
+            container: Some(class_qn.to_owned()),
+            ..Location::named(Kind::Method, &name)
+        };
+        file.locations.insert(span(member), landed);
     }
 }

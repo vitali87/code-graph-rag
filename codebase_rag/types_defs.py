@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from rich.style import Style
     from tree_sitter import Language, Node, Parser, Query
 
-    from .engine_frame import JsTsLinkedHandle
+    from .engine_frame import JsTsFlowsHandle, JsTsLinkedHandle
     from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
@@ -1102,17 +1102,18 @@ class GoLinkParts(NamedTuple):
 # label, start qn, rel_type, end label, end qn, properties)`, each end found
 # by its qualified name.
 type GoCallRow = tuple[str, str, str, str, str, list[tuple[str, PropertyValue]]]
-# A Go file as the callable-flow closure reads it on the engine
-# (`go_engine.go_flow_scans`): each function as (name, parameters, invoked
-# positions, forwards as (callee, position, keyword, parameter), returned
-# names); the type names; the factories whose result its calls call; each
-# argument a call hands on as (callee, position, keyword, name or None); and
-# the locals it assigns. No Go argument has a keyword.
-type GoFlowFunction = tuple[
+# A Go or JS/TS file as the callable-flow closure reads it on the engine
+# (`go_engine.go_flow_scans`, `js_ts_engine.js_ts_flow_scans`): each function
+# as (name, parameters, invoked positions, forwards as (callee, position,
+# keyword, parameter), returned names); the type names; the factories whose
+# result its calls call; each argument a call hands on as (callee, position,
+# keyword, name or None); and the locals it assigns. No argument in these
+# languages has a keyword.
+type EngineFlowFunction = tuple[
     str, list[str], list[int], list[tuple[str, int, None, int]], list[str]
 ]
-type GoFlowScan = tuple[
-    list[GoFlowFunction],
+type EngineFlowScan = tuple[
+    list[EngineFlowFunction],
     list[str],
     list[str],
     list[tuple[str, int, None, str | None]],
@@ -1322,16 +1323,71 @@ class JsTsResolution(NamedTuple):
     reads: tuple[tuple[str, str | None], ...]
 
 
+class JsTsCompilerImport(NamedTuple):
+    """An import the TypeScript compiler resolved (`TsBindings`): the file's
+    path from the root, the specifier and whether a `require` reads it, with
+    the module or external name it names and whether that is a package."""
+
+    path: str
+    specifier: str
+    require: bool
+    module_qn: str
+    is_package: bool
+
+
+class JsTsCompilerBases(NamedTuple):
+    """What the TypeScript compiler says a base written at a place names: the
+    graph's definitions, or none for one declared outside the project."""
+
+    path: str
+    line: int
+    column: int
+    names: list[str]
+
+
+class JsTsCompilerLinks(NamedTuple):
+    """The TypeScript compiler's answers the Rust engine's fold takes before
+    its own (docs/reports/PHASE4_JSTS.md, section 2, "The compiler's
+    facts"): the module each import names, and what each base names."""
+
+    imports: Sequence[JsTsCompilerImport]
+    bases: Sequence[JsTsCompilerBases]
+
+
+class JsTsCompilerCalls(NamedTuple):
+    """The TypeScript compiler's answers the Rust engine's calls take before
+    their own (docs/reports/PHASE4_JSTS.md, section 2, "The compiler's
+    facts"), each by its file's path from the root, line and byte column: the
+    class an expression evaluates to; what the call of a name reaches, None
+    for nothing of the project's; and the functions it saw assigned to a
+    called member that a type only declares."""
+
+    expression_types: Mapping[tuple[str, int, int], str] = {}
+    calls: Mapping[tuple[str, int, int, str], tuple[str, str] | None] = {}
+    members: Mapping[tuple[str, int, int, str], list[tuple[str, str]]] = {}
+
+
+class JsTsIndexOptions(TypedDict, total=False):
+    """What the Rust engine's JS/TS fold is asked for only when wanted, as
+    an extension from before phase 4's step 7 knows no such arguments."""
+
+    calls: bool
+    compiler: JsTsCompilerLinks
+    # The longest value a constant's node keeps, in characters.
+    constant_limit: int
+
+
 class JsTsMemberGroups(NamedTuple):
     """The capture groups a run writes JS/TS definitions' members for, as
     the Rust engine's fold reads them: `parameters` each callable's
     Parameter nodes, `fields` each class's and interface's Field nodes,
     `variants` (`enum_variants`) each TypeScript enum's EnumVariant
-    nodes."""
+    nodes, `constants` each module's Constant nodes."""
 
     parameters: bool = False
     fields: bool = False
     variants: bool = False
+    constants: bool = False
 
 
 class JsTsIndexParts(NamedTuple):
@@ -1399,6 +1455,102 @@ class JsTsAccessorUse(NamedTuple):
     is_overload: bool
 
 
+class JsTsNameQuery(NamedTuple):
+    """The name of a JS/TS call the Rust engine resolves: the name with its
+    receiver, the classes of the variables its caller sees, the class the
+    caller is a member of, its qualified name and its node by its start byte,
+    end byte and kind, the byte the call starts at, what the call is made on
+    (`cs.CallReceiver`), whether the declarations the module binds bare names
+    to count, and whether it is a JSX tag's name, which the resolver is asked
+    as no language's."""
+
+    name: str
+    local_types: dict[str, str] = {}
+    class_qn: str | None = None
+    caller_qn: str | None = None
+    caller: tuple[int, int, str] | None = None
+    point: int | None = None
+    receiver: str = "other"
+    binds_bare: bool = True
+    is_tag: bool = False
+
+
+class JsTsResolvedName(NamedTuple):
+    """What the name of a JS/TS call resolves to: the callee's label and
+    qualified name, or None; how it was found (`cs.EdgeResolution` or
+    `cs.HeuristicKind`); for a pick among definitions of the name, the pick
+    and how many they were; and the definition a binding named, which no
+    later step may spread over its namesakes."""
+
+    callee: tuple[str, str] | None
+    verdict: str
+    winner: tuple[str, int] | None
+    bound_member: str | None
+
+
+class JsTsCallsQuery(NamedTuple):
+    """A JS/TS caller whose calls the Rust engine resolves: its node by its
+    start byte, end byte and kind, its qualified name, the class it is a
+    member of, and its calls' nodes in the order they are resolved in."""
+
+    node: tuple[int, int, str]
+    qualified_name: str
+    class_qn: str | None
+    calls: list[tuple[int, int, str]]
+
+
+class JsTsCallee(NamedTuple):
+    """What a JS/TS call calls: the name it is written by, None for one that
+    has none, and what the call pass makes of the name, as
+    `JsTsResolvedName` has it."""
+
+    name: str | None
+    callee: tuple[str, str] | None
+    verdict: str
+    winner: tuple[str, int] | None
+    bound_member: str | None
+
+
+class JsTsCallEdge(NamedTuple):
+    """A relationship a JS/TS call writes from its caller: its type, the
+    label and qualified name of what it reaches, and the properties of the
+    call's site, how sure it is included."""
+
+    rel_type: str
+    label: str
+    qualified_name: str
+    properties: PropertyDict
+
+
+class JsTsCallEdges(NamedTuple):
+    """What a JS/TS call writes: its relationships, in order, and the names
+    it leaves unresolved, for the file that defines one later."""
+
+    edges: list[JsTsCallEdge]
+    unresolved: list[str]
+
+
+class JsTsFileEdges(NamedTuple):
+    """What a JS/TS file writes of its calls and of what it refers to: its
+    rows, in the order Python writes them, and the names it leaves
+    unresolved, for the file that defines one later."""
+
+    rows: list[GoCallRow]
+    unresolved: list[str]
+
+
+class JsTsRunEdges(NamedTuple):
+    """What a run's JS/TS files write of their calls: each file's by its
+    module, and the rows that take all of them, from a function that calls
+    its parameter to what the parameter was given, and from the call of what
+    a factory returned to that; and what those rows take of each file walked
+    so far, which the updater's next run starts from."""
+
+    files: dict[str, JsTsFileEdges]
+    followed: list[GoCallRow]
+    flows: JsTsFlowsHandle
+
+
 class GoDefinitionLink(NamedTuple):
     """A relationship row the Rust engine builds for a Go file: what
     contains its Module or one of its definitions, or declares one of its
@@ -1428,9 +1580,9 @@ class GoDefinitionRows(NamedTuple):
 class JsTsDefinitionRows(NamedTuple):
     """A JS/TS file's rows as the Rust engine builds them (docs/reports/
     PHASE4_JSTS.md, section 3, "The rows"): its path from the root, its node
-    rows as pass 2 first writes them, its members' (parameters, fields, enum
-    variants) among them when the capture groups ask for those, the nodes
-    pass 2 writes again with a property or two (its Module's unresolved
+    rows as pass 2 first writes them, its members' (constants, parameters,
+    fields, enum variants) among them when the capture groups ask for those,
+    the nodes pass 2 writes again with a property or two (its Module's unresolved
     specifiers, a direct export's mark), the relationship rows that contain
     its Module and each of its definitions with the module extras' INHERITS
     and CALLS and what declares each member, and the md5 of the bytes the

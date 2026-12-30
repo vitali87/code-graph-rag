@@ -83,6 +83,23 @@ fn object_call(node: Node<'_>, method: &str, source: &[u8]) -> bool {
         .is_some_and(|owner| text(owner, source) == OBJECT)
 }
 
+/// `_assigned_member`: the constructor and the member `C.prototype.m = ...`
+/// names.
+pub fn assigned_member(assignment: Node<'_>, source: &[u8]) -> Option<(String, String)> {
+    let left = assignment
+        .child_by_field_name(sx::FIELD_LEFT)
+        .filter(|left| left.kind() == sx::MEMBER_EXPRESSION)?;
+    let owner = receiver(
+        left.child_by_field_name(sx::FIELD_OBJECT),
+        PROTOTYPE,
+        source,
+    )
+    .filter(|owner| owner.kind() == sx::IDENTIFIER)?;
+    let member = left.child_by_field_name(sx::FIELD_PROPERTY)?;
+    let (owner, member) = (text(owner, source), text(member, source));
+    (!owner.is_empty() && !member.is_empty()).then_some((owner, member))
+}
+
 /// A prototype link as written: the constructor and its base, and what
 /// must hold of an import for it to be one.
 pub struct Link<'t> {

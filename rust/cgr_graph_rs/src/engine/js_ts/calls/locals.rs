@@ -75,7 +75,7 @@ impl Kinds {
         classes: &JAVASCRIPT_CLASSES,
     };
 
-    fn of(grammar: Grammar) -> Kinds {
+    pub(super) fn of(grammar: Grammar) -> Kinds {
         if grammar.is_typescript() {
             Kinds {
                 functions: &TYPESCRIPT_FUNCTIONS,

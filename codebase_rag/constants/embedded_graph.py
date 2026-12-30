@@ -516,7 +516,18 @@ EG_RUST_JS_TS_LOCAL_TYPES = "js_ts_local_types"
 # The getters and setters JS/TS callers run, which an extension from before the
 # second part of that step lacks.
 EG_RUST_JS_TS_ACCESSOR_USES = "js_ts_accessor_uses"
-EG_RUST_JS_TS_CALLS = "calls"
+# What the names of JS/TS calls resolve to, which an extension from before the
+# third part of that step lacks.
+EG_RUST_JS_TS_RESOLVED_NAMES = "js_ts_resolved_names"
+# What JS/TS callers call, which an extension from before the third part of
+# that step's third part lacks.
+EG_RUST_JS_TS_CALLEES = "js_ts_callees"
+# The edges their calls write, which an extension from before the fourth part
+# of that step's third part lacks.
+EG_RUST_JS_TS_CALL_EDGES = "js_ts_call_edges"
+# All that whole files write, which an extension from before the fourth part
+# of that step lacks.
+EG_RUST_JS_TS_FILE_EDGES = "js_ts_file_edges"
 # Its module resolution alone, which an extension from before phase 4's step
 # 5 lacks.
 EG_RUST_JS_TS_RESOLVE = "js_ts_resolve"
@@ -524,6 +535,9 @@ EG_RUST_JS_TS_RESOLVE = "js_ts_resolve"
 # extension from before the closure read Go on the engine lacks
 # (go_engine.py).
 EG_RUST_GO_FLOW_SCANS = "go_flow_scans"
+# The same of each JS/TS file, which an extension from before the second part
+# of phase 4's step 8 lacks (js_ts_engine.py).
+EG_RUST_JS_TS_FLOW_SCANS = "js_ts_flow_scans"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

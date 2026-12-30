@@ -1218,7 +1218,23 @@ fn an_object_of_many_names_is_published_in_one_pass() {
 /// The Symbol constants `source` mints, read as `grammar`.
 fn symbols(grammar: Grammar, source: &str) -> Vec<String> {
     let tree = parse(grammar, source);
-    tables::read(tree.root_node(), source.as_bytes()).1
+    tables::read(tree.root_node(), source.as_bytes()).1.minted
+}
+
+#[test]
+fn a_value_is_installed_under_a_key_that_is_a_bare_name() {
+    let source = concat!(
+        "const held = { [a]: new A(), b: 1, ['c']: 2, [d.e]: 3, [/* why */ f]: 4 };\n",
+        "function g() { held[h] = 1; held['i'] = 2; held[j]; held.k = 3; held[l] += 1; }\n",
+        "class M { [n] = 1; static [a] = 2; o = 3; [p]() {} }\n",
+        "q = 1;\n",
+    );
+    let tree = parse(Grammar::TypeScript, source);
+
+    let (_, symbols) = tables::read(tree.root_node(), source.as_bytes());
+
+    assert_eq!(symbols.installed, ["a", "f", "h", "n"]);
+    assert_eq!(symbols.minted, [""; 0]);
 }
 
 #[test]

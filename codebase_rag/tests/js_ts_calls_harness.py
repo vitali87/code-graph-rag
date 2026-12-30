@@ -5,8 +5,9 @@ Python's call pass answered for each caller recorded as it ran.
 
 `test_js_ts_engine_types.py` records the types of each caller's variables
 and `test_js_ts_engine_accessors.py` the getters and setters its member
-accesses run. Each names what it records by a `Recorder` of its own and asks
-the engine for the same callers through `Indexed.linked`.
+accesses run; `test_js_ts_engine_files.py` records whole files. Each names
+what it records by a `Recorder` of its own and asks the engine for the same
+callers through `Indexed.linked`.
 """
 
 from __future__ import annotations
@@ -20,11 +21,12 @@ import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine, js_ts_engine
+from codebase_rag import go_engine, index_engine, js_ts_engine
 from codebase_rag.engine_frame import JsTsLinkedHandle
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.string_call import load_string_call_specs
 from codebase_rag.parsers.ts_frontend.bindings import TsBindings
 from codebase_rag.types_defs import JsTsIndexParts
 from evals.cgr_graph import _StatefulIngestor
@@ -60,6 +62,18 @@ def damaged(rng: random.Random, source: str) -> str:
     return "".join(words)
 
 
+def on_pythons_call_pass(patch: pytest.MonkeyPatch, updater: GraphUpdater) -> None:
+    """Have Python's call pass walk `updater`'s JS/TS files under the preview
+    too, its own alone: what that pass answers, or leaves in the tables it
+    fills, is what the engine is held to."""
+    real = GraphUpdater._js_ts_calls_on_the_engine
+
+    def on_the_engine(asked: GraphUpdater) -> bool:
+        return asked is not updater and real(asked)
+
+    patch.setattr(GraphUpdater, "_js_ts_calls_on_the_engine", on_the_engine)
+
+
 class Recorder:
     """What `updater`'s run showed of itself: each expression's class the
     TypeScript compiler gave it. A comparison adds what it compares."""
@@ -88,6 +102,7 @@ class Recorder:
             return run
 
         patch.setattr(TsBindings, "expression_type", checked)
+        on_pythons_call_pass(patch, self.updater)
         patch.setattr(js_ts_engine, "js_ts_index", linking(js_ts_engine.js_ts_index))
 
 
@@ -122,6 +137,12 @@ class Indexed[R: Recorder]:
         assert parts.linked is not None
         self.linked: JsTsLinkedHandle = parts.linked
         self.paths = {folded.module_qn: folded.file.path for folded in parts.files}
+        # The dispatchers `.cgr.toml` declares, whose strings name a call.
+        self.strings = go_engine.string_call_names(
+            load_string_call_specs(repo),
+            updater.function_registry,
+            updater.simple_name_lookup,
+        )
 
     def source(self, qualified_name: str) -> bytes:
         """The bytes of the file a definition is in, or a module is."""

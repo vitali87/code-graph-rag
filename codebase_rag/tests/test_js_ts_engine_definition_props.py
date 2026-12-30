@@ -57,7 +57,8 @@ parameter's and field's declared type, each IMPORTS entry with its site),
 which the run's gate takes out of its lists, and the Parameter, Field and
 EnumVariant rows it wrote, which the run's sink holds back, are held to what
 the engine read of the file, entry for entry in Python's order and key for
-key (`_facts_differences`).
+key (`_facts_differences`). So are, for step 4d, the Constant rows of the
+`constants` group and the declared types queued for them.
 """
 
 from __future__ import annotations
@@ -105,6 +106,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor
 from codebase_rag.parsers.class_ingest import parent_extraction, relationships
 from codebase_rag.parsers.class_ingest.base_targets import base_target_kinds
+from codebase_rag.parsers.constant_nodes import PendingConstantType
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.js_ts import ingest, module_system
@@ -114,6 +116,7 @@ from codebase_rag.parsers.js_ts.reexports import (
     JsNamespaceExport,
 )
 from codebase_rag.services import IngestorProtocol
+from codebase_rag.tests.js_ts_calls_harness import on_pythons_call_pass
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
     written_snippets,
@@ -182,9 +185,10 @@ _RUN_KEYS = frozenset(
     }
 )
 _JS_TS_SUFFIXES = cs.JS_TS_ALL_EXTENSIONS
-# Every member group on, as `--capture +parameters,+fields,+enum_variants`
-# sets them, so the engine's members are held to Python's too (step 4c).
-MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants"])
+# Every member group on, as `--capture
+# +parameters,+fields,+enum_variants,+constants` sets them, so the engine's
+# members are held to Python's too (steps 4c and 4d).
+MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants", "+constants"])
 _MEMBER_LABELS = cs.JS_TS_ENGINE_MEMBER_LABELS
 _MEMBER_RELATIONSHIPS = cs.JS_TS_ENGINE_MEMBER_RELATIONSHIPS
 
@@ -300,6 +304,36 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
             "{items.map((i) => <Item key={i} />)}</div>;\n  return render();\n};\n"
             "export default function Page() { return <App items={[]} />; }\n"
             "class Widget extends React.Component { render() { return <span />; } }\n"
+        ),
+    },
+    # Every `const` at a module's own level, whatever wraps it, and the ones
+    # that are none; a name bound twice is one node, as it was bound last.
+    "constants": {
+        "a.ts": (
+            "/** The cap. */\nexport const MAX: Limit = 3, MIN = 1;\n"
+            "let no = 1;\nvar never = 2;\nif (no) { const inner = 1; }\n"
+            "function f() { const local = 1; }\n"
+            "namespace N { export const hidden = 1; }\n"
+            "declare const API: string;\n"
+            "export declare const KEY: Box<string>;\n"
+            "declare namespace D { const deep: number; }\n"
+            "const { a, b: [c = 1, ...d], ...e }: Whole = load();\n"
+            "const add = (x: number) => x;\nexport default MAX;\n"
+            "/** Again. */\nconst MIN: Limit = 2;\n"
+            "export const enum Color { Red }\n// not a doc\nconst z: () => void = f;\n"
+            f"const LONG = '{'x' * cs.CONSTANT_VALUE_MAX_CHARS}';\n"
+            f"const FULL = '{'é' * (cs.CONSTANT_VALUE_MAX_CHARS - 2)}';\n"
+            "const multi = `a\n  b` as const;\nconst;\nconst x: T\n"
+        ),
+        "b.js": (
+            "#!/usr/bin/env node\n/** Both. */\nconst [p, , q = 2] = pair, r = 1;\n"
+            "module.exports = { p };\nexport const { s } = q;\nusing u = v;\n"
+            "for (const i of q) {}\nconst broken = ;\n"
+        ),
+        "c.tsx": "export const View = () => <b>{MAX}</b>;\nconst n = <T,>(v: T) => v;\n",
+        "d.vue": (
+            '<script setup lang="ts">\n/** Shown. */\nconst open: Ref<boolean> = ref(false);\n'
+            "</script>\n<template><b>{{ open }}</b></template>\n"
         ),
     },
     # `Object.create`'s second argument holds property descriptors: each
@@ -1144,8 +1178,8 @@ type _MemberEdge = tuple[str, str, str, str, str, tuple[tuple[str, PropertyValue
 class _FactsRecorder:
     """What `updater`'s pass 2 queued of each JS/TS file for the passes after
     stage 6, which the run's gate took out of its lists
-    (`go_engine.GoFactsGate`); the Parameter, Field and EnumVariant rows it
-    wrote, which the run's sink held back (`js_ts_engine.JsTsRowsGate`); and
+    (`go_engine.GoFactsGate`), and the constants' types it left in theirs;
+    the Constant, Parameter, Field and EnumVariant rows it wrote, which the run's sink held back (`js_ts_engine.JsTsRowsGate`); and
     the engine's rows of the same file, with what it read of it for after
     stage 6. Its own gates' and sink's alone, as `_ParentRecorder` keeps its
     registry's."""
@@ -1153,6 +1187,7 @@ class _FactsRecorder:
     def __init__(self, updater: GraphUpdater) -> None:
         self.updater = updater
         self.queued: dict[str, go_engine.GoPendingFacts] = {}
+        self.constant_types: list[PendingConstantType] = []
         self.nodes: dict[str, dict[tuple[str, str], PropertyDict]] = {}
         self.edges: dict[str, list[_MemberEdge]] = {}
         self.engine: dict[str, JsTsDefinitionRows] = {}
@@ -1202,6 +1237,8 @@ class _FactsRecorder:
         ) -> frozenset[tuple[str, str]]:
             if sink is self.updater._sink:
                 self.engine.update((rows.path, rows) for rows in found)
+                processor = self.updater.factory.definition_processor
+                self.constant_types += processor.pending_constant_types
             return write(
                 found,
                 file_props,
@@ -1335,6 +1372,7 @@ class Read:
             fold = _FoldRecorder(updater)
             facts = _FactsRecorder(updater)
             _keeping_pythons_exports(previewed, updater)
+            on_pythons_call_pass(previewed, updater)
             with _covering(store, recorder, imported, fold, facts):
                 updater.run(force=True)
         index = updater.js_ts_engine_index
@@ -1850,7 +1888,11 @@ def _facts_differences(read: Read) -> list[str]:
             differences += [f"+ {edge}" for edge in sorted(extra)]
             if not missing and not extra:
                 differences.append(f"member edges of {path}: as often - no")
-    return differences
+    return differences + _list_differences(
+        "constant types",
+        sorted(q for q in facts.constant_types if q.path.endswith(_JS_TS_SUFFIXES)),
+        sorted(js_ts_engine.constant_types(list(facts.engine.values()))),
+    )
 
 
 def _facts_sizes(read: Read) -> tuple[int, int, int, int, int]:

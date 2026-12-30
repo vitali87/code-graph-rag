@@ -65,6 +65,7 @@
 pub mod ancestry;
 pub mod bases;
 pub mod bindings;
+pub mod callables;
 pub mod calls;
 pub mod commonjs;
 pub mod component;
@@ -73,6 +74,7 @@ pub mod exports;
 pub mod extract;
 pub mod extras;
 pub mod facts;
+pub mod flow_scan;
 pub mod fold;
 pub mod imports;
 pub mod index_lines;
@@ -392,7 +394,7 @@ struct ReadParts {
     steps: Vec<imports::Step>,
     exports: Vec<tables::ExportStatement>,
     commonjs: Option<Vec<tables::Published>>,
-    symbols: Vec<String>,
+    symbols: tables::Symbols,
     extracted: extract::Extracted,
 }
 

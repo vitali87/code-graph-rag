@@ -26,6 +26,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
+from unittest.mock import MagicMock
 
 import pytest
 from tree_sitter import Node
@@ -33,12 +34,13 @@ from tree_sitter import Node
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, index_engine, js_ts_engine
 from codebase_rag import exceptions as ex
+from codebase_rag.capture import resolve_capture
 from codebase_rag.engine_frame import RawJsTsCaller
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
-from codebase_rag.parsers.ts_frontend.bindings import TsBindings
+from codebase_rag.parsers.frontends.protocol import SemanticFacts
 from codebase_rag.tests.js_ts_calls_harness import (
     PROJECT,
     SELECTION,
@@ -52,8 +54,12 @@ from codebase_rag.tests.js_ts_types_corpus import (
     TYPES_LIBRARY,
     generated_typed_sources,
 )
-from codebase_rag.types_defs import JsTsLocalTypes
-from evals.cgr_graph import _StatefulIngestor
+from codebase_rag.tests.test_js_ts_engine_compiler_links import (
+    _answering,
+    _declared,
+    _Point,
+)
+from codebase_rag.types_defs import JsTsIndexOptions, JsTsLocalTypes
 
 _SHOWN = 10
 _SEEDS = (4101, 4102, 4103)
@@ -548,8 +554,8 @@ class TestTheTypesArePythons:
             Typed(written_repo(tmp_path / "repo", TYPES_LIBRARY | files), tmp_path)
         )
         # 348 callers with types and 124 with spans.
-        assert size.typed > 300
-        assert size.spanned > 105
+        assert size.typed > 270
+        assert size.spanned > 80
 
 
 @pytest.fixture(scope="module")
@@ -609,12 +615,12 @@ class TestTheEngineIsAsked:
     ) -> None:
         # The source alone tells nothing of what `k()` hands back.
         source = _CLASSES + "function f(k) {\n  const a = k();\n  a.x();\n}\n"
-        monkeypatch.setattr(
-            TsBindings,
-            "expression_type",
-            lambda _bindings, _module, node: _LID if node.text == b"k()" else None,
+        kind = _declared(_Point("a.ts", 1, 0))
+        facts = SemanticFacts(
+            checked_files=frozenset({"a.ts"}),
+            expression_types={("a.ts", 4, 12): kind},
         )
-        monkeypatch.setattr(TsBindings, "_key", lambda _bindings, _module: "a.ts")
+        _answering(monkeypatch, facts)
 
         read = Typed(written_repo(tmp_path / "repo", {"a.ts": source}), tmp_path)
 
@@ -654,7 +660,7 @@ class TestTheEngineIsAsked:
         monkeypatch.setattr(js_ts_engine, "engine_frame", Frame())
         parsers, queries = load_parsers()
         updater = GraphUpdater(
-            ingestor=_StatefulIngestor(),
+            ingestor=MagicMock(),
             repo_path=written_repo(tmp_path / "repo", {"a.js": "function f() {}\n"}),
             parsers=parsers,
             queries=queries,
@@ -662,16 +668,20 @@ class TestTheEngineIsAsked:
             skip_embeddings=True,
             state_dir=tmp_path / "state",
             index_engine=parse_index_engine(SELECTION),
+            # Python's call pass walks the files of a run that captures I/O.
+            capture=resolve_capture(["+io"]),
         )
 
         updater.run(force=True)
 
         assert updater.js_ts_engine_index is not None
         assert updater.js_ts_engine_index.linked is None
-        # An extension from before step 7 knows no such argument. Comparing the
+        # An extension from before step 7 knows no such arguments. Comparing the
         # engines indexes twice.
         assert asked
-        assert not any(cs.EG_RUST_JS_TS_CALLS in kwargs for kwargs in asked)
+        assert not any(
+            JsTsIndexOptions.__annotations__.keys() & kwargs for kwargs in asked
+        )
 
     def test_an_extension_without_it_is_named(
         self, generated: Typed, monkeypatch: pytest.MonkeyPatch

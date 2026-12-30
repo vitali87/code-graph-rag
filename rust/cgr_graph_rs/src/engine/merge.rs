@@ -189,7 +189,8 @@ pub struct Module {
 /// The project's index, folded from its files' summaries: the modules by
 /// qualified name (`module_qn_to_file_path`), the definitions registered
 /// (`function_registry` and `simple_name_lookup`), each class's parents
-/// (`class_inheritance`), each module's imports (`import_mapping`), each
+/// (`class_inheritance`), the classes that implement each interface
+/// (`interface_implementers`), each module's imports (`import_mapping`), each
 /// type's qualified name and label by where it is defined
 /// (`go_type_locations`), and Go's own tables; each its summaries' section
 /// folded by the rule its field there names.
@@ -198,6 +199,7 @@ pub struct ProjectIndex {
     pub modules: BTreeMap<String, Module>,
     pub registry: Registry,
     pub parents: BTreeMap<String, Vec<String>>,
+    pub implementers: HashMap<String, BTreeSet<String>>,
     pub imports: BTreeMap<String, Vec<(String, String)>>,
     pub type_locations: BTreeMap<Position, (String, Label)>,
     pub go: GoIndex,

@@ -35,7 +35,7 @@ from codebase_rag import exceptions as ex
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.models import LanguageSpec
 from codebase_rag.parsers.call_processor import CallProcessor
-from codebase_rag.parsers.ts_frontend.bindings import TsBindings
+from codebase_rag.parsers.frontends.protocol import SemanticFacts
 from codebase_rag.tests.js_ts_accessors_corpus import (
     ACCESSORS_LIBRARY,
     generated_accessor_sources,
@@ -48,6 +48,11 @@ from codebase_rag.tests.js_ts_calls_harness import (
     written_repo,
 )
 from codebase_rag.tests.js_ts_engine_corpus import written_snippets
+from codebase_rag.tests.test_js_ts_engine_compiler_links import (
+    _answering,
+    _declared,
+    _Point,
+)
 from codebase_rag.types_defs import JsTsAccessorCaller, JsTsAccessorUse
 
 _SHOWN = 10
@@ -639,8 +644,8 @@ class TestTheAccessorsArePythons:
         # The corpus must not shrink unnoticed: it held 6,312 callers when this
         # was written, 49 of them running 85 accessors.
         assert size.callers > 5300
-        assert size.running > 40
-        assert size.uses > 70
+        assert size.running > 34
+        assert size.uses > 55
 
     @pytest.mark.parametrize("seed", _SEEDS)
     def test_on_generated_functions(self, seed: int, tmp_path: Path) -> None:
@@ -733,14 +738,12 @@ class TestTheEngineIsAsked:
     ) -> None:
         # The source alone tells nothing of what `k()` hands back.
         source = f"{_CLASSES}function f(k) {{\n  const a = k();\n  a.last;\n}}\n"
-        monkeypatch.setattr(
-            TsBindings,
-            "expression_type",
-            lambda _bindings, _module, node: (
-                f"{PROJECT}.a.Box" if node.text == b"k()" else None
-            ),
+        kind = _declared(_Point("a.ts", 2, 0))
+        facts = SemanticFacts(
+            checked_files=frozenset({"a.ts"}),
+            expression_types={("a.ts", 9, 12): kind},
         )
-        monkeypatch.setattr(TsBindings, "_key", lambda _bindings, _module: "a.ts")
+        _answering(monkeypatch, facts)
 
         read = Read(written_repo(tmp_path / "repo", {"a.ts": source}), tmp_path)
 

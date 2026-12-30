@@ -9,11 +9,12 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{fold, Filled, Folded, Inputs};
+use super::{fold, CompilerBases, Filled, Folded, Inputs, Read};
 use crate::engine::ignore::IgnoreRules;
 use crate::engine::js_ts::bases::{Other, Others};
 use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::imports::{Request, Target};
+use crate::engine::js_ts::resolve::{Answered, FoldTargets, Resolver};
 use crate::engine::js_ts::tables::ExportKind;
 use crate::engine::js_ts::{index_lines, Live, WalkRules};
 use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
@@ -137,6 +138,26 @@ pub(in crate::engine) fn filled(
     (groups, index): (Groups, bool),
     between: impl FnOnce(&Path),
 ) -> Filled {
+    let compiler = CompilerBases::new();
+    filled_compiled(
+        scratch,
+        files,
+        (held, others),
+        (groups, index),
+        between,
+        &compiler,
+    )
+}
+
+/// `filled`, with what the TypeScript compiler says the files' bases name.
+fn filled_compiled(
+    scratch: &Scratch,
+    files: &[(&str, &str)],
+    (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
+    (groups, index): (Groups, bool),
+    between: impl FnOnce(&Path),
+    compiler: &CompilerBases,
+) -> Filled {
     let naming = naming();
     let claims = claimed(scratch, files);
     let ignore = IgnoreRules::new([""; 0], [""; 0]);
@@ -181,6 +202,7 @@ pub(in crate::engine) fn filled(
         missing: &missing,
         naming: &inputs,
         rules: &walk,
+        compiler,
     };
     fold(prepared.index, prepared.files, &fold_inputs).expect("fold exceeded walk budget")
 }
@@ -619,7 +641,7 @@ fn the_tables_hold_exports_stars_symbols_and_overloads() {
             ("C", "proj.m.C", ExportKind::Local),
         ]
     );
-    assert_eq!(files[0].symbols, ["k", "kX"]);
+    assert_eq!(files[0].symbols.minted, ["k", "kX"]);
     assert_eq!(files[0].extracted.folded.as_ref().map(Vec::len), Some(1));
     assert_eq!(files[1].extracted.folded, None);
     let text = index_lines::text(&index, &files);
@@ -786,86 +808,238 @@ fn colliding_module_names_report_dropped_claim_as_unreadable() {
     );
 }
 
-#[test]
-fn files_with_same_module_qn_resolve_imports_from_their_own_directory() {
-    let scratch = Scratch::new("fold-same-qn-resolve");
-    let files = [
-        (
-            "x/y/a.ts",
-            "import { v } from './dep';\nexport const first = v;\n",
-        ),
-        ("x/y/dep.ts", "export const v = 1;\n"),
-        (
-            "x/y.a.ts",
-            "import { v } from './dep';\nexport const second = v;\n",
-        ),
-        ("x/dep.ts", "export const v = 2;\n"),
-    ];
-    for (path, source) in &files {
-        let full = scratch.0.join(path);
-        fs::create_dir_all(full.parent().unwrap()).unwrap();
-        fs::write(full, source).unwrap();
-    }
+/// What resolution gives the fold of `files`, each `(path, module, source)`,
+/// but for what the compiler `answered`.
+fn fold_targets(name: &str, files: &[(&str, &str, &str)], answered: &Answered) -> FoldTargets {
+    let scratch = Scratch::new(name);
     let trees = rules();
     let walk = WalkRules {
         trees: &trees,
         interface: None,
         groups: Groups::default(),
     };
-    let engine = Engine::new(1).unwrap();
     let mut parsers = super::super::Parsers::default();
-    let mut read_files = Vec::new();
-    for (walk_index, (path, _)) in files.iter().enumerate() {
-        let lang = "typescript";
+    for (path, _, source) in files {
+        let full = scratch.0.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, source).unwrap();
+    }
+    let read = |(walk_index, (path, module_qn, _)): (usize, &(&str, &str, &str))| {
         let claimed = super::super::Claimed {
             walk_index,
             path,
-            language: lang,
+            language: "typescript",
             grammar: super::super::Grammar::TypeScript,
         };
-        // Give both importers the exact same colliding module_qn.
-        let module_qn = if *path == "x/y/a.ts" || *path == "x/y.a.ts" {
-            "proj.x.y.a.ts"
-        } else if *path == "x/y/dep.ts" {
-            "proj.x.y.dep"
-        } else {
-            "proj.x.dep"
-        };
-        let parts = super::super::read_parts(
-            &mut parsers,
-            &scratch.0,
-            &claimed,
-            module_qn,
-            &walk,
-            &super::super::Live::default(),
-        )
-        .unwrap();
-        read_files.push(super::Read {
+        let live = Live::default();
+        let parts =
+            super::super::read_parts(&mut parsers, &scratch.0, &claimed, module_qn, &walk, &live)
+                .unwrap();
+        Read {
             walk_index,
             path: (*path).to_owned(),
-            language: lang.to_owned(),
-            grammar: super::super::Grammar::TypeScript,
-            module_qn: module_qn.to_owned(),
+            language: claimed.language.to_owned(),
+            grammar: claimed.grammar,
+            module_qn: (*module_qn).to_owned(),
             digest: parts.digest,
             steps: parts.steps,
             exports: parts.exports,
             commonjs: parts.commonjs,
             symbols: parts.symbols,
             extracted: parts.extracted,
-        });
-    }
-    let resolver = super::super::resolve::Resolver::load(&scratch.0, PROJECT);
-    let fold_targets = engine.js_ts_fold_targets(&resolver, &read_files);
-    let dep_req = Request {
-        specifier: "./dep".to_owned(),
+        }
+    };
+    let read: Vec<Read> = files.iter().enumerate().map(read).collect();
+    let resolver = Resolver::load(&scratch.0, PROJECT);
+    Engine::new(1)
+        .unwrap()
+        .js_ts_fold_targets(&resolver, &read, answered)
+}
+
+fn request(specifier: &str) -> Request {
+    Request {
+        specifier: specifier.to_owned(),
         require: false,
+    }
+}
+
+#[test]
+fn files_with_same_module_qn_resolve_imports_from_their_own_directory() {
+    // Both importers are given the same module name.
+    let shared = "proj.x.y.a.ts";
+    let source = "import { v } from './dep';\nexport const taken = v;\n";
+    let found = fold_targets(
+        "fold-same-qn-resolve",
+        &[
+            ("x/y/a.ts", shared, source),
+            ("x/y/dep.ts", "proj.x.y.dep", "export const v = 1;\n"),
+            ("x/y.a.ts", shared, source),
+            ("x/dep.ts", "proj.x.dep", "export const v = 2;\n"),
+        ],
+        &Answered::new(),
+    );
+    let named = |path: &str| {
+        let key = (path.to_owned(), request("./dep"));
+        found.targets[&key].module_qn.as_str()
+    };
+    assert_eq!(named("x/y/a.ts"), "proj.x.y.dep");
+    assert_eq!(named("x/y.a.ts"), "proj.x.dep");
+}
+
+#[test]
+fn the_compilers_word_for_an_import_stands_before_the_resolvers() {
+    // `./dir.js` finds only `dir/index.ts`, which marks its module missing;
+    // the compiler's word for it leaves the mark of the file before alone.
+    let answered: Answered = [
+        ("a.ts", "./dep", ("proj.other", false)),
+        ("a.ts", "lib/util", ("lib.util", true)),
+        ("a.ts", "./gone", ("proj.gone", false)),
+        ("b.ts", "./dir.js", ("proj.dir.index", false)),
+    ]
+    .into_iter()
+    .map(|(path, specifier, (module_qn, is_package))| {
+        let key = (path.to_owned(), request(specifier));
+        (key, (module_qn.to_owned(), is_package))
+    })
+    .collect();
+    let found = fold_targets(
+        "fold-compiled-imports",
+        &[
+            (
+                "a.ts",
+                "proj.a",
+                "import './dep';\nimport 'lib/util';\nimport './gone';\nimport './dir.js';\n",
+            ),
+            ("b.ts", "proj.b", "import './dep';\nimport './dir.js';\n"),
+            ("dep.ts", "proj.dep", ""),
+            ("dir/index.ts", "proj.dir.index", ""),
+        ],
+        &answered,
+    );
+    let named = |path: &str, specifier: &str| {
+        let target = &found.targets[&(path.to_owned(), request(specifier))];
+        (
+            target.module_qn.as_str(),
+            target.is_package,
+            target.unresolved,
+        )
+    };
+
+    assert_eq!(named("a.ts", "./dep"), ("proj.other", false, false));
+    assert_eq!(named("b.ts", "./dep"), ("proj.dep", false, false));
+    assert_eq!(named("a.ts", "lib/util"), ("lib.util", true, false));
+    // A file that is not there is still waited for.
+    assert_eq!(named("a.ts", "./gone"), ("proj.gone", false, true));
+    assert_eq!(named("a.ts", "./dir.js"), ("proj.dir", false, false));
+    assert_eq!(named("b.ts", "./dir.js"), ("proj.dir.index", false, false));
+    assert_eq!(found.missing, HashSet::from(["proj.dir".to_owned()]));
+}
+
+#[test]
+fn the_compilers_word_for_a_base_stands_before_the_search() {
+    let scratch = Scratch::new("fold-compiled-bases");
+    let source = "class A extends Base {}\nclass B extends Base {}\n\
+                  class C extends Base {}\nclass D extends Base {}\n\
+                  class E extends Error {}\n";
+    let files = [
+        ("a.ts", "export class Base {}\n"),
+        ("b.ts", "export class Base {}\n"),
+        ("c.ts", source),
+    ];
+    let named = |line: usize, names: &[&str]| ((line, 16), strings(names));
+    let compiler = CompilerBases::from([(
+        "c.ts".to_owned(),
+        HashMap::from([
+            named(2, &["proj.b.Base"]),
+            // A mixin's intersection: the last one stands, as Python keeps it.
+            named(3, &["proj.b.Base", "proj.a.Base", "proj.c.C"]),
+            // Declared outside the project, in a library.
+            named(4, &[]),
+            // The class itself is no base of its own.
+            named(5, &["proj.c.E"]),
+        ]),
+    )]);
+
+    let (index, _, _) = filled_compiled(
+        &scratch,
+        &files,
+        (Vec::new(), Vec::new()),
+        (Groups::default(), true),
+        |_| {},
+        &compiler,
+    );
+
+    let parents = |class: &str| index.parents[class].clone();
+    assert_eq!(parents("proj.c.A"), ["proj.a.Base"]);
+    assert_eq!(parents("proj.c.B"), ["proj.b.Base"]);
+    assert_eq!(parents("proj.c.C"), ["proj.a.Base"]);
+    assert_eq!(parents("proj.c.D"), ["Base"]);
+    assert_eq!(parents("proj.c.E"), ["builtin.Error"]);
+}
+
+#[test]
+fn an_interface_keeps_the_classes_that_implement_it() {
+    let scratch = Scratch::new("fold-implementers");
+    let files = [
+        (
+            "index.ts",
+            "export { Shown as Seen } from './shown';\nexport interface Other {}\n",
+        ),
+        ("shown.ts", "export interface Shown {}\n"),
+        (
+            "app.ts",
+            "import { Seen } from './index';\nclass A implements Seen {}\n\
+             class B implements Seen {}\nclass C implements Told {}\n",
+        ),
+    ];
+    // The compiler's word stands beside the name the source gives.
+    let compiler = CompilerBases::from([(
+        "app.ts".to_owned(),
+        HashMap::from([(
+            (4, 19),
+            strings(&["proj.index.Other", "proj.shown.Shown", "proj.app.C"]),
+        )]),
+    )]);
+
+    let (index, _, _) = filled_compiled(
+        &scratch,
+        &files,
+        (Vec::new(), Vec::new()),
+        (Groups::default(), true),
+        |_| {},
+        &compiler,
+    );
+
+    let classes = |interface: &str| {
+        let held = index.implementers.get(interface).into_iter().flatten();
+        held.map(String::as_str).collect::<Vec<_>>()
     };
     assert_eq!(
-        fold_targets.targets[&("x/y/a.ts".to_owned(), dep_req.clone())].module_qn,
-        "proj.x.y.dep"
+        classes("proj.shown.Shown"),
+        ["proj.app.A", "proj.app.B", "proj.app.C"]
     );
+    assert_eq!(classes("proj.index.Other"), ["proj.app.C"]);
+    assert!(classes("proj.app.C").is_empty());
+}
+
+#[test]
+fn a_function_of_two_names_has_both_as_one_definition() {
+    let (_, files) = folded(
+        "fold-twins",
+        &[(
+            "old.js",
+            "function View() {}\nView.prototype.lookup = function lookup() {};\n\
+             View.prototype.render = function draw() {};\nView.prototype.hide = function () {};\n",
+        )],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    let mut twins = files[0].extracted.same_definitions.clone();
+    twins.sort();
+    let pair = |one: &str, other: &str| (format!("proj.old.{one}"), format!("proj.old.{other}"));
     assert_eq!(
-        fold_targets.targets[&("x/y.a.ts".to_owned(), dep_req)].module_qn,
-        "proj.x.dep"
+        twins,
+        [pair("draw", "View.render"), pair("lookup", "View.lookup")]
     );
 }

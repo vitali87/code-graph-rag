@@ -30,6 +30,10 @@
 //! the md5 of its bytes (`files`), and the project index hand-off's
 //! `js_package` and `js_tsconfig` lines are written from them
 //! (`index_lines`).
+//!
+//! What the TypeScript compiler resolved, when the run asked it, stands
+//! before all of these (`Answered`, as `TsBindings.imported_module` hands
+//! it): only whether a relative specifier names a file is still the disk's.
 
 pub mod files;
 pub mod jsonc;
@@ -157,12 +161,14 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
     ]
 }
 
-/// What a specifier resolves to, and whether, written with an extension,
-/// it names a folder that holds only an `index` (`_js_missing_file_modules`).
+/// What a specifier resolves to, and, for a relative one written with an
+/// extension, whether it names a folder that holds only an `index`: the
+/// module is then marked missing, and its mark else cleared
+/// (`_js_missing_file_modules`). None for any other, which does neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub target: Target,
-    pub missing: bool,
+    pub missing: Option<bool>,
 }
 
 /// The project's module resolution, its rules read from under the root.
@@ -217,16 +223,33 @@ impl Resolver {
     /// the root), names; `require` for a `require`, whose `exports` side is
     /// CommonJS's.
     pub fn resolve(&self, importer: &str, specifier: &str, require: bool) -> Resolved {
-        let folder: Vec<&str> = importer
-            .rsplit_once(SLASH)
-            .map(|(folder, _)| folder.split(SLASH).collect())
-            .unwrap_or_default();
+        let folder = folder_of(importer);
         if specifier.starts_with(CURRENT) {
             return self.relative(&folder, specifier);
         }
         Resolved {
             target: self.bare(&folder, specifier, require),
-            missing: false,
+            missing: None,
+        }
+    }
+
+    /// What the compiler's answer for `specifier` makes of it. Whether a
+    /// relative one names a file is the disk's to say all the same
+    /// (`_note_unresolved_js_specifier`).
+    fn compiled(&self, importer: &str, specifier: &str, answer: &(String, bool)) -> Resolved {
+        let (module_qn, is_package) = answer.clone();
+        let unresolved = specifier.starts_with(CURRENT)
+            && self
+                .relative(&folder_of(importer), specifier)
+                .target
+                .unresolved;
+        Resolved {
+            target: Target {
+                module_qn,
+                is_package,
+                unresolved,
+            },
+            missing: None,
         }
     }
 
@@ -250,7 +273,7 @@ impl Resolver {
                     is_package: false,
                     unresolved,
                 },
-                missing: false,
+                missing: None,
             };
         }
         Resolved {
@@ -259,7 +282,7 @@ impl Resolver {
                 is_package: false,
                 unresolved,
             },
-            missing: elsewhere.is_some(),
+            missing: Some(elsewhere.is_some()),
         }
     }
 
@@ -371,6 +394,14 @@ impl Resolver {
     }
 }
 
+/// The folders of the file at `importer`, its path from the root.
+fn folder_of(importer: &str) -> Vec<&str> {
+    importer
+        .rsplit_once(SLASH)
+        .map(|(folder, _)| folder.split(SLASH).collect())
+        .unwrap_or_default()
+}
+
 /// `_js_rule_paths`: every path from the root `rules` map `specifier` to, its
 /// aliases' normalised targets first, the longest matching prefix before the
 /// rest and the config's order between prefixes of one length, then the one
@@ -449,6 +480,11 @@ pub fn has_aliased_scheme(specifier: &str) -> bool {
     })
 }
 
+/// What the TypeScript compiler resolved the project's imports to: by the
+/// importing file's path from the root and the request, the module or
+/// external name, and whether that is a package.
+pub type Answered = HashMap<(String, Request), (String, bool)>;
+
 /// What resolution gives the fold: each `(module, request)` the read files
 /// make, resolved from the file's own folder, and the modules a specifier
 /// written with its extension named a folder holding only an `index` in,
@@ -460,20 +496,17 @@ pub struct FoldTargets {
 }
 
 /// The modules the import pass leaves marked missing once it resolved each
-/// of `in_order`, `(module, request)` in its order: it marks a module and
-/// clears the mark at each relative specifier written with its extension
-/// that names it, so the last one stands.
+/// of `in_order`, `(module, request)` in its order: it marks a module or
+/// clears its mark at each specifier that names one so (`Resolved`), and
+/// the last one stands.
 fn missing_marks(
     in_order: &[(&str, &Request)],
     resolved: &HashMap<(&str, &Request), Resolved>,
 ) -> HashSet<String> {
     let mut marks: HashMap<&str, bool> = HashMap::new();
-    for key in in_order {
-        let request = key.1;
-        let written_whole = request.specifier.starts_with(CURRENT)
-            && strip_js_extension(&request.specifier) != request.specifier;
-        if let Some(found) = resolved.get(key).filter(|_| written_whole) {
-            marks.insert(found.target.module_qn.as_str(), found.missing);
+    for found in in_order.iter().filter_map(|key| resolved.get(key)) {
+        if let Some(missing) = found.missing {
+            marks.insert(found.target.module_qn.as_str(), missing);
         }
     }
     marks
@@ -493,10 +526,16 @@ fn requests(file: &Read) -> impl Iterator<Item = &Request> {
 }
 
 impl Engine {
-    /// Every request `files` make, resolved by `resolver` on the pool.
+    /// Every request `files` make, resolved by `resolver` on the pool, but
+    /// for what the compiler `answered`.
     /// Keyed by importing file path (not `module_qn`) so colliding module
     /// names still resolve relative specifiers from each file's own directory.
-    pub fn js_ts_fold_targets(&self, resolver: &Resolver, files: &[Read]) -> FoldTargets {
+    pub fn js_ts_fold_targets(
+        &self,
+        resolver: &Resolver,
+        files: &[Read],
+        answered: &Answered,
+    ) -> FoldTargets {
         let mut ordered: Vec<&Read> = files.iter().collect();
         ordered.sort_by_key(|file| file.walk_index);
         let mut asked: Vec<(&str, &Request)> = Vec::new();
@@ -509,7 +548,10 @@ impl Engine {
             }
         }
         let answers = self.map_ordered(&asked, |(path, request)| {
-            resolver.resolve(path, &request.specifier, request.require)
+            match answered.get(&((*path).to_owned(), (*request).clone())) {
+                Some(answer) => resolver.compiled(path, &request.specifier, answer),
+                None => resolver.resolve(path, &request.specifier, request.require),
+            }
         });
         let resolved: HashMap<(&str, &Request), Resolved> =
             asked.iter().copied().zip(answers).collect();

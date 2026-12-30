@@ -14,11 +14,10 @@ use std::rc::Rc;
 
 use tree_sitter::Node;
 
-use super::locals::{
-    declaration_of, FileScopes, Reading, Visible, DECLARATIONS, JAVASCRIPT_CLASSES,
-};
+use super::locals::{declaration_of, FileScopes, Reading, Visible, DECLARATIONS};
 use super::names::{Env, Name, NameSet, UNKNOWN};
-use super::nodes::{field_text, is_static_member, name_of, preorder};
+use super::nodes::{field_text, name_of, preorder};
+use super::sites::SHORT_CIRCUIT;
 use super::types::Types;
 use super::view::Marks;
 use crate::engine::go::extract::{named_children, text};
@@ -26,9 +25,6 @@ use crate::engine::js_ts::extract::{arrow_binding_name, kind_in, same, span};
 use crate::engine::js_ts::syntax as sx;
 use crate::engine::merge::Label;
 
-/// The operators that may leave their right side unread
-/// (`cs.JS_SHORT_CIRCUIT_OPERATORS`).
-const SHORT_CIRCUIT: [&str; 3] = ["||", "??", "&&"];
 /// The loops whose body may run many times or never.
 const LOOPS: [&str; 3] = [sx::FOR_IN_STATEMENT, sx::WHILE_STATEMENT, sx::DO_STATEMENT];
 /// What runs one of its parts, or some.
@@ -43,15 +39,6 @@ const WRITES: [&str; 3] = [
     sx::AUGMENTED_ASSIGNMENT_EXPRESSION,
     sx::UPDATE_EXPRESSION,
 ];
-const FIELDS: [&str; 2] = [sx::PUBLIC_FIELD_DEFINITION, sx::FIELD_DEFINITION];
-/// The functions whose `this` is not their surroundings'
-/// (`_JS_THIS_REBINDING_FUNC_TYPES`).
-const REBINDING: [&str; 4] = [
-    sx::FUNCTION_DECLARATION,
-    sx::GENERATOR_FUNCTION_DECLARATION,
-    sx::GENERATOR_FUNCTION,
-    sx::FUNCTION_EXPRESSION,
-];
 
 /// An access that runs an accessor: where it is, the accessor's label and
 /// name, and whether it is one of several its member's name is held by.
@@ -62,6 +49,26 @@ pub struct AccessorUse {
     pub label: Label,
     pub target: String,
     pub is_overload: bool,
+}
+
+/// The same by the access's node.
+pub struct Access<'t> {
+    pub node: Node<'t>,
+    pub label: Label,
+    pub target: String,
+    pub is_overload: bool,
+}
+
+impl From<Access<'_>> for AccessorUse {
+    fn from(access: Access<'_>) -> AccessorUse {
+        AccessorUse {
+            start: access.node.start_byte(),
+            end: access.node.end_byte(),
+            label: access.label,
+            target: access.target,
+            is_overload: access.is_overload,
+        }
+    }
 }
 
 /// A caller whose accesses are read (`caller_spec`, `class_context`,
@@ -183,7 +190,7 @@ struct Walk<'a, 'c, 't> {
     /// is read.
     last: usize,
     steps: Vec<Step<'a, 't>>,
-    found: Vec<AccessorUse>,
+    found: Vec<Access<'t>>,
 }
 
 /// Where each member access of an accessor's name starts, in order.
@@ -207,7 +214,7 @@ pub fn accessor_uses<'t>(
     scopes: &FileScopes<'_, 't>,
     candidates: &[usize],
     caller: &Caller<'_, 't>,
-) -> Vec<AccessorUse> {
+) -> Vec<Access<'t>> {
     let node = caller.node;
     let until = candidates.partition_point(|start| *start < node.end_byte());
     let Some(last) = candidates[..until]
@@ -667,9 +674,8 @@ impl<'a, 't> Walk<'a, '_, 't> {
             let others = targets
                 .into_iter()
                 .filter(|target| *target != self.caller.qualified_name);
-            found.extend(others.map(|target| AccessorUse {
-                start: access.start_byte(),
-                end: access.end_byte(),
+            found.extend(others.map(|target| Access {
+                node: access,
                 label,
                 target: target.to_owned(),
                 is_overload,
@@ -677,7 +683,9 @@ impl<'a, 't> Walk<'a, '_, 't> {
         };
         add(reads, |marks| marks.is_getter);
         add(writes, |marks| marks.is_setter);
-        self.found.extend(found);
+        if !self.scopes.typer.is_giving_up() {
+            self.found.extend(found);
+        }
     }
 
     /// `_resolve_js_ts_accessor`: the member an access reaches, and whether
@@ -689,7 +697,7 @@ impl<'a, 't> Walk<'a, '_, 't> {
             if receiver.kind() == sx::SUPER {
                 let class = self.enclosing_class(access, scope)?;
                 let member = typer.inherited_member(class, name)?;
-                return Some((member, self.is_in_static_member(access)));
+                return Some((member, self.scopes.typer.is_in_static_member(access)));
             }
         }
         let (class, is_static) = self.receiver_class(access, receiver, scope)?;
@@ -729,7 +737,10 @@ impl<'a, 't> Walk<'a, '_, 't> {
         match receiver.kind() {
             sx::THIS => {
                 let class = self.enclosing_class(access, scope)?;
-                Some((class.to_owned(), self.is_in_static_member(access)))
+                Some((
+                    class.to_owned(),
+                    self.scopes.typer.is_in_static_member(access),
+                ))
             }
             sx::IDENTIFIER => {
                 let written = name_of(receiver, scopes.source())?;
@@ -750,52 +761,13 @@ impl<'a, 't> Walk<'a, '_, 't> {
     }
 
     /// The class `this` and `super` speak of at a node, None in a function
-    /// or an object's method with a `this` of its own
-    /// (`_js_this_binds_to_enclosing_class`).
+    /// or an object's method with a `this` of its own.
     fn enclosing_class<'s>(&self, node: Node<'t>, scope: &'s Scope) -> Option<&'s str> {
-        let class = scope
+        scope
             .class_context
             .as_deref()
-            .filter(|class| !class.is_empty())?;
-        let mut current = self.scopes.parent(node);
-        while let Some(here) = current {
-            if here.kind() == sx::METHOD_DEFINITION {
-                return self.is_class_member(here).then_some(class);
-            }
-            if kind_in(here, &JAVASCRIPT_CLASSES) {
-                return Some(class);
-            }
-            if kind_in(here, &REBINDING) {
-                return None;
-            }
-            current = self.scopes.parent(here);
-        }
-        None
-    }
-
-    fn is_class_member(&self, member: Node<'t>) -> bool {
-        self.scopes
-            .parent(member)
-            .is_some_and(|parent| parent.kind() == sx::CLASS_BODY)
-    }
-
-    /// `_js_ts_is_static_context`.
-    fn is_in_static_member(&self, node: Node<'t>) -> bool {
-        let mut current = self.scopes.parent(node);
-        while let Some(here) = current {
-            if here.kind() == sx::CLASS_STATIC_BLOCK {
-                return true;
-            }
-            let is_member = here.kind() == sx::METHOD_DEFINITION || kind_in(here, &FIELDS);
-            if is_member && self.is_class_member(here) {
-                return is_static_member(here);
-            }
-            if kind_in(here, &JAVASCRIPT_CLASSES) || kind_in(here, &REBINDING) {
-                return false;
-            }
-            current = self.scopes.parent(here);
-        }
-        false
+            .filter(|class| !class.is_empty())
+            .filter(|_| self.scopes.typer.this_is_of_class(node))
     }
 
     /// `_js_ts_member_access_kind`: whether an access reads and whether it
@@ -847,7 +819,7 @@ fn passes_target(parent: Node<'_>, child: Node<'_>) -> bool {
 
 /// What an access is made on, under the wrappers that keep its type.
 #[derive(Clone, Copy)]
-enum Receiver<'t> {
+pub(super) enum Receiver<'t> {
     Unknown,
     Value(Node<'t>),
     /// `x as T`: a `T`, whatever `x` is.
@@ -855,7 +827,7 @@ enum Receiver<'t> {
 }
 
 /// `_peel_ts_getter_receiver`.
-fn receiver_of(access: Node<'_>) -> Receiver<'_> {
+pub(super) fn receiver_of(access: Node<'_>) -> Receiver<'_> {
     let mut receiver = access.child_by_field_name(sx::FIELD_OBJECT);
     while let Some(here) = receiver {
         match here.kind() {
