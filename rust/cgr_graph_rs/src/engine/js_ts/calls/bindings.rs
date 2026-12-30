@@ -5,6 +5,7 @@
 //! language alike.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use tree_sitter::Node;
 
@@ -169,15 +170,32 @@ pub(super) fn type_parameters(node: Node<'_>, source: &[u8]) -> Vec<String> {
 }
 
 /// `visible_type_parameters`: those a caller reads, its class's among them:
-/// no class of the project is meant by such a name.
-pub(super) fn visible_type_parameters<'t>(file: &File<'t>, caller: Node<'t>) -> HashSet<String> {
-    let mut names = HashSet::new();
+/// no class of the project is meant by such a name. A node's are worked out
+/// once, for a file's callers have most of what is around them in common.
+pub(super) fn visible_type_parameters<'t>(
+    file: &File<'t>,
+    caller: Node<'t>,
+) -> Rc<HashSet<String>> {
+    let mut known = file.type_parameters.borrow_mut();
+    let mut unread = Vec::new();
+    let mut visible: Rc<HashSet<String>> = Rc::default();
     let mut current = Some(caller);
     while let Some(here) = current {
-        names.extend(type_parameters(here, file.source));
+        if let Some(found) = known.get(&here.id()) {
+            visible = Rc::clone(found);
+            break;
+        }
+        unread.push(here);
         current = file.parent(here);
     }
-    names
+    for node in unread.into_iter().rev() {
+        let own = type_parameters(node, file.source);
+        if !own.is_empty() {
+            visible = Rc::new(visible.iter().cloned().chain(own).collect());
+        }
+        known.insert(node.id(), Rc::clone(&visible));
+    }
+    visible
 }
 
 /// `typed_params`: the caller's parameters written with a type.
@@ -349,7 +367,7 @@ fn identifiers(parameters: Node<'_>, source: &[u8]) -> Vec<String> {
 pub(super) struct CallerScope<'t> {
     pub parameters: HashMap<String, String>,
     pub locals: HashMap<String, Vec<Local<'t>>>,
-    pub hidden: HashSet<String>,
+    pub hidden: Rc<HashSet<String>>,
 }
 
 impl<'t> CallerScope<'t> {

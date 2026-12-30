@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tree_sitter::{Node, Tree};
 
-use super::closures::OwnScopes;
+use super::closures::{Layers, OwnScopes};
 use super::dynamic::{is_import, Rewrites};
 use super::intros::OwnNames;
 use super::nodes::{self, HOISTED};
@@ -185,6 +185,8 @@ pub struct File<'t> {
     pub(super) own_names: RefCell<HashMap<usize, Rc<HashSet<String>>>>,
     pub(super) assigned_names: RefCell<HashMap<usize, Rc<HashSet<String>>>>,
     pub(super) own_scopes: RefCell<HashMap<usize, Rc<OwnScopes>>>,
+    pub(super) layers: RefCell<Layers>,
+    pub(super) type_parameters: RefCell<HashMap<usize, Rc<HashSet<String>>>>,
     pub(super) introduced: RefCell<HashMap<usize, Rc<OwnNames<'t>>>>,
     named_values: OnceCell<HashMap<String, Node<'t>>>,
     writes: OnceCell<HashMap<String, Vec<Node<'t>>>>,
@@ -228,6 +230,8 @@ impl<'t> File<'t> {
             own_names: RefCell::default(),
             assigned_names: RefCell::default(),
             own_scopes: RefCell::default(),
+            layers: RefCell::default(),
+            type_parameters: RefCell::default(),
             introduced: RefCell::default(),
             named_values: OnceCell::new(),
             writes: OnceCell::new(),

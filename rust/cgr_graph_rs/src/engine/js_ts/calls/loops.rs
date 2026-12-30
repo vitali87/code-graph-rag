@@ -3,6 +3,7 @@
 //! typed as an array, or a call to a function or a class's method that
 //! hands back either.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use tree_sitter::Node;
@@ -13,17 +14,23 @@ use super::locals::{
 use super::names::{Env, Name, NameSet, UNKNOWN};
 use super::nodes::{method_call, unparenthesized, DOT, FUNCTION_VALUES, HOISTED, SELF_NAMED};
 use super::types::{container_element, member_of};
-use crate::engine::go::extract::{children, named_children, text};
+use crate::engine::go::extract::{named_children, text};
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::syntax as sx;
 
 /// What a scope binds a name to, for a call by it.
-enum Binding<'t> {
+#[derive(Clone, Copy)]
+pub enum Binding<'t> {
     Nothing,
     /// A variable, or more functions than one.
     Unreadable,
     Function(Node<'t>),
+    /// A function a constant is, there from the end of its declaration on.
+    Constant(Node<'t>, usize),
 }
+
+/// What a block binds each name to.
+pub type BlockBindings<'t> = HashMap<Name, Binding<'t>>;
 
 impl<'t> FileScopes<'_, 't> {
     /// `_js_ts_for_loop_bindings`: what a loop's own variables hold in it.
@@ -117,7 +124,18 @@ impl<'t> FileScopes<'_, 't> {
         }
         self.identifier(Some(callee))
             .and_then(|name| self.visible_function(call, name, reading))
-            .map_or(UNKNOWN, |function| self.returned_elements(function))
+            .map_or(UNKNOWN, |function| self.called_function_elements(function))
+    }
+
+    /// `returned_elements` of a function of this file, read once for all its
+    /// callers.
+    fn called_function_elements(&self, function: Node<'t>) -> Name {
+        if let Some(known) = self.elements.borrow().get(&function.id()) {
+            return *known;
+        }
+        let found = self.returned_elements(function);
+        self.elements.borrow_mut().insert(function.id(), found);
+        found
     }
 
     /// `_js_ts_member_iterable_method`: what `Class.method()` hands back,
@@ -226,7 +244,7 @@ impl<'t> FileScopes<'_, 't> {
             };
             match bound {
                 Binding::Nothing => current = self.parent(here),
-                Binding::Unreadable => return None,
+                Binding::Unreadable | Binding::Constant(..) => return None,
                 Binding::Function(function) => {
                     let is_written = is_block
                         && (reading.reassigned.contains(&name)
@@ -270,54 +288,77 @@ impl<'t> FileScopes<'_, 't> {
     /// `_js_ts_block_visible_fn`: the one function a block binds the name
     /// to, a constant one only where it is already set.
     fn block_function(&self, block: Node<'t>, name: Name, call_start: usize) -> Binding<'t> {
-        let mut only = Binding::Nothing;
-        for statement in named_children(block).into_iter().filter_map(declaration_of) {
-            let bound = self.statement_function(statement, name, call_start);
-            only = match (only, bound) {
-                (held, Binding::Nothing) => held,
-                (Binding::Nothing, found) => found,
-                _ => return Binding::Unreadable,
-            };
+        let bound = self.block_bindings(block).get(&name).copied();
+        match bound.unwrap_or(Binding::Nothing) {
+            Binding::Constant(function, set) if set <= call_start => Binding::Function(function),
+            Binding::Constant(..) => Binding::Unreadable,
+            bound => bound,
         }
-        only
     }
 
-    /// `_js_ts_stmt_visible_fn`.
-    fn statement_function(
-        &self,
-        statement: Node<'t>,
-        name: Name,
-        call_start: usize,
-    ) -> Binding<'t> {
-        if kind_in(statement, &DECLARATIONS) {
-            if !self.declared(statement, false).contains(&name) {
-                return Binding::Nothing;
+    /// What a block's statements bind each name to, read once for all the
+    /// calls below the block.
+    fn block_bindings(&self, block: Node<'t>) -> Rc<BlockBindings<'t>> {
+        if let Some(known) = self.block_bindings.borrow().get(&block.id()) {
+            return Rc::clone(known);
+        }
+        let mut found = BlockBindings::new();
+        for statement in named_children(block).into_iter().filter_map(declaration_of) {
+            for (name, binding) in self.statement_bindings(statement) {
+                found
+                    .entry(name)
+                    .and_modify(|held| *held = Binding::Unreadable)
+                    .or_insert(binding);
             }
-            return self
-                .constant_function(statement, name)
-                .filter(|_| statement.end_byte() <= call_start)
-                .map_or(Binding::Unreadable, Binding::Function);
         }
-        if self.declared_name(statement, false) != Some(name) {
-            return Binding::Nothing;
+        let found = Rc::new(found);
+        self.block_bindings
+            .borrow_mut()
+            .insert(block.id(), Rc::clone(&found));
+        found
+    }
+
+    /// `_js_ts_stmt_visible_fn`, for every name the statement binds.
+    fn statement_bindings(&self, statement: Node<'t>) -> BlockBindings<'t> {
+        if kind_in(statement, &DECLARATIONS) {
+            let mut found = self.constant_functions(statement);
+            for name in self.declared(statement, false) {
+                found.entry(name).or_insert(Binding::Unreadable);
+            }
+            return found;
         }
-        if kind_in(statement, &HOISTED) {
+        let binding = if kind_in(statement, &HOISTED) {
             Binding::Function(statement)
         } else {
             Binding::Unreadable
-        }
+        };
+        let name = self.declared_name(statement, false);
+        name.map(|name| (name, binding)).into_iter().collect()
     }
 
-    /// `_js_ts_const_callable_init`: the function a `const` is.
-    fn constant_function(&self, statement: Node<'t>, name: Name) -> Option<Node<'t>> {
-        let keyword = children(statement).into_iter().next()?;
-        if statement.kind() != sx::LEXICAL_DECLARATION || text(keyword, self.source()) != sx::CONST
-        {
-            return None;
+    /// `_js_ts_const_callable_init`: the function each `const` of a
+    /// statement is.
+    fn constant_functions(&self, statement: Node<'t>) -> BlockBindings<'t> {
+        let mut found = BlockBindings::new();
+        let is_const = statement.kind() == sx::LEXICAL_DECLARATION
+            && statement
+                .child(0)
+                .is_some_and(|keyword| text(keyword, self.source()) == sx::CONST);
+        if !is_const {
+            return found;
         }
-        let declarator =
-            declarators(statement).find(|declarator| self.own_name(*declarator) == Some(name))?;
-        unparenthesized(declarator.child_by_field_name(sx::FIELD_VALUE))
-            .filter(|value| kind_in(*value, &FUNCTION_VALUES))
+        for declarator in declarators(statement) {
+            let Some(name) = self.own_name(declarator) else {
+                continue;
+            };
+            let value = unparenthesized(declarator.child_by_field_name(sx::FIELD_VALUE));
+            let binding = value
+                .filter(|value| kind_in(*value, &FUNCTION_VALUES))
+                .map_or(Binding::Unreadable, |function| {
+                    Binding::Constant(function, statement.end_byte())
+                });
+            found.entry(name).or_insert(binding);
+        }
+        found
     }
 }
