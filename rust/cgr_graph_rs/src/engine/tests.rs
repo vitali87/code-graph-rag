@@ -8,8 +8,14 @@ use super::{md5_file, Engine};
 pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
+    /// A folder no other test has, whatever its `name`: tests run side by
+    /// side, and two that took one name wrote over each other's files.
     pub(super) fn new(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("cgr-engine-{name}-{}", std::process::id()));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static TAKEN: AtomicUsize = AtomicUsize::new(0);
+        let number = TAKEN.fetch_add(1, Ordering::Relaxed);
+        let process = std::process::id();
+        let dir = std::env::temp_dir().join(format!("cgr-engine-{name}-{process}-{number}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Scratch(dir)
