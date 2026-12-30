@@ -575,17 +575,19 @@ def test_graph_updater_holds_sync_lock_across_progress_callbacks(
         other_thread_blocked.append(blocked)
 
     _server, ingestor = mcp_server.create_server()
-    with patch.object(sync_lock, "_try_acquire", side_effect=_counting_try_acquire):
-        with ingestor:
-            updater = GraphUpdater(
-                ingestor=ingestor,
-                repo_path=sample_repo,
-                parsers=parsers,
-                queries=queries,
-                project_name=project_name,
-                progress_callback=_on_progress,
-            )
-            updater.run()
+    with (
+        patch.object(sync_lock, "_try_acquire", side_effect=_counting_try_acquire),
+        ingestor,
+    ):
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=sample_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=project_name,
+            progress_callback=_on_progress,
+        )
+        updater.run()
 
     assert len(observed_phases) >= 3
     assert IndexingPhase.PREPARING in observed_phases

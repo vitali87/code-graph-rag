@@ -379,10 +379,11 @@ class MCPProgressReporter:
 
     def emit(self, event: IndexingProgressEvent, *, force: bool = False) -> bool:
         """Queue a progress notification if throttling allows. Thread-safe."""
-        now = time.monotonic()
         with self._lock:
             if self._closed:
                 return False
+            # Read under the lock, so it is never before `_last_sent_at`.
+            now = time.monotonic()
             phase_changed = event.phase != self._last_phase
             total_became_known = (
                 event.files_total is not None
@@ -394,7 +395,6 @@ class MCPProgressReporter:
             is_terminal = event.phase in _TERMINAL_PHASES
             due = (
                 self._last_sent_at is None
-                or self._min_interval_s == 0.0
                 or (now - self._last_sent_at) >= self._min_interval_s
             )
             if not (force or phase_changed or total_became_known or is_terminal or due):

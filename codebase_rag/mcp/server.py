@@ -50,6 +50,10 @@ from codebase_rag.types_defs import (
 from codebase_rag.vector_store import close_qdrant_client
 from codebase_rag.workspaces import WorkspaceConfig, WorkspaceError, load_workspace
 
+_TOOLS_WITH_PROGRESS = frozenset(
+    {cs.MCPToolName.INDEX_REPOSITORY, cs.MCPToolName.UPDATE_REPOSITORY}
+)
+
 if TYPE_CHECKING:
     # starlette is a lazy dependency of the HTTP path only; its ASGI
     # types are needed solely for annotations
@@ -207,21 +211,7 @@ def create_server(workspace: str | None = None) -> tuple[Server, MemgraphIngesto
             if invalid is not None:
                 return _failed_call(invalid)
 
-            reporter: MCPProgressReporter | None = None
-            if name in (
-                cs.MCPToolName.INDEX_REPOSITORY,
-                cs.MCPToolName.UPDATE_REPOSITORY,
-            ):
-                reporter = MCPProgressReporter(ctx.session)
-            try:
-                with bind_progress_reporter(reporter):
-                    result = await handler(**arguments)
-                if reporter is not None:
-                    await reporter.drain()
-            except BaseException:
-                if reporter is not None:
-                    reporter.close()
-                raise
+            result = await _run_handler(ctx, name, handler, arguments)
 
             if isinstance(result, te.ToolFailure):
                 return _failed_call(result)
@@ -244,6 +234,26 @@ def create_server(workspace: str | None = None) -> tuple[Server, MemgraphIngesto
         cs.MCP_SERVER_NAME, on_list_tools=list_tools, on_call_tool=call_tool
     )
     return server, ingestor
+
+
+async def _run_handler(
+    ctx: ServerRequestContext,
+    name: str,
+    handler: MCPHandlerType,
+    arguments: MCPToolArguments,
+) -> object:
+    """Run a tool; one that indexes tells the client how far it is."""
+    if name not in _TOOLS_WITH_PROGRESS:
+        return await handler(**arguments)
+    reporter = MCPProgressReporter(ctx.session)
+    try:
+        with bind_progress_reporter(reporter):
+            result = await handler(**arguments)
+        await reporter.drain()
+    except BaseException:
+        reporter.close()
+        raise
+    return result
 
 
 def _callable_handler(

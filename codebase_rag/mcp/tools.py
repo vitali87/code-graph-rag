@@ -1852,7 +1852,9 @@ class MCPToolsRegistry:
             self._indexing_status = IndexingStatusTracker()
         return self._indexing_status
 
-    async def indexing_status(self) -> IndexingStatusResult:
+    # Async with nothing to await: the server awaits every tool's handler, and
+    # a worker thread could be waited for while an index holds them.
+    async def indexing_status(self) -> IndexingStatusResult:  # NOSONAR
         """Non-blocking snapshot of the active or most recent indexing run."""
         return self._status_tracker().snapshot()
 
