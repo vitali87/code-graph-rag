@@ -483,7 +483,9 @@ differential test.
   probing in `JS_TS_MODULE_EXTENSIONS`' order, `.js` written for a `.ts`
   source, directory `index` files, `.d.ts` beside an implementation, and
   the external schemes (`node:`, `npm:`, `jsr:` and the rest of
-  `JS_EXTERNAL_IMPORT_SCHEMES`).
+  `JS_EXTERNAL_IMPORT_SCHEMES`). `$lib/` written in a Svelte component, or
+  naming one, is the `lib` folder of its source folder, after the config's
+  own aliases.
 - **Re-exports** (`reexports.py`): `export *`, `export { a as b } from`,
   `export { default as x } from` and namespace re-exports followed through
   barrels by exported name only, never through a private import, with the
@@ -905,14 +907,27 @@ it is next to merge, in a commit of its own on top.
      pass 2 read: each name a `const` at the module's own level binds, in
      the engine's rows with its declared type for the OF_TYPE pass. *Tests:*
      the rows and the types held to Python's as 4c's are.
-   - 4d, pass 2 reads no JS/TS file: the read before pass 2, the slot
-     registration, the digest check, as #3975 does. *Tests:* no JS/TS file
-     parsed by pass 2 under the preview with the `io` group off; a file
-     edited before the engine's read is read again; zod's and nest's fresh
-     index timed against Python's. The call pass still parses each
-     re-parsed JS/TS file with py-tree-sitter until step 7 moves it, as it
-     did for Go before stage 7 moved (section 3, stage 7); the test that no
-     JS/TS file is parsed for its calls belongs to step 7, part 4c.
+   - 4d, pass 2 reads no JS/TS file, as #3975 does for Go
+     (`codebase_rag/js_ts_hand_back.py`). The engine reads every walked
+     JS/TS file before pass 2 (`js_ts_read_ahead`): a re-parsed one from the
+     bytes the run hashed, any other from the disk. It keeps the extracted
+     read and the module resolution's answers, and the fold at stage 6 takes
+     both, so what is edited or made on the disk while the run goes on is the
+     next run's. At a file's place in the walk pass 2 registers its
+     definitions from that read, under the names other languages left; after
+     the fold, the run's tables are the engine's: the registry with its
+     marks, the import maps, the export tables, each class's bases, the
+     locations, the overloads and the route handlers. A run stopped in
+     between folds on its way out and writes the rows of the files it
+     reached. A fold that fails stops the run: no pass of Python's holds
+     anything to go on with. *Tests:* `test_js_ts_engine_hand_back.py`
+     compares every table of the run's registry, definition processor and
+     import processor with those of the run on Python, on each corner, on
+     generated files, on every source the tests write and beside files of
+     other languages with the same names; and gives a run no JS/TS parser at
+     all. Two questions of change detection still parse in Python on a sync:
+     an edited file's interface fingerprint and whether an importer holds a
+     module-level instance (section 5, phase 5's).
 5. **Module resolution.**
    - Adds: section 4, the digest of every manifest and tsconfig read, the
      `js_module_resolution` and `jsonc` fuzz targets; step 4a's bridge to
@@ -1096,8 +1111,17 @@ it is next to merge, in a commit of its own on top.
      a whole module (`module.exports = () => { return show; }`) is still
      missed by a new updater that re-parses a caller alone: the caller knows
      it by a name of its own.
-   - 8c, no read-back for JS/TS, with 4d: until then pass 2 reads the
-     re-parsed files in Python, and needs what it reads back.
+   - 8c, no read-back for JS/TS, with 4d: a sync and a re-ingest read every
+     JS/TS file on the engine and fold them all, so nothing re-parses an
+     unchanged module for its imports, exports or base classes. A re-ingest
+     of files of other languages alone folds nothing.
+     Measured with 4d on 4 cores, on the embedded store without the
+     TypeScript compiler, one run each, from the step before to this one:
+
+     | | fresh index | sync after one edit, new updater | both, on Python |
+     |---|---:|---:|---:|
+     | zod 4 (npm), 840 files | 19.9 s to 10.7 s | 14.4 s to 10.2 s | 51.9 s and 29.1 s |
+     | typeorm (npm), 2,943 files | 25.0 s to 12.5 s | 18.2 s to 11.6 s | 167.6 s, not run |
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of zod and of nest after one edit timed against Python's.
 9. **The I/O group's view.**

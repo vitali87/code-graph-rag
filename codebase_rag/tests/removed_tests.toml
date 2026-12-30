@@ -95702,3 +95702,225 @@ test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestPythonsPassWalksT
 replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::TestASyncAndAReIngest::test_the_engine_walks_the_files_parsed_again_alone"]
 reason = "Checked that Python's pass took over on a sync and a re-ingest; the engine now walks them, and the replacement makes the same edits and holds the graph to Python's the same way."
 pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestASyncAndAReIngest::test_each_run_is_held_to_what_its_own_pass_2_looked_for"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::TestASyncAndAReIngest::test_each_run_resolves_by_the_files_it_walked"]
+reason = "Renamed: pass 2 looks for no file any more. The edits and the checks are the same."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestASyncAndAReIngest::test_where_the_engine_read_a_file_edited_since_pass_2"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::TestASyncAndAReIngest::test_a_file_edited_while_the_run_goes_on"]
+reason = "Made the engine read other bytes of a file than pass 2 did, and checked that Python's pass took over. The engine is the only reader now, so the replacement makes the same edit at the same moment and checks that the calls are those of the text the run read."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestPythonsPassWalksThem::test_where_the_engine_read_a_file_edited_since_pass_2"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::TestAnEditWhileTheRunGoesOn::test_a_file_edited"]
+reason = "The same on a first index: one reader is left, and the replacement holds the graph to the text it read."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestPythonsPassWalksThem::test_where_a_tsconfig_was_edited_before_the_engine_read_it"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::TestAnEditWhileTheRunGoesOn::test_a_tsconfig_edited_before_the_engine_read_it"]
+reason = "Moved. The engine now writes the calls on such a run too, and the replacement also checks that the next run reads every file again."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestPythonsPassWalksThem::test_where_the_engine_resolved_an_import_otherwise"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::TestAnEditWhileTheRunGoesOn::test_a_file_made", "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_file_made_during_the_run_takes_no_import_from_another"]
+reason = "Made `a/util.js` between pass 2 and the engine's read, which then resolved the import otherwise. The engine resolves when it reads the files, so a file made later is the next run's: the replacement makes it at the same moment."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestPythonsPassWalksThem::test_where_a_file_was_made_behind_an_import"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::TestAnEditWhileTheRunGoesOn::test_a_file_made"]
+reason = "Made `fmt.js` behind the import of a folder, as above: the replacement's second case."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheGate::test_a_file_keeps_pass_2s_rows_unless_the_engine_named_its_members_alike"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_each_repository", "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_pythons_passes_reach_the_store_with_none_of_js_ts_rows"]
+reason = "Pass 2 no longer writes a row for a JS/TS file, so there is no gate that holds them back. The engine's names are compared with Python's instead, and take the place of any a file registered otherwise."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheGate::test_a_members_place_is_passed_by_keyword"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheWriter::test_a_members_place_is_passed_by_keyword"]
+reason = "Moved: what it calls is the writer, and the gate is gone."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheGate::test_the_rows_gate_drops_pythons_members_only_when_asked"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_pythons_passes_reach_the_store_with_none_of_js_ts_rows", "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_once_the_engines_rows_are_written_the_rest_follows"]
+reason = "Pass 2 no longer writes a row for a JS/TS file, so there is no gate that holds them back. The first replacement checks that no row of Python's for JS/TS reaches the store; the second holds the gate Go still has."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheGate::test_what_is_held_is_named_by_file_and_label"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_it_holds_what_is_written_inside_and_lets_the_rest_through"]
+reason = "Pass 2 no longer writes a row for a JS/TS file, so there is no gate that holds them back. What the gate holds of a Go file is checked there."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_file_edited_between_the_two_reads_keeps_pass_2s_until_read_again"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_file_edited_during_the_run_keeps_its_first_text_until_read_again"]
+reason = "Renamed: there is one read. The same file is edited at the same moment, its facts are those of the first text, and the next sync reads the second."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_file_whose_members_the_engine_named_otherwise_keeps_pythons_own"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_each_repository"]
+reason = "Python's members were kept where the engine named them otherwise. Pass 2 names none now, and the replacement's `named_otherwise` cases check that the engine's take their place."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_run_stopped_before_the_engines_keeps_pythons_own"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_run_stopped_before_the_engines_queues_them_on_its_way_out"]
+reason = "A stopped run put Python's own facts back; it now puts the engine's there. The lists are held to Python's the same way."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_an_import_the_engine_resolved_otherwise_keeps_pass_2s_entries"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_file_made_during_the_run_takes_no_import_from_another"]
+reason = "Renamed: the import is resolved once, when the engine reads the files. The same file is made at the same moment and the entries are the same."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_interrupted_fallback_release_preserves_remaining_batches_for_cleanup"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_interrupted_rows_are_written_on_the_way_out", "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_a_release_ctrl_c_stops_leaves_the_rest_held"]
+reason = "Stopped the release of the JS/TS rows Python had written, which are no longer held. The first replacement stops the writing of the engine's rows at the same point; the second stops the gate's release for Go."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheGate::test_a_file_keeps_pass_2s_rows_unless_the_engine_read_it_alike"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_edited_during_the_run_is_written_as_the_run_read_it"]
+reason = "Pass 2 no longer writes a row for a JS/TS file, so there is no gate that holds them back. One read is left, whose rows are written whatever the disk holds by then."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheGate::test_a_file_the_engine_wrote_no_rows_for_keeps_pythons_own"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_a_file_the_engine_wrote_no_rows_for_and_a_stopped_run_keep_pythons_own"]
+reason = "Pass 2 no longer writes a row for a JS/TS file, so there is no gate that holds them back. The same is checked on the gate Go still has."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheGate::test_once_the_engines_rows_are_written_the_rest_follows"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_once_the_engines_rows_are_written_the_rest_follows"]
+reason = "Pass 2 no longer writes a row for a JS/TS file, so there is no gate that holds them back. The same is checked on the gate Go still has."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheGate::test_the_go_gate_it_wraps_lets_its_rows_through"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_pythons_passes_reach_the_store_with_none_of_js_ts_rows", "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_it_holds_what_is_written_inside_and_lets_the_rest_through"]
+reason = "Pass 2 no longer writes a row for a JS/TS file, so there is no gate that holds them back. Go's gate wraps the store itself again."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheGate::test_the_rows_are_written_nodes_first_as_pass_2_passes_them"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheWriter::test_the_rows_are_written_nodes_first_as_pass_2_passes_them"]
+reason = "Moved: what it calls is the writer, and the gate is gone."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheGate::test_what_is_held_is_named_by_file"
+replaced_by = ["codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_it_holds_what_is_written_inside_and_lets_the_rest_through"]
+reason = "Pass 2 no longer writes a row for a JS/TS file, so there is no gate that holds them back. What the gate holds of a Go file is checked there."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheNames::test_what_the_gate_replaces_is_what_the_engine_writes"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_the_engine_writes_rows_of_these_kinds_alone"]
+reason = "Compared the kinds of row the gate replaced with those the engine writes. The replacement checks the engine's kinds against a list of the tests' own."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_a_reingest_leaves_alone_edited_during_the_read_keeps_pythons"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_a_reingest_leaves_alone_edited_during_it_is_read_again"]
+reason = "Checked that Python's rows stood where a file left alone was edited during the re-ingest. The replacement makes the same edit, and checks that the file is read again by the next run."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_edited_between_the_two_reads_keeps_pass_2s_rows"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_edited_during_the_run_is_written_as_the_run_read_it"]
+reason = "There is one read now: the same edit at the same moment leaves the rows of the text it read, and the next sync finds the edit."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_edited_between_the_two_reads_leaves_no_file_the_engines_rows"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_edited_while_the_fold_runs_changes_no_file_s_rows"]
+reason = "One file read apart kept every file on Python's rows. Nothing is read apart now: the replacement edits the same file and checks every file's rows."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_the_engine_could_not_read_keeps_pass_2s_rows"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_the_engine_could_not_read_is_the_next_runs"]
+reason = "No other reader is left whose rows could stand: the replacement checks that the run goes without the file and the next one reads it."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_run_stopped_before_the_engines_rows_keeps_pythons_own"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_run_stopped_before_the_engines_rows_writes_them_on_its_way_out"]
+reason = "A stopped run released Python's rows; it now writes the engine's. The stored graph is held to the same run on Python."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_only_a_full_build_asks_the_fold_for_the_project_index"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_run_whose_calls_python_walks_fills_what_its_passes_read"]
+reason = "No run asks the fold for the index's text any more. The replacement makes the same three runs and checks that each fills the tables Python's passes read."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_the_engines_definitions_must_be_those_pass_2_wrote"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_each_repository"]
+reason = "Dropped the engine's rows where pass 2 had named a definition otherwise. The replacement's `named_otherwise` cases check that every table then holds the engine's names."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestARunReadApartKeepsPythonsTables::test_a_run_read_as_pass_2_parsed_takes_the_engines"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_exports.py::TestTheTablesAreTheFoldsAlone::test_a_run_holds_what_the_fold_names"]
+reason = "Renamed: there is no other reader to be read as."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestARunReadApartKeepsPythonsTables::test_the_tables_are_pythons"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_each_repository", "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_the_engine_could_not_read_is_the_next_runs"]
+reason = "Python's tables stood where the engine read or named a file otherwise. Pass 2 fills none now: the replacements check the tables where a definition was named otherwise, and a file the engine could not read."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestHandBackGuardsAndScopedSkip::test_unchanged_file_digest_drift_and_resolution_change_withhold_hand_back"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_exports.py::TestWhenTheTablesAreHandedBack::test_a_resolution_file_that_changed_since_the_walk_is_named", "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_a_reingest_leaves_alone_edited_during_it_is_read_again"]
+reason = "The hand-back is never withheld now. What told it that a manifest had changed still marks the files to be read again, and so does a changed file the run left alone: each has its replacement."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestHandBackGuardsAndScopedSkip::test_unrelated_scoped_reingest_skips_js_ts_fold"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_exports.py::TestWhenTheTablesAreHandedBack::test_unrelated_scoped_reingest_skips_js_ts_fold"]
+reason = "Moved with its class's new name."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_reingest_whose_fold_fails_writes_the_graph_python_writes"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_reingest_without_the_fold_writes_the_graph_python_writes", "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_reingest_whose_fold_raises_stops_and_a_run_mends_the_graph"]
+reason = "Split in two. Without the extension's fold the re-ingest is still Python's; a fold that raises now stops it, as pass 2 read no JS/TS file."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_run_whose_fold_fails_writes_the_graph_python_writes"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_run_without_the_fold_writes_the_graph_python_writes", "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_run_whose_fold_raises_stops_and_the_next_one_mends_the_graph"]
+reason = "Split in two, as the re-ingest's."
+pull_request = 4400
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheEngineIsAsked::test_the_calls_need_the_index"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::test_a_fold_not_asked_for_the_calls_is_refused"]
+reason = "The calls no longer need the index's text, only the fold. What a run needs of a fold is that it was asked for the calls, which the replacement checks."
+pull_request = 4400
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_fold_for_the_rows_alone_walks_no_deferred_base_through_the_barrels"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_base_no_converging_barrel_defines_keeps_the_class_pass_s_name"]
+reason = "A fold for the rows alone left the deferred bases out, so that converging barrels could not stop it. Every fold resolves them now, and the replacement checks that the same barrels leave the base its name in place of failing the run."
+pull_request = 4400

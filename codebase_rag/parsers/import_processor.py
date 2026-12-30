@@ -35,6 +35,7 @@ from ..types_defs import (
     FunctionSpanKey,
     JavaStaticImport,
     JsonValue,
+    JsTsImports,
     JsWorkspaceMemo,
     LanguageFamily,
     LanguageQueries,
@@ -3981,6 +3982,14 @@ def _python_dunder_all(root: Node) -> frozenset[str] | None:
     return _DunderAllReader(root).read()
 
 
+def put_or_drop[V](table: dict[str, V], module_qn: str, value: V | None) -> None:
+    """Hold `value` for the module in a table that holds no empty entry."""
+    if value:
+        table[module_qn] = value
+    else:
+        table.pop(module_qn, None)
+
+
 class _KnownModules(NamedTuple):
     """The modules of the run and the tables that look one up by a name."""
 
@@ -4068,7 +4077,6 @@ class ImportProcessor:
         "js_export_bindings",
         "js_dynamic_imports",
         "_js_missing_file_modules",
-        "js_file_modules_checked",
         "_import_sites",
         "_import_site_owners",
         "_import_site_writers",
@@ -4215,8 +4223,6 @@ class ImportProcessor:
         self.js_dynamic_imports: dict[str, dict[int, str | None]] = {}
         # Explicit-extension JS/TS targets (`./fmt.js`) that do not exist as files (must not fall back to `fmt/index`).
         self._js_missing_file_modules: set[str] = set()
-        # The modules such an import named in this run -> whether no file stands for one.
-        self.js_file_modules_checked: dict[str, bool] = {}
         # Import site metadata per scope (#1522), plus owner/writer tracking so re-parses retract only owned entries.
         self._import_sites: dict[str, dict[str, PropertyDict]] = {}
         self._import_site_owners: dict[str, set[tuple[str, str]]] = {}
@@ -5097,6 +5103,36 @@ class ImportProcessor:
         site = _import_site_props(node, local_name, imported_name)
         self._import_sites.setdefault(scope_qn, {})[local_name] = site
         return site
+
+    def start_module(self, module_qn: str) -> None:
+        """Drop what an earlier parse of the module recorded, at its place in
+        pass 2, for one whose imports the Rust engine reads
+        (`adopt_js_ts_imports`)."""
+        self._clear_module_import_state(module_qn)
+        self._clear_module_side_tables(module_qn)
+
+    def adopt_js_ts_imports(self, module_qn: str, found: JsTsImports) -> None:
+        """Hold a JS/TS module's imports as the Rust engine read them
+        (js_ts_hand_back.py), in place of what an earlier parse or hand-back
+        recorded, as parsing its imports would: a table the module has nothing
+        in holds no entry for it."""
+        self._retract_import_sites(module_qn)
+        self.import_mapping[module_qn] = found.mapping
+        if found.sites:
+            self._import_sites[module_qn] = found.sites
+        for local_name in found.sites:
+            self._import_site_writers[(module_qn, local_name)] = module_qn
+        put_or_drop(self._js_unbound_imports, module_qn, list(found.unbound))
+        put_or_drop(self.js_dynamic_imports, module_qn, found.dynamic)
+        put_or_drop(self.js_member_imports, module_qn, set(found.members))
+        put_or_drop(self.js_ts_bare_imports, module_qn, set(found.bare))
+        put_or_drop(self.js_ts_package_imports, module_qn, set(found.package))
+        put_or_drop(self.unresolved_specifiers, module_qn, set(found.unresolved))
+
+    def adopt_js_missing_file_modules(self, missing: set[str]) -> None:
+        """Hold the modules a JS/TS import written with its extension names
+        that no file stands for, as the Rust engine found them."""
+        self._js_missing_file_modules = missing
 
     @property
     def deferred_import_edges(self) -> list[DeferredImportEdge]:
@@ -9368,7 +9404,6 @@ class ImportProcessor:
             # specifier would then reach the directory's index.
             return JsImportTarget(module_qn, False)
         is_missing = self._js_names_directory_only(parts)
-        self.js_file_modules_checked[module_qn] = is_missing
         if is_missing:
             self._js_missing_file_modules.add(module_qn)
         else:

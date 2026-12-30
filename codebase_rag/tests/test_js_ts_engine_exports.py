@@ -4,37 +4,36 @@ docs/reports/PHASE4_JSTS.md, step 6: under the family's preview, the fold
 builds each JS/TS module's export table, as the imports pass fills it from
 its `export` statements and what its `module.exports` publishes, its ESM
 default export and the function a direct `module.exports = function`
-exports; right after the fold, those replace what pass 2 recorded for every
-module the fold read (`js_ts_engine.hand_back_exports`), before stage 6's
-deferred bases and the call pass follow a re-export through them.
+exports; right after the fold, those are the run's own for every module the
+fold read (`js_ts_engine.hand_back_exports`), before stage 6's deferred bases
+and the call pass follow a re-export through them.
 
 These tests index the repositories of the re-export, barrel, CommonJS and
-default-import tests on Python and under the preview with Python's own
+default-import tests on Python and under the preview with the run's own
 tables emptied, or holding entries no module exports, just before the
 hand-back: the run's tables, its stored graph and the project index
 hand-off it writes are Python's, so they come from the engine's tables
-alone. A run whose files the engine read otherwise than pass 2 parsed them,
-or named otherwise, keeps Python's tables; a sync holds every module's, as a
-fresh index does; without the preview nothing is handed back. JS/TS writes
-no EXPORTS or EXPORTS_MODULE row on either engine.
+alone. A sync holds every module's, as a fresh index does; without the
+preview nothing is handed back. JS/TS writes no EXPORTS or EXPORTS_MODULE row
+on either engine.
 """
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine, js_ts_engine
+from codebase_rag import index_engine, js_ts_engine, js_ts_hand_back
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.js_ts.reexports import JsExport
+from codebase_rag.tests.js_ts_calls_harness import SELECTION
 from codebase_rag.tests.test_esm_default_import_calls import (
     FILES as DEFAULT_IMPORT_FILES,
 )
@@ -67,8 +66,6 @@ from codebase_rag.types_defs import JsTsExport, JsTsIndexParts
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
-# Every language of the family on Rust, which the preview allows.
-_SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
 _INDEX = "index.txt"
 # What no module of these repositories exports, so a table holding it was
 # not built from their sources.
@@ -182,7 +179,7 @@ def _handing_back(
     """Hand the engine's tables back after `before` has changed the run's."""
     made = HandBacks()
     made.imports = updater.factory.import_processor
-    real = js_ts_engine.hand_back_exports
+    real = js_ts_hand_back.hand_back_exports
 
     def handed(parts: JsTsIndexParts, imports: ImportProcessor) -> int:
         if imports is made.imports:
@@ -191,7 +188,7 @@ def _handing_back(
             return made.modules[-1]
         return real(parts, imports)
 
-    patch.setattr(js_ts_engine, "hand_back_exports", handed)
+    patch.setattr(js_ts_hand_back, "hand_back_exports", handed)
     return made
 
 
@@ -223,7 +220,7 @@ def _indexed_both_ways(
     python.run(force=True)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-        rust = _updater(repo, scratch / "rust", _SELECTION)
+        rust = _updater(repo, scratch / "rust", SELECTION)
         made = _handing_back(patch, rust, before)
         rust.run(force=True)
     return python, rust, made
@@ -304,71 +301,38 @@ class TestTheRunsExportTablesAreTheEngines:
             assert cs.RelationshipType.EXPORTS_MODULE not in relationships
 
 
-def _marked(parts: JsTsIndexParts, apart: str) -> JsTsIndexParts:
-    """The fold's parts with every module exporting the marker alone, and,
-    by `apart`, read otherwise than pass 2 parsed the files."""
-    marker = {"marker": JsTsExport(_MARKER, str(cs.JsExportKind.LOCAL))}
-    files = [folded._replace(exports=marker) for folded in parts.files]
-    first = files[0]
-    match apart:
-        case "unreadable":
-            return parts._replace(files=files, unreadable=("gone.ts",))
-        case "edited":
-            edited = first.file._replace(digest="0" * 32)
-            files[0] = first._replace(file=edited)
-        case "named_otherwise":
-            files[0] = first._replace(module_qn=f"{_PROJECT}.elsewhere")
-    return parts._replace(files=files)
+class TestTheTablesAreTheFoldsAlone:
+    def test_a_run_holds_what_the_fold_names(self, tmp_path: Path) -> None:
+        # Every module of the fold exports the marker alone, as no pass of
+        # Python's could name it.
+        repo = _repo(tmp_path / "repo", dict(LOCAL_FILES))
+        marker = {"marker": JsTsExport(_MARKER, str(cs.JsExportKind.LOCAL))}
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+            rust = _updater(repo, tmp_path / "rust", SELECTION)
+            real = js_ts_hand_back.hand_back
 
+            def marking(
+                parts: JsTsIndexParts,
+                reparsed: Collection[str],
+                into: js_ts_hand_back.JsTsTables,
+            ) -> None:
+                # `--engine-mode both` indexes the repository twice more
+                # inside the run, with updaters of its own.
+                if into.imports is rust.factory.import_processor:
+                    files = [folded._replace(exports=marker) for folded in parts.files]
+                    parts = parts._replace(files=files)
+                real(parts, reparsed, into)
 
-class TestARunReadApartKeepsPythonsTables:
-    @pytest.mark.parametrize("apart", ["unreadable", "edited", "named_otherwise"])
-    def test_the_tables_are_pythons(self, apart: str, tmp_path: Path) -> None:
-        tables = self._tables_with_the_fold_marked(apart, tmp_path)
-
-        assert _MARKER not in repr(tables)
-
-    def test_a_run_read_as_pass_2_parsed_takes_the_engines(
-        self, tmp_path: Path
-    ) -> None:
-        exports, _defaults, _direct = self._tables_with_the_fold_marked(
-            "as_read", tmp_path
-        )
+            patch.setattr(js_ts_hand_back, "hand_back", marking)
+            rust.run(force=True)
+        exports, _defaults, _direct = _tables(rust)
 
         assert exports
         assert all(
             table == {"marker": ("JsExport", _MARKER, True)}
             for table in exports.values()
         )
-
-    @staticmethod
-    def _tables_with_the_fold_marked(apart: str, scratch: Path) -> _Tables:
-        repo = _repo(scratch / "repo", dict(LOCAL_FILES))
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-            rust = _updater(repo, scratch / "rust", _SELECTION)
-            marking = _marking(
-                js_ts_engine.js_ts_index, rust.factory.import_processor, apart
-            )
-            patch.setattr(js_ts_engine, "js_ts_index", marking)
-            rust.run(force=True)
-        return _tables(rust)
-
-
-def _marking[**P](
-    real: Callable[P, JsTsIndexParts], own: ImportProcessor, apart: str
-) -> Callable[P, JsTsIndexParts]:
-    """The fold, its parts `_marked` for the run whose import processor is
-    `own`: `--engine-mode both` indexes the repository twice more inside the
-    run, with updaters of its own."""
-    signature = inspect.signature(real)
-
-    def folded(*args: P.args, **kwargs: P.kwargs) -> JsTsIndexParts:
-        parts = real(*args, **kwargs)
-        imports = signature.bind(*args, **kwargs).arguments["imports"]
-        return _marked(parts, apart) if imports is own else parts
-
-    return folded
 
 
 @pytest.fixture
@@ -406,7 +370,7 @@ class TestASyncHoldsEveryModulesTables:
         with ExitStack() as held_open:
             opened = held_open if held else None
             python = Synced(repo, tmp_path / "python", opened, spec=L.PYTHON)
-            rust = Synced(repo, tmp_path / "rust", opened, spec=_SELECTION)
+            rust = Synced(repo, tmp_path / "rust", opened, spec=SELECTION)
             for rel, text in _SYNC_EDIT.items():
                 (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
             for synced in (python, rust):
@@ -439,7 +403,7 @@ class TestWithoutThePreview:
             handed.append(parts)
             return 0
 
-        monkeypatch.setattr(js_ts_engine, "hand_back_exports", recorded)
+        monkeypatch.setattr(js_ts_hand_back, "hand_back_exports", recorded)
         updater = _updater(_repo(tmp_path / "repo", ISSUE_FILES), tmp_path, L.PYTHON)
         updater.run(force=True)
 
@@ -447,39 +411,12 @@ class TestWithoutThePreview:
         assert _tables(updater)[0]
 
 
-class TestHandBackGuardsAndScopedSkip:
-    def test_unchanged_file_digest_drift_and_resolution_change_withhold_hand_back(
-        self, tmp_path: Path, previewed: None
-    ) -> None:
-        repo = _repo(tmp_path / "repo", ISSUE_FILES)
-        updater = _updater(repo, tmp_path / "state", _SELECTION)
-        updater.run(force=True)
-        parts = updater.js_ts_engine_index
-        assert parts is not None
-        modules = updater.factory.definition_processor.module_qn_to_file_path
-        matching = {folded.file.path: folded.file.digest for folded in parts.files}
+class TestWhenTheTablesAreHandedBack:
+    def test_a_resolution_file_that_changed_since_the_walk_is_named(self) -> None:
+        walked = {"package.json": "bbbb", "tsconfig.json": "cccc"}
 
-        assert js_ts_engine.exports_read_as_pass_2(
-            parts, {}, modules, repo, judged=matching, resolution_changed=False
-        )
-        # Drift on an unchanged file pass 2 did not reparse withholds hand-back.
-        drifted = {**matching, parts.files[0].file.path: "0" * 32}
-        assert not js_ts_engine.exports_read_as_pass_2(
-            parts, {}, modules, repo, judged=drifted, resolution_changed=False
-        )
-        # Missing judged digest for an unchanged file also withholds hand-back.
-        incomplete = {
-            k: v for k, v in matching.items() if k != parts.files[0].file.path
-        }
-        assert not js_ts_engine.exports_read_as_pass_2(
-            parts, {}, modules, repo, judged=incomplete, resolution_changed=False
-        )
-        # Changed resolution input withholds hand-back even when source hashes match.
-        assert not js_ts_engine.exports_read_as_pass_2(
-            parts, {}, modules, repo, judged=matching, resolution_changed=True
-        )
         assert js_ts_engine.resolution_reads_changed(
-            [("package.json", "aaaa")], {"package.json": "bbbb"}
+            [("package.json", "aaaa"), ("tsconfig.json", "cccc")], walked
         ) == ["package.json"]
 
     def test_unrelated_scoped_reingest_skips_js_ts_fold(
@@ -492,24 +429,26 @@ class TestHandBackGuardsAndScopedSkip:
                 "main.py": "def run() -> int:\n    return 1\n",
             },
         )
-        updater = _updater(repo, tmp_path / "state", _SELECTION)
+        updater = _updater(repo, tmp_path / "state", SELECTION)
         updater.run(force=True)
 
-        calls: list[Path] = []
-        real_index = js_ts_engine.js_ts_index
-        signature = inspect.signature(real_index)
+        handed: list[js_ts_hand_back.JsTsTables] = []
+        real = js_ts_hand_back.hand_back
 
-        def recording(*args: object, **kwargs: object) -> JsTsIndexParts:
-            bound = signature.bind(*args, **kwargs)
-            if bound.arguments["imports"] is updater.factory.import_processor:
-                calls.append(bound.arguments["repo_path"])
-            return real_index(*args, **kwargs)
+        def recording(
+            parts: JsTsIndexParts,
+            reparsed: Collection[str],
+            into: js_ts_hand_back.JsTsTables,
+        ) -> None:
+            if into.imports is updater.factory.import_processor:
+                handed.append(into)
+            real(parts, reparsed, into)
 
-        monkeypatch.setattr(js_ts_engine, "js_ts_index", recording)
+        monkeypatch.setattr(js_ts_hand_back, "hand_back", recording)
         (repo / "main.py").write_text(
             "def run() -> int:\n    return 2\n", encoding=cs.ENCODING_UTF8
         )
         report = updater.reingest(["main.py"])
 
         assert report.reparsed == ("main.py",)
-        assert calls == []
+        assert handed == []

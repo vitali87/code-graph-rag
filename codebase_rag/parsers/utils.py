@@ -2327,7 +2327,7 @@ def _mark_registered_method(
         function_registry.mark_abstract(method_qn)
 
 
-def _route_decorators(
+def route_decorators(
     decorators: PropertyValue, language: cs.SupportedLanguage
 ) -> PropertyValue:
     if language not in cs.JS_TS_LANGUAGES or not isinstance(decorators, list):
@@ -2510,7 +2510,7 @@ def ingest_method(
         ingestor,
         pending_endpoints,
         method_qn,
-        _route_decorators(method_props.get(cs.KEY_DECORATORS), language),
+        route_decorators(method_props.get(cs.KEY_DECORATORS), language),
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD

@@ -1345,6 +1345,8 @@ class TestTheEngineIsAsked:
         source = "function go() {}\nfunction f() { go(); }\n"
         read = Read(written_repo(tmp_path / "repo", {"a.js": source}), tmp_path)
         assert _assert_same(read) == Size(1, 1)
+        read.linked = read.linked_to_the_disk()
+        assert read.engine()[f"{PROJECT}.a"][0] is not None
         (read.repo / "a.js").unlink()
 
         assert read.engine() == {f"{PROJECT}.a": [None]}

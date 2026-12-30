@@ -37,6 +37,10 @@ from codebase_rag.tests.test_ts_tsconfig_paths import _TO_THE_FILESYSTEM_ROOT, _
 from codebase_rag.types_defs import JsonValue
 from evals.cgr_graph import _StatefulIngestor
 
+# For a test that watches or fails Python's own readers of the configs, which
+# the Rust engine, whose reads of them are its own, never calls.
+_ON_PYTHON = pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
+
 
 class _ConfigChange(NamedTuple):
     # Files that stay as they are, and the one config file that changes;
@@ -567,6 +571,7 @@ def _indexed_project(
     return root, updater
 
 
+@_ON_PYTHON
 @pytest.mark.parametrize("mode", ["run", "reingest"])
 @pytest.mark.parametrize(
     "edit", list(_UNRELATED_EDITS.values()), ids=list(_UNRELATED_EDITS)
@@ -1067,6 +1072,7 @@ def test_a_config_reingest_leaves_a_waiter_it_cannot_read_for_the_next_sync(
     assert _snapshot(store) == fresh
 
 
+@_ON_PYTHON
 @pytest.mark.parametrize(
     ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
 )
@@ -1154,6 +1160,7 @@ def test_an_extends_walk_stops_at_its_budget_and_every_json_file_counts(
     assert not import_processor.reads_js_resolution_config("src/app.ts")
 
 
+@_ON_PYTHON
 @pytest.mark.parametrize(
     ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
 )
@@ -1275,6 +1282,7 @@ _WORKSPACE_PAIR = {
 }
 
 
+@_ON_PYTHON
 @pytest.mark.parametrize(
     ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
 )
@@ -1340,6 +1348,7 @@ _EXPORTING_PAIR = {
 }
 
 
+@_ON_PYTHON
 @pytest.mark.parametrize(
     ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
 )

@@ -1304,6 +1304,10 @@ pub struct Location {
     pub is_named: bool,
     /// The class a member is registered for (`container_qn`).
     pub container: Option<String>,
+    /// Whether it is a member declared without a body
+    /// (`_is_bodiless_ts_member`): an interface's, an object type's or an
+    /// `abstract` one, which never runs itself.
+    pub is_bodiless: bool,
 }
 
 impl Location {
@@ -1314,6 +1318,7 @@ impl Location {
             qualified_name: qualified_name.to_owned(),
             is_named: true,
             container: None,
+            is_bodiless: false,
         }
     }
 }
@@ -1785,6 +1790,7 @@ fn members<'t>(
         file.mark_callable_params(member, &name);
         let landed = Location {
             container: Some(class_qn.to_owned()),
+            is_bodiless: kind_in(member, &BODILESS_MEMBERS),
             ..Location::named(Kind::Method, &name)
         };
         file.locations.insert(span(member), landed);

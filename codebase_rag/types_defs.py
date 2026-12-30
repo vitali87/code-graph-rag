@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from rich.style import Style
     from tree_sitter import Language, Node, Parser, Query
 
-    from .engine_frame import JsTsFlowsHandle, JsTsLinkedHandle
+    from .engine_frame import JsTsFlowsHandle, JsTsLinkedHandle, JsTsReadHandle
     from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
@@ -1240,9 +1240,11 @@ class JsTsImports(NamedTuple):
     """One JS/TS module's import tables as the import processor fills them:
     its import map, each binding's site, the names it imports from a
     non-standard scheme and from a workspace package, the locals it
-    destructured from a module's object, the imports that bind no local name (a side-effect import, an `export * as ns`) with their
-    sites, the relative specifiers naming no file, and the IMPORTS edges the
-    CommonJS destructuring fallback defers."""
+    destructured from a module's object, the imports that bind no local name
+    (a side-effect import, an `export * as ns`) with their sites, the
+    relative specifiers naming no file, the IMPORTS edges the CommonJS
+    destructuring fallback defers, and the module each `import(...)` loads,
+    None for one it cannot tell, by the byte it starts at."""
 
     mapping: dict[str, str]
     sites: dict[str, PropertyDict]
@@ -1252,6 +1254,7 @@ class JsTsImports(NamedTuple):
     unbound: Sequence[tuple[str, PropertyDict]]
     unresolved: Sequence[str]
     missing: Sequence[str]
+    dynamic: dict[int, str | None]
 
 
 class JsTsDefinitionFile(NamedTuple):
@@ -1279,14 +1282,27 @@ class JsTsExport(NamedTuple):
     kind: str
 
 
+class JsTsPrototypeParent(NamedTuple):
+    """A constructor's base as a prototype link names it (`util.inherits`,
+    `B.prototype = Object.create(A.prototype)`): its place among the
+    constructor's parents, None where it is one of them already, and where
+    the base is written."""
+
+    child: str
+    parent: str
+    base_index: int | None
+    site: tuple[int, int, int, int]
+
+
 class JsTsFoldedFile(NamedTuple):
     """One JS/TS file as the Rust engine's fold registered it: the module the
     claims named, what it read of the file under that name, each class's
     `extends` and `implements` as the class pass resolved them, the
     module's export table, the Symbol constants it mints by name, the start
-    bytes of its folded overload signatures (TypeScript's alone), and
-    whether the fold read it again over the project's registry, a name it
-    asked about being taken before it."""
+    bytes of its folded overload signatures (TypeScript's alone), whether
+    the fold read it again over the project's registry, a name it asked about
+    being taken before it, the bases its prototype links name, how many of
+    the index's definitions are its own, and its language."""
 
     module_qn: str
     file: JsTsDefinitionFile
@@ -1295,6 +1311,9 @@ class JsTsFoldedFile(NamedTuple):
     symbols: frozenset[str]
     overloads: frozenset[int] | None
     reread: bool
+    prototypes: Sequence[JsTsPrototypeParent]
+    registered: int
+    language: SupportedLanguage
 
 
 class JsTsResolved(NamedTuple):
@@ -1367,6 +1386,46 @@ class JsTsCompilerCalls(NamedTuple):
     members: Mapping[tuple[str, int, int, str], list[tuple[str, str]]] = {}
 
 
+class JsTsLocation(NamedTuple):
+    """Where a JS/TS function or method starts (line from 1, byte column) and
+    what is registered there, as `FunctionLocation` holds it."""
+
+    line: int
+    column: int
+    label: str
+    qualified_name: str
+    container_qn: str | None
+    is_named: bool
+
+
+class JsTsSlotDefinition(NamedTuple):
+    """A definition of a JS/TS file read ahead of pass 2, as pass 2 registers
+    it at the file's place in the walk: the name it asks for and the one it
+    takes where no other file holds it, what it is found by besides its last
+    part, its label, whether pass 2 says its kind as it asks (`kind` of
+    `register_unique_qn`), and where it starts."""
+
+    natural: str
+    qualified_name: str
+    name: str
+    label: NodeType
+    typed: bool
+    line: int
+    column: int
+
+
+class JsTsSlotFile(NamedTuple):
+    """A JS/TS file read ahead of pass 2 (`js_ts_engine.js_ts_read_ahead`):
+    the md5 of the bytes read, the module the claims named, its definitions
+    in the order pass 2 registers them, and where its functions and methods
+    start."""
+
+    digest: str
+    module_qn: str
+    definitions: Sequence[JsTsSlotDefinition]
+    locations: Sequence[JsTsLocation]
+
+
 class JsTsIndexOptions(TypedDict, total=False):
     """What the Rust engine's JS/TS fold is asked for only when wanted, as
     an extension from before phase 4's step 7 knows no such arguments."""
@@ -1375,6 +1434,7 @@ class JsTsIndexOptions(TypedDict, total=False):
     compiler: JsTsCompilerLinks
     # The longest value a constant's node keeps, in characters.
     constant_limit: int
+    read: JsTsReadHandle
 
 
 class JsTsMemberGroups(NamedTuple):
@@ -1395,9 +1455,9 @@ class JsTsIndexParts(NamedTuple):
     3): every module the run's claims name, by qualified name, with its path
     from the root; each JS/TS file folded, in walk order; each definition
     the JS/TS files registered, in order; the label each name's entry holds;
-    each simple name with the JS/TS definitions it finds; each class's
-    parents and the project index hand-off's JS/TS sections as the engine
-    writes them, when the fold was asked for the project index, else empty;
+    when the fold was asked for its index, else empty, each simple name with
+    the JS/TS definitions it finds, each class's parents and the project
+    index hand-off's JS/TS sections as the engine writes them;
     the JS/TS files it could not read; the rows of each file the fold was
     asked to build them for (`JsTsDefinitionRows`), in walk order; and each
     manifest and tsconfig its module resolution read, by its path from the

@@ -26,7 +26,7 @@ use crate::engine::js_ts::ancestry::Ancestry;
 use crate::engine::js_ts::docs::{definition_docstring, SiblingIndex};
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::syntax as sx;
-use crate::engine::js_ts::{read_source, Grammar, Parsers};
+use crate::engine::js_ts::{read_source, Grammar, Parsers, Sources};
 
 /// How many bytes of source the trees a run keeps for later may hold.
 const KEPT_BYTES: usize = 32 << 20;
@@ -45,16 +45,19 @@ struct Kept {
     bytes: usize,
 }
 
-/// The files of a run read again for its calls, under `root`.
+/// The files of a run read again for its calls, under `root`, or from the
+/// bytes the run read itself (`Sources`).
 pub struct Store<'a> {
     root: &'a Path,
+    sources: &'a Sources,
     kept: Mutex<Kept>,
 }
 
 impl<'a> Store<'a> {
-    pub fn new(root: &'a Path) -> Store<'a> {
+    pub fn new(root: &'a Path, sources: &'a Sources) -> Store<'a> {
         Store {
             root,
+            sources,
             kept: Mutex::default(),
         }
     }
@@ -65,7 +68,7 @@ impl<'a> Store<'a> {
         if let Some(found) = self.taken(path) {
             return Some(found);
         }
-        let (bytes, digest) = read_source(self.root, path)?;
+        let (bytes, digest) = read_source(self.root, path, self.sources)?;
         let tree = Parsers::default().of(grammar)?.parse(&bytes, None)?;
         let source = Arc::new(Source {
             bytes,

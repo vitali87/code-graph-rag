@@ -447,8 +447,8 @@ type RawJsTsClass = tuple[str, str, bool, list[RawJsTsParent], list[RawJsTsParen
 # A module's import tables: the map, each binding's site `(local, site,
 # alias, imported)`, the bare and package imports, the locals destructured
 # from a module's object, the imports that bind no local name `(target, site,
-# alias, imported)`, the unresolved specifiers and the missing patterns'
-# edges.
+# alias, imported)`, the unresolved specifiers, the missing patterns' edges
+# and each `import(...)` by the byte it starts at, with the module it loads.
 type RawJsTsImports = tuple[
     list[tuple[str, str]],
     list[tuple[str, RawSite, str | None, str | None]],
@@ -458,6 +458,7 @@ type RawJsTsImports = tuple[
     list[tuple[str, RawSite, str | None, str | None]],
     list[str],
     list[str],
+    list[tuple[int, str | None]],
 ]
 type RawJsTsFile = tuple[
     str,
@@ -469,8 +470,9 @@ type RawJsTsFile = tuple[
 ]
 # `Engine.js_ts_index`: each JS/TS file the fold registered `(module, file
 # as js_ts_read gives it, [(extends, implements)], [(name, binding, kind)],
-# [Symbol constant], folded overload starts or None, read again)`; each
-# registration `(qn, natural, label, name, line, column, entry's label)`,
+# [Symbol constant], folded overload starts or None, read again, its
+# prototype links' [(constructor, base, place among the parents or None,
+# site)], how many definitions it registered, its language)`; each registration `(qn, natural, label, name, line, column, entry's label)`,
 # the label None for a name another language holds; a name another language
 # holds under a JS/TS module's `(name, natural, line, column, origin,
 # label)`; another language's definition a base may name
@@ -483,6 +485,9 @@ type RawJsTsFolded = tuple[
     list[str],
     list[int] | None,
     bool,
+    list[tuple[str, str, int | None, RawSite]],
+    int,
+    str,
 ]
 type RawJsTsDefinition = tuple[str, str, str, str, int, int, str | None]
 type RawJsTsHeldName = tuple[str, str, int, int, str | None, str | None]
@@ -525,6 +530,26 @@ type RawJsTsIndex = tuple[
 ]
 # The same with the handle a run's calls are asked with (`calls`).
 type RawJsTsLinkedIndex = tuple[*RawJsTsIndex, JsTsLinkedHandle]
+# Where a JS/TS function or method starts and what is registered there:
+# `(line, column, label, qualified name, class or None, named)`.
+type RawJsTsLocation = tuple[int, int, str, str, str | None, bool]
+# `Engine.js_ts_read_ahead`: a file read before pass 2, `(path, md5 of the
+# bytes read, module, [(natural name, qualified name, name, label, typed,
+# line, column)], locations)`.
+type RawJsTsSlot = tuple[str, str, str, str, bool, int, int]
+type RawJsTsSlots = tuple[str, str, str, list[RawJsTsSlot], list[RawJsTsLocation]]
+# `JsTsLinked.js_ts_tables`: each module's locations, each mark's
+# definitions, the object literals' members `(member, binding, key)`, the
+# definitions their modules do not export, each two names of one function,
+# and each function's invoked parameters.
+type RawJsTsTables = tuple[
+    list[tuple[str, list[RawJsTsLocation]]],
+    list[tuple[str, list[str]]],
+    list[tuple[str, str, str]],
+    list[str],
+    list[tuple[str, str]],
+    list[tuple[str, list[tuple[str, int]]]],
+]
 # `Engine.js_ts_local_types`: a caller of a JS/TS file by its node's start
 # byte, end byte and kind; and its variables' types, with where they hold
 # another, `(start byte, end byte, variable, type)`.
@@ -611,6 +636,14 @@ class JsTsLinkedHandle(Protocol):
     import processor's tables."""
 
     def missing_modules(self) -> set[str]: ...
+
+    def js_ts_tables(self) -> RawJsTsTables: ...
+
+
+class JsTsReadHandle(Protocol):
+    """A run's JS/TS files `Engine.js_ts_read_ahead` read before pass 2, with
+    the bytes the run read itself, held for `Engine.js_ts_index` to fold at
+    stage 6."""
 
 
 class GoReadHandle(Protocol):
@@ -841,6 +874,27 @@ class Engine(Protocol):
         project_name: str | None = None,
     ) -> list[RawJsTsFile | None]: ...
 
+    # The same files read before pass 2 (step 4d), from the bytes the run read
+    # itself (`sources`, by their path from the root) and else from the disk,
+    # held for the fold, and what each file of `rows_paths` registers.
+    def js_ts_read_ahead(
+        self,  # NOSONAR
+        root: Path,
+        project_name: str,
+        naming: ModuleNaming,
+        claims: Sequence[ModuleClaim],
+        dot_suffix: bool,
+        exclude: Iterable[str] | None,
+        unignore: Iterable[str] | None,
+        rules: TreeRules,
+        sources: Mapping[str, bytes],
+        rows_paths: Sequence[str],
+        parameters: bool = False,
+        fields: bool = False,
+        variants: bool = False,
+        constant_limit: int | None = None,
+    ) -> tuple[JsTsReadHandle, list[RawJsTsSlots]]: ...
+
     # The fold (js_ts_engine.py): every file of a run `(walk index, path,
     # language)` named as `module_plan` names it, each JS/TS one read, its
     # specifiers resolved by the engine's module resolution, registered in
@@ -850,9 +904,10 @@ class Engine(Protocol):
     # structure map `elements`, their members those of the capture groups
     # `parameters`, `fields` and `variants` name, with `constant_limit` each
     # module's constants, and what their pass 2 queues for after stage 6;
-    # without `index`, stage 6 names no deferred
-    # base, and no parents or index text come back; with `calls`, the handle
-    # the run's calls are asked with comes last.
+    # with `index`, the simple names, the parents and the index text come back
+    # too, which no run reads; with `calls`, the handle
+    # the run's calls are asked with comes last; with `read`, the files
+    # `js_ts_read_ahead` read, folded as it read them.
     # Protocol stub mirroring Engine::js_ts_index in rust/cgr_graph_rs (python:S107 accepted).
     def js_ts_index(
         self,  # NOSONAR
@@ -872,10 +927,11 @@ class Engine(Protocol):
         parameters: bool = False,
         fields: bool = False,
         variants: bool = False,
-        index: bool = True,
+        index: bool = False,
         calls: bool = False,
         compiler: JsTsCompilerLinks | None = None,
         constant_limit: int | None = None,
+        read: JsTsReadHandle | None = None,
     ) -> RawJsTsIndex | RawJsTsLinkedIndex: ...
 
     # The types of the variables of JS/TS callers (phase 4, step 7), each

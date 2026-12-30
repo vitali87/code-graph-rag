@@ -78,6 +78,17 @@ class JsExportKind(StrEnum):
     MEMBER = "member"
 
 
+# What the registry marks a JS/TS definition as, by the name the Rust engine
+# hands each mark's definitions under (js_ts_hand_back.py).
+class JsTsMark(StrEnum):
+    GETTER = "getter"
+    SETTER = "setter"
+    STATIC = "static"
+    ABSTRACT = "abstract"
+    OBJECT_MEMBER = "object_member"
+    BODY_SCOPED = "body_scoped"
+
+
 # Why an incremental run re-parses a file: it is new, its bytes changed, or a
 # change elsewhere moves what it binds to.
 class ReparseReason(StrEnum):

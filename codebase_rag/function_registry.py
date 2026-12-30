@@ -570,6 +570,7 @@ class FunctionRegistryTrie:
         dropped: Collection[QualifiedName],
         adopted: Iterable[EngineDefinition],
         held: Iterable[HeldName] = (),
+        languages: Iterable[cs.SupportedLanguage] | None = None,
     ) -> None:
         """Hold another engine's definitions in place of `dropped`.
 
@@ -586,6 +587,10 @@ class FunctionRegistryTrie:
         `held` are the names other languages' definitions hold, which the
         engine named around (`held_name`): they stay as they are, and their
         variants' claims and places in their buckets are made again first.
+
+        With `languages`, each definition's, they are recorded as theirs, and
+        a type and a value of one name keep it both (TypeScript's
+        declaration spaces, `claim_other_space`).
         """
         adopted = list(adopted)
         taken = {entry.qualified_name for entry in adopted}
@@ -602,8 +607,23 @@ class FunctionRegistryTrie:
                     name.column,
                     name.origin,
                 )
-        for entry in adopted:
-            self._adopt_definition(entry)
+        if languages is None:
+            for entry in adopted:
+                self._adopt_definition(entry)
+            return
+        for name in taken | set(dropped):
+            self._type_twins.pop(name, None)
+            self._twin_languages.pop(name, None)
+        adopting: set[QualifiedName] = set()
+        for entry, language in zip(adopted, languages, strict=True):
+            name = entry.qualified_name
+            with self.in_language(language):
+                # Its entry is another definition's, one of these or another
+                # language's, and no name it held itself before.
+                if name in adopting or name not in dropped:
+                    self.claim_other_space(name, entry.label)
+                self._adopt_definition(entry)
+            adopting.add(name)
 
     def _forget_definitions(
         self,

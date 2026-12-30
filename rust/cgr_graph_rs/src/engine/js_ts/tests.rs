@@ -797,6 +797,7 @@ fn a_prototype_link_names_both_constructors_in_the_module() {
         vec![PrototypeLink {
             child: format!("{MODULE_QN}.B"),
             written: "A".to_owned(),
+            site: (3, 28, 3, 29),
             util: None,
         }]
     );

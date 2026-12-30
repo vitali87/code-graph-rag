@@ -597,6 +597,14 @@ class DefinitionProcessor(
                 )
         self.pending_python_properties.clear()
 
+    @property
+    def deferred_inherits(self) -> list[DeferredInherit]:
+        """The INHERITS and IMPLEMENTS edges held until every class is
+        registered, the list itself, which the JS/TS hand-back adds the
+        engine's to (js_ts_hand_back.py). Their resolution starts a new
+        one."""
+        return self._deferred_inherits
+
     def emit_type_edges(
         self,
         restore_imports: Callable[[str], None] | None = None,

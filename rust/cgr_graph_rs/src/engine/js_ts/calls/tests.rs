@@ -26,7 +26,7 @@ use crate::engine::go::extract::text;
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::fold::tests::filled;
-use crate::engine::js_ts::{Grammar, Parsers};
+use crate::engine::js_ts::{Grammar, HeldBytes, Parsers, Sources};
 use crate::engine::merge::Label;
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
@@ -62,10 +62,10 @@ impl Project {
     fn new(name: &str, files: &[(&str, &str)]) -> Project {
         let scratch = Scratch::new(name);
         let nothing = (Vec::new(), Vec::new());
-        let (index, folded, private) =
-            filled(&scratch, files, nothing, (Groups::default(), true), |_| {});
+        let (index, folded, private) = filled(&scratch, files, nothing, Groups::default(), |_| {});
         let linked = Linked {
             root: scratch.0.clone(),
+            sources: Arc::default(),
             project_name: "proj".to_owned(),
             index,
             modules: ModuleTables::of(&folded),
@@ -412,7 +412,8 @@ fn with_node<R>(
     let made = MADE.fetch_add(1, Ordering::Relaxed);
     let scratch = Scratch::new(&format!("types-node-{made}"));
     std::fs::write(scratch.0.join("a.ts"), source).unwrap();
-    let store = Store::new(&scratch.0);
+    let sources = Sources::new();
+    let store = Store::new(&scratch.0, &sources);
     let held = store.read("a.ts", Grammar::TypeScript).unwrap();
     let file = File::new(&held, "a.ts", "proj.a", Grammar::TypeScript, true);
     let node = preorder(file.root)
@@ -496,10 +497,23 @@ fn a_tests_truth_is_followed_to_the_branch_it_decides() {
 }
 
 #[test]
+fn a_store_reads_the_bytes_the_run_holds() {
+    let scratch = Scratch::new("types-store-held");
+    std::fs::write(scratch.0.join("a.ts"), "").unwrap();
+    let held: HeldBytes = Arc::new(CLASSES.as_bytes().to_vec());
+    let sources = Sources::from([("a.ts".to_owned(), held)]);
+
+    let read = Store::new(&scratch.0, &sources).read("a.ts", Grammar::TypeScript);
+
+    assert_eq!(read.unwrap().bytes, CLASSES.as_bytes());
+}
+
+#[test]
 fn a_store_gives_a_file_read_before_again() {
     let scratch = Scratch::new("types-store");
     std::fs::write(scratch.0.join("a.ts"), CLASSES).unwrap();
-    let store = Store::new(&scratch.0);
+    let sources = Sources::new();
+    let store = Store::new(&scratch.0, &sources);
 
     let first = store.read("a.ts", Grammar::TypeScript).unwrap();
     std::fs::write(scratch.0.join("a.ts"), "").unwrap();
@@ -1253,6 +1267,25 @@ fn a_member_an_interface_declares_never_runs_itself() {
         &[
             ("this.area()", "a.Shape.area"),
             ("this.name()", "a.Round.name a.Shape.name"),
+        ],
+    );
+}
+
+#[test]
+fn a_member_an_interface_adds_to_a_class_of_its_name_never_runs_itself() {
+    assert_writes(
+        "edges-this-of-merged",
+        &[(
+            "a.ts",
+            "class Shape { name() {} }\n\
+             interface Shape { area(): number }\n\
+             class Square extends Shape { f() { this.area(); this.name(); } }\n\
+             class Round extends Square { area() {} name() {} }\n",
+        )],
+        Some("Square"),
+        &[
+            ("this.area()", "a.Round.area a.Shape.area"),
+            ("this.name()", "a.Round.name a.Shape.name a.Shape.name"),
         ],
     );
 }
