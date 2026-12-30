@@ -1707,7 +1707,11 @@ class _Recorder(Recorder):
                     receiver,
                 )
 
-            if asked is not resolver or resolving or language not in cs.JS_TS_LANGUAGES:
+            # A JSX tag is asked for as no language's name, by the file read.
+            is_read = asked.js_bare_bindings[0] == module_qn
+            is_tag = language is None and is_read
+            is_asked = is_tag or language in cs.JS_TS_LANGUAGES
+            if asked is not resolver or resolving or not is_asked:
                 return answered()
             assert not constructing, "a JS/TS call says it constructs"
             query = JsTsNameQuery(
@@ -1718,7 +1722,8 @@ class _Recorder(Recorder):
                 self.nodes.get(caller_qn or ""),
                 call_point,
                 receiver,
-                asked.js_bare_bindings[0] == module_qn,
+                is_read,
+                is_tag,
             )
             resolving.append(call_name)
             found = answered()

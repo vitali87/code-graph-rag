@@ -50,7 +50,7 @@ fn branches(node: Node<'_>, source: &[u8]) -> Option<[&'static str; 2]> {
 
 impl<'c, 't> Typer<'c, 't> {
     /// `_recorded_caller`: where a function is registered.
-    fn landed(self, function: Node<'t>) -> Option<&'c Location> {
+    pub(super) fn landed(self, function: Node<'t>) -> Option<&'c Location> {
         self.view
             .recorded(self.module_qn(), span(function))
             .filter(|landed| self.view.is_registered(&landed.qualified_name))
@@ -68,7 +68,17 @@ impl<'c, 't> Typer<'c, 't> {
         let callee = call
             .child_by_field_name(sx::FIELD_FUNCTION)
             .filter(|callee| callee.kind() == sx::IDENTIFIER)?;
-        let entries: Vec<Entry<'t>> = bindings.at(name, callee.start_byte()).collect();
+        self.private_function(bindings, callee, name)
+    }
+
+    /// `_js_private_function`: the same of any read of the name.
+    pub(super) fn private_function(
+        self,
+        bindings: &Collector<'t>,
+        read: Node<'t>,
+        name: &str,
+    ) -> Option<&'c Location> {
+        let entries: Vec<Entry<'t>> = bindings.at(name, read.start_byte()).collect();
         let is_within = |inner: Node<'t>, outer: Node<'t>| {
             outer.start_byte() <= inner.start_byte() && inner.end_byte() <= outer.end_byte()
         };

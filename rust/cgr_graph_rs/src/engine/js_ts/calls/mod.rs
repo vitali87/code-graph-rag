@@ -42,8 +42,15 @@
 //!    what a generic's method hands back, by the names `bindings` finds
 //!    bound around the call. `codebase_rag/tests/test_js_ts_engine_call_edges.py`
 //!    compares them with `CallProcessor._ingest_call_node`.
+//! 6. All a file writes, in Python's order (`walk`): which callers it has and
+//!    which calls each owns, and besides the edges above what a caller refers
+//!    to without calling it (`passed`), a function it passes on, stores,
+//!    returns or puts in a table, or a component its JSX renders.
+//!    `codebase_rag/tests/test_js_ts_engine_files.py` compares whole files
+//!    with `CallProcessor.process_calls_in_file`.
 //!
-//! The functions passed as values, and the rows, follow.
+//! The functions followed through parameters and returns, and the calls named
+//! in a string, are still to come.
 
 pub mod accessors;
 pub mod annotations;
@@ -68,6 +75,7 @@ pub mod loops;
 pub mod mro;
 pub mod names;
 pub mod nodes;
+pub mod passed;
 pub mod reach;
 pub mod receivers;
 pub mod resolver;
@@ -80,6 +88,7 @@ pub mod symbols;
 pub mod types;
 pub mod values;
 pub mod view;
+pub mod walk;
 pub mod writes;
 
 #[cfg(test)]
@@ -102,6 +111,7 @@ use self::resolver::{Receiver, Resolved, Resolver, Site};
 use self::spans::SpanBinding;
 use self::types::{Files, Typer, Types};
 use self::view::{Facts, Linked, View};
+use self::walk::{file_edges, FileEdges};
 use crate::engine::Engine;
 
 /// A caller by where its node starts and ends and the node's kind.
@@ -139,6 +149,7 @@ pub struct NameQuery {
     pub point: Option<usize>,
     pub receiver: Receiver,
     pub binds_bare: bool,
+    pub is_tag: bool,
 }
 
 /// A caller whose calls are asked for: its node, its qualified name, the
@@ -241,6 +252,25 @@ impl Engine {
             .unwrap_or_else(|| vec![None; callers.len()])
         })
     }
+
+    /// What each file writes of its calls and of what it refers to, in the
+    /// order Python writes it.
+    pub fn js_ts_file_edges(
+        &self,
+        linked: &Linked,
+        facts: &Facts,
+        modules: &[String],
+    ) -> Vec<FileEdges> {
+        let members = linked.member_names();
+        let view = View::new(linked, &members, facts);
+        self.map_ordered(modules, |module_qn| whole_file(&view, module_qn))
+    }
+}
+
+/// What one file writes; nothing for a module that is no JS/TS file of the
+/// run that can be read.
+fn whole_file(view: &View<'_>, module_qn: &str) -> FileEdges {
+    in_file(view, module_qn, |typer, _| file_edges(typer)).unwrap_or_default()
 }
 
 /// What `read` makes of a file, given the type inference reading it and its
@@ -306,7 +336,11 @@ fn caller_accessors(
                     },
                 );
                 // A lookup that gave up costs the caller its accesses.
-                Some(if typer.gave_up() { Vec::new() } else { found })
+                Some(if typer.gave_up() {
+                    Vec::new()
+                } else {
+                    found.into_iter().map(AccessorUse::from).collect()
+                })
             })
             .collect()
     })
@@ -336,6 +370,7 @@ fn resolved_names(
                     point: query.point,
                     receiver: query.receiver,
                     binds_bare: query.binds_bare,
+                    is_tag: query.is_tag,
                 })
             })
             .collect()

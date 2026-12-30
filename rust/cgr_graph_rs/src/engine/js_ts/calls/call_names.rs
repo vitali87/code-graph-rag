@@ -18,7 +18,7 @@ const PREFIXES: [&str; 2] = [sx::AWAIT_EXPRESSION, sx::UNARY_EXPRESSION];
 /// The functions that can be invoked where they are written.
 const INVOCABLE: [&str; 2] = [sx::FUNCTION_EXPRESSION, sx::GENERATOR_FUNCTION];
 /// `cs.JS_FUNCTION_PROTOTYPE_METHODS`.
-const BINDERS: [&str; 3] = ["bind", "call", "apply"];
+pub(super) const BINDERS: [&str; 3] = ["bind", "call", "apply"];
 
 /// What an invoked function's name starts with: a function or an arrow in
 /// parentheses, and a function without (`cs.IIFE_FUNC_PREFIX` and its like).

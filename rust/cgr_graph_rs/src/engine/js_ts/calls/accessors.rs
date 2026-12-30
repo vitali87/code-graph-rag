@@ -51,6 +51,26 @@ pub struct AccessorUse {
     pub is_overload: bool,
 }
 
+/// The same by the access's node.
+pub struct Access<'t> {
+    pub node: Node<'t>,
+    pub label: Label,
+    pub target: String,
+    pub is_overload: bool,
+}
+
+impl From<Access<'_>> for AccessorUse {
+    fn from(access: Access<'_>) -> AccessorUse {
+        AccessorUse {
+            start: access.node.start_byte(),
+            end: access.node.end_byte(),
+            label: access.label,
+            target: access.target,
+            is_overload: access.is_overload,
+        }
+    }
+}
+
 /// A caller whose accesses are read (`caller_spec`, `class_context`,
 /// `include_root`).
 pub struct Caller<'a, 't> {
@@ -170,7 +190,7 @@ struct Walk<'a, 'c, 't> {
     /// is read.
     last: usize,
     steps: Vec<Step<'a, 't>>,
-    found: Vec<AccessorUse>,
+    found: Vec<Access<'t>>,
 }
 
 /// Where each member access of an accessor's name starts, in order.
@@ -194,7 +214,7 @@ pub fn accessor_uses<'t>(
     scopes: &FileScopes<'_, 't>,
     candidates: &[usize],
     caller: &Caller<'_, 't>,
-) -> Vec<AccessorUse> {
+) -> Vec<Access<'t>> {
     let node = caller.node;
     let until = candidates.partition_point(|start| *start < node.end_byte());
     let Some(last) = candidates[..until]
@@ -654,9 +674,8 @@ impl<'a, 't> Walk<'a, '_, 't> {
             let others = targets
                 .into_iter()
                 .filter(|target| *target != self.caller.qualified_name);
-            found.extend(others.map(|target| AccessorUse {
-                start: access.start_byte(),
-                end: access.end_byte(),
+            found.extend(others.map(|target| Access {
+                node: access,
                 label,
                 target: target.to_owned(),
                 is_overload,
@@ -664,7 +683,9 @@ impl<'a, 't> Walk<'a, '_, 't> {
         };
         add(reads, |marks| marks.is_getter);
         add(writes, |marks| marks.is_setter);
-        self.found.extend(found);
+        if !self.scopes.typer.is_giving_up() {
+            self.found.extend(found);
+        }
     }
 
     /// `_resolve_js_ts_accessor`: the member an access reaches, and whether

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use tree_sitter::Node;
 
-use super::accessors::{receiver_of, Receiver};
+use super::accessors::{receiver_of, Access, Receiver};
 use super::intros::{introduction_at, Given};
 use super::nodes::{field_text, name_of, DOT};
 use super::receivers::{cast_type, Scene};
@@ -89,18 +89,18 @@ const ON_FUNCTIONS: [&str; 3] = [".bind", ".call", ".apply"];
 /// The properties of an edge, in the order Python sets them.
 pub type Properties = Vec<(&'static str, Property)>;
 
-/// A relationship a call writes from its caller: its type, the label and
-/// qualified name of what it reaches, and its properties.
+/// A relationship written from a caller: its type, the label and qualified
+/// name of what it reaches, and its properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edge {
     pub rel_type: &'static str,
-    pub label: Label,
+    pub label: &'static str,
     pub target: String,
     pub properties: Properties,
 }
 
-/// What a call writes: its edges, in order, and the names it leaves for a
-/// file that defines them later (`_note_unresolved`).
+/// What a call, or a whole caller, writes: its edges, in order, and the names
+/// it leaves for a file that defines them later (`_note_unresolved`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallEdges {
     pub edges: Vec<Edge>,
@@ -110,21 +110,21 @@ pub struct CallEdges {
 /// A definition with its label.
 pub type Target = (Label, String);
 
-/// `call_site_properties`: where a call stands, from the name of the member
-/// it calls when it calls one, and what it passes.
-fn site_properties(call: Node<'_>) -> Properties {
-    let member = call
+/// `call_site_properties`: where what writes an edge stands, a call from the
+/// name of the member it calls when it calls one, and what it passes.
+fn site_properties(site: Node<'_>) -> Properties {
+    let member = site
         .child_by_field_name(sx::FIELD_FUNCTION)
         .and_then(|callee| callee.child_by_field_name(sx::FIELD_PROPERTY));
-    let start = member.map_or(call.start_position(), |name| name.start_position());
-    let end = call.end_position();
+    let start = member.map_or(site.start_position(), |name| name.start_position());
+    let end = site.end_position();
     let mut properties = vec![
         (KEY_LINE, Property::Number(start.row + 1)),
         (KEY_COL, Property::Number(start.column)),
         (KEY_END_LINE, Property::Number(end.row + 1)),
         (KEY_END_COL, Property::Number(end.column)),
     ];
-    if let Some(arguments) = call.child_by_field_name(sx::FIELD_ARGUMENTS) {
+    if let Some(arguments) = site.child_by_field_name(sx::FIELD_ARGUMENTS) {
         let passed = named_children(arguments);
         properties.push((KEY_ARG_COUNT, Property::Number(passed.len())));
         properties.push((KEY_KWARG_NAMES, Property::List(Vec::new())));
@@ -166,12 +166,15 @@ fn certainty(verdict: &Verdict, target: &str) -> Properties {
     properties
 }
 
-/// One call of a caller, and what it has written so far.
+/// What a caller writes: its calls, one after another, and what it refers to
+/// (`passed`).
 pub struct Writing<'r, 'c, 'q, 't> {
     pub(super) resolver: &'r Resolver<'c, 't>,
     pub(super) scene: &'r Scene<'q, 't>,
+    /// The call being written; before the first one, the caller.
     pub(super) call: Node<'t>,
-    site: Properties,
+    /// Where the next edge stands (`_site_node`).
+    pub(super) site: Node<'t>,
     /// How sure the next edge is (`_resolution`).
     pub(super) verdict: Verdict,
     out: CallEdges,
@@ -181,38 +184,76 @@ impl<'c, 't> Resolver<'c, 't> {
     /// What a call of the caller writes; None when a re-export lookup gave up
     /// on the way.
     pub fn call_edges(&self, scene: &Scene<'_, 't>, call: Node<'t>) -> Option<CallEdges> {
-        if exceeds_receiver_chain_cap(call) {
-            return Some(CallEdges::default());
-        }
         self.typer.gave_up();
-        self.verdict.take();
-        self.bound.take();
-        let mut writing = Writing {
-            resolver: self,
-            scene,
-            call,
-            site: site_properties(call),
-            verdict: Verdict::Exact,
-            out: CallEdges::default(),
-        };
-        writing.write();
+        let mut writing = Writing::new(self, scene);
+        writing.call(call);
         (!self.typer.gave_up()).then_some(writing.out)
     }
 }
 
-impl<'c, 't> Writing<'_, 'c, '_, 't> {
+impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
+    pub fn new(
+        resolver: &'r Resolver<'c, 't>,
+        scene: &'r Scene<'q, 't>,
+    ) -> Writing<'r, 'c, 'q, 't> {
+        Writing {
+            resolver,
+            scene,
+            call: scene.node,
+            site: scene.node,
+            verdict: Verdict::Exact,
+            out: CallEdges::default(),
+        }
+    }
+
+    /// What has been written.
+    pub fn written(self) -> CallEdges {
+        self.out
+    }
+
+    /// `_emit_js_ts_getter_read`: a reference to an accessor where it is run.
+    pub fn accessed(&mut self, access: &Access<'t>) {
+        self.at(access.node, |writing| {
+            writing.verdict = if access.is_overload {
+                Verdict::Overload
+            } else {
+                Verdict::Exact
+            };
+            writing.edge(REFERENCES, access.label, &access.target);
+        });
+    }
+
+    /// `_site_scoped`: what is written at a node of its own, before the rest
+    /// goes on where it was.
+    pub(super) fn at(&mut self, site: Node<'t>, write: impl FnOnce(&mut Self)) {
+        let before = (self.site, self.verdict.clone());
+        self.site = site;
+        write(self);
+        (self.site, self.verdict) = before;
+    }
+
     /// `_ingest_call_node`.
-    fn write(&mut self) {
-        let name = self.resolver.typer.call_name(self.call);
+    pub fn call(&mut self, call: Node<'t>) {
+        if exceeds_receiver_chain_cap(call) {
+            return;
+        }
+        self.resolver.verdict.take();
+        self.resolver.bound.take();
+        self.call = call;
+        self.site = call;
+        self.verdict = Verdict::Exact;
+        let name = self.resolver.typer.call_name(call);
         let mut name = name.filter(|name| !name.is_empty());
-        if self.call.kind() == sx::CALL_EXPRESSION {
-            name = self.site(name);
+        if call.kind() == sx::CALL_EXPRESSION {
+            self.inline_arguments();
+            name = self.by_shape(name);
         }
         if self.compiled_call(name.as_deref()) || self.dynamic_call(name.as_deref()) {
             return;
         }
-        if let Some(name) = name {
-            self.named_call(&name);
+        match name {
+            Some(name) => self.named_call(&name),
+            None => self.passed_arguments(),
         }
     }
 
@@ -255,7 +296,7 @@ impl<'c, 't> Writing<'_, 'c, '_, 't> {
         }
         // The name chose one namesake, or none. A file that gives the member
         // another function is no dependent of this one, so the name waits.
-        self.out.unresolved.push(name.to_owned());
+        self.waits(name);
         let known = (
             resolver.verdict.borrow().clone(),
             resolver.bound.borrow().clone(),
@@ -323,7 +364,7 @@ impl<'c, 't> Writing<'_, 'c, '_, 't> {
 
     /// `_ingest_js_call_site`: what the site's own shape says the call runs,
     /// and the name it is still looked up by.
-    fn site(&mut self, name: Option<String>) -> Option<String> {
+    fn by_shape(&mut self, name: Option<String>) -> Option<String> {
         let typer = self.resolver.typer;
         let bindings = self.resolver.introduced();
         let own = bindings
@@ -352,13 +393,17 @@ impl<'c, 't> Writing<'_, 'c, '_, 't> {
         None
     }
 
+    /// A name a file may define later; none where a lookup gave up, which
+    /// costs the caller the rest of what it writes.
+    fn waits(&mut self, name: &str) {
+        if !self.resolver.typer.is_giving_up() {
+            self.out.unresolved.push(name.to_owned());
+        }
+    }
+
     /// An edge to a function by where it is registered.
-    fn landed(&mut self, rel_type: &'static str, function: &Location) {
-        let label = match function.kind {
-            Kind::Method => Label::Method,
-            _ => Label::Function,
-        };
-        self.edge(rel_type, label, &function.qualified_name);
+    pub(super) fn landed(&mut self, rel_type: &'static str, function: &Location) {
+        self.edge(rel_type, function_label(function), &function.qualified_name);
     }
 
     /// `_ingest_call_with_types`.
@@ -399,11 +444,11 @@ impl<'c, 't> Writing<'_, 'c, '_, 't> {
 
     /// The label a definition is written under; a builtin's member is no
     /// definition of the graph.
-    fn label(&self, qualified_name: &str) -> Label {
+    pub(super) fn label(&self, qualified_name: &str) -> Label {
         self.view().label(qualified_name).unwrap_or(Label::Function)
     }
 
-    fn view(&self) -> &'c super::view::View<'c> {
+    pub(super) fn view(&self) -> &'c super::view::View<'c> {
         self.resolver.view()
     }
 
@@ -421,7 +466,15 @@ impl<'c, 't> Writing<'_, 'c, '_, 't> {
         } else {
             rel_type
         };
-        let mut properties = self.site.clone();
+        self.labelled(rel_type, label.name(), target);
+    }
+
+    /// The same under a label no registered definition has, a module's.
+    pub(super) fn labelled(&mut self, rel_type: &'static str, label: &'static str, target: &str) {
+        if self.resolver.typer.is_giving_up() {
+            return;
+        }
+        let mut properties = site_properties(self.site);
         properties.extend(certainty(&self.verdict, target));
         self.out.edges.push(Edge {
             rel_type,
@@ -432,14 +485,17 @@ impl<'c, 't> Writing<'_, 'c, '_, 't> {
     }
 
     /// `_ingest_unresolved_call`: a call of the class's own member still runs
-    /// it, whatever its name resolves to.
+    /// it, whatever its name resolves to, and what the call passes is handed
+    /// over all the same.
     pub(super) fn unresolved(&mut self, name: &str) {
         self.dispatched(name);
+        self.passed_arguments();
     }
 
     /// `_ingest_resolved_call`.
     pub(super) fn resolved(&mut self, name: &str, callee: Target) {
         let (label, target) = self.of_own_family(callee);
+        self.passed_arguments();
         if target.starts_with(BUILTINS) {
             return;
         }
@@ -552,7 +608,7 @@ impl<'c, 't> Writing<'_, 'c, '_, 't> {
     }
 
     /// How sure each of `count` targets is: one of several is an overload.
-    fn shared(&self, count: usize) -> Verdict {
+    pub(super) fn shared(&self, count: usize) -> Verdict {
         if count > 1 {
             Verdict::Overload
         } else {
@@ -764,6 +820,14 @@ impl<'c, 't> Writing<'_, 'c, '_, 't> {
         for (label, twin) in twins {
             self.edge(CALLS, label, &twin);
         }
+    }
+}
+
+/// The label a function or a method is registered under.
+pub(super) fn function_label(function: &Location) -> Label {
+    match function.kind {
+        Kind::Method => Label::Method,
+        _ => Label::Function,
     }
 }
 

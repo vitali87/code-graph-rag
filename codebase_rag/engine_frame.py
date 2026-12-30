@@ -545,6 +545,8 @@ type RawJsTsCallee = tuple[
 # `Engine.js_ts_call_edges`: what a call writes, `JsTsCallEdges`' fields, an
 # edge as `JsTsCallEdge`'s.
 type RawJsTsCallEdges = tuple[list[tuple[str, str, str, PropertyDict]], list[str]]
+# `Engine.js_ts_file_edges`: what a file writes, `JsTsFileEdges`' fields.
+type RawJsTsFileEdges = tuple[list[GoCallRow], list[str]]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
 # resolution's `js_package` and `js_tsconfig` lines, and each manifest and
@@ -905,6 +907,15 @@ class Engine(Protocol):
         compiler: JsTsCompilerCalls,
         asked: Sequence[tuple[str, Sequence[JsTsCallsQuery]]],
     ) -> list[list[list[RawJsTsCallEdges | None] | None]]: ...
+
+    # What JS/TS files write of their calls and of what they refer to, by
+    # their modules, in the order asked.
+    def js_ts_file_edges(
+        self,
+        linked: JsTsLinkedHandle,
+        compiler: JsTsCompilerCalls,
+        modules: Sequence[str],
+    ) -> list[RawJsTsFileEdges]: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
     # specifier, require)` resolved against the manifests and tsconfigs

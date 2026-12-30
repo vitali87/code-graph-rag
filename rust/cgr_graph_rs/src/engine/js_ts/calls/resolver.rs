@@ -144,6 +144,27 @@ pub struct Site<'q, 't> {
     pub receiver: Receiver,
     /// Whether the declarations bare names are bound to count.
     pub binds_bare: bool,
+    /// Whether the name is a JSX tag's, `<Menu.Item />`, which Python looks
+    /// up as no language's: the rules that tell a JS/TS receiver are left
+    /// out, and the name alone finds more.
+    pub is_tag: bool,
+}
+
+impl<'q, 't> Site<'q, 't> {
+    /// A name read with no call, caller or place of its own.
+    pub(super) fn of_name(name: &'q str, types: &'q Types) -> Site<'q, 't> {
+        Site {
+            name,
+            types,
+            class_context: None,
+            caller: None,
+            node: None,
+            point: None,
+            receiver: Receiver::Other,
+            binds_bare: true,
+            is_tag: false,
+        }
+    }
 }
 
 /// What a call resolves to.
@@ -164,6 +185,10 @@ type Decided = Option<Option<String>>;
 /// An answer that holds for the whole file: the definition, and how sure.
 type Answer = (Option<String>, Verdict);
 
+/// What an answer is kept for: the name, what it is read off, and whether a
+/// tag asked.
+type Key = (String, Receiver, bool);
+
 /// Resolves the calls of one file, in the order they are asked for: an
 /// answer kept for the file is the first caller's.
 pub struct Resolver<'c, 't> {
@@ -171,7 +196,7 @@ pub struct Resolver<'c, 't> {
     pub(super) introductions: Introductions<'c, 't>,
     pub(super) verdict: RefCell<Verdict>,
     pub(super) bound: RefCell<Option<String>>,
-    kept: RefCell<HashMap<(String, Receiver), Answer>>,
+    kept: RefCell<HashMap<Key, Answer>>,
     /// The file's bare bindings, and what it imports; None where a lookup
     /// gave up.
     bare: OnceCell<Option<BareBindings>>,
@@ -399,7 +424,7 @@ impl<'c, 't> Resolver<'c, 't> {
         let key = site
             .types
             .is_empty()
-            .then(|| (site.name.to_owned(), site.receiver));
+            .then(|| (site.name.to_owned(), site.receiver, site.is_tag));
         if let Some((found, verdict)) = key.as_ref().and_then(|key| self.recall(key)) {
             self.guess(verdict);
             return found;
@@ -417,16 +442,14 @@ impl<'c, 't> Resolver<'c, 't> {
         answer
     }
 
-    fn recall(&self, key: &(String, Receiver)) -> Option<Answer> {
+    fn recall(&self, key: &Key) -> Option<Answer> {
         self.kept.borrow().get(key).cloned()
     }
 
     /// The stages whose answers hold for the whole file, and whether this
     /// one does: a member of a sibling mixin is its caller's class's.
     fn by_file(&self, site: Site<'_, 't>) -> (Option<String>, bool) {
-        let found = self
-            .via_imports(site.name, site.types, site.point)
-            .or_else(|| self.in_module(site.name));
+        let found = self.via_imports(site).or_else(|| self.in_module(site.name));
         if found.is_some() {
             return (found, true);
         }
@@ -439,7 +462,7 @@ impl<'c, 't> Resolver<'c, 't> {
         if self.is_external(site) {
             return (None, true);
         }
-        let found = if site.name.contains(DOT) {
+        let found = if site.name.contains(DOT) && !site.is_tag {
             self.guess(Verdict::Guess);
             let only = self.only_member(site.name, None);
             if let Some(target) = &only {
@@ -462,7 +485,7 @@ impl<'c, 't> Resolver<'c, 't> {
         let (head, rest) = head_and_rest(site.name);
         let point = site
             .point
-            .filter(|_| rest.is_some() && !site.types.contains_key(head))?;
+            .filter(|_| !site.is_tag && rest.is_some() && !site.types.contains_key(head))?;
         let class = self
             .module_receiver(head, point)
             .filter(|class| !class.is_empty())?;
@@ -550,9 +573,12 @@ impl<'c, 't> Resolver<'c, 't> {
                 Some(entry.target.clone())
             }
             _ => Some(
-                self.via_imports(site.name, site.types, None)
-                    .or_else(|| self.module_definition(site.name, entries))
-                    .or_else(|| self.cut_off_binding(entries, point)),
+                self.via_imports(Site {
+                    point: None,
+                    ..site
+                })
+                .or_else(|| self.module_definition(site.name, entries))
+                .or_else(|| self.cut_off_binding(entries, point)),
             ),
         }
     }
@@ -564,7 +590,7 @@ impl<'c, 't> Resolver<'c, 't> {
         self.introduced.get_or_init(collect).as_ref()
     }
 
-    fn bare_bindings(&self) -> Option<&BareBindings> {
+    pub(super) fn bare_bindings(&self) -> Option<&BareBindings> {
         let bindings = self.bare.get_or_init(|| {
             // Worked out once, for whichever call asks first: how sure an
             // alias is says nothing of that call.
@@ -614,7 +640,7 @@ impl<'c, 't> Resolver<'c, 't> {
         let source = self.typer.source();
         if value.kind() == sx::IDENTIFIER {
             let name = name_of(value, source).filter(|name| self.imported(name).is_some())?;
-            return self.via_imports(&name, &Types::new(), None);
+            return self.via_imports(Site::of_name(&name, &Types::new()));
         }
         if value.kind() != sx::MEMBER_EXPRESSION {
             return None;
@@ -688,7 +714,7 @@ impl<'c, 't> Resolver<'c, 't> {
         let mut scope = caller;
         loop {
             let is_function = matches!(view.label(scope), Some(Label::Function | Label::Method));
-            if scope == caller || is_function {
+            if scope == caller || is_function || site.is_tag {
                 let found = self
                     .scope_definition(scope, site.name)
                     .or_else(|| self.own_body_name(scope, site.name));
@@ -802,7 +828,7 @@ impl<'c, 't> Resolver<'c, 't> {
     /// `_resolve_js_object_member`: the member of the object literal the
     /// receiver is bound to: a local's, the module's or an import's.
     fn object_member(&self, site: Site<'_, 't>) -> Option<String> {
-        if self.view().object_bindings().is_empty() {
+        if site.is_tag || self.view().object_bindings().is_empty() {
             return None;
         }
         let (receiver, key) = site
@@ -895,7 +921,8 @@ impl<'c, 't> Resolver<'c, 't> {
             self.guess(Verdict::Guess);
             return true;
         }
-        imported.is_some_and(|target| is_default_import(target))
+        !site.is_tag
+            && imported.is_some_and(|target| is_default_import(target))
             && self.is_shadowed(head, site.point)
     }
 
@@ -933,11 +960,12 @@ impl<'c, 't> Resolver<'c, 't> {
     }
 
     /// `_try_resolve_via_imports`: what the file's imports make of the name.
-    fn via_imports(&self, name: &str, types: &Types, point: Option<usize>) -> Option<String> {
-        if !self.view().imports_any(self.module_qn()) && types.is_empty() {
+    fn via_imports(&self, site: Site<'_, 't>) -> Option<String> {
+        let name = site.name;
+        if !self.view().imports_any(self.module_qn()) && site.types.is_empty() {
             return None;
         }
-        let direct = match self.followed_import(name) {
+        let direct = match self.followed_import(site) {
             Some(followed) => self.imported_definition(&followed),
             None => self
                 .imported(name)
@@ -945,20 +973,21 @@ impl<'c, 't> Resolver<'c, 't> {
         };
         direct
             .or_else(|| {
-                let followed = self.followed_member(name, types)?;
+                let followed = self.followed_member(site)?;
                 self.imported_definition(&followed)
             })
-            .or_else(|| self.qualified(name, types, point))
+            .or_else(|| self.qualified(site))
             .or_else(|| self.via_wildcard(name))
     }
 
     /// `_followed_js_reexport`: where the module an imported name is taken
     /// from gets it, when it passes it on.
-    fn followed_import(&self, name: &str) -> Option<String> {
+    fn followed_import(&self, site: Site<'_, 't>) -> Option<String> {
+        let name = site.name;
         let (view, module_qn) = (self.view(), self.module_qn());
         let target = self
             .imported(name)
-            .filter(|_| !view.binds_whole_module(module_qn, name))?;
+            .filter(|_| !site.is_tag && !view.binds_whole_module(module_qn, name))?;
         let is_member = view.is_member_import(module_qn, name);
         self.typer
             .followed(target, is_member, false)
@@ -966,10 +995,10 @@ impl<'c, 't> Resolver<'c, 't> {
     }
 
     /// `_followed_js_namespace_member`: the same for `ns.member`.
-    fn followed_member(&self, name: &str, types: &Types) -> Option<String> {
+    fn followed_member(&self, site: Site<'_, 't>) -> Option<String> {
         let (view, module_qn) = (self.view(), self.module_qn());
-        let (head, member) = name.split_once(DOT)?;
-        if self.imported(name).is_some() || types.contains_key(head) {
+        let (head, member) = site.name.split_once(DOT)?;
+        if site.is_tag || self.imported(site.name).is_some() || site.types.contains_key(head) {
             return None;
         }
         let target = member_of(self.imported(head)?, member);
@@ -1025,13 +1054,14 @@ impl<'c, 't> Resolver<'c, 't> {
 
     /// `_try_resolve_qualified_call`: a name in parts, by what its first one
     /// is.
-    fn qualified(&self, name: &str, types: &Types, point: Option<usize>) -> Option<String> {
+    fn qualified(&self, site: Site<'_, 't>) -> Option<String> {
+        let name = site.name;
         let separator = [PATH, ":", "."]
             .into_iter()
             .find(|separator| name.contains(separator))?;
         let parts: Vec<&str> = name.split(separator).collect();
         if let [object, member] = parts[..] {
-            let found = self.two_parts(object, member, separator, types, point);
+            let found = self.two_parts(object, member, separator, site);
             if found.is_some() {
                 return found;
             }
@@ -1041,11 +1071,11 @@ impl<'c, 't> Resolver<'c, 't> {
             // JS/TS has a dotted name.
             return None;
         }
-        self.many_parts(&parts, types)
+        self.many_parts(&parts, site)
     }
 
     /// `_resolve_multi_part_call`.
-    fn many_parts(&self, parts: &[&str], types: &Types) -> Option<String> {
+    fn many_parts(&self, parts: &[&str], site: Site<'_, 't>) -> Option<String> {
         let (first, rest) = parts.split_first()?;
         let member = rest.join(".");
         if let Some(target) = self.imported(first) {
@@ -1056,8 +1086,8 @@ impl<'c, 't> Resolver<'c, 't> {
                 return found;
             }
         }
-        let class = self.typer.type_named(types.get(*first)?)?;
-        if parts.len() == 2 {
+        let class = self.typer.type_named(site.types.get(*first)?)?;
+        if parts.len() == 2 && !site.is_tag {
             // The class's registered member may be its static one alone.
             return self.typer.instance_member(&class, &member);
         }
@@ -1082,13 +1112,13 @@ impl<'c, 't> Resolver<'c, 't> {
         object: &str,
         member: &str,
         separator: &str,
-        types: &Types,
-        point: Option<usize>,
+        site: Site<'_, 't>,
     ) -> Option<String> {
-        let found = types
+        let found = site
+            .types
             .get(object)
-            .and_then(|written| self.typed_member(written, member, separator))
-            .or_else(|| self.imported_member(object, member, separator, point))
+            .and_then(|written| self.typed_member(written, member, separator, site.is_tag))
+            .or_else(|| self.imported_member(object, member, separator, site))
             .or_else(|| {
                 let class = (separator == PATH)
                     .then(|| self.view().definition_named(object, self.module_qn()))
@@ -1098,7 +1128,7 @@ impl<'c, 't> Resolver<'c, 't> {
         if found.is_some() {
             return found;
         }
-        if separator == "." && !MODULE_RECEIVERS.contains(&object) {
+        if separator == "." && !site.is_tag && !MODULE_RECEIVERS.contains(&object) {
             return None;
         }
         let own = self.registered(member_of(self.module_qn(), member))?;
@@ -1108,10 +1138,16 @@ impl<'c, 't> Resolver<'c, 't> {
 
     /// `_try_resolve_via_local_type`: the member of the class a variable is
     /// typed as, or the language's own type's.
-    fn typed_member(&self, written: &str, member: &str, separator: &str) -> Option<String> {
+    fn typed_member(
+        &self,
+        written: &str,
+        member: &str,
+        separator: &str,
+        is_tag: bool,
+    ) -> Option<String> {
         self.typer
             .type_named(written)
-            .and_then(|class| self.class_member(&class, member, separator))
+            .and_then(|class| self.class_member(&class, member, separator, is_tag))
             .or_else(|| {
                 BUILTIN_TYPES
                     .contains(&written)
@@ -1120,7 +1156,13 @@ impl<'c, 't> Resolver<'c, 't> {
     }
 
     /// `_try_method_on_class`: an instance has no static member.
-    fn class_member(&self, class: &str, member: &str, separator: &str) -> Option<String> {
+    fn class_member(
+        &self,
+        class: &str,
+        member: &str,
+        separator: &str,
+        is_tag: bool,
+    ) -> Option<String> {
         let own = self.registered(format!("{class}{separator}{member}"));
         let (found, owner) = match own {
             Some(own) => (own, class.to_owned()),
@@ -1130,7 +1172,7 @@ impl<'c, 't> Resolver<'c, 't> {
                 (inherited, owner)
             }
         };
-        if self.typer.needs_instance_lookup(&owner, member) {
+        if !is_tag && self.typer.needs_instance_lookup(&owner, member) {
             return self.typer.instance_member(class, member);
         }
         Some(found)
@@ -1143,11 +1185,11 @@ impl<'c, 't> Resolver<'c, 't> {
         object: &str,
         member: &str,
         separator: &str,
-        point: Option<usize>,
+        site: Site<'_, 't>,
     ) -> Option<String> {
         let target = self.imported(object)?;
         let is_member = self.view().is_member_import(self.module_qn(), object);
-        if is_default_import(target) && !self.is_shadowed(object, point) {
+        if !site.is_tag && is_default_import(target) && !self.is_shadowed(object, site.point) {
             let exported = self.default_import(target, is_member)?;
             if self.view().label(&exported) == Some(Label::Class) {
                 let found = self.typer.static_member_target(&exported, member);
@@ -1168,7 +1210,11 @@ impl<'c, 't> Resolver<'c, 't> {
             member_of(owner, member)
         };
         self.registered(own)
-            .or_else(|| self.namespace_member(target, member, is_member))
+            .or_else(|| {
+                (!site.is_tag)
+                    .then(|| self.namespace_member(target, member, is_member))
+                    .flatten()
+            })
             .or_else(|| self.package_member(owner, member))
     }
 
@@ -1270,13 +1316,22 @@ impl<'c, 't> Resolver<'c, 't> {
     /// is what it calls.
     fn is_external(&self, site: Site<'_, 't>) -> bool {
         let (head, rest) = head_and_rest(site.name);
-        let is_name = rest.is_none() && self.typer.names_external(site.name);
+        let is_name = rest.is_none()
+            && self.typer.names_external(site.name)
+            && !(site.is_tag && self.is_undotted_import(site.name));
         is_name
             || self
-                .followed_import(site.name)
+                .followed_import(site)
                 .is_some_and(|followed| !has_aliased_scheme(&followed))
             || (rest.is_some() && self.is_path_import(head))
             || self.is_typed_external(head, rest, site.types)
+    }
+
+    /// A package itself, `import Lib from 'lib'`, which only a language that
+    /// rewrites its relative imports knows to be another's.
+    fn is_undotted_import(&self, name: &str) -> bool {
+        self.imported(name)
+            .is_some_and(|target| !target.contains(DOT))
     }
 
     /// `_is_external_path_import`: a path left as it is written names no

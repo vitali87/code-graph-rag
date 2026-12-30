@@ -1266,6 +1266,33 @@ impl PyEngine {
             .collect()
     }
 
+    /// What each JS/TS file of `modules` writes of its calls and of what it
+    /// refers to (`engine::js_ts::calls::walk`), as `js_ts_call_edges` is
+    /// told what the compiler says: `([(start label, start name, type, end
+    /// label, end name, [(property, value)])], [name])`, in the order Python
+    /// writes them, the names those a file may define later. A module that
+    /// is no JS/TS file of the run writes nothing.
+    fn js_ts_file_edges<'py>(
+        &self,
+        py: Python<'py>,
+        linked: &PyJsTsLinked,
+        compiler: RawCompilerCalls,
+        modules: Vec<String>,
+    ) -> PyResult<Vec<JsTsFileEdges<'py>>> {
+        let facts = compiler_facts(compiler);
+        let found = py.detach(|| {
+            self.engine
+                .js_ts_file_edges(&linked.linked, &facts, &modules)
+        });
+        found
+            .into_iter()
+            .map(|file| {
+                let rows = file.rows.iter().map(|row| call_row(py, row));
+                Ok((rows.collect::<PyResult<Vec<_>>>()?, file.unresolved))
+            })
+            .collect()
+    }
+
     /// Module resolution on the engine (`engine::js_ts::resolve`), the
     /// manifests and tsconfigs under `root` read now: each `(importer's path
     /// from the root, specifier, require)` of `requests` answered, in order,
@@ -2604,20 +2631,21 @@ fn call_property<'py>(py: Python<'py>, value: &calls::Property) -> PyResult<Boun
     })
 }
 
-/// A relationship row of `go_calls`: its ends' labels and names around its
-/// type, then its properties in order.
-#[allow(clippy::type_complexity)]
-fn call_row<'py>(
-    py: Python<'py>,
-    row: &calls::Row,
-) -> PyResult<(
+/// A relationship row of `go_calls` and `js_ts_file_edges`: its ends' labels
+/// and names around its type, then its properties in order.
+type CallRow<'py> = (
     &'static str,
     String,
     &'static str,
     &'static str,
     String,
     Vec<(&'static str, Bound<'py, PyAny>)>,
-)> {
+);
+
+/// What a file writes (see `js_ts_file_edges`).
+type JsTsFileEdges<'py> = (Vec<CallRow<'py>>, Vec<String>);
+
+fn call_row<'py>(py: Python<'py>, row: &calls::Row) -> PyResult<CallRow<'py>> {
     let properties = row
         .properties
         .iter()
@@ -2937,8 +2965,8 @@ type JsTsAccessorUse = (usize, usize, &'static str, String, bool);
 /// A name asked for as it crosses from Python (see `js_ts_resolved_names`):
 /// the name, the types of the variables its caller sees, the class it is a
 /// member of, its qualified name and its node, the byte the call starts at,
-/// what it is made on (`cs.CallReceiver`), and whether the declarations bare
-/// names are bound to count.
+/// what it is made on (`cs.CallReceiver`), whether the declarations bare
+/// names are bound to count, and whether the name is a JSX tag's.
 type RawNameQuery = (
     String,
     HashMap<String, String>,
@@ -2948,10 +2976,11 @@ type RawNameQuery = (
     Option<usize>,
     String,
     bool,
+    bool,
 );
 
 fn name_query(raw: RawNameQuery) -> NameQuery {
-    let (name, types, class_context, caller, node, point, receiver, binds_bare) = raw;
+    let (name, types, class_context, caller, node, point, receiver, binds_bare, is_tag) = raw;
     let named = |name: Option<String>| name.filter(|name| !name.is_empty());
     NameQuery {
         name,
@@ -2962,6 +2991,7 @@ fn name_query(raw: RawNameQuery) -> NameQuery {
         point,
         receiver: Receiver::of(&receiver),
         binds_bare,
+        is_tag,
     }
 }
 
@@ -3050,7 +3080,7 @@ fn js_ts_call_edges(py: Python<'_>, written: CallEdges) -> PyResult<JsTsCallEdge
             for (key, value) in &edge.properties {
                 properties.set_item(key, call_property(py, value)?)?;
             }
-            Ok((edge.rel_type, edge.label.name(), edge.target, properties))
+            Ok((edge.rel_type, edge.label, edge.target, properties))
         })
         .collect::<PyResult<Vec<_>>>()?;
     Ok((edges, written.unresolved))

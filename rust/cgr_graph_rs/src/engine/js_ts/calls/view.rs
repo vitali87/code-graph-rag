@@ -578,6 +578,11 @@ impl<'a> View<'a> {
         Some((module_qn, below.split(DOT).collect()))
     }
 
+    /// Whether a file of the project is the module, whatever its language.
+    pub fn is_module(&self, module_qn: &str) -> bool {
+        self.index.modules.contains_key(module_qn)
+    }
+
     /// The name, path and grammar of a JS/TS module.
     pub fn js_ts_file(&self, module_qn: &str) -> Option<(&'a str, &'a str, Grammar)> {
         let (name, module) = self.index.modules.get_key_value(module_qn)?;

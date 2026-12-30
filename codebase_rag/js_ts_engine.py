@@ -88,8 +88,10 @@ what the call pass reads (`JsTsIndexParts.linked`), and it is asked with it:
 `js_ts_local_types` answers what types a caller's variables hold, as the
 call pass types a receiver, `js_ts_accessor_uses` which getters and setters
 its member accesses run, `js_ts_resolved_names` what a call's name resolves
-to, `js_ts_callees` what the call then calls, and `js_ts_call_edges` the
-edges it writes. No run asks yet: the tests hold the answers to Python's.
+to, `js_ts_callees` what the call then calls, `js_ts_call_edges` the edges it
+writes, and `js_ts_file_edges` all that whole files write of their calls, of
+the functions they pass on as values and of what their JSX renders. No run
+asks yet: the tests hold the answers to Python's.
 """
 
 from __future__ import annotations
@@ -145,6 +147,7 @@ from .types_defs import (
     JsTsDefinitionRows,
     JsTsExport,
     JsTsExtras,
+    JsTsFileEdges,
     JsTsFoldedFile,
     JsTsImports,
     JsTsIndexOptions,
@@ -430,9 +433,10 @@ def js_ts_call_edges(
 ) -> dict[str, list[list[JsTsCallEdges | None] | None]]:
     """The edges each call of the JS/TS callers `asked` writes, by module, as
     `CallProcessor._ingest_call_node` writes a module's calls in that order,
-    but for what a call does with the functions passed to it: None for a call
-    whose lookup gave up; the rest as in `js_ts_local_types`. `compiler` is
-    what the TypeScript compiler says of the calls (`TsBindings.calls`)."""
+    but for the functions it follows through parameters and returns: None for
+    a call whose lookup gave up; the rest as in `js_ts_local_types`.
+    `compiler` is what the TypeScript compiler says of the calls
+    (`TsBindings.calls`)."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_JS_TS_CALL_EDGES):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
@@ -447,6 +451,26 @@ def js_ts_call_edges(
             for calls in answers
         ]
         for module_qn, answers in zip(asked, found, strict=True)
+    }
+
+
+def js_ts_file_edges(
+    linked: JsTsLinkedHandle,
+    modules: Sequence[str],
+    compiler: JsTsCompilerCalls | None = None,
+) -> dict[str, JsTsFileEdges]:
+    """What each JS/TS file of `modules` writes of its calls and of what it
+    refers to, as `CallProcessor.process_calls_in_file` writes it, but for the
+    functions it follows through parameters and returns, and the edges the
+    other passes write from there. A module that is no JS/TS file of the run
+    writes nothing. `compiler` is as in `js_ts_call_edges`."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_FILE_EDGES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    found = made.js_ts_file_edges(linked, compiler or JsTsCompilerCalls(), modules)
+    return {
+        module_qn: JsTsFileEdges(*written)
+        for module_qn, written in zip(modules, found, strict=True)
     }
 
 

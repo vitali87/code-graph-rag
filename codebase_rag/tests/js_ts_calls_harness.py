@@ -5,8 +5,9 @@ Python's call pass answered for each caller recorded as it ran.
 
 `test_js_ts_engine_types.py` records the types of each caller's variables
 and `test_js_ts_engine_accessors.py` the getters and setters its member
-accesses run. Each names what it records by a `Recorder` of its own and asks
-the engine for the same callers through `Indexed.linked`.
+accesses run; `test_js_ts_engine_files.py` records whole files. Each names
+what it records by a `Recorder` of its own and asks the engine for the same
+callers through `Indexed.linked`.
 """
 
 from __future__ import annotations

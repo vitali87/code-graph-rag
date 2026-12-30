@@ -90,6 +90,9 @@ type Stretch<'q> = (usize, usize, &'q str);
 pub struct Scene<'q, 't> {
     pub node: Node<'t>,
     pub qualified_name: &'q str,
+    /// The caller its names are looked up for: none for what the file's top
+    /// level refers to, which no local of its hides.
+    caller: Option<&'q str>,
     pub class_context: Option<&'q str>,
     pub types: &'q Types,
     stretches: HashMap<&'q str, Vec<Stretch<'q>>>,
@@ -116,11 +119,20 @@ impl<'q, 't> Scene<'q, 't> {
         Scene {
             node,
             qualified_name,
+            caller: Some(qualified_name),
             class_context: class_context.filter(|class| !class.is_empty()),
             types: &types.types,
             stretches,
             scope: OnceCell::new(),
             generics: OnceCell::new(),
+        }
+    }
+
+    /// The same, of names that are looked up for no caller.
+    pub fn for_no_caller(self) -> Scene<'q, 't> {
+        Scene {
+            caller: None,
+            ..self
         }
     }
 
@@ -140,11 +152,12 @@ impl<'q, 't> Scene<'q, 't> {
             name,
             types,
             class_context: self.class_context,
-            caller: Some(self.qualified_name),
+            caller: self.caller,
             node: Some(self.node),
             point: Some(point),
             receiver: Receiver::Other,
             binds_bare: true,
+            is_tag: false,
         }
     }
 }
@@ -168,6 +181,26 @@ impl<'t> Resolver<'_, 't> {
         scene: &Scene<'_, 't>,
         receiver: Option<Node<'t>>,
     ) -> Option<Declared> {
+        self.declared(scene, receiver, |read| self.name_declaration(scene, read))
+    }
+
+    /// The same of a member read as a value (`_JsValueContext`), whose
+    /// receiver's name says no more than is written for it: what it was
+    /// given may be long gone.
+    pub(super) fn declaration_of_value(
+        &self,
+        scene: &Scene<'_, 't>,
+        receiver: Option<Node<'t>>,
+    ) -> Option<Declared> {
+        self.declared(scene, receiver, |read| self.written_declaration(read))
+    }
+
+    fn declared(
+        &self,
+        scene: &Scene<'_, 't>,
+        receiver: Option<Node<'t>>,
+        of_name: impl Fn(Node<'t>) -> Option<Declared>,
+    ) -> Option<Declared> {
         let (root, mut fields) = member_chain(receiver, self.typer.source())?;
         let own = match fields.last() {
             Some(field) => self.own_property(root, field),
@@ -178,7 +211,7 @@ impl<'t> Resolver<'_, 't> {
                 fields.pop();
                 declared
             }
-            Property::Missing => self.root_declaration(scene, root),
+            Property::Missing => self.root_declaration(scene, root, of_name),
         };
         for field in fields.iter().rev() {
             let holder = declared.filter(|holder| !holder.is_foreign)?;
@@ -205,14 +238,19 @@ impl<'t> Resolver<'_, 't> {
     }
 
     /// `_js_receiver_root`.
-    fn root_declaration(&self, scene: &Scene<'_, 't>, receiver: Node<'t>) -> Option<Declared> {
+    fn root_declaration(
+        &self,
+        scene: &Scene<'_, 't>,
+        receiver: Node<'t>,
+        of_name: impl Fn(Node<'t>) -> Option<Declared>,
+    ) -> Option<Declared> {
         match receiver.kind() {
             sx::AS_EXPRESSION => self.typer.declared_by(named_children(receiver).pop()?),
             sx::THIS => scene
                 .class_context
                 .filter(|_| self.typer.is_instance_this(Some(receiver)))
                 .map(|class| Declared::own(class.to_owned())),
-            sx::IDENTIFIER => self.name_declaration(scene, receiver),
+            sx::IDENTIFIER => of_name(receiver),
             sx::SUBSCRIPT_EXPRESSION => self.element_declaration(receiver),
             _ => None,
         }
@@ -252,6 +290,23 @@ impl<'t> Resolver<'_, 't> {
             Given::Part(_) | Given::Unknown => {}
         }
         typer.given_class(given, &name, 0).map(Declared::own)
+    }
+
+    /// `_js_identifier_declaration` of a value: its receiver's annotation, or
+    /// the class of what it is taken out of.
+    fn written_declaration(&self, read: Node<'t>) -> Option<Declared> {
+        let typer = self.typer;
+        let name = name_of(read, typer.source())?;
+        let Some((_, given)) = introduction_at(typer.file, read, &name) else {
+            return self.global_declaration(&name);
+        };
+        match given {
+            Given::Argument(callable) => typer.parameter_type(callable, &name),
+            Given::Value(value) => typer.annotated(self.declarator_annotation(value)?),
+            Given::Part(_) | Given::Unknown => {
+                typer.given_class(given, &name, 0).map(Declared::own)
+            }
+        }
     }
 
     /// Whether a function around the caller introduces the name with a value
@@ -362,14 +417,8 @@ impl<'t> Resolver<'_, 't> {
         let held = self.chain_type(
             &written,
             Site {
-                name: &written,
-                types: &nothing,
-                class_context: None,
-                caller: None,
-                node: None,
                 point: Some(value.start_byte()),
-                receiver: Receiver::Other,
-                binds_bare: true,
+                ..Site::of_name(&written, &nothing)
             },
         );
         held.filter(|class| !class.is_empty())

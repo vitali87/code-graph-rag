@@ -1456,8 +1456,9 @@ class JsTsNameQuery(NamedTuple):
     receiver, the classes of the variables its caller sees, the class the
     caller is a member of, its qualified name and its node by its start byte,
     end byte and kind, the byte the call starts at, what the call is made on
-    (`cs.CallReceiver`), and whether the declarations the module binds bare
-    names to count."""
+    (`cs.CallReceiver`), whether the declarations the module binds bare names
+    to count, and whether it is a JSX tag's name, which the resolver is asked
+    as no language's."""
 
     name: str
     local_types: dict[str, str] = {}
@@ -1467,6 +1468,7 @@ class JsTsNameQuery(NamedTuple):
     point: int | None = None
     receiver: str = "other"
     binds_bare: bool = True
+    is_tag: bool = False
 
 
 class JsTsResolvedName(NamedTuple):
@@ -1521,6 +1523,15 @@ class JsTsCallEdges(NamedTuple):
     it leaves unresolved, for the file that defines one later."""
 
     edges: list[JsTsCallEdge]
+    unresolved: list[str]
+
+
+class JsTsFileEdges(NamedTuple):
+    """What a JS/TS file writes of its calls and of what it refers to: its
+    rows, in the order Python writes them, and the names it leaves
+    unresolved, for the file that defines one later."""
+
+    rows: list[GoCallRow]
     unresolved: list[str]
 
 

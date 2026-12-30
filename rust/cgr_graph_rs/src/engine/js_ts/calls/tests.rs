@@ -1,8 +1,9 @@
 //! The types of callers' variables on small projects: what a receiver reads
 //! at one place of its source, by the caller's kind and the name; and the
-//! getters and setters their member accesses run.
-//! `codebase_rag/tests/test_js_ts_engine_types.py` and
-//! `test_js_ts_engine_accessors.py` hold the same answers to Python's on
+//! getters and setters their member accesses run, what their calls resolve
+//! to and the edges a whole file writes.
+//! `codebase_rag/tests/test_js_ts_engine_types.py` and its neighbours up to
+//! `test_js_ts_engine_files.py` hold the same answers to Python's on
 //! every JS/TS source the tests write and on generated ones.
 
 use std::collections::HashMap;
@@ -857,6 +858,7 @@ fn name_query(source: &str, name: &str, class: Option<&str>, written: &str) -> N
         point: Some(source.find(&call).unwrap() + written.len() - called.len()),
         receiver: Receiver::Other,
         binds_bare: true,
+        is_tag: false,
     }
 }
 
@@ -1159,12 +1161,16 @@ impl Project {
 
 /// An edge by its target, a construction as `new`, a reference as `&`.
 fn shown_edge(edge: &Edge) -> String {
-    let written = match edge.rel_type {
+    let end = edge.target.trim_start_matches("proj.");
+    format!("{}{end}", mark(edge.rel_type))
+}
+
+fn mark(rel_type: &str) -> &'static str {
+    match rel_type {
         "CALLS" => "",
         "INSTANTIATES" => "new ",
         _ => "&",
-    };
-    format!("{written}{}", edge.target.trim_start_matches("proj."))
+    }
 }
 
 /// What each call of `f`, a function or a member of the class, writes in the
@@ -1280,7 +1286,7 @@ fn an_edge_says_where_its_call_stands_what_it_passes_and_how_sure_it_is() {
     let [edge] = found.edges.as_slice() else {
         panic!("one edge is written: {found:?}");
     };
-    assert_eq!(edge.label, Label::Method);
+    assert_eq!(edge.label, "Method");
     assert_eq!(
         edge.properties,
         [
@@ -1404,5 +1410,144 @@ fn many_calls_of_names_written_again_and_again_write_their_edges_in_time() {
     assert!(ended[MANY..]
         .iter()
         .all(|target| *target == "proj.a.Lid.seal"));
+    assert!(elapsed < BUDGET, "{elapsed:?}");
+}
+
+impl Project {
+    /// What the module `proj.a` writes: each caller with the ends of its
+    /// edges, in the order the file writes them.
+    fn file_rows(&self) -> Vec<String> {
+        let mut found = Engine::new(1).unwrap().js_ts_file_edges(
+            &self.linked,
+            &Facts::default(),
+            &["proj.a".to_owned()],
+        );
+        let short = |name: &str| name.trim_start_matches("proj.").to_owned();
+        let mut callers: Vec<(String, Vec<String>)> = Vec::new();
+        for row in found.remove(0).rows {
+            let start = short(&row.start.1);
+            let end = format!("{}{}", mark(row.rel_type), short(&row.end.1));
+            match callers.last_mut().filter(|(caller, _)| *caller == start) {
+                Some((_, ends)) => ends.push(end),
+                None => callers.push((start, vec![end])),
+            }
+        }
+        let shown = callers
+            .into_iter()
+            .map(|(caller, ends)| format!("{caller}: {}", ends.join(" ")));
+        shown.collect()
+    }
+}
+
+fn assert_file_writes(name: &str, files: &[(&str, &str)], rows: &[&str]) {
+    assert_eq!(
+        Project::new(name, files).file_rows(),
+        rows,
+        "{}",
+        files[0].1
+    );
+}
+
+#[test]
+fn a_file_s_functions_then_its_classes_then_the_file_write_their_edges() {
+    assert_file_writes(
+        "file-callers",
+        &[(
+            "a.ts",
+            "function run() {}\n\
+             run();\n\
+             class A { held = run(); static own = run(); m() { run(); } }\n\
+             class B { held = run(); constructor() { run(); } }\n\
+             function f() { run(); const own = () => { run(); }; later(() => run()); }\n",
+        )],
+        &[
+            "a.f: a.run &a.f.anonymous_4_58 &a.f.anonymous_4_58 a.run",
+            "a.f.own: a.run",
+            "a.A.m: a.run",
+            "a.A: a.run",
+            "a.B.constructor: a.run a.run",
+            "a: a.run a.run",
+        ],
+    );
+}
+
+#[test]
+fn a_function_used_as_a_value_is_referred_to() {
+    let written = |name: &str, body: &str, ends: &str| {
+        let source =
+            format!("function run() {{}}\nfunction go() {{}}\nfunction f(x) {{ {body} }}\n");
+        let rows = format!("a.f: {ends}");
+        let rows: &[&str] = if ends.is_empty() { &[] } else { &[&rows] };
+        assert_file_writes(name, &[("a.ts", &source)], rows);
+    };
+    written(
+        "value-stored",
+        "x.a = run; x.b = (go as any);",
+        "&a.go &a.run",
+    );
+    written("value-or", "x.a = run || go;", "&a.go &a.run");
+    written("value-and", "x.a = run && go;", "&a.go");
+    written("value-picked", "x.a = x ? run : go;", "&a.run &a.go");
+    written("value-sum", "x.a = run + go;", "");
+    written("value-bound", "x.a = run.bind(x);", "&a.run");
+    written("value-returned", "return x ? run : go;", "&a.run &a.go");
+    written("value-held", "x({ run, on: go, x });", "&a.run &a.go");
+    written("value-shadowed", "const run = 1; return { run };", "");
+    written("value-listed", "x([run, [go]]);", "&a.run &a.go");
+    written("value-passed", "x(run, x || go);", "&a.run &a.go");
+}
+
+#[test]
+fn an_element_refers_to_the_component_it_renders() {
+    assert_file_writes(
+        "file-elements",
+        &[
+            (
+                "a.js",
+                "import Card, { Row } from './ui';\n\
+                 function open() {}\n\
+                 function f(rows) {\n\
+                 return <Card on={open}>{rows.map(() => <Row />)}<div /><Gone /></Card>; }\n",
+            ),
+            (
+                "ui.js",
+                "export function Row() {}\nexport default function Card() {}\n",
+            ),
+        ],
+        &["a.f: &ui.Row &ui.Card &a.open &a.f.anonymous_3_33 &a.f.anonymous_3_33"],
+    );
+}
+
+#[test]
+fn a_file_of_deep_and_of_wide_values_is_walked_in_time() {
+    const DEEP: usize = 200;
+    const WIDE: usize = 1500;
+    let nested = |open: &str, close: &str| {
+        format!(
+            "const t = {}run{};\n",
+            open.repeat(DEEP),
+            close.repeat(DEEP)
+        )
+    };
+    let parameters: Vec<String> = (0..WIDE).map(|at| format!("p{at} = run")).collect();
+    let source = [
+        "function run() {}\n".to_owned(),
+        nested("{ x: () => run(), a: ", " }"),
+        nested("[run, ", "]"),
+        nested("later(() => ", ")"),
+        nested("x ? run : ", ""),
+        format!("const o = {}run;\n", "run || ".repeat(WIDE)),
+        format!("function f({}) {{}}\n", parameters.join(", ")),
+        format!("const c = [{}];\n", "() => run(), ".repeat(WIDE)),
+    ]
+    .concat();
+    let project = Project::new("files-in-time", &[("a.ts", &source)]);
+    let started = Instant::now();
+
+    let rows = project.file_rows();
+
+    let elapsed = started.elapsed();
+    let defaults = format!("a.f:{}", " &a.run".repeat(WIDE));
+    assert!(rows.contains(&defaults));
     assert!(elapsed < BUDGET, "{elapsed:?}");
 }

@@ -469,11 +469,12 @@ fn is_function_capture(node: Node<'_>, grammar: Grammar) -> bool {
     if !grammar.is_typescript() {
         return false;
     }
-    let parent = node.parent().map(|parent| parent.kind());
+    // Tree-sitter finds a node's parent from the root, so only where it says.
+    let is_in = |kind: &str| node.parent().is_some_and(|parent| parent.kind() == kind);
     match node.kind() {
         sx::FUNCTION_SIGNATURE => true,
-        sx::METHOD_SIGNATURE => parent == Some(sx::INTERFACE_BODY),
-        sx::ABSTRACT_METHOD_SIGNATURE => parent == Some(sx::CLASS_BODY),
+        sx::METHOD_SIGNATURE => is_in(sx::INTERFACE_BODY),
+        sx::ABSTRACT_METHOD_SIGNATURE => is_in(sx::CLASS_BODY),
         _ => false,
     }
 }
@@ -587,7 +588,11 @@ fn is_default_export_value<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool 
 
 /// `class_binding_name`: a class expression's own name, its binding's, the
 /// default export's, or its position's.
-fn class_binding_name<'t>(class: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> String {
+pub(super) fn class_binding_name<'t>(
+    class: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> String {
     if let Some(name) = own_name(class, source) {
         return name;
     }
@@ -718,7 +723,7 @@ fn function_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> 
 }
 
 /// `_get_name_from_function_ancestor`.
-fn ancestor_function_name<'t>(
+pub(super) fn ancestor_function_name<'t>(
     node: Node<'t>,
     source: &[u8],
     ancestry: &Ancestry<'t>,
@@ -816,7 +821,11 @@ fn class_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Opt
 
 /// `build_module_path` with the classes: the `name` field of each class
 /// type around a declaration, outermost first.
-fn class_path<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Vec<String> {
+pub(super) fn class_path<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = ancestry.parent(node);
     while let Some(here) = current {
@@ -1191,7 +1200,11 @@ fn is_named_expression(node: Node<'_>) -> bool {
 
 /// `name_is_body_scoped`: a named function expression stored under another
 /// name, or none, whose name only its own body can call.
-fn name_is_body_scoped<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> bool {
+pub(super) fn name_is_body_scoped<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> bool {
     if !is_named_expression(node) {
         return false;
     }
@@ -1260,6 +1273,20 @@ pub struct Location {
     /// Whether a pass named it: false for a function known by its position
     /// alone (`is_named`).
     pub is_named: bool,
+    /// The class a member is registered for (`container_qn`).
+    pub container: Option<String>,
+}
+
+impl Location {
+    /// One a pass named, for no class.
+    pub fn named(kind: Kind, qualified_name: &str) -> Location {
+        Location {
+            kind,
+            qualified_name: qualified_name.to_owned(),
+            is_named: true,
+            container: None,
+        }
+    }
 }
 
 /// `_generate_anonymous_function_name`: a function no pass names is known
@@ -1438,14 +1465,8 @@ impl<'t> File<'_, 't> {
 
     /// `function_locations[span] = location`.
     pub fn locate(&mut self, node: Node<'_>, kind: Kind, qualified_name: &str) {
-        self.locations.insert(
-            span(node),
-            Location {
-                kind,
-                qualified_name: qualified_name.to_owned(),
-                is_named: true,
-            },
-        );
+        self.locations
+            .insert(span(node), Location::named(kind, qualified_name));
     }
 
     /// A definition's row, and what contains it.
@@ -1712,6 +1733,10 @@ fn members<'t>(
         );
         let declared = facts::callable(member, source, file.groups);
         file.declare(Kind::Method, &name, declared);
-        file.locate(member, Kind::Method, &name);
+        let landed = Location {
+            container: Some(class_qn.to_owned()),
+            ..Location::named(Kind::Method, &name)
+        };
+        file.locations.insert(span(member), landed);
     }
 }

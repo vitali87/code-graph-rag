@@ -929,7 +929,7 @@ it is next to merge, in a commit of its own on top.
      four JS/TS evaluations on both engines in Toolchain Tests.
    - Tests: body-parser's, ky's and zustand's graphs and answers on the
      preview equal the recorded ones; the preview count posted.
-   - In seven pull requests, by what each answers. All but the last hold
+   - In nine pull requests, by what each answers. All but the last hold
      the engine's answers to Python's on every JS/TS source the tests write
      and on generated ones; no run asks for them until the last.
      1. *The types of a caller's variables* (`engine/js_ts/calls/`): the
@@ -1003,9 +1003,30 @@ it is next to merge, in a commit of its own on top.
           on. What a call does with the functions passed to it is part 4's.
           It keeps, for a change of its own, that an element of a parameter
           given another array is still read by the parameter's own type.
-     4. *Functions as values, JSX, the callable flow and the two
-        pre-passes*; then the preview takes its call rows from the engine,
-        and the four evaluations run on both engines.
+     4. *Whole files*, in three:
+        - 4a, all a file writes, in Python's order: which callers it has,
+          the functions and members with a name, the classes for what their
+          fields are set to and the file itself, which calls each owns, and
+          the REFERENCES to what a caller names without calling it, a
+          function it passes on, stores, returns or puts in a table, and a
+          component its JSX renders. `js_ts_file_edges` answers them.
+          *Worked when:* `test_js_ts_engine_files.py` finds no difference,
+          on 1, 2 and every thread, whatever the compiler answers, and
+          neither do 21 npm packages, eight of them also with the compiler
+          on. It changes Python once: the names a function can be
+          registered under are tried in one order, not in a set's, so every
+          run writes the edges to it in the same order. It keeps, for a change of its own, that a JSX tag
+          is looked up without its language, so a name of another language
+          can answer, and that its edge always says `exact`. The language
+          alone is not the fix: on ra-ui-materialui it gives 212 better
+          edges and loses about 980, where a component's default export is
+          wrapped and only its name leads to it.
+        - 4b, the callable flow, a function followed through the parameters
+          it is passed to and the calls that return it, with its finalize,
+          and the calls named in a string.
+        - 4c, the switch: the preview takes its call rows, the IMPORTS and
+          the unresolved references from the engine, and the four
+          evaluations run on both engines.
 8. **Incremental runs and the watcher.**
    - Adds: no read-back for JS/TS, the `reingest` entry, the callable-flow
      scan of JS/TS files on the engine, `both`'s incremental comparison for
@@ -1077,7 +1098,7 @@ path it runs has a Go port to generalise (section 8), and module
 resolution, the export tables and the type inference are new. Phase 3's
 steps 4 to 10 were developed stacked from 27 November and merged between
 10 and 12 December. By lines, phase 4's first family is about twice that
-work, with step 4 here in four pull requests and step 7 in seven.
+work, with step 4 here in four pull requests and step 7 in nine.
 
 Each step records, in a table appended here by its pull request, the
 Python lines it ports, the Rust lines it adds (code and tests apart), its
@@ -1137,7 +1158,7 @@ accident of Python's (an iteration order, a reused updater's state).
    way back is gone.
 5. **The way back's spelling** (above): three tokens, or a family token.
    *Recommendation:* three tokens.
-6. **Step 7's size.** Six pull requests (section 11): the first alone is
+6. **Step 7's size.** Nine pull requests (section 11): the first alone is
    about 4,200 lines of Rust.
 7. **The timing repositories.** zod v4.6.7 and nest v12.6.3 measure gate 7
    by hand in the pull requests, as `golang/tools` did for Go; neither is

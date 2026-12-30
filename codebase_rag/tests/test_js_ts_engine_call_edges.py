@@ -13,8 +13,9 @@ The engine writes the same of its own index and trees
 As `test_js_ts_engine_callees.py` does for what a call calls, these tests
 record what Python wrote for every call of every JS/TS file, then ask the
 engine for the same calls in the same order and hold its edges to Python's.
-What a call does with the functions passed to it is the next part's, and
-Python writes none of it here.
+The functions passed to the call are the last of its edges (part 4a); what
+follows one through parameters and returns is the next part's, and Python
+follows none here.
 """
 
 from __future__ import annotations
@@ -75,6 +76,7 @@ _GRAMMARS = {
     ".ts": cs.SupportedLanguage.TS,
     ".tsx": cs.SupportedLanguage.TSX,
     ".js": cs.SupportedLanguage.JS,
+    ".jsx": cs.SupportedLanguage.JS,
     ".mjs": cs.SupportedLanguage.JS,
 }
 _DECLARING = frozenset(
@@ -92,14 +94,11 @@ _DECLARING = frozenset(
     }
 )
 _CALLING = frozenset({"call_expression", "new_expression"})
+_RENDERING = frozenset({"jsx_opening_element", "jsx_self_closing_element"})
 _EXPRESSIONS = _CALLING | {"identifier", "member_expression", "this"}
-# What a call does with the functions passed to it (part 4).
-_PASSED_ON = (
-    "_ingest_argument_function_references",
-    "_ingest_inline_call_arg_references",
-    "_collect_callable_flow",
-    "_ingest_callable_param_calls",
-)
+# What follows a function passed to a call through parameters and returns
+# (part 4b).
+_FOLLOWED = ("_collect_callable_flow", "_ingest_callable_param_calls")
 
 
 def _placed(node: Node) -> tuple[int, int, str]:
@@ -196,7 +195,7 @@ class _Recorder(Recorder):
         patch.setattr(
             own, "_note_unresolved", lambda _, name: self.waiting.append(name)
         )
-        for name in _PASSED_ON:
+        for name in _FOLLOWED:
             patch.setattr(
                 CallProcessor, name, _but_for(own, getattr(CallProcessor, name))
             )
@@ -248,14 +247,15 @@ _SURE = {
 
 def _shown(call: JsTsCallEdges) -> str:
     """A CALLS by its target alone, a construction as `new`, a reference as
-    `&`; ` +` for one of several overloads, ` ~` for a guess."""
+    `&`; ` +` for one of several overloads, ` ~` for a guess. Python writes a
+    function passed in place twice, and it is shown once."""
     edges = [
         f"{_WRITTEN[cs.RelationshipType(edge.rel_type)]}"
         f"{edge.qualified_name.removeprefix(f'{PROJECT}.')}"
         f"{_SURE[cs.EdgeResolution(edge.properties[cs.KEY_RESOLUTION])]}"
         for edge in _ordered(call).edges
     ]
-    return ", ".join(edges) or "-"
+    return ", ".join(dict.fromkeys(edges)) or "-"
 
 
 def _ordered(edges: JsTsCallEdges) -> JsTsCallEdges:
@@ -365,12 +365,10 @@ CORNERS: dict[str, Corner] = {
         {
             "a.Shape.draw": (
                 "this.area(): a.Round.area, a.Shape.area, a.Square.area",
-                "this.name(): a.Round.name, a.Shape.name, a.Shape.name",
+                "this.name(): a.Round.name, a.Shape.name",
             ),
-            "a.Shape.name": ("this.draw(): a.Shape.draw, a.Shape.draw",),
-            "a.Shape.make": (
-                "this.name(): a.Shape.name@6, a.Shape.name@6, a.Square.name",
-            ),
+            "a.Shape.name": ("this.draw(): a.Shape.draw",),
+            "a.Shape.make": ("this.name(): a.Shape.name@6, a.Square.name",),
             "a.Round.name.f": ("this.area(): -",),
             "a.Other.area": (
                 "this.gone(): -",
@@ -471,7 +469,7 @@ CORNERS: dict[str, Corner] = {
             ),
             "two": (
                 "run(): -",
-                "list.push(function work() { work(); }): -",
+                "list.push(function work() { work(); }): &two.work@5",
             ),
             "two.work@5": ("work(): two.work@5",),
         },
@@ -567,7 +565,7 @@ CORNERS: dict[str, Corner] = {
             "a.first": (
                 "work(): a.first",
                 "(work)(): -",
-                "[1].map(() => work()): -",
+                "[1].map(() => work()): &a.first.anonymous_0_58",
                 "work(): a.first",
             ),
             "a.second": ("work(): -",),
@@ -695,9 +693,9 @@ CORNERS: dict[str, Corner] = {
                 "own.drop(): kit.Widget.drop",
                 "item.drop(): kit.Widget.drop",
                 "own.drop(): kit.Widget.drop ~",
-                "[1].map(item => item.drop()): -",
+                "[1].map(item => item.drop()): &a.h.anonymous_13_10",
                 "item.drop(): kit.Widget.drop ~",
-                "[1].map((item) => item.drop()): -",
+                "[1].map((item) => item.drop()): &a.h.anonymous_13_40",
                 "item.drop(): kit.Widget.drop ~",
                 "a.get(): kit.Box.get",
                 "this.kept.drop(): kit.Widget.drop ~",
@@ -757,11 +755,11 @@ CORNERS: dict[str, Corner] = {
                 "own[0].render(): kit.Widget.render",
                 'own["0"].render(): -',
                 "this.gone[0].render(): -",
-                "[1].map((own) => own[0].drop()): -",
+                "[1].map((own) => own[0].drop()): &a.Rack.render.anonymous_10_12",
                 "own[0].drop(): kit.Widget.drop ~",
                 "new Gadget(): new kit.Gadget",
                 "list[0].render(): kit.Gadget.render",
-                "[1].map((list) => list[0].render()): -",
+                "[1].map((list) => list[0].render()): &a.Rack.render.anonymous_12_12",
                 "list[0].render(): -",
                 "none[0].drop(): kit.Widget.drop ~",
                 "this.some[0].drop(): kit.Widget.drop ~",
@@ -824,22 +822,22 @@ CORNERS: dict[str, Corner] = {
                 'import("./m"): -',
                 "go(): m.run",
                 'import("./m"): -',
-                'import("./m").then((it) => it.run()): -',
+                'import("./m").then((it) => it.run()): &a.f.anonymous_3_21',
                 "it.run(): m.run",
                 'import("./m"): -',
-                'import("./m").then(({ Chart }) => new Chart()): -',
+                'import("./m").then(({ Chart }) => new Chart()): &a.f.anonymous_3_59',
                 "new Chart(): new m.Chart",
                 'import("pkg"): -',
                 "p.lone(): -",
                 "new m.Chart(): new m.Chart",
                 "new m.Chart().gone(): -",
-                "later(() => m.run()): -",
+                "later(() => m.run()): &a.f.anonymous_5_30",
                 "m.run(): m.run",
                 'import("./m"): -',
-                'import("./m").then(null, (it) => it.run()): -',
+                'import("./m").then(null, (it) => it.run()): &a.f.anonymous_6_27',
                 "it.run(): -",
                 'import("./m"): -',
-                'import("./m").catch((it) => it.run()): -',
+                'import("./m").catch((it) => it.run()): &a.f.anonymous_6_66',
                 "it.run(): -",
             ),
             "a.g": (
@@ -857,7 +855,7 @@ CORNERS: dict[str, Corner] = {
                 'import("./m"): -',
                 "held.lone(): -",
                 'import("./m"): -',
-                'import("./m").then(() => own.lone()): -',
+                'import("./m").then(() => own.lone()): &a.h.anonymous_11_39',
                 "own.lone(): -",
             ),
             "a.k": (
@@ -915,7 +913,7 @@ CORNERS: dict[str, Corner] = {
                 'parseInt("1"): a.parseInt',
                 'parseFloat("1"): -',
                 'JSON.parse("{}"): -',
-                "setTimeout(f): -",
+                "setTimeout(f): &a.f",
                 "gone.bind(this): -",
                 "gone(): -",
             ),
@@ -1160,17 +1158,27 @@ class _Places(NamedTuple):
     expressions: list[_Point]
 
 
+def _asked(node: Node) -> Node | None:
+    """The name a call goes by, or the one an element renders: the compiler is
+    asked about both alike."""
+    if node.type in _CALLING:
+        return _token(node)
+    tag = node.child_by_field_name("name") if node.type in _RENDERING else None
+    return None if tag is None else _token(tag)
+
+
 def _places(files: Mapping[str, str]) -> _Places:
     parsers, _queries = load_parsers()
     found = _Places([], [], [])
-    for path, text in files.items():
-        tree = parsers[_GRAMMARS[Path(path).suffix]].parse(text.encode())
-        for node, _ in _nodes(tree.root_node):
+    grammars = {path: _GRAMMARS.get(Path(path).suffix) for path in files}
+    for path, grammar in grammars.items():
+        if grammar is None:
+            continue
+        for node, _ in _nodes(parsers[grammar].parse(files[path].encode()).root_node):
             point = _point(path, node)
             if node.type in _DECLARING:
                 found.declared.append(point)
-            if node.type in _CALLING:
-                name = _token(node)
+            if (name := _asked(node)) is not None:
                 key = (*_point(path, name), (name.text or b"").decode())
                 found.calls.append(key)
             if node.type in _EXPRESSIONS:

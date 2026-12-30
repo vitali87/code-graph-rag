@@ -218,11 +218,7 @@ fn claimed_for<'t>(file: &File<'_, 't>, node: Node<'t>, candidate: &str) -> bool
 fn claim<'t>(file: &mut File<'_, 't>, node: Node<'t>, qualified_name: &str) {
     match file.locations.entry(span(node)) {
         Entry::Vacant(unclaimed) => {
-            unclaimed.insert(Location {
-                kind: Kind::Function,
-                qualified_name: qualified_name.to_owned(),
-                is_named: true,
-            });
+            unclaimed.insert(Location::named(Kind::Function, qualified_name));
         }
         Entry::Occupied(claimed) if claimed.get().qualified_name != qualified_name => {
             let first = claimed.get().qualified_name.clone();
