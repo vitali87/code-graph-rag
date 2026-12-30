@@ -1,0 +1,99 @@
+# cgr handoff index.txt 3
+definition	demo.a.apply.apply	{"label":"Function"}
+definition	demo.a.relay.relay	{"label":"Function"}
+definition	demo.a.start.show	{"label":"Function"}
+definition	demo.a.start.start	{"label":"Function"}
+definition	demo.b.panel.Panel	{"label":"Class"}
+definition	demo.b.panel.Panel.close	{"label":"Method"}
+definition	demo.b.panel.Panel.open	{"label":"Method"}
+definition	demo.b.view.View	{"label":"Function"}
+definition	demo.c.work.show	{"label":"Function"}
+definition	demo.c.work.work	{"label":"Function"}
+definition	demo.d.run.show	{"label":"Function"}
+definition	demo.d.run.work	{"label":"Function"}
+go_package	demo.d.run	{"clause":"d"}
+imports	demo.a.relay	{"apply":"demo.a.apply.apply"}
+imports	demo.a.start	{"Panel":"demo.b.panel.Panel","relay":"demo.a.relay.relay"}
+imports	demo.b.view	{"Panel":"demo.b.panel.Panel"}
+js_export	demo.a.apply	{"binding":"demo.a.apply.apply","kind":"local","name":"apply"}
+js_export	demo.a.relay	{"binding":"demo.a.relay.relay","kind":"local","name":"relay"}
+js_export	demo.a.start	{"binding":"demo.a.start.show","kind":"local","name":"show"}
+js_export	demo.a.start	{"binding":"demo.a.start.start","kind":"local","name":"start"}
+js_export	demo.b.panel	{"binding":"demo.b.panel.Panel","kind":"local","name":"Panel"}
+js_export	demo.b.view	{"binding":"demo.b.view.View","kind":"local","name":"View"}
+module	demo.a.apply	{"language":"typescript","path":"a/apply.ts"}
+module	demo.a.relay	{"language":"typescript","path":"a/relay.ts"}
+module	demo.a.start	{"language":"typescript","path":"a/start.ts"}
+module	demo.b.panel	{"language":"javascript","path":"b/panel.js"}
+module	demo.b.view	{"language":"javascript","path":"b/view.jsx"}
+module	demo.c.work	{"language":"python","path":"c/work.py"}
+module	demo.d.run	{"language":"go","path":"d/run.go"}
+simple_name	Panel	["demo.b.panel.Panel"]
+simple_name	View	["demo.b.view.View"]
+simple_name	apply	["demo.a.apply.apply"]
+simple_name	close	["demo.b.panel.Panel.close"]
+simple_name	open	["demo.b.panel.Panel.open"]
+simple_name	relay	["demo.a.relay.relay"]
+simple_name	show	["demo.a.start.show","demo.c.work.show","demo.d.run.show"]
+simple_name	start	["demo.a.start.start"]
+simple_name	work	["demo.c.work.work","demo.d.run.work"]
+E	CALLS	Function	"demo.a.apply.apply"	Function	"demo.a.start.show"	{"col":40,"end_col":44,"end_line":1,"line":1,"resolution":"exact","via_param":"fn"}
+E	CALLS	Function	"demo.a.relay.relay"	Function	"demo.a.apply.apply"	{"arg_count":1,"col":40,"end_col":49,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.start.start"	Function	"demo.a.relay.relay"	{"arg_count":1,"col":26,"end_col":37,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.start.start"	Method	"demo.b.panel.Panel.open"	{"arg_count":0,"col":51,"end_col":57,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.c.work.work"	Function	"demo.c.work.show"	{"arg_count":0,"col":11,"end_col":17,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.d.run.work"	Function	"demo.d.run.show"	{"arg_count":0,"col":14,"end_col":20,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Method	"demo.b.panel.Panel.open"	Method	"demo.b.panel.Panel.close"	{"arg_count":0,"col":35,"end_col":42,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	CALLS	Module	"demo.a.start"	Method	"demo.b.panel.Panel.close"	{"arg_count":1,"col":0,"end_col":17,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.apply"	{}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.relay"	{}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.start"	{}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.panel"	{}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.view"	{}
+E	CONTAINS_MODULE	Folder	"<root>/c"	Module	"demo.c.work"	{}
+E	CONTAINS_MODULE	Folder	"<root>/d"	Module	"demo.d.run"	{}
+E	DEFINES	Module	"demo.a.apply"	Function	"demo.a.apply.apply"	{}
+E	DEFINES	Module	"demo.a.relay"	Function	"demo.a.relay.relay"	{}
+E	DEFINES	Module	"demo.a.start"	Function	"demo.a.start.show"	{}
+E	DEFINES	Module	"demo.a.start"	Function	"demo.a.start.start"	{}
+E	DEFINES	Module	"demo.b.panel"	Class	"demo.b.panel.Panel"	{}
+E	DEFINES	Module	"demo.b.view"	Function	"demo.b.view.View"	{}
+E	DEFINES	Module	"demo.c.work"	Function	"demo.c.work.show"	{}
+E	DEFINES	Module	"demo.c.work"	Function	"demo.c.work.work"	{}
+E	DEFINES	Module	"demo.d.run"	Function	"demo.d.run.show"	{}
+E	DEFINES	Module	"demo.d.run"	Function	"demo.d.run.work"	{}
+E	DEFINES_CONSTANT	Module	"demo.b.view"	Constant	"demo.b.view.View"	{}
+E	DEFINES_METHOD	Class	"demo.b.panel.Panel"	Method	"demo.b.panel.Panel.close"	{}
+E	DEFINES_METHOD	Class	"demo.b.panel.Panel"	Method	"demo.b.panel.Panel.open"	{}
+E	HAS_PARAMETER	Function	"demo.a.apply.apply"	Parameter	"demo.a.apply.apply.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.relay.relay"	Parameter	"demo.a.relay.relay.0"	{"index":0}
+E	IMPORTS	Module	"demo.a.relay"	Module	"demo.a.apply"	{"alias":"apply","col":0,"end_col":32,"end_line":1,"imported_name":"apply","line":1}
+E	IMPORTS	Module	"demo.a.start"	Module	"demo.a.relay"	{"alias":"relay","col":0,"end_col":32,"end_line":1,"imported_name":"relay","line":1}
+E	IMPORTS	Module	"demo.a.start"	Module	"demo.b.panel"	{"alias":"Panel","col":0,"end_col":38,"end_line":2,"imported_name":"Panel","line":2}
+E	IMPORTS	Module	"demo.b.view"	Module	"demo.b.panel"	{"alias":"Panel","col":0,"end_col":35,"end_line":1,"imported_name":"Panel","line":1}
+E	INSTANTIATES	Function	"demo.a.start.start"	Class	"demo.b.panel.Panel"	{"arg_count":0,"col":39,"end_col":50,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.start.start"	Function	"demo.a.start.show"	{"col":32,"end_col":36,"end_line":4,"line":4,"resolution":"exact"}
+E	REFERENCES	Function	"demo.b.view.View"	Class	"demo.b.panel.Panel"	{"col":26,"end_col":50,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Function	"demo.b.view.View"	Function	"demo.b.view.View"	{"col":42,"end_col":46,"end_line":2,"line":2,"resolution":"exact"}
+N	Class	"demo.b.panel.Panel"	{"absolute_path":"<root>/b/panel.js","anchor_hash":"ah1:43d584c8ed3fc25b4c1fd4ff9e7338813789ff3f2b02bdb59ce7582afc1455e7","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Panel","path":"b/panel.js","start_col":7,"start_line":1}
+N	Constant	"demo.b.view.View"	{"absolute_path":"<root>/b/view.jsx","name":"View","path":"b/view.jsx","start_col":13,"start_line":2,"value":"() => <Panel onClose={View} />"}
+N	Function	"demo.a.apply.apply"	{"absolute_path":"<root>/a/apply.ts","anchor_hash":"ah1:d4408715c1a41ba8e624ab27be1d7acb6e6af325d9f24f98e6443af23c8a68f0","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"apply","name_start_col":16,"name_start_line":1,"param_types":["() => void"],"path":"a/apply.ts","positional_params":["fn"],"start_col":7,"start_line":1}
+N	Function	"demo.a.relay.relay"	{"absolute_path":"<root>/a/relay.ts","anchor_hash":"ah1:89fb1d160ee08b7ca8bd57f44d5b204b8882eed8aee9ff1db44b864083689ddf","ast_branch_fingerprints":["21368ffc9a95da5d"],"ast_fingerprint":"f714de4c590cb47c","ast_fingerprint_nodes":6,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"relay","name_start_col":16,"name_start_line":2,"param_types":["() => void"],"path":"a/relay.ts","positional_params":["fn"],"start_col":7,"start_line":2}
+N	Function	"demo.a.start.show"	{"absolute_path":"<root>/a/start.ts","anchor_hash":"ah1:accc16d7daefdc7547503b078d7b83e4a85d019b0bacdb6f50f0ff109f27c2e9","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"show","name_start_col":16,"name_start_line":3,"param_types":[],"path":"a/start.ts","positional_params":[],"start_col":7,"start_line":3}
+N	Function	"demo.a.start.start"	{"absolute_path":"<root>/a/start.ts","anchor_hash":"ah1:303dbf73de320ca9b93a1661e0c244b4e509ff8dad0eb4d5b1476bff0e502a88","ast_branch_fingerprints":["1dcda3d7c47ba628","21368ffc9a95da5d"],"ast_fingerprint":"c43088b4e53f71b6","ast_fingerprint_nodes":15,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"start","name_start_col":16,"name_start_line":4,"param_types":[],"path":"a/start.ts","positional_params":[],"start_col":7,"start_line":4}
+N	Function	"demo.b.view.View"	{"absolute_path":"<root>/b/view.jsx","anchor_hash":"ah1:37ea9ae5b20e95c93aed721561a824d7e12a5bdaa49abf62cfbfcde3817040e5","ast_branch_fingerprints":[],"ast_fingerprint":"add6c47cf211b8ee","ast_fingerprint_nodes":9,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"View","name_start_col":20,"name_start_line":2,"param_types":[],"path":"b/view.jsx","positional_params":[],"start_col":20,"start_line":2}
+N	Function	"demo.c.work.show"	{"absolute_path":"<root>/c/work.py","anchor_hash":"ah1:e01d2eeb49a85708b070daedc2c307ca91c707170c2bef36c58b5acf35816845","ast_branch_fingerprints":[],"ast_fingerprint":"809f6986684111cb","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"show","name_start_col":4,"name_start_line":1,"param_types":[],"path":"c/work.py","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.c.work.work"	{"absolute_path":"<root>/c/work.py","anchor_hash":"ah1:a798a6aa7ea5e3714a5766cf44547c83c83124a7437c3168850a4f428e07f9cb","ast_branch_fingerprints":["89539f29af8c74d9"],"ast_fingerprint":"e98c87bcea8444c2","ast_fingerprint_nodes":6,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"work","name_start_col":4,"name_start_line":5,"param_types":[],"path":"c/work.py","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.d.run.show"	{"absolute_path":"<root>/d/run.go","anchor_hash":"ah1:dcc9d13b1be26d2b872825b579f1e8b0daf34cec288c57caa073afa437e71e61","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":false,"modifiers":["func"],"name":"show","name_start_col":5,"name_start_line":3,"param_types":[],"path":"d/run.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.d.run.work"	{"absolute_path":"<root>/d/run.go","anchor_hash":"ah1:a2018b76390d06366571743b05afa52f8ee7e65a43e2ae57211128805013678a","ast_branch_fingerprints":["b9275f9464990985"],"ast_fingerprint":"d0d59cac2b82b638","ast_fingerprint_nodes":6,"decorators":[],"end_line":5,"is_exported":false,"modifiers":["func"],"name":"work","name_start_col":5,"name_start_line":5,"param_types":[],"path":"d/run.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.b.panel.Panel.close"	{"absolute_path":"<root>/b/panel.js","anchor_hash":"ah1:15ba8229f52701eb24e00926eaa8eb5541326cfe9623afbb88f20ba828dfed48","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"close","name_start_col":46,"name_start_line":1,"param_types":[],"path":"b/panel.js","positional_params":[],"start_col":46,"start_line":1}
+N	Method	"demo.b.panel.Panel.open"	{"absolute_path":"<root>/b/panel.js","anchor_hash":"ah1:8071ab2588152fec8964d78c7020ccf7830941f4eb4b3d904fb2d63e257aedae","ast_branch_fingerprints":["f86248fe66216cb3"],"ast_fingerprint":"7b9d35dab490af39","ast_fingerprint_nodes":7,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"open","name_start_col":21,"name_start_line":1,"param_types":[],"path":"b/panel.js","positional_params":[],"start_col":21,"start_line":1}
+N	Module	"demo.a.apply"	{"absolute_path":"<root>/a/apply.ts","flow_covered":true,"interface_fingerprint":"e366e0af2265c1520160991dada019207f58624cc2b64a2660d7c4ce9032b8a9","name":"apply.ts","path":"a/apply.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.a.relay"	{"absolute_path":"<root>/a/relay.ts","flow_covered":true,"interface_fingerprint":"e0580773ff27cdd7c84363a446ed464b66994c7aa05c7ceba2ca36f363ca9945","name":"relay.ts","path":"a/relay.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.a.start"	{"absolute_path":"<root>/a/start.ts","flow_covered":true,"interface_fingerprint":"04dd57153f5a2b4cfa0512ca3a80fb12b628040b725d8892497c2a38d6b51e3d","name":"start.ts","path":"a/start.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b.panel"	{"absolute_path":"<root>/b/panel.js","flow_covered":true,"interface_fingerprint":"b2141a478914d34a673ed4b06c1b38bb10366442a0a4cfb758b7591514898d31","name":"panel.js","path":"b/panel.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b.view"	{"absolute_path":"<root>/b/view.jsx","flow_covered":true,"interface_fingerprint":"ae0368a964f74aa92b9af69c18fb888d7fffeabeade1838491ff04f6093473dc","name":"view.jsx","path":"b/view.jsx","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.c.work"	{"absolute_path":"<root>/c/work.py","flow_covered":true,"interface_fingerprint":"d989eecf1f724698b5b7a93f0ec26d6e72ba62e43ab7e7fc158829529d9ff52f","name":"work.py","path":"c/work.py","unresolved_references":[]}
+N	Module	"demo.d.run"	{"absolute_path":"<root>/d/run.go","flow_covered":true,"go_package":"d","name":"run.go","path":"d/run.go","unresolved_references":[]}
+N	Parameter	"demo.a.apply.apply.0"	{"absolute_path":"<root>/a/apply.ts","has_default":false,"index":0,"is_variadic":false,"name":"fn","path":"a/apply.ts","start_col":22,"start_line":1,"type_name":"() => void"}
+N	Parameter	"demo.a.relay.relay.0"	{"absolute_path":"<root>/a/relay.ts","has_default":false,"index":0,"is_variadic":false,"name":"fn","path":"a/relay.ts","start_col":22,"start_line":2,"type_name":"() => void"}

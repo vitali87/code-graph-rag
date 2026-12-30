@@ -1,0 +1,150 @@
+# cgr handoff index.txt 3
+definition	demo.a.a.A	{"label":"Class"}
+definition	demo.a.a.f	{"label":"Function"}
+definition	demo.b.b.py.g	{"label":"Function"}
+definition	demo.b.b.ts.B	{"label":"Class"}
+definition	demo.b.b.ts.B.constructor	{"label":"Method"}
+definition	demo.b.b.ts.B.grow	{"label":"Method"}
+definition	demo.b.b.ts.Kind	{"label":"Enum"}
+definition	demo.b.b.ts.Shape	{"label":"Interface"}
+definition	demo.b.b.ts.make	{"label":"Function"}
+definition	demo.b.side.side	{"label":"Function"}
+definition	demo.c.c.js.Helper	{"label":"Class"}
+definition	demo.c.c.js.Helper.make	{"label":"Method"}
+definition	demo.c.c.js.helper	{"label":"Function"}
+definition	demo.c.c.py.helper	{"label":"Function"}
+imports	demo.a.a	{"B":"demo.b.b.py.B"}
+imports	demo.b.b.py	{"helper":"demo.b.c.helper"}
+imports	demo.b.b.ts	{"helper":"demo.c.c.js.helper"}
+imports	demo.c.c.js	{"area":"demo.b.b.ts.area"}
+js_commonjs_export	demo.b.side	{"binding":"demo.b.side.side"}
+js_export	demo.b.b.ts	{"binding":"demo.b.b.ts.B","kind":"local","name":"B"}
+js_export	demo.b.b.ts	{"binding":"demo.b.b.ts.Kind","kind":"local","name":"Kind"}
+js_export	demo.b.b.ts	{"binding":"demo.b.b.ts.Shape","kind":"local","name":"Shape"}
+js_export	demo.b.b.ts	{"binding":"demo.b.b.ts.make","kind":"local","name":"make"}
+js_export	demo.c.c.js	{"binding":"demo.c.c.js.Helper","kind":"local","name":"Helper"}
+js_export	demo.c.c.js	{"binding":"demo.c.c.js.helper","kind":"local","name":"helper"}
+module	demo.a.a	{"language":"python","path":"a/a.py"}
+module	demo.b.b.py	{"language":"python","path":"b/b.py"}
+module	demo.b.b.ts	{"language":"typescript","path":"b/b.ts"}
+module	demo.b.side	{"language":"javascript","path":"b/side.js"}
+module	demo.c.c.js	{"language":"javascript","path":"c/c.js"}
+module	demo.c.c.py	{"language":"python","path":"c/c.py"}
+simple_name	A	["demo.a.a.A"]
+simple_name	B	["demo.b.b.ts.B"]
+simple_name	Helper	["demo.c.c.js.Helper"]
+simple_name	Kind	["demo.b.b.ts.Kind"]
+simple_name	Shape	["demo.b.b.ts.Shape"]
+simple_name	constructor	["demo.b.b.ts.B.constructor"]
+simple_name	f	["demo.a.a.f"]
+simple_name	g	["demo.b.b.py.g"]
+simple_name	grow	["demo.b.b.ts.B.grow"]
+simple_name	helper	["demo.c.c.js.helper","demo.c.c.py.helper"]
+simple_name	make	["demo.b.b.ts.make","demo.c.c.js.Helper.make"]
+simple_name	side	["demo.b.side.side"]
+E	ACCEPTS	Function	"demo.a.a.f"	Class	"demo.b.b.ts.B"	{"col":9,"end_col":10,"end_line":4,"line":4}
+E	ACCEPTS	Method	"demo.b.b.ts.B.constructor"	Enum	"demo.b.b.ts.Kind"	{"col":27,"end_col":31,"end_line":7,"line":7}
+E	ACCEPTS	Method	"demo.b.b.ts.B.grow"	Interface	"demo.b.b.ts.Shape"	{"col":28,"end_col":33,"end_line":8,"line":8}
+E	CALLS	Method	"demo.b.b.ts.B.grow"	Function	"demo.c.c.js.helper"	{"arg_count":1,"col":49,"end_col":61,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.b.py"	{}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.b.ts"	{}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.side"	{}
+E	CONTAINS_MODULE	Folder	"<root>/c"	Module	"demo.c.c.js"	{}
+E	CONTAINS_MODULE	Folder	"<root>/c"	Module	"demo.c.c.py"	{}
+E	DEFINES	Module	"demo.a.a"	Class	"demo.a.a.A"	{}
+E	DEFINES	Module	"demo.a.a"	Function	"demo.a.a.f"	{}
+E	DEFINES	Module	"demo.b.b.py"	Function	"demo.b.b.py.g"	{}
+E	DEFINES	Module	"demo.b.b.ts"	Class	"demo.b.b.ts.B"	{}
+E	DEFINES	Module	"demo.b.b.ts"	Enum	"demo.b.b.ts.Kind"	{}
+E	DEFINES	Module	"demo.b.b.ts"	Function	"demo.b.b.ts.make"	{}
+E	DEFINES	Module	"demo.b.b.ts"	Interface	"demo.b.b.ts.Shape"	{}
+E	DEFINES	Module	"demo.b.side"	Function	"demo.b.side.side"	{}
+E	DEFINES	Module	"demo.c.c.js"	Class	"demo.c.c.js.Helper"	{}
+E	DEFINES	Module	"demo.c.c.js"	Function	"demo.c.c.js.helper"	{}
+E	DEFINES	Module	"demo.c.c.py"	Function	"demo.c.c.py.helper"	{}
+E	DEFINES_CONSTANT	Module	"demo.c.c.js"	Constant	"demo.c.c.js.area"	{}
+E	DEFINES_METHOD	Class	"demo.b.b.ts.B"	Method	"demo.b.b.ts.B.constructor"	{}
+E	DEFINES_METHOD	Class	"demo.b.b.ts.B"	Method	"demo.b.b.ts.B.grow"	{}
+E	DEFINES_METHOD	Class	"demo.c.c.js.Helper"	Method	"demo.c.c.js.Helper.make"	{}
+E	HAS_FIELD	Class	"demo.a.a.A"	Field	"demo.a.a.A.n"	{}
+E	HAS_FIELD	Class	"demo.b.b.ts.B"	Field	"demo.b.b.ts.B.area"	{}
+E	HAS_FIELD	Class	"demo.b.b.ts.B"	Field	"demo.b.b.ts.B.kind"	{}
+E	HAS_FIELD	Class	"demo.b.b.ts.B"	Field	"demo.b.b.ts.B.scale"	{}
+E	HAS_FIELD	Class	"demo.c.c.js.Helper"	Field	"demo.c.c.js.Helper.#n"	{}
+E	HAS_FIELD	Interface	"demo.b.b.ts.Shape"	Field	"demo.b.b.ts.Shape.area"	{}
+E	HAS_FIELD	Interface	"demo.b.b.ts.Shape"	Field	"demo.b.b.ts.Shape.kind"	{}
+E	HAS_PARAMETER	Function	"demo.a.a.f"	Parameter	"demo.a.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.a.f"	Parameter	"demo.a.a.f.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.b.b.py.g"	Parameter	"demo.b.b.py.g.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.b.b.ts.make"	Parameter	"demo.b.b.ts.make.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.b.side.side"	Parameter	"demo.b.side.side.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.b.side.side"	Parameter	"demo.b.side.side.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.c.c.js.helper"	Parameter	"demo.c.c.js.helper.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.c.c.js.helper"	Parameter	"demo.c.c.js.helper.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.c.c.py.helper"	Parameter	"demo.c.c.py.helper.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.b.b.ts.B.constructor"	Parameter	"demo.b.b.ts.B.constructor.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.b.b.ts.B.constructor"	Parameter	"demo.b.b.ts.B.constructor.1"	{"index":1}
+E	HAS_PARAMETER	Method	"demo.b.b.ts.B.grow"	Parameter	"demo.b.b.ts.B.grow.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.b.b.ts.B.grow"	Parameter	"demo.b.b.ts.B.grow.1"	{"index":1}
+E	HAS_PARAMETER	Method	"demo.c.c.js.Helper.make"	Parameter	"demo.c.c.js.Helper.make.0"	{"index":0}
+E	HAS_VARIANT	Enum	"demo.b.b.ts.Kind"	EnumVariant	"demo.b.b.ts.Kind.One"	{"index":0}
+E	HAS_VARIANT	Enum	"demo.b.b.ts.Kind"	EnumVariant	"demo.b.b.ts.Kind.Two"	{"index":1}
+E	IMPLEMENTS	Class	"demo.b.b.ts.B"	Interface	"demo.b.b.ts.Shape"	{"col":26,"end_col":31,"end_line":5,"line":5}
+E	IMPORTS	Module	"demo.a.a"	Module	"demo.b.b.py"	{"alias":"B","col":0,"end_col":17,"end_line":1,"imported_name":"B","line":1}
+E	IMPORTS	Module	"demo.b.b.ts"	Module	"demo.b.side"	{"col":0,"end_col":16,"end_line":2,"line":2}
+E	IMPORTS	Module	"demo.b.b.ts"	Module	"demo.c.c.js"	{"alias":"helper","col":0,"end_col":32,"end_line":1,"imported_name":"helper","line":1}
+E	IMPORTS	Module	"demo.c.c.js"	Module	"demo.b.b.ts"	{"alias":"area","col":0,"end_col":35,"end_line":1,"imported_name":"area","line":1}
+E	OF_TYPE	Field	"demo.b.b.ts.B.kind"	Enum	"demo.b.b.ts.Kind"	{}
+E	OF_TYPE	Field	"demo.b.b.ts.Shape.kind"	Enum	"demo.b.b.ts.Kind"	{}
+E	OF_TYPE	Parameter	"demo.a.a.f.0"	Class	"demo.b.b.ts.B"	{}
+E	OF_TYPE	Parameter	"demo.b.b.ts.B.constructor.0"	Enum	"demo.b.b.ts.Kind"	{}
+E	OF_TYPE	Parameter	"demo.b.b.ts.B.grow.1"	Interface	"demo.b.b.ts.Shape"	{}
+E	REFERENCES	Module	"demo.b.side"	Function	"demo.b.side.side"	{"col":17,"end_col":54,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.c.c.js"	Function	"demo.c.c.js.helper"	{"col":19,"end_col":25,"end_line":4,"line":4,"resolution":"exact"}
+E	RETURNS	Function	"demo.a.a.f"	Class	"demo.b.b.ts.B"	{"col":23,"end_col":24,"end_line":4,"line":4}
+E	RETURNS	Method	"demo.b.b.ts.B.grow"	Class	"demo.b.b.ts.B"	{"col":38,"end_col":39,"end_line":8,"line":8}
+N	Class	"demo.a.a.A"	{"absolute_path":"<root>/a/a.py","anchor_hash":"ah1:367d4afb2a65313a9ed626163379dfadec4a7d70afca9b54c143c9e7277f4366","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"A","non_method_members":["n"],"path":"a/a.py","start_col":0,"start_line":8}
+N	Class	"demo.b.b.ts.B"	{"absolute_path":"<root>/b/b.ts","anchor_hash":"ah1:a5b987523044dab2f619d6a4e3823a7a2d2ba1bd380e536725393a1ddc493c11","decorators":[],"end_line":9,"is_exported":true,"modifiers":["export","implements"],"name":"B","path":"b/b.ts","start_col":7,"start_line":5}
+N	Class	"demo.c.c.js.Helper"	{"absolute_path":"<root>/c/c.js","anchor_hash":"ah1:723a10ba3ae5781c9b9b1678674f4439afed44c1dad166d55c0b455305d8908d","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Helper","path":"c/c.js","start_col":0,"start_line":2}
+N	Constant	"demo.c.c.js.area"	{"absolute_path":"<root>/c/c.js","name":"area","path":"c/c.js","start_col":8,"start_line":1}
+N	Enum	"demo.b.b.ts.Kind"	{"absolute_path":"<root>/b/b.ts","anchor_hash":"ah1:e0c031289b7549505b116e2d88c1bbcaac53f160227a059e95d2e18f315f39de","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Kind","path":"b/b.ts","start_col":7,"start_line":3}
+N	EnumVariant	"demo.b.b.ts.Kind.One"	{"absolute_path":"<root>/b/b.ts","index":0,"name":"One","path":"b/b.ts","start_col":19,"start_line":3}
+N	EnumVariant	"demo.b.b.ts.Kind.Two"	{"absolute_path":"<root>/b/b.ts","index":1,"name":"Two","path":"b/b.ts","start_col":24,"start_line":3,"value":"2"}
+N	Field	"demo.a.a.A.n"	{"absolute_path":"<root>/a/a.py","is_static":true,"modifiers":[],"name":"n","path":"a/a.py","start_col":4,"start_line":9,"type_name":"int"}
+N	Field	"demo.b.b.ts.B.area"	{"absolute_path":"<root>/b/b.ts","is_static":false,"modifiers":[],"name":"area","path":"b/b.ts","start_col":2,"start_line":6}
+N	Field	"demo.b.b.ts.B.kind"	{"absolute_path":"<root>/b/b.ts","is_static":false,"modifiers":["public"],"name":"kind","path":"b/b.ts","start_col":21,"start_line":7,"type_name":"Kind"}
+N	Field	"demo.b.b.ts.B.scale"	{"absolute_path":"<root>/b/b.ts","is_static":false,"modifiers":["private"],"name":"scale","path":"b/b.ts","start_col":41,"start_line":7}
+N	Field	"demo.b.b.ts.Shape.area"	{"absolute_path":"<root>/b/b.ts","is_static":false,"modifiers":[],"name":"area","path":"b/b.ts","start_col":25,"start_line":4,"type_name":"number"}
+N	Field	"demo.b.b.ts.Shape.kind"	{"absolute_path":"<root>/b/b.ts","is_static":false,"modifiers":[],"name":"kind","path":"b/b.ts","start_col":39,"start_line":4,"type_name":"Kind"}
+N	Field	"demo.c.c.js.Helper.#n"	{"absolute_path":"<root>/c/c.js","is_static":false,"modifiers":[],"name":"#n","path":"c/c.js","start_col":15,"start_line":2}
+N	Function	"demo.a.a.f"	{"absolute_path":"<root>/a/a.py","anchor_hash":"ah1:c69877940430269b03460907afa37cd35188dc54d85fb9e762f6bf12d65034ab","ast_branch_fingerprints":[],"ast_fingerprint":"7d6099200e1c9903","ast_fingerprint_nodes":4,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"f","name_start_col":4,"name_start_line":4,"param_types":["B","int"],"path":"a/a.py","positional_params":["x","y"],"return_type":"B","start_col":0,"start_line":4}
+N	Function	"demo.b.b.py.g"	{"absolute_path":"<root>/b/b.py","anchor_hash":"ah1:69512c2a1c0d495666aa18f101b6055bc0d525d8edef8e31f07942d648d9aa27","ast_branch_fingerprints":[],"ast_fingerprint":"7d6099200e1c9903","ast_fingerprint_nodes":4,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"g","name_start_col":4,"name_start_line":4,"param_types":["int"],"path":"b/b.py","positional_params":["v"],"return_type":"int","start_col":0,"start_line":4}
+N	Function	"demo.b.b.ts.make"	{"absolute_path":"<root>/b/b.ts","anchor_hash":"ah1:2bb941d42e1e581ae3580c659901de3ea21c29f57efe4b61ca34626bfecb8fb5","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":10,"is_exported":true,"modifiers":["export"],"name":"make","name_start_col":16,"name_start_line":10,"param_types":["T","{ n: number }"],"path":"b/b.ts","positional_params":["t","{ n }"],"return_type":"T","start_col":7,"start_line":10}
+N	Function	"demo.b.side.side"	{"absolute_path":"<root>/b/side.js","anchor_hash":"ah1:a727aa1eed6cfc7eb1dc5d0f80ed3fa3607bf055b71a908da628ce8b63a3b6c7","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"side","name_start_col":26,"name_start_line":1,"param_types":["",""],"path":"b/side.js","positional_params":["a","b?"],"start_col":17,"start_line":1}
+N	Function	"demo.c.c.js.helper"	{"absolute_path":"<root>/c/c.js","anchor_hash":"ah1:95a77b9d8c07a8dd450d3289f060cc7a3b279ec4998accbac0728b0c06290541","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"helper","name_start_col":9,"name_start_line":3,"param_types":["",""],"path":"c/c.js","positional_params":["shape","...more"],"start_col":0,"start_line":3}
+N	Function	"demo.c.c.py.helper"	{"absolute_path":"<root>/c/c.py","anchor_hash":"ah1:56b1fdfffe14b69313bf9054445befa78b3560c09e3db00ac017fe7311235cb4","ast_branch_fingerprints":[],"ast_fingerprint":"7d6099200e1c9903","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"helper","name_start_col":4,"name_start_line":1,"param_types":["str"],"path":"c/c.py","positional_params":["a"],"return_type":"str","start_col":0,"start_line":1}
+N	Interface	"demo.b.b.ts.Shape"	{"absolute_path":"<root>/b/b.ts","anchor_hash":"ah1:760e0e476e98e4ab618d240e5dd1ffb449f10d95ac0e8564d55ce5305e27aa86","decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"Shape","path":"b/b.ts","start_col":7,"start_line":4}
+N	Method	"demo.b.b.ts.B.constructor"	{"absolute_path":"<root>/b/b.ts","anchor_hash":"ah1:81a4628cb2494026dbd3d1a744f666f2efabff13bd8bcc8e0a8514d58a98e6a8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["public","private"],"name":"constructor","name_start_col":2,"name_start_line":7,"param_types":["Kind",""],"path":"b/b.ts","positional_params":["kind","scale?"],"start_col":2,"start_line":7}
+N	Method	"demo.b.b.ts.B.grow"	{"absolute_path":"<root>/b/b.ts","anchor_hash":"ah1:a08777ac2bf31824043f3bac4e8a1f5b2aa944266fed0df2f5cade9808ab73a9","ast_branch_fingerprints":["87985178b0ba6d26"],"ast_fingerprint":"704bb71e0b4634c3","ast_fingerprint_nodes":7,"decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"grow","name_start_col":2,"name_start_line":8,"param_types":["number","Shape[]"],"path":"b/b.ts","positional_params":["by","...rest"],"return_type":"B","start_col":2,"start_line":8}
+N	Method	"demo.c.c.js.Helper.make"	{"absolute_path":"<root>/c/c.js","anchor_hash":"ah1:a0f76f423c2b8939b6a03fe45f52fdecc1eb2a585c500bd493b7d5ed4c800186","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["static"],"name":"make","name_start_col":30,"name_start_line":2,"param_types":[""],"path":"c/c.js","positional_params":["x"],"start_col":23,"start_line":2}
+N	Module	"demo.a.a"	{"absolute_path":"<root>/a/a.py","flow_covered":true,"interface_fingerprint":"2397a11ba8e895513ec2dce0f216974f92d7b97bb0d16f7d79783cbdabef44c2","name":"a.py","path":"a/a.py","unresolved_references":[]}
+N	Module	"demo.b.b.py"	{"absolute_path":"<root>/b/b.py","flow_covered":true,"interface_fingerprint":"3deae5a7d84193a7d1a4d2f41242f74eca9c12215f8779ad6b9cb539167cea9f","name":"b.py","path":"b/b.py","unresolved_references":["demo.b.c","demo.b.c.helper"]}
+N	Module	"demo.b.b.ts"	{"absolute_path":"<root>/b/b.ts","flow_covered":true,"interface_fingerprint":"9737cb85519d26da03764fa81b392bae32b5d985b7910b10399aec8001bf5db2","name":"b.ts","path":"b/b.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b.side"	{"absolute_path":"<root>/b/side.js","flow_covered":true,"interface_fingerprint":"f66d91836beea335eda2c5311d76eb7be839516f7227f25c7cca3ad8ecd09674","name":"side.js","path":"b/side.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.c.c.js"	{"absolute_path":"<root>/c/c.js","flow_covered":true,"interface_fingerprint":"e50a15efe6cb2b86f2c4ab5034d3efd3b75f2a7ab4e689d157c00637fe218363","name":"c.js","path":"c/c.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.c.c.py"	{"absolute_path":"<root>/c/c.py","flow_covered":true,"interface_fingerprint":"e639ad8c0080a1f6eeacb178a9fa4b8d117584ab0ccb0a2de0eb497590e99d54","name":"c.py","path":"c/c.py","unresolved_references":[]}
+N	Parameter	"demo.a.a.f.0"	{"absolute_path":"<root>/a/a.py","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"a/a.py","start_col":6,"start_line":4,"type_name":"B"}
+N	Parameter	"demo.a.a.f.1"	{"absolute_path":"<root>/a/a.py","has_default":false,"index":1,"is_variadic":false,"name":"y","path":"a/a.py","start_col":12,"start_line":4,"type_name":"int"}
+N	Parameter	"demo.b.b.py.g.0"	{"absolute_path":"<root>/b/b.py","has_default":false,"index":0,"is_variadic":false,"name":"v","path":"b/b.py","start_col":6,"start_line":4,"type_name":"int"}
+N	Parameter	"demo.b.b.ts.B.constructor.0"	{"absolute_path":"<root>/b/b.ts","has_default":false,"index":0,"is_variadic":false,"name":"kind","path":"b/b.ts","start_col":21,"start_line":7,"type_name":"Kind"}
+N	Parameter	"demo.b.b.ts.B.constructor.1"	{"absolute_path":"<root>/b/b.ts","has_default":true,"index":1,"is_variadic":false,"name":"scale","path":"b/b.ts","start_col":41,"start_line":7}
+N	Parameter	"demo.b.b.ts.B.grow.0"	{"absolute_path":"<root>/b/b.ts","has_default":false,"index":0,"is_variadic":false,"name":"by","path":"b/b.ts","start_col":7,"start_line":8,"type_name":"number"}
+N	Parameter	"demo.b.b.ts.B.grow.1"	{"absolute_path":"<root>/b/b.ts","has_default":false,"index":1,"is_variadic":true,"name":"rest","path":"b/b.ts","start_col":22,"start_line":8,"type_name":"Shape[]"}
+N	Parameter	"demo.b.b.ts.make.0"	{"absolute_path":"<root>/b/b.ts","has_default":false,"index":0,"is_variadic":false,"name":"t","path":"b/b.ts","start_col":38,"start_line":10,"type_name":"T"}
+N	Parameter	"demo.b.side.side.0"	{"absolute_path":"<root>/b/side.js","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"b/side.js","start_col":31,"start_line":1}
+N	Parameter	"demo.b.side.side.1"	{"absolute_path":"<root>/b/side.js","has_default":true,"index":1,"is_variadic":false,"name":"b","path":"b/side.js","start_col":34,"start_line":1}
+N	Parameter	"demo.c.c.js.Helper.make.0"	{"absolute_path":"<root>/c/c.js","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"c/c.js","start_col":35,"start_line":2}
+N	Parameter	"demo.c.c.js.helper.0"	{"absolute_path":"<root>/c/c.js","has_default":false,"index":0,"is_variadic":false,"name":"shape","path":"c/c.js","start_col":16,"start_line":3}
+N	Parameter	"demo.c.c.js.helper.1"	{"absolute_path":"<root>/c/c.js","has_default":false,"index":1,"is_variadic":true,"name":"more","path":"c/c.js","start_col":26,"start_line":3}
+N	Parameter	"demo.c.c.py.helper.0"	{"absolute_path":"<root>/c/c.py","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"c/c.py","start_col":11,"start_line":1,"type_name":"str"}

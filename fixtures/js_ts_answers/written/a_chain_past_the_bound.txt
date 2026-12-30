@@ -1,0 +1,83 @@
+# cgr handoff index.txt 3
+definition	demo.a.Kit	{"label":"Class"}
+definition	demo.a.Kit.go	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	Kit	["demo.a.Kit"]
+simple_name	f	["demo.a.f"]
+simple_name	go	["demo.a.Kit.go"]
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":103,"end_col":107,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":108,"end_col":112,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":113,"end_col":117,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":118,"end_col":122,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":123,"end_col":127,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":128,"end_col":132,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":133,"end_col":137,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":138,"end_col":142,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":143,"end_col":147,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":148,"end_col":152,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":153,"end_col":157,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":158,"end_col":162,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":163,"end_col":167,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":168,"end_col":172,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":173,"end_col":177,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":178,"end_col":182,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":183,"end_col":187,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":188,"end_col":192,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":193,"end_col":197,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":198,"end_col":202,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":203,"end_col":207,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":208,"end_col":212,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":213,"end_col":217,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":218,"end_col":222,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":223,"end_col":227,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":228,"end_col":232,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":233,"end_col":237,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":238,"end_col":242,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":243,"end_col":247,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":248,"end_col":252,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":253,"end_col":257,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":258,"end_col":262,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":263,"end_col":267,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":268,"end_col":272,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":273,"end_col":277,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":278,"end_col":282,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":28,"end_col":32,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":283,"end_col":287,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":288,"end_col":292,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":293,"end_col":297,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":298,"end_col":302,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":303,"end_col":307,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":308,"end_col":312,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":313,"end_col":317,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":318,"end_col":322,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":323,"end_col":327,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":328,"end_col":332,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":33,"end_col":37,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":333,"end_col":337,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":338,"end_col":342,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":343,"end_col":347,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":38,"end_col":42,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":43,"end_col":47,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":48,"end_col":52,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":53,"end_col":57,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":58,"end_col":62,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":63,"end_col":67,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":68,"end_col":72,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":73,"end_col":77,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":78,"end_col":82,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":83,"end_col":87,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":88,"end_col":92,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":93,"end_col":97,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":98,"end_col":102,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Kit"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES_METHOD	Class	"demo.a.Kit"	Method	"demo.a.Kit.go"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Kit"	{"arg_count":0,"col":18,"end_col":27,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+N	Class	"demo.a.Kit"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:5ac9de3be740acf2b39daaee0087222dbfbe47a1ffdf0963259c6b9c7a0c7f13","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Kit","path":"a.js","start_col":0,"start_line":1}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:c116236f65f8bfe2caca304094bde1bc1cc5aa271596e34f392d6118997f2df2","ast_branch_fingerprints":["06278d009d933f32"],"ast_fingerprint":"a00c5885606287af","ast_fingerprint_nodes":298,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"a.js","positional_params":["kit"],"start_col":0,"start_line":2}
+N	Method	"demo.a.Kit.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:1eeb2557150439d0d5bf21d94d95658c88104c00163a3ab3a65b165c1fb38916","ast_branch_fingerprints":[],"ast_fingerprint":"0a5a8b1cd10c7060","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":12,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":12,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"3c53be78daafefc2c849f77d2255b5d611026504815204170f2b3b6b21f3aa94","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"kit","path":"a.js","start_col":11,"start_line":2}

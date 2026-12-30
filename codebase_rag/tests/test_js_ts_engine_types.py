@@ -39,6 +39,7 @@ from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.frontends.protocol import SemanticFacts
 from codebase_rag.tests.js_ts_calls_harness import (
     PROJECT,
+    Compiled,
     Indexed,
     Recorder,
     damaged,
@@ -565,6 +566,16 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> Typed:
     return Typed(written_repo(root / "repo", TYPES_LIBRARY | files), root)
 
 
+# The source alone tells nothing of what `k()` hands back; the compiler does.
+TOLD = Compiled(
+    {"a.ts": _CLASSES + "function f(k) {\n  const a = k();\n  a.x();\n}\n"},
+    lambda: SemanticFacts(
+        checked_files=frozenset({"a.ts"}),
+        expression_types={("a.ts", 4, 12): _declared(_Point("a.ts", 1, 0))},
+    ),
+)
+
+
 class TestTheEngineIsAsked:
     def test_on_one_thread_two_and_every_core(self, generated: Typed) -> None:
         def on(threads: int) -> dict[str, list[JsTsLocalTypes | None]]:
@@ -614,16 +625,10 @@ class TestTheEngineIsAsked:
     def test_the_compilers_class_of_an_expression_comes_first(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The source alone tells nothing of what `k()` hands back.
-        source = _CLASSES + "function f(k) {\n  const a = k();\n  a.x();\n}\n"
-        kind = _declared(_Point("a.ts", 1, 0))
-        facts = SemanticFacts(
-            checked_files=frozenset({"a.ts"}),
-            expression_types={("a.ts", 4, 12): kind},
-        )
-        _answering(monkeypatch, facts)
+        files, facts = TOLD
+        _answering(monkeypatch, facts())
 
-        read = Typed(written_repo(tmp_path / "repo", {"a.ts": source}), tmp_path)
+        read = Typed(written_repo(tmp_path / "repo", files), tmp_path)
 
         assert read.python.expression_types == {("a.ts", 4, 12): _LID}
         assert read.of(f"{PROJECT}.a.f")[0] == {"a": _LID}
