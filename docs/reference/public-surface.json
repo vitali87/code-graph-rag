@@ -7212,6 +7212,22 @@
       "needs_extra": null
     },
     {
+      "name": "indexing_status",
+      "input_schema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
       "name": "inline",
       "input_schema": {
         "properties": {

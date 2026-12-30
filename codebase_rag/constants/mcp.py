@@ -10,6 +10,7 @@ class MCPToolName(StrEnum):
     WIPE_DATABASE = "wipe_database"
     INDEX_REPOSITORY = "index_repository"
     UPDATE_REPOSITORY = "update_repository"
+    INDEXING_STATUS = "indexing_status"
     REINGEST = "reingest"
     # Deterministic graph queries (issue #1523): fixed Cypher, no LLM.
     RESOLVE = "resolve"
@@ -146,6 +147,7 @@ MCP_SERVICE_SCOPED_TOOLS = frozenset(
 MCP_READ_ONLY_TOOLS = frozenset(
     {
         MCPToolName.LIST_PROJECTS,
+        MCPToolName.INDEXING_STATUS,
         *MCP_SERVICE_SCOPED_TOOLS,
         MCPToolName.GET_CODE_SNIPPET,
         MCPToolName.READ_FILE,

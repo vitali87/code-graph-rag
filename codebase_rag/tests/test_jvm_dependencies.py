@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from math import inf
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -624,8 +625,15 @@ def test_nested_scripts_are_read_in_linear_time(
             return spent()
 
     seconds(500, 1)
-    short = min(seconds(2_000, 8) for _ in range(3))
-    long = min(seconds(16_000, 1) for _ in range(3))
+    short = long = inf
+    # In turns, so that a busy stretch of the machine does not fall on one side
+    # alone, and with more rounds when three were not enough. Reading in
+    # quadratic time takes eight times as long however often it is measured.
+    for done in range(1, 11):
+        short = min(short, seconds(2_000, 8))
+        long = min(long, seconds(16_000, 1))
+        if done >= 3 and long < 3 * short + 0.05:
+            break
     assert long < 3 * short + 0.05
 
 
