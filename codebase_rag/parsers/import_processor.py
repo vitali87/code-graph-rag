@@ -111,11 +111,12 @@ from .lua_frontend.bindings import LuaBindings
 from .module_names import build_module_qn_map
 from .php.namespaces import declared_namespace
 from .php.symbols import PhpFunctions
+from .python_layout import PythonLayout, read_python_layout
 from .python_runtime_exports import (
     PythonRuntimeExports,
     eval_python_runtime_exports,
 )
-from .python_source_roots import discover_python_source_roots, resolve_via_source_roots
+from .python_source_roots import resolve_via_source_roots
 from .rs import cargo_semver
 from .rs import utils as rs_utils
 from .rs.item_macros import macro_wrapped_uses
@@ -3034,8 +3035,7 @@ class ImportProcessor:
         "_java_source_root_prefix_cached",
         "_java_module_prefixes",
         "java_generated_roots",
-        "_project_named_package",
-        "_repo_is_package",
+        "_python_layout",
         "_map_py_source_root",
         "go_module_paths",
         "_map_js_workspace_import",
@@ -3374,21 +3374,16 @@ class ImportProcessor:
             function_registry, repo_path, project_name
         )
 
-        repo_is_package = (repo_path / cs.INIT_PY).is_file()
-        self._repo_is_package = repo_is_package
-
-        # True for `proj/proj` layouts where absolute `proj.x` needs the project prefix twice.
-        # `os.path.isdir` tolerates ENAMETOOLONG when project_name > 255 bytes (#3687).
-        self._project_named_package = not repo_is_package and os.path.isdir(
-            repo_path / project_name
-        )
-
-        # Python nested source roots (src-layout, monorepos, pyproject package-dir remaps).
-        py_source_roots = discover_python_source_roots(repo_path)
+        # Read by the first Python import that asks, and again by the first one
+        # after `reset_python_layout`: the watcher and the MCP server hold one
+        # updater across runs, and a package may come or go between two.
+        self._python_layout: PythonLayout | None = None
 
         @lru_cache(maxsize=4096)
         def _map_py_source_root_cached(module_name: str) -> str | None:
-            return resolve_via_source_roots(repo_path, py_source_roots, module_name)
+            return resolve_via_source_roots(
+                repo_path, self.python_layout.roots, module_name
+            )
 
         self._map_py_source_root = _map_py_source_root_cached
 
@@ -3420,7 +3415,7 @@ class ImportProcessor:
 
         @lru_cache(maxsize=4096)
         def _is_local_module_cached(module_name: str) -> bool:
-            if repo_is_package:
+            if self.python_layout.package:
                 return module_name == project_name
             # Include `.pyi` stubs alongside `.py` (#2445).
             return (repo_path / module_name).is_dir() or any(
@@ -6054,7 +6049,7 @@ class ImportProcessor:
         if module_name == self.project_name or module_name.startswith(
             self.project_name + cs.SEPARATOR_DOT
         ):
-            if self._project_named_package:
+            if self.python_layout.named:
                 return f"{self.project_name}{cs.SEPARATOR_DOT}{module_name}"
             return self._project_named_source(module_name) or module_name
         if self._is_local_module(top_level):
@@ -6070,7 +6065,7 @@ class ImportProcessor:
         clone's folder. A name that only the clone's folder has keeps that one.
         """
         if (
-            self._repo_is_package
+            self.python_layout.package
             or (mapped := self._map_py_source_root(module_name)) is None
         ):
             return None
@@ -9325,6 +9320,18 @@ class ImportProcessor:
         self._js_workspace_manifests = {}
         self._js_workspace_unread = frozenset()
         self.reset_js_path_caches()
+
+    @property
+    def python_layout(self) -> PythonLayout:
+        if self._python_layout is None:
+            self._python_layout = read_python_layout(self.repo_path, self.project_name)
+        return self._python_layout
+
+    def reset_python_layout(self) -> None:
+        # The two lookups answer by files on disk besides the layout.
+        self._python_layout = None
+        self._is_local_module_cached.cache_clear()
+        self._map_py_source_root.cache_clear()
 
     def reset_js_path_caches(self) -> None:
         # Same contract as reset_rust_path_caches: the workspace lookup

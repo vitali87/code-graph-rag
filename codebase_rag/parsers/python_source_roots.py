@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from loguru import logger
@@ -398,7 +399,7 @@ def discover_python_source_roots(repo_path: Path) -> dict[str, list[tuple[str, s
 
 
 def _matching_roots(
-    candidates: list[tuple[str, str]], module_name: str
+    candidates: Sequence[tuple[str, str]], module_name: str
 ) -> list[tuple[str, str]]:
     """(rest, dotted_dir) for every candidate whose prefix covers `module_name`.
 
@@ -431,7 +432,9 @@ def _exists_on_disk(repo_path: Path, dotted_dir: str, rest: str) -> bool:
 
 
 def resolve_via_source_roots(
-    repo_path: Path, roots: dict[str, list[tuple[str, str]]], module_name: str
+    repo_path: Path,
+    roots: Mapping[str, Sequence[tuple[str, str]]],
+    module_name: str,
 ) -> str | None:
     # Translate an absolute import name (`pkg.impls`) whose top-level package lives
     # under a nested source root into the path-based dotted QN cgr registers nodes
@@ -440,7 +443,7 @@ def resolve_via_source_roots(
     # Among matching roots, the one that contains the imported submodule on disk
     # wins; with no on-disk confirmation, a sole match is trusted.
     top_level = module_name.split(cs.SEPARATOR_DOT, maxsplit=1)[0]
-    matches = _matching_roots(roots.get(top_level, []), module_name)
+    matches = _matching_roots(roots.get(top_level, ()), module_name)
     for rest, dotted_dir in matches:
         if _exists_on_disk(repo_path, dotted_dir, rest):
             return _dotted_module_path(dotted_dir, rest)

@@ -282,6 +282,10 @@ EMBEDDINGS_STORE_PROJECT_TEMPLATE = ".cgr-embeddings-store-{digest}"
 # that live under graph-excluded directories, so edits to them trigger a JS/TS
 # refresh without indexing the excluded config itself.
 JS_CONFIG_STATE_FILENAME = ".cgr-js-config-hashes.json"
+# How a project's Python imports were resolved when its graph was written: the
+# source roots and top-level names (`python_layout.py`), one file per project,
+# since the project's name takes part. Likewise never written into the tree.
+PYTHON_LAYOUT_PROJECT_TEMPLATE = ".cgr-python-layout-{digest}.json"
 # The runtime observations a sync took off the graph and has not put back yet,
 # one file per project for the same reason; likewise never written into the
 # tree. They have no other copy, so one found here is from a sync that was

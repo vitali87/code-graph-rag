@@ -58,6 +58,7 @@ DEP_FILE_GOMOD = "go.mod"
 GO_PACKAGE_MAIN = "main"
 GO_MOD_COMMENT_PREFIX = "//"
 DEP_FILE_PUBSPEC = "pubspec.yaml"
+DEP_FILE_PYPROJECT = "pyproject.toml"
 
 # pubspec.yaml dependency blocks; a `name: spec` under one of these top-level
 # keys is a package, while a nested block (`flutter:\n    sdk: flutter`) has no
