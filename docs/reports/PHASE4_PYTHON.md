@@ -1500,6 +1500,8 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      - the same bytes at another path under another seed.
    - Worked when: the hand-off check passes on itsdangerous, attrs and
      cJSON, and the reference graphs are unchanged.
+   - Done in #4428. Go's recorded answers leave out the file's header, so
+     the next version of the format does not touch them.
 3. **What Python adds to the shared engine**, after JS/TS's step 3 has
    moved reading, the fold, the properties, the rows and the call
    skeleton out of Go's engine.
