@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from enum import IntEnum
+from functools import lru_cache
 from typing import NamedTuple, Protocol
 
 from ... import constants as cs
@@ -700,6 +701,7 @@ def _strip_array_rank_suffix(text: str, end: int) -> tuple[int, str] | None:
     return None
 
 
+@lru_cache(maxsize=cs.CSHARP_TYPE_TEXT_CACHE_SIZE)
 def type_shape(written: str) -> tuple[str, str]:
     """`List<T>[ ]?` -> ("List<T>", "[]?"): a type and the shape built on it
     after its name (array ranks, nullable and pointer marks), spaced alike
@@ -833,6 +835,7 @@ def parameter_types(signature: str) -> list[str]:
     return types
 
 
+@lru_cache(maxsize=cs.CSHARP_TYPE_TEXT_CACHE_SIZE)
 def type_arguments(type_text: str) -> tuple[str, ...]:
     """The top-level type arguments of a type's last segment:
     `Map<K, List<V>>` -> ("K", "List<V>"), `Ctx` -> (); a tuple's
@@ -1323,6 +1326,7 @@ def _qualified_apart(argument_name: str, parameter: str) -> bool:
     return longer[-len(shorter) :] != shorter
 
 
+@lru_cache(maxsize=cs.CSHARP_TYPE_TEXT_CACHE_SIZE)
 def same_type(given: str, wanted: str) -> bool:
     """Whether two written types name one type: `Target<int>` twice,
     `Lib.Person` and `Person`, or `System.Int32` and `int` (PR 2814 review);
