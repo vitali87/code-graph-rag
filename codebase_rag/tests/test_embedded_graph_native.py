@@ -28,6 +28,7 @@ from codebase_rag.constants import (
     EG_RUST_MODULE,
     EG_RUST_READER,
     EG_SQL_SEED_GRAPH_VERSION,
+    EG_WAL_INDEX_SUFFIX,
     MERGE_KEY_PROPS_BY_REL,
     NODE_UNIQUE_CONSTRAINTS,
     EgDecode,
@@ -860,6 +861,10 @@ class TestIngest:
 
 
 @needs_rust
+def _opened(graph: native.NativeGraph) -> bool:
+    return graph._file.reader is not None or graph._file.writer is not None
+
+
 class TestHandles:
     def test_they_close_after_the_files_last_engine_connection(
         self, tmp_path: Path
@@ -898,6 +903,40 @@ class TestHandles:
         conn.close()
         assert open_at_release == [True]
         assert conn.native.lock.acquire(blocking=False)
+
+    @pytest.mark.parametrize("opener", ["write", "procedure", "walk"])
+    def test_opening_them_leaves_the_engine_its_whole_wal_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opener: str
+    ) -> None:
+        # The extension's SQLite cut the index beneath the parts Python's copy
+        # had mapped, and the second large write here ended the process with a
+        # bus error.
+        monkeypatch.setattr(native, "WALKS", opener == "walk")
+        path = tmp_path / "g.sqlite"
+        index = path.with_name(f"{path.name}{EG_WAL_INDEX_SUFFIX}")
+        # A page or so to a node, and the index's first 32 KiB lists 4,062.
+        fill = f"UNWIND range(1, 6000) AS i CREATE (:T {{x: '{'x' * 3000}'}})"
+        with EmbeddedConnection(str(path)) as conn:
+            assert conn.native is not None
+            conn.run(fill)
+            # That commit's checkpoint emptied the log, so this one starts it
+            # again: it is short from here, and the index still long.
+            conn.run("CREATE (:Module {qualified_name: 'a'})-[:R]->(:Module)")
+            whole = index.stat().st_size
+            assert whole > 32 * 1024
+
+            if opener == "write":
+                rows: list[NodeBatchRow] = [{"id": "b", "props": {}}]
+                assert conn.native.merge_nodes("Module", "qualified_name", rows)
+            elif opener == "procedure":
+                conn.run("CALL pagerank.get() YIELD node RETURN count(node) AS c")
+            else:
+                conn.run("MATCH (:Module)-[:R*1..2]->(b) RETURN id(b) AS id")
+            assert _opened(conn.native)
+            assert index.stat().st_size == whole
+
+            conn.run(fill)
+            assert conn.run("MATCH (n:T) RETURN count(n) AS c").rows == [(12000,)]
 
     def test_an_in_memory_graph_has_none(self) -> None:
         with EmbeddedConnection(":memory:") as conn:
