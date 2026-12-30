@@ -1417,14 +1417,14 @@ impl Project {
     /// What the module `proj.a` writes: each caller with the ends of its
     /// edges, in the order the file writes them.
     fn file_rows(&self) -> Vec<String> {
-        let mut found = Engine::new(1).unwrap().js_ts_file_edges(
+        let (mut files, _) = Engine::new(1).unwrap().js_ts_file_edges(
             &self.linked,
             &Facts::default(),
             &["proj.a".to_owned()],
         );
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let mut callers: Vec<(String, Vec<String>)> = Vec::new();
-        for row in found.remove(0).rows {
+        for row in files.remove(0).rows {
             let start = short(&row.start.1);
             let end = format!("{}{}", mark(row.rel_type), short(&row.end.1));
             match callers.last_mut().filter(|(caller, _)| *caller == start) {
@@ -1549,5 +1549,136 @@ fn a_file_of_deep_and_of_wide_values_is_walked_in_time() {
     let elapsed = started.elapsed();
     let defaults = format!("a.f:{}", " &a.run".repeat(WIDE));
     assert!(rows.contains(&defaults));
+    assert!(elapsed < BUDGET, "{elapsed:?}");
+}
+
+/// What the functions of a run's files run through a parameter or a factory,
+/// sorted: `caller@line target`, the line left out where it is not known.
+fn followed(name: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let project = Project::new(name, files);
+    let modules: Vec<String> = files
+        .iter()
+        .map(|(path, _)| format!("proj.{}", path.split('.').next().unwrap()))
+        .collect();
+    let (_, rows) =
+        Engine::new(1)
+            .unwrap()
+            .js_ts_file_edges(&project.linked, &Facts::default(), &modules);
+    let short = |name: &str| name.trim_start_matches("proj.").to_owned();
+    let shown = rows.into_iter().map(|row| {
+        let line = row.properties.iter().find_map(|(key, value)| match value {
+            Property::Number(line) if *key == "line" => Some(format!("@{line}")),
+            _ => None,
+        });
+        let target = format!("{}{}", mark(row.rel_type), short(&row.end.1));
+        format!(
+            "{}{} {target}",
+            short(&row.start.1),
+            line.unwrap_or_default()
+        )
+    });
+    let mut shown: Vec<String> = shown.collect();
+    shown.sort();
+    shown.dedup();
+    shown
+}
+
+#[test]
+fn a_function_is_followed_to_the_call_of_the_parameter_that_holds_it() {
+    let kit = "export function apply(fn) { fn(); }\nexport function show() {}\n\
+               export class Panel {}\n";
+    let followed = |name: &str, code: &str| {
+        let code = format!("import {{ apply, show, Panel }} from './kit';\n{code}\n");
+        followed(name, &[("a.ts", &code), ("kit.ts", kit)])
+    };
+    let applied = ["kit.apply@1 kit.show"];
+    assert_eq!(followed("flow-straight", "apply(show);"), applied);
+    assert_eq!(
+        followed(
+            "flow-through",
+            "function f(x, cb) { go(() => apply(cb as any)); }\nf(1, show!);"
+        ),
+        applied
+    );
+    assert_eq!(
+        followed("flow-class", "apply(Panel);"),
+        ["kit.apply@1 new kit.Panel"]
+    );
+    assert_eq!(
+        followed(
+            "flow-within",
+            "function f(cb) { const g = () => cb(); }\nf(show);"
+        ),
+        ["a.f.g@2 kit.show"]
+    );
+    assert_eq!(
+        followed(
+            "flow-factory",
+            "function make() { return show; }\nfunction f() { const run = make(); run(); }"
+        ),
+        ["a.f kit.show"]
+    );
+    // The name no longer is the parameter, or no longer what was given.
+    for (name, body) in [
+        ("flow-hidden", "{ let cb = 1; apply(cb); }"),
+        ("flow-loop", "for (const cb of []) { apply(cb); }"),
+        ("flow-caught", "try {} catch (cb) { apply(cb); }"),
+        ("flow-own", "go((cb) => apply(cb));"),
+        ("flow-written", "cb = 1; apply(cb);"),
+        ("flow-written-within", "go(() => { cb++; }); apply(cb);"),
+    ] {
+        let code = format!("function f(cb) {{ {body} }}\nf(show);");
+        assert!(followed(name, &code).is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn a_file_that_hands_much_on_is_followed_in_time() {
+    const DEEP: usize = 150;
+    const WIDE: usize = 1500;
+    let names = |prefix: &str| {
+        let names: Vec<String> = (0..WIDE).map(|at| format!("{prefix}{at}")).collect();
+        names.join(", ")
+    };
+    let each = |line: &dyn Fn(usize) -> String| (0..WIDE).map(line).collect::<String>();
+    let source = [
+        "function apply(fn) { fn(); }\nfunction show() {}\n".to_owned(),
+        // As many parameters as arguments that may be one of them.
+        format!("function a({0}) {{ apply({0}); }}\n", names("p")),
+        // Many uses under a loop that binds many names.
+        format!(
+            "function b(cb) {{ for (const [{}] of x) {{ {} }} }}\nb(show);\n",
+            names("q"),
+            "apply(cb); ".repeat(WIDE)
+        ),
+        // Functions in functions, each of which writes.
+        format!(
+            "{}{}\n",
+            (0..DEEP)
+                .map(|at| format!("function c{at}(cb) {{ w{at} = 1; apply(cb); "))
+                .collect::<String>(),
+            "}".repeat(DEEP)
+        ),
+        // One function through many hands.
+        each(&|at| format!("function d{at}(cb) {{ d{}(cb); }}\n", at + 1)),
+        format!("function d{WIDE}(cb) {{ cb(); }}\nd0(show);\n"),
+        // Many results of factories.
+        "function make() { return show; }\n".to_owned(),
+        format!(
+            "function e() {{ {} }}\n",
+            each(&|at| format!("const r{at} = make(); r{at}(show); "))
+        ),
+    ]
+    .concat();
+    let started = Instant::now();
+
+    let rows = followed("flow-in-time", &[("a.ts", &source)]);
+
+    let elapsed = started.elapsed();
+    let last = format!("a.d{WIDE}@");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[0], "a.apply@1 a.show");
+    assert!(rows[1].starts_with(&last), "{rows:?}");
+    assert_eq!(rows[2], "a.e a.show");
     assert!(elapsed < BUDGET, "{elapsed:?}");
 }

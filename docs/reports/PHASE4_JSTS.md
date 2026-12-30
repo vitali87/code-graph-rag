@@ -413,8 +413,8 @@ Each re-parsed JS/TS file is parsed again on a worker and walked as
   them (#1522).
 - **After calls.** The deferred IMPORTS edges, each module's
   `unresolved_references`, and the callable flow's finalize
-  (`finalize_callable_param_flow`), as `engine/go/calls/flow.rs` does it
-  for Go.
+  (`finalize_callable_param_flow`), which `engine/callable_flow.rs` does for
+  Go and JS/TS alike.
 
 ### What is generalised and what is new
 
@@ -429,7 +429,7 @@ JS/TS uses it:
 | Definition properties (#3971): docstrings' shared rules, modifiers from a highlights query, positional parameters, the fingerprint walks' rules | `engine/definitions/` | Every language |
 | The definition rows and their containment rules (`engine/go/rows.rs`, #3972), the type facts and member rows (`engine/go/facts.rs`, #3974) | `engine/rows/` | Every language |
 | The call pass's skeleton: workers, per-worker caches, the site recorder, edge properties, the fan-out over one language's definitions, `last_resolution` verdicts, the unresolved names | `engine/calls/` | Every language |
-| The callable flow's finalize (`engine/go/calls/flow.rs`) and the sync's flow scan (#3977) | `engine/calls/flow.rs` | Every language with callable parameters |
+| The callable flow's finalize (moved in step 7, part 4b) and the sync's flow scan (#3977) | `engine/callable_flow.rs` | Every language with callable parameters |
 | The I/O group's view (`engine/go/calls/io.rs`, `view.rs`, `parsers/engine_io_view.py`) | Shared, keyed by language | Every language until phase 5 |
 | The incremental hooks (`changes.rs`'s plan lines and reasons) | Shared | Every language |
 
@@ -1015,15 +1015,28 @@ it is next to merge, in a commit of its own on top.
           neither do 21 npm packages, eight of them also with the compiler
           on. It changes Python once: the names a function can be
           registered under are tried in one order, not in a set's, so every
-          run writes the edges to it in the same order. It keeps, for a change of its own, that a JSX tag
-          is looked up without its language, so a name of another language
-          can answer, and that its edge always says `exact`. The language
-          alone is not the fix: on ra-ui-materialui it gives 212 better
-          edges and loses about 980, where a component's default export is
-          wrapped and only its name leads to it.
-        - 4b, the callable flow, a function followed through the parameters
-          it is passed to and the calls that return it, with its finalize,
-          and the calls named in a string.
+          run writes the edges to it in the same order. It keeps, for a
+          change of its own, that a JSX tag is looked up without its
+          language, so a name of another language can answer, and that its
+          edge always says `exact`. The language alone is not the fix: on
+          ra-ui-materialui it gives 212 better edges and loses about 980,
+          where a component's default export is wrapped and only its name
+          leads to it.
+        - 4b, the callable flow: a function followed through the parameters it
+          is passed to, to where one is called, and out of the factory that
+          returns it, to the call of what the factory returned. Each file's
+          walk records what its callers hand on (`js_ts/calls/flow.rs`), and
+          once every file is walked Go's finalize, now shared
+          (`engine/callable_flow.rs`), writes the edges. The calls named in a
+          string (`.cgr.toml`) come with it. `js_ts_file_edges` answers both.
+          *Worked when:* `test_js_ts_engine_flow.py` finds no difference, on
+          code written to hand functions on in every way, and neither do 16
+          npm packages with the compiler on (387,580 edges, 4,502 of them
+          followed). It changes Python once: a class with a field that is set
+          to something no longer loses its constructor's parameters. It keeps,
+          for a change of its own, that `cb => cb()` is not seen to call `cb`,
+          and that neither `new Panel(run)` nor `super(run)` is followed into
+          the constructor.
         - 4c, the switch: the preview takes its call rows, the IMPORTS and
           the unresolved references from the engine, and the four
           evaluations run on both engines.

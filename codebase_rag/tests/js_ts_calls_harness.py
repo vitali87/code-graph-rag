@@ -21,11 +21,12 @@ import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine, js_ts_engine
+from codebase_rag import go_engine, index_engine, js_ts_engine
 from codebase_rag.engine_frame import JsTsLinkedHandle
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.string_call import load_string_call_specs
 from codebase_rag.parsers.ts_frontend.bindings import TsBindings
 from codebase_rag.types_defs import JsTsIndexParts
 from evals.cgr_graph import _StatefulIngestor
@@ -123,6 +124,12 @@ class Indexed[R: Recorder]:
         assert parts.linked is not None
         self.linked: JsTsLinkedHandle = parts.linked
         self.paths = {folded.module_qn: folded.file.path for folded in parts.files}
+        # The dispatchers `.cgr.toml` declares, whose strings name a call.
+        self.strings = go_engine.string_call_names(
+            load_string_call_specs(repo),
+            updater.function_registry,
+            updater.simple_name_lookup,
+        )
 
     def source(self, qualified_name: str) -> bytes:
         """The bytes of the file a definition is in, or a module is."""

@@ -9,9 +9,11 @@ calls that are its own. The engine walks the same files from its own index and
 trees (`js_ts_engine.js_ts_file_edges`).
 
 These tests record every row Python writes for every JS/TS file of a run, then
-ask the engine for the same files and hold its rows to Python's, in order. The
-functions followed through parameters and returns are the next part's, and
-Python follows none here.
+ask the engine for the same files and hold its rows to Python's, in order.
+Part 4b adds the rows that take all the files (`callable_flow`): from a
+function that calls its parameter to each function the parameter may hold,
+and from the call of what a factory returned to that, as
+`CallProcessor.finalize_callable_param_flow` writes them.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from collections.abc import Callable, Mapping
 from difflib import unified_diff
 from itertools import groupby
 from pathlib import Path
-from typing import Concatenate, NamedTuple
+from typing import NamedTuple
 
 import pytest
 from tree_sitter import Node
@@ -58,6 +60,7 @@ from codebase_rag.types_defs import (
     GoCallRow,
     JsTsCompilerCalls,
     JsTsFileEdges,
+    JsTsRunEdges,
     LanguageQueries,
     PropertyDict,
     PropertyValue,
@@ -67,8 +70,6 @@ _SHOWN = 10
 _SEEDS = (4601, 4602, 4603)
 _GENERATED = 120
 _DAMAGED = 260
-# What follows a function through parameters and returns (part 4b).
-_FOLLOWED = ("_collect_callable_flow", "_ingest_callable_param_calls")
 
 
 class _Rows:
@@ -97,19 +98,6 @@ class _Rows:
         raise AssertionError("an edge flushed the graph")
 
 
-def _but_for[**P](
-    own: CallProcessor,
-    original: Callable[Concatenate[CallProcessor, P], None],
-) -> Callable[Concatenate[CallProcessor, P], None]:
-    """`original`, which does nothing on `own`."""
-
-    def run(processor: CallProcessor, *args: P.args, **kwargs: P.kwargs) -> None:
-        if processor is not own:
-            original(processor, *args, **kwargs)
-
-    return run
-
-
 class _Recorder(Recorder):
     """What the call pass wrote of each JS/TS file of a run, by its path from
     the root. The passes that hand the graph their own edges (I/O, requests
@@ -118,6 +106,7 @@ class _Recorder(Recorder):
     def __init__(self, updater: GraphUpdater) -> None:
         super().__init__(updater)
         self.files: dict[str, JsTsFileEdges] = {}
+        self.followed = JsTsFileEdges([], [])
         self.compiler = JsTsCompilerCalls()
         self.reading: JsTsFileEdges | None = None
 
@@ -151,10 +140,22 @@ class _Recorder(Recorder):
         patch.setattr(CallProcessor, "_emit_rel", emitted)
         patch.setattr(own, "_note_unresolved", noted)
         patch.setattr(CallProcessor, "_process_calls_in_file", self.watched(own))
-        for name in _FOLLOWED:
-            patch.setattr(
-                CallProcessor, name, _but_for(own, getattr(CallProcessor, name))
-            )
+        patch.setattr(
+            CallProcessor, "finalize_callable_param_flow", self.following(own)
+        )
+
+    def following(self, own: CallProcessor) -> Callable[[CallProcessor], None]:
+        """`finalize_callable_param_flow`, noting what `own` writes in it."""
+        finalize = CallProcessor.finalize_callable_param_flow
+
+        def follow(processor: CallProcessor) -> None:
+            self.reading = self.followed if processor is own else None
+            try:
+                finalize(processor)
+            finally:
+                self.reading = None
+
+        return follow
 
     def watched(self, own: CallProcessor) -> Callable[..., None]:
         """`_process_calls_in_file`, noting the file `own` reads."""
@@ -202,11 +203,12 @@ class Read(Indexed[_Recorder]):
             for caller, sites in found.items()
         }
 
-    def engine(self) -> dict[str, JsTsFileEdges]:
-        written = js_ts_engine.js_ts_file_edges(
-            self.linked, list(self.paths), self.python.compiler
+    def engine(self) -> JsTsRunEdges:
+        files, followed = js_ts_engine.js_ts_file_edges(
+            self.linked, list(self.paths), self.python.compiler, self.strings
         )
-        return {self.paths[module]: edges for module, edges in written.items()}
+        named = {self.paths[module]: edges for module, edges in files.items()}
+        return JsTsRunEdges(named, followed)
 
 
 _WRITTEN = {
@@ -241,13 +243,17 @@ def _shown(row: GoCallRow) -> str:
     return f"{written}{end.removeprefix(f'{PROJECT}.')}{sure}"
 
 
+def _spelled(row: GoCallRow) -> str:
+    return repr((*row[:5], sorted((key, str(value)) for key, value in row[5])))
+
+
 def _ordered(rows: list[GoCallRow]) -> list[str]:
     """`rows` spelled out, with what one expression says of several
     definitions in the order of their names: Python goes through the overrides
     `this.run()` can run as a set, and through a name's twins as its passes
     met them."""
     return [
-        repr((*row[:5], sorted((key, str(value)) for key, value in row[5])))
+        _spelled(row)
         for _, said in groupby(rows, key=lambda row: (row[:3], row[5]))
         for row in sorted(said, key=lambda row: row[3:5])
     ]
@@ -268,11 +274,23 @@ def _differences(
 
 def compared(read: Read) -> tuple[int, list[str]]:
     """How many rows Python wrote, and where the engine's are not they."""
-    engine = read.engine()
+    files, followed = read.engine()
     found: list[str] = []
     for path, python in read.python.files.items():
-        found += _differences(path, python, engine.get(path))
-    return sum(len(file.rows) for file in read.python.files.values()), found
+        found += _differences(path, python, files.get(path))
+    written = read.python.followed.rows
+    found += _unlike(written, followed)
+    count = sum(len(file.rows) for file in read.python.files.values())
+    return count + len(written), found
+
+
+def _unlike(python: list[GoCallRow], engine: list[GoCallRow]) -> list[str]:
+    """Where the rows that take all the files differ: in no order, as Python
+    goes through what a parameter may hold as a set."""
+    rows = [sorted(map(_spelled, rows)) for rows in (python, engine)]
+    return [
+        f"followed {line}" for line in list(unified_diff(*rows, lineterm="", n=0))[2:]
+    ]
 
 
 def _assert_same(read: Read) -> int:
@@ -1125,7 +1143,7 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> Read:
 
 class TestTheEngineIsAsked:
     def test_on_one_thread_two_and_every_core(self, generated: Read) -> None:
-        def on(threads: int) -> dict[str, JsTsFileEdges]:
+        def on(threads: int) -> JsTsRunEdges:
             made = engine_frame.new_engine(threads)
             assert made is not None, "the extension lacks the engine; rebuild it"
             with pytest.MonkeyPatch.context() as patch:
@@ -1145,7 +1163,7 @@ class TestTheEngineIsAsked:
         (read.repo / "a.js").unlink()
         asked = [f"{PROJECT}.{name}" for name in ("a", "b", "c", "gone")]
 
-        found = js_ts_engine.js_ts_file_edges(read.linked, asked)
+        found = js_ts_engine.js_ts_file_edges(read.linked, asked).files
 
         assert {name: len(written.rows) for name, written in found.items()} == dict(
             zip(asked, (0, 1, 0, 0), strict=True)

@@ -49,8 +49,10 @@
 //!    `codebase_rag/tests/test_js_ts_engine_files.py` compares whole files
 //!    with `CallProcessor.process_calls_in_file`.
 //!
-//! The functions followed through parameters and returns, and the calls named
-//! in a string, are still to come.
+//! 7. The functions a file hands on (`flow`): what each caller returns, and
+//!    what its calls hand to parameters. Once every file is walked,
+//!    `engine::callable_flow` follows them to where they are called, as
+//!    `CallProcessor.finalize_callable_param_flow` does.
 
 pub mod accessors;
 pub mod annotations;
@@ -67,6 +69,7 @@ pub mod elements;
 pub mod factories;
 pub mod fields;
 pub mod file;
+pub mod flow;
 pub mod generics;
 pub mod intros;
 pub mod judge;
@@ -103,6 +106,7 @@ use tree_sitter::Node;
 use self::accessors::{accessor_uses, candidates, AccessorUse, Caller};
 use self::edges::CallEdges;
 use self::file::{Arena, File, Source};
+use self::flow::JsTsFlow;
 use self::judge::Callee;
 use self::locals::FileScopes;
 use self::names::Names;
@@ -112,6 +116,8 @@ use self::spans::SpanBinding;
 use self::types::{Files, Typer, Types};
 use self::view::{Facts, Linked, View};
 use self::walk::{file_edges, FileEdges};
+use crate::engine::callable_flow::finalize;
+use crate::engine::go::calls::Row;
 use crate::engine::Engine;
 
 /// A caller by where its node starts and ends and the node's kind.
@@ -254,16 +260,20 @@ impl Engine {
     }
 
     /// What each file writes of its calls and of what it refers to, in the
-    /// order Python writes it.
+    /// order Python writes it; then the edges that take all of them, to the
+    /// functions handed on from one to another (`callable_flow`).
     pub fn js_ts_file_edges(
         &self,
         linked: &Linked,
         facts: &Facts,
         modules: &[String],
-    ) -> Vec<FileEdges> {
+    ) -> (Vec<FileEdges>, Vec<Row>) {
         let members = linked.member_names();
         let view = View::new(linked, &members, facts);
-        self.map_ordered(modules, |module_qn| whole_file(&view, module_qn))
+        let files = self.map_ordered(modules, |module_qn| whole_file(&view, module_qn));
+        let flows: Vec<&JsTsFlow> = files.iter().map(|file| &file.flow).collect();
+        let followed = finalize(&view, &flows);
+        (files, followed)
     }
 }
 

@@ -65,6 +65,7 @@
 pub mod ancestry;
 pub mod bases;
 pub mod bindings;
+pub mod callables;
 pub mod calls;
 pub mod commonjs;
 pub mod component;

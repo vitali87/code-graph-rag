@@ -7712,7 +7712,11 @@ class CallProcessor:
         if language == cs.SupportedLanguage.PYTHON:
             ordered_params = python_parameter_names(caller_node)
         elif language in _JS_TS_LANGUAGES:
-            ordered_params = js_ts_parameter_names(caller_node)
+            # A field's initializer is walked in its constructor's name and
+            # has no parameters: recorded, it would leave the constructor
+            # with none to follow a callback into.
+            if caller_node.type not in _JS_TS_FIELD_NODE_TYPES:
+                ordered_params = js_ts_parameter_names(caller_node)
         elif language in _C_FAMILY_LANGUAGES:
             ordered_params = cpp_parameter_names(caller_node)
         if ordered_params is not None:

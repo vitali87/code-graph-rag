@@ -8,9 +8,10 @@
 
 use std::collections::BTreeSet;
 
-use tree_sitter::Node;
+use tree_sitter::{Node, Point};
 
 use super::accessors::{receiver_of, Access, Receiver};
+use super::flow::CallerFlow;
 use super::intros::{introduction_at, Given};
 use super::nodes::{field_text, name_of, DOT};
 use super::receivers::{cast_type, Scene};
@@ -37,7 +38,6 @@ const REQUIRE: &str = "require";
 const BUILTINS: &str = "builtin.";
 /// `cs.HeuristicKind.OTHER`.
 const OTHER: &str = "other";
-const DUP_MARKER: char = '@';
 /// What a call on an element holds in its name: `items[0].render`.
 const INDEX: char = '[';
 /// The functions of the language a call can name
@@ -110,6 +110,16 @@ pub struct CallEdges {
 /// A definition with its label.
 pub type Target = (Label, String);
 
+/// `node_site_properties`: from where to where a site is.
+pub(super) fn span_properties(start: Point, end: Point) -> Properties {
+    vec![
+        (KEY_LINE, Property::Number(start.row + 1)),
+        (KEY_COL, Property::Number(start.column)),
+        (KEY_END_LINE, Property::Number(end.row + 1)),
+        (KEY_END_COL, Property::Number(end.column)),
+    ]
+}
+
 /// `call_site_properties`: where what writes an edge stands, a call from the
 /// name of the member it calls when it calls one, and what it passes.
 fn site_properties(site: Node<'_>) -> Properties {
@@ -117,13 +127,7 @@ fn site_properties(site: Node<'_>) -> Properties {
         .child_by_field_name(sx::FIELD_FUNCTION)
         .and_then(|callee| callee.child_by_field_name(sx::FIELD_PROPERTY));
     let start = member.map_or(site.start_position(), |name| name.start_position());
-    let end = site.end_position();
-    let mut properties = vec![
-        (KEY_LINE, Property::Number(start.row + 1)),
-        (KEY_COL, Property::Number(start.column)),
-        (KEY_END_LINE, Property::Number(end.row + 1)),
-        (KEY_END_COL, Property::Number(end.column)),
-    ];
+    let mut properties = span_properties(start, site.end_position());
     if let Some(arguments) = site.child_by_field_name(sx::FIELD_ARGUMENTS) {
         let passed = named_children(arguments);
         properties.push((KEY_ARG_COUNT, Property::Number(passed.len())));
@@ -140,7 +144,7 @@ fn site_properties(site: Node<'_>) -> Properties {
 }
 
 /// How sure the edge to a target is (`_emit_rel`, `_add_evidence`).
-fn certainty(verdict: &Verdict, target: &str) -> Properties {
+pub(super) fn certainty(verdict: &Verdict, target: &str) -> Properties {
     let label = |text: &str| Property::Text(text.to_owned());
     let mut properties = vec![(KEY_RESOLUTION, label(verdict.resolution()))];
     let kind = match verdict {
@@ -177,6 +181,11 @@ pub struct Writing<'r, 'c, 'q, 't> {
     pub(super) site: Node<'t>,
     /// How sure the next edge is (`_resolution`).
     pub(super) verdict: Verdict,
+    /// What the caller hands on, where a whole file is walked.
+    pub(super) flow: Option<CallerFlow<'r, 'c, 't>>,
+    /// The targets of the edges not written but handed back
+    /// (`referred_by`), while there are such.
+    diverted: Option<Vec<(Target, Verdict)>>,
     out: CallEdges,
 }
 
@@ -202,6 +211,8 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
             call: scene.node,
             site: scene.node,
             verdict: Verdict::Exact,
+            flow: None,
+            diverted: None,
             out: CallEdges::default(),
         }
     }
@@ -232,6 +243,25 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
         (self.site, self.verdict) = before;
     }
 
+    /// `_preserves_verdict`: what looks names up on the side, and leaves the
+    /// resolver's verdict on the call as it was.
+    pub(super) fn keeping_verdict(&mut self, write: impl FnOnce(&mut Self)) {
+        let resolver = self.resolver;
+        let verdict = resolver.verdict.borrow().clone();
+        let bound = resolver.bound.borrow().clone();
+        write(self);
+        resolver.verdict.replace(verdict);
+        resolver.bound.replace(bound);
+    }
+
+    /// The functions a value refers to, each with how sure it is, for whoever
+    /// writes the edges elsewhere (`_passed_callback_recorder`).
+    pub(super) fn referred_by(&mut self, value: Node<'t>) -> Vec<(Target, Verdict)> {
+        self.diverted = Some(Vec::new());
+        self.refer(value, false);
+        self.diverted.take().unwrap_or_default()
+    }
+
     /// `_ingest_call_node`.
     pub fn call(&mut self, call: Node<'t>) {
         if exceeds_receiver_chain_cap(call) {
@@ -244,6 +274,9 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
         self.verdict = Verdict::Exact;
         let name = self.resolver.typer.call_name(call);
         let mut name = name.filter(|name| !name.is_empty());
+        if let Some(name) = &name {
+            self.named_in_a_string(name);
+        }
         if call.kind() == sx::CALL_EXPRESSION {
             self.inline_arguments();
             name = self.by_shape(name);
@@ -254,6 +287,23 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
         match name {
             Some(name) => self.named_call(&name),
             None => self.passed_arguments(),
+        }
+    }
+
+    /// `_emit_string_call_edges`: what a call of a dispatcher the project
+    /// declares names in a string.
+    fn named_in_a_string(&mut self, name: &str) {
+        let strings = &self.view().facts.strings;
+        if strings.is_empty() {
+            return;
+        }
+        for target in strings.targets(self.call, name, self.resolver.typer.source()) {
+            let label = if target.is_method {
+                Label::Method
+            } else {
+                Label::Function
+            };
+            self.edge(CALLS, label, &target.qualified_name);
         }
     }
 
@@ -297,17 +347,13 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
         // The name chose one namesake, or none. A file that gives the member
         // another function is no dependent of this one, so the name waits.
         self.waits(name);
-        let known = (
-            resolver.verdict.borrow().clone(),
-            resolver.bound.borrow().clone(),
-        );
-        for function in functions {
-            resolver.verdict.replace(Verdict::Overload);
-            resolver.bound.replace(Some(function.1.clone()));
-            self.resolved(name, function.clone());
-        }
-        resolver.verdict.replace(known.0);
-        resolver.bound.replace(known.1);
+        self.keeping_verdict(|writing| {
+            for function in functions {
+                resolver.verdict.replace(Verdict::Overload);
+                resolver.bound.replace(Some(function.1.clone()));
+                writing.resolved(name, function.clone());
+            }
+        });
         true
     }
 
@@ -422,7 +468,7 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
 
     /// What the name resolves to, as the call site bears it out; for a name
     /// a factory of the project built, only what that handed back.
-    fn callee(&self, name: &str, types: &Types) -> Option<Target> {
+    fn callee(&mut self, name: &str, types: &Types) -> Option<Target> {
         let (resolver, scene, call) = (self.resolver, self.scene, self.call);
         let factory = resolver.typer.module_factory(call, name);
         let mut found = match &factory {
@@ -434,6 +480,9 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
         };
         if found.is_none() && factory.is_none() {
             found = builtin(name);
+            if found.is_none() && !name.contains(DOT) {
+                self.factory_call(name);
+            }
         }
         if name.contains(INDEX) {
             found = resolver.element_callee(scene, call, types, found);
@@ -454,13 +503,11 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
 
     /// `_emit_rel`: an edge from the caller, as sure as `verdict` says.
     pub(super) fn edge(&mut self, rel_type: &'static str, label: Label, target: &str) {
-        let twin = target
-            .contains(DUP_MARKER)
-            .then(|| self.view().label(target))
-            .flatten()
-            .filter(|_| is_twin_label(label))
-            .filter(|own| is_twin_label(*own));
-        let label = twin.unwrap_or(label);
+        let label = self.view().own_label(label, target);
+        if let Some(diverted) = &mut self.diverted {
+            diverted.push(((label, target.to_owned()), self.verdict.clone()));
+            return;
+        }
         let rel_type = if rel_type == CALLS && label == Label::Class {
             INSTANTIATES
         } else {
@@ -495,11 +542,18 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
     /// `_ingest_resolved_call`.
     pub(super) fn resolved(&mut self, name: &str, callee: Target) {
         let (label, target) = self.of_own_family(callee);
-        self.passed_arguments();
         if target.starts_with(BUILTINS) {
+            self.passed_arguments();
             return;
         }
+        // `_defined_qn`: of definitions that share the name, the first's
+        // parameters are what the call hands its arguments to.
+        let first = self.view().variants(&target).first().map(|(name, _)| *name);
+        let defined = first.unwrap_or(&target).to_owned();
+        self.hand_over(&defined);
+        self.passed_arguments();
         self.dispatched(name);
+        self.callbacks(label, &defined);
         let constructed = if label == Label::Class {
             self.constructed(&target)
         } else {
@@ -837,9 +891,4 @@ fn builtin(name: &str) -> Option<String> {
     let is_builtin =
         BUILTIN_CALLS.contains(&name) || ON_FUNCTIONS.iter().any(|on| name.ends_with(on));
     is_builtin.then(|| format!("{BUILTINS}{name}"))
-}
-
-/// The kinds one name can hold two of in a file (`_TWIN_LABELS`).
-fn is_twin_label(label: Label) -> bool {
-    matches!(label, Label::Function | Label::Class)
 }

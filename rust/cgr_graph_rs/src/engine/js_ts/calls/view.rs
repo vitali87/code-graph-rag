@@ -29,6 +29,7 @@ use crate::engine::js_ts::tables::Exports;
 use crate::engine::js_ts::Grammar;
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
+use crate::engine::string_calls::StringCalls;
 
 /// A default import's target, and what TypeScript's `import x = require()`
 /// reads (`cs.IMPORT_DEFAULT_SUFFIX`, `cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX`).
@@ -36,6 +37,8 @@ pub const DEFAULT_SUFFIX: &str = ".default";
 pub const ASSIGNMENT_SUFFIX: &str = ".=";
 /// What a class whose methods never run is named after (`cs.PY_PROTOCOL`).
 const PROTOCOL: &str = "Protocol";
+/// Between a name and the line of its second definition in a file.
+const DUP_MARKER: char = '@';
 
 /// Where an expression starts: the file's path from the root, the line from
 /// 1 and the byte column.
@@ -72,6 +75,9 @@ pub struct ModuleTables {
     /// The other names each function is registered under
     /// (`same_definition`).
     pub same_definitions: HashMap<String, BTreeSet<String>>,
+    /// The parameters each function calls, each with its place
+    /// (`callable_params`).
+    pub callable_params: HashMap<String, Vec<(String, usize)>>,
     /// The Symbol constants every module mints (`js_symbol_constants`), and
     /// the names of the keys each installs values under.
     pub symbols: HashSet<String>,
@@ -250,6 +256,9 @@ impl ModuleTables {
                         .insert(other.clone());
                 }
             }
+            tables
+                .callable_params
+                .extend(file.extracted.callable_params.iter().cloned());
             for row in &file.extracted.rows {
                 let marks = Marks::of(row);
                 if marks != Marks::default() {
@@ -312,7 +321,7 @@ impl Linked {
 
 /// The TypeScript compiler's answers, joined to the definitions the graph
 /// holds (`TsBindings`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Facts {
     /// The class each expression evaluates to (`expression_type`).
     pub expression_types: HashMap<Place, String>,
@@ -321,6 +330,10 @@ pub struct Facts {
     pub calls: HashMap<CallPlace, Option<(Label, String)>>,
     /// The functions the member each call reads holds (`member_functions`).
     pub members: HashMap<CallPlace, Vec<(Label, String)>>,
+    /// The dispatchers the project's `.cgr.toml` declares, whose calls name
+    /// what they reach in a string: no answer of the compiler's, but told to
+    /// the pass the same way.
+    pub strings: StringCalls,
 }
 
 impl Facts {
@@ -599,6 +612,25 @@ impl<'a> View<'a> {
         self.marks.get(qualified_name).copied().unwrap_or_default()
     }
 
+    /// `_variant_spec`: a target under its own label. One file can have a
+    /// class and a function of one name, and a lookup says the label of the
+    /// first.
+    pub fn own_label(&self, label: Label, target: &str) -> Label {
+        target
+            .contains(DUP_MARKER)
+            .then(|| self.label(target))
+            .flatten()
+            .filter(|own| is_twin_label(label) && is_twin_label(*own))
+            .unwrap_or(label)
+    }
+
+    /// `callable_params`: the parameters a function calls, each with its
+    /// place.
+    pub fn callable_params(&self, qualified_name: &str) -> &'a [(String, usize)] {
+        let invoked = self.linked.modules.callable_params.get(qualified_name);
+        invoked.map_or(&[], Vec::as_slice)
+    }
+
     pub fn object_bindings(&self) -> &'a ObjectBindings {
         &self.linked.modules.object_bindings
     }
@@ -791,6 +823,11 @@ impl<'a> View<'a> {
     ) -> Option<String> {
         remembered(&self.results, asked, find).flatten()
     }
+}
+
+/// The kinds one name can hold two of in a file (`_TWIN_LABELS`).
+fn is_twin_label(label: Label) -> bool {
+    matches!(label, Label::Function | Label::Class)
 }
 
 fn holds(names: &HashMap<String, Vec<String>>, module_qn: &str, name: &str) -> bool {

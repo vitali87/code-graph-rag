@@ -45,6 +45,7 @@ use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 use super::ancestry::Ancestry;
+use super::callables::invoked_parameters;
 use super::exports::Exports;
 use super::extras::{self, Extras};
 use super::facts::{self, Groups, Member, Members, Owner, Pending};
@@ -1436,6 +1437,9 @@ pub struct File<'r, 't> {
     /// Two names one function is registered under
     /// (`mark_same_definition`).
     pub same_definitions: Vec<(String, String)>,
+    /// The parameters each function and method calls
+    /// (`mark_callable_params`), of those that call one.
+    pub callable_params: Vec<(String, Vec<(String, usize)>)>,
     pub rows: Vec<NodeRow>,
     pub writes: FileWrites<'t>,
     pub prototypes: Prototypes<'t>,
@@ -1469,6 +1473,15 @@ impl<'t> File<'_, 't> {
             .insert(span(node), Location::named(kind, qualified_name));
     }
 
+    /// `mark_callable_params`.
+    fn mark_callable_params(&mut self, function: Node<'t>, qualified_name: &str) {
+        let invoked = invoked_parameters(function, self.reader.source);
+        if !invoked.is_empty() {
+            self.callable_params
+                .push((qualified_name.to_owned(), invoked));
+        }
+    }
+
     /// A definition's row, and what contains it.
     pub fn push(&mut self, row: NodeRow, containment: Containment) {
         self.rows.push(row);
@@ -1492,10 +1505,10 @@ impl<'t> File<'_, 't> {
 /// What the engine extracts of one file: its rows in pass 2's order, what
 /// contains each definition among them, its definitions' members and
 /// pending facts (`facts`), where each function and method landed, the
-/// tables the module extras fill, each class's parents, its registrations
-/// with what they read (`Names`) and where each class's parents were read
-/// among them, and the start bytes of the overload signatures folded
-/// (TypeScript's alone, sorted).
+/// tables the module extras fill, the parameters its functions call, each
+/// class's parents, its registrations with what they read (`Names`) and
+/// where each class's parents were read among them, and the start bytes of
+/// the overload signatures folded (TypeScript's alone, sorted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Extracted {
     pub rows: Vec<NodeRow>,
@@ -1509,6 +1522,7 @@ pub struct Extracted {
     pub pending: Pending,
     pub locations: HashMap<Span, Location>,
     pub same_definitions: Vec<(String, String)>,
+    pub callable_params: Vec<(String, Vec<(String, usize)>)>,
     pub extras: Extras,
     pub classes: Vec<parents::ClassParents>,
     pub registrations: Vec<Registration>,
@@ -1551,6 +1565,7 @@ pub fn extract<'r>(
         names,
         locations: HashMap::new(),
         same_definitions: Vec::new(),
+        callable_params: Vec::new(),
         rows: vec![NodeRow::new(MODULE, module_qn, module)],
         writes: FileWrites::new(root),
         prototypes: Prototypes::default(),
@@ -1616,6 +1631,7 @@ pub fn extract<'r>(
         pending: file.pending,
         locations: file.locations,
         same_definitions: file.same_definitions,
+        callable_params: file.callable_params,
         extras,
         classes: file.classes,
         registrations,
@@ -1677,6 +1693,7 @@ pub(super) fn register_function<'t>(file: &mut File<'_, 't>, node: Node<'t>, ide
     );
     let declared = facts::callable(node, file.reader.source, file.groups);
     file.declare(Kind::Function, &name, declared);
+    file.mark_callable_params(node, &name);
 }
 
 /// The captures that start and end inside `body`. The captures are sorted
@@ -1733,6 +1750,7 @@ fn members<'t>(
         );
         let declared = facts::callable(member, source, file.groups);
         file.declare(Kind::Method, &name, declared);
+        file.mark_callable_params(member, &name);
         let landed = Location {
             container: Some(class_qn.to_owned()),
             ..Location::named(Kind::Method, &name)

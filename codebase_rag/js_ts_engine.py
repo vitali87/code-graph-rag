@@ -90,8 +90,9 @@ call pass types a receiver, `js_ts_accessor_uses` which getters and setters
 its member accesses run, `js_ts_resolved_names` what a call's name resolves
 to, `js_ts_callees` what the call then calls, `js_ts_call_edges` the edges it
 writes, and `js_ts_file_edges` all that whole files write of their calls, of
-the functions they pass on as values and of what their JSX renders. No run
-asks yet: the tests hold the answers to Python's.
+the functions they pass on as values and of what their JSX renders, with the
+edges to the functions one file hands to another's parameter. No run asks
+yet: the tests hold the answers to Python's.
 """
 
 from __future__ import annotations
@@ -121,7 +122,12 @@ from .engine_frame import (
     RawJsTsPending,
     RawNodeId,
 )
-from .go_engine import GoPendingFacts, GoRowsGate, pending_facts
+from .go_engine import (
+    GoPendingFacts,
+    GoRowsGate,
+    StringCallNames,
+    pending_facts,
+)
 from .language_spec import get_language_for_extension
 from .parsers.class_ingest.base_targets import base_target_kinds
 from .parsers.js_ts.reexports import JsExport, JsMemberExport, JsNamespaceExport
@@ -159,6 +165,7 @@ from .types_defs import (
     JsTsResolution,
     JsTsResolved,
     JsTsResolvedName,
+    JsTsRunEdges,
     NodeIdentifier,
     NodeType,
     PropertyDict,
@@ -458,20 +465,28 @@ def js_ts_file_edges(
     linked: JsTsLinkedHandle,
     modules: Sequence[str],
     compiler: JsTsCompilerCalls | None = None,
-) -> dict[str, JsTsFileEdges]:
+    strings: StringCallNames | None = None,
+) -> JsTsRunEdges:
     """What each JS/TS file of `modules` writes of its calls and of what it
-    refers to, as `CallProcessor.process_calls_in_file` writes it, but for the
-    functions it follows through parameters and returns, and the edges the
-    other passes write from there. A module that is no JS/TS file of the run
-    writes nothing. `compiler` is as in `js_ts_call_edges`."""
+    refers to, as `CallProcessor.process_calls_in_file` writes it but for the
+    edges other passes write from there; and what
+    `CallProcessor.finalize_callable_param_flow` writes once all of them are
+    walked. A module that is no JS/TS file of the run writes nothing.
+    `compiler` is as in `js_ts_call_edges`; `strings` are the dispatchers
+    `.cgr.toml` declares (`string_call_names`)."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_JS_TS_FILE_EDGES):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
-    found = made.js_ts_file_edges(linked, compiler or JsTsCompilerCalls(), modules)
-    return {
-        module_qn: JsTsFileEdges(*written)
-        for module_qn, written in zip(modules, found, strict=True)
-    }
+    files, followed = made.js_ts_file_edges(
+        linked, compiler or JsTsCompilerCalls(), modules, strings
+    )
+    return JsTsRunEdges(
+        {
+            module_qn: JsTsFileEdges(*written)
+            for module_qn, written in zip(modules, files, strict=True)
+        },
+        followed,
+    )
 
 
 def _call_edges(raw: RawJsTsCallEdges) -> JsTsCallEdges:

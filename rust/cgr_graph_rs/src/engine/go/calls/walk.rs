@@ -17,6 +17,9 @@ use super::io::{flow_call_name, flow_calls, parameter_slots, site_key, IoCaller}
 use super::resolve::{Callee, Locals, Resolution, Resolver, EXTERNAL_RESULT};
 use super::view::{container_of_or_empty, last, View, DOT};
 use super::{Property, Row};
+use crate::engine::callable_flow::{
+    FactoryCall, FileFlow, FlowArg, FlowSource, Invocation, Passed,
+};
 use crate::engine::go::syntax::{
     ARGUMENT_LIST, ASSIGNMENT_STATEMENT, BLOCK, CALL_EXPRESSION, COMMA, COMMENT,
     COMMUNICATION_CASE, COMPOSITE_LITERAL, DEFAULT_CASE, EXPRESSION_CASE, EXPRESSION_LIST,
@@ -86,54 +89,13 @@ const FUNCTION_SCOPES: [&str; 3] = [FUNCTION_DECLARATION, METHOD_DECLARATION, FU
 pub struct FileCalls {
     pub rows: Vec<Row>,
     pub unresolved: BTreeSet<String>,
-    pub flow: FileFlow,
+    pub flow: GoFlow,
     /// Each caller as the I/O group's walks read it, when they run (`io`).
     pub callers: Vec<IoCaller>,
 }
 
-/// A call's argument that hands a callable to a callee's parameter
-/// (`_CallableFlowArg`): a concrete callable, or a parameter of the caller.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FlowArg {
-    pub callee_qn: String,
-    pub position: usize,
-    pub source_concrete: String,
-    pub source_caller: String,
-    pub source_param: String,
-}
-
-/// A call of a closure a factory returned (`_FactoryCall`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FactoryCall {
-    pub scope_qn: String,
-    pub scope_label: Option<Label>,
-    pub factory_qn: String,
-    pub positional: Vec<String>,
-}
-
-/// A callback handed to a callee's callable parameter, emitted where the
-/// callee invokes it (`_PassedCallback`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Passed {
-    pub source: (Label, String),
-    pub param_name: String,
-    pub rel_type: &'static str,
-    pub target: (Label, String),
-    pub resolution: Resolution,
-}
-
-/// One file's callable-flow records (`_FileCallableFlow`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FileFlow {
-    /// Each caller's parameter names, in the order the callers ran.
-    pub param_names: Vec<(String, Vec<String>)>,
-    pub args: Vec<FlowArg>,
-    pub returned_callables: Vec<(String, Vec<String>)>,
-    pub factory_calls: Vec<FactoryCall>,
-    /// Each (function, parameter)'s invocation sites.
-    pub invocations: Vec<((String, String), Vec<SiteProperties>)>,
-    pub passed: Vec<Passed>,
-}
+/// One file's callable-flow records.
+pub type GoFlow = FileFlow<Resolution>;
 
 /// The scan context of one caller (`_CallScanContext`).
 struct Caller<'t> {
@@ -213,14 +175,6 @@ pub fn node_site_properties(node: Node<'_>) -> Vec<(&'static str, Property)> {
         (KEY_END_LINE, Property::Number(end.row + 1)),
         (KEY_END_COL, Property::Number(end.column)),
     ]
-}
-
-/// Set a key of a list kept in a dict's insertion order.
-fn set_entry<K: PartialEq, V>(map: &mut Vec<(K, V)>, key: K, value: V) {
-    match map.iter_mut().find(|(held, _)| *held == key) {
-        Some(entry) => entry.1 = value,
-        None => map.push((key, value)),
-    }
 }
 
 fn instantiated_value(node: Node<'_>) -> Option<Node<'_>> {
@@ -1151,14 +1105,13 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     .map(|node| {
                         let mut site = node_site_properties(node);
                         site.push((KEY_VIA_PARAM, Property::Text(name.clone())));
-                        site
+                        Invocation { owner: None, site }
                     })
                     .collect();
-                set_entry(
-                    &mut self.out.flow.invocations,
-                    (caller.qn.clone(), name),
-                    sites,
-                );
+                self.out
+                    .flow
+                    .invocations
+                    .push(((caller.qn.clone(), name), sites));
             }
         }
         // `_collect_returned_callables`: this scope's own returns, each read
@@ -1204,17 +1157,10 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             }
         };
         let variants = self.view().variants(&target);
-        let flow = &mut self.out.flow.returned_callables;
-        match flow.iter_mut().find(|(held, _)| *held == caller.qn) {
-            Some((_, found)) => {
-                for variant in variants {
-                    if !found.contains(&variant) {
-                        found.push(variant);
-                    }
-                }
-            }
-            None => flow.push((caller.qn.clone(), variants)),
-        }
+        self.out
+            .flow
+            .returned_callables
+            .push((caller.qn.clone(), variants));
     }
 
     /// `_collect_callable_flow`, the resolver's verdict kept.
@@ -1234,9 +1180,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 self.out.flow.args.push(FlowArg {
                     callee_qn: callee_qn.to_owned(),
                     position,
-                    source_concrete: String::new(),
-                    source_caller: caller.qn.clone(),
-                    source_param: arg_text,
+                    source: FlowSource::Parameter((caller.qn.clone(), arg_text)),
                 });
                 continue;
             }
@@ -1255,9 +1199,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 self.out.flow.args.push(FlowArg {
                     callee_qn: callee_qn.to_owned(),
                     position,
-                    source_concrete: qn,
-                    source_caller: String::new(),
-                    source_param: String::new(),
+                    source: FlowSource::Concrete(qn),
                 });
             }
         }
@@ -1364,9 +1306,8 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             self.out.flow.passed.push(Passed {
                 source: (source_label, source_qn.to_owned()),
                 param_name: param_name.to_owned(),
-                rel_type: CALLS,
                 target: (target_label, variant),
-                resolution,
+                verdict: resolution,
             });
         }
     }
@@ -1408,14 +1349,16 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             } else {
                 None
             };
-            qns.push(found.unwrap_or_default());
+            qns.push(found);
         }
-        if !exact && qns.iter().all(String::is_empty) {
+        if !exact && qns.iter().all(Option::is_none) {
             return;
         }
         self.out.flow.factory_calls.push(FactoryCall {
-            scope_qn: caller.qn.clone(),
-            scope_label: self.view().label(&caller.qn),
+            scope: (
+                self.view().label(&caller.qn).map_or(MODULE, Label::name),
+                caller.qn.clone(),
+            ),
             factory_qn,
             positional: qns,
         });
@@ -2587,9 +2530,6 @@ fn sorted_import_items(map: &HashMap<String, String>) -> Vec<(&String, &String)>
 type ScopeSpan = ((usize, usize), (usize, usize));
 /// Each declaration of a type by its line, with its scope when it has one.
 type DeclarationSpans = Vec<(usize, Option<ScopeSpan>)>;
-/// A call site's properties, in the order Python sets them.
-pub type SiteProperties = Vec<(&'static str, Property)>;
-
 /// Each source `type_declarations_by_name` walked, by its hash: the test
 /// holding a file to one walk counts its own among the other tests'.
 #[cfg(test)]

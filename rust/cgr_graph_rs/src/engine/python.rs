@@ -1271,26 +1271,35 @@ impl PyEngine {
     /// told what the compiler says: `([(start label, start name, type, end
     /// label, end name, [(property, value)])], [name])`, in the order Python
     /// writes them, the names those a file may define later. A module that
-    /// is no JS/TS file of the run writes nothing.
+    /// is no JS/TS file of the run writes nothing. With them come the rows
+    /// that take every file, to the functions one hands to another
+    /// (`engine::callable_flow`). `strings` is what `go_calls` takes: the
+    /// project's dispatchers, and the functions their strings can name.
+    #[pyo3(signature = (linked, compiler, modules, strings=None))]
     fn js_ts_file_edges<'py>(
         &self,
         py: Python<'py>,
         linked: &PyJsTsLinked,
         compiler: RawCompilerCalls,
         modules: Vec<String>,
-    ) -> PyResult<Vec<JsTsFileEdges<'py>>> {
-        let facts = compiler_facts(compiler);
-        let found = py.detach(|| {
+        strings: Option<RawStringCalls>,
+    ) -> PyResult<JsTsRunEdges<'py>> {
+        let facts = js_ts_view::Facts {
+            strings: strings.map(string_calls_of).unwrap_or_default(),
+            ..compiler_facts(compiler)
+        };
+        let (files, followed) = py.detach(|| {
             self.engine
                 .js_ts_file_edges(&linked.linked, &facts, &modules)
         });
-        found
+        let rows_of = |rows: &[calls::Row]| -> PyResult<Vec<CallRow<'py>>> {
+            rows.iter().map(|row| call_row(py, row)).collect()
+        };
+        let files = files
             .into_iter()
-            .map(|file| {
-                let rows = file.rows.iter().map(|row| call_row(py, row));
-                Ok((rows.collect::<PyResult<Vec<_>>>()?, file.unresolved))
-            })
-            .collect()
+            .map(|file| Ok((rows_of(&file.rows)?, file.unresolved)))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok((files, rows_of(&followed)?))
     }
 
     /// Module resolution on the engine (`engine::js_ts::resolve`), the
@@ -2644,6 +2653,8 @@ type CallRow<'py> = (
 
 /// What a file writes (see `js_ts_file_edges`).
 type JsTsFileEdges<'py> = (Vec<CallRow<'py>>, Vec<String>);
+/// What each file writes, and the rows that take all of them.
+type JsTsRunEdges<'py> = (Vec<JsTsFileEdges<'py>>, Vec<CallRow<'py>>);
 
 fn call_row<'py>(py: Python<'py>, row: &calls::Row) -> PyResult<CallRow<'py>> {
     let properties = row
@@ -3059,6 +3070,7 @@ fn compiler_facts((expression_types, calls, members): RawCompilerCalls) -> js_ts
             .into_iter()
             .map(|(place, held)| (place, held.into_iter().filter_map(named).collect()))
             .collect(),
+        strings: StringCalls::default(),
     }
 }
 

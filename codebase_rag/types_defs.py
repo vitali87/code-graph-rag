@@ -1535,6 +1535,16 @@ class JsTsFileEdges(NamedTuple):
     unresolved: list[str]
 
 
+class JsTsRunEdges(NamedTuple):
+    """What a run's JS/TS files write of their calls: each file's by its
+    module, and the rows that take all of them, from a function that calls
+    its parameter to what the parameter was given, and from the call of what
+    a factory returned to that."""
+
+    files: dict[str, JsTsFileEdges]
+    followed: list[GoCallRow]
+
+
 class GoDefinitionLink(NamedTuple):
     """A relationship row the Rust engine builds for a Go file: what
     contains its Module or one of its definitions, or declares one of its

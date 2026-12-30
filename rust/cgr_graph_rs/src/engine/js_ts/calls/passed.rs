@@ -22,6 +22,7 @@ use super::types::member_of;
 use super::view::Marks;
 use crate::engine::go::calls::walk::{MODULE, REFERENCES};
 use crate::engine::go::extract::{children, named_children, text};
+use crate::engine::js_ts::callables::parameter_names;
 use crate::engine::js_ts::extract::{arrow_binding_name, kind_in, name_is_body_scoped, own_name};
 use crate::engine::js_ts::extras::natural_qn;
 use crate::engine::js_ts::resolve::COMPONENT_EXTENSIONS;
@@ -39,11 +40,9 @@ const DEFAULT_SUFFIX: &str = ".default";
 const AND: &str = "&&";
 /// What names a function that is stored or returned
 /// (`_ASSIGNMENT_RHS_REF_TYPES`).
-const NAMES: [&str; 2] = [sx::IDENTIFIER, sx::MEMBER_EXPRESSION];
+pub(super) const NAMES: [&str; 2] = [sx::IDENTIFIER, sx::MEMBER_EXPRESSION];
 /// The names an object literal's own key is written with.
 const KEYS: [&str; 2] = [sx::PROPERTY_IDENTIFIER, sx::IDENTIFIER];
-/// What holds a parameter with its type (`cs.JS_TS_TYPED_PARAMETER_TYPES`).
-const TYPED_PARAMETERS: [&str; 2] = [sx::REQUIRED_PARAMETER, sx::OPTIONAL_PARAMETER];
 /// The JSX nodes that carry a component's name; a closing tag repeats it.
 const TAGS: [&str; 2] = [sx::JSX_SELF_CLOSING_ELEMENT, sx::JSX_OPENING_ELEMENT];
 /// What a tag can render: never a type of the name.
@@ -83,7 +82,7 @@ fn is_reference(value: Node<'_>) -> bool {
 }
 
 /// `_unwrap_ts_cast`: the value under casts alone.
-fn uncast(value: Node<'_>) -> Node<'_> {
+pub(super) fn uncast(value: Node<'_>) -> Node<'_> {
     let mut value = value;
     while let Some(inner) = value.named_child(0).filter(|_| kind_in(value, &CASTS)) {
         value = inner;
@@ -104,7 +103,11 @@ fn bound_function<'t>(value: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
 
 /// `_peel_bound_callable`: the function itself, under what `peeled` takes
 /// off and the `.bind()` it is handed on by.
-fn unbound<'t>(value: Node<'t>, source: &[u8], peeled: fn(Node<'t>) -> Node<'t>) -> Node<'t> {
+pub(super) fn unbound<'t>(
+    value: Node<'t>,
+    source: &[u8],
+    peeled: fn(Node<'t>) -> Node<'t>,
+) -> Node<'t> {
     let mut value = peeled(value);
     while let Some(function) = bound_function(value, source) {
         value = peeled(function);
@@ -177,26 +180,6 @@ fn stored_value(holder: Node<'_>) -> Option<Node<'_>> {
     holder.child_by_field_name(field)
 }
 
-/// `js_ts_parameter_names`: the parameters that are a name and no pattern.
-fn is_parameter(function: Node<'_>, name: &str, source: &[u8]) -> bool {
-    let is_named = |parameter: Node<'_>| {
-        let written = if kind_in(parameter, &TYPED_PARAMETERS) {
-            parameter.child_by_field_name(sx::FIELD_PATTERN)
-        } else {
-            Some(parameter)
-        };
-        written.is_some_and(|written| {
-            written.kind() == sx::IDENTIFIER && name_of(written, source).as_deref() == Some(name)
-        })
-    };
-    match function.child_by_field_name(sx::FIELD_PARAMETERS) {
-        Some(parameters) => named_children(parameters).into_iter().any(is_named),
-        None => function
-            .child_by_field_name(sx::FIELD_PARAMETER)
-            .is_some_and(is_named),
-    }
-}
-
 /// `_body_root_identifier`: the name a chain of members starts from.
 fn root_name(value: Node<'_>, source: &[u8]) -> Option<String> {
     let mut value = value;
@@ -226,7 +209,7 @@ fn scopes_of(qualified_name: &str) -> Vec<&str> {
     std::iter::once(qualified_name).chain(twin).collect()
 }
 
-fn is_accessor(marks: Marks) -> bool {
+pub(super) fn is_accessor(marks: Marks) -> bool {
     marks.is_getter || marks.is_setter
 }
 
@@ -542,7 +525,7 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
             let source = self.source();
             let is_own = is_function(function)
                 && root_name(body, source)
-                    .is_some_and(|name| is_parameter(function, &name, source));
+                    .is_some_and(|name| parameter_names(function, source).contains(&name));
             if !is_own {
                 self.refer(body, false);
             }
@@ -717,19 +700,14 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
         let Some(arguments) = self.call.child_by_field_name(sx::FIELD_ARGUMENTS) else {
             return;
         };
-        let resolver = self.resolver;
-        let known = (
-            resolver.verdict.borrow().clone(),
-            resolver.bound.borrow().clone(),
-        );
-        self.each_handed_on(arguments, |writing, value| writing.refer(value, false));
-        resolver.verdict.replace(known.0);
-        resolver.bound.replace(known.1);
+        self.keeping_verdict(|writing| {
+            writing.each_handed_on(arguments, |writing, value| writing.refer(value, false));
+        });
     }
 
     /// `_emit_callback_edge`: the function a value is or names. One a table
     /// holds must be bound to a function where it stands.
-    fn refer(&mut self, value: Node<'t>, is_in_table: bool) {
+    pub(super) fn refer(&mut self, value: Node<'t>, is_in_table: bool) {
         self.at(value, |writing| {
             let value = unbound(value, writing.source(), uncast);
             if is_function(value) {
@@ -780,7 +758,7 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
     /// its receiver is declared as wherever the name alone found it, or
     /// found none. A `this` that is whatever the function is called on tells
     /// nothing, and the find stays a guess.
-    fn value_target(&self, value: Node<'t>, found: Option<String>) -> Option<String> {
+    pub(super) fn value_target(&self, value: Node<'t>, found: Option<String>) -> Option<String> {
         let resolver = self.resolver;
         let is_known = found.is_some() && !resolver.is_guessing();
         if is_known || value.kind() != sx::MEMBER_EXPRESSION {
@@ -824,7 +802,7 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
     /// `_js_collection_binding`: whether the innermost binding of a name is
     /// a function or an import: a setting such as `{ timeout }` may have a
     /// namesake anywhere in the project.
-    fn is_bound(&self, read: Node<'t>, name: &str) -> bool {
+    pub(super) fn is_bound(&self, read: Node<'t>, name: &str) -> bool {
         let resolver = self.resolver;
         let is_imported = resolver.imported(name).is_some();
         let entries: Vec<(Option<Node<'t>>, Node<'t>)> = resolver

@@ -17,6 +17,7 @@ use tree_sitter::Node;
 
 use super::accessors::{accessor_uses, candidates, Caller as Reader};
 use super::edges::{function_label, CallEdges, Writing};
+use super::flow::{Following, JsTsFlow};
 use super::locals::FileScopes;
 use super::names::Names;
 use super::nodes::{field_text, is_static_member, preorder, FIELDS};
@@ -44,6 +45,8 @@ const CONSTRUCTOR: &str = "constructor";
 pub struct FileEdges {
     pub rows: Vec<Row>,
     pub unresolved: Vec<String>,
+    /// What its callers hand on, for the edges that take the whole run.
+    pub flow: JsTsFlow,
 }
 
 /// Who writes an edge: a label and a qualified name.
@@ -106,7 +109,8 @@ fn outside<'t>(calls: &[Node<'t>], mut spans: Vec<Span>) -> Vec<Node<'t>> {
 
 struct Walk<'w, 'c, 't> {
     resolver: &'w Resolver<'c, 't>,
-    scopes: FileScopes<'c, 't>,
+    scopes: &'w FileScopes<'c, 't>,
+    flow: &'w Following<'w, 'c, 't>,
     /// Where each access of an accessor's name starts.
     accessed: Vec<usize>,
     classes: Vec<Node<'t>>,
@@ -123,10 +127,12 @@ pub fn file_edges<'t>(typer: Typer<'_, 't>) -> FileEdges {
     let captures = Captures::of(root, typer.file.grammar);
     let scopes = FileScopes::new(typer, Rc::new(Names::new()));
     let resolver = Resolver::new(typer);
+    let flow = Following::new(&scopes);
     let mut walk = Walk {
         resolver: &resolver,
         accessed: candidates(&scopes),
-        scopes,
+        scopes: &scopes,
+        flow: &flow,
         classes: captures.classes,
         owners: Vec::new(),
         calls: sorted_calls(preorder(root)),
@@ -137,7 +143,11 @@ pub fn file_edges<'t>(typer: Typer<'_, 't>) -> FileEdges {
         .filter(|function| walk.caller_name(*function).is_some())
         .collect();
     walk.run();
-    walk.out
+    let written = walk.out;
+    FileEdges {
+        flow: flow.found(),
+        ..written
+    }
 }
 
 impl<'t> Walk<'_, '_, 't> {
@@ -471,7 +481,7 @@ impl<'t> Walk<'_, '_, 't> {
         types: Option<&Types>,
     ) -> Option<()> {
         let found = accessor_uses(
-            &self.scopes,
+            self.scopes,
             &self.accessed,
             &Reader {
                 node: caller.node,
@@ -517,14 +527,18 @@ impl<'t> Walk<'_, '_, 't> {
         self.caller(&caller, &calls);
     }
 
-    /// `_ingest_function_calls`: what a caller writes, in Python's order: the
-    /// accessors it runs, what it refers to, then its calls.
+    /// `_ingest_function_calls`: what a caller writes, in Python's order: its
+    /// parameters and what it returns, the accessors it runs, what it refers
+    /// to, then its calls.
     fn caller(&mut self, caller: &Caller<'t>, calls: &[Node<'t>]) {
         let typer = self.scopes.typer;
         let types = typer.types_or_none(caller.node);
         let scene = caller.scene(&types);
-        let mut writing = Writing::new(self.resolver, &scene);
-        let ended = self.accesses(&mut writing, caller, Some(&types.types));
+        let mut writing = Writing::new(self.resolver, &scene).following(self.flow);
+        writing.caller_flow();
+        let ended = self
+            .ended()
+            .and_then(|()| self.accesses(&mut writing, caller, Some(&types.types)));
         if ended.is_some() {
             writing.references();
             for call in calls {
