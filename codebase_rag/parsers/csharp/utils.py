@@ -1568,23 +1568,26 @@ def _names_bound_past_the_map(member: Node) -> tuple[str, ...]:
     )
 
 
-@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
-def block_locals(block: Node) -> Mapping[str, BlockLocal]:
-    """The locals declared directly in `block`, by name. Of a name declared
-    twice, which is an error, the first."""
-    found: dict[str, BlockLocal] = {}
+def _declared_in(block: Node) -> Iterator[BlockLocal]:
+    """Each local declared directly in `block`, in source order."""
     for statement in block.named_children:
         for declaration in statement.named_children:
             if declaration.type != cs.TS_CSHARP_VARIABLE_DECLARATION:
                 continue
             for declarator in declaration.named_children:
-                if declarator.type != cs.TS_CSHARP_VARIABLE_DECLARATOR:
-                    continue
-                name = _text(declarator.child_by_field_name(cs.FIELD_NAME))
-                if name is not None:
-                    found.setdefault(
-                        name, BlockLocal(statement, declaration, declarator)
-                    )
+                if declarator.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
+                    yield BlockLocal(statement, declaration, declarator)
+
+
+@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
+def block_locals(block: Node) -> Mapping[str, BlockLocal]:
+    """The locals declared directly in `block`, by name. Of a name declared
+    twice, which is an error, the first."""
+    found: dict[str, BlockLocal] = {}
+    for local in _declared_in(block):
+        name = _text(local.declarator.child_by_field_name(cs.FIELD_NAME))
+        if name is not None:
+            found.setdefault(name, local)
     return MappingProxyType(found)
 
 
