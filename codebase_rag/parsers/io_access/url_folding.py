@@ -22,6 +22,7 @@ from pathlib import Path
 from tree_sitter import Node
 
 from ... import constants as cs
+from ...language_spec import decode_node_text
 from ...types_defs import ASTCacheProtocol
 from ..go_bindings import bound_names
 from ..js_ts.utils import js_ts_pattern_names
@@ -236,7 +237,7 @@ def _render(
 def _render_operand(
     node: Node, grammar: UrlGrammar, constants: Mapping[str, str]
 ) -> RenderedText:
-    text = node.text.decode(cs.ENCODING_UTF8) if node.text is not None else ""
+    text = decode_node_text(node.text) if node.text is not None else ""
     if (
         node.type in (cs.TS_IDENTIFIER, cs.TS_SHORTHAND_PROPERTY_IDENTIFIER)
         and text in constants
@@ -312,7 +313,7 @@ def _python_candidates(root: Node) -> list[tuple[str, Node]]:
             and name.text is not None
             and value is not None
         ):
-            candidates[name.text.decode(cs.ENCODING_UTF8)] = value
+            candidates[decode_node_text(name.text)] = value
     return list(candidates.items())
 
 
@@ -356,7 +357,7 @@ def _js_declarator_binding(declarator: Node) -> tuple[str, Node] | None:
         or value is None
     ):
         return None
-    return name.text.decode(cs.ENCODING_UTF8), value
+    return decode_node_text(name.text), value
 
 
 _JS_NAMED_DEFINITIONS = frozenset(
@@ -407,7 +408,7 @@ def _js_names_bound_by(node: Node) -> set[str]:
         return names
     if node.type in (cs.TS_IMPORT_CLAUSE, cs.TS_NAMESPACE_IMPORT):
         return {
-            child.text.decode(cs.ENCODING_UTF8)
+            decode_node_text(child.text)
             for child in node.named_children
             if child.type == cs.TS_IDENTIFIER and child.text is not None
         }
