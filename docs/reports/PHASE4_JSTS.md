@@ -1164,6 +1164,8 @@ it is next to merge, in a commit of its own on top.
       shards, in place of the job that compared the family.
     - With it Python parses JS/TS with the crate's grammars in every process,
       on either engine, as it does Go: the edit tools and the analyses too.
+    - Also the warning for a name an invalid byte cut short (issue #1810),
+      which the engine never gave: Go had lost it since phase 3.
     - Worked when: every cell passes; the pull request lists the marked
       tests and the cells' times.
 11. **The internals tests, rewritten**, in four pull requests: the pure
