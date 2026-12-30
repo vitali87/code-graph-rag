@@ -17,6 +17,8 @@ MEMGRAPH_CONNECTION_SETTINGS = (
     "MEMGRAPH_PASSWORD",
 )
 EG_MEMORY_PATH = ":memory:"
+# SQLite's shared index of the write-ahead log, a file beside the graph's.
+EG_WAL_INDEX_SUFFIX = "-shm"
 # A writer waits this long for another process's write before failing.
 EG_BUSY_TIMEOUT_MS = 60_000
 EG_CACHE_SIZE_KIB = 262_144
