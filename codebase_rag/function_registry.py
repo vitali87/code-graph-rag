@@ -9,8 +9,8 @@ from collections.abc import (
     Collection,
     Generator,
     ItemsView,
-    Iterator,
     Iterable,
+    Iterator,
     KeysView,
 )
 from contextlib import contextmanager

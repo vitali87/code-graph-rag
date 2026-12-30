@@ -501,8 +501,9 @@ def _py_module_lines(module_qn: str, tables: PyModuleTables) -> list[str]:
         for name, scope in tables.import_scopes.items()
     )
     if tables.exported is not None:
-        exported = [*sorted(tables.exported)]
-        lines.append(_line(cs.HandoffKind.PY_ALL, module_qn, exported))
+        lines.append(
+            _line(cs.HandoffKind.PY_ALL, module_qn, [*sorted(tables.exported)])
+        )
     if tables.runtime is not None and any(tables.runtime.paths):
         value = _runtime_value(tables.runtime)
         lines.append(_line(cs.HandoffKind.PY_RUNTIME, module_qn, value))

@@ -1329,22 +1329,48 @@ What the numbers say:
 - **Memory.** Python's django index held about 1.4 GB resident during its
   call pass, read from `ps`, not a measured peak.
 
-The gates and the targets, on the baseline step 0 records:
+### Recorded again after step 0
+
+The same runs once #4422, #4424, #4425 and #4426 are in, which is the Python
+the port is measured against. Medians of three; django's two runs are both
+given. The machine ran other work of this project's beside some of them.
+
+| | itsdangerous | attrs | flask | click | django |
+|---|---:|---:|---:|---:|---:|
+| Fresh | 0.80 s | 4.76 s | 6.07 s | 5.91 s | 187.6 s, 191.5 s |
+| of which pass 2 | 0.20 s | 0.90 s | 0.82 s | 0.88 s | 20.5 s, 20.3 s |
+| of which pass 3 | 0.33 s | 3.50 s | 4.85 s | 4.60 s | 161.0 s, 165.0 s |
+| Sync after one edit | 0.82 s | 5.00 s | 6.20 s | 6.62 s | 208.6 s, 213.2 s |
+| of which change detection and pass 2 | 0.20 s | 1.15 s | 1.23 s | 1.37 s | 45.7 s, 46.3 s |
+| of which pass 3 | 0.32 s | 3.41 s | 4.54 s | 4.75 s | 155.7 s, 159.9 s |
+| Sync with nothing changed | 0.09 s | 0.10 s | 0.10 s | 0.10 s | 0.25 s, 0.21 s |
+| Peak resident memory | 187 MB | 274 MB | 286 MB | 298 MB | 1,430 MB |
+
+- **django's sync lost a quarter of its time**, 274 s to about 211 s: change
+  detection and pass 2 take a third of what they took. #3977's changes to the
+  shared incremental machinery came in between.
+- **Pass 3 takes longer than in the first table**, on every repository. It is
+  not step 0's doing: on flask, `main` without step 0 takes 5.9 s and 6.5 s
+  fresh, #4422 6.5 s and 6.0 s, and #4424 6.0 s and 6.3 s. Whether an earlier
+  commit of `main` or the machine is behind it was not looked into. The gate
+  compares the two engines side by side, so it does not depend on it.
+
+The gates and the targets, on that baseline:
 
 - **Gate** (section 7): no pinned repository and no run type slower on
   Rust.
-- **Target, fresh:** django under 30 s on this container, about 5 times
+- **Target, fresh:** django under 30 s on this container, about 6 times
   faster.
   - The writer stays Python's ingestor at about 30 µs a row
     (PHASE2_FRAME.md, section 9). That is about 9 s of django's 301,714
     rows, the largest part of what is left besides the analysis in Rust.
   - Parsing on four cores is about 0.6 s.
 - **Target, sync:** django after the `functional.py` edit under 45 s, about
-  6 times faster. Re-reading every Python file is about a second on four
+  5 times faster. Re-reading every Python file is about a second on four
   cores. What bounds the sync is the shared incremental machinery that
-  stays in Python until phase 5, with #3977's fixes in. On this commit the
-  closure and the deletes alone are 74 s of it. If, with #3977 merged, they
-  still pass the target on django, step 8 revisits the target with that
+  stays in Python until phase 5. With #3977's fixes in, change detection and
+  pass 2 together still take 46 s, part of which moves to the engine. If what
+  stays passes the target on django, step 8 revisits the target with a
   profile. It does not port phase 5's machinery early to meet it.
 - **Medium repositories** (click, flask, attrs): under a second fresh and
   after an edit.
@@ -1439,12 +1465,16 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    - The held updater's layout (section 4) settled with a held-updater
      test and a sync test, Python fixed where they differed. Done in #4425.
    - The Python evaluations take `--preview` and a target, and run in
-     Toolchain Tests on Python on the pinned checkouts and on
-     `codebase_rag`, numbers recorded. Done in #4426: one command
-     (`evals.python_suite`) runs them on one index, and
-     `fixtures/python_evaluations` holds the scores CI compares.
+     Toolchain Tests on Python on the pinned checkouts, numbers recorded.
+     Done in #4426: one command (`evals.python_suite`) runs them on one
+     index, and `fixtures/python_evaluations` holds the scores CI compares.
+     `codebase_rag` itself joins that job once Python is on Rust: with its
+     tests it is 2,022 files, which take Python 11 minutes. Its scores then
+     were: nodes 37,292 found, 6 too many and 8 missed; module calls 0.928
+     precision; static calls 0.999, traced calls 0.972 and overrides 1.0
+     recall; imports 0.9999 and instantiations 0.994 both ways.
    - The baselines of section 9 recorded again on the commit those land
-     on, so the port is measured against an honest one.
+     on, so the port is measured against an honest one. Done in #4426.
    - Throughout the phase, a difference the comparison traces to a Python
      bug is fixed in Python first, in its own pull request, with a test
      that fails first.
