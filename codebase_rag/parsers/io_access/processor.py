@@ -9,6 +9,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...capture import CaptureSelection
+from ...language_spec import decode_node_text
 from ...services import IngestorProtocol
 from ...types_defs import ASTCacheProtocol, PropertyDict
 from ..dart.utils import (
@@ -272,7 +273,7 @@ def _collect_go_param_bindings(
         return
     for child in parameter.named_children:
         if child.type == cs.TS_GO_IDENTIFIER and child.text is not None:
-            bindings[child.text.decode(cs.ENCODING_UTF8)] = HandleBinding(
+            bindings[decode_node_text(child.text)] = HandleBinding(
                 kind=ResourceKind.RPC, identity=stem
             )
 
@@ -310,7 +311,7 @@ def _collect_go_field_stems(
         return
     for child in node.named_children:
         if child.type == cs.TS_GO_FIELD_IDENTIFIER and child.text is not None:
-            name = child.text.decode(cs.ENCODING_UTF8)
+            name = decode_node_text(child.text)
             if fields.get(name, stem) != stem:
                 conflicted.add(name)
             fields[name] = stem
@@ -327,9 +328,7 @@ def _go_client_type_stem(
         or type_node.text is None
     ):
         return None
-    qualifier, sep, name = type_node.text.decode(cs.ENCODING_UTF8).rpartition(
-        cs.SEPARATOR_DOT
-    )
+    qualifier, sep, name = decode_node_text(type_node.text).rpartition(cs.SEPARATOR_DOT)
     if not sep or not _rpc_qualifier_resolves(qualifier, import_map):
         return None
     match = _RPC_CLIENT_TYPE_RE.match(name)
@@ -910,7 +909,7 @@ class IOAccessProcessor:
         macro = node.child_by_field_name(cs.TS_RS_FIELD_MACRO)
         if macro is None or macro.text is None:
             return
-        sink = ctx.macro_sinks.get(macro.text.decode(cs.ENCODING_UTF8))
+        sink = ctx.macro_sinks.get(decode_node_text(macro.text))
         if sink is not None:
             self._emit(ctx.caller_spec, sink.direction, sink.kind, DYNAMIC_TARGET)
         for child in node.named_children:
@@ -1084,7 +1083,7 @@ class IOAccessProcessor:
     def _named_child_text(node: Node, descriptor: LanguageDescriptor) -> str | None:
         name = node.child_by_field_name(cs.TS_FIELD_NAME)
         if name is not None and name.type == descriptor.identifier_type and name.text:
-            return name.text.decode(cs.ENCODING_UTF8)
+            return decode_node_text(name.text)
         return None
 
     def _emit_direct_call(
