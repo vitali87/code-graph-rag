@@ -6,7 +6,6 @@
 # the concrete subclass's MRO to land on the real sibling method.
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -16,6 +15,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_resolver import CallResolver
 from codebase_rag.parsers.class_ingest.utils import c3_linearize
+from codebase_rag.tests.time_bounds import cpu_time
 from codebase_rag.types_defs import NodeType, PropertyDict, PropertyValue, ResultRow
 
 PROJECT = "proj"
@@ -258,12 +258,12 @@ def test_c3_cycle_is_rejected_without_recursing() -> None:
 def test_c3_gives_up_on_a_hierarchy_no_person_writes() -> None:
     # Each class adds a base, so the orders together hold N * N / 2 names.
     ladder = {f"C{i}": [f"C{i + 1}", f"M{i}"] for i in range(5000)}
-    started = time.process_time()
-    assert c3_linearize("C0", lambda cls: ladder.get(cls, [])) is None
     # One class with every other as a base compares each with each.
     wide = {"Root": [f"B{i}" for i in range(5000)]}
-    assert c3_linearize("Root", lambda cls: wide.get(cls, [])) is None
-    assert time.process_time() - started < 5
+    with cpu_time() as spent:
+        assert c3_linearize("C0", lambda cls: ladder.get(cls, [])) is None
+        assert c3_linearize("Root", lambda cls: wide.get(cls, [])) is None
+        assert spent() < 5
 
 
 def test_a_long_chain_under_two_bases_costs_its_length() -> None:

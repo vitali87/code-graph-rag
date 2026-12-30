@@ -1,7 +1,6 @@
 """Linking after incremental updates and across independent checkouts."""
 
 from pathlib import Path
-from time import process_time
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,6 +12,7 @@ from codebase_rag.messaging.facts import Binding, Topic
 from codebase_rag.messaging.linking import matches
 from codebase_rag.parsers.io_access.brokers.base import Broker
 from codebase_rag.tests.test_database_schema import _build, _db
+from codebase_rag.tests.time_bounds import cpu_time
 
 _LINKS = """
 MATCH (t:Resource {kind:'TOPIC'})-[:RESOLVES_TO]->(r:Resource)
@@ -248,10 +248,10 @@ def test_wildcards_match_whole_words(pattern: str, route: str, fits: bool) -> No
 
 
 def test_long_routing_keys_are_compared_in_one_pass() -> None:
-    start = process_time()
-    assert matches("#.b." * 250 + "#", "b." * 1000 + "b")
-    assert not matches("#.b." * 250 + "c", "b." * 1000 + "b")
-    assert process_time() - start < 1
+    with cpu_time() as spent:
+        assert matches("#.b." * 250 + "#", "b." * 1000 + "b")
+        assert not matches("#.b." * 250 + "c", "b." * 1000 + "b")
+        assert spent() < 1
 
 
 def test_the_number_of_compared_routes_has_a_limit(

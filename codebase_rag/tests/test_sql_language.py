@@ -96,6 +96,29 @@ class TestSqlGetName:
         assert node is not None
         assert _sql_get_name(node) == f"billing{QUOTED_DOT}v1.usp_total"
 
+    def test_whitespace_around_the_qualifier_dot_is_not_part_of_the_name(
+        self,
+    ) -> None:
+        # `app . "MyFunc"` is the same routine as `app."MyFunc"`: whitespace
+        # outside the quotes separates the segments, so keeping it in the
+        # key made a definition and a call written the other way miss each
+        # other. Whitespace inside the quotes is part of the name.
+        from codebase_rag.sql_names import normalize_sql_reference
+
+        node = _create_function_node(
+            'CREATE FUNCTION "app" . "MyFunc"() RETURNS int '
+            "AS $$ SELECT 1; $$ LANGUAGE sql;"
+        )
+        assert node is not None
+        assert _sql_get_name(node) == "app.MyFunc"
+        for reference, expected in (
+            ('app . "MyFunc"', "app.MyFunc"),
+            ('"app". "MyFunc"', "app.MyFunc"),
+            (' "MyFunc" ', "MyFunc"),
+        ):
+            assert normalize_sql_reference(reference) == expected, reference
+        assert normalize_sql_reference('" MyFunc "') == " MyFunc "
+
     def test_returns_none_without_an_object_reference(self) -> None:
         tree_sitter = pytest.importorskip("tree_sitter")
         tree_sitter_sql = pytest.importorskip("tree_sitter_sql")
