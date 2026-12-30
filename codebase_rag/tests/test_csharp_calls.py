@@ -996,3 +996,19 @@ namespace L
         "namespace L { public class Value : Token { public Value(object o) { } } }",
     )
     assert any(".L.Token.Zap" in t for t in targets), targets
+
+
+@pytest.mark.parametrize("target", ["B.Lone<int>", "Lone<int>", "B.Lone<A.Real>"])
+def test_receiver_of_generic_alias_type_is_still_bound_by_name(
+    csharp_project: Path, mock_ingestor: MagicMock, target: str
+) -> None:
+    targets = _receiver_call_targets(
+        csharp_project,
+        mock_ingestor,
+        "(x.y as W)",
+        f"""global using W = {target};
+namespace B;
+public class Lone<T> {{ public object Zap() {{ return null; }} }}
+""",
+    )
+    assert any(t.endswith("B.Lone.Zap") for t in targets), targets

@@ -2513,14 +2513,17 @@ class CSharpTypeInferenceEngine:
             usings[head]
             for usings in (
                 imports.csharp_usings(call.module_qn),
-                *imports.import_mapping.values(),
+                *imports.csharp_type_aliases.values(),
             )
             if head in usings
         )
         if (
             core == cs.CSHARP_DYNAMIC_KEYWORD
             or core in _type_parameters_at(receiver)
-            or any(self._may_name_project_type(path) for path in aliased)
+            or any(
+                self._may_name_project_type(strip_generic_arguments(path))
+                for path in aliased
+            )
         ):
             return None
         return written

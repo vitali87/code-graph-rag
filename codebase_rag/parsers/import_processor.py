@@ -4004,6 +4004,7 @@ class ImportProcessor:
         "csharp_static_imports",
         "csharp_global_static_imports",
         "csharp_global_usings",
+        "csharp_type_aliases",
         "java_static_imports",
         "lua_member_aliases",
         "lua_returned_tables",
@@ -4164,6 +4165,9 @@ class ImportProcessor:
         # C# `global using [static]` keyed by declaring module so re-parse/removal drops only its own.
         self.csharp_global_static_imports: dict[str, set[str]] = {}
         self.csharp_global_usings: dict[str, set[str]] = {}
+        # module qn -> the aliases its `using X = T;` declare, by name, with T
+        # as written. `import_mapping` has none for `using X = List<int>;`.
+        self.csharp_type_aliases: dict[str, dict[str, str]] = {}
         # Java `import static` per module in source order (distinct from type/package imports, #2544).
         self.java_static_imports: dict[str, list[JavaStaticImport]] = {}
         # Whole-module direct exports: CJS `module.exports = fn` and ESM `export default` -> target qn (#2724).
@@ -4528,6 +4532,7 @@ class ImportProcessor:
         self.csharp_static_imports.pop(module_qn, None)
         self.csharp_global_static_imports.pop(module_qn, None)
         self.csharp_global_usings.pop(module_qn, None)
+        self.csharp_type_aliases.pop(module_qn, None)
         self.java_static_imports.pop(module_qn, None)
         self._drop_julia_scope_bindings(module_qn)
         # Cleared with the mapping it shadows: these entries ADD edges, so a
@@ -10062,6 +10067,7 @@ class ImportProcessor:
         for import_node in root.children:
             if import_node.type != cs.TS_CSHARP_USING_DIRECTIVE:
                 continue
+            self._record_csharp_type_alias(import_node, module_qn)
             if parsed := self._csharp_using_target(import_node):
                 imported_path, alias_node = parsed
                 self._record_csharp_static_import(
@@ -10070,6 +10076,14 @@ class ImportProcessor:
                 self._record_csharp_global_using(
                     import_node, module_qn, imported_path, alias_node
                 )
+
+    def _record_csharp_type_alias(self, import_node: Node, module_qn: str) -> None:
+        alias = import_node.child_by_field_name(cs.TS_CSHARP_FIELD_NAME)
+        if alias is None:
+            return
+        name = safe_decode_with_fallback(alias)
+        target = safe_decode_with_fallback(import_node.named_children[-1])
+        self.csharp_type_aliases.setdefault(module_qn, {})[name] = target
 
     def _record_csharp_global_using(
         self,
@@ -10092,6 +10106,7 @@ class ImportProcessor:
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
             if import_node.type != cs.TS_CSHARP_USING_DIRECTIVE:
                 continue
+            self._record_csharp_type_alias(import_node, module_qn)
             parsed = self._csharp_using_target(import_node)
             if parsed is None:
                 continue
