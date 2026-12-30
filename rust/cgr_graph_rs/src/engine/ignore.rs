@@ -32,7 +32,7 @@ use std::fmt;
 
 pub use files::{load_ignore_patterns, IgnorePatterns, CGRIGNORE_FILENAME, GITIGNORE_FILENAME};
 pub use pathspec::{Flavor, Pattern, REGEX_DFA_SIZE_LIMIT, REGEX_SIZE_LIMIT};
-pub use python_str::{string_from_code_points, string_from_os_str};
+pub use python_str::{code_points, holds_stand_in, string_from_code_points, string_from_os_str};
 pub use tracked::{
     tracked_source_rescue, TrackedRescue, GIT_LS_FILES_TIMEOUT, GIT_RUN_NOTHING_ARGS,
     GIT_RUN_NOTHING_ENV, TRACKED_PATH_PATTERN_CHARS, TRACKED_SOURCE_DIR_NAMES,

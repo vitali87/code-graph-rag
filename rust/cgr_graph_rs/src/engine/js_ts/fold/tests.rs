@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{fold, CompilerBases, Filled, Folded, Inputs, Read};
@@ -16,7 +17,7 @@ use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::imports::{Request, Target};
 use crate::engine::js_ts::resolve::{Answered, FoldTargets, Resolver};
 use crate::engine::js_ts::tables::ExportKind;
-use crate::engine::js_ts::{index_lines, Live, WalkRules};
+use crate::engine::js_ts::{index_lines, HeldBytes, Live, Prepared, Sources, WalkRules};
 use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
 use crate::engine::tests::Scratch;
 use crate::engine::{md5_bytes, Engine};
@@ -24,8 +25,8 @@ use crate::trees::tests::rules;
 
 const PROJECT: &str = "proj";
 /// How many layers of two converging `export *` paths a base's lookup
-/// crosses before a barrel leads back to the first: each path is walked
-/// again, as Python's stage 6 walks it, minutes on a debug build.
+/// crosses before a barrel leads back to the first: each path walked again
+/// would take minutes on a debug build.
 const LAYERS: usize = 22;
 /// What folding them may take on a debug build, far past what it takes.
 const BUDGET: Duration = Duration::from_secs(10);
@@ -112,7 +113,7 @@ pub(crate) fn folded_with(
     (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
     groups: Groups,
 ) -> (ProjectIndex, Vec<Folded>) {
-    folded_between(name, files, (held, others), (groups, true), |_| {})
+    folded_between(name, files, (held, others), groups, |_| {})
 }
 
 /// `folded_with`, with `between` done to the files' root once the pool read
@@ -121,11 +122,11 @@ fn folded_between(
     name: &str,
     files: &[(&str, &str)],
     (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
-    (groups, index): (Groups, bool),
+    groups: Groups,
     between: impl FnOnce(&Path),
 ) -> (ProjectIndex, Vec<Folded>) {
     let scratch = Scratch::new(name);
-    let (index, files, _) = filled(&scratch, files, (held, others), (groups, index), between);
+    let (index, files, _) = filled(&scratch, files, (held, others), groups, between);
     (index, files)
 }
 
@@ -135,18 +136,11 @@ pub(in crate::engine) fn filled(
     scratch: &Scratch,
     files: &[(&str, &str)],
     (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
-    (groups, index): (Groups, bool),
+    groups: Groups,
     between: impl FnOnce(&Path),
 ) -> Filled {
     let compiler = CompilerBases::new();
-    filled_compiled(
-        scratch,
-        files,
-        (held, others),
-        (groups, index),
-        between,
-        &compiler,
-    )
+    filled_compiled(scratch, files, (held, others), groups, between, &compiler)
 }
 
 /// `filled`, with what the TypeScript compiler says the files' bases name.
@@ -154,7 +148,7 @@ fn filled_compiled(
     scratch: &Scratch,
     files: &[(&str, &str)],
     (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
-    (groups, index): (Groups, bool),
+    groups: Groups,
     between: impl FnOnce(&Path),
     compiler: &CompilerBases,
 ) -> Filled {
@@ -176,7 +170,7 @@ fn filled_compiled(
     };
     let prepared = Engine::new(1)
         .unwrap()
-        .js_ts_prepare(claims, &inputs, &walk)
+        .js_ts_prepare(claims, &inputs, &walk, &Sources::new(), None)
         .unwrap();
     let mut targets = HashMap::new();
     for file in &prepared.files {
@@ -193,9 +187,10 @@ fn filled_compiled(
     between(&scratch.0);
     let others = Others::new(others);
     let missing = HashSet::new();
+    let sources = Sources::new();
     let fold_inputs = Inputs {
-        index,
         root: &scratch.0,
+        sources: &sources,
         targets: &targets,
         held,
         others: &others,
@@ -204,7 +199,7 @@ fn filled_compiled(
         rules: &walk,
         compiler,
     };
-    fold(prepared.index, prepared.files, &fold_inputs).expect("fold exceeded walk budget")
+    fold(prepared.index, prepared.files, &fold_inputs)
 }
 
 fn names(folded: &Folded) -> Vec<String> {
@@ -277,7 +272,7 @@ fn a_file_read_again_is_read_from_the_disk_and_falls_back_when_it_changed() {
             ("zed/q.ts", unchanged),
         ],
         (Vec::new(), Vec::new()),
-        (Groups::default(), true),
+        Groups::default(),
         |root| fs::write(root.join("foo/bar.ts"), "export class baz extends A {}\n").unwrap(),
     );
 
@@ -556,7 +551,7 @@ fn counted(name: &str, gone: &[&str]) -> (Live, usize, Vec<String>) {
 
     let prepared = Engine::always_pooled(COUNTED_WORKERS)
         .unwrap()
-        .js_ts_prepare_counted(claims, &inputs, &walk, &live)
+        .js_ts_prepare_counted(claims, &inputs, &walk, &Sources::new(), None, &live)
         .unwrap();
 
     assert_eq!(prepared.files.len(), COUNTED_FILES);
@@ -707,10 +702,11 @@ fn a_re_export_of_nothing_publishes_none_of_its_names() {
     );
 }
 
-/// Barrels of `LAYERS` layers of two converging `export *` paths, the last
-/// re-exporting the first, and a class whose base the first is imported
-/// from and no barrel defines, folded with the project index or without.
-fn converging_barrels(index: bool) -> (ProjectIndex, Vec<Folded>, Duration) {
+#[test]
+fn a_base_no_converging_barrel_defines_keeps_the_class_pass_s_name() {
+    // Barrels of `LAYERS` layers of two converging `export *` paths, the last
+    // re-exporting the first: the lookup of stage 6 walks each barrel once,
+    // where a walk of every path would double at each layer.
     let mut files: Vec<(String, String)> = Vec::new();
     for k in 0..LAYERS {
         let next = format!("./l{}", k + 1);
@@ -738,26 +734,8 @@ fn converging_barrels(index: bool) -> (ProjectIndex, Vec<Folded>, Duration) {
         .map(|(path, source)| (path.as_str(), source.as_str()))
         .collect();
     let started = Instant::now();
-    let (found, folded) = folded_between(
-        if index {
-            "fold-barrels-index"
-        } else {
-            "fold-barrels-rows"
-        },
-        &files,
-        (Vec::new(), Vec::new()),
-        (Groups::default(), index),
-        |_| {},
-    );
-    (found, folded, started.elapsed())
-}
-
-#[test]
-fn a_fold_for_the_rows_alone_walks_no_deferred_base_through_the_barrels() {
-    // Python's stage 6 names the base again only where the class's file is
-    // parsed again; the rows read none of the names stage 6 gives, so a run
-    // that reads them alone walks none of the barrels.
-    let (index, folded, elapsed) = converging_barrels(false);
+    let (index, folded) = folded("fold-barrels", &files, Vec::new(), Vec::new());
+    let elapsed = started.elapsed();
 
     assert!(elapsed < BUDGET, "{elapsed:?}");
     let class = folded.iter().find(|file| file.path == "c.ts").unwrap();
@@ -798,7 +776,7 @@ fn colliding_module_names_report_dropped_claim_as_unreadable() {
     };
     let prepared = Engine::new(1)
         .unwrap()
-        .js_ts_prepare(claims, &inputs, &walk)
+        .js_ts_prepare(claims, &inputs, &walk, &Sources::new(), None)
         .unwrap();
 
     assert!(
@@ -806,6 +784,135 @@ fn colliding_module_names_report_dropped_claim_as_unreadable() {
         "dropped claim must be reported as unreadable: {:?}",
         prepared.unreadable
     );
+}
+
+/// The run's own bytes of the files at `paths`.
+fn sources(held: &[(&str, &str)]) -> Sources {
+    held.iter()
+        .map(|(path, source)| {
+            let bytes: HeldBytes = Arc::new(source.as_bytes().to_vec());
+            ((*path).to_owned(), bytes)
+        })
+        .collect()
+}
+
+/// The files of `claims` read for a fold, over what was read `ahead`.
+fn prepared(
+    scratch: &Scratch,
+    claims: Vec<(usize, String, String)>,
+    sources: &Sources,
+    ahead: Option<Prepared>,
+) -> Prepared {
+    let naming = naming();
+    let ignore = IgnoreRules::new([""; 0], [""; 0]);
+    let inputs = NamingInputs {
+        root: &scratch.0,
+        project_name: PROJECT,
+        rules: &ignore,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+        groups: Groups::default(),
+    };
+    Engine::new(1)
+        .unwrap()
+        .js_ts_prepare(claims, &inputs, &walk, sources, ahead)
+        .unwrap()
+}
+
+/// Each file read, by its path: its module and its definitions.
+fn read_names(prepared: &Prepared) -> Vec<(&str, &str, Vec<&str>)> {
+    prepared
+        .files
+        .iter()
+        .map(|file| {
+            let registered = file.extracted.registrations.iter();
+            let names = registered.map(|found| found.qualified_name.as_str());
+            (file.path.as_str(), file.module_qn.as_str(), names.collect())
+        })
+        .collect()
+}
+
+#[test]
+fn the_bytes_a_run_read_stand_in_the_disk_s_place() {
+    let scratch = Scratch::new("fold-held-bytes");
+    let files = [
+        ("a.ts", "function onDisk() {}\n"),
+        ("b.ts", "function b() {}\n"),
+    ];
+    let claims = claimed(&scratch, &files);
+    let held = sources(&[("a.ts", "function held() {}\n")]);
+
+    let found = prepared(&scratch, claims, &held, None);
+
+    assert_eq!(
+        read_names(&found),
+        [
+            ("a.ts", "proj.a", vec!["proj.a.held"]),
+            ("b.ts", "proj.b", vec!["proj.b.b"]),
+        ]
+    );
+    assert_eq!(found.files[0].digest, md5_bytes(b"function held() {}\n"));
+}
+
+#[test]
+fn a_file_read_ahead_is_not_read_again() {
+    let scratch = Scratch::new("fold-read-ahead");
+    let files = [("a.ts", "function first() {}\n")];
+    let claims = claimed(&scratch, &files);
+    let ahead = prepared(&scratch, claims.clone(), &Sources::new(), None);
+    fs::write(scratch.0.join("a.ts"), "function second() {}\n").unwrap();
+
+    let found = prepared(&scratch, claims, &Sources::new(), Some(ahead));
+
+    assert_eq!(
+        read_names(&found),
+        [("a.ts", "proj.a", vec!["proj.a.first"])]
+    );
+}
+
+#[test]
+fn a_file_read_ahead_is_read_again_where_its_module_s_name_moved() {
+    let scratch = Scratch::new("fold-read-ahead-moved");
+    let files = [
+        ("a.ts", "function a() {}\n"),
+        ("a.js", "function b() {}\n"),
+        ("c.ts", "function c() {}\n"),
+    ];
+    let claims = claimed(&scratch, &files);
+    let ahead = prepared(&scratch, claims.clone(), &Sources::new(), None);
+    fs::write(scratch.0.join("c.ts"), "function edited() {}\n").unwrap();
+
+    // Without the first file the second takes the bare name.
+    let found = prepared(&scratch, claims[1..].to_vec(), &Sources::new(), Some(ahead));
+
+    assert_eq!(
+        read_names(&found),
+        [
+            ("a.js", "proj.a", vec!["proj.a.b"]),
+            ("c.ts", "proj.c", vec!["proj.c.c"]),
+        ]
+    );
+    assert_eq!(found.files[0].walk_index, 1);
+}
+
+#[test]
+fn a_file_unreadable_ahead_is_not_read_by_the_fold() {
+    let scratch = Scratch::new("fold-unread-ahead");
+    let mut claims = claimed(&scratch, &[("a.ts", "function a() {}\n")]);
+    claims.push((1, "late.ts".to_owned(), "typescript".to_owned()));
+    let ahead = prepared(&scratch, claims.clone(), &Sources::new(), None);
+    assert_eq!(ahead.unreadable, ["late.ts"]);
+    fs::write(scratch.0.join("late.ts"), "function late() {}\n").unwrap();
+
+    let found = prepared(&scratch, claims, &Sources::new(), Some(ahead));
+
+    assert_eq!(found.unreadable, ["late.ts"]);
+    assert_eq!(read_names(&found).len(), 1);
 }
 
 /// What resolution gives the fold of `files`, each `(path, module, source)`,
@@ -824,6 +931,11 @@ fn fold_targets(name: &str, files: &[(&str, &str, &str)], answered: &Answered) -
         fs::create_dir_all(full.parent().unwrap()).unwrap();
         fs::write(full, source).unwrap();
     }
+    let sources = Sources::new();
+    let disk = super::super::Disk {
+        root: &scratch.0,
+        sources: &sources,
+    };
     let read = |(walk_index, (path, module_qn, _)): (usize, &(&str, &str, &str))| {
         let claimed = super::super::Claimed {
             walk_index,
@@ -832,22 +944,7 @@ fn fold_targets(name: &str, files: &[(&str, &str, &str)], answered: &Answered) -
             grammar: super::super::Grammar::TypeScript,
         };
         let live = Live::default();
-        let parts =
-            super::super::read_parts(&mut parsers, &scratch.0, &claimed, module_qn, &walk, &live)
-                .unwrap();
-        Read {
-            walk_index,
-            path: (*path).to_owned(),
-            language: claimed.language.to_owned(),
-            grammar: claimed.grammar,
-            module_qn: (*module_qn).to_owned(),
-            digest: parts.digest,
-            steps: parts.steps,
-            exports: parts.exports,
-            commonjs: parts.commonjs,
-            symbols: parts.symbols,
-            extracted: parts.extracted,
-        }
+        super::super::read_parts(&mut parsers, disk, &claimed, module_qn, &walk, &live).unwrap()
     };
     let read: Vec<Read> = files.iter().enumerate().map(read).collect();
     let resolver = Resolver::load(&scratch.0, PROJECT);
@@ -964,7 +1061,7 @@ fn the_compilers_word_for_a_base_stands_before_the_search() {
         &scratch,
         &files,
         (Vec::new(), Vec::new()),
-        (Groups::default(), true),
+        Groups::default(),
         |_| {},
         &compiler,
     );
@@ -1005,7 +1102,7 @@ fn an_interface_keeps_the_classes_that_implement_it() {
         &scratch,
         &files,
         (Vec::new(), Vec::new()),
-        (Groups::default(), true),
+        Groups::default(),
         |_| {},
         &compiler,
     );

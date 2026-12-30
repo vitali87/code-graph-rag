@@ -411,25 +411,36 @@ class TestTheSelection:
 
     @pytest.mark.usefixtures("no_engine_preview")
     @pytest.mark.parametrize(
-        "spec",
+        ("spec", "family"),
         [
-            "auto",
-            "rust",
-            "go=rust",
-            "rust,c=python,cpp=python",
-            "python",
-            "auto,go=python",
+            ("auto", E.PYTHON),
+            ("rust", E.RUST),
+            ("go=rust", E.PYTHON),
+            ("rust,c=python,cpp=python", E.RUST),
+            ("auto,javascript=rust,typescript=rust,tsx=rust", E.RUST),
+            ("rust,javascript=python,typescript=python,tsx=python", E.PYTHON),
+            ("python", E.PYTHON),
+            ("auto,go=python", E.PYTHON),
         ],
     )
-    def test_go_alone_runs_on_rust_whatever_is_asked_in_this_build(
-        self, tmp_path: Path, make_updater: Callable[..., GraphUpdater], spec: str
+    def test_go_always_runs_on_rust_and_js_ts_where_asked_in_this_build(
+        self,
+        tmp_path: Path,
+        make_updater: Callable[..., GraphUpdater],
+        spec: str,
+        family: E,
     ) -> None:
-        # The engine lists Go and nothing else yet, and Python no longer
-        # indexes Go.
+        # The engine lists Go, which Python no longer indexes, and the
+        # JavaScript family, whose default is still Python.
         updater = make_updater(tmp_path, index_engine=parse_index_engine(spec))
 
-        assert dict(updater.engines) == {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
-        assert updater.rust_languages == frozenset({L.GO})
+        assert dict(updater.engines) == {
+            **dict.fromkeys(L, E.PYTHON),
+            **dict.fromkeys(cs.JS_TS_LANGUAGES, family),
+            L.GO: E.RUST,
+        }
+        moved = cs.JS_TS_LANGUAGES if family == E.RUST else frozenset()
+        assert updater.rust_languages == {L.GO} | moved
 
     def test_the_resolved_engines_cannot_be_changed(
         self, tmp_path: Path, make_updater: Callable[..., GraphUpdater]
@@ -507,9 +518,11 @@ class _TierSpy:
         self.took: dict[str, list[cs.FileTier]] = {}
         dp = updater.factory.definition_processor
         self._spy(monkeypatch, dp, "process_file", T.TREE_SITTER)
-        # A Go file the engine read ahead of pass 2 is registered at its place
-        # without a parse (go_engine.py).
+        # A Go file, or a JS/TS file under the preview, which the engine read
+        # ahead of pass 2 is registered at its place without a parse
+        # (go_engine.py, js_ts_engine.py).
         self._spy(monkeypatch, updater, "_register_go_slot", T.TREE_SITTER)
+        self._spy(monkeypatch, updater, "_register_js_ts_slot", T.TREE_SITTER)
         self._spy(monkeypatch, dp, "process_dependencies", T.MANIFEST)
         self._spy(monkeypatch, updater, "_process_notebook", T.NOTEBOOK)
         self._spy(monkeypatch, updater.ast_grep_tier, "process_file", T.AST_GREP)

@@ -26,7 +26,8 @@ use crate::engine::go::extract::text;
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::fold::tests::filled;
-use crate::engine::js_ts::{Grammar, Parsers};
+use crate::engine::js_ts::{Grammar, HeldBytes, Parsers, Sources};
+use crate::engine::md5_bytes;
 use crate::engine::merge::Label;
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
@@ -62,10 +63,10 @@ impl Project {
     fn new(name: &str, files: &[(&str, &str)]) -> Project {
         let scratch = Scratch::new(name);
         let nothing = (Vec::new(), Vec::new());
-        let (index, folded, private) =
-            filled(&scratch, files, nothing, (Groups::default(), true), |_| {});
+        let (index, folded, private) = filled(&scratch, files, nothing, Groups::default(), |_| {});
         let linked = Linked {
             root: scratch.0.clone(),
+            sources: Arc::default(),
             project_name: "proj".to_owned(),
             index,
             modules: ModuleTables::of(&folded),
@@ -172,13 +173,15 @@ fn a_variable_has_the_class_it_is_declared_or_constructed_as() {
         "types-declared",
         "interface Opener { open(): Lid }\nfunction f(a: Opener, b: Lid) {\n\
          let c: Lid; const d = new Box(), e = (new Lid() as unknown)!;\n\
-         a.x(); b.x(); c.x(); d.x(); e.x(); }\n",
+         const g: Box | null = k();\n\
+         a.x(); b.x(); c.x(); d.x(); e.x(); g.x(); }\n",
         &[
             ("a.x", Some("proj.a.Opener")),
             // A parameter's class is what its callers pass, not its type.
             ("b.x", None),
             ("c.x", LID),
             ("d.x", BOX),
+            ("g.x", BOX),
         ],
     );
 }
@@ -192,6 +195,50 @@ fn a_loop_variable_has_the_class_of_the_containers_elements() {
          for (const c in boxes) { c.x(); }\nfor (const [d] of boxes) { d.x(); } }\n",
         &[("a.x", BOX), ("b.x", LID), ("c.x", None), ("d.x", None)],
     );
+}
+
+#[test]
+fn a_loop_over_unlike_or_unknown_elements_types_nothing() {
+    assert_reads(
+        "types-unlike",
+        "function load(): Lid[] { return JSON.parse('[]'); }\nfunction f(k) {\n\
+         const load = (): Box[] => JSON.parse('[]');\nconst boxes: Box[] = k, item: Lid = k;\n\
+         for (const a of [new Box(), new Lid()]) { a.x(); }\n\
+         for (const b of [new Box(), k]) { b.x(); }\n\
+         for (const item of k) { item.one(); }\n\
+         for (const item of boxes) { item.two(); }\nitem.three();\n\
+         for (const c of load()) { c.x(); } }\n",
+        &[
+            ("a.x", None),
+            ("b.x", None),
+            // The loop's own variable, not the one around it.
+            ("item.one", None),
+            ("item.two", BOX),
+            ("item.three", LID),
+            // Two functions of the name.
+            ("c.x", None),
+        ],
+    );
+}
+
+#[test]
+fn many_loops_each_over_the_last_ones_variable_are_typed_without_a_call_per_loop() {
+    const DEPTH: usize = 501;
+    let own: String = (1..=DEPTH)
+        .rev()
+        .map(|at| format!("{{ let v{at} = new Lid(); }}\n"))
+        .collect();
+    let loops: String = (1..=DEPTH)
+        .map(|at| format!("for (const v{at} of v{}) {{\n", at - 1))
+        .collect();
+    let source = format!(
+        "function f(k) {{\nlet v0: Box[] = k;\n{own}{loops}v1.x(); v{DEPTH}.x();\n{}}}\n",
+        "}\n".repeat(DEPTH)
+    );
+
+    // An element of no container has no elements of a type of their own.
+    let last = format!("v{DEPTH}.x");
+    assert_reads("types-loop-chain", &source, &[("v1.x", BOX), (&last, None)]);
 }
 
 #[test]
@@ -412,7 +459,8 @@ fn with_node<R>(
     let made = MADE.fetch_add(1, Ordering::Relaxed);
     let scratch = Scratch::new(&format!("types-node-{made}"));
     std::fs::write(scratch.0.join("a.ts"), source).unwrap();
-    let store = Store::new(&scratch.0);
+    let sources = Sources::new();
+    let store = Store::new(&scratch.0, &sources);
     let held = store.read("a.ts", Grammar::TypeScript).unwrap();
     let file = File::new(&held, "a.ts", "proj.a", Grammar::TypeScript, true);
     let node = preorder(file.root)
@@ -496,10 +544,23 @@ fn a_tests_truth_is_followed_to_the_branch_it_decides() {
 }
 
 #[test]
+fn a_store_reads_the_bytes_the_run_holds() {
+    let scratch = Scratch::new("types-store-held");
+    std::fs::write(scratch.0.join("a.ts"), "").unwrap();
+    let held: HeldBytes = Arc::new(CLASSES.as_bytes().to_vec());
+    let sources = Sources::from([("a.ts".to_owned(), held)]);
+
+    let read = Store::new(&scratch.0, &sources).read("a.ts", Grammar::TypeScript);
+
+    assert_eq!(read.unwrap().bytes, CLASSES.as_bytes());
+}
+
+#[test]
 fn a_store_gives_a_file_read_before_again() {
     let scratch = Scratch::new("types-store");
     std::fs::write(scratch.0.join("a.ts"), CLASSES).unwrap();
-    let store = Store::new(&scratch.0);
+    let sources = Sources::new();
+    let store = Store::new(&scratch.0, &sources);
 
     let first = store.read("a.ts", Grammar::TypeScript).unwrap();
     std::fs::write(scratch.0.join("a.ts"), "").unwrap();
@@ -1258,6 +1319,25 @@ fn a_member_an_interface_declares_never_runs_itself() {
 }
 
 #[test]
+fn a_member_an_interface_adds_to_a_class_of_its_name_never_runs_itself() {
+    assert_writes(
+        "edges-this-of-merged",
+        &[(
+            "a.ts",
+            "class Shape { name() {} }\n\
+             interface Shape { area(): number }\n\
+             class Square extends Shape { f() { this.area(); this.name(); } }\n\
+             class Round extends Square { area() {} name() {} }\n",
+        )],
+        Some("Square"),
+        &[
+            ("this.area()", "a.Round.area a.Shape.area"),
+            ("this.name()", "a.Round.name a.Shape.name a.Shape.name"),
+        ],
+    );
+}
+
+#[test]
 fn a_generic_an_element_a_factory_a_module_and_a_key_name_what_a_call_runs() {
     assert_writes(
         "edges-named",
@@ -1441,6 +1521,7 @@ impl Project {
             &Facts::default(),
             &["proj.a".to_owned()],
             &Flows::default(),
+            false,
         );
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let mut callers: Vec<(String, Vec<String>)> = Vec::new();
@@ -1457,6 +1538,90 @@ impl Project {
             .map(|(caller, ends)| format!("{caller}: {}", ends.join(" ")));
         shown.collect()
     }
+}
+
+impl Project {
+    /// The callers of `proj.a` as the I/O group's walks take them, each with
+    /// the text of the calls listed for it and what they reach.
+    fn io_callers(&self, source: &str) -> Vec<String> {
+        let (files, ..) = Engine::new(1).unwrap().js_ts_file_edges(
+            &self.linked,
+            &Facts::default(),
+            &["proj.a".to_owned()],
+            &Flows::default(),
+            true,
+        );
+        assert_eq!(files[0].digest, Some(md5_bytes(source.as_bytes())));
+        let short = |name: &str| name.trim_start_matches("proj.").to_owned();
+        let shown = files[0].io.iter().map(|caller| {
+            let calls = caller.callees.iter().map(|((start, end), callee)| {
+                let reached = callee.as_ref().map_or_else(
+                    || "nothing".to_owned(),
+                    |(label, name)| format!("{} {}", label.name(), short(name)),
+                );
+                format!("{} = {reached}", &source[*start..*end])
+            });
+            let calls: Vec<String> = calls.collect();
+            format!(
+                "{} {} {}: {}",
+                caller.label,
+                short(&caller.qualified_name),
+                caller.kind,
+                calls.join("; ")
+            )
+        });
+        shown.collect()
+    }
+}
+
+#[test]
+fn each_caller_lists_what_the_calls_under_it_reach() {
+    let source = "import { keep as store } from './b';\n\
+         function run(v) { [v].map((x) => store(x)); function inner() { run(1); } inner(); }\n\
+         class A {\n\
+         held = this.m(1);\n\
+         m(p = run(2)) { const a = new A(); return a.m(gone(p)); }\n\
+         }\n\
+         store(run(3));\n";
+    let project = Project::new(
+        "io-callers",
+        &[("a.ts", source), ("b.ts", "export function keep(v) {}\n")],
+    );
+
+    assert_eq!(
+        project.io_callers(source),
+        [
+            "Function a.run function_declaration: [v].map((x) => store(x)) = nothing; \
+             store(x) = Function b.keep; inner() = Function a.run.inner",
+            "Function a.run.inner function_declaration: run(1) = Function a.run",
+            "Method a.A.m method_definition: run(2) = Function a.run; \
+             a.m(gone(p)) = Method a.A.m; gone(p) = nothing",
+            "Class a.A public_field_definition: this.m(1) = Method a.A.m",
+            // What a parameter defaults to is listed for the file too: its
+            // walks read the decorators there.
+            "Module a program: this.m(1) = Method a.A.m; run(2) = Function a.run; \
+             store(run(3)) = Function b.keep; run(3) = Function a.run",
+        ]
+    );
+}
+
+#[test]
+fn many_functions_in_functions_list_their_calls_in_time() {
+    const MANY: usize = 400;
+    let source = format!(
+        "{}{}{}",
+        "function f() { f(); ".repeat(MANY),
+        "f();",
+        "}".repeat(MANY)
+    );
+    let project = Project::new("io-in-time", &[("a.js", &source)]);
+    let started = Instant::now();
+
+    let callers = project.io_callers(&source);
+
+    let elapsed = started.elapsed();
+    assert_eq!(callers.len(), MANY + 1);
+    assert!(elapsed < BUDGET, "{elapsed:?}");
 }
 
 fn assert_file_writes(name: &str, files: &[(&str, &str)], rows: &[&str]) {
@@ -1584,6 +1749,7 @@ impl Project {
             &Facts::default(),
             &modules,
             before,
+            false,
         );
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let shown = rows.into_iter().map(|row| {
@@ -1797,5 +1963,157 @@ fn a_file_that_hands_much_on_is_followed_in_time() {
     assert_eq!(rows[0], "a.apply@1 a.show");
     assert!(rows[1].starts_with(&last), "{rows:?}");
     assert_eq!(rows[2], "a.e a.show");
+    assert!(elapsed < BUDGET, "{elapsed:?}");
+}
+
+/// How many functions share what a file of them declares: reading it again for
+/// each takes the square of their number, minutes on a debug build.
+const SHARING: usize = 5_000;
+
+/// The callers' edges in a file of `SHARING` functions, each as `each` writes
+/// it after `shared`, which come in time only if what the functions share is
+/// read once for them all.
+fn shared_by_many(name: &str, shared: &str, each: impl Fn(usize) -> String) -> Vec<String> {
+    let functions: String = (0..SHARING).map(each).collect();
+    let source = format!("{ACCESSORS}{shared}{functions}");
+    let project = Project::new(name, &[("a.ts", &source)]);
+    let started = Instant::now();
+
+    let rows = project.file_rows();
+
+    let elapsed = started.elapsed();
+    assert!(elapsed < BUDGET, "{name}: {elapsed:?}");
+    rows
+}
+
+#[test]
+fn a_construction_is_a_receiver_of_its_class_and_a_call_or_a_choice_is_not() {
+    let calls = [
+        ("new Box().bump();", "new a.Box a.Box.bump"),
+        (
+            "new Held<Map<string, number>>().bump();",
+            "new a.Held a.Held.bump",
+        ),
+        ("(new Box).bump();", "a.Box.bump new a.Box"),
+        ("(new Box() || k).bump();", "new a.Box"),
+        ("newBox().bump();", "a.newBox"),
+        ("new Box()().bump();", "new a.Box"),
+    ];
+    for (call, edges) in calls {
+        // Two bytes to one character before the call.
+        let source = format!(
+            "class Box {{ bump() {{}} }}\nclass Held<T> {{ bump() {{}} }}\n\
+             function newBox() {{}}\nfunction f(k) {{ const s = 'é'; {call} }}\n"
+        );
+        let project = Project::new("receivers-constructed", &[("a.ts", &source)]);
+
+        assert_eq!(project.file_rows(), [format!("a.f: {edges}")], "{call}");
+    }
+}
+
+#[test]
+fn a_module_s_top_level_is_replayed_once_for_all_its_functions() {
+    let bindings: String = (0..SHARING)
+        .map(|at| format!("const box{at} = new Box();\n"))
+        .collect();
+
+    let rows = shared_by_many("top-level-once", &bindings, |at| {
+        format!("function f{at}() {{ return box{at}.last; }}\n")
+    });
+
+    for at in [0, SHARING - 1] {
+        assert!(rows.contains(&format!("a.f{at}: &a.Box.last")), "{at}");
+    }
+}
+
+#[test]
+fn what_a_block_writes_is_read_once_for_all_the_functions_in_it() {
+    // A test file's one `describe`, whose functions share a variable each of
+    // them is followed by a write of, and one nothing writes again.
+    let rows = shared_by_many(
+        "block-once",
+        "describe('all', () => { let shared = new Box(); const kept = new Box();\n",
+        |at| {
+            let end = if at + 1 == SHARING { "});\n" } else { "" };
+            format!(
+                "function f{at}() {{ shared.last; return kept.last; }}\nshared = make({at});\n{end}"
+            )
+        },
+    );
+
+    for at in [0, SHARING - 1] {
+        assert!(rows.contains(&format!("a.f{at}: &a.Box.last")), "{at}");
+    }
+}
+
+/// The first and the last caller's edges in a file whose functions all call
+/// one function with a long body, written as `head`, that body and `tail`.
+fn callers_of_one(name: &str, [head, tail]: [&str; 2], caller: &str) -> [String; 2] {
+    let long: String = "if (k) { return new Box(); }\n".repeat(SHARING);
+    let shared = format!("class Lib {{ run() {{}} }}\n{head}{long}{tail}");
+
+    let rows = shared_by_many(name, &shared, |at| {
+        format!("function f{at}() {{ {caller} }}\n")
+    });
+
+    [0, SHARING - 1].map(|at| {
+        let caller = format!("a.f{at}: ");
+        let row = rows.iter().find_map(|row| row.strip_prefix(&caller));
+        row.unwrap_or_default().to_string()
+    })
+}
+
+#[test]
+fn what_a_function_returns_is_read_once_for_all_its_callers() {
+    let made = callers_of_one(
+        "returns-once",
+        ["function make(k) {\n", "return new Lib(); }\n"],
+        "const lib = make(); lib.run();",
+    );
+
+    assert_eq!(made, ["a.make a.Lib.run"; 2]);
+}
+
+#[test]
+fn a_function_s_return_annotation_is_read_once_for_all_its_callers() {
+    let annotated = callers_of_one(
+        "annotation-once",
+        ["function make(k): Lib {\n", "}\n"],
+        "make().run();",
+    );
+
+    assert_eq!(annotated, ["a.make a.Lib.run"; 2]);
+}
+
+#[test]
+fn what_a_function_s_elements_are_is_read_once_for_all_the_loops_over_it() {
+    let looped = callers_of_one(
+        "elements-once",
+        ["function items(k): Lid[] {\n", "return []; }\n"],
+        "for (const lid of items()) { lid.size; }",
+    );
+
+    assert_eq!(looped, ["&a.Lid.size a.items"; 2]);
+}
+
+#[test]
+fn aliases_that_name_each_other_type_nothing_in_time() {
+    // Followed as they are written, four names each at two steps in turn, the
+    // walk would double twice at every step.
+    let project = Project::new(
+        "alias-cycles",
+        &[(
+            "a.ts",
+            "class Box { size() {} }\n\
+             type W = V | V | V | V;\ntype V = W | W | W | W;\ntype Own = Own;\n\
+             export function f(w: W, own: Own, box: Box) { w.size(); own.size(); box.size(); }\n",
+        )],
+    );
+    let started = Instant::now();
+
+    let rows = project.file_rows();
+
+    let elapsed = started.elapsed();
+    assert_eq!(rows, ["a.f: a.Box.size a.Box.size a.Box.size"]);
     assert!(elapsed < BUDGET, "{elapsed:?}");
 }

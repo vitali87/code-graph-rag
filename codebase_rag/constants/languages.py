@@ -286,7 +286,7 @@ TSCONFIG_FILENAMES: tuple[str, ...] = (
 )
 # How many configs one `extends` walk reads at most. Folder links can spell
 # the files of a chain in ever more ways without a cycle, doubling the walk at
-# each level (`_ConfigReader.chain`); a real chain is a handful of files.
+# each level (`Reader` in the engine's `js_ts/resolve/chains.rs`); a real chain is a handful of files.
 TSCONFIG_EXTENDS_VISIT_BUDGET = 10_000
 # When searching subdirectories for tsconfig files (monorepo `frontend/`,
 # `packages/*`), skip dependency/build/VCS trees: their tsconfigs carry
@@ -337,17 +337,7 @@ TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
 TS_EXTENDS_KEY = "extends"
-TS_REFERENCES_KEY = "references"
-TS_REFERENCE_PATH_KEY = "path"
-# TypeScript 5 conditions a tsconfig adds to the `exports` keys it selects
-# (issue #2935).
-TS_CUSTOM_CONDITIONS_KEY = "customConditions"
 TSCONFIG_EXTENSION = EXT_JSON
-# What TypeScript resolves an `extends` naming a package with: the `exports`
-# conditions beside those of a `require`, and the manifest field naming the
-# package's own config.
-TSCONFIG_EXTENDS_CONDITIONS: frozenset[str] = frozenset({"node", "types"})
-JS_PACKAGE_TSCONFIG_KEY = "tsconfig"
 
 
 class SupportedLanguage(StrEnum):
@@ -767,10 +757,3 @@ VITE_CONFIG_FILENAMES = tuple(
     for suffix in (EXT_JS, EXT_MJS, EXT_TS, EXT_CJS, EXT_MTS, EXT_CTS)
 )
 JS_RESOLUTION_CONFIGS = (*TSCONFIG_FILENAMES, *VITE_CONFIG_FILENAMES)
-VITE_DEFINE_CONFIG = "defineConfig"
-VITE_RESOLVE = "resolve"
-VITE_ALIAS = "alias"
-JS_FILE_URL_TO_PATH = "fileURLToPath"
-JS_URL_CONSTRUCTOR = "URL"
-JS_IMPORT_META_URL = "import.meta.url"
-JS_PATH_RESOLVE = frozenset({"path.resolve", "resolve", "path.join", "join"})

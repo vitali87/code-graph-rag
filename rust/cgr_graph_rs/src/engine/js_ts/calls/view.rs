@@ -26,7 +26,7 @@ use crate::engine::js_ts::props::{
 use crate::engine::js_ts::reexports::{Members, Tables, Walk};
 use crate::engine::js_ts::syntax as sx;
 use crate::engine::js_ts::tables::Exports;
-use crate::engine::js_ts::Grammar;
+use crate::engine::js_ts::{Grammar, Sources};
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
 use crate::engine::string_calls::StringCalls;
@@ -124,6 +124,18 @@ impl ObjectBindings {
         bindings
     }
 
+    /// Each binding a member is known by: `(member, binding, key)`.
+    pub fn triples(&self) -> Vec<(String, String, String)> {
+        let mut found = Vec::new();
+        for (binding, keys) in &self.members {
+            for (key, members) in keys {
+                let one = |member: &String| (member.clone(), binding.clone(), key.clone());
+                found.extend(members.iter().map(one));
+            }
+        }
+        found
+    }
+
     /// `has_object_bindings`.
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
@@ -151,8 +163,7 @@ pub struct Marks {
     pub is_getter: bool,
     pub is_setter: bool,
     pub is_static: bool,
-    /// Whether it is a class's `abstract` member; an interface's is told by
-    /// its owner.
+    /// Whether it is a member declared without a body (`mark_abstract`).
     pub is_abstract: bool,
     /// Whether it is reached through the object literal that holds it.
     pub is_object_member: bool,
@@ -177,7 +188,6 @@ impl Marks {
                     let has = |keyword: &str| modifiers.iter().any(|held| held == keyword);
                     marks.is_setter = has(sx::SET);
                     marks.is_static = has(sx::STATIC);
-                    marks.is_abstract = has(sx::ABSTRACT);
                 }
                 _ => {}
             }
@@ -190,7 +200,6 @@ impl Marks {
         self.is_getter |= other.is_getter;
         self.is_setter |= other.is_setter;
         self.is_static |= other.is_static;
-        self.is_abstract |= other.is_abstract;
         self.is_object_member |= other.is_object_member;
         self.is_body_scoped |= other.is_body_scoped;
     }
@@ -269,6 +278,12 @@ impl ModuleTables {
                         .join(marks);
                 }
             }
+            for found in file.extracted.locations.values() {
+                if found.is_bodiless {
+                    let marks = tables.marks.entry(found.qualified_name.clone());
+                    marks.or_default().is_abstract = true;
+                }
+            }
         }
         tables.object_bindings =
             ObjectBindings::of(files.iter().flat_map(|file| &file.extracted.rows));
@@ -280,6 +295,8 @@ impl ModuleTables {
 /// left it and the tables of the import processor beside it.
 pub struct Linked {
     pub root: PathBuf,
+    /// The bytes the run read of its files itself.
+    pub sources: Arc<Sources>,
     /// The name every qualified name starts with.
     pub project_name: String,
     pub index: ProjectIndex,
@@ -423,7 +440,7 @@ impl<'a> View<'a> {
         View {
             index: &linked.index,
             facts,
-            store: Store::new(&linked.root),
+            store: Store::new(&linked.root, &linked.sources),
             linked,
             tables: linked.tables(members),
             sites: linked

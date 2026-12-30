@@ -224,12 +224,36 @@ def test_negative_non_element_wide_union_and_local_array_shadow(
     assert "ro" not in calls
 
 
+_CYCLIC_ALIASES = {
+    "src/types.ts": (
+        TYPES + "export type W = V | V | V | V;\nexport type V = W | W | W | W;\n"
+    ),
+    "src/a.ts": 'import * as b from "./b";\nexport type A = b.B;\n',
+    "src/b.ts": 'import * as a from "./a";\nexport type B = a.A;\n',
+    "src/use.ts": (
+        'import { A } from "./a";\nimport { W, Box } from "./types";\n'
+        "export function nsLoop(h: A): number { return h.size(); }\n"
+        "export function unionLoop(h: W): number { return h.size(); }\n"
+        "export function direct(h: Box): number { return h.size(); }\n"
+    ),
+}
+
+
+def test_aliases_that_name_each_other_type_no_receiver(temp_repo: Path) -> None:
+    calls = _size_calls(_CYCLIC_ALIASES, temp_repo / "proj")
+
+    assert calls.get("nsLoop") == {("Box", cs.EdgeResolution.HEURISTIC)}
+    assert calls.get("unionLoop") == {("Box", cs.EdgeResolution.HEURISTIC)}
+    assert calls.get("direct") == {("Box", cs.EdgeResolution.EXACT)}
+
+
 @pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
 def test_recursive_and_union_cycle_aliases_terminate_linearly(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Counted for this run's resolver alone: the `both` engine mode indexes
     # the repository twice more inside the run, with resolvers of its own.
+    # The engine's own: `aliases_that_name_each_other_type_nothing_in_time`.
     reads: list[tuple[FunctionRegistryTrieProtocol, str]] = []
     read_alias = CallResolver.ts_type_alias
 
@@ -238,25 +262,9 @@ def test_recursive_and_union_cycle_aliases_terminate_linearly(
         return read_alias(resolver, module_qn, name)
 
     monkeypatch.setattr(CallResolver, "ts_type_alias", counting)
-    types = TYPES + "export type W = V | V | V | V;\nexport type V = W | W | W | W;\n"
-    files = {
-        "src/types.ts": types,
-        "src/a.ts": 'import * as b from "./b";\nexport type A = b.B;\n',
-        "src/b.ts": 'import * as a from "./a";\nexport type B = a.A;\n',
-        "src/use.ts": (
-            'import { A } from "./a";\nimport { W, Box } from "./types";\n'
-            "export function nsLoop(h: A): number { return h.size(); }\n"
-            "export function unionLoop(h: W): number { return h.size(); }\n"
-            "export function direct(h: Box): number { return h.size(); }\n"
-        ),
-    }
-    store, updater = _index(files, temp_repo / "proj")
-    calls = _size_edges(store)
+    _, updater = _index(_CYCLIC_ALIASES, temp_repo / "proj")
     own = [name for registry, name in reads if registry is updater.function_registry]
     assert own
-    assert calls.get("nsLoop") == {("Box", cs.EdgeResolution.HEURISTIC)}
-    assert calls.get("unionLoop") == {("Box", cs.EdgeResolution.HEURISTIC)}
-    assert calls.get("direct") == {("Box", cs.EdgeResolution.EXACT)}
     assert len(own) <= 3 * (cs.TS_ALIAS_MAX_DEPTH + 1), len(own)
 
 

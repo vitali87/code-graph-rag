@@ -129,12 +129,13 @@ pub fn site(node: Node<'_>) -> Site {
 }
 
 /// A prototype link (`_process_prototype_inheritance_captures`): the
-/// constructor's qualified name, the base as written, and the local its
-/// `inherits` is read from, which the imports must bind to Node's `util`.
+/// constructor's qualified name, the base as written and where, and the local
+/// its `inherits` is read from, which the imports must bind to Node's `util`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrototypeLink {
     pub child: String,
     pub written: String,
+    pub site: Site,
     pub util: Option<String>,
 }
 
@@ -724,10 +725,12 @@ fn prototypes<'t>(file: &mut File<'_, 't>, extras: &mut Extras) {
         .filter_map(|expression| prototype_link(*expression, file.reader.source));
     for link in links {
         let (child, written) = (text_of(link.child, file), text_of(link.base, file));
+        let site = site(link.base);
         if !child.is_empty() && !written.is_empty() {
             extras.prototype_links.push(PrototypeLink {
                 child: format!("{}{DOT}{child}", file.module_qn),
                 written,
+                site,
                 util: link.util,
             });
         }

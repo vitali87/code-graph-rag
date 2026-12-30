@@ -12,13 +12,13 @@
 //! - **Clashes across files.** A file read on the pool saw its own names
 //!   only (`extract::Names`), and kept every name it asked about. When the
 //!   registry held none of them before the file, its read is pass 2's and
-//!   is replayed into the registry; when it held any, the file is read
-//!   from the disk again (the pool keeps neither its tree nor its bytes)
-//!   and read again over the registry as the walk left it, so its names,
-//!   its export checks (`qn in function_registry`, which Python asks of the
-//!   whole project, other languages' names included) and its twins are the
-//!   project's. Bytes that changed since the pool read them are read as
-//!   an empty file, and the file's rows fall back to pass 2's.
+//!   is replayed into the registry; when it held any, the file is parsed
+//!   again (the pool keeps no tree), from the bytes the run holds of it or
+//!   the disk's, and read again over the registry as the walk left it, so
+//!   its names, its export checks (`qn in function_registry`, which Python
+//!   asks of the whole project, other languages' names included) and its
+//!   twins are the project's. Bytes that changed on the disk since the pool
+//!   read them are read as an empty file, and the next run reads it again.
 //! - **TypeScript's twins** register as Python's registry registers them
 //!   (`Registry::register_js_ts`).
 //! - **Parents.** Each class's `extends` and `implements` that the module's
@@ -38,13 +38,14 @@ use std::path::Path;
 
 use super::bases::{Deferred, Others, Search, Stage};
 use super::extract::{self, Extracted, Kind, Names, Registration};
+use super::extras::Site;
 use super::imports::{self, Imports, Request, Step, Target};
 use super::own_language::OwnLanguage;
 use super::parents::{ClassParents, ParentRef};
 use super::prototypes::UTIL_MODULES;
 use super::reexports::{Members, Tables};
 use super::tables::{self, ExportStatement, Exports, Published, Symbols};
-use super::{commonjs, read_source, Grammar, Parsers, WalkRules};
+use super::{commonjs, read_source, Grammar, Parsers, Sources, WalkRules};
 use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::{Held, Label, NamingInputs, ProjectIndex, Registry};
@@ -77,19 +78,34 @@ pub struct Folded {
     pub module_qn: String,
     /// The md5 of the bytes read, as lowercase hex; empty when the file
     /// changed between the pool's read and the fold's second one, and was
-    /// read as an empty file, which matches no md5 pass 2 took, so its rows
-    /// are pass 2's (`kept_files`).
+    /// read as an empty file: no md5 the run judged it by, so the next run
+    /// reads it again (`GraphUpdater._note_js_ts_reads_apart`).
     pub digest: String,
     pub extracted: Extracted,
     /// Each class's `extends` and `implements` as the class pass named
     /// them.
     pub parents: Vec<(Vec<String>, Vec<String>)>,
+    /// The bases its prototype links name, as the class pass named them, in
+    /// order.
+    pub prototypes: Vec<PrototypeParent>,
     pub imports: Imports,
     pub exports: Exports,
     pub symbols: Symbols,
     /// Whether the file was read again over the registry, a name it asked
     /// about being taken before it.
     pub reread: bool,
+}
+
+/// A constructor's base as a prototype link names it
+/// (`_process_prototype_inheritance_captures`): its place among the
+/// constructor's parents, None where it is one of them already, and where the
+/// base is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrototypeParent {
+    pub child: String,
+    pub parent: String,
+    pub base_index: Option<usize>,
+    pub site: Site,
 }
 
 /// What the TypeScript compiler says each base names, by the file's path
@@ -104,13 +120,10 @@ pub type CompilerBases = HashMap<String, HashMap<(usize, usize), Vec<String>>>;
 /// missing file, what the modules were named under, the tree walks' rules
 /// and the compiler's bases.
 pub struct Inputs<'a> {
-    /// Whether stage 6 names each deferred base against the whole registry
-    /// (`deferred_bases`): the parents the project index holds. The rows
-    /// read none of them, so a run that reads the rows alone asks for none,
-    /// and an unchanged file's bases, which Python's stage 6 does not name
-    /// again on such a run, are not walked through every barrel again.
-    pub index: bool,
     pub root: &'a Path,
+    /// The bytes the run read of its files itself, which stand in the
+    /// disk's place.
+    pub sources: &'a Sources,
     pub targets: &'a HashMap<(String, Request), Target>,
     pub held: Vec<(Held, Option<Label>)>,
     pub others: &'a Others,
@@ -136,11 +149,7 @@ pub type Filled = (ProjectIndex, Vec<Folded>, HashSet<String>);
 
 /// Fold the read files, in walk order, into `index` (whose modules the
 /// claims named), then name each deferred base against the whole registry.
-pub fn fold(
-    mut index: ProjectIndex,
-    mut files: Vec<Read>,
-    inputs: &Inputs<'_>,
-) -> Result<Filled, super::reexports::WalkBudgetExceeded> {
+pub fn fold(mut index: ProjectIndex, mut files: Vec<Read>, inputs: &Inputs<'_>) -> Filled {
     for (held, label) in inputs.held.iter().cloned() {
         index.registry.hold_labelled(held, label);
     }
@@ -151,11 +160,9 @@ pub fn fold(
         .into_iter()
         .map(|file| fold_file(&mut index, file, inputs, &mut pending, &mut parsers))
         .collect();
-    if inputs.index {
-        point_imports(&mut index, &folded, inputs);
-        deferred_bases(&mut index, &folded, inputs, &pending)?;
-    }
-    Ok((index, folded, pending.private))
+    point_imports(&mut index, &folded, inputs);
+    deferred_bases(&mut index, &folded, inputs, &pending);
+    (index, folded, pending.private)
 }
 
 /// Stage 6's first step for the import maps: each binding pointed at a
@@ -245,7 +252,7 @@ fn fold_file(
         pending.implemented.extend(implemented.map(deferred));
         held.extend(extends.iter().cloned());
     }
-    link_prototypes(index, pending, &extracted, &module_qn, &imports.mapping);
+    let prototypes = link_prototypes(index, pending, &extracted, &module_qn, &imports.mapping);
     index
         .imports
         .insert(module_qn.clone(), imports.mapping.clone());
@@ -265,6 +272,7 @@ fn fold_file(
         digest,
         extracted,
         parents,
+        prototypes,
         imports,
         exports: table,
         symbols,
@@ -282,10 +290,11 @@ fn link_prototypes(
     extracted: &Extracted,
     module_qn: &str,
     mapping: &[(String, String)],
-) {
+) -> Vec<PrototypeParent> {
     let links = &extracted.extras.prototype_links;
+    let mut named = Vec::new();
     if links.is_empty() {
-        return;
+        return named;
     }
     let bound: HashMap<&str, &str> = mapping
         .iter()
@@ -312,29 +321,39 @@ fn link_prototypes(
             continue;
         }
         let held = index.parents.entry(link.child.clone()).or_default();
-        if held.contains(&parent) {
+        let base_index = (!held.contains(&parent)).then_some(held.len());
+        named.push(PrototypeParent {
+            child: link.child.clone(),
+            parent: parent.clone(),
+            base_index,
+            site: link.site,
+        });
+        let Some(base_index) = base_index else {
             continue;
-        }
+        };
         pending.deferred.push(Deferred {
             child: link.child.clone(),
             module_qn: module_qn.to_owned(),
             parent: parent.clone(),
             written: String::new(),
-            base_index: held.len(),
+            base_index,
             compiler: None,
         });
         held.push(parent);
     }
+    named
 }
 
-/// `file` read again from the disk, over the registry as the walk left it.
+/// `file` read again, over the registry as the walk left it, from the bytes
+/// the run holds of it, else from the disk.
 /// The bytes the pool parsed parse again to the same tree, which lives only
 /// while the file is read again. Bytes edited since, or gone, are read as
 /// an empty file: the new bytes' definitions beside the first bytes'
 /// imports could extend a base neither imports, so the file holds nothing
-/// in the run's index, and its empty md5 leaves its rows to pass 2.
+/// in the run's index, and its empty md5 has the next run read it again.
 fn read_again(file: &mut Read, registry: &Registry, inputs: &Inputs<'_>, parsers: &mut Parsers) {
-    let (mut source, digest) = read_source(inputs.root, &file.path).unwrap_or_default();
+    let (mut source, digest) =
+        read_source(inputs.root, &file.path, inputs.sources).unwrap_or_default();
     let changed = digest != file.digest;
     if changed {
         source.clear();
@@ -390,7 +409,7 @@ fn row_text(
 
 /// The name a registration is found by besides its last dotted part: the
 /// name its row carries.
-fn simple_name(extracted: &Extracted, at: usize, registration: &Registration) -> String {
+pub fn simple_name(extracted: &Extracted, at: usize, registration: &Registration) -> String {
     match row_text(extracted, at, registration, NAME) {
         Some(Value::Text(name)) => name,
         _ => last_part(&registration.qualified_name).to_owned(),
@@ -487,13 +506,14 @@ fn bases(
 /// Stage 6: each deferred base of a registered class or constructor named
 /// against the whole registry, in place of the name pass 2 gave it, and each
 /// interface a registered class implements, beside that name
-/// (`interface_implementers`).
+/// (`interface_implementers`). A lookup that gives up
+/// (`reexports::WalkBudgetExceeded`) leaves its base the name pass 2 gave it.
 fn deferred_bases(
     index: &mut ProjectIndex,
     folded: &[Folded],
     inputs: &Inputs<'_>,
     pending: &Pending,
-) -> Result<(), super::reexports::WalkBudgetExceeded> {
+) {
     let exports: HashMap<String, Exports> = folded
         .iter()
         .map(|file| (file.module_qn.clone(), file.exports.clone()))
@@ -545,7 +565,7 @@ fn deferred_bases(
         let is_registered = |entry: &&Deferred| index.registry.entry(&entry.child).is_some();
         let mut resolved: Vec<(String, usize, String)> = Vec::new();
         for entry in pending.deferred.iter().filter(is_registered) {
-            if let Some(parent) = stage.resolve(entry)? {
+            if let Ok(Some(parent)) = stage.resolve(entry) {
                 resolved.push((entry.child.clone(), entry.base_index, parent));
             }
         }
@@ -560,7 +580,7 @@ fn deferred_bases(
             implement(&entry.parent, &entry.child);
         }
         for entry in pending.implemented.iter().filter(is_registered) {
-            for interface in stage.interfaces(entry)? {
+            for interface in stage.interfaces(entry).unwrap_or_default() {
                 implement(&interface, &entry.child);
             }
         }
@@ -576,7 +596,6 @@ fn deferred_bases(
             *slot = parent;
         }
     }
-    Ok(())
 }
 
 /// The simple names a search for the files' bases asks for: each written

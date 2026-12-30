@@ -18,7 +18,7 @@ to Python's resolver answer for answer:
   holding a lone surrogate or a NUL, a manifest nested past Python's
   recursion limit, an `extends` that climbs past the root, names that are
   not UTF-8, links, two configs in one folder.
-- **Python's resolution tests' repositories through the preview**: indexed
+- **Python's resolution tests' repositories through a run**: indexed
   with the family on Rust, the engine's fold held to Python's run table for
   table and its `index.txt` sections byte for byte
   (`test_js_ts_engine_definition_props._assert_same`).
@@ -35,12 +35,12 @@ import os
 import random
 import sys
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, index_engine, js_ts_engine
+from codebase_rag import engine_frame, js_ts_engine
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.handoff import _js_resolution_lines
 from codebase_rag.index_engine import parse_index_engine
@@ -96,6 +96,9 @@ def _python(
     answers = []
     for at, (importer, specifier, require) in enumerate(requests):
         module_qn = f"{_PROJECT}{cs.SEPARATOR_DOT}request{at}"
+        # A component's module keeps its extension, which says whose it is.
+        if importer.endswith(cs.COMPONENT_EXTENSIONS):
+            module_qn += PurePosixPath(importer).suffix
         processor.module_qn_to_file_path[module_qn] = repo / importer
         target = processor._resolve_js_import_target(specifier, module_qn, require)
         processor._note_unresolved_js_specifier(module_qn, specifier, target)
@@ -468,6 +471,57 @@ class TestTheEngineResolvesAsPython:
             "@.Card",
         ]
 
+    def test_a_svelte_projects_library(self, tmp_path: Path) -> None:
+        _engine_or_skip()
+        files = {
+            "src/lib/Card.svelte": "",
+            "src/lib/util.ts": "",
+            "src/lib/index.ts": "",
+            "src/routes/+page.svelte": "",
+            "src/routes/load.ts": "",
+            "apps/web/src/src/lib/util.ts": "",
+            "apps/web/src/src/routes/+page.svelte": "",
+            # A config's alias is tried first.
+            "aliased/tsconfig.json": (
+                '{"compilerOptions": {"paths": {"$lib/*": ["./shared/*"]}}}'
+            ),
+            "aliased/shared/util.ts": "",
+            "aliased/src/lib/util.ts": "",
+            "aliased/src/lib/only.ts": "",
+            "aliased/src/App.svelte": "",
+            "outside/App.svelte": "",
+        }
+        repo = _write(tmp_path / "repo", files)
+        specifiers = [
+            *("$lib/Card.svelte", "$lib/Card", "$lib/util", "$lib/util.ts", "$lib"),
+            *("$lib/", "$lib/index", "$lib/no", "$lib/../routes/load", "$lib/only"),
+            "$lib/../../../../x",
+        ]
+
+        _assert_resolved_alike(repo, _every_request(files, specifiers))
+
+        answers, _lines = _python(
+            repo,
+            [
+                ("src/routes/+page.svelte", "$lib/util", False),
+                ("src/routes/load.ts", "$lib/util", False),
+                ("src/routes/load.ts", "$lib/Card.svelte", False),
+                ("apps/web/src/src/routes/+page.svelte", "$lib/util", False),
+                ("aliased/src/App.svelte", "$lib/util", False),
+                ("aliased/src/App.svelte", "$lib/only", False),
+                ("outside/App.svelte", "$lib/util", False),
+            ],
+        )
+        assert [answer.module_qn for answer in answers] == [
+            f"{_PROJECT}.src.lib.util",
+            "$lib.util",
+            f"{_PROJECT}.src.lib.Card.svelte",
+            f"{_PROJECT}.apps.web.src.src.lib.util",
+            f"{_PROJECT}.aliased.shared.util",
+            f"{_PROJECT}.aliased.src.lib.only",
+            "$lib.util",
+        ]
+
     def test_each_file_read_carries_the_md5_of_its_bytes(self, tmp_path: Path) -> None:
         _engine_or_skip()
         made = workspace(random.Random(_SEED), _REQUESTS)
@@ -606,18 +660,17 @@ class TestAManifestEditedBeforeTheReadIsReadAgain:
         _engine_or_skip()
         _ts_parsers_or_skip()
         repo = _write(tmp_path / "repo", self._FILES)
-        hand_back = GraphUpdater._hand_back_go_index
+        read_ahead = GraphUpdater._read_js_ts_ahead
 
-        def editing(updater: GraphUpdater) -> None:
+        def editing(updater: GraphUpdater, *args: object) -> None:
             # The same bytes each time: the `both` engine mode's runs of the
             # repository call this too, and must each read what the last
             # left.
             if edit is not None:
                 (repo / edit).write_text(f"{self._FILES[edit]}\n", encoding="utf-8")
-            hand_back(updater)
+            read_ahead(updater, *args)
 
-        monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", editing)
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+        monkeypatch.setattr(GraphUpdater, "_read_js_ts_ahead", editing)
         state = tmp_path / "state"
         updater = _index(repo, state)
         assert updater.js_ts_engine_index is not None

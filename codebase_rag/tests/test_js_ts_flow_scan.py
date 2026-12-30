@@ -3,7 +3,7 @@ engine against py-tree-sitter's
 (`rust/cgr_graph_rs/src/engine/js_ts/flow_scan.rs`), as
 `test_go_flow_scan.py` compares Go's.
 
-A sync with the family on the engine, which only a preview makes, reads the
+A sync with the family on the engine reads the
 files its closure meets there, in a batch on the engine's pool. Each source
 below is read both ways and the two must match field for field.
 """
@@ -19,7 +19,7 @@ import pytest
 from tree_sitter import QueryCursor
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine, js_ts_engine
+from codebase_rag import js_ts_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.callable_flow_scope import (
     FileFlowFunctions,
@@ -88,6 +88,8 @@ _SOURCES = {
         "module.exports = (cb) => cb(); wrap((cb) => cb()); (function () {})();\n"
     ),
     "whole.js": "module.exports = function whole(cb) { cb(); };\n",
+    # The parser takes the field for one whose name is missing.
+    "unnamed.js": "class C {\n   = function given(cb) { cb(); };\n}\n",
     "default.ts": "export default (cb) => { cb(); };\n",
     "forwards.ts": (
         "function wrap(ctx: number, cb: any) {\n"
@@ -292,7 +294,6 @@ def test_a_sync_reads_its_files_on_the_engine_and_plans_as_python_does(
     # The same edit with the engine's read, with an engine from before it, and
     # with the family on Python: the three re-parse the same files, and only
     # the first reads them on the engine.
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
     batches: list[int] = []
     read: Callable[
         [Sequence[tuple[str, cs.SupportedLanguage, bytes]]],

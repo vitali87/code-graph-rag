@@ -729,6 +729,8 @@ class TestTheEngineIsAsked:
         files = {"a.js": f"{_CLASSES}function f() {{}}\n"}
         read = Read(written_repo(tmp_path / "repo", files), tmp_path)
         assert read.engine()[f"{PROJECT}.a"]
+        read.linked = read.linked_to_the_disk()
+        assert read.engine()[f"{PROJECT}.a"][0] is not None
         (read.repo / "a.js").unlink()
 
         assert not any(answer is not None for answer in read.engine()[f"{PROJECT}.a"])

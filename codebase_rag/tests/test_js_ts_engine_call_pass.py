@@ -1,5 +1,5 @@
-"""JavaScript's and TypeScript's calls written by the Rust engine under the
-preview (docs/reports/PHASE4_JSTS.md, step 7, part 4c, and step 8).
+"""JavaScript's and TypeScript's calls written by the Rust engine
+(docs/reports/PHASE4_JSTS.md, step 7, part 4c, and step 8).
 
 A run asks the engine for what each JS/TS file it parses writes of its calls
 (`GraphUpdater._run_js_ts_calls_on_the_engine`), and Python's call pass walks
@@ -11,9 +11,11 @@ A sync and a re-ingest ask it for the files they parse again, and hold what
 the walks before them read of the functions one file hands to another
 (`JsTsRunEdges.flows`).
 
-Python's pass still walks the JS/TS files of a run that captures the I/O
-group, and of one where the engine read, named or resolved a file otherwise
-than pass 2 or its own pass failed.
+What the engine walks is what it read of the files before pass 2: a file
+edited or made while the run goes on is the next run's. Python's pass still
+walks the JS/TS files of a run where the engine's own pass failed. What a run
+that captures the I/O group asks of the engine besides is in
+`test_js_ts_engine_io_view.py`.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from loguru import logger
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
-from codebase_rag import graph_updater, index_engine, js_ts_engine
+from codebase_rag import graph_updater, js_ts_engine
 from codebase_rag import logs as ls
 from codebase_rag.capture import resolve_capture
 from codebase_rag.engine_frame import JsTsFlowsHandle, JsTsLinkedHandle
@@ -38,6 +40,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.tests.engine_modes import SCRATCH_RUN_KEY
 from codebase_rag.tests.js_ts_calls_harness import SELECTION, written_repo
+from codebase_rag.tests.test_engine_discovery import needs_permissions
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
     _assert_engines_agree,
@@ -110,6 +113,26 @@ _CALLS = {
     ("c.work.work", "c.work.show"),
     ("d.run.work", "d.run.show"),
 }
+# Calls a config each leads to, by its path: an alias of a tsconfig, and the
+# `exports` of a workspace package.
+_CONFIGURED = {
+    "tsconfig.json": '{"compilerOptions": {"paths": {"@lib/*": ["lib/*"]}}}\n',
+    "lib/shared.ts": "export function shared() {}\n",
+    "app.ts": (
+        "import { shared } from '@lib/shared';\nimport { made } from 'acme';\n"
+        "export function aliased() { shared(); }\n"
+        "export function packaged() { made(); }\n"
+    ),
+    "package.json": '{"name": "root", "workspaces": ["packages/*"]}\n',
+    "packages/acme/package.json": (
+        '{"name": "acme", "exports": {".": "./src/main.ts"}}\n'
+    ),
+    "packages/acme/src/main.ts": "export function made() {}\n",
+}
+_CONFIGURED_BY = {
+    "tsconfig.json": ("app.aliased", "lib.shared.shared"),
+    "packages/acme/package.json": ("app.packaged", "packages.acme.src.main.made"),
+}
 
 
 class Walked(NamedTuple):
@@ -146,12 +169,6 @@ class Walked(NamedTuple):
 def _held(run: Synced) -> GraphUpdater:
     assert run.held is not None
     return run.held
-
-
-@pytest.fixture
-def previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The family runs on Rust only under its preview.
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
 
 @pytest.fixture
@@ -264,7 +281,7 @@ def _on_both(repo: Path, scratch: Path, held_open: ExitStack) -> tuple[Synced, S
 
 class TestTheEngineWritesTheCalls:
     def test_python_walks_and_parses_no_js_ts_file(
-        self, tmp_path: Path, previewed: None, walked: Walked
+        self, tmp_path: Path, walked: Walked
     ) -> None:
         repo = written_repo(tmp_path / "repo", _FILES)
         with ExitStack() as held_open:
@@ -293,7 +310,6 @@ class TestTheEngineWritesTheCalls:
         self,
         sources: Callable[[int, int], dict[str, str]],
         tmp_path: Path,
-        previewed: None,
         walked: Walked,
     ) -> None:
         files = sources(_SEED, _GENERATED)
@@ -309,7 +325,6 @@ class TestTheEngineWritesTheCalls:
     def test_with_what_the_compiler_says(
         self,
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         walked: Walked,
     ) -> None:
@@ -394,8 +409,34 @@ def _refusing(
     compiler: JsTsCompilerCalls | None = None,
     strings: StringCallNames | None = None,
     before: JsTsFlowsHandle | None = None,
+    io: bool = False,
 ) -> JsTsRunEdges:
     raise RuntimeError(_REFUSED)
+
+
+def _meanwhile(
+    patch: pytest.MonkeyPatch,
+    before: Callable[[], object],
+    after: Callable[[], object],
+    during: str = "_hand_back_js_ts_index",
+) -> None:
+    """Edit a repository `before` a run of the engine reaches its step
+    `during`, by default the one after pass 2, and again `after` it: what the
+    disk holds in between is neither what the run walked nor what the next
+    one finds."""
+    real = getattr(GraphUpdater, during)
+
+    def edited(updater: GraphUpdater, *args: object) -> None:
+        if not updater._js_ts_read_by_engine:
+            real(updater, *args)
+            return
+        before()
+        try:
+            real(updater, *args)
+        finally:
+            after()
+
+    patch.setattr(GraphUpdater, during, edited)
 
 
 class Pair(NamedTuple):
@@ -419,7 +460,7 @@ class Pair(NamedTuple):
 
 @pytest.fixture(params=_RUNS)
 def pair(
-    request: pytest.FixtureRequest, tmp_path: Path, previewed: None, walked: Walked
+    request: pytest.FixtureRequest, tmp_path: Path, walked: Walked
 ) -> Generator[Callable[[Mapping[str, str]], Pair]]:
     """Files indexed on both engines, then synced or re-ingested by one
     updater that lives on, or synced by a new one each time."""
@@ -555,41 +596,37 @@ class TestASyncAndAReIngest:
         assert walked.on_python(runs.rust) == []
         assert ("user.use", "make.show") not in _calls(runs.rust)
 
-    def test_where_the_engine_read_a_file_edited_since_pass_2(
+    def test_a_file_edited_while_the_run_goes_on(
         self,
         pair: Callable[[Mapping[str, str]], Pair],
         walked: Walked,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # Python's pass takes the run: the engine's calls would be of a text
-        # the graph's definitions are not of.
+        # The calls are those of the text the run read, as its definitions
+        # are.
         runs = pair(_FILES)
         rel = "a/apply.ts"
         edited = f"\n{_FILES[rel]}"
-        real = GraphUpdater._read_js_ts_on_the_engine
-
-        def edited_for_the_read(updater: GraphUpdater) -> None:
-            written_repo(runs.repo, {rel: "export const applied = 1;\n"})
-            try:
-                real(updater)
-            finally:
-                written_repo(runs.repo, {rel: edited})
-
         with monkeypatch.context() as patch:
-            patch.setattr(
-                GraphUpdater, "_read_js_ts_on_the_engine", edited_for_the_read
+            _meanwhile(
+                patch,
+                lambda: written_repo(runs.repo, {rel: "export const applied = 1;\n"}),
+                lambda: written_repo(runs.repo, {rel: edited}),
             )
             runs.edit({rel: edited})
 
         _assert_same(runs.python.graph, runs.rust.graph, "graph")
-        assert walked.on_the_engine(runs.rust) == []
-        assert rel in walked.on_python(runs.rust)
+        assert _calls(runs.rust) >= _CALLS
+        assert walked.on_python(runs.rust) == []
+        assert walked.on_the_engine(runs.rust) == [
+            _modules(walked.on_python(runs.python))
+        ]
 
-    def test_each_run_is_held_to_what_its_own_pass_2_looked_for(
+    def test_each_run_resolves_by_the_files_it_walked(
         self, pair: Callable[[Mapping[str, str]], Pair], walked: Walked
     ) -> None:
         # `./fmt.js` names no file, only a folder, until the second edit makes
-        # it one: each run is held to what its own pass 2 looked for.
+        # it one: each run takes the files of its own walk alone.
         runs = pair(
             {
                 "fmt/index.js": "export function trim(s) { return s; }\n",
@@ -613,194 +650,174 @@ class TestASyncAndAReIngest:
 
 
 class TestPythonsPassWalksThem:
-    def test_on_a_run_that_captures_the_io_group(
-        self,
-        tmp_path: Path,
-        previewed: None,
-        monkeypatch: pytest.MonkeyPatch,
-        walked: Walked,
-    ) -> None:
-        # Its walks read the types each caller's pass left.
-        captured = resolve_capture(["+io"])
-        monkeypatch.setattr(graph_updater, "default_capture", lambda: captured)
-        files = _FILES | {
-            "a/read.ts": (
-                "import { readFileSync } from 'fs';\n"
-                "export function read() { return readFileSync('a.txt'); }\n"
-            )
-        }
-        repo = written_repo(tmp_path / "repo", files)
-        with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
-
-            _assert_engines_agree(python, rust, fresh=True)
-            assert any(cs.RelationshipType.READS_FROM in line for line in rust.graph)
-            assert walked.on_the_engine(rust) == []
-            assert walked.on_python(rust) == sorted([*_JS_TS, "a/read.ts"])
-
-    def test_where_the_engine_read_a_file_edited_since_pass_2(
-        self,
-        tmp_path: Path,
-        previewed: None,
-        monkeypatch: pytest.MonkeyPatch,
-        walked: Walked,
-    ) -> None:
-        repo = written_repo(tmp_path / "repo", _FILES)
-        real = GraphUpdater._read_js_ts_on_the_engine
-
-        def edited_for_the_read(updater: GraphUpdater) -> None:
-            written_repo(repo, {"a/apply.ts": "export const applied = 1;\n"})
-            try:
-                real(updater)
-            finally:
-                written_repo(repo, _FILES)
-
-        monkeypatch.setattr(
-            GraphUpdater, "_read_js_ts_on_the_engine", edited_for_the_read
-        )
-        with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
-
-            _assert_same(python.graph, rust.graph, "graph")
-            assert walked.on_the_engine(rust) == []
-            assert walked.on_python(rust) == sorted(_JS_TS)
-
-    def test_where_a_tsconfig_was_edited_before_the_engine_read_it(
-        self,
-        tmp_path: Path,
-        previewed: None,
-        monkeypatch: pytest.MonkeyPatch,
-        walked: Walked,
-        warnings: list[str],
-    ) -> None:
-        # Every file is read again by the next run, whatever the edit was:
-        # until then the graph is one pass's, not of two states.
-        config = {"tsconfig.json": '{"compilerOptions": {"baseUrl": "."}}\n'}
-        repo = written_repo(tmp_path / "repo", _FILES | config)
-        real = GraphUpdater._read_js_ts_on_the_engine
-
-        def edited_for_the_read(updater: GraphUpdater) -> None:
-            written_repo(
-                repo, {rel: text.replace(": ", ":") for rel, text in config.items()}
-            )
-            try:
-                real(updater)
-            finally:
-                written_repo(repo, config)
-
-        monkeypatch.setattr(
-            GraphUpdater, "_read_js_ts_on_the_engine", edited_for_the_read
-        )
-        with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
-
-            _assert_same(python.graph, rust.graph, "graph")
-            changed = ls.JS_TS_RESOLUTION_READ_CHANGED.format(
-                count=1, path="tsconfig.json"
-            )
-            assert changed in warnings
-            assert walked.on_the_engine(rust) == []
-            assert walked.on_python(rust) == sorted(_JS_TS)
-
-    def test_where_the_engine_resolved_an_import_otherwise(
-        self,
-        tmp_path: Path,
-        previewed: None,
-        monkeypatch: pytest.MonkeyPatch,
-        walked: Walked,
-        warnings: list[str],
-    ) -> None:
-        # `a/util.js` stands beside the directory only while the engine
-        # reads, whose resolver takes it before the directory's index.
-        repo = written_repo(
-            tmp_path / "repo",
-            {
-                "a/use.js": (
-                    "import * as util from './util';\n"
-                    "export function go() { return util.run(); }\n"
-                ),
-                "a/util/index.js": "export function run() { return 2; }\n",
-            },
-        )
-        made = repo / "a" / "util.js"
-        real = GraphUpdater._read_js_ts_on_the_engine
-
-        def made_for_the_read(updater: GraphUpdater) -> None:
-            made.write_text("export function run() { return 1; }\n")
-            try:
-                real(updater)
-            finally:
-                made.unlink()
-
-        monkeypatch.setattr(
-            GraphUpdater, "_read_js_ts_on_the_engine", made_for_the_read
-        )
-        with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
-
-            _assert_same(python.graph, rust.graph, "graph")
-            assert ls.JS_TS_ENGINE_IMPORTS_KEPT.format(count=1) in warnings
-            assert walked.on_the_engine(rust) == []
-            assert walked.on_python(rust) == ["a/use.js", "a/util/index.js"]
-
-    def test_where_a_file_was_made_behind_an_import(
-        self,
-        tmp_path: Path,
-        previewed: None,
-        monkeypatch: pytest.MonkeyPatch,
-        walked: Walked,
-        warnings: list[str],
-    ) -> None:
-        # `./fmt.js` names no file, only a folder, so nothing is called
-        # through it. With a `fmt.js` made for the engine's read the import
-        # still names the same module, and the call reaches the folder's
-        # index: only the engine's own mark tells the two apart.
-        repo = written_repo(
-            tmp_path / "repo",
-            {
-                "fmt/index.js": "export function trim(s) { return s; }\n",
-                "a.js": (
-                    "import { trim } from './fmt.js';\n"
-                    "export function run(s) { return trim(s); }\n"
-                ),
-            },
-        )
-        made = repo / "fmt.js"
-        real = GraphUpdater._read_js_ts_on_the_engine
-
-        def made_for_the_read(updater: GraphUpdater) -> None:
-            made.write_text("export const other = 1;\n")
-            try:
-                real(updater)
-            finally:
-                made.unlink()
-
-        monkeypatch.setattr(
-            GraphUpdater, "_read_js_ts_on_the_engine", made_for_the_read
-        )
-        with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
-
-            _assert_engines_agree(python, rust, fresh=True)
-            assert ls.JS_TS_ENGINE_CALLS_KEPT in warnings
-            assert walked.on_the_engine(rust) == []
-            assert walked.on_python(rust) == ["a.js", "fmt/index.js"]
-
+    @pytest.mark.parametrize("captured", [[], ["+io"]], ids=["default", "with_io"])
     def test_where_the_engines_own_pass_fails(
         self,
+        captured: list[str],
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         walked: Walked,
         warnings: list[str],
     ) -> None:
+        capture = resolve_capture(captured)
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: capture)
         monkeypatch.setattr(js_ts_engine, "js_ts_file_edges", _refusing)
         repo = written_repo(tmp_path / "repo", _FILES)
         with ExitStack() as held_open:
             python, rust = _on_both(repo, tmp_path, held_open)
 
             _assert_engines_agree(python, rust, fresh=True)
-            refused = ls.JS_TS_PREVIEW_CALLS_FAILED.format(error=_REFUSED)
+            refused = ls.JS_TS_ENGINE_CALLS_FAILED.format(error=_REFUSED)
             assert warnings.count(refused) == 1
             assert walked.on_the_engine(rust) == []
             assert walked.on_python(rust) == sorted(_JS_TS)
+
+
+class TestAnEditWhileTheRunGoesOn:
+    def test_a_file_edited(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        walked: Walked,
+    ) -> None:
+        repo = written_repo(tmp_path / "repo", _FILES)
+        _meanwhile(
+            monkeypatch,
+            lambda: written_repo(repo, {"a/apply.ts": "export const applied = 1;\n"}),
+            lambda: written_repo(repo, _FILES),
+        )
+        with ExitStack() as held_open:
+            python, rust = _on_both(repo, tmp_path, held_open)
+
+            _assert_same(python.graph, rust.graph, "graph")
+            assert _calls(rust) >= _CALLS
+            assert walked.on_python(rust) == []
+            assert walked.on_the_engine(rust) == [_modules(_JS_TS)]
+
+    def test_a_tsconfig_edited_before_the_engine_read_it(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        walked: Walked,
+        warnings: list[str],
+    ) -> None:
+        # Every file is read again by the next run, whatever the edit was: no
+        # rule says which files a tsconfig governs.
+        config = {"tsconfig.json": '{"compilerOptions": {"baseUrl": "."}}\n'}
+        repo = written_repo(tmp_path / "repo", _FILES | config)
+        respaced = {rel: text.replace(": ", ":") for rel, text in config.items()}
+        with ExitStack() as held_open:
+            with monkeypatch.context() as patch:
+                _meanwhile(
+                    patch,
+                    lambda: written_repo(repo, respaced),
+                    lambda: written_repo(repo, config),
+                    during="_read_js_ts_ahead",
+                )
+                python, rust = _on_both(repo, tmp_path, held_open)
+
+            _assert_same(python.graph, rust.graph, "graph")
+            changed = ls.JS_TS_RESOLUTION_READ_CHANGED.format(
+                count=1, path="tsconfig.json"
+            )
+            assert changed in warnings
+            assert walked.on_python(rust) == []
+
+            walked.forget()
+            warnings.clear()
+            for run in (python, rust):
+                run.run()
+            _assert_same(python.graph, rust.graph, "graph of the next run")
+            assert changed not in warnings
+            assert walked.on_the_engine(rust) == [_modules(_JS_TS)]
+            assert walked.on_python(python) == []
+
+    @needs_permissions
+    @pytest.mark.parametrize("unreadable", sorted(_CONFIGURED_BY))
+    @pytest.mark.parametrize("reingested", [False, True], ids=["sync", "reingest"])
+    def test_a_config_that_cannot_be_read_for_a_run(
+        self, unreadable: str, reingested: bool, tmp_path: Path
+    ) -> None:
+        # Editing another config has the run read the rules again, without the
+        # one it cannot read now: the next run reads that one, though nobody
+        # edited it (#3983 review, on Python's own readers).
+        edited = {"web/tsconfig.json": '{"compilerOptions": {"baseUrl": "."}}\n'}
+        repo = written_repo(
+            tmp_path / "repo", _CONFIGURED | {"web/tsconfig.json": "{}"}
+        )
+        with ExitStack() as held_open:
+            python, rust = _on_both(repo, tmp_path, held_open)
+            _assert_engines_agree(python, rust, fresh=True)
+            before = rust.graph
+            assert _CONFIGURED_BY[unreadable] in _calls(rust)
+
+            written_repo(repo, edited)
+            (repo / unreadable).chmod(0)
+            for run in (python, rust):
+                if reingested:
+                    run.reingest(list(edited), [])
+                else:
+                    run.run()
+            (repo / unreadable).chmod(0o644)
+            for run in (python, rust):
+                run.run()
+
+            _assert_same(python.graph, rust.graph, "graph once it can be read")
+            assert _CONFIGURED_BY[unreadable] in _calls(rust)
+            assert len(rust.graph) == len(before)
+
+    @pytest.mark.parametrize(
+        ("made", "files"),
+        [
+            # Without it, the directory's index is the only module `./util`
+            # names.
+            pytest.param(
+                "a/util.js",
+                {
+                    "a/use.js": (
+                        "import * as util from './util';\n"
+                        "export function go() { return util.run(); }\n"
+                    ),
+                    "a/util/index.js": "export function run() { return 2; }\n",
+                },
+                id="beside_a_directory",
+            ),
+            # Without it, `./fmt.js` names no file, only a folder, so nothing
+            # is called through it.
+            pytest.param(
+                "fmt.js",
+                {
+                    "fmt/index.js": "export function trim(s) { return s; }\n",
+                    "a.js": (
+                        "import { trim } from './fmt.js';\n"
+                        "export function run(s) { return trim(s); }\n"
+                    ),
+                },
+                id="behind_an_import",
+            ),
+        ],
+    )
+    def test_a_file_made(
+        self,
+        made: str,
+        files: dict[str, str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        walked: Walked,
+    ) -> None:
+        repo = written_repo(tmp_path / "repo", files)
+        text = {made: "export function run() { return 1; }\n"}
+        with ExitStack() as held_open:
+            with monkeypatch.context() as patch:
+                _meanwhile(
+                    patch, lambda: written_repo(repo, text), (repo / made).unlink
+                )
+                python, rust = _on_both(repo, tmp_path, held_open)
+
+            _assert_engines_agree(python, rust, fresh=True)
+            assert walked.on_python(rust) == []
+
+            written_repo(repo, text)
+            for run in (python, rust):
+                run.run()
+            _assert_same(python.graph, rust.graph, "graph once the file is there")

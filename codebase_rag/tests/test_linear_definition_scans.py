@@ -240,10 +240,14 @@ _PY_LOOKUPS = frozenset(
 )
 
 
+# For a test that counts the lines Python's own JS/TS readers run, which a run
+# on the Rust engine never enters.
+_ON_PYTHON = pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
+
 DOCSTRING_CASES = [
     pytest.param(_c_source, "c", id="c"),
-    pytest.param(_js_source, "javascript", id="javascript"),
-    pytest.param(_ts_source, "typescript", id="typescript"),
+    pytest.param(_js_source, "javascript", id="javascript", marks=_ON_PYTHON),
+    pytest.param(_ts_source, "typescript", id="typescript", marks=_ON_PYTHON),
     pytest.param(_java_source, "java", id="java"),
     pytest.param(_csharp_source, "c_sharp", id="csharp"),
 ]
@@ -364,6 +368,7 @@ def test_java_field_scan_is_linear_in_class_members(
     _assert_linear(small, large, "Java class-field typing")
 
 
+@_ON_PYTHON
 def test_ts_for_of_call_typing_is_linear_in_functions(
     tmp_path: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -389,6 +394,7 @@ def test_js_call_result_receiver_lookup_is_linear(
     assert _resolutions_into(mock_ingestor, "large.gen.Box.open") == {_EXACT}
 
 
+@_ON_PYTHON
 def test_js_factory_returns_are_read_once_per_factory(
     tmp_path: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -431,6 +437,7 @@ def test_js_module_receiver_scope_scan_is_linear(
     assert _resolutions_into(mock_ingestor, "large.gen.Box.open") == {_EXACT}
 
 
+@_ON_PYTHON
 def test_js_export_list_scan_stays_linear(
     tmp_path: Path, mock_ingestor: MagicMock
 ) -> None:

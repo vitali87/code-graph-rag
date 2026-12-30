@@ -24,6 +24,9 @@ from codebase_rag.types_defs import FunctionRegistryTrieProtocol
 
 CANDIDATES = 40
 
+# These two look inside Python's lookup, which the Rust engine never runs.
+_ON_PYTHON = pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
+
 
 def _index(project: Path, ingestor: MagicMock, files: dict[str, str]) -> GraphUpdater:
     project.mkdir()
@@ -87,6 +90,7 @@ def _calls_from_run(ingestor: MagicMock) -> set[str]:
     }
 
 
+@_ON_PYTHON
 def test_each_candidate_is_not_compared_with_every_import(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -109,6 +113,7 @@ def test_each_candidate_is_not_compared_with_every_import(
     )
 
 
+@_ON_PYTHON
 def test_a_name_nothing_defines_reads_no_import(
     temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

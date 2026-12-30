@@ -970,3 +970,16 @@ fn a_diamond_chain_past_the_cut_walk_budget_stops_at_the_work_limit() {
     assert_eq!(outcome, Err(super::WalkBudgetExceeded));
     assert!(elapsed < BUDGET, "{elapsed:?}");
 }
+
+#[test]
+fn a_module_passes_on_what_it_exports_and_no_import_it_keeps() {
+    let mut graph = Graph::default();
+    graph.class("p.impl", "Base");
+    graph.class("p.impl", "Other");
+    graph.import("p.index", "Impl", "p.impl.Base");
+    graph.import("p.index", "Other", "p.impl.Other");
+    graph.local("p.index", "Base", "Impl");
+
+    assert_eq!(graph.follow("p.index.Base"), "p.impl.Base");
+    assert_eq!(graph.follow("p.index.Other"), "p.index.Other");
+}

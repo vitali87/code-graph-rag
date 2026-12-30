@@ -254,20 +254,23 @@ def test_capture_engine_and_rust_extension_are_parser_identity(
     assert compute_parser_fingerprint() != t_fp
 
     # Equivalent resolved index engines share a fingerprint: this build lists
-    # Go alone, which has no other engine, so every selection is the same.
-    fps = set()
-    for spec in (
-        "auto",
-        "rust",
-        "go=rust",
-        "python",
-        "python,java=rust",
-        "auto,go=python",
+    # Go, which has no other engine, and the JavaScript family, so only a
+    # selection that moves the family has one of its own.
+    family_on_rust = "javascript=rust,typescript=rust,tsx=rust"
+    by_family = []
+    for specs in (
+        ("auto", "go=rust", "python", "python,java=rust", "auto,go=python"),
+        ("rust", family_on_rust, "rust,java=python"),
     ):
-        monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
-        fps.add(compute_parser_fingerprint())
-        fps.add(compute_parser_fingerprint(engines=_engines(spec)))
-    assert len(fps) == 1, fps
+        fps = set()
+        for spec in specs:
+            monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
+            fps.add(compute_parser_fingerprint())
+            fps.add(compute_parser_fingerprint(engines=_engines(spec)))
+        assert len(fps) == 1, specs
+        by_family.append(fps)
+    assert by_family[0] != by_family[1]
+    monkeypatch.setattr(config.settings, "INDEX_ENGINE", "auto")
 
     # Rust extension version is an input and changes the fingerprint.
     installed_ver = metadata.version(cs.RUST_EXTENSION_DIST)
@@ -525,9 +528,9 @@ def test_staleness_warnings_and_equivalent_engine_selections(
     py_project: Path, mock_ingestor: MagicMock, warnings_sink: list[str]
 ) -> None:
     # Fresh and matching syncs stay quiet; equivalent engine selections reparse nothing.
-    # Go is on Rust under all of them, and nothing else can be.
+    # Go is on Rust under all of them, and nothing else is.
     _make_updater(py_project, mock_ingestor, engine=parse_index_engine("python")).run()
-    for spec in ("python,java=rust", "python,go=python", "auto,go=python", "rust"):
+    for spec in ("python,java=rust", "python,go=python", "auto,go=python", "go=rust"):
         u = _make_updater(py_project, mock_ingestor, engine=parse_index_engine(spec))
         u.run()
         assert u._reparsed_file_keys == set(), spec

@@ -289,6 +289,16 @@ impl GoRead {
         extracted.as_ref().map(|file| file.definitions.as_slice())
     }
 
+    /// The names of the Go file at `path` (from the root) that an invalid
+    /// byte cut short (`cut_names`).
+    pub fn cut_names(&self, path: &str) -> &[String] {
+        self.files
+            .get(path)
+            .and_then(|file| file.as_ref())
+            .and_then(|(extracted, _)| extracted.as_ref())
+            .map_or(&[], |file| file.go.cut_names.as_slice())
+    }
+
     /// The constant rows are consumed by pass 2 before the fold, alongside
     /// the slot definitions. No second file read or parse is needed.
     pub fn constants(&self, path: &str) -> &[facts::DeclaredConstant] {

@@ -34,6 +34,7 @@ from codebase_rag import constants as cs
 from codebase_rag import engine_frame, js_ts_engine
 from codebase_rag import exceptions as ex
 from codebase_rag.config import settings
+from codebase_rag.engine_frame import JsTsLinkedHandle
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.frontends.protocol import SemanticFacts
@@ -1170,14 +1171,17 @@ class TestTheEngineIsAsked:
         files = {"a.js": source, "b.js": source, "c.py": "def f(): f()\n"}
         read = Read(written_repo(tmp_path / "repo", files), tmp_path)
         assert _assert_same(read) == 2
+        disk = read.linked_to_the_disk()
         (read.repo / "a.js").unlink()
         asked = [f"{PROJECT}.{name}" for name in ("a", "b", "c", "gone")]
 
-        found = js_ts_engine.js_ts_file_edges(read.linked, asked).files
+        def rows(linked: JsTsLinkedHandle) -> list[int]:
+            found = js_ts_engine.js_ts_file_edges(linked, asked).files
+            return [len(found[module_qn].rows) for module_qn in asked]
 
-        assert {name: len(written.rows) for name, written in found.items()} == dict(
-            zip(asked, (0, 1, 0, 0), strict=True)
-        )
+        assert rows(disk) == [0, 1, 0, 0]
+        # One whose bytes the run holds is read from them.
+        assert rows(read.linked) == [1, 1, 0, 0]
 
     def test_an_extension_without_it_is_named(
         self, generated: Read, monkeypatch: pytest.MonkeyPatch

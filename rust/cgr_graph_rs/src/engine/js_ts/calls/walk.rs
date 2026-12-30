@@ -18,6 +18,7 @@ use tree_sitter::Node;
 use super::accessors::{accessor_uses, candidates, Caller as Reader};
 use super::edges::{function_label, CallEdges, Writing};
 use super::flow::{Following, JsTsFlow};
+use super::io::IoCaller;
 use super::locals::FileScopes;
 use super::names::Names;
 use super::nodes::{field_text, is_static_member, preorder, FIELDS};
@@ -47,6 +48,11 @@ pub struct FileEdges {
     pub unresolved: Vec<String>,
     /// What its callers hand on, for the edges that take the whole run.
     pub flow: JsTsFlow,
+    /// Its callers as the I/O group's walks take them, where one of those
+    /// runs.
+    pub io: Vec<IoCaller>,
+    /// The md5 of the bytes the walk read; None where it read no file.
+    pub digest: Option<String>,
 }
 
 /// Who writes an edge: a label and a qualified name.
@@ -56,6 +62,7 @@ type Span = (usize, usize);
 
 /// One caller: its node, what its edges start from, and the class its `this`
 /// and its bare names are looked up in.
+#[derive(Clone)]
 struct Caller<'t> {
     node: Node<'t>,
     source: Source,
@@ -118,11 +125,14 @@ struct Walk<'w, 'c, 't> {
     /// (`_attributable_func_nodes`), and the calls.
     owners: Vec<Node<'t>>,
     calls: Vec<Node<'t>>,
+    /// The callers walked so far with their variables' types, where the I/O
+    /// group's walks take them.
+    walked: Option<Vec<(Caller<'t>, CallerTypes)>>,
     out: FileEdges,
 }
 
-/// What the file writes.
-pub fn file_edges<'t>(typer: Typer<'_, 't>) -> FileEdges {
+/// What the file writes; with `io`, its callers for the I/O group's walks.
+pub fn file_edges(typer: Typer<'_, '_>, io: bool) -> FileEdges {
     let root = typer.file.root;
     let captures = Captures::of(root, typer.file.grammar);
     let scopes = FileScopes::new(typer, Rc::new(Names::new()));
@@ -136,6 +146,7 @@ pub fn file_edges<'t>(typer: Typer<'_, 't>) -> FileEdges {
         classes: captures.classes,
         owners: Vec::new(),
         calls: sorted_calls(preorder(root)),
+        walked: io.then(Vec::new),
         out: FileEdges::default(),
     };
     let named = captures.functions.into_iter();
@@ -143,9 +154,12 @@ pub fn file_edges<'t>(typer: Typer<'_, 't>) -> FileEdges {
         .filter(|function| walk.caller_name(*function).is_some())
         .collect();
     walk.run();
+    let io = walk.io_callers();
     let written = walk.out;
     FileEdges {
         flow: flow.found(),
+        io,
+        digest: Some(typer.file.digest.to_owned()),
         ..written
     }
 }
@@ -501,13 +515,8 @@ impl<'t> Walk<'_, '_, 't> {
     /// A caller with the calls that are its own and no function's in it
     /// (`_calls_owned_by`).
     fn with_own_calls(&mut self, caller: &Caller<'t>) {
-        let held = body_captures(caller.node, &self.owners);
-        let functions = held.filter(|function| !same(**function, caller.node));
-        let deferred: Vec<Span> = functions
-            .filter_map(|function| deferred(*function))
-            .collect();
-        let calls: Vec<Node<'t>> = body_captures(caller.node, &self.calls).copied().collect();
-        self.caller(caller, &outside(&calls, deferred));
+        let calls = self.calls_under(caller.node, deferred);
+        self.caller(caller, &calls);
     }
 
     /// The file itself, with the calls no function makes and no class sets a
@@ -525,6 +534,45 @@ impl<'t> Walk<'_, '_, 't> {
             class_context: None,
         };
         self.caller(&caller, &calls);
+    }
+
+    /// The file's callers as the I/O group's walks take them, once it is
+    /// walked. What they ask is resolved apart from the calls: an answer a
+    /// resolver keeps for the file is the first caller's, and the edges of
+    /// the calls are the same whether the group is on or off.
+    fn io_callers(&self) -> Vec<IoCaller> {
+        let Some(walked) = &self.walked else {
+            return Vec::new();
+        };
+        let resolver = Resolver::new(self.scopes.typer);
+        walked
+            .iter()
+            .map(|(caller, types)| {
+                // Its walks read what decorates a parameter of a function in
+                // it, and leave the function's body to the function.
+                let calls = self.calls_under(caller.node, |function| {
+                    let body = function.child_by_field_name(sx::FIELD_BODY)?;
+                    Some((body.start_byte(), body.end_byte()))
+                });
+                resolver.io_caller(&caller.scene(types), caller.source.0, &calls)
+            })
+            .collect()
+    }
+
+    /// The calls under a node, but for those in the `left_out` part of a
+    /// caller in it.
+    fn calls_under(
+        &self,
+        node: Node<'t>,
+        left_out: impl Fn(Node<'t>) -> Option<Span>,
+    ) -> Vec<Node<'t>> {
+        let held = body_captures(node, &self.owners);
+        let functions = held.filter(|function| !same(**function, node));
+        let spans: Vec<Span> = functions
+            .filter_map(|function| left_out(*function))
+            .collect();
+        let calls: Vec<Node<'t>> = body_captures(node, &self.calls).copied().collect();
+        outside(&calls, spans)
     }
 
     /// `_ingest_function_calls`: what a caller writes, in Python's order: its
@@ -549,7 +597,11 @@ impl<'t> Walk<'_, '_, 't> {
             }
             typer.gave_up();
         }
-        self.push(&caller.source, writing.written());
+        let written = writing.written();
+        self.push(&caller.source, written);
+        if let Some(walked) = &mut self.walked {
+            walked.push((caller.clone(), types));
+        }
     }
 
     fn push(&mut self, source: &Source, written: CallEdges) {

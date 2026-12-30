@@ -267,7 +267,6 @@ def test_ci_workflow_checks_handoffs_and_compares_the_engines() -> None:
     assert [step["run"] for step in checks] == [
         "uv run --no-sync python -m scripts.handoff check --runs 2",
         "uv run --no-sync python -m scripts.handoff compare"
-        " --engines 'python,javascript=rust;typescript=rust;tsx=rust'"
-        " --preview javascript,typescript,tsx",
+        " --engines 'python,javascript=rust;typescript=rust;tsx=rust'",
     ]
     assert [step["if"] for step in checks] == ["${{ !cancelled() }}"] * 2

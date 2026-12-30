@@ -17,6 +17,8 @@ MEMGRAPH_CONNECTION_SETTINGS = (
     "MEMGRAPH_PASSWORD",
 )
 EG_MEMORY_PATH = ":memory:"
+# SQLite's shared index of the write-ahead log, a file beside the graph's.
+EG_WAL_INDEX_SUFFIX = "-shm"
 # A writer waits this long for another process's write before failing.
 EG_BUSY_TIMEOUT_MS = 60_000
 EG_CACHE_SIZE_KIB = 262_144
@@ -509,6 +511,9 @@ EG_RUST_GO_RECORDS = "go_records"
 EG_RUST_JS_TS_READ = "js_ts_read"
 # The fold of what it reads into the project index, in walk order.
 EG_RUST_JS_TS_INDEX = "js_ts_index"
+# The same files read before pass 2, held for the fold, which an extension
+# from before phase 4's step 4d lacks.
+EG_RUST_JS_TS_READ_AHEAD = "js_ts_read_ahead"
 # The types of a JS/TS caller's variables, and the fold's argument that has it
 # leave what they are asked of, which an extension from before phase 4's step
 # 7 lacks.

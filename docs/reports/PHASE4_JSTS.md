@@ -469,7 +469,7 @@ differential test.
   tsconfig `customConditions` (#2935); then `main`, `module`, `types`; then
   a build output folder (`dist`, `build`, `out`, `lib`) mapped back to its
   source (`_source_module`).
-- **tsconfig** (`_find_tsconfig_files` and `_ConfigReader`):
+- **tsconfig** (`load_tsconfig_index`, which asks the crate since step 11b):
   `tsconfig.json`, `tsconfig.base.json` and `jsconfig.json` at any depth,
   skipping `TS_ALIAS_SKIP_DIRS` and dot folders, never raising in a folder
   cgr may not enter (#3748) and never following a link out of the
@@ -483,7 +483,9 @@ differential test.
   probing in `JS_TS_MODULE_EXTENSIONS`' order, `.js` written for a `.ts`
   source, directory `index` files, `.d.ts` beside an implementation, and
   the external schemes (`node:`, `npm:`, `jsr:` and the rest of
-  `JS_EXTERNAL_IMPORT_SCHEMES`).
+  `JS_EXTERNAL_IMPORT_SCHEMES`). `$lib/` written in a Svelte component, or
+  naming one, is the `lib` folder of its source folder, after the config's
+  own aliases.
 - **Re-exports** (`reexports.py`): `export *`, `export { a as b } from`,
   `export { default as x } from` and namespace re-exports followed through
   barrels by exported name only, never through a private import, with the
@@ -492,7 +494,10 @@ differential test.
 The engine reads the JSON with the crate's own copy of `json.loads`
 (`src/engine/state/json.rs`), so it accepts and refuses exactly what
 Python does, and the JSONC stripper is ported with the cases of
-`test_tsconfig_jsonc.py`. Each manifest and tsconfig the engine reads joins
+`test_tsconfig_jsonc.py`. Since step 11b it is the only reader of these
+configs: Python's own resolution, a sync's change detection, the edit tools
+and the TypeScript compiler's inputs take the rules from it
+(`parsers/js_configs.py`). Each manifest and tsconfig the engine reads joins
 the digest check: one edited between the run's walk and the engine's read
 marks the run's JS/TS files to be read again.
 
@@ -552,9 +557,10 @@ pass 2 queued (`pending_endpoints`). Once JS/TS's analysis is Rust's:
 - **Trees.** Python parses the JS/TS files these passes need with the
   crate's grammars, only with the `io` group on.
 - **Callers.** The engine lists each JS/TS caller with its facts, as
-  `GoCaller` does for Go; the view (`parsers/engine_io_view.py`) becomes
-  keyed by language, with JS/TS's call-site key (the callee's name token, a
-  member expression's property).
+  `GoCaller` does for Go, and the view (`parsers/engine_io_view.py`) takes
+  either. A JS/TS caller's facts are the callees of the calls under it, each
+  by the call's own span: the walks read the parameter slots off the
+  caller's node, and ask for a local's type only to resolve a call.
 - **Endpoints.** The engine hands back the pending endpoints in pass 2's
   order (label, handler, route decorators, module).
 - **Registries.** The hand-back gives them the rest.
@@ -602,10 +608,10 @@ count is zero. Every test that reads JS/TS's Python state is marked
 `@pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")`
 in that pull request, and the list of marked tests is the work left.
 
-The Ubuntu 3.13 `both` cells took 26.2 and 28.9 minutes on the last green
-run of `main`, with Go compared. JS/TS has more than twice Go's tests that
-write source (1,437 against 594), so the same pull request splits those
-cells into three shards rather than waiting for them to pass 35 minutes.
+By then the Ubuntu 3.13 `both` cells ran in quarters of 20 to 38 minutes with
+nothing compared (Go had no Python side left), and the comparison of JS/TS was
+a job of its own of three shards of 23 to 33 minutes (section 10). The same
+pull request joins the two in six `both` cells.
 
 ### The internals tests, rewritten
 
@@ -627,7 +633,9 @@ hold:
 
 1. The `both` cells are clean on every test that indexes JS/TS, fresh and
    incremental, and the `rust` cells pass.
-2. No test is marked to run JS/TS on Python.
+2. No test is marked to run JS/TS on Python but those that patch or count
+   Python's own functions, each with its counterpart on Rust (section 11,
+   step 11).
 3. The reference graphs and recorded answers of body-parser, ky and zustand
    are unchanged with `--index-engine rust`, three runs, the later two at
    another path under another hash seed.
@@ -792,10 +800,11 @@ The gates and the targets, on the baseline step 0 records:
 ## 10. CI and fuzzing
 
 No new gating job was planned. One was added until step 10: **JS/TS Engine
-Comparison** runs every test file that writes JavaScript or TypeScript with
-`--engine-mode both` under the preview, and Reference Graphs compares the
-engines on the pinned repositories. Between steps 6 and 7 changes to Python
+Comparison** ran every test file that writes JavaScript or TypeScript with
+`--engine-mode both` under the preview. Between steps 6 and 7 changes to Python
 alone had parted the two (30 of 6,935 tests), and only a run by hand showed it.
+Since step 10 the `both` cells compare them on every test, and Reference Graphs
+compares the engines on the pinned repositories.
 
 - **Rust Graph Core** runs the JS/TS engine's `cargo test`, the module
   resolution corpus and the grammar checks among them.
@@ -804,12 +813,12 @@ alone had parted the two (30 of 6,935 tests), and only a run by hand showed it.
   uncompressed, against Go's 0.30 MB. `scripts/smoke_wheel.py` gains a
   check that the installed extension parses JavaScript, TypeScript and TSX,
   as it checks C and C++ today.
-- **The unit cells.** The Ubuntu 3.13 `both` cells become three shards in
-  the step that lists the family (section 7).
+- **The unit cells.** The Ubuntu 3.13 `both` cells become six shards in the
+  step that lists the family (section 7).
 - **Reference Graphs** gains zustand: one more repository indexed in each
   of its checks.
 - **Toolchain Tests** has the four JS/TS evaluations, each on
-  Python and on Rust, with `--preview` added to them as Go's have it, run
+  Python and on Rust (under `--preview` until step 10), run
   on the pinned checkouts (fetched through the reference graphs' cache)
   and diffed. tsc is already installed there.
 - **Fuzzing.** Three cargo-fuzz targets join `fuzz_targets/` and the Rust
@@ -830,7 +839,9 @@ CI green, and none removes, skips or marks a test as expected to fail,
 except the rewritten internals tests of step 11, each with its entry in
 `removed_tests.toml`. Until step 10 nothing a user or a gating cell runs
 indexes JS/TS on Rust: the engine runs only under a preview naming the
-family (`--engine-preview javascript,typescript,tsx`).
+family (`--engine-preview javascript,typescript,tsx`). From step 10 a user's
+run does where `CGR_INDEX_ENGINE` asks for it (`rust`, or
+`javascript=rust,typescript=rust,tsx=rust`), and by default from step 12.
 
 Every step that changes `rust/cgr_graph_rs/` bumps the crate's version and
 the `cgr-graph-rs` floor, as CI requires. To keep stacked steps from
@@ -905,14 +916,27 @@ it is next to merge, in a commit of its own on top.
      pass 2 read: each name a `const` at the module's own level binds, in
      the engine's rows with its declared type for the OF_TYPE pass. *Tests:*
      the rows and the types held to Python's as 4c's are.
-   - 4d, pass 2 reads no JS/TS file: the read before pass 2, the slot
-     registration, the digest check, as #3975 does. *Tests:* no JS/TS file
-     parsed by pass 2 under the preview with the `io` group off; a file
-     edited before the engine's read is read again; zod's and nest's fresh
-     index timed against Python's. The call pass still parses each
-     re-parsed JS/TS file with py-tree-sitter until step 7 moves it, as it
-     did for Go before stage 7 moved (section 3, stage 7); the test that no
-     JS/TS file is parsed for its calls belongs to step 7, part 4c.
+   - 4d, pass 2 reads no JS/TS file, as #3975 does for Go
+     (`codebase_rag/js_ts_hand_back.py`). The engine reads every walked
+     JS/TS file before pass 2 (`js_ts_read_ahead`): a re-parsed one from the
+     bytes the run hashed, any other from the disk. It keeps the extracted
+     read and the module resolution's answers, and the fold at stage 6 takes
+     both, so what is edited or made on the disk while the run goes on is the
+     next run's. At a file's place in the walk pass 2 registers its
+     definitions from that read, under the names other languages left; after
+     the fold, the run's tables are the engine's: the registry with its
+     marks, the import maps, the export tables, each class's bases, the
+     locations, the overloads and the route handlers. A run stopped in
+     between folds on its way out and writes the rows of the files it
+     reached. A fold that fails stops the run: no pass of Python's holds
+     anything to go on with. *Tests:* `test_js_ts_engine_hand_back.py`
+     compares every table of the run's registry, definition processor and
+     import processor with those of the run on Python, on each corner, on
+     generated files, on every source the tests write and beside files of
+     other languages with the same names; and gives a run no JS/TS parser at
+     all. Two questions of change detection still parse in Python on a sync:
+     an edited file's interface fingerprint and whether an importer holds a
+     module-level instance (section 5, phase 5's).
 5. **Module resolution.**
    - Adds: section 4, the digest of every manifest and tsconfig read, the
      `js_module_resolution` and `jsonc` fuzz targets; step 4a's bridge to
@@ -1045,9 +1069,9 @@ it is next to merge, in a commit of its own on top.
           writes the engine's call rows and keeps the names it left
           unresolved, and Python's call pass neither walks nor parses a
           JS/TS file. Python's pass stays on a sync and a re-ingest until
-          step 8, on a run that captures the I/O group (step 9), and where the
-          engine read, named or resolved a file otherwise than pass 2 did or
-          its own pass fails. *Worked when:* `test_js_ts_engine_call_pass.py`
+          step 8, on a run that captures the I/O group until step 9, and
+          where the engine read, named or resolved a file otherwise than
+          pass 2 did or its own pass fails. *Worked when:* `test_js_ts_engine_call_pass.py`
           finds Python's graph with no JS/TS file walked or parsed for its
           calls, and Python's graph again after every edit; every test file
           that holds JS/TS source finds no difference with `--engine-mode
@@ -1096,27 +1120,102 @@ it is next to merge, in a commit of its own on top.
      a whole module (`module.exports = () => { return show; }`) is still
      missed by a new updater that re-parses a caller alone: the caller knows
      it by a name of its own.
-   - 8c, no read-back for JS/TS, with 4d: until then pass 2 reads the
-     re-parsed files in Python, and needs what it reads back.
+   - 8c, no read-back for JS/TS, with 4d: a sync and a re-ingest read every
+     JS/TS file on the engine and fold them all, so nothing re-parses an
+     unchanged module for its imports, exports or base classes. A re-ingest
+     of files of other languages alone folds nothing.
+     Measured with 4d on 4 cores, on the embedded store without the
+     TypeScript compiler, one run each, from the step before to this one:
+
+     | | fresh index | sync after one edit, new updater | both, on Python |
+     |---|---:|---:|---:|
+     | zod 4 (npm), 840 files | 19.9 s to 10.7 s | 14.4 s to 10.2 s | 51.9 s and 29.1 s |
+     | typeorm (npm), 2,943 files | 25.0 s to 12.5 s | 18.2 s to 11.6 s | 167.6 s, not run |
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of zod and of nest after one edit timed against Python's.
 9. **The I/O group's view.**
-   - Adds: py-tree-sitter takes the three grammars from the crate; the
-     callers' facts and pending endpoints for JS/TS.
-   - Tests: the JS/TS tests of the `io` group
-     (`test_callable_flow_tracing_js.py`, `test_io_access_js_imports.py`,
-     `test_route_call_endpoints.py`'s Express cases,
-     `test_js_fs_promises_stdout.py`) on the preview, compared.
+   - Adds: the callers' facts for JS/TS (`js_ts/calls/io.rs`, `JsTsCaller`).
+     Under the preview py-tree-sitter already takes the three grammars from
+     the crate, and the pending endpoints came with step 4.
+   - The call pass lists the callers as it reaches them, and resolves what
+     the walks ask once the file is walked, apart from the calls: an answer
+     kept for a file is the first caller's, so the edges of the calls are
+     the same with the group on or off. On Python they need not be, which no
+     comparison met.
+   - The trees are read from disk, and only from the bytes the engine read: a
+     file edited in between is left without its I/O edges and read again by
+     the next run, as Go's.
+   - It fixes two bugs beside. Go's callers were walked without their file's
+     messages being selected, so a payload a Go program sends had no
+     FLOWS_TO its topic, and one could be read off the place of another
+     file's call. And a call through a Symbol key nobody is seen to install
+     referred to every method of its name in any language; it now keeps to
+     its own family, as every other call does (#3954).
+   - A fresh index with the `io` group on, measured as in step 8, one run
+     each, from the step before to this one: 33 s in place of 166 s on
+     typeorm, 34 s in place of 74 s on zod and 8 s in place of 14 s on
+     mongoose (all npm). The walks themselves, Python's until phase 5, are
+     13, 18 and 3 s of that.
+   - Tests: `test_js_ts_engine_io_view.py`, on code that takes a value from a
+     read to a write in every way the walks follow, on generated files, and
+     after a sync and a re-ingest; the tests that index JS/TS with the group
+     on, on the preview, compared; and with every group on, 11 npm packages,
+     the sources of the `npm` tool (17,264 calls asked of, each of them
+     listed), 30 generated projects and 66 random edits, each synced or
+     re-ingested.
 10. **JS/TS joins the Rust engine's languages.**
     - Adds: `Engine.languages()` naming the three; every test that reads
-      JS/TS's Python state marked; the Ubuntu 3.13 `both` cells in three
-      shards.
+      JS/TS's Python state marked; the Ubuntu 3.13 `both` cells in six
+      shards, in place of the job that compared the family.
+    - With it Python parses JS/TS with the crate's grammars in every process,
+      on either engine, as it does Go: the edit tools and the analyses too.
+    - Also the warning for a name an invalid byte cut short (issue #1810),
+      which the engine never gave: Go had lost it since phase 3.
     - Worked when: every cell passes; the pull request lists the marked
       tests and the cells' times.
-11. **The internals tests, rewritten**, in four pull requests: the pure
-    functions as Rust tests; module resolution's as Rust tests and the
-    corpus; the tests of JS/TS's tables as graph-level tests; the
-    call-count tests on the graph. *Worked when:* no test is marked.
+11. **The internals tests, rewritten**, in one pull request.
+    - Adds: for each test that must stay on Python's engine, because it
+      patches or counts Python's own functions, a test of the same rule on
+      Rust. The Python tests stay marked while Python can still index JS/TS
+      and go with it in step 13, each entry in `removed_tests.toml` naming
+      its counterpart:
+
+      | On Python's engine | On Rust |
+      |---|---|
+      | `test_incremental_js_resolution_config.py`: a config, a base or a manifest unreadable for a moment | the same tests, unmarked: they take the file's permissions while the engine reads |
+      | there: a sync with no config change reads no config | `test_a_sync_with_no_config_change_reparses_no_extra_file` |
+      | there: a manifest read for its name serves its exports | `resolve::tests::a_manifest_read_for_its_name_serves_its_exports_too` |
+      | `test_linear_definition_scans.py` | `js_ts::tests::many_documented_functions_one_list_exports_are_read_in_one_pass` and the `calls::tests` that end in `_once_for_all_its_callers`, `_once_for_all_the_loops_over_it` |
+      | `test_js_ts_program_env_cache.py` | `a_module_s_top_level_is_replayed_once_for_all_its_functions`, `a_store_gives_a_file_read_before_again` |
+      | `test_js_ts_reassigned_cache.py` | `what_a_block_writes_is_read_once_for_all_the_functions_in_it` |
+      | `test_ts_alias_receivers.py`: aliases that name each other | `test_aliases_that_name_each_other_type_no_receiver`, `aliases_that_name_each_other_type_nothing_in_time` |
+
+    - Adds: Rust tests for what the tests that call Python's functions
+      directly check and no Rust test did yet: a package's `exports` and the
+      packages themselves, which config governs a file, what a CommonJS
+      module publishes, the loader a scope declares, a barrel's kept
+      imports, loop variables and constructions as receivers. The Python
+      ones stay as long as the function they call does: a sync, a rename
+      and the analyses still resolve specifiers in Python.
+    - Adds: `not_compared()` in `engine_modes.py`, for a run in which each
+      engine misses reads of its own.
+    - Fixes: three walks of the call pass that grew with the square of a
+      file's functions, found by the new timed tests: the names an enclosing
+      scope hides, the functions a block declares and the type parameters
+      around a caller were each worked out again for every caller.
+    - Worked when: each marked test has its counterpart, and the graphs are
+      unchanged.
+    - **11b. One reader of the configs.**
+      - Adds: `resolve/chains.rs`, Python's reader of `extends` chains with
+        its budget, its loop check and what a sync has to know of each file
+        read; `js_ts_configs` and `js_ts_config_inputs`, by which Python
+        asks for the rules (`parsers/js_configs.py`).
+      - Leaves: Python's reader of tsconfig, jsconfig and Vite configs.
+      - Fixes: the engine's own walk had neither the budget nor the loop
+        check, so two folder links back up, each named by an `extends`,
+        doubled it without end.
+      - Worked when: the graphs are unchanged, and each test that looked
+        inside Python's reader asks the same of the rules.
 12. **The default moves.**
     - Adds: the family's `INDEX_ENGINE_DEFAULTS` entry turned to `rust`,
       the breaking-change note (what changed, the way back for one release,

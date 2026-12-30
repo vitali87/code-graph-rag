@@ -8,8 +8,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.editing.import_paths import ScriptConfigs
-from codebase_rag.parsers import import_processor as ip
-from codebase_rag.parsers.js_ts import module_paths
+from codebase_rag.parsers.js_configs import load_tsconfig_index
 from evals.cgr_graph import _capture
 
 
@@ -144,26 +143,15 @@ def test_a_package_named_by_many_entries_has_its_manifest_read_once(
     _write(
         tmp_path,
         {
-            "config/package.json": '{"name":"@org/config","exports":{"./b":"./b.json"}}',
+            "config/package.json": '{"name":"@org/config","exports":{"./*":"./*.json"}}',
             "web/tsconfig.json": json.dumps({"extends": entries * 2}),
         },
     )
-    parsed: list[str] = []
-    matched: list[str] = []
-    read, match = module_paths.loads_json, module_paths._exports_matches
-    monkeypatch.setattr(
-        module_paths, "loads_json", lambda text: parsed.append(text) or read(text)
-    )
-    monkeypatch.setattr(
-        module_paths,
-        "_exports_matches",
-        lambda exports, subpath, **how: (
-            matched.append(subpath) or match(exports, subpath, **how)
-        ),
-    )
 
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
 
-    assert len(parsed) == 1
-    assert len(matched) == len(set(matched)) == budget
+    # Each entry looked up names one file, there or not: the last ones first.
+    assert index.extended.keys == {
+        f"config/missing{at}.json" for at in range(budget * 4, budget * 5)
+    }
     assert index.extended.cut
