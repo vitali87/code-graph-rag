@@ -1417,13 +1417,14 @@ class JsTsSlotDefinition(NamedTuple):
 class JsTsSlotFile(NamedTuple):
     """A JS/TS file read ahead of pass 2 (`js_ts_engine.js_ts_read_ahead`):
     the md5 of the bytes read, the module the claims named, its definitions
-    in the order pass 2 registers them, and where its functions and methods
-    start."""
+    in the order pass 2 registers them, where its functions and methods
+    start, and the names an invalid byte cut short (issue #1810)."""
 
     digest: str
     module_qn: str
     definitions: Sequence[JsTsSlotDefinition]
     locations: Sequence[JsTsLocation]
+    cut_names: Sequence[str]
 
 
 class JsTsIndexOptions(TypedDict, total=False):

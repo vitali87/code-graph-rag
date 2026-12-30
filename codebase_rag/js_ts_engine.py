@@ -276,7 +276,7 @@ def js_ts_read_ahead(
 
 
 def _slot_file(slots: RawJsTsSlots) -> JsTsSlotFile:
-    _path, digest, module_qn, definitions, locations = slots
+    _path, digest, module_qn, definitions, locations, cut_names = slots
     return JsTsSlotFile(
         digest,
         module_qn,
@@ -287,6 +287,7 @@ def _slot_file(slots: RawJsTsSlots) -> JsTsSlotFile:
             for natural, qn, name, label, is_typed, line, column in definitions
         ],
         [JsTsLocation(*location) for location in locations],
+        cut_names,
     )
 
 

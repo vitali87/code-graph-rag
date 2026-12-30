@@ -890,10 +890,11 @@ impl PyEngine {
     /// and by every later pass of the engine; the rest as there. Returns the
     /// handle and, of each file of `rows_paths` that was read, `(path, md5 of
     /// the bytes read, module qn, [(natural name, qualified name, name, label,
-    /// typed, line, column)], locations)`: its definitions in the order pass
-    /// 2 registers them, each named among its own file's alone, `typed` where
-    /// pass 2 says its kind and `name` what it is found by besides its last
-    /// part, and its functions and methods where `js_ts_tables` places them.
+    /// typed, line, column)], locations, cut names)`: its definitions in the
+    /// order pass 2 registers them, each named among its own file's alone,
+    /// `typed` where pass 2 says its kind and `name` what it is found by
+    /// besides its last part, its functions and methods where `js_ts_tables`
+    /// places them, and the names an invalid byte cut short.
     /// The files' specifiers are asked of the disk here too, and the fold
     /// takes the answers. Raises `ValueError` where Python raises on a
     /// pattern. The interpreter lock is released meanwhile.
@@ -2313,6 +2314,16 @@ impl PyGoRead {
             .collect()
     }
 
+    /// The names of each Go file of `paths` (from the root) that an invalid
+    /// byte cut short (`engine::cut_names`), for the run to warn of; none
+    /// for a file the read does not hold.
+    fn go_cut_names(&self, paths: Vec<String>) -> Vec<Vec<String>> {
+        paths
+            .iter()
+            .map(|path| self.read.cut_names(path).to_vec())
+            .collect()
+    }
+
     /// The md5 of the bytes the read read of each Go file of `paths` (from
     /// the root), as the hash cache records one; None for a file it could
     /// not read, or does not hold.
@@ -3170,7 +3181,14 @@ const JS_TS_READ_NOT_COVERED: &str =
     "the JS/TS files read ahead were read for another project or other member groups";
 
 /// One file's definitions, as `js_ts_read_ahead` hands them.
-type JsTsSlots = (String, String, String, Vec<JsTsSlot>, Vec<JsTsLocation>);
+type JsTsSlots = (
+    String,
+    String,
+    String,
+    Vec<JsTsSlot>,
+    Vec<JsTsLocation>,
+    Vec<String>,
+);
 type JsTsSlot = (String, String, String, &'static str, bool, usize, usize);
 
 fn js_ts_slots(file: &js_ts_fold::Read) -> JsTsSlots {
@@ -3192,6 +3210,7 @@ fn js_ts_slots(file: &js_ts_fold::Read) -> JsTsSlots {
         file.module_qn.clone(),
         slots.collect(),
         js_ts_placed(&file.extracted.locations),
+        file.extracted.cut_names.clone(),
     )
 }
 

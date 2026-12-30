@@ -535,9 +535,11 @@ type RawJsTsLinkedIndex = tuple[*RawJsTsIndex, JsTsLinkedHandle]
 type RawJsTsLocation = tuple[int, int, str, str, str | None, bool]
 # `Engine.js_ts_read_ahead`: a file read before pass 2, `(path, md5 of the
 # bytes read, module, [(natural name, qualified name, name, label, typed,
-# line, column)], locations)`.
+# line, column)], locations, names an invalid byte cut short)`.
 type RawJsTsSlot = tuple[str, str, str, str, bool, int, int]
-type RawJsTsSlots = tuple[str, str, str, list[RawJsTsSlot], list[RawJsTsLocation]]
+type RawJsTsSlots = tuple[
+    str, str, str, list[RawJsTsSlot], list[RawJsTsLocation], list[str]
+]
 # `JsTsLinked.js_ts_tables`: each module's locations, each mark's
 # definitions, the object literals' members `(member, binding, key)`, the
 # definitions their modules do not export, each two names of one function,
@@ -665,6 +667,9 @@ class GoReadHandle(Protocol):
     def go_definitions(
         self, paths: Sequence[str]
     ) -> list[list[RawGoSlotDefinition] | None]: ...
+
+    # The names of each file that an invalid byte cut short (issue #1810).
+    def go_cut_names(self, paths: Sequence[str]) -> list[list[str]]: ...
 
     # The md5 of the bytes the read read of each file, None for one it could
     # not read or does not hold.

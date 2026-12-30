@@ -235,6 +235,7 @@ from .parsers.utils import (
     mark_js_ts_module_private,
     mark_rust_visibility,
     sorted_captures,
+    warn_of_truncated_name,
 )
 from .path_filters import matches_test_path
 from .services import (
@@ -4323,6 +4324,8 @@ class GraphUpdater:
             self._js_ts_unread.add(key)
             return False
         self._js_ts_rows_files.append((filepath, language))
+        for name in file.cut_names:
+            warn_of_truncated_name(name, filepath)
         dp = self.factory.definition_processor
         imports = self.factory.import_processor
         module_qn = dp.file_module_qn(filepath)
@@ -15031,6 +15034,9 @@ class GraphUpdater:
             self._go_left_alone.add(key or "")
             return False
         self._go_rows_files.append((filepath, digest))
+        if self._go_read is not None:
+            for name in self._go_read.go_cut_names([key or ""])[0]:
+                warn_of_truncated_name(name, filepath)
         dp = self.factory.definition_processor
         module_qn = dp.file_module_qn(filepath)
         dp.module_qn_to_file_path[module_qn] = filepath
