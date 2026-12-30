@@ -129,6 +129,16 @@ def tsconfig_inputs(repo_path: Path, configs: Iterable[Path]) -> list[Path]:
     )
 
 
+def workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
+    """Every first-party package.json name and its folder, the longest name
+    first, so a nested package goes before an enclosing one whose name starts
+    its own."""
+    return [
+        (name, repo_path / folder)
+        for name, folder in require_engine().js_ts_packages(repo_path)
+    ]
+
+
 def _is_tsconfig_folder(name: str) -> bool:
     # Dependency, build and VCS trees hold configs of other projects, node_modules
     # thousands of them. A folder the walk leaves out for its name goes too: an

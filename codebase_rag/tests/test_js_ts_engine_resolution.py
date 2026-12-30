@@ -46,6 +46,7 @@ from codebase_rag.handoff import _js_resolution_lines
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.import_processor import ImportProcessor
+from codebase_rag.parsers.js_configs import workspace_packages
 from codebase_rag.tests import (
     test_ts_base_url_imports,
     test_ts_custom_conditions,
@@ -131,6 +132,7 @@ def _python(
                 and target.module_qn in processor._js_missing_file_modules,
             )
         )
+    assert workspace_packages(repo) == processor.js_workspace_packages
     js = JsProjectIndex(
         exports={},
         default_exports={},

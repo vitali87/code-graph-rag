@@ -1177,6 +1177,11 @@ fn is_commonjs_module(module: &Module<'_>) -> bool {
     !has_value_export && module.publishes_at_load()
 }
 
+/// Whether the module at `root` publishes its values through CommonJS alone.
+pub fn is_commonjs(root: Node<'_>, source: &[u8]) -> bool {
+    is_commonjs_module(&Module::new(root, source))
+}
+
 /// What a CommonJS module publishes under each name, with the binding each
 /// stands for; None for a module that is not CommonJS, whose export table
 /// its export statements fill alone.

@@ -30,6 +30,7 @@ from codebase_rag.parsers.js_ts.commonjs_exports import (
 from codebase_rag.parsers.js_ts.reexports import JsExport, follow_js_reexports
 from codebase_rag.parsers.utils import follow_reexports
 from codebase_rag.types_defs import NodeType, PropertyDict, PropertyValue
+from codebase_rag.utils.js_ts_ast import is_commonjs
 
 _PROJECT = "proj"
 _PREFIX = f"{_PROJECT}{cs.SEPARATOR_DOT}"
@@ -468,6 +469,8 @@ def test_commonjs_module_and_binding_analysis_matrix() -> None:
         assert (
             is_commonjs_module(parser.parse(source.encode()).root_node) is expected
         ), source
+        # The edit tools ask the Rust engine.
+        assert is_commonjs(source, cs.SupportedLanguage.TS) is expected, source
 
     binding_cases = [
         ("module.exports = { A, B: x, 'C': y }\n", {"A": "A", "B": "x", "C": "y"}),

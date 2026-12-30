@@ -298,21 +298,9 @@ impl Resolver {
 
     /// `_resolve_js_bare_import_target`.
     fn bare(&self, importer: &str, specifier: &str, require: bool) -> Target {
-        static NONE: BTreeSet<String> = BTreeSet::new();
         let rules = self.nearest(&folder_of(importer));
-        let mut paths = rules.map_or_else(Vec::new, |rules| rule_paths(rules, specifier));
-        paths.extend(svelte_library_path(importer, specifier));
-        let first_party = paths
-            .iter()
-            .find_map(|path| self.module_rel_on_disk(path))
-            .or_else(|| {
-                let selecting = Selecting {
-                    require,
-                    conditions: rules.map_or(&NONE, |rules| &rules.custom_conditions),
-                };
-                workspace::resolve(&self.packages, &self.files, specifier, &selecting)
-            });
-        match first_party {
+        let paths = mapped_paths(rules, importer, specifier);
+        match self.first_party(&paths, rules, specifier, require) {
             Some(module_rel) => Target {
                 module_qn: self.project_module(&module_rel),
                 is_package: false,
@@ -327,6 +315,95 @@ impl Resolver {
                     || workspace::names_package(&self.packages, specifier),
             },
         }
+    }
+
+    /// The module, by its path from the root, that a bare specifier names in
+    /// the project: at the first of `paths` that holds one, else in a package
+    /// of the project's. TypeScript tries `baseUrl` after `paths` and before
+    /// node_modules, which the packages stand in for.
+    fn first_party(
+        &self,
+        paths: &[String],
+        rules: Option<&Rules>,
+        specifier: &str,
+        require: bool,
+    ) -> Option<String> {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        paths
+            .iter()
+            .find_map(|path| self.module_rel_on_disk(path))
+            .or_else(|| {
+                let selecting = Selecting {
+                    require,
+                    conditions: rules.map_or(&NONE, |rules| &rules.custom_conditions),
+                };
+                workspace::resolve(&self.packages, &self.files, specifier, &selecting)
+            })
+    }
+
+    /// Whether each file of `awaiting`, its path from the root with bare
+    /// specifiers it writes that named no file when it was read, now names one
+    /// of `modules`, paths from the root without extension. A specifier is
+    /// tried under either module system's `exports` conditions, as nothing
+    /// kept of it says which it was written for.
+    pub fn awaiting(
+        &self,
+        engine: &Engine,
+        awaiting: &[(String, Vec<String>)],
+        modules: &HashSet<String>,
+    ) -> Vec<bool> {
+        let holding: Vec<&str> = self
+            .packages
+            .iter()
+            .filter(|package| {
+                let folder = &package.directory;
+                folder.is_empty()
+                    || modules.iter().any(|module| {
+                        module
+                            .strip_prefix(folder.as_str())
+                            .is_some_and(|rest| rest.starts_with(SLASH))
+                    })
+            })
+            .map(|package| package.name.as_str())
+            .collect();
+        engine.map_ordered(awaiting, |(importer, specifiers)| {
+            specifiers
+                .iter()
+                .any(|specifier| self.names_one_of(importer, specifier, modules, &holding))
+        })
+    }
+
+    /// The disk is read only where a rule can reach one of `modules`: a path
+    /// the config maps the specifier to, the component of its name or the
+    /// folder it is the `index` of, or a package of `holding`, whose folders
+    /// hold one. A sync adds a few files, and a `baseUrl` leaves every bare
+    /// specifier of the files it governs awaiting, so most are settled by
+    /// their text.
+    fn names_one_of(
+        &self,
+        importer: &str,
+        specifier: &str,
+        modules: &HashSet<String>,
+        holding: &[&str],
+    ) -> bool {
+        let rules = self.nearest(&folder_of(importer));
+        let paths = mapped_paths(rules, importer, specifier);
+        let is_reached = |path: &String| {
+            modules.contains(path)
+                || modules.contains(&format!("{path}{SLASH}{INDEX_STEM}"))
+                || COMPONENT_EXTENSIONS
+                    .iter()
+                    .any(|ext| modules.contains(&format!("{path}{ext}")))
+        };
+        let is_in_reach = paths.iter().any(is_reached)
+            || holding
+                .iter()
+                .any(|package| workspace::is_named(package, specifier));
+        is_in_reach
+            && [false, true].into_iter().any(|require| {
+                self.first_party(&paths, rules, specifier, require)
+                    .is_some_and(|found| modules.contains(&found))
+            })
     }
 
     /// The name of the module at `module_rel`, its path from the root.
@@ -393,6 +470,14 @@ fn folder_of(importer: &str) -> Vec<&str> {
         .rsplit_once(SLASH)
         .map(|(folder, _)| folder.split(SLASH).collect())
         .unwrap_or_default()
+}
+
+/// `_js_rule_paths`: every path from the root the project's rules map
+/// `specifier` to where `importer` writes it, in the order they are tried.
+fn mapped_paths(rules: Option<&Rules>, importer: &str, specifier: &str) -> Vec<String> {
+    let mut paths = rules.map_or_else(Vec::new, |rules| rule_paths(rules, specifier));
+    paths.extend(svelte_library_path(importer, specifier));
+    paths
 }
 
 /// `_js_config_paths`: every path from the root `rules` map `specifier` to, its

@@ -23,6 +23,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -211,7 +212,6 @@ from .parsers.java_lombok import (
 )
 from .parsers.js_ts.reexports import js_ts_module_qn
 from .parsers.lean import utils as lean_utils
-from .parsers.module_instances import js_module_holds_instance
 from .parsers.module_names import build_module_qn_map
 from .parsers.notebook import (
     NotebookSkipped,
@@ -9377,29 +9377,42 @@ class GraphUpdater:
                     for key in (cs.KEY_ALIAS, cs.KEY_IMPORTED_NAME)
                     if isinstance(name := row.get(key), str)
                 )
-        return {
-            path
-            for path, imported in names.items()
-            if path not in targets and self._holds_module_instance(path, imported)
-        }
+        importers = [path for path in names if path not in targets]
+        dart = {path for path in importers if self._is_dart_instance_holder(path)}
+        return dart | self._js_ts_instance_holders(importers, names)
 
-    def _holds_module_instance(self, key: str, imported: Collection[str]) -> bool:
-        path = self._member_file_on_disk(key)
-        language = get_language_for_extension(PurePosixPath(key).suffix)
-        queries = self.queries.get(language) if language is not None else None
-        parser = queries.get(cs.KEY_PARSER) if queries else None
-        if path is None or parser is None:
+    def _js_ts_instance_holders(
+        self, importers: Iterable[str], names: Mapping[str, AbstractSet[str]]
+    ) -> set[str]:
+        """The JS/TS files of `importers` holding a variable that one of the
+        `names` each imports types."""
+        asked = [
+            (path, language, names[path])
+            for path in importers
+            if (language := get_language_for_extension(PurePosixPath(path).suffix))
+            in cs.JS_TS_LANGUAGES
+            and self._member_file_on_disk(path) is not None
+        ]
+        if not asked:
+            return set()
+        holds = engine_frame.require_engine().js_ts_instance_holders(
+            self.repo_path, asked
+        )
+        return {path for (path, _, _), held in zip(asked, holds, strict=True) if held}
+
+    def _is_dart_instance_holder(self, key: str) -> bool:
+        # A Dart import brings in every name of the file, so none is written
+        # to compare with.
+        queries = self.queries.get(cs.SupportedLanguage.DART)
+        path = self._member_file_on_disk(key) if key.endswith(cs.DART_EXT) else None
+        if path is None or not queries:
             return False
         try:
-            root = parser.parse(path.read_bytes()).root_node
+            root = queries[cs.KEY_PARSER].parse(path.read_bytes()).root_node
         except OSError:
             return False
-        if language == cs.SupportedLanguage.DART:
-            # A Dart import brings in every name of the file, so none is
-            # written to compare with.
-            dart = self.factory.type_inference.dart_type_inference
-            return bool(dart.module_variable_types(root))
-        return js_module_holds_instance(root, imported)
+        dart = self.factory.type_inference.dart_type_inference
+        return bool(dart.module_variable_types(root))
 
     def _go_variable_waiters(
         self, changed: Iterable[tuple[str, bytes]], deleted: Iterable[str]
@@ -10612,19 +10625,13 @@ class GraphUpdater:
         }
         if not awaiting or not modules:
             return set()
-        import_processor = self.factory.import_processor
-        packages = import_processor.js_packages_holding(modules)
-        return {
-            caller
-            for caller, qn, bare in awaiting
-            # Another project's module, under this one's prefix, resolves by
-            # its own rules, not these.
-            if self._owns(qn)
-            and any(
-                import_processor.js_bare_specifier_names(spec, qn, modules, packages)
-                for spec in bare
-            )
-        }
+        # Another project's module, under this one's prefix, resolves by its
+        # own rules, not these.
+        own = [(caller, bare) for caller, qn, bare in awaiting if self._owns(qn)]
+        named = engine_frame.require_engine().js_ts_awaiting(
+            self.repo_path, own, modules
+        )
+        return {caller for (caller, _), names in zip(own, named, strict=True) if names}
 
     def _broken_link_waiter_keys(self, present_keys: list[str]) -> set[str]:
         """Documents with a broken link to one of these files.

@@ -3145,10 +3145,8 @@ def _parse_js_direct_exports(
     text: str,
     language: cs.SupportedLanguage,
 ) -> _JsDirectExports:
-    from .parsers.js_ts.commonjs_exports import is_commonjs_module
-
     root = jt.parse_js_ts(text, language)
-    if root is None or is_commonjs_module(root):
+    if root is None or jt.is_commonjs(text, language):
         return _JsDirectExports(frozenset(), True, (), opaque=True)
     draft = _JsExportDraft(set(), [], [], [], [])
     dynamic = False
