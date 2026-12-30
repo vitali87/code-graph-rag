@@ -55,12 +55,17 @@
 //! engine's own for its deferred bases) and the project index hand-off
 //! read (`codebase_rag/tests/test_js_ts_engine_exports.py`).
 //!
+//! Step 7 moves the call pass, in parts (`calls`): the types of each
+//! caller's variables so far, which no run asks for yet
+//! (`codebase_rag/tests/test_js_ts_engine_types.py`).
+//!
 //! The reading is Go's (`go::read_head`, `go::wide_source`), called rather
 //! than moved: step 3 moves the shared parts out of Go's engine.
 
 pub mod ancestry;
 pub mod bases;
 pub mod bindings;
+pub mod calls;
 pub mod commonjs;
 pub mod component;
 pub mod docs;

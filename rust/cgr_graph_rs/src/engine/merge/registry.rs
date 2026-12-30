@@ -261,6 +261,15 @@ impl Registry {
         self.labels.contains_key(qualified_name) || self.held.contains_key(qualified_name)
     }
 
+    /// Every name of the registry, the held ones included, in no order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let held = self
+            .held
+            .keys()
+            .filter(|name| !self.labels.contains_key(*name));
+        self.labels.keys().chain(held).map(String::as_str)
+    }
+
     /// The type twin a value's name holds, if any (`_type_twins`).
     pub fn twin(&self, qualified_name: &str) -> Option<Label> {
         self.twins.get(qualified_name).copied()
