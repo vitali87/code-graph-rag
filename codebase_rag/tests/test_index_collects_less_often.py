@@ -82,13 +82,14 @@ def test_the_collector_is_put_back_when_an_index_fails(
 ) -> None:
     seen: list[int] = []
 
-    def fail(_self: graph_updater.GraphUpdater, force: bool = False) -> None:
+    def fail(_self: graph_updater.GraphUpdater, **_options: bool) -> None:
         seen.append(gc.get_threshold()[0])
         raise OSError("disk full")
 
     monkeypatch.setattr(graph_updater.GraphUpdater, "_process_files", fail)
+    project = _project(temp_repo)
     with pytest.raises(OSError, match="disk full"):
-        create_and_run_updater(_project(temp_repo), mock_ingestor)
+        create_and_run_updater(project, mock_ingestor)
 
     assert seen[0] > DEFAULT[0]
     assert gc.get_threshold() == DEFAULT
