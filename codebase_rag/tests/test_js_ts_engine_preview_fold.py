@@ -1,9 +1,9 @@
-"""The JS/TS preview where the extension or its fold fails (js_ts_engine.py,
-`GraphUpdater._js_ts_preview_ready` and `_hand_back_js_ts_index`).
+"""JS/TS on Rust where the extension or its fold fails (js_ts_engine.py,
+`GraphUpdater._js_ts_engine_ready` and `_hand_back_js_ts_index`).
 
 An extension that does not read the family's files ahead is found before the
 update writes anything: the update goes on as Python's alone, logs why, keeps
-no fold, and leaves the graph a run without the preview leaves. Past that,
+no fold, and leaves the graph a run on Python leaves. Past that,
 pass 2 parses no JS/TS file, so a fold that raises stops the update, as a
 failing pass of Python's does, and the next one starts from what the graph
 holds.
@@ -18,7 +18,7 @@ import pytest
 from loguru import logger
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine, js_ts_engine
+from codebase_rag import js_ts_engine
 from codebase_rag import logs as ls
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
@@ -167,7 +167,7 @@ class _Fold:
 def _assert_dropped(updater: GraphUpdater, fold: _Fold, logged: list[str]) -> None:
     assert updater.js_ts_engine_index is None
     assert updater.js_ts_engine_files is None
-    assert ls.JS_TS_PREVIEW_FOLD_MISSING in logged
+    assert ls.JS_TS_ENGINE_FOLD_MISSING in logged
     # Found before a file was read ahead: the fold is never asked.
     assert fold.calls == 0
 
@@ -180,7 +180,6 @@ def test_a_run_without_the_fold_writes_the_graph_python_writes(
     repo = _repo(tmp_path / "repo")
     python = _Store()
     _updater(repo, tmp_path / "python", _PYTHON, python).run(force=True)
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
     fold = _Fold(monkeypatch)
     fold.missing()
     store = _Store()
@@ -190,7 +189,7 @@ def test_a_run_without_the_fold_writes_the_graph_python_writes(
         lambda _message: written_when_warned.append(store.writes),
         level="WARNING",
         filter=lambda record: (
-            record["message"] == ls.JS_TS_PREVIEW_FOLD_MISSING
+            record["message"] == ls.JS_TS_ENGINE_FOLD_MISSING
             and SCRATCH_RUN_KEY not in record["extra"]
         ),
     )
@@ -214,7 +213,6 @@ def test_a_reingest_without_the_fold_writes_the_graph_python_writes(
     python = _Store()
     python_run = _updater(repo, tmp_path / "python", _PYTHON, python)
     python_run.run(force=True)
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
     store = _Store()
     updater = _updater(repo, tmp_path / "preview", SELECTION, store)
     updater.run(force=True)
@@ -231,7 +229,7 @@ def test_a_reingest_without_the_fold_writes_the_graph_python_writes(
         ),
         level="WARNING",
         filter=lambda record: (
-            record["message"] == ls.JS_TS_PREVIEW_FOLD_MISSING
+            record["message"] == ls.JS_TS_ENGINE_FOLD_MISSING
             and SCRATCH_RUN_KEY not in record["extra"]
         ),
     )
@@ -256,7 +254,6 @@ def test_a_run_whose_fold_raises_stops_and_the_next_one_mends_the_graph(
     # on with. The run does not end, and the next takes its files as not
     # indexed.
     repo = _repo(tmp_path / "repo")
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
     store = _Store()
     updater = _updater(repo, tmp_path / "preview", SELECTION, store)
     if not first:
@@ -284,7 +281,6 @@ def test_a_reingest_whose_fold_raises_stops_and_a_run_mends_the_graph(
     # Reached after the re-ingest's deletes, so the graph lacks the file
     # until a run reads it again, as after a re-ingest any pass stops.
     repo = _repo(tmp_path / "repo")
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
     store = _Store()
     updater = _updater(repo, tmp_path / "preview", SELECTION, store)
     updater.run(force=True)

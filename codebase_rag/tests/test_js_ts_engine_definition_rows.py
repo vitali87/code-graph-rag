@@ -1,7 +1,7 @@
 """JS/TS's definition rows written from the Rust engine in place of Python's.
 
-docs/reports/PHASE4_JSTS.md, steps 4b to 4d and 8c: under the family's
-preview, Python's pass 2 parses no JS/TS file. A run writes each one it
+docs/reports/PHASE4_JSTS.md, steps 4b to 4d and 8c: where the family runs on
+Rust, Python's pass 2 parses no JS/TS file. A run writes each one it
 re-parses at stage 6, as the engine read it ahead and folds it: its Module,
 its definitions and what contains each of them, CONTAINS_MODULE, DEFINES and
 DEFINES_METHOD, the DEFINES stage 6 resolves for what a function declares
@@ -9,8 +9,8 @@ inside it, and the module extras' load-time CALLS
 (`js_ts_engine.write_definition_rows`). A prototype link's INHERITS is stage
 6's, with the classes'.
 
-These tests hold the ingestor calls of a run under the preview to those of
-the same run on Python, as a multiset (the engine's rows arrive at stage 6,
+These tests hold the ingestor calls of a run on the engine to those of the
+same run on Python, as a multiset (the engine's rows arrive at stage 6,
 where pass 2 wrote them file by file), and the stored graph to Python's, on
 the corners of the definition read and the fold, every JS/TS source the
 tests write and generated files, and again with the member capture groups
@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, graph_updater, index_engine, js_ts_engine
+from codebase_rag import engine_frame, graph_updater, js_ts_engine
 from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
@@ -135,12 +135,6 @@ _REINGESTED = {
         "/** The lib. */\nconst lib = { go() { return 2; } };\nmodule.exports = lib;\n"
     ),
 }
-
-
-@pytest.fixture
-def previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The family runs on Rust only under its preview.
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
 
 @pytest.fixture
@@ -284,21 +278,19 @@ def _js_ts_files(files: Mapping[str, str | bytes]) -> set[str]:
 def _assert_calls_are_pythons(
     files: Mapping[str, str | bytes], scratch: Path, written: Written
 ) -> int:
-    """`files` indexed on Python and under the preview: the same ingestor
+    """`files` indexed on Python and on the engine: the same ingestor
     calls, each as often, the same stored graph, and every JS/TS file's rows
     the engine's. The number of calls compared."""
     repo = _repo(scratch / "repo", files)
     python = _indexed(repo, scratch / "python", L.PYTHON)
-    with pytest.MonkeyPatch.context() as preview:
-        preview.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-        rust = _indexed(repo, scratch / "rust", SELECTION)
+    rust = _indexed(repo, scratch / "rust", SELECTION)
     expected, found = python.ingestor, rust.ingestor
     assert isinstance(expected, _Recording)
     assert isinstance(found, _Recording)
     differences = [f"-{call}" for call in (expected.calls - found.calls)]
     differences += [f"+{call}" for call in (found.calls - expected.calls)]
     assert not differences, (
-        f"{len(differences)} calls differ, - Python's, + under the preview:\n"
+        f"{len(differences)} calls differ, - Python's, + the engine's:\n"
         + "\n".join(differences[:_SHOWN])
     )
     assert expected.stored() == found.stored()
@@ -484,7 +476,7 @@ def _before_the_fold(patch: pytest.MonkeyPatch, change: Callable[[], None]) -> N
 
 class TestTheRunWritesTheEnginesRows:
     def test_pythons_passes_reach_the_store_with_none_of_js_ts_rows(
-        self, tmp_path: Path, previewed: None, recorded: Recorded
+        self, tmp_path: Path, recorded: Recorded
     ) -> None:
         repo = _repo(tmp_path / "repo", _EDITED)
         with ExitStack() as held_open:
@@ -504,7 +496,7 @@ class TestTheRunWritesTheEnginesRows:
             _assert_engines_agree(python, rust, fresh=True)
 
     def test_a_sync_and_a_re_ingest_write_the_rows_of_what_they_re_parse(
-        self, tmp_path: Path, previewed: None, recorded: Recorded, written: Written
+        self, tmp_path: Path, recorded: Recorded, written: Written
     ) -> None:
         repo = _repo(tmp_path / "repo", _EDITED)
         with ExitStack() as held_open:
@@ -527,7 +519,7 @@ class TestTheRunWritesTheEnginesRows:
             assert recorded.of(rust.held) == []
 
     def test_the_engine_writes_rows_of_these_kinds_alone(
-        self, tmp_path: Path, previewed: None, members_on: None, written: Written
+        self, tmp_path: Path, members_on: None, written: Written
     ) -> None:
         # Its Module and definitions under the labels the fold registers, the
         # members the capture groups ask for, and the edges that hold them.
@@ -548,7 +540,7 @@ class TestTheRunWritesTheEnginesRows:
         } == DEFINITION_RELATIONSHIPS | MEMBER_RELATIONSHIPS
 
     def test_a_run_whose_calls_python_walks_fills_what_its_passes_read(
-        self, tmp_path: Path, previewed: None, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # A run that captures the I/O group walks its calls on Python, from
         # the tables the fold leaves: each class's bases among them, on a full
@@ -586,7 +578,6 @@ class TestTheRunWritesTheEnginesRows:
     def test_a_file_edited_during_the_run_is_written_as_the_run_read_it(
         self,
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         written: Written,
     ) -> None:
@@ -616,7 +607,6 @@ class TestTheRunWritesTheEnginesRows:
     def test_a_file_made_between_the_two_reads_leaves_pass_2s_unresolved_note(
         self,
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         written: Written,
     ) -> None:
@@ -647,7 +637,6 @@ class TestTheRunWritesTheEnginesRows:
     def test_a_file_edited_while_the_fold_runs_changes_no_file_s_rows(
         self,
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         written: Written,
     ) -> None:
@@ -690,7 +679,6 @@ class TestTheRunWritesTheEnginesRows:
     def test_a_file_a_reingest_leaves_alone_edited_during_it_is_read_again(
         self,
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         written: Written,
     ) -> None:
@@ -742,7 +730,6 @@ class TestTheRunWritesTheEnginesRows:
     def test_a_file_the_engine_could_not_read_is_the_next_runs(
         self,
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         written: Written,
     ) -> None:
@@ -776,7 +763,7 @@ class TestTheRunWritesTheEnginesRows:
             _assert_same(python.graph, rust.graph, "graph")
 
     def test_a_run_stopped_before_the_engines_rows_writes_them_on_its_way_out(
-        self, tmp_path: Path, previewed: None, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Stopped between pass 2 and stage 6, which writes the rows, after the
         # old subtrees went: the run folds and writes on its way out.
@@ -807,12 +794,12 @@ class TestTheRunWritesTheEnginesRows:
             assert f"{_PROJECT}.{name}" in names, name
         assert updater._js_ts_rows_files == []
 
-    def test_without_the_preview_python_writes_them(
-        self, tmp_path: Path, no_engine_preview: None, written: Written
+    def test_with_the_family_on_python_the_engine_writes_none(
+        self, tmp_path: Path, written: Written
     ) -> None:
         repo = _repo(tmp_path / "repo", _EDITED)
 
-        updater = _indexed(repo, tmp_path, SELECTION)
+        updater = _indexed(repo, tmp_path, L.PYTHON)
 
         assert updater.js_ts_engine_index is None
         assert written.made == []

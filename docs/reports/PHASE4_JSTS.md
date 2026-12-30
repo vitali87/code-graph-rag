@@ -605,10 +605,10 @@ count is zero. Every test that reads JS/TS's Python state is marked
 `@pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")`
 in that pull request, and the list of marked tests is the work left.
 
-The Ubuntu 3.13 `both` cells took 26.2 and 28.9 minutes on the last green
-run of `main`, with Go compared. JS/TS has more than twice Go's tests that
-write source (1,437 against 594), so the same pull request splits those
-cells into three shards rather than waiting for them to pass 35 minutes.
+By then the Ubuntu 3.13 `both` cells ran in quarters of 20 to 38 minutes with
+nothing compared (Go had no Python side left), and the comparison of JS/TS was
+a job of its own of three shards of 23 to 33 minutes (section 10). The same
+pull request joins the two in six `both` cells.
 
 ### The internals tests, rewritten
 
@@ -795,10 +795,11 @@ The gates and the targets, on the baseline step 0 records:
 ## 10. CI and fuzzing
 
 No new gating job was planned. One was added until step 10: **JS/TS Engine
-Comparison** runs every test file that writes JavaScript or TypeScript with
-`--engine-mode both` under the preview, and Reference Graphs compares the
-engines on the pinned repositories. Between steps 6 and 7 changes to Python
+Comparison** ran every test file that writes JavaScript or TypeScript with
+`--engine-mode both` under the preview. Between steps 6 and 7 changes to Python
 alone had parted the two (30 of 6,935 tests), and only a run by hand showed it.
+Since step 10 the `both` cells compare them on every test, and Reference Graphs
+compares the engines on the pinned repositories.
 
 - **Rust Graph Core** runs the JS/TS engine's `cargo test`, the module
   resolution corpus and the grammar checks among them.
@@ -807,12 +808,12 @@ alone had parted the two (30 of 6,935 tests), and only a run by hand showed it.
   uncompressed, against Go's 0.30 MB. `scripts/smoke_wheel.py` gains a
   check that the installed extension parses JavaScript, TypeScript and TSX,
   as it checks C and C++ today.
-- **The unit cells.** The Ubuntu 3.13 `both` cells become three shards in
-  the step that lists the family (section 7).
+- **The unit cells.** The Ubuntu 3.13 `both` cells become six shards in the
+  step that lists the family (section 7).
 - **Reference Graphs** gains zustand: one more repository indexed in each
   of its checks.
 - **Toolchain Tests** has the four JS/TS evaluations, each on
-  Python and on Rust, with `--preview` added to them as Go's have it, run
+  Python and on Rust (under `--preview` until step 10), run
   on the pinned checkouts (fetched through the reference graphs' cache)
   and diffed. tsc is already installed there.
 - **Fuzzing.** Three cargo-fuzz targets join `fuzz_targets/` and the Rust
@@ -833,7 +834,9 @@ CI green, and none removes, skips or marks a test as expected to fail,
 except the rewritten internals tests of step 11, each with its entry in
 `removed_tests.toml`. Until step 10 nothing a user or a gating cell runs
 indexes JS/TS on Rust: the engine runs only under a preview naming the
-family (`--engine-preview javascript,typescript,tsx`).
+family (`--engine-preview javascript,typescript,tsx`). From step 10 a user's
+run does where `CGR_INDEX_ENGINE` asks for it (`rust`, or
+`javascript=rust,typescript=rust,tsx=rust`), and by default from step 12.
 
 Every step that changes `rust/cgr_graph_rs/` bumps the crate's version and
 the `cgr-graph-rs` floor, as CI requires. To keep stacked steps from
@@ -1157,8 +1160,10 @@ it is next to merge, in a commit of its own on top.
      re-ingested.
 10. **JS/TS joins the Rust engine's languages.**
     - Adds: `Engine.languages()` naming the three; every test that reads
-      JS/TS's Python state marked; the Ubuntu 3.13 `both` cells in three
-      shards.
+      JS/TS's Python state marked; the Ubuntu 3.13 `both` cells in six
+      shards, in place of the job that compared the family.
+    - With it Python parses JS/TS with the crate's grammars in every process,
+      on either engine, as it does Go: the edit tools and the analyses too.
     - Worked when: every cell passes; the pull request lists the marked
       tests and the cells' times.
 11. **The internals tests, rewritten**, in four pull requests: the pure

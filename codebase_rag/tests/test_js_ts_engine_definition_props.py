@@ -34,7 +34,7 @@ from the answers; each is compared with what `parse_imports` and
 `_ingest_missing_import_patterns` left. Each class's bases are held to what
 the class pass named them.
 
-The repository is indexed under the preview, so the engine reads every file
+The repository is indexed on the engine, which reads every file
 through its fold (`js_ts_engine.js_ts_index`), beside pass 2: the module
 names are the frame's claims', each file's definitions are registered in the
 project's registry in walk order, and the bases the imports do not bind are
@@ -89,7 +89,6 @@ from codebase_rag import (
     engine_frame,
     go_engine,
     handoff,
-    index_engine,
     js_ts_engine,
     parser_loader,
 )
@@ -2353,7 +2352,6 @@ class TestThePreviewReadsBesidePass2:
         }
         repo = _repo(tmp_path / "repo", files)
         python_run, python_store = _index(repo, tmp_path / "python", L.PYTHON)
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
         preview_run, preview_store = _index(repo, tmp_path / "preview", SELECTION)
 
@@ -2394,7 +2392,6 @@ class TestThePreviewReadsBesidePass2:
         monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", making)
         python_run, python_store = _index(repo, tmp_path / "python", L.PYTHON)
         made.unlink()
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
         preview_run, preview_store = _index(repo, tmp_path / "preview", SELECTION)
 
@@ -2423,7 +2420,6 @@ class TestThePreviewReadsBesidePass2:
                 "c.ts": "export const c = 1;\n",
             },
         )
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
         updater, _store = _index(repo, tmp_path / "state", SELECTION)
         assert updater.js_ts_engine_files is not None
         assert len(updater.js_ts_engine_files) == 3
@@ -2467,9 +2463,9 @@ class TestThePreviewReadsBesidePass2:
         assert digests["a.js"] == hashlib.md5(edited, usedforsecurity=False).hexdigest()
 
     def test_a_workspace_miss_the_preview_meets_is_not_kept(
-        self, tmp_path: Path, no_engine_preview: None
+        self, tmp_path: Path
     ) -> None:
-        # The preview reads files after pass 2 did, so it can look up a
+        # The engine can read files after pass 2 did, and look up a
         # workspace specifier pass 2 never met. Its miss must not stay in the
         # import pass's cache: once the file is made, the next run of the
         # same updater binds the name to it (#3990 review).
@@ -2499,7 +2495,6 @@ class TestThePreviewReadsBesidePass2:
     def test_a_batch_of_the_previews_requests_reads_each_manifest_once(
         self,
         tmp_path: Path,
-        no_engine_preview: None,
     ) -> None:
         # A rows-only sync asks the resolver for one workspace package from
         # every importer. Looked up afresh each time, its manifest was read
@@ -2533,12 +2528,11 @@ class TestThePreviewReadsBesidePass2:
         assert [path for path, _ in resolved.reads] == ["packages/pkg/package.json"]
         assert imports._map_js_workspace_import.cache_info().currsize == cached
 
-    def test_a_run_without_it_reads_nothing(
-        self, tmp_path: Path, no_engine_preview: None
-    ) -> None:
+    def test_a_run_without_it_reads_nothing(self, tmp_path: Path) -> None:
+        # With the family on Python, the default.
         repo = _repo(tmp_path / "repo", CORNERS["declarations"])
 
-        updater, _store = _index(repo, tmp_path / "state", SELECTION)
+        updater, _store = _index(repo, tmp_path / "state", L.PYTHON)
 
         assert updater.js_ts_engine_files is None
 
@@ -2558,7 +2552,6 @@ class TestThePreviewReadsBesidePass2:
                 "b.js": "export function beta() {}\n",
             },
         )
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
         store = _StatefulIngestor()
         original = store.ensure_relationship_batch
         failed = False
@@ -2618,7 +2611,6 @@ class TestThePreviewReadsBesidePass2:
                 "b.js": "export function beta() {}\n",
             },
         )
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
         store = _StatefulIngestor()
         original = store.ensure_relationship_batch
         interrupted = False

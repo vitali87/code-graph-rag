@@ -560,13 +560,13 @@ GO_ENGINE_READ_APART = (
     "(changed or unreadable in between): their definition rows are the "
     "engine's read, and the next update reads them again"
 )
-# Asked before the update's first write (`GraphUpdater._js_ts_preview_ready`).
-JS_TS_PREVIEW_FOLD_MISSING = (
+# Asked before the update's first write (`GraphUpdater._js_ts_engine_ready`).
+JS_TS_ENGINE_FOLD_MISSING = (
     "A preview puts JavaScript, TypeScript and TSX on the Rust engine, but this "
     "cgr-graph-rs does not read their files ahead: this update indexes them on "
     "Python. Rebuild the extension from this checkout."
 )
-JS_TS_PREVIEW_CALLS_FAILED = (
+JS_TS_ENGINE_CALLS_FAILED = (
     "The Rust engine's JS/TS calls failed ({error}): Python's call pass walks the "
     "JS/TS files instead"
 )

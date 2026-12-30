@@ -1,6 +1,6 @@
 """JS/TS's export tables handed back from the Rust engine in place of Python's.
 
-docs/reports/PHASE4_JSTS.md, step 6: under the family's preview, the fold
+docs/reports/PHASE4_JSTS.md, step 6: where the family runs on Rust, the fold
 builds each JS/TS module's export table, as the imports pass fills it from
 its `export` statements and what its `module.exports` publishes, its ESM
 default export and the function a direct `module.exports = function`
@@ -9,12 +9,12 @@ fold read (`js_ts_engine.hand_back_exports`), before stage 6's deferred bases
 and the call pass follow a re-export through them.
 
 These tests index the repositories of the re-export, barrel, CommonJS and
-default-import tests on Python and under the preview with the run's own
+default-import tests on Python and on the engine with the run's own
 tables emptied, or holding entries no module exports, just before the
 hand-back: the run's tables, its stored graph and the project index
 hand-off it writes are Python's, so they come from the engine's tables
-alone. A sync holds every module's, as a fresh index does; without the
-preview nothing is handed back. JS/TS writes no EXPORTS or EXPORTS_MODULE row
+alone. A sync holds every module's, as a fresh index does; with the family on
+Python nothing is handed back. JS/TS writes no EXPORTS or EXPORTS_MODULE row
 on either engine.
 """
 
@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine, js_ts_engine, js_ts_hand_back
+from codebase_rag import js_ts_engine, js_ts_hand_back
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
@@ -213,13 +213,12 @@ def _indexed_both_ways(
     scratch: Path,
     before: Callable[[ImportProcessor], None],
 ) -> tuple[GraphUpdater, GraphUpdater, HandBacks]:
-    """`files` indexed on Python, then under the preview with `before`
+    """`files` indexed on Python, then on the engine with `before`
     changing the run's tables just before the hand-back."""
     repo = _repo(scratch / "repo", dict(files))
     python = _updater(repo, scratch / "python", L.PYTHON)
     python.run(force=True)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
         rust = _updater(repo, scratch / "rust", SELECTION)
         made = _handing_back(patch, rust, before)
         rust.run(force=True)
@@ -308,7 +307,6 @@ class TestTheTablesAreTheFoldsAlone:
         repo = _repo(tmp_path / "repo", dict(LOCAL_FILES))
         marker = {"marker": JsTsExport(_MARKER, str(cs.JsExportKind.LOCAL))}
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
             rust = _updater(repo, tmp_path / "rust", SELECTION)
             real = js_ts_hand_back.hand_back
 
@@ -335,12 +333,6 @@ class TestTheTablesAreTheFoldsAlone:
         )
 
 
-@pytest.fixture
-def previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The family runs on Rust only under its preview.
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-
-
 # A barrel's source a sync edits, beside a CommonJS module and an ESM
 # default export no re-parsed file reaches.
 _SYNCED = {
@@ -359,9 +351,7 @@ _SYNC_EDIT = {
 
 class TestASyncHoldsEveryModulesTables:
     @pytest.mark.parametrize("held", [False, True], ids=["new_updater", "held"])
-    def test_the_tables_are_a_fresh_index_s(
-        self, held: bool, tmp_path: Path, previewed: None
-    ) -> None:
+    def test_the_tables_are_a_fresh_index_s(self, held: bool, tmp_path: Path) -> None:
         # The engine reads every JS/TS file on every run, so a sync's tables
         # are a fresh index's, a module no re-parsed file reaches included,
         # where Python's sync holds what it re-parsed and restored; the graph
@@ -392,11 +382,10 @@ class TestASyncHoldsEveryModulesTables:
         assert direct[f"{_PROJECT}.cjs.m"] == f"{_PROJECT}.cjs.m.f"
 
 
-class TestWithoutThePreview:
+class TestOnPython:
     def test_nothing_is_handed_back(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
         handed: list[JsTsIndexParts] = []
 
         def recorded(parts: JsTsIndexParts, imports: ImportProcessor) -> int:
@@ -420,7 +409,7 @@ class TestWhenTheTablesAreHandedBack:
         ) == ["package.json"]
 
     def test_unrelated_scoped_reingest_skips_js_ts_fold(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previewed: None
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _repo(
             tmp_path / "repo",

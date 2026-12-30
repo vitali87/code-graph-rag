@@ -1,8 +1,8 @@
 """JS/TS's type facts, IMPORTS entries, parameters, fields and enum variants
 taken from the Rust engine in place of Python's.
 
-docs/reports/PHASE4_JSTS.md, step 4c, as #3974 does for Go: under the
-family's preview, besides each definition's node and what contains it, the
+docs/reports/PHASE4_JSTS.md, step 4c, as #3974 does for Go: where the family
+runs on Rust, besides each definition's node and what contains it, the
 engine reads what pass 2 hands on of each JS/TS file it re-parses. Its rows
 hold, when the run's capture groups ask for them, each function's and
 method's Parameter nodes, each class's and interface's Field nodes and each
@@ -43,7 +43,6 @@ from codebase_rag import (
     engine_frame,
     go_engine,
     graph_updater,
-    index_engine,
     js_ts_engine,
 )
 from codebase_rag.capture import CaptureSelection, resolve_capture
@@ -128,12 +127,6 @@ _MIXED_REINGESTED = {
         "module.exports = { helper, Helper };\n"
     ),
 }
-
-
-@pytest.fixture
-def previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The family runs on Rust only under its preview.
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
 
 class Pending(NamedTuple):
@@ -291,7 +284,6 @@ class TestTheRunTakesTheEnginesFacts:
         groups: list[str],
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        previewed: None,
         recorder: Recorder,
         written: Written,
     ) -> None:
@@ -343,7 +335,6 @@ class TestTheRunTakesTheEnginesFacts:
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        previewed: None,
         recorder: Recorder,
     ) -> None:
         # Go's and JS/TS's files take their entries out of the same lists,
@@ -381,7 +372,6 @@ class TestTheRunTakesTheEnginesFacts:
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        previewed: None,
         recorder: Recorder,
     ) -> None:
         # Pass 2 comes to each JS/TS file, whose place in the lists is kept,
@@ -417,7 +407,6 @@ class TestTheRunTakesTheEnginesFacts:
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        previewed: None,
         recorder: Recorder,
         written: Written,
     ) -> None:
@@ -469,7 +458,6 @@ class TestTheRunTakesTheEnginesFacts:
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        previewed: None,
         recorder: Recorder,
         written: Written,
     ) -> None:
@@ -511,7 +499,7 @@ class TestTheRunTakesTheEnginesFacts:
             _assert_same(python.graph, rust.graph, "graph")
 
     def test_a_run_stopped_before_the_engines_queues_them_on_its_way_out(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previewed: None
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Stopped between pass 2 and stage 6, the run's lists end up holding
         # what pass 2 queues for JS/TS, where it queues it, as with JS/TS on

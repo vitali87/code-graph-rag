@@ -28,7 +28,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import exceptions as ex
-from codebase_rag import index_engine, js_ts_hand_back
+from codebase_rag import js_ts_hand_back
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
@@ -159,12 +159,6 @@ _CACHES = frozenset(
 
 type _Table = dict[object, _Table] | list[_Table] | Set[object] | object
 type _Tables = dict[str, _Table]
-
-
-@pytest.fixture
-def previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The family runs on Rust only under its preview.
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
 
 def _copied(table: _Table) -> _Table:
@@ -317,7 +311,6 @@ class TestTheRunsTablesArePythons:
         name: str,
         before: Callable[[GraphUpdater], None] | None,
         tmp_path: Path,
-        previewed: None,
     ) -> None:
         repo = written_repo(tmp_path / "repo", _REPOSITORIES[name])
 
@@ -334,7 +327,6 @@ class TestTheRunsTablesArePythons:
         self,
         before: Callable[[GraphUpdater], None] | None,
         tmp_path: Path,
-        previewed: None,
     ) -> None:
         sources = generated_definition_sources(random.Random(_SEED), _GENERATED)
         repo = written_repo(tmp_path / "repo", _numbered(sources))
@@ -344,9 +336,7 @@ class TestTheRunsTablesArePythons:
 
         _assert_same_run(rust, python)
 
-    def test_on_every_js_ts_source_the_tests_write(
-        self, tmp_path: Path, previewed: None
-    ) -> None:
+    def test_on_every_js_ts_source_the_tests_write(self, tmp_path: Path) -> None:
         sources = written_snippets()
         assert len(sources) > _GENERATED
         repo = written_repo(tmp_path / "repo", _numbered(sources))
@@ -460,7 +450,7 @@ def _kept(tables: _Tables) -> _Tables:
 class TestARunAfterAnEdit:
     @pytest.mark.parametrize("edited", sorted(_EDITS))
     def test_a_sync_holds_what_a_fresh_index_does(
-        self, edited: str, tmp_path: Path, previewed: None
+        self, edited: str, tmp_path: Path
     ) -> None:
         # The engine reads every JS/TS file on every run, so what a sync holds
         # of one no edit reached is no less than of one it re-parsed.
@@ -473,7 +463,7 @@ class TestARunAfterAnEdit:
         _assert_same_tables(_kept(rust.tables), _kept(fresh.tables))
 
     def test_no_pass_parses_a_js_ts_file(
-        self, tmp_path: Path, previewed: None, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Read by the engine alone, on a full build, a sync and a re-ingest.
         # What a sync asks of a file to choose what it re-parses (an edited
@@ -497,7 +487,7 @@ class TestARunAfterAnEdit:
                 _assert_same(python.graph, rust.graph, f"graph with {rel} back")
 
     def test_a_reingest_leaves_out_a_file_no_run_has_indexed(
-        self, tmp_path: Path, previewed: None
+        self, tmp_path: Path
     ) -> None:
         # `a/late.ts` is on the disk, and neither named to the re-ingest nor
         # in the graph: the import that names it reaches no module, on either
@@ -530,9 +520,7 @@ class TestARunAfterAnEdit:
             assert late in modules
 
 
-def test_a_fold_not_asked_for_the_calls_is_refused(
-    tmp_path: Path, previewed: None
-) -> None:
+def test_a_fold_not_asked_for_the_calls_is_refused(tmp_path: Path) -> None:
     # What it reads of each file's tables comes with the calls' index.
     repo = written_repo(tmp_path / "repo", _SYNCED)
     updater = Run(repo, tmp_path / "rust", SELECTION).updater

@@ -18,7 +18,7 @@ to Python's resolver answer for answer:
   holding a lone surrogate or a NUL, a manifest nested past Python's
   recursion limit, an `extends` that climbs past the root, names that are
   not UTF-8, links, two configs in one folder.
-- **Python's resolution tests' repositories through the preview**: indexed
+- **Python's resolution tests' repositories through a run**: indexed
   with the family on Rust, the engine's fold held to Python's run table for
   table and its `index.txt` sections byte for byte
   (`test_js_ts_engine_definition_props._assert_same`).
@@ -40,7 +40,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, index_engine, js_ts_engine
+from codebase_rag import engine_frame, js_ts_engine
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.handoff import _js_resolution_lines
 from codebase_rag.index_engine import parse_index_engine
@@ -671,7 +671,6 @@ class TestAManifestEditedBeforeTheReadIsReadAgain:
             read_ahead(updater, *args)
 
         monkeypatch.setattr(GraphUpdater, "_read_js_ts_ahead", editing)
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
         state = tmp_path / "state"
         updater = _index(repo, state)
         assert updater.js_ts_engine_index is not None

@@ -1,9 +1,9 @@
-"""The Rust engine's JavaScript, TypeScript and TSX, while their port is under
-way (docs/reports/PHASE4_JSTS.md, sections 3 and 11). Only a preview
-(`index_engine.PREVIEW`) puts the family on Rust; with none, nothing here
-runs.
+"""The Rust engine's JavaScript, TypeScript and TSX
+(docs/reports/PHASE4_JSTS.md, sections 3 and 11). The family runs on it where
+`CGR_INDEX_ENGINE` asks for Rust, and on Python by default until that moves
+(step 12); on Python, nothing here runs.
 
-Under it, a run reads its JS/TS files once, on the engine's pool and before
+On the engine, a run reads its JS/TS files once, on the engine's pool and before
 Python's pass 2, which parses none of them (steps 4d and 8c).
 `js_ts_read_ahead` reads those the run re-parses from the bytes the run
 hashed and every other from the disk, asks the disk what each file's

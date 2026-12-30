@@ -95930,3 +95930,33 @@ test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestPythonsPassWalksT
 replaced_by = ["codebase_rag/tests/test_js_ts_engine_io_view.py::TestTheIoGroupsView::test_each_corner"]
 reason = "Python's call pass no longer walks JS/TS on a run that captures the I/O group. The replacement checks that the engine does, and that the graph is still Python's, on more code."
 pull_request = 4405
+
+[[removed]]
+test = "codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_alone_runs_on_rust_whatever_is_asked_in_this_build"
+replaced_by = ["codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_always_runs_on_rust_and_js_ts_where_asked_in_this_build"]
+reason = "Renamed: the build now indexes JavaScript, TypeScript and TSX on Rust too, where the selection asks for it. The same selections are checked, and two that move the family or keep it."
+pull_request = 0
+
+[[removed]]
+test = "codebase_rag/tests/test_index_engine.py::test_go_alone_runs_on_rust_in_this_build"
+replaced_by = ["codebase_rag/tests/test_index_engine.py::test_go_and_the_js_ts_family_can_run_on_rust_in_this_build"]
+reason = "Renamed: the build now lists JavaScript, TypeScript and TSX beside Go."
+pull_request = 0
+
+[[removed]]
+test = "codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters"
+replaced_by = ["codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_only_the_both_cells_run_in_sixths"]
+reason = "Renamed: the Ubuntu 3.13 cells now also compare JavaScript and TypeScript on both engines, and run in six shards."
+pull_request = 0
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestWithoutThePreview::test_nothing_is_handed_back"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_exports.py::TestOnPython::test_nothing_is_handed_back"]
+reason = "The class is renamed: the family is off Rust because the selection keeps it on Python, not for want of a preview."
+pull_request = 0
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_without_the_preview_python_writes_them"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_with_the_family_on_python_the_engine_writes_none"]
+reason = "Renamed: the family is off Rust because the selection keeps it on Python, not for want of a preview."
+pull_request = 0

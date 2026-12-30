@@ -105,10 +105,13 @@ impl PyEngine {
 
     /// The languages this build indexes, whole families only
     /// (`index_engine.rust_engine_languages()`, docs/reports/PHASE3_GO.md,
-    /// section 6): Go.
+    /// section 6): Go, and JavaScript, TypeScript and TSX
+    /// (docs/reports/PHASE4_JSTS.md, section 7).
     #[staticmethod]
     fn languages() -> Vec<&'static str> {
-        vec![GO_LANGUAGE]
+        std::iter::once(GO_LANGUAGE)
+            .chain(Grammar::ALL.map(Grammar::name))
+            .collect()
     }
 
     /// Each file's md5 as lowercase hex, in the order given, or `None` for a

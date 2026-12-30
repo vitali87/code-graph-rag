@@ -8,8 +8,8 @@ from the functions around it, one class each, and the stretches of source
 where a variable holds another class, or none. The engine answers the same
 of its own index and trees (`js_ts_engine.js_ts_local_types`).
 
-These tests index a repository on Python under the preview, so the engine
-folds the same files beside it, record what the call pass typed for every
+These tests index a repository on Python with the engine's fold of the same
+files beside it, record what the call pass typed for every
 caller of every JS/TS file, then ask the engine for the same callers and hold
 its answers to Python's: the same class for each variable, and the same
 stretches in the same order. They do so on corners of each rule (`CORNERS`,

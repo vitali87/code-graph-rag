@@ -34,8 +34,7 @@ from codebase_rag.types_defs import JsTsIndexParts
 from evals.cgr_graph import _StatefulIngestor
 
 PROJECT = "demo"
-# Every language of the family on Rust, which the preview allows, and on
-# Python, which no preview changes.
+# Every language of the family on Rust, and on Python.
 SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
 ON_PYTHON = SELECTION.replace("=rust", "=python")
 
@@ -111,7 +110,7 @@ def damaged(rng: random.Random, source: str) -> str:
 
 class FoldedBeside:
     """The engine's fold of the files `updater` indexes with JS/TS on Python,
-    made at stage 6, where a run under the preview makes its own, from the
+    made at stage 6, where a run on the engine makes its own, from the
     walk and from what Python's pass 2 left. Nothing of it reaches the run:
     what the run holds and writes is Python's, and the fold is held to it.
     Its own run's alone, as a run of another updater can go on beside it."""

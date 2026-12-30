@@ -1,5 +1,5 @@
-"""JavaScript's and TypeScript's calls written by the Rust engine under the
-preview (docs/reports/PHASE4_JSTS.md, step 7, part 4c, and step 8).
+"""JavaScript's and TypeScript's calls written by the Rust engine
+(docs/reports/PHASE4_JSTS.md, step 7, part 4c, and step 8).
 
 A run asks the engine for what each JS/TS file it parses writes of its calls
 (`GraphUpdater._run_js_ts_calls_on_the_engine`), and Python's call pass walks
@@ -31,7 +31,7 @@ from loguru import logger
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
-from codebase_rag import graph_updater, index_engine, js_ts_engine
+from codebase_rag import graph_updater, js_ts_engine
 from codebase_rag import logs as ls
 from codebase_rag.capture import resolve_capture
 from codebase_rag.engine_frame import JsTsFlowsHandle, JsTsLinkedHandle
@@ -172,12 +172,6 @@ def _held(run: Synced) -> GraphUpdater:
 
 
 @pytest.fixture
-def previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The family runs on Rust only under its preview.
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-
-
-@pytest.fixture
 def walked(monkeypatch: pytest.MonkeyPatch) -> Walked:
     made = Walked([], [], [])
 
@@ -287,7 +281,7 @@ def _on_both(repo: Path, scratch: Path, held_open: ExitStack) -> tuple[Synced, S
 
 class TestTheEngineWritesTheCalls:
     def test_python_walks_and_parses_no_js_ts_file(
-        self, tmp_path: Path, previewed: None, walked: Walked
+        self, tmp_path: Path, walked: Walked
     ) -> None:
         repo = written_repo(tmp_path / "repo", _FILES)
         with ExitStack() as held_open:
@@ -316,7 +310,6 @@ class TestTheEngineWritesTheCalls:
         self,
         sources: Callable[[int, int], dict[str, str]],
         tmp_path: Path,
-        previewed: None,
         walked: Walked,
     ) -> None:
         files = sources(_SEED, _GENERATED)
@@ -332,7 +325,6 @@ class TestTheEngineWritesTheCalls:
     def test_with_what_the_compiler_says(
         self,
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         walked: Walked,
     ) -> None:
@@ -435,7 +427,7 @@ def _meanwhile(
     real = getattr(GraphUpdater, during)
 
     def edited(updater: GraphUpdater, *args: object) -> None:
-        if not updater._js_ts_preview:
+        if not updater._js_ts_read_by_engine:
             real(updater, *args)
             return
         before()
@@ -468,7 +460,7 @@ class Pair(NamedTuple):
 
 @pytest.fixture(params=_RUNS)
 def pair(
-    request: pytest.FixtureRequest, tmp_path: Path, previewed: None, walked: Walked
+    request: pytest.FixtureRequest, tmp_path: Path, walked: Walked
 ) -> Generator[Callable[[Mapping[str, str]], Pair]]:
     """Files indexed on both engines, then synced or re-ingested by one
     updater that lives on, or synced by a new one each time."""
@@ -663,7 +655,6 @@ class TestPythonsPassWalksThem:
         self,
         captured: list[str],
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         walked: Walked,
         warnings: list[str],
@@ -676,7 +667,7 @@ class TestPythonsPassWalksThem:
             python, rust = _on_both(repo, tmp_path, held_open)
 
             _assert_engines_agree(python, rust, fresh=True)
-            refused = ls.JS_TS_PREVIEW_CALLS_FAILED.format(error=_REFUSED)
+            refused = ls.JS_TS_ENGINE_CALLS_FAILED.format(error=_REFUSED)
             assert warnings.count(refused) == 1
             assert walked.on_the_engine(rust) == []
             assert walked.on_python(rust) == sorted(_JS_TS)
@@ -686,7 +677,6 @@ class TestAnEditWhileTheRunGoesOn:
     def test_a_file_edited(
         self,
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         walked: Walked,
     ) -> None:
@@ -707,7 +697,6 @@ class TestAnEditWhileTheRunGoesOn:
     def test_a_tsconfig_edited_before_the_engine_read_it(
         self,
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         walked: Walked,
         warnings: list[str],
@@ -747,7 +736,7 @@ class TestAnEditWhileTheRunGoesOn:
     @pytest.mark.parametrize("unreadable", sorted(_CONFIGURED_BY))
     @pytest.mark.parametrize("reingested", [False, True], ids=["sync", "reingest"])
     def test_a_config_that_cannot_be_read_for_a_run(
-        self, unreadable: str, reingested: bool, tmp_path: Path, previewed: None
+        self, unreadable: str, reingested: bool, tmp_path: Path
     ) -> None:
         # Editing another config has the run read the rules again, without the
         # one it cannot read now: the next run reads that one, though nobody
@@ -813,7 +802,6 @@ class TestAnEditWhileTheRunGoesOn:
         made: str,
         files: dict[str, str],
         tmp_path: Path,
-        previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         walked: Walked,
     ) -> None:

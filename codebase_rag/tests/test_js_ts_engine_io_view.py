@@ -1,5 +1,5 @@
-"""The I/O group's view of JavaScript and TypeScript on the Rust engine, under
-the preview (docs/reports/PHASE4_JSTS.md, section 6 and step 9).
+"""The I/O group's view of JavaScript and TypeScript on the Rust engine
+(docs/reports/PHASE4_JSTS.md, section 6 and step 9).
 
 With the `io` capture group on, the engine walks the calls of the JS/TS files
 as it does with the group off, and lists each caller: its node's span, and the
@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, graph_updater, index_engine, js_ts_engine
+from codebase_rag import engine_frame, graph_updater, js_ts_engine
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
@@ -324,9 +324,7 @@ def generated_files(seed: int, count: int) -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
-def _previewed_with_every_group(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The family runs on Rust only under its preview.
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+def _with_every_group(monkeypatch: pytest.MonkeyPatch) -> None:
     captured = resolve_capture([cs.CAPTURE_TOKEN_ALL])
     monkeypatch.setattr(graph_updater, "default_capture", lambda: captured)
 
