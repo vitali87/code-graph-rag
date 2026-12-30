@@ -4256,9 +4256,8 @@ class GraphUpdater:
 
     def _js_ts_on_the_engine(self) -> bool:
         """Whether a run or a re-ingest reads and folds its JS/TS files on the
-        Rust engine (js_ts_engine.py): the family on Rust, on any run but a
-        single file's, whose walk holds its target alone."""
-        return cs.JS_TS_LANGUAGES <= self.rust_languages and self._single_file is None
+        Rust engine (js_ts_engine.py): the family on Rust."""
+        return cs.JS_TS_LANGUAGES <= self.rust_languages
 
     def _js_ts_engine_ready(self) -> bool:
         """Whether this run or re-ingest reads its JS/TS files on the engine
@@ -12689,15 +12688,20 @@ class GraphUpdater:
         # leaves a file it cannot read, so the inbound edges below are
         # captured around it.
         reparsed = {file_key for _fp, file_key, _new, _b in scan.changed_entries}
-        go_walk = self._go_engine_walk(eligible_files, reparsed)
+        go_walk = self._engine_walk(
+            eligible_files, any(key.endswith(cs.EXT_GO) for key in reparsed)
+        )
+        # A single-file run hashes its target alone: what the graph holds of
+        # the files read beside it is what an earlier run committed.
+        judged = (
+            scan.new_hashes
+            if self._single_file is None
+            else {**dict(chosen.merge_base or ()), **scan.new_hashes}
+        )
         self._read_go_ahead(
             go_walk,
             reparsed,
-            # A single-file run hashes its target alone: what the graph holds
-            # of the files read beside it is what an earlier run committed.
-            {**dict(chosen.merge_base or ()), **scan.new_hashes}
-            if self._single_file is not None
-            else scan.new_hashes,
+            judged,
         )
         # Only the packages the graph holds a file of: a first build has
         # nothing of them to keep, and writes what the engine read, which the
@@ -12714,7 +12718,14 @@ class GraphUpdater:
             ),
         )
         reindexed_keys = self._leave_go_packages_read_apart_alone(scan, reindexed_keys)
-        js_ts_walk = eligible_files if self._js_ts_read_by_engine else None
+        js_ts_walk = (
+            self._engine_walk(
+                eligible_files,
+                any(js_ts_engine.is_js_ts_path(Path(key)) for key in reparsed),
+            )
+            if self._js_ts_read_by_engine
+            else None
+        )
         self._read_js_ts_ahead(
             js_ts_walk, {key: data for _fp, key, _new, data in scan.changed_entries}
         )
@@ -12864,9 +12875,7 @@ class GraphUpdater:
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
-        self._js_ts_walk_hashes = (
-            scan.new_hashes if self._js_ts_read_by_engine else None
-        )
+        self._js_ts_walk_hashes = judged if self._js_ts_read_by_engine else None
         # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
@@ -12890,7 +12899,7 @@ class GraphUpdater:
         if first_failure is not None:
             raise first_failure
 
-        self._js_ts_judged = dict(scan.new_hashes)
+        self._js_ts_judged = dict(judged)
         self._stash_js_excluded_config_hashes(
             is_full_build, {*present, *deleted_before_parse, *changed_excluded_js}
         )
@@ -15277,7 +15286,7 @@ class GraphUpdater:
     def _reingest_go_walk(self, present: Collection[str]) -> list[tuple[Path, str]]:
         """The files a re-ingest on the engine reads Go's index from: the
         repository's walk, or, on a single file's updater, those the graph
-        holds and those it re-parses (`_go_engine_walk`)."""
+        holds and those it re-parses (`_engine_walk`)."""
         walked = self._walked_files()
         if self._single_file is None:
             return walked
@@ -15680,27 +15689,29 @@ class GraphUpdater:
             self.capture.enabled_rels & cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.IO]
         )
 
-    def _go_engine_walk(
-        self, eligible_files: list[tuple[Path, str]], reparsed: Collection[str]
+    def _engine_walk(
+        self, eligible_files: list[tuple[Path, str]], reparses: bool
     ) -> list[tuple[Path, str]] | None:
-        """The files the engine reads a run's Go index from, and names its
-        modules by: the run's walk.
+        """The files the engine reads a run's index of Go, or of JS/TS, from,
+        and names its modules by: the run's walk. `reparses` says whether the
+        run re-parses a file of that language.
 
         A single-file run walks its target alone, while what its calls and
         its types name is in the files the graph holds: those are read beside
         it, and no other of the disk's, whose definitions no node stands for
         yet. A target the graph does not hold claims its module after them,
         as its own naming does (`file_module_qn`). None where the run
-        re-parses no Go file, as nothing of Go's index is written then.
+        re-parses no such file, as nothing of the index is written then.
         """
         if self._single_file is None:
             return eligible_files
-        if not any(key.endswith(cs.EXT_GO) for key in reparsed):
+        if not reparses:
             return None
         held = self._existing_module_paths()
         if held is None:
-            # Placed without the graph's files, a method would hang off its
-            # own file's module, and the next sync would skip the file.
+            # Placed without the graph's files, a Go method would hang off its
+            # own file's module and a call or an import would name nothing,
+            # and the next sync would skip the file.
             raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN)
         beside = [(path, key) for path, key in self._walked_files() if key in held]
         walked = {key for _path, key in beside}

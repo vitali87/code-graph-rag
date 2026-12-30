@@ -50,7 +50,7 @@ index, the link and the calls, and are written whatever the bytes the run's
 own read hashed: a file read apart from those is read again by the next run.
 
 A single file's run reads its target and the Go files the graph holds, as what
-its calls and types name is in those (`GraphUpdater._go_engine_walk`), and
+its calls and types name is in those (`GraphUpdater._engine_walk`), and
 writes the target's rows. A `[[string_calls]]` dispatcher's strings are the
 engine's to read too (`string_call_names`).
 """
