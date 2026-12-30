@@ -23,6 +23,8 @@ What each test pins:
   skip is a red test rather than a quiet regression to invisible loss.
 * `test_a_clean_file_is_unchanged_by_the_fix` is the control: it fails if the
   replacement decode has altered ordinary well-formed input.
+* `test_the_io_group_still_traces_the_file` is the same rule for the I/O group:
+  a write beside the bad byte is still in the graph.
 """
 
 from __future__ import annotations
@@ -30,7 +32,13 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from codebase_rag import constants as cs
+from codebase_rag.capture import resolve_capture
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.language_spec import get_language_for_extension
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import (
     create_and_run_updater,
     get_node_names,
@@ -138,3 +146,70 @@ def test_a_bad_byte_in_a_decorator_does_not_drop_the_file(
     create_and_run_updater(project, mock_ingestor)
     found = get_node_names(mock_ingestor, NodeType.FUNCTION.value)
     assert {"pyproj.a.f", "pyproj.a.other"} <= found
+
+
+# A Latin-1 source: the bad byte sits in a string, which is where a file that
+# is not UTF-8 holds one most often, beside a write that has none.
+_LATIN_1_WRITES = {
+    "a.py": (
+        b"def save(held):\n    note = 'caf\xe9'\n"
+        b"    with open('caf\xe9.txt', 'w') as out:\n        out.write(note)\n"
+        b"    with open('plain.txt', 'w') as kept:\n        kept.write(held)\n"
+    ),
+    "a.js": (
+        b"const fs = require('fs');\nconst note = 'caf\xe9';\n"
+        b"function save(held) {\n  fs.writeFileSync('caf\xe9.txt', note);\n"
+        b"  fs.writeFileSync('plain.txt', held);\n}\n"
+    ),
+    "a.go": (
+        b'package main\nimport "os"\nfunc save(held []byte) {\n'
+        b'\tnote := "caf\xe9"\n\tos.WriteFile("caf\xe9.txt", []byte(note), 0)\n'
+        b'\tos.WriteFile("plain.txt", held, 0)\n}\n'
+    ),
+    "a.rs": (
+        b"use std::fs;\nfn save(held: &str) {\n"
+        b'  fs::write("caf\xe9.txt", "x").unwrap();\n'
+        b'  fs::write("plain.txt", held).unwrap();\n}\n'
+    ),
+    "a.lua": (
+        b"function save(held)\n  local f = io.open('caf\xe9.txt', 'w')\n"
+        b"  f:write(held)\n  local g = io.open('plain.txt', 'w')\n"
+        b"  g:write(held)\nend\n"
+    ),
+    "a.cs": (
+        b"using System.IO;\nclass A {\n  void save(string held) {\n"
+        b'    File.WriteAllText("caf\xe9.txt", "x");\n'
+        b'    File.WriteAllText("plain.txt", held);\n  }\n}\n'
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_LATIN_1_WRITES))
+def test_the_io_group_still_traces_the_file(
+    name: str, tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    # The I/O, flow and route walks decoded strictly too: a caller with such a
+    # string lost its reads and writes, and a file whose routes are looked for
+    # ended the whole run.
+    language = get_language_for_extension(Path(name).suffix)
+    parsers, queries = load_parsers()
+    if language is None or language not in parsers:
+        pytest.skip(f"no parser for {name}")
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / name).write_bytes(_LATIN_1_WRITES[name])
+
+    GraphUpdater(
+        ingestor=mock_ingestor,
+        repo_path=project,
+        parsers=parsers,
+        queries=queries,
+        skip_embeddings=True,
+        capture=resolve_capture(["io"]),
+    ).run()
+
+    written = {
+        call.args[2][2].rpartition(cs.SEPARATOR_DOUBLE_COLON)[2]
+        for call in get_relationships(mock_ingestor, RelationshipType.WRITES_TO.value)
+    }
+    assert written == {f"caf{cs.UNICODE_REPLACEMENT_CHAR}.txt", "plain.txt"}
