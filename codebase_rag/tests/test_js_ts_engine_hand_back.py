@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import random
 import re
+from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence, Set
 from contextlib import ExitStack
 from pathlib import Path
@@ -28,12 +29,15 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import exceptions as ex
-from codebase_rag import js_ts_hand_back
+from codebase_rag import js_ts_engine, js_ts_hand_back
+from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.conftest import needs_binding_permissions
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.js_ts_calls_harness import SELECTION, written_repo
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
@@ -46,7 +50,16 @@ from codebase_rag.tests.test_go_engine_incremental import (
 )
 from codebase_rag.tests.test_js_ts_engine_definition_props import CORNERS, FOLD_CORNERS
 from codebase_rag.tests.test_js_ts_engine_exports import REPOSITORIES
-from codebase_rag.types_defs import JsTsIndexParts, NodeType, ResultRow
+from codebase_rag.types_defs import (
+    EngineDefinition,
+    GoFileProps,
+    JsTsDefinitionRows,
+    JsTsIndexParts,
+    NodeType,
+    PropertyDict,
+    PropertyValue,
+    ResultRow,
+)
 from evals.cgr_graph import _StatefulIngestor
 
 _PROJECT = "demo"
@@ -590,3 +603,114 @@ def test_a_fold_not_asked_for_the_calls_is_refused(
         js_ts_hand_back.hand_back(unlinked, (), into)
 
     assert _tables(updater) == before
+
+
+@pytest.mark.parametrize("how", ["sync", "reingest"])
+def test_a_caller_of_what_the_store_refused_is_read_again(
+    how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `make.ts` changes in nothing its caller could see, so the run keeps the
+    # caller's edge and puts it back once the file is written. The store
+    # refuses `make`, so the edge has nothing to hang on and is lost: the next
+    # run must read the caller again, which nothing changed.
+    source = (
+        "function log(n: number): void {}\nexport function make(): void { log(1); }\n"
+    )
+    repo = written_repo(
+        tmp_path / "repo",
+        {
+            "make.ts": source,
+            "use.ts": (
+                "import { make } from './make';\n"
+                "export function use(): void { make(); }\n"
+            ),
+        },
+    )
+    refused = f"{_PROJECT}.make.make"
+    write = js_ts_engine.write_definition_rows
+
+    class Refusing:
+        def __init__(self, inner: IngestorProtocol) -> None:
+            self._inner = inner
+
+        def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+            if properties.get(cs.KEY_QUALIFIED_NAME) == refused:
+                raise RuntimeError("store refused")
+            self._inner.ensure_node_batch(label, properties)
+
+        def ensure_relationship_batch(
+            self,
+            start: tuple[str, str, PropertyValue],
+            rel_type: str,
+            end: tuple[str, str, PropertyValue],
+            properties: PropertyDict | None = None,
+        ) -> None:
+            self._inner.ensure_relationship_batch(
+                start, rel_type, end, properties=properties
+            )
+
+    def refusing(
+        found: Sequence[JsTsDefinitionRows],
+        file_props: Mapping[str, GoFileProps],
+        sink: IngestorProtocol,
+    ) -> None:
+        write(found, file_props, Refusing(sink))
+
+    def calls(run: Synced) -> list[str]:
+        return [line for line in run.graph if refused in line and "CALLS" in line]
+
+    with not_compared():
+        rust = Synced(repo, tmp_path / "rust", spec=SELECTION)
+        called = calls(rust)
+        assert called
+        (repo / "make.ts").write_text(
+            source.replace("log(1)", "log(2)"), encoding=cs.ENCODING_UTF8
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(js_ts_engine, "write_definition_rows", refusing)
+            with pytest.raises(RuntimeError, match="store refused"):
+                if how == "sync":
+                    rust.run()
+                else:
+                    rust.reingest(["make.ts"], [])
+
+        rust.run()
+
+        assert calls(rust) == called
+
+
+def test_a_type_of_another_language_keeps_the_name_a_function_takes(
+    tmp_path: Path,
+) -> None:
+    # A Go interface and a TypeScript function of one full name hold it both,
+    # the function its entry. Handing TypeScript's definitions back leaves the
+    # name Go's in a type's place too.
+    simple_names: defaultdict[str, set[str]] = defaultdict(set)
+    registry = FunctionRegistryTrie(simple_name_lookup=simple_names)
+    with registry.in_language(cs.SupportedLanguage.GO):
+        registry["p.api.Shape"] = NodeType.INTERFACE
+        registry["p.api.Gone"] = NodeType.INTERFACE
+    own = ["p.api.Shape", "p.api.Gone", "p.api.old"]
+    with registry.in_language(cs.SupportedLanguage.TS):
+        for name in own:
+            registry.claim_other_space(name, NodeType.FUNCTION)
+            registry[name] = NodeType.FUNCTION
+    adopted = [
+        EngineDefinition(
+            f"p.api.{name}", f"p.api.{name}", NodeType.FUNCTION, name, line, 0, None
+        )
+        for line, name in enumerate(("Shape", "new"), 1)
+    ]
+
+    registry.replace_definitions(
+        own, adopted, languages=[cs.SupportedLanguage.TS] * len(adopted)
+    )
+
+    assert registry.get("p.api.Shape") == NodeType.FUNCTION
+    assert registry.type_kind("p.api.Shape") == NodeType.INTERFACE
+    # The interface alone holds a name no function has any more.
+    assert registry.get("p.api.Gone") == NodeType.INTERFACE
+    assert registry.language_of("p.api.Gone") == cs.SupportedLanguage.GO
+    assert simple_names["Gone"] == {"p.api.Gone"}
+    assert "p.api.old" not in registry
+    assert registry.get("p.api.new") == NodeType.FUNCTION

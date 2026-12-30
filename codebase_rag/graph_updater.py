@@ -2809,9 +2809,10 @@ class GraphUpdater:
         # deferred containment Python resolves at the end of stage 6 and the
         # engine wrote already.
         self._go_rows_written: frozenset[tuple[str, str]] = frozenset()
-        # Whether the store refused a node of them, whose run stops: an edge
-        # captured into it finds nothing to hang on (`_restore_inbound_edges`).
-        self._go_rows_refused = False
+        # Whether the store refused a node of the engine's rows, Go's or
+        # JS/TS's, whose run stops: an edge captured into it finds nothing to
+        # hang on (`_restore_inbound_edges`).
+        self._engine_rows_refused = False
         # The JS/TS files whose places in pass 2 registered the engine's read
         # of them (`_register_js_ts_slot`), in the order they did, each with
         # its language: the engine writes their rows at stage 6. Set per run.
@@ -4688,7 +4689,11 @@ class GraphUpdater:
                 },
                 module=dp.module_file_props(path, language),
             )
-        js_ts_engine.write_definition_rows(rows, props, self._sink)
+        try:
+            js_ts_engine.write_definition_rows(rows, props, self._sink)
+        except Exception:
+            self._engine_rows_refused = True
+            raise
         self._js_ts_rows_files = []
         self._js_ts_engine_rows = ()
         dp.pending_constant_types.extend(js_ts_engine.constant_types(rows))
@@ -4830,7 +4835,7 @@ class GraphUpdater:
             # may start one.
             # A file one of whose engine nodes the store refused keeps
             # what else was held of it.
-            self._go_rows_refused = self._go_rows_refused or bool(refused)
+            self._engine_rows_refused = self._engine_rows_refused or bool(refused)
             self._go_rows.release(
                 files=files_written - refused, written=written, members=True
             )
@@ -4887,7 +4892,7 @@ class GraphUpdater:
         self._go_facts.discard()
         self._go_rows_files = []
         self._go_rows_written = frozenset()
-        self._go_rows_refused = False
+        self._engine_rows_refused = False
         self._go_engine_parts = None
         self._go_read = None
         self._go_read_rows = []
@@ -11045,7 +11050,7 @@ class GraphUpdater:
             )
         if self._go_index_unreadable or self._engine_read_apart:
             self._mark_unreadable_for_retry(sorted(self._callers_left_out(rejected)))
-        if self._go_rows_refused:
+        if self._engine_rows_refused:
             # The run stops and publishes no cache, so the mark goes into the
             # one on disk: the store drops an edge whose target it refused,
             # and no later run would find the unchanged caller again.
@@ -17891,6 +17896,14 @@ class GraphUpdater:
                 prefetched_php_paths=prefetched_php_paths,
                 config_changed=any(is_route_config(Path(key)) for key in all_keys),
             )
+        except BaseException:
+            # The edges unchanged files hold into these went with the old
+            # subtrees and come back only as the resolve ends: stopped before
+            # that, nothing else would have the next run read those files.
+            self._checkpoint_unchanged_reparse(
+                cache_path, self._callers_left_out(captured)
+            )
+            raise
         finally:
             self._reingest_rows_then_trace_edges(captured_trace, gone.keys())
         # AFTER the re-parse, never before: the surviving node of the correct
