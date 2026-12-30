@@ -1,6 +1,4 @@
-//! The aliases Vite configs set, and how they join the tsconfigs' rules
-//! (`codebase_rag/parsers/js_ts/vite.py` and `_with_vite_aliases` in
-//! `codebase_rag/parsers/import_processor.py`).
+//! The aliases Vite configs set, and how they join the tsconfigs' rules.
 //!
 //! - **Read, never run**: the object of `export default {...}` or `export
 //!   default defineConfig({...})`, its `resolve.alias` pairs whose value is
@@ -17,9 +15,10 @@ use std::path::{Path, PathBuf};
 
 use tree_sitter::{Node, Parser};
 
+use super::chains::Reader;
 use super::files::Files;
 use super::paths::{from_root, SLASH};
-use super::tsconfig::{directory_prefix, Alias, Rules};
+use super::tsconfig::{directory_prefix, is_vite_config, Alias, Rules};
 use crate::engine::go::extract::{named_children, text};
 use crate::engine::js_ts::syntax as sx;
 use crate::grammars::grammar;
@@ -33,16 +32,16 @@ pub const VITE_CONFIG_FILENAMES: [&str; 6] = [
     "vite.config.mts",
     "vite.config.cts",
 ];
-/// `cs.VITE_DEFINE_CONFIG` and the keys read of the config's object.
-pub const VITE_DEFINE_CONFIG: &str = "defineConfig";
-pub const VITE_RESOLVE: &str = "resolve";
-pub const VITE_ALIAS: &str = "alias";
-/// `cs.JS_FILE_URL_TO_PATH` and what its argument is written with.
-pub const JS_FILE_URL_TO_PATH: &str = "fileURLToPath";
-pub const JS_URL_CONSTRUCTOR: &str = "URL";
-pub const JS_IMPORT_META_URL: &str = "import.meta.url";
-/// `cs.JS_PATH_RESOLVE`, sorted.
-pub const JS_PATH_RESOLVE: [&str; 4] = ["join", "path.join", "path.resolve", "resolve"];
+/// The call that may wrap the config's object, and the keys read of it.
+const VITE_DEFINE_CONFIG: &str = "defineConfig";
+const VITE_RESOLVE: &str = "resolve";
+const VITE_ALIAS: &str = "alias";
+/// What turns a file's URL into its path, and what its argument is written with.
+const JS_FILE_URL_TO_PATH: &str = "fileURLToPath";
+const JS_URL_CONSTRUCTOR: &str = "URL";
+const JS_IMPORT_META_URL: &str = "import.meta.url";
+/// What joins a path to the config's folder.
+const JS_PATH_RESOLVE: [&str; 4] = ["join", "path.join", "path.resolve", "resolve"];
 /// What `path.resolve`'s first argument is for a path from the config.
 const DIRNAME: &str = "__dirname";
 /// `cs.TS_EXTENSIONS`: a config ending so is parsed as TypeScript.
@@ -57,18 +56,23 @@ struct Config {
 
 /// `_with_vite_aliases`: `configs` and the rules of the folders holding only
 /// a Vite config, each governing one with the aliases of the nearest among
-/// `found`, the Vite configs' files in the order found.
-pub(super) fn with_aliases(configs: Vec<Rules>, found: &[PathBuf], files: &Files) -> Vec<Rules> {
+/// those `found`, in the order found.
+pub(super) fn with_aliases(
+    configs: Vec<Rules>,
+    found: &[PathBuf],
+    files: &Files,
+    reader: &mut Reader,
+) -> Vec<Rules> {
     let mut folders: HashMap<String, Config> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
-    for path in found {
+    for path in found.iter().filter(|path| is_vite_config(path)) {
         let Some(directory) = directory_prefix(path, files.root()) else {
             continue;
         };
         if folders.contains_key(&directory) {
             continue;
         }
-        let read = files.read_bytes(path).zip(from_root(path, files.root()));
+        let read = reader.script(path).zip(from_root(path, files.root()));
         if let Some((source, relative)) = read {
             let aliases = aliases(&source, &relative, &directory);
             order.push(directory.clone());

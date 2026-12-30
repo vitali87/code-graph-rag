@@ -6,15 +6,11 @@ from unittest.mock import patch
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.editing import import_paths
 from codebase_rag.editing.import_paths import ScriptConfigs
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import import_processor as ip
-from codebase_rag.parsers.import_processor import (
-    ImportProcessor,
-    _ConfigReader,
-    _find_tsconfig_files,
-    _load_tsconfig_rules,
-)
+from codebase_rag.parsers.import_processor import ImportProcessor
+from codebase_rag.parsers.js_configs import load_tsconfig_index
 from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
 from codebase_rag.tests.test_symlink_policy import _make_undecodable
 from codebase_rag.types_defs import JsonValue
@@ -33,6 +29,10 @@ needs_ts_grammar = pytest.mark.skipif(
     not _ts_grammar_available(),
     reason="cgr typescript tree-sitter grammar not installed",
 )
+
+
+def _found(root: Path) -> list[str]:
+    return [config.path for config in load_tsconfig_index(root).configs]
 
 
 def _make(root: Path) -> None:
@@ -136,7 +136,7 @@ def test_the_tsconfig_search_passes_a_folder_cgr_may_not_enter(
     (tmp_path / "locked").mkdir()
     (tmp_path / "locked" / "tsconfig.json").write_text("{}\n", encoding="utf-8")
     with entry_denied(tmp_path / "locked"):
-        assert _find_tsconfig_files(tmp_path) == [tmp_path / "tsconfig.json"]
+        assert _found(tmp_path) == ["tsconfig.json"]
 
 
 @needs_binding_permissions
@@ -145,12 +145,12 @@ def test_an_extends_into_a_folder_cgr_may_not_enter_is_not_followed(
 ) -> None:
     base = tmp_path / "locked" / "base.json"
     base.parent.mkdir()
-    base.write_text("{}\n", encoding="utf-8")
+    base.write_text('{"compilerOptions": {"baseUrl": "."}}', encoding="utf-8")
     cfg = tmp_path / "tsconfig.json"
-    data = {"extends": "./locked/base.json"}
-    assert _ConfigReader(tmp_path)._extends(data, cfg, cfg) == [base]
+    cfg.write_text('{"extends": "./locked/base.json"}', encoding="utf-8")
+    assert load_tsconfig_index(tmp_path).governing[""].base_url == "locked/"
     with entry_denied(base.parent):
-        assert _ConfigReader(tmp_path)._extends(data, cfg, cfg) == []
+        assert load_tsconfig_index(tmp_path).governing[""].base_url is None
 
 
 def test_an_extends_that_climbs_past_the_root_is_not_followed(
@@ -163,8 +163,9 @@ def test_an_extends_that_climbs_past_the_root_is_not_followed(
     climb = "/".join([cs.PATH_PARENT_DIR] * (len(tmp_path.parts) + 2))
     cfg.write_text(json.dumps({"extends": climb}), encoding="utf-8")
 
-    assert _ConfigReader(tmp_path)._extends({"extends": climb}, cfg, cfg) == []
-    (rules,) = _load_tsconfig_rules(_ConfigReader(tmp_path))
+    index = load_tsconfig_index(tmp_path)
+    assert index.extended.keys == frozenset()
+    (rules,) = index.configs
     assert rules.base_url is None
 
 
@@ -174,15 +175,15 @@ def test_an_extends_naming_a_file_that_is_not_utf8_is_not_followed(
     # The JSON's `\udcff` spells the file `base\xff.json` only through
     # Python's own decoding of the name; the walk leaves such a name out
     # (#3722), and so does the resolver.
-    base = _make_undecodable(tmp_path, b"base\xff.json", '{"compilerOptions": {}}')
-    data = {"extends": f"./{base.name}"}
-
-    assert (
-        _ConfigReader(tmp_path)._extends(
-            data, tmp_path / "tsconfig.json", tmp_path / "tsconfig.json"
-        )
-        == []
+    base = _make_undecodable(
+        tmp_path, b"base\xff.json", '{"compilerOptions": {"baseUrl": "src"}}'
     )
+    _write_configs(tmp_path, {"tsconfig.json": {"extends": f"./{base.name}"}})
+
+    index = load_tsconfig_index(tmp_path)
+
+    assert index.governing[""].base_url is None
+    assert index.extended.keys == frozenset()
 
 
 def test_an_alias_to_a_file_that_is_not_utf8_names_no_module(tmp_path: Path) -> None:
@@ -273,7 +274,7 @@ def test_an_extends_chain_settles_the_rules_as_typescript_does(
 ) -> None:
     _write_configs(tmp_path, configs)
 
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
 
     assert index.governing[""].base_url == base_url
     assert index.governing[""].custom_conditions == conditions
@@ -308,7 +309,7 @@ def test_an_extends_entry_out_of_the_repository_is_dropped_and_an_absent_base_ke
     }
     _write_configs(root, {"tsconfig.json": config, "web/tsconfig.json": web})
 
-    index = ip.load_tsconfig_index(root)
+    index = load_tsconfig_index(root)
 
     assert {
         directory: (rules.base_url, rules.custom_conditions)
@@ -320,12 +321,7 @@ def test_an_extends_entry_out_of_the_repository_is_dropped_and_an_absent_base_ke
         "web/configs/base",
         "web/configs/base.json",
     }
-    assert (
-        _ConfigReader(root)._extends(
-            config, root / "tsconfig.json", root / "tsconfig.json"
-        )
-        == []
-    )
+    assert set(index.extended.digests.values()) == {""}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -343,27 +339,15 @@ def test_an_extends_chain_through_folder_links_reads_each_config_once(
     _write_configs(tmp_path, {"tsconfig.json": config, "base.json": config})
     for name in ("a", "b"):
         (tmp_path / name).symlink_to(".", target_is_directory=True)
-    # Each config the search finds is read for its own rules, its `baseUrl`
-    # and its `customConditions`, which it declares itself, and its chain is
-    # read once more for the keys a sync watches: the config and the base
-    # under each of its two spellings, which end there, being on the way down.
-    found = len(_find_tsconfig_files(tmp_path))
-    limit = 6 * found
-    reads: list[Path] = []
-    read = ip._read_jsonc
+    # The chain reads the base under each of its two spellings, whose own
+    # entries end there, being on the way down: two visits and four more.
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 6)
 
-    def counted(path: Path) -> ip._JsoncRead:
-        reads.append(path)
-        if len(reads) > limit:
-            pytest.fail(f"{len(reads)} config reads, past {limit}: {path}")
-        return read(path)
-
-    monkeypatch.setattr(ip, "_read_jsonc", counted)
-
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
 
     assert index.governing[""].base_url == "src/"
     assert index.governing[""].custom_conditions == frozenset()
+    assert not index.extended.cut
     # The spellings the root config writes, and the file both resolve to,
     # which a sync compares edits with.
     assert {"a/base.json", "b/base.json", "base.json"} <= index.extended.keys
@@ -401,7 +385,7 @@ def test_a_config_reached_from_two_folders_names_a_base_in_each(
         },
     )
 
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
 
     assert index.governing[""].base_url == "y/src/"
     assert index.governing[""].custom_conditions == {"x"}
@@ -420,9 +404,8 @@ def test_a_config_link_whose_file_is_missing_names_that_file(tmp_path: Path) -> 
     # passed the link by unread (#3983 review).
     _link(tmp_path, {"web/tsconfig.json": "../templates/app.json"})
 
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
 
-    assert _find_tsconfig_files(tmp_path) == []
     assert index.configs == ()
     assert index.extended.keys == {"templates/app.json"}
 
@@ -448,7 +431,7 @@ def test_a_base_reached_under_two_spellings_resolves_its_extends_from_each(
     )
     _link(tmp_path, {"x/link": "../a"})
 
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
 
     assert index.governing[""].base_url == "src/"
     assert index.governing[""].custom_conditions == {"root"}
@@ -478,7 +461,7 @@ def test_a_config_met_again_under_another_spelling_reads_its_bases_from_there(
     )
     _link(tmp_path, {"q/d": "../p/d"})
 
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
 
     assert index.governing[""].base_url == "q/src/"
     assert index.governing[""].custom_conditions == {"q"}
@@ -510,7 +493,7 @@ def test_a_branch_ends_at_a_folder_link_back_up_only_while_no_base_climbs_out(
     )
     _link(root, {"a": "."})
 
-    index = ip.load_tsconfig_index(root)
+    index = load_tsconfig_index(root)
 
     assert index.extended.cut is cut
     assert ("x" in index.governing[""].custom_conditions) is not cut
@@ -537,7 +520,7 @@ def test_a_config_met_again_through_a_link_elsewhere_is_read_there(
     )
     _link(tmp_path, {"x/d": "../c"})
 
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
 
     assert index.governing[""].base_url == "x/src/"
     assert index.governing[""].custom_conditions == {"dev"}
@@ -642,16 +625,16 @@ def test_deep_discovery_keeps_config_priority_and_prunes_skipped_directories(
     root = tmp_path / "app/pkg/src"
     root.mkdir(parents=True)
     expected = [
-        tmp_path / "tsconfig.json",
-        *(root / name for name in cs.TSCONFIG_FILENAMES),
+        "tsconfig.json",
+        *(f"app/pkg/src/{name}" for name in cs.TSCONFIG_FILENAMES),
     ]
     for cfg in reversed(expected):
-        cfg.write_text("{}", encoding="utf-8")
+        (tmp_path / cfg).write_text("{}", encoding="utf-8")
     for name in (*cs.TS_ALIAS_SKIP_DIRS, ".fixtures"):
         ignored = root / name / "example"
         ignored.mkdir(parents=True)
         (ignored / "tsconfig.json").write_text("{}", encoding="utf-8")
-    assert _find_tsconfig_files(tmp_path) == expected
+    assert _found(tmp_path) == expected
 
 
 def test_config_discovery_skips_links_to_files_and_folders(tmp_path: Path) -> None:
@@ -666,7 +649,7 @@ def test_config_discovery_skips_links_to_files_and_folders(tmp_path: Path) -> No
         (repo / "external").symlink_to(other, target_is_directory=True)
     except OSError as exc:
         pytest.skip(str(exc))
-    assert _find_tsconfig_files(repo) == []
+    assert _found(repo) == []
 
 
 def test_rename_discovers_configs_once_for_all_specifiers(tmp_path: Path) -> None:
@@ -676,7 +659,7 @@ def test_rename_discovers_configs_once_for_all_specifiers(tmp_path: Path) -> Non
         '{"compilerOptions":{"paths":{"@/*":["lib/*"]}}}', encoding="utf-8"
     )
     with patch.object(
-        ip, "_find_tsconfig_files", wraps=_find_tsconfig_files
+        import_paths, "load_tsconfig_index", wraps=load_tsconfig_index
     ) as discover:
         scripts = ScriptConfigs(tmp_path)
         rule = scripts.nearest(("libs", "group", "src", "deep"))

@@ -30,7 +30,7 @@
 //! of Go's definitions besides the registry (`go_records`).
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1474,6 +1474,76 @@ impl PyEngine {
             let mut lines = js_ts_index_lines::resolution_lines(&resolver);
             lines.sort();
             (answers, lines, resolver.reads())
+        })
+    }
+
+    /// What the tsconfig, jsconfig and Vite configs under `root` say of
+    /// resolution (`engine::js_ts::resolve::tsconfig::read`), following
+    /// `budget` `extends` entries at most: each config's rules in the order
+    /// found, `(path, folder, aliases, governs its folder, baseUrl,
+    /// customConditions)`, then the digests of the files the chains name and
+    /// of the configs read, those that could not be read, whether part of a
+    /// chain is unknown, and what to warn of, `(what, path, digest)`. The
+    /// interpreter lock is released meanwhile.
+    #[staticmethod]
+    fn js_ts_configs(py: Python<'_>, root: PathBuf, budget: usize) -> JsTsConfigs {
+        py.detach(|| {
+            let files = js_ts_resolve::files::Files::new(&root);
+            let (rules, learnt) = js_ts_resolve::tsconfig::read(&files, budget);
+            let rules = rules
+                .into_iter()
+                .map(|config| {
+                    (
+                        config.path,
+                        config.directory,
+                        config
+                            .aliases
+                            .into_iter()
+                            .map(|alias| {
+                                (
+                                    HeldText(alias.prefix),
+                                    HeldText(alias.target),
+                                    alias.wildcard,
+                                )
+                            })
+                            .collect(),
+                        config.governs,
+                        config.base_url.map(HeldText),
+                        config.custom_conditions.into_iter().map(HeldText).collect(),
+                    )
+                })
+                .collect();
+            let warnings = learnt
+                .warnings
+                .into_iter()
+                .map(|(kind, path, digest)| (kind.name(), path, digest))
+                .collect();
+            (
+                rules,
+                learnt.extended,
+                learnt.observed,
+                learnt.unread.into_iter().collect(),
+                learnt.cut,
+                warnings,
+            )
+        })
+    }
+
+    /// Every config TypeScript reads for `configs`: they themselves, the
+    /// projects they reference, and what the `extends` chains of both name, a
+    /// file there or not (`engine::js_ts::resolve::tsconfig::inputs`).
+    #[staticmethod]
+    fn js_ts_config_inputs(
+        py: Python<'_>,
+        root: PathBuf,
+        budget: usize,
+        configs: Vec<PathBuf>,
+    ) -> Vec<PathBuf> {
+        py.detach(|| {
+            let files = js_ts_resolve::files::Files::new(&root);
+            js_ts_resolve::tsconfig::inputs(&files, budget, configs)
+                .into_iter()
+                .collect()
         })
     }
 
@@ -3010,6 +3080,26 @@ type JsTsResolution = (
     Vec<(String, Option<String>)>,
 );
 
+/// A config's rules (see `js_ts_configs`).
+type JsTsConfigRules = (
+    String,
+    String,
+    Vec<(HeldText, HeldText, bool)>,
+    bool,
+    Option<HeldText>,
+    Vec<HeldText>,
+);
+
+/// What `js_ts_configs` answers.
+type JsTsConfigs = (
+    Vec<JsTsConfigRules>,
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+    Vec<String>,
+    bool,
+    Vec<(&'static str, PathBuf, String)>,
+);
+
 /// The JS/TS sections' names (see `JS_TS_INDEX_NAMES`).
 type JsTsIndexNames = (
     &'static str,
@@ -4026,7 +4116,7 @@ const CODE_POINT_BYTES: usize = 4;
 /// UTF-8, which reaches Python holding a lone surrogate, is judged as
 /// Python judges it rather than refused as `&str` refuses it. Every str the
 /// rules take, patterns and method arguments alike, comes through here; no
-/// method hands a str back. A str with no surrogate is read in place.
+/// method of theirs hands a str back. A str with no surrogate is read in place.
 struct Text<'a>(Cow<'a, str>);
 
 impl<'a> FromPyObject<'a, '_> for Text<'a> {
@@ -4058,6 +4148,28 @@ impl std::ops::Deref for Text<'_> {
 
     fn deref(&self) -> &str {
         &self.0
+    }
+}
+
+/// A str read from the repository's JSON handed back to Python: `Text`
+/// undone, so a lone surrogate the JSON spells is that surrogate again.
+struct HeldText(String);
+
+impl<'py> IntoPyObject<'py> for HeldText {
+    type Target = PyString;
+    type Output = Bound<'py, PyString>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
+        if !ignore::holds_stand_in(&self.0) {
+            return Ok(PyString::new(py, &self.0));
+        }
+        let encoded: Vec<u8> = ignore::code_points(&self.0)
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let text = PyBytes::new(py, &encoded)
+            .call_method1(pyo3::intern!(py, "decode"), (UTF_32_LE, SURROGATEPASS))?;
+        Ok(text.cast_into::<PyString>()?)
     }
 }
 

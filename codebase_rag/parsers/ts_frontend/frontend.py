@@ -161,7 +161,7 @@ def _config_inputs(repo: Path, configs: list[Path]) -> list[Path]:
         return []
     # An extends chain can reach an arbitrarily named config via a relative
     # path or workspace package.
-    from ..import_processor import tsconfig_inputs
+    from ..js_configs import tsconfig_inputs
 
     return tsconfig_inputs(repo, configs)
 
@@ -169,7 +169,7 @@ def _config_inputs(repo: Path, configs: list[Path]) -> list[Path]:
 def _aliases(repo: Path) -> list[tuple[str, list[tuple[str, bool]]]]:
     """Per folder with a config, the names imports there may start with, or
     be, that the project maps to paths of its own."""
-    from ..import_processor import load_tsconfig_index
+    from ..js_configs import load_tsconfig_index
 
     return [
         (directory, [(name, prefix) for name, _, prefix in rules.aliases])

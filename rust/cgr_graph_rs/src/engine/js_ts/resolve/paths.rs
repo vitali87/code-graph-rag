@@ -4,7 +4,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::engine::ignore::string_from_code_points;
+use crate::engine::ignore::holds_stand_in;
 
 /// Between a path's parts in a specifier, a manifest and a module's path
 /// from the root (`cs.SEPARATOR_SLASH`).
@@ -100,15 +100,11 @@ pub fn joined(head: &str, tail: &str) -> String {
     }
 }
 
-/// Whether `text` holds a lone surrogate, as the JSON reader keeps one
-/// (`ignore::string_from_code_points`, which puts U+D800 to U+DFFF at the
-/// end of the code points): a str `is_utf8_name` refuses, so a path naming
-/// no file the walk keeps (#3722).
+/// Whether `text` holds a lone surrogate, as the JSON reader keeps one: a
+/// str `is_utf8_name` refuses, so a path naming no file the walk keeps
+/// (#3722).
 pub fn holds_surrogate(text: &str) -> bool {
-    let first = string_from_code_points([0xD800])
-        .and_then(|stand_in| stand_in.chars().next())
-        .unwrap_or(char::MAX);
-    text.chars().any(|c| c >= first)
+    holds_stand_in(text)
 }
 
 /// How many code points `text` holds, as `len()` counts a str.

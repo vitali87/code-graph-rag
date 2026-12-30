@@ -4,14 +4,15 @@
 use std::fs;
 use std::path::Path;
 
+use super::files::Files;
 use super::jsonc;
 use super::paths::{normpath, pure};
 use std::collections::HashMap;
 
-use super::{missing_marks, Resolved, Resolver};
+use super::{missing_marks, tsconfig, Resolved, Resolver};
 use crate::engine::js_ts::imports::{Request, Target};
 use crate::engine::md5_bytes;
-use crate::engine::state::json::document_kept;
+use crate::engine::state::json::{document_kept, Node};
 use crate::engine::tests::Scratch;
 
 const PROJECT: &str = "demo";
@@ -33,6 +34,11 @@ fn resolved(root: &Path, importer: &str, specifier: &str, require: bool) -> Reso
 
 fn module(root: &Path, importer: &str, specifier: &str) -> String {
     resolved(root, importer, specifier, false).target.module_qn
+}
+
+/// The object `text` holds, as a config's is read.
+fn object(text: &str) -> Option<Node> {
+    jsonc::document(text).filter(|document| matches!(document, Node::Object(_)))
 }
 
 // `test_tsconfig_jsonc.py`'s cases.
@@ -101,25 +107,25 @@ fn json(text: &str) -> crate::engine::state::json::Node {
 
 #[test]
 fn a_commented_tsconfig_loads_with_its_strings_intact() {
-    assert_eq!(jsonc::object(REPRO), Some(json(REPRO_DATA)));
-    let t3 = jsonc::object(T3_APP).unwrap();
+    assert_eq!(object(REPRO), Some(json(REPRO_DATA)));
+    let t3 = object(T3_APP).unwrap();
     let options = super::value::get(&t3, "compilerOptions").unwrap();
     assert_eq!(
         super::value::get(options, "paths"),
         Some(&json(r#"{"~/*": ["./src/*"]}"#))
     );
     assert_eq!(super::value::get(options, "baseUrl"), Some(&json(r#"".""#)));
-    let tanstack = jsonc::object(TANSTACK_START).unwrap();
+    let tanstack = object(TANSTACK_START).unwrap();
     assert_eq!(
         super::value::get(&tanstack, "include"),
         Some(&json(r#"["**/*.ts", "**/*.tsx"]"#))
     );
-    let schema = jsonc::object(SCHEMA).unwrap();
+    let schema = object(SCHEMA).unwrap();
     assert_eq!(
         super::value::get(&schema, "$schema"),
         Some(&json(r#""https://json.schemastore.org/tsconfig""#))
     );
-    let line = jsonc::object(SLASH_STAR_IN_LINE_COMMENT).unwrap();
+    let line = object(SLASH_STAR_IN_LINE_COMMENT).unwrap();
     assert_eq!(
         super::value::get(&line, "compilerOptions"),
         Some(&json(r#"{"paths": {"@/*": ["./*"]}}"#))
@@ -128,12 +134,9 @@ fn a_commented_tsconfig_loads_with_its_strings_intact() {
 
 #[test]
 fn strings_keep_every_comment_and_comma_lookalike() {
+    assert_eq!(object(&format!("// x\n{STRINGS}")), Some(json(STRINGS)));
     assert_eq!(
-        jsonc::object(&format!("// x\n{STRINGS}")),
-        Some(json(STRINGS))
-    );
-    assert_eq!(
-        jsonc::object("{\"x\": [1, 2, /* c */ ], // t\n}"),
+        object("{\"x\": [1, 2, /* c */ ], // t\n}"),
         Some(json(r#"{"x": [1, 2]}"#))
     );
 }
@@ -141,7 +144,7 @@ fn strings_keep_every_comment_and_comma_lookalike() {
 #[test]
 fn an_unparseable_or_unreadable_tsconfig_is_none() {
     assert_eq!(
-        jsonc::object(r#"{"compilerOptions": {"paths": {"@/*": ["./*"]}"#),
+        object(r#"{"compilerOptions": {"paths": {"@/*": ["./*"]}"#),
         None
     );
     let latin1: Vec<u8> = REPRO
@@ -156,22 +159,19 @@ fn an_unparseable_or_unreadable_tsconfig_is_none() {
 fn a_bom_does_not_lose_the_config() {
     let bom = format!("\u{feff}{REPRO}");
     let text = jsonc::read_text(bom.as_bytes()).unwrap();
-    assert_eq!(jsonc::object(&text), Some(json(REPRO_DATA)));
+    assert_eq!(object(&text), Some(json(REPRO_DATA)));
     // One mark is the encoding's; a second is text, which JSON refuses.
     let twice = format!("\u{feff}{bom}");
-    assert_eq!(
-        jsonc::object(&jsonc::read_text(twice.as_bytes()).unwrap()),
-        None
-    );
+    assert_eq!(object(&jsonc::read_text(twice.as_bytes()).unwrap()), None);
 }
 
 #[test]
 fn plain_json_still_loads_and_what_is_no_object_is_none() {
     let plain = r#"{"compilerOptions": {"baseUrl": "src"}}"#;
-    assert_eq!(jsonc::object(plain), Some(json(plain)));
-    assert_eq!(jsonc::object("[1, 2]"), None);
+    assert_eq!(object(plain), Some(json(plain)));
+    assert_eq!(object("[1, 2]"), None);
     // JSON that is no object is not read again as JSONC.
-    assert_eq!(jsonc::object("[1, 2] // x"), None);
+    assert_eq!(object("[1, 2] // x"), None);
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn the_stripper_reads_comments_strings_and_commas_as_python_does() {
 fn universal_newlines_end_a_line_comment_at_a_carriage_return() {
     let text = jsonc::read_text(b"{\"a\": 1 // c\r, \"b\": 2}").unwrap();
     assert_eq!(text, "{\"a\": 1 // c\n, \"b\": 2}");
-    assert_eq!(jsonc::object(&text), Some(json(r#"{"a": 1, "b": 2}"#)));
+    assert_eq!(object(&text), Some(json(r#"{"a": 1, "b": 2}"#)));
     assert_eq!(jsonc::read_text(b"a\r\nb\rc").as_deref(), Some("a\nb\nc"));
 }
 
@@ -1266,4 +1266,28 @@ fn a_target_naming_a_file_that_is_not_utf8_names_nothing() {
         &scratch.0,
         &[("@acme/sdk/admin", false, None), ("@admin", false, None)],
     );
+}
+
+/// A folder link back up doubles the ways down to a config at each step: with
+/// two of them the walk of its chain never ended, so an index hung.
+#[cfg(unix)]
+#[test]
+fn a_chain_through_folder_links_back_up_ends() {
+    let scratch = tree(
+        "links-back-up",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"extends": ["./a/tsconfig.json", "./b/tsconfig.json", "./base.json"]}"#,
+            ),
+            ("base.json", r#"{"compilerOptions": {"baseUrl": "src"}}"#),
+            ("src/util.ts", "export const util = 1;"),
+        ],
+    );
+    for name in ["a", "b"] {
+        std::os::unix::fs::symlink(".", scratch.0.join(name)).unwrap();
+    }
+    assert_eq!(module(&scratch.0, "main.ts", "util"), "demo.src.util");
+    let (_, learnt) = tsconfig::read(&Files::new(&scratch.0), 100);
+    assert!(!learnt.cut);
 }
