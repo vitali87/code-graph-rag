@@ -917,7 +917,7 @@ moves are unchanged, and no edge leads from them to what changed. Of 28
 kinds of change tried, 15 left old edges on a new updater, and 25 on a held
 one.
 
-Step 0 settled it in Python (#PPPP), in `parsers/python_layout.py`:
+Step 0 settled it in Python (#4425), in `parsers/python_layout.py`:
 
 - The layout is one value: whether the root is a package, whether it holds a
   folder with the project's name, the names the root answers for, and the
@@ -1097,7 +1097,7 @@ first. Four are known before any engine code exists; step 0 lands them.
 | Section 2 | Reads the interpreter it runs in: its standard library, its `site-packages` and an hour-long cache shared across processes | The engine has no interpreter, and the same repository gives different graphs on two installations |
 | Lesson 1 | Drops a caller's whole type map when return-type inference passes the recursion limit (a chain of 300 functions on this commit) | The engine's own stack resolves what Python gives up on |
 | Section 2 | Memoises return types computed under a cut cycle | The engine's per-worker caches ask in another order |
-| Section 4 | Kept a held updater's source roots, package flags and lookups for its life | Python reads them on every run since #PPPP, and the engine does |
+| Section 4 | Kept a held updater's source roots, package flags and lookups for its life | Python reads them on every run since #4425, and the engine does |
 
 Others are likely:
 
@@ -1427,7 +1427,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      (section 2), done in #4424. *Tests:* the 300-long chain resolves; a
      cycle's members asked in two orders give one answer.
    - The held updater's layout (section 4) settled with a held-updater
-     test and a sync test, Python fixed where they differed. Done in #PPPP.
+     test and a sync test, Python fixed where they differed. Done in #4425.
    - The Python evaluations take `--preview` and a target, and run in
      Toolchain Tests on Python on the pinned checkouts and on
      `codebase_rag`, numbers recorded.
