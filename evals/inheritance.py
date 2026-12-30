@@ -38,6 +38,7 @@ from .oracles.typescript_oracle import (
     typescript_available,
     typescript_skip_reason,
 )
+from .preview import Preview, use_preview
 from .score import _prf
 from .structure_report import render, write_outputs
 from .types_defs import DiffBucket, GraphData, LocationStats, ScoreResult, ScoreRow
@@ -647,6 +648,23 @@ def _located_arms() -> dict[ec.InheritanceLanguage, _LocatedArm]:
     }
 
 
+def evaluate(target: Path, project: str) -> ScoreResult:
+    """Python's own grading, by qualified name."""
+    oracle = oracle_inheritance(target, project)
+    logger.success(
+        ls.INHERITANCE_ORACLE_DONE.format(
+            inherits=len(oracle.inherits), overrides=len(oracle.overrides)
+        )
+    )
+    cgr = cgr_inheritance(target, project)
+    logger.success(
+        ls.INHERITANCE_CGR_DONE.format(
+            inherits=len(cgr.inherits), overrides=len(cgr.overrides)
+        )
+    )
+    return score_inheritance(cgr, oracle)
+
+
 def main(
     target: Annotated[
         Path, typer.Option(help="cgr source to evaluate inheritance for.")
@@ -667,7 +685,9 @@ def main(
             help="Grade compiler-resolved bases and overrides for TS, Java or C#. Go always grades interface satisfaction.",
         ),
     ] = False,
+    preview: Preview = "",
 ) -> None:
+    use_preview(preview)
     target = target.resolve()
     project = project_name or target.name
     logger.info(ls.INHERITANCE_TARGET.format(target=target, project=project))
@@ -693,19 +713,7 @@ def main(
 
     arm = _located_arms().get(language)
     if arm is None:
-        oracle = oracle_inheritance(target, project)
-        logger.success(
-            ls.INHERITANCE_ORACLE_DONE.format(
-                inherits=len(oracle.inherits), overrides=len(oracle.overrides)
-            )
-        )
-        cgr = cgr_inheritance(target, project)
-        logger.success(
-            ls.INHERITANCE_CGR_DONE.format(
-                inherits=len(cgr.inherits), overrides=len(cgr.overrides)
-            )
-        )
-        result = score_inheritance(cgr, oracle)
+        result = evaluate(target, project)
     else:
         # Without the oracle this would write a header-only CSV and an empty
         # diff while exiting 0 -- reporting "no gradeable edges" when the

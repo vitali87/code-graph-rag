@@ -17,7 +17,6 @@ import typer
 from loguru import logger
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine
 from codebase_rag.config import settings
 
 from . import constants as ec
@@ -52,6 +51,7 @@ from .oracles import (
     typescript_available,
     typescript_skip_reason,
 )
+from .preview import Preview, use_preview
 from .score import _prf
 from .structure_report import render, write_outputs
 from .types_defs import (
@@ -359,10 +359,9 @@ def run_retrieval_cli(
             out_dir: Annotated[Path, typer.Option(help=out_help)] = Path(
                 ec.DEFAULT_OUT_DIR
             ),
-            preview: Annotated[str, typer.Option(help=ec.PREVIEW_HELP)] = "",
+            preview: Preview = "",
         ) -> None:
-            if preview:
-                index_engine.PREVIEW = index_engine.parse_preview(preview)
+            use_preview(preview)
             run_retrieval_eval(spec, target, project_name, out_dir)
 
         typer.run(_main_preview)

@@ -2,6 +2,30 @@
 
 Scores the knowledge graph that `code-graph-rag` (cgr) builds against ground truth, with no Memgraph required (an in-memory capturing ingestor drives `GraphUpdater(...).run(force=True)`).
 
+## Python's evaluations together
+
+```bash
+uv run python -m evals.python_suite --target codebase_rag
+uv run python -m evals.python_suite --target codebase_rag --trace   # cgr's own calls too
+uv run python -m evals.python_suite --target ../attrs --probes 3    # and three edits
+```
+
+Runs the Python evaluations below on one index of the target and writes
+`python_scores.csv` and `python_diff.json` to `--out-dir`. `--probes N` adds the
+incremental evaluation on the first N files (`-1`: every file), `--trace` the L3
+trace, which only cgr itself can be the target of.
+
+`fixtures/python_evaluations/` holds the scores of three pinned repositories
+(`fixtures/reference_graphs/repos.json`) and of the JARVIS programs. CI runs them
+again and fails when a line differs. A change that moves a score brings the new
+file with it: copy the `python_scores.csv` of a run with the `--probes` the CI
+step names for that repository (`jarvis.json` is what `evals.jarvis_micro` writes
+to `--out`).
+
+`--preview python`, on this command and on each evaluation alone, indexes Python
+on the Rust engine while its port is under way, with
+`CGR_INDEX_ENGINE=python=rust` (issue #3629).
+
 ## L1 — structure (containment)
 
 Scores cgr's definition nodes and `DEFINES`/`DEFINES_METHOD` edges against a scope-aware Python `ast` oracle.

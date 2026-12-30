@@ -198,7 +198,7 @@ language cgr is written in. Where the two meet (the `python` engine of
   - It has no `__all__`, no star import, no stub, no notebook and no
     declared encoding.
 - **The evaluations.** Python has more than any other language. Each one
-  exists and is type-checked in CI, and no job runs any of them:
+  exists and is type-checked in CI, and no job ran any of them before step 0:
   - L1 structure against a scope-aware `ast` oracle (`evals.cli`);
   - module-load calls (`evals.module_calls`);
   - static calls (`evals.static_calls`);
@@ -212,7 +212,7 @@ language cgr is written in. Where the two meet (the `python` engine of
     dataset fetched at a pinned commit).
 
   Their default target is `codebase_rag`, this repository's own package:
-  455 files, 12.5 MB. None takes `--preview`.
+  455 files, 12.5 MB. None took `--preview`.
 - **Time** (section 9).
   - A fresh index of django 5.2 (2,818 Python files) takes 156 s, 80% of it
     in the call pass.
@@ -1406,7 +1406,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    - attrs pinned: its entry in `repos.json`, its graph and its recorded
      answers, recorded on Python after the interpreter change below.
      *Worked when:* the reference-graphs job passes three runs alike, with
-     no other fixture changed. Done in #AAAA.
+     no other fixture changed. Done in #EEEE.
    - The interpreter (section 2). Adds:
      - the standard library's table, generated from CPython 3.12, 3.13 and
        3.14 by a script, checked in, with a test that regenerates it and
@@ -1430,7 +1430,9 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      test and a sync test, Python fixed where they differed. Done in #4425.
    - The Python evaluations take `--preview` and a target, and run in
      Toolchain Tests on Python on the pinned checkouts and on
-     `codebase_rag`, numbers recorded.
+     `codebase_rag`, numbers recorded. Done in #EEEE: one command
+     (`evals.python_suite`) runs them on one index, and
+     `fixtures/python_evaluations` holds the scores CI compares.
    - The baselines of section 9 recorded again on the commit those land
      on, so the port is measured against an honest one.
    - Throughout the phase, a difference the comparison traces to a Python

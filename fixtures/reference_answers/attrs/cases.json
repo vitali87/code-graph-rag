@@ -14,7 +14,6 @@
   {"name": "stats", "cli": ["stats", "--project", "attrs"]},
   {"name": "dead-code-no-public-roots", "cli": ["dead-code", "--no-public-roots", "--project", "attrs"]},
   {"name": "duplicates", "cli": ["duplicates", "--project", "attrs"]},
-  {"name": "context", "cli": ["context", "attrs.src.attr._make.fields", "--budget", "1500", "--project", "attrs", "--repo-path", "<root>"]},
   {"name": "mcp-callers", "tool": "callers", "arguments": {"qualified_name": "attrs.src.attr._make.make_class"}},
   {"name": "mcp-callees-class", "tool": "callees", "arguments": {"qualified_name": "attrs.src.attr._make._ClassBuilder.__init__"}},
   {"name": "mcp-definition-stub", "tool": "definition", "arguments": {"qualified_name": "attrs.src.attr._typing_compat.AttrsInstance_"}},

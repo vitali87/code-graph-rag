@@ -10,6 +10,7 @@ from . import constants as ec
 from . import logs as ls
 from .ast_oracle import extract_oracle_graph
 from .cgr_graph import extract_cgr_graph
+from .preview import Preview, use_preview
 from .score import score
 from .structure_report import render, write_outputs
 from .types_defs import ScoreResult
@@ -19,20 +20,7 @@ _TITLE = "cgr L1 structure eval (Python)"
 console = Console()
 
 
-def main(
-    target: Annotated[
-        Path, typer.Option(help="Directory to evaluate (cgr repo source).")
-    ] = Path(ec.DEFAULT_TARGET),
-    project_name: Annotated[
-        str, typer.Option(help="cgr project name; defaults to target dir name.")
-    ] = "",
-    out_dir: Annotated[
-        Path, typer.Option(help="Directory for scores.csv and diff.json.")
-    ] = Path(ec.DEFAULT_OUT_DIR),
-) -> None:
-    target = target.resolve()
-    project = project_name or target.name
-
+def evaluate(target: Path, project: str) -> ScoreResult:
     logger.info(ls.EXTRACTING_CGR.format(target=target, project=project))
     cgr_graph = extract_cgr_graph(target, project)
     logger.success(
@@ -46,8 +34,24 @@ def main(
             nodes=len(oracle_graph.nodes), edges=len(oracle_graph.edges)
         )
     )
+    return score(cgr_graph, oracle_graph)
 
-    result = score(cgr_graph, oracle_graph)
+
+def main(
+    target: Annotated[
+        Path, typer.Option(help="Directory to evaluate (cgr repo source).")
+    ] = Path(ec.DEFAULT_TARGET),
+    project_name: Annotated[
+        str, typer.Option(help="cgr project name; defaults to target dir name.")
+    ] = "",
+    out_dir: Annotated[
+        Path, typer.Option(help="Directory for scores.csv and diff.json.")
+    ] = Path(ec.DEFAULT_OUT_DIR),
+    preview: Preview = "",
+) -> None:
+    use_preview(preview)
+    target = target.resolve()
+    result = evaluate(target, project_name or target.name)
     write_outputs(result, out_dir, ec.SCORES_FILENAME, ec.DIFF_FILENAME)
     _render(result)
 

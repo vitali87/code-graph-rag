@@ -1,0 +1,847 @@
+{
+  "dataset_commit": "8871b86494a1aec0095686ffa543994a7361af88",
+  "diffs": {
+    "arguments/nested_call": {
+      "extra": [],
+      "missing": [
+        [
+          "main.param_func",
+          "main.nested_func"
+        ]
+      ]
+    },
+    "arguments/param_call": {
+      "extra": [],
+      "missing": [
+        [
+          "main.func",
+          "main.func3"
+        ]
+      ]
+    },
+    "assignments/starred": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ],
+        [
+          "main",
+          "main.func3"
+        ]
+      ]
+    },
+    "builtins/map": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func"
+        ],
+        [
+          "main",
+          "main.func2"
+        ],
+        [
+          "main",
+          "main.func3"
+        ],
+        [
+          "main",
+          "main.func3.func"
+        ]
+      ]
+    },
+    "classes/base_class_calls_child": {
+      "extra": [],
+      "missing": [
+        [
+          "main.A.func",
+          "main.B.func2"
+        ],
+        [
+          "main.A.func",
+          "main.C.func2"
+        ]
+      ]
+    },
+    "classes/nested_class_calls": {
+      "extra": [],
+      "missing": [
+        [
+          "main.B.func",
+          "main.C.func"
+        ]
+      ]
+    },
+    "classes/parameter_call": {
+      "extra": [],
+      "missing": [
+        [
+          "main.MyClass.func2",
+          "main.MyClass.func3"
+        ]
+      ]
+    },
+    "classes/self_assign_func": {
+      "extra": [],
+      "missing": [
+        [
+          "main.B.func",
+          "main.A.func"
+        ]
+      ]
+    },
+    "classes/self_assignment": {
+      "extra": [],
+      "missing": [
+        [
+          "main.A.func",
+          "main.A.func2"
+        ]
+      ]
+    },
+    "classes/super_class_return": {
+      "extra": [
+        [
+          "main.B.__init__",
+          "main.A.__init__"
+        ]
+      ],
+      "missing": []
+    },
+    "context_managers/function": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.child.operate"
+        ]
+      ]
+    },
+    "decorators/nested": {
+      "extra": [],
+      "missing": [
+        [
+          "main.func",
+          "main.func.dec"
+        ]
+      ]
+    },
+    "decorators/nested_decorators": {
+      "extra": [],
+      "missing": [
+        [
+          "main.dec1.inner",
+          "main.dec2.inner"
+        ],
+        [
+          "main.dec2.inner",
+          "main.func"
+        ]
+      ]
+    },
+    "decorators/param_call": {
+      "extra": [],
+      "missing": [
+        [
+          "main.dec",
+          "main.func"
+        ]
+      ]
+    },
+    "decorators/return": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func1.dec"
+        ]
+      ]
+    },
+    "decorators/return_different_func": {
+      "extra": [],
+      "missing": [
+        [
+          "main.dec.inner",
+          "main.func"
+        ]
+      ]
+    },
+    "dicts/add_key": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func"
+        ]
+      ]
+    },
+    "dicts/assign": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func1"
+        ],
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "dicts/call": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func1"
+        ],
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "dicts/ext_key": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func"
+        ]
+      ]
+    },
+    "dicts/nested": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func1"
+        ],
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "dicts/new_key_param": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "dicts/param": {
+      "extra": [],
+      "missing": [
+        [
+          "main.func1",
+          "main.func2"
+        ]
+      ]
+    },
+    "dicts/param_key": {
+      "extra": [],
+      "missing": [
+        [
+          "main.func1",
+          "main.func2"
+        ],
+        [
+          "main.func1",
+          "main.func3"
+        ]
+      ]
+    },
+    "dicts/return": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "dicts/return_assign": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "dicts/type_coercion": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func1"
+        ]
+      ]
+    },
+    "dicts/update": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func1"
+        ],
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "direct_calls/assigned_call": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.return_func"
+        ]
+      ]
+    },
+    "direct_calls/with_parameters": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func"
+        ]
+      ]
+    },
+    "exceptions/raise": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.A.__init__"
+        ]
+      ]
+    },
+    "exceptions/raise_assigned": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.A.__init__"
+        ]
+      ]
+    },
+    "exceptions/raise_attr": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.A.B.__init__"
+        ]
+      ]
+    },
+    "generators/iter_param": {
+      "extra": [],
+      "missing": [
+        [
+          "main.func",
+          "main.Cls.__iter__"
+        ],
+        [
+          "main.func",
+          "main.Cls.__next__"
+        ]
+      ]
+    },
+    "generators/iter_return": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.Cls.__iter__"
+        ],
+        [
+          "main",
+          "main.Cls.__next__"
+        ],
+        [
+          "main",
+          "main.func"
+        ]
+      ]
+    },
+    "generators/iterable": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func.__iter__"
+        ],
+        [
+          "main",
+          "main.func.__next__"
+        ]
+      ]
+    },
+    "generators/yield": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "kwargs/chained_call": {
+      "extra": [],
+      "missing": [
+        [
+          "main.func2",
+          "main.func3"
+        ]
+      ]
+    },
+    "lambdas/call": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.<lambda1>"
+        ]
+      ]
+    },
+    "lambdas/calls_parameter": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.<lambda1>"
+        ],
+        [
+          "main.<lambda1>",
+          "main.func1"
+        ],
+        [
+          "main.<lambda1>",
+          "main.func2"
+        ]
+      ]
+    },
+    "lambdas/chained_calls": {
+      "extra": [],
+      "missing": [
+        [
+          "main.func1",
+          "main.<lambda1>"
+        ],
+        [
+          "main.func2",
+          "main.<lambda2>"
+        ],
+        [
+          "main.func3",
+          "main.<lambda3>"
+        ]
+      ]
+    },
+    "lambdas/parameter_call": {
+      "extra": [],
+      "missing": [
+        [
+          "main.func",
+          "main.<lambda1>"
+        ]
+      ]
+    },
+    "lambdas/return_call": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func.<lambda1>"
+        ]
+      ]
+    },
+    "lists/ext_index": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "lists/nested": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func1"
+        ]
+      ]
+    },
+    "lists/param_index": {
+      "extra": [],
+      "missing": [
+        [
+          "main.func1",
+          "main.func2"
+        ]
+      ]
+    },
+    "lists/simple": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func1"
+        ],
+        [
+          "main",
+          "main.func2"
+        ],
+        [
+          "main",
+          "main.func3"
+        ],
+        [
+          "main",
+          "main.func4"
+        ]
+      ]
+    },
+    "lists/slice": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "mro/basic": {
+      "extra": [
+        [
+          "main.B.__init__",
+          "main.A.__init__"
+        ]
+      ],
+      "missing": []
+    },
+    "mro/basic_init": {
+      "extra": [
+        [
+          "main.B.__init__",
+          "main.A.__init__"
+        ]
+      ],
+      "missing": []
+    },
+    "mro/self_assignment": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.A.func"
+        ],
+        [
+          "main",
+          "main.B.func"
+        ]
+      ]
+    },
+    "mro/super_call": {
+      "extra": [
+        [
+          "main.B.__init__",
+          "main.A.__init__"
+        ],
+        [
+          "main.C.__init__",
+          "main.B.__init__"
+        ]
+      ],
+      "missing": []
+    },
+    "new_arguments/assign_return": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "new_arguments/class_args": {
+      "extra": [
+        [
+          "main",
+          "main.func1"
+        ]
+      ],
+      "missing": []
+    },
+    "new_control_flow/if": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ],
+        [
+          "main",
+          "main.func3"
+        ]
+      ]
+    },
+    "new_control_flow/while": {
+      "extra": [],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ],
+        [
+          "main",
+          "main.func3"
+        ]
+      ]
+    },
+    "new_direct_calls/class_call": {
+      "extra": [
+        [
+          "main",
+          "main.func1"
+        ]
+      ],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "new_direct_calls/ext_insider_call": {
+      "extra": [
+        [
+          "main",
+          "main.func1"
+        ]
+      ],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "new_direct_calls/external_call": {
+      "extra": [
+        [
+          "main",
+          "main.local_func"
+        ]
+      ],
+      "missing": [
+        [
+          "main",
+          "from_module.func1"
+        ]
+      ]
+    },
+    "new_direct_calls/insider_call": {
+      "extra": [
+        [
+          "main",
+          "main.func1"
+        ]
+      ],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    },
+    "new_direct_calls/insider_ext_call": {
+      "extra": [
+        [
+          "main",
+          "main.func1"
+        ]
+      ],
+      "missing": [
+        [
+          "main",
+          "main.func2"
+        ]
+      ]
+    }
+  },
+  "programs": 138,
+  "scores": {
+    "TOTAL": {
+      "fn": 81,
+      "fp": 11,
+      "precision": 0.9569,
+      "recall": 0.7508,
+      "tp": 244
+    },
+    "arguments": {
+      "fn": 2,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.8571,
+      "tp": 12
+    },
+    "assignments": {
+      "fn": 2,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.8667,
+      "tp": 13
+    },
+    "builtins": {
+      "fn": 4,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.2,
+      "tp": 1
+    },
+    "classes": {
+      "fn": 6,
+      "fp": 1,
+      "precision": 0.9831,
+      "recall": 0.9062,
+      "tp": 58
+    },
+    "context_managers": {
+      "fn": 1,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.9333,
+      "tp": 14
+    },
+    "decorators": {
+      "fn": 6,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.7273,
+      "tp": 16
+    },
+    "dicts": {
+      "fn": 17,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.2273,
+      "tp": 5
+    },
+    "direct_calls": {
+      "fn": 2,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.8,
+      "tp": 8
+    },
+    "exceptions": {
+      "fn": 3,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.0,
+      "tp": 0
+    },
+    "functions": {
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 4
+    },
+    "generators": {
+      "fn": 8,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.5294,
+      "tp": 9
+    },
+    "imports": {
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 20
+    },
+    "kwargs": {
+      "fn": 1,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.8889,
+      "tp": 8
+    },
+    "lambdas": {
+      "fn": 9,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.3571,
+      "tp": 5
+    },
+    "lists": {
+      "fn": 8,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.3846,
+      "tp": 5
+    },
+    "mro": {
+      "fn": 2,
+      "fp": 4,
+      "precision": 0.7778,
+      "recall": 0.875,
+      "tp": 14
+    },
+    "new_arguments": {
+      "fn": 1,
+      "fp": 1,
+      "precision": 0.875,
+      "recall": 0.875,
+      "tp": 7
+    },
+    "new_assignments": {
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 4
+    },
+    "new_control_flow": {
+      "fn": 4,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.7143,
+      "tp": 10
+    },
+    "new_direct_calls": {
+      "fn": 5,
+      "fp": 5,
+      "precision": 0.7059,
+      "recall": 0.7059,
+      "tp": 12
+    },
+    "new_imports": {
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 7
+    },
+    "returns": {
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 12
+    }
+  }
+}
