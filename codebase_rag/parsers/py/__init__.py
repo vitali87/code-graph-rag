@@ -4,7 +4,6 @@ from .type_inference import PythonTypeInferenceEngine
 from .utils import (
     class_object_target,
     external_class_may_bind,
-    external_class_members,
     external_stdlib_base_method_names,
     module_assigns_name,
     module_binds_name,
@@ -21,7 +20,6 @@ __all__ = [
     "PythonVariableAnalyzerMixin",
     "class_object_target",
     "external_class_may_bind",
-    "external_class_members",
     "external_stdlib_base_method_names",
     "module_assigns_name",
     "module_binds_name",

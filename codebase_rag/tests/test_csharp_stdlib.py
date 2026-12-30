@@ -1,18 +1,7 @@
 # C# Phase 4: System.* namespaces fold the trailing type into the namespace
 # path (external stdlib), like the Java model.
-import pytest
-
 from codebase_rag import constants as cs
-from codebase_rag.parsers import stdlib_extractor as se
 from codebase_rag.parsers.stdlib_extractor import StdlibExtractor
-
-
-@pytest.fixture(autouse=True)
-def _reset_stdlib_cache() -> None:
-    # The extractor memoizes (and disk-persists) results; clear so a stale
-    # entry from another test or run cannot mask the real resolution.
-    se._STDLIB_CACHE.clear()
-    se._CACHE_TIMESTAMPS.clear()
 
 
 def _path(fqn: str) -> str:

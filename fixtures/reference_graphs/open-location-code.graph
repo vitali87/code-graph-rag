@@ -3026,7 +3026,7 @@ E	IMPORTS	Module	"open-location-code.python.openlocationcode_test"	ExternalModul
 E	IMPORTS	Module	"open-location-code.python.openlocationcode_test"	ExternalModule	"time"	{"alias":"time","col":0,"end_col":11,"end_line":6,"line":6}
 E	IMPORTS	Module	"open-location-code.python.openlocationcode_test"	ExternalModule	"unittest"	{"alias":"unittest","col":0,"end_col":15,"end_line":7,"line":7}
 E	IMPORTS	Module	"open-location-code.python.openlocationcode_test"	Module	"open-location-code.python.openlocationcode.openlocationcode"	{"alias":"olc","col":0,"end_col":59,"end_line":8,"imported_name":"openlocationcode","line":8}
-E	IMPORTS	Module	"open-location-code.python.setup"	ExternalModule	"setuptools"	{"alias":"setup","col":0,"end_col":28,"end_line":1,"imported_name":"setup","line":1}
+E	IMPORTS	Module	"open-location-code.python.setup"	ExternalModule	"setuptools.setup"	{"alias":"setup","col":0,"end_col":28,"end_line":1,"imported_name":"setup","line":1}
 E	IMPORTS	Module	"open-location-code.ruby.lib.plus_codes.open_location_code_rb"	Module	"open-location-code.ruby.lib.plus_codes.code_area_rb"	{"col":0,"end_col":42,"end_line":4,"line":4}
 E	IMPORTS	Module	"open-location-code.ruby.lib.plus_codes.open_location_code_rb"	Module	"open-location-code.ruby.lib.plus_codes_rb"	{"col":0,"end_col":32,"end_line":3,"line":3}
 E	IMPORTS	Module	"open-location-code.ruby.test.plus_codes_test_rb"	ExternalModule	"test/unit"	{}
@@ -3717,7 +3717,7 @@ N	ExternalModule	"rand"	{"name":"rand","path":"rand"}
 N	ExternalModule	"random"	{"name":"random","path":"random"}
 N	ExternalModule	"re"	{"name":"re","path":"re"}
 N	ExternalModule	"regexp"	{"name":"regexp","path":"regexp"}
-N	ExternalModule	"setuptools"	{"name":"setuptools","path":"setuptools"}
+N	ExternalModule	"setuptools.setup"	{"name":"setup","path":"setuptools.setup"}
 N	ExternalModule	"std.algorithm"	{"name":"algorithm","path":"std.algorithm"}
 N	ExternalModule	"std.chrono"	{"name":"chrono","path":"std.chrono"}
 N	ExternalModule	"std.cmath"	{"name":"cmath","path":"std.cmath"}
