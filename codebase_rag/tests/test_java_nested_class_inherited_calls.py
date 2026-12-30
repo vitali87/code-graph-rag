@@ -208,6 +208,16 @@ public class Recs {
     }
 }
 """,
+    "u/DeepRec.java": """package u;
+record DeepRec() {
+    record Inner() {
+        static class Root { String go() { return "inner"; } }
+        static class Node extends Root { String d1() { return this.go(); } }
+    }
+    static class Root { String go() { return "outer"; } }
+    static class Node extends Root { String d2() { return this.go(); } }
+}
+""",
     "u/TopRec.java": """package u;
 record TopRec() {
     static class Root { String go() { return "1"; } }
@@ -365,6 +375,8 @@ def test_own_outer_and_top_level_calls_stay(
         ("o2", "u.Own.Own.f.Root@8.go()"),
         ("r1", "u.Recs.Recs.Root.go()"),
         ("r2", "u.Recs.Recs.Root@8.go()"),
+        ("d1", "u.DeepRec.Root.go()"),
+        ("d2", "u.DeepRec.Root@7.go()"),
         ("t1", "u.TopRec.Root.go()"),
         ("t2", "u.TopRec.Root@7.go()"),
         ("c1", _BASE_RUN),
