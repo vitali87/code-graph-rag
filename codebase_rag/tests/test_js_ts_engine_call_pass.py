@@ -13,8 +13,9 @@ the walks before them read of the functions one file hands to another
 
 What the engine walks is what it read of the files before pass 2: a file
 edited or made while the run goes on is the next run's. Python's pass still
-walks the JS/TS files of a run that captures the I/O group, and of one where
-the engine's own pass failed.
+walks the JS/TS files of a run where the engine's own pass failed. What a run
+that captures the I/O group asks of the engine besides is in
+`test_js_ts_engine_io_view.py`.
 """
 
 from __future__ import annotations
@@ -416,6 +417,7 @@ def _refusing(
     compiler: JsTsCompilerCalls | None = None,
     strings: StringCallNames | None = None,
     before: JsTsFlowsHandle | None = None,
+    io: bool = False,
 ) -> JsTsRunEdges:
     raise RuntimeError(_REFUSED)
 
@@ -656,39 +658,18 @@ class TestASyncAndAReIngest:
 
 
 class TestPythonsPassWalksThem:
-    def test_on_a_run_that_captures_the_io_group(
-        self,
-        tmp_path: Path,
-        previewed: None,
-        monkeypatch: pytest.MonkeyPatch,
-        walked: Walked,
-    ) -> None:
-        # Its walks read the types each caller's pass left.
-        captured = resolve_capture(["+io"])
-        monkeypatch.setattr(graph_updater, "default_capture", lambda: captured)
-        files = _FILES | {
-            "a/read.ts": (
-                "import { readFileSync } from 'fs';\n"
-                "export function read() { return readFileSync('a.txt'); }\n"
-            )
-        }
-        repo = written_repo(tmp_path / "repo", files)
-        with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
-
-            _assert_engines_agree(python, rust, fresh=True)
-            assert any(cs.RelationshipType.READS_FROM in line for line in rust.graph)
-            assert walked.on_the_engine(rust) == []
-            assert walked.on_python(rust) == sorted([*_JS_TS, "a/read.ts"])
-
+    @pytest.mark.parametrize("captured", [[], ["+io"]], ids=["default", "with_io"])
     def test_where_the_engines_own_pass_fails(
         self,
+        captured: list[str],
         tmp_path: Path,
         previewed: None,
         monkeypatch: pytest.MonkeyPatch,
         walked: Walked,
         warnings: list[str],
     ) -> None:
+        capture = resolve_capture(captured)
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: capture)
         monkeypatch.setattr(js_ts_engine, "js_ts_file_edges", _refusing)
         repo = written_repo(tmp_path / "repo", _FILES)
         with ExitStack() as held_open:

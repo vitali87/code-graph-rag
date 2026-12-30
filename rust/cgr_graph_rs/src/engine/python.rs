@@ -56,6 +56,7 @@ use super::ignore::{self, PatternError};
 use super::js_ts::calls::accessors::AccessorUse;
 use super::js_ts::calls::edges::CallEdges;
 use super::js_ts::calls::flow::Flows;
+use super::js_ts::calls::io as js_ts_io;
 use super::js_ts::calls::judge::Callee;
 use super::js_ts::calls::resolver::{Receiver, Resolved};
 use super::js_ts::calls::spans::SpanBinding;
@@ -1392,8 +1393,14 @@ impl PyEngine {
     /// (`engine::callable_flow`). `strings` is what `go_calls` takes: the
     /// project's dispatchers, and the functions their strings can name.
     /// `before` is what the last call left of the files `modules` leaves
-    /// out, and the last item returned what this one leaves.
-    #[pyo3(signature = (linked, compiler, modules, strings=None, before=None))]
+    /// out, and the last item returned what this one leaves. With `io`, each
+    /// file's rows and names are followed by its callers as the I/O group's
+    /// walks read them (`engine::js_ts::calls::io`), `[(node kind, start
+    /// byte, end byte, name, label, [((start byte, end byte) of a call,
+    /// (label, name) or None)])]`; and always by the md5 of the bytes read,
+    /// None for a file that could not be.
+    #[pyo3(signature = (linked, compiler, modules, strings=None, before=None, io=false))]
+    #[allow(clippy::too_many_arguments)]
     fn js_ts_file_edges<'py>(
         &self,
         py: Python<'py>,
@@ -1402,6 +1409,7 @@ impl PyEngine {
         modules: Vec<String>,
         strings: Option<RawStringCalls>,
         before: Option<&PyJsTsFlows>,
+        io: bool,
     ) -> PyResult<JsTsRunEdges<'py>> {
         let facts = js_ts_view::Facts {
             strings: strings.map(string_calls_of).unwrap_or_default(),
@@ -1411,14 +1419,22 @@ impl PyEngine {
         let before = before.map_or(&nothing, |held| &held.flows);
         let (files, followed, flows) = py.detach(|| {
             self.engine
-                .js_ts_file_edges(&linked.linked, &facts, &modules, before)
+                .js_ts_file_edges(&linked.linked, &facts, &modules, before, io)
         });
         let rows_of = |rows: &[calls::Row]| -> PyResult<Vec<CallRow<'py>>> {
             rows.iter().map(|row| call_row(py, row)).collect()
         };
         let files = files
             .into_iter()
-            .map(|file| Ok((rows_of(&file.rows)?, file.unresolved)))
+            .map(|file| {
+                let callers = file.io.iter().map(|caller| js_ts_io_caller(py, caller));
+                Ok((
+                    rows_of(&file.rows)?,
+                    file.unresolved,
+                    callers.collect::<PyResult<_>>()?,
+                    file.digest,
+                ))
+            })
             .collect::<PyResult<Vec<_>>>()?;
         Ok((files, rows_of(&followed)?, PyJsTsFlows { flows }))
     }
@@ -2785,8 +2801,13 @@ type CallRow<'py> = (
     Vec<(&'static str, Bound<'py, PyAny>)>,
 );
 
-/// What a file writes (see `js_ts_file_edges`).
-type JsTsFileEdges<'py> = (Vec<CallRow<'py>>, Vec<String>);
+/// What a file writes, and its callers (see `js_ts_file_edges`).
+type JsTsFileEdges<'py> = (
+    Vec<CallRow<'py>>,
+    Vec<String>,
+    Vec<Bound<'py, PyTuple>>,
+    Option<String>,
+);
 /// What each file writes, the rows that take all of them, and what the next
 /// run's take.
 type JsTsRunEdges<'py> = (Vec<JsTsFileEdges<'py>>, Vec<CallRow<'py>>, PyJsTsFlows);
@@ -2834,6 +2855,30 @@ fn io_caller_tuple<'py>(
         caller.class_context.as_deref(),
         caller.locals.clone(),
         caller.slots.clone(),
+        callees,
+    )
+        .into_pyobject(py)
+}
+
+/// A JS/TS caller as the I/O group's walks read it (`js_ts_file_edges`).
+fn js_ts_io_caller<'py>(
+    py: Python<'py>,
+    caller: &js_ts_io::IoCaller,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let callees: Vec<_> = caller
+        .callees
+        .iter()
+        .map(|(span, callee)| {
+            let callee = callee.as_ref();
+            (*span, callee.map(|(label, qn)| (label.name(), qn.as_str())))
+        })
+        .collect();
+    (
+        caller.kind.as_str(),
+        caller.start_byte,
+        caller.end_byte,
+        caller.qualified_name.as_str(),
+        caller.label,
         callees,
     )
         .into_pyobject(py)

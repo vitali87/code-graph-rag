@@ -554,9 +554,10 @@ pass 2 queued (`pending_endpoints`). Once JS/TS's analysis is Rust's:
 - **Trees.** Python parses the JS/TS files these passes need with the
   crate's grammars, only with the `io` group on.
 - **Callers.** The engine lists each JS/TS caller with its facts, as
-  `GoCaller` does for Go; the view (`parsers/engine_io_view.py`) becomes
-  keyed by language, with JS/TS's call-site key (the callee's name token, a
-  member expression's property).
+  `GoCaller` does for Go, and the view (`parsers/engine_io_view.py`) takes
+  either. A JS/TS caller's facts are the callees of the calls under it, each
+  by the call's own span: the walks read the parameter slots off the
+  caller's node, and ask for a local's type only to resolve a call.
 - **Endpoints.** The engine hands back the pending endpoints in pass 2's
   order (label, handler, route decorators, module).
 - **Registries.** The hand-back gives them the rest.
@@ -1060,9 +1061,9 @@ it is next to merge, in a commit of its own on top.
           writes the engine's call rows and keeps the names it left
           unresolved, and Python's call pass neither walks nor parses a
           JS/TS file. Python's pass stays on a sync and a re-ingest until
-          step 8, on a run that captures the I/O group (step 9), and where the
-          engine read, named or resolved a file otherwise than pass 2 did or
-          its own pass fails. *Worked when:* `test_js_ts_engine_call_pass.py`
+          step 8, on a run that captures the I/O group until step 9, and
+          where the engine read, named or resolved a file otherwise than
+          pass 2 did or its own pass fails. *Worked when:* `test_js_ts_engine_call_pass.py`
           finds Python's graph with no JS/TS file walked or parsed for its
           calls, and Python's graph again after every edit; every test file
           that holds JS/TS source finds no difference with `--engine-mode
@@ -1125,12 +1126,35 @@ it is next to merge, in a commit of its own on top.
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of zod and of nest after one edit timed against Python's.
 9. **The I/O group's view.**
-   - Adds: py-tree-sitter takes the three grammars from the crate; the
-     callers' facts and pending endpoints for JS/TS.
-   - Tests: the JS/TS tests of the `io` group
-     (`test_callable_flow_tracing_js.py`, `test_io_access_js_imports.py`,
-     `test_route_call_endpoints.py`'s Express cases,
-     `test_js_fs_promises_stdout.py`) on the preview, compared.
+   - Adds: the callers' facts for JS/TS (`js_ts/calls/io.rs`, `JsTsCaller`).
+     Under the preview py-tree-sitter already takes the three grammars from
+     the crate, and the pending endpoints came with step 4.
+   - The call pass lists the callers as it reaches them, and resolves what
+     the walks ask once the file is walked, apart from the calls: an answer
+     kept for a file is the first caller's, so the edges of the calls are
+     the same with the group on or off. On Python they need not be, which no
+     comparison met.
+   - The trees are read from disk, and only from the bytes the engine read: a
+     file edited in between is left without its I/O edges and read again by
+     the next run, as Go's.
+   - It fixes two bugs beside. Go's callers were walked without their file's
+     messages being selected, so a payload a Go program sends had no
+     FLOWS_TO its topic, and one could be read off the place of another
+     file's call. And a call through a Symbol key nobody is seen to install
+     referred to every method of its name in any language; it now keeps to
+     its own family, as every other call does (#3954).
+   - A fresh index with the `io` group on, measured as in step 8, one run
+     each, from the step before to this one: 33 s in place of 166 s on
+     typeorm, 34 s in place of 74 s on zod and 8 s in place of 14 s on
+     mongoose (all npm). The walks themselves, Python's until phase 5, are
+     13, 18 and 3 s of that.
+   - Tests: `test_js_ts_engine_io_view.py`, on code that takes a value from a
+     read to a write in every way the walks follow, on generated files, and
+     after a sync and a re-ingest; the tests that index JS/TS with the group
+     on, on the preview, compared; and with every group on, 11 npm packages,
+     the sources of the `npm` tool (17,264 calls asked of, each of them
+     listed), 30 generated projects and 66 random edits, each synced or
+     re-ingested.
 10. **JS/TS joins the Rust engine's languages.**
     - Adds: `Engine.languages()` naming the three; every test that reads
       JS/TS's Python state marked; the Ubuntu 3.13 `both` cells in three

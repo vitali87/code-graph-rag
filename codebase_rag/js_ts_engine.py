@@ -61,8 +61,12 @@ functions they pass on as values and of what their JSX renders, with the
 edges to the functions one file hands to another's parameter. A run asks for
 the last for the files it re-parsed, and writes what it answers
 (`hand_back_calls`) in place of Python's call pass
-(`GraphUpdater._run_js_ts_calls_on_the_engine`), which still walks them on a
-run that captures the I/O group (step 9).
+(`GraphUpdater._run_js_ts_calls_on_the_engine`), which still walks them where
+the engine's own pass fails. With the `io` capture group on, it also lists
+each JS/TS caller with the callee of each call under it (`JsTsCaller`), which
+Python's I/O access and flow walks run on (parsers/engine_io_view.py), over
+trees Python parses with the grammars the extension compiles
+(crate_grammars.py).
 """
 
 from __future__ import annotations
@@ -94,9 +98,11 @@ from .engine_frame import (
     RawJsTsCallEdges,
     RawJsTsCaller,
     RawJsTsDefinitionRows,
+    RawJsTsFileEdges,
     RawJsTsFolded,
     RawJsTsHeldName,
     RawJsTsImport,
+    RawJsTsIoCaller,
     RawJsTsOther,
     RawJsTsPending,
     RawJsTsSlots,
@@ -129,6 +135,7 @@ from .types_defs import (
     JsTsCallEdge,
     JsTsCallEdges,
     JsTsCallee,
+    JsTsCaller,
     JsTsCallsQuery,
     JsTsClaim,
     JsTsClassParents,
@@ -519,6 +526,7 @@ def js_ts_file_edges(
     compiler: JsTsCompilerCalls | None = None,
     strings: StringCallNames | None = None,
     before: JsTsFlowsHandle | None = None,
+    io: bool = False,
 ) -> JsTsRunEdges:
     """What each JS/TS file of `modules` writes of its calls and of what it
     refers to, as `CallProcessor.process_calls_in_file` writes it but for the
@@ -529,20 +537,41 @@ def js_ts_file_edges(
     `.cgr.toml` declares (`string_call_names`). `before` is what the same
     updater's last run left (`JsTsRunEdges.flows`) of the files `modules`
     leaves out, one of which may hand on or return a function that one of
-    `modules` calls."""
+    `modules` calls. With `io`, each file lists its callers as the I/O group's
+    walks read them (`JsTsCaller`)."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_JS_TS_FILE_EDGES):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
     files, followed, flows = made.js_ts_file_edges(
-        linked, compiler or JsTsCompilerCalls(), modules, strings, before
+        linked, compiler or JsTsCompilerCalls(), modules, strings, before, io
     )
     return JsTsRunEdges(
         {
-            module_qn: JsTsFileEdges(*written)
+            module_qn: _file_edges(written)
             for module_qn, written in zip(modules, files, strict=True)
         },
         followed,
         flows,
+    )
+
+
+def _file_edges(raw: RawJsTsFileEdges) -> JsTsFileEdges:
+    rows, unresolved, callers, digest = raw
+    return JsTsFileEdges(rows, unresolved, [_caller(one) for one in callers], digest)
+
+
+def _caller(raw: RawJsTsIoCaller) -> JsTsCaller:
+    kind, start, end, qualified_name, label, callees = raw
+    return JsTsCaller(
+        kind=kind,
+        start_byte=start,
+        end_byte=end,
+        qualified_name=qualified_name,
+        label=label,
+        callees={
+            span: None if callee is None else (NodeType(callee[0]), callee[1])
+            for span, callee in callees
+        },
     )
 
 

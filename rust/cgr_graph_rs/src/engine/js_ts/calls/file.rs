@@ -168,6 +168,8 @@ type BlockMembers<'t> = HashMap<String, Vec<Node<'t>>>;
 /// `JsTypeInferenceEngine` keeps of the file it reads.
 pub struct File<'t> {
     pub source: &'t [u8],
+    /// The md5 of the bytes read, before they were decoded.
+    pub digest: &'t str,
     pub root: Node<'t>,
     pub path: String,
     pub module_qn: String,
@@ -206,6 +208,7 @@ impl<'t> File<'t> {
         let root = source.tree.root_node();
         File {
             source: &source.bytes,
+            digest: &source.digest,
             root,
             path: path.to_owned(),
             module_qn: module_qn.to_owned(),

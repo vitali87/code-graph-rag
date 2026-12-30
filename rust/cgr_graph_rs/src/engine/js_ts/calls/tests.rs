@@ -27,6 +27,7 @@ use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::fold::tests::filled;
 use crate::engine::js_ts::{Grammar, HeldBytes, Parsers, Sources};
+use crate::engine::md5_bytes;
 use crate::engine::merge::Label;
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
@@ -1474,6 +1475,7 @@ impl Project {
             &Facts::default(),
             &["proj.a".to_owned()],
             &Flows::default(),
+            false,
         );
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let mut callers: Vec<(String, Vec<String>)> = Vec::new();
@@ -1490,6 +1492,90 @@ impl Project {
             .map(|(caller, ends)| format!("{caller}: {}", ends.join(" ")));
         shown.collect()
     }
+}
+
+impl Project {
+    /// The callers of `proj.a` as the I/O group's walks take them, each with
+    /// the text of the calls listed for it and what they reach.
+    fn io_callers(&self, source: &str) -> Vec<String> {
+        let (files, ..) = Engine::new(1).unwrap().js_ts_file_edges(
+            &self.linked,
+            &Facts::default(),
+            &["proj.a".to_owned()],
+            &Flows::default(),
+            true,
+        );
+        assert_eq!(files[0].digest, Some(md5_bytes(source.as_bytes())));
+        let short = |name: &str| name.trim_start_matches("proj.").to_owned();
+        let shown = files[0].io.iter().map(|caller| {
+            let calls = caller.callees.iter().map(|((start, end), callee)| {
+                let reached = callee.as_ref().map_or_else(
+                    || "nothing".to_owned(),
+                    |(label, name)| format!("{} {}", label.name(), short(name)),
+                );
+                format!("{} = {reached}", &source[*start..*end])
+            });
+            let calls: Vec<String> = calls.collect();
+            format!(
+                "{} {} {}: {}",
+                caller.label,
+                short(&caller.qualified_name),
+                caller.kind,
+                calls.join("; ")
+            )
+        });
+        shown.collect()
+    }
+}
+
+#[test]
+fn each_caller_lists_what_the_calls_under_it_reach() {
+    let source = "import { keep as store } from './b';\n\
+         function run(v) { [v].map((x) => store(x)); function inner() { run(1); } inner(); }\n\
+         class A {\n\
+         held = this.m(1);\n\
+         m(p = run(2)) { const a = new A(); return a.m(gone(p)); }\n\
+         }\n\
+         store(run(3));\n";
+    let project = Project::new(
+        "io-callers",
+        &[("a.ts", source), ("b.ts", "export function keep(v) {}\n")],
+    );
+
+    assert_eq!(
+        project.io_callers(source),
+        [
+            "Function a.run function_declaration: [v].map((x) => store(x)) = nothing; \
+             store(x) = Function b.keep; inner() = Function a.run.inner",
+            "Function a.run.inner function_declaration: run(1) = Function a.run",
+            "Method a.A.m method_definition: run(2) = Function a.run; \
+             a.m(gone(p)) = Method a.A.m; gone(p) = nothing",
+            "Class a.A public_field_definition: this.m(1) = Method a.A.m",
+            // What a parameter defaults to is listed for the file too: its
+            // walks read the decorators there.
+            "Module a program: this.m(1) = Method a.A.m; run(2) = Function a.run; \
+             store(run(3)) = Function b.keep; run(3) = Function a.run",
+        ]
+    );
+}
+
+#[test]
+fn many_functions_in_functions_list_their_calls_in_time() {
+    const MANY: usize = 400;
+    let source = format!(
+        "{}{}{}",
+        "function f() { f(); ".repeat(MANY),
+        "f();",
+        "}".repeat(MANY)
+    );
+    let project = Project::new("io-in-time", &[("a.js", &source)]);
+    let started = Instant::now();
+
+    let callers = project.io_callers(&source);
+
+    let elapsed = started.elapsed();
+    assert_eq!(callers.len(), MANY + 1);
+    assert!(elapsed < BUDGET, "{elapsed:?}");
 }
 
 fn assert_file_writes(name: &str, files: &[(&str, &str)], rows: &[&str]) {
@@ -1617,6 +1703,7 @@ impl Project {
             &Facts::default(),
             &modules,
             before,
+            false,
         );
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let shown = rows.into_iter().map(|row| {

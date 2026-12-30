@@ -170,6 +170,7 @@ from .parsers.endpoints import (
     link_endpoints,
     parse_route_decorator,
 )
+from .parsers.engine_io_view import EngineIoFile
 from .parsers.factory import ProcessorFactory
 from .parsers.field_nodes import (
     PendingFieldType,
@@ -264,7 +265,6 @@ from .types_defs import (
     FunctionLocation,
     FunctionLocations,
     FunctionSpanKey,
-    GoCallParts,
     GoDefinitionRows,
     GoFileProps,
     GoIndexParts,
@@ -2726,8 +2726,8 @@ class GraphUpdater:
         # from (js_ts_hand_back.py). None on a run that did not fold them.
         self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
         self.js_ts_engine_index: JsTsIndexParts | None = None
-        # The same index, held for JS/TS's call pass where the engine runs it
-        # (`_js_ts_calls_on_the_engine`).
+        # The same index, held for JS/TS's call pass, which the engine runs
+        # where it holds one (`_run_js_ts_calls_on_the_engine`).
         self._js_ts_engine_calls: engine_frame.JsTsLinkedHandle | None = None
         # What the engine's walks of the calls read of the functions one file
         # hands to another, for the updater's next run, which walks the files
@@ -4258,13 +4258,6 @@ class GraphUpdater:
         target alone."""
         return cs.JS_TS_LANGUAGES <= self.rust_languages and self._single_file is None
 
-    def _js_ts_calls_on_the_engine(self) -> bool:
-        """Whether the engine walks the calls of the JS/TS files the run
-        re-parses too, in place of Python's call pass. The I/O group's walks
-        read each caller's types from Python's pass, which runs while one of
-        them is on (docs/reports/PHASE4_JSTS.md, step 9)."""
-        return not self._io_group_on()
-
     def _js_ts_preview_ready(self) -> bool:
         """Whether this run or re-ingest reads its JS/TS files on the engine
         (`_js_ts_on_the_engine`) with an extension that reads them ahead of
@@ -4410,8 +4403,7 @@ class GraphUpdater:
                 ],
             ),
         )
-        if self._js_ts_calls_on_the_engine():
-            self._js_ts_engine_calls = parts.linked
+        self._js_ts_engine_calls = parts.linked
         # Filled: a run stopped before here folds again on its way out.
         self._js_ts_engine_walk = None
         self._js_ts_read = None
@@ -6773,14 +6765,15 @@ class GraphUpdater:
                 apart.append(key)
             return entry
         digest = engine_read[key]
-        if (root := self._go_tree(path, digest)) is not None:
-            return root, cs.SupportedLanguage.GO
+        go = cs.SupportedLanguage.GO
+        if (root := self._engine_tree(path, go, digest)) is not None:
+            return root, go
         # Read as other bytes than the engine read, or not at all: mark it for
         # retry, and where this run re-parsed it (deleting its old EXPOSES
         # edges), parse the bytes the engine folded so its routes stay.
         apart.append(key)
         fallback = self._go_route_fallback(path, key, digest)
-        return None if fallback is None else (fallback, cs.SupportedLanguage.GO)
+        return None if fallback is None else (fallback, go)
 
     def _route_module_asts(
         self,
@@ -15703,13 +15696,12 @@ class GraphUpdater:
         self, files: Iterable[tuple[Path, cs.SupportedLanguage]]
     ) -> bool:
         """Stage 7 for the JS/TS files of `files` on the Rust engine, as Go's
-        (`_run_go_calls_on_the_engine`), where it holds the run's index
-        (`_js_ts_calls_on_the_engine`). False where Python's call pass is to
-        walk them: on any other run, and where the engine's fails, which it
-        does before it writes a row."""
+        (`_run_go_calls_on_the_engine`), where it holds the run's index. False
+        where Python's call pass is to walk them: on any other run, and where
+        the engine's fails, which it does before it writes a row."""
         held, self._js_ts_engine_calls = self._js_ts_engine_calls, None
         walked = {
-            cached_relative_path(path, self.repo_path).as_posix()
+            cached_relative_path(path, self.repo_path).as_posix(): path
             for path, language in files
             if language in cs.JS_TS_LANGUAGES
         }
@@ -15723,23 +15715,35 @@ class GraphUpdater:
         if held is None or parts is None:
             return False
         imports = self.factory.import_processor
+        io = self._io_group_on()
+        asked = [folded for folded in parts.files if folded.file.path in walked]
         try:
             found = js_ts_engine.js_ts_file_edges(
                 held,
-                [
-                    folded.module_qn
-                    for folded in parts.files
-                    if folded.file.path in walked
-                ],
+                [folded.module_qn for folded in asked],
                 imports.ts_bindings.calls(),
                 self._string_calls(),
                 before,
+                io,
             )
         except (RuntimeError, ValueError) as error:
             logger.warning(ls.JS_TS_PREVIEW_CALLS_FAILED, error=error)
             return False
         self._js_ts_flows = found.flows
         js_ts_engine.hand_back_calls(found, imports.unresolved_references, self._sink)
+        if io:
+            self._walk_io_on_the_engine(
+                EngineIoFile(
+                    key=folded.file.path,
+                    path=walked[folded.file.path],
+                    language=folded.language,
+                    module_qn=folded.module_qn,
+                    callers=edges.callers,
+                    digest=edges.digest,
+                )
+                for folded in asked
+                if (edges := found.files.get(folded.module_qn)) is not None
+            )
         return True
 
     def _run_go_calls_on_the_engine(self, paths: list[Path]) -> None:
@@ -15775,14 +15779,22 @@ class GraphUpdater:
         # again.
         self._note_go_reads_apart(found.apart)
         if io:
-            self._walk_go_io_on_the_engine(found, by_key)
+            self._walk_io_on_the_engine(
+                EngineIoFile(
+                    key=file.path,
+                    path=by_key.get(file.path),
+                    language=cs.SupportedLanguage.GO,
+                    module_qn=file.module_qn,
+                    callers=file.callers,
+                    digest=file.digest,
+                )
+                for file in found.files
+            )
 
-    def _walk_go_io_on_the_engine(
-        self, found: GoCallParts, by_key: Mapping[str, Path]
-    ) -> None:
-        """The I/O group's walks over the Go files the Rust engine walked:
-        each caller it listed, in the file's tree, with Go's facts of it read
-        from the engine (engine_io_view.py). Pass 2 parsed no Go file, so the
+    def _walk_io_on_the_engine(self, files: Iterable[EngineIoFile]) -> None:
+        """The I/O group's walks over the files whose calls the Rust engine
+        walked: each caller it listed, in the file's tree, with what it says
+        of the caller (engine_io_view.py). Pass 2 parsed none of them, so the
         tree is read from disk here, and taken only from the bytes the
         engine's call pass read: a file read apart from those, one that
         cannot be read, and one whose tree holds no node for a caller the
@@ -15790,28 +15802,36 @@ class GraphUpdater:
         reads them again."""
         call_processor = self.factory.call_processor
         retry: list[str] = []
-        for file in found.files:
+        for file in files:
             if not file.callers:
                 continue
-            path = by_key.get(file.path)
-            root_node = None if path is None else self._go_tree(path, file.digest)
+            path = file.path
+            root_node = (
+                None
+                if path is None
+                else self._engine_tree(path, file.language, file.digest)
+            )
             if path is None or root_node is None:
-                retry.append(file.path)
+                retry.append(file.key)
                 continue
+            if self._message_plan:
+                call_processor.select_messages(self._message_plan, path)
             if call_processor.walk_engine_callers(
-                path, root_node, file.module_qn, file.callers
+                path, root_node, file.module_qn, file.language, file.callers
             ):
-                retry.append(file.path)
+                retry.append(file.key)
         self._mark_unreadable_for_retry(retry)
 
-    def _go_tree(self, path: Path, digest: str | None) -> Node | None:
-        """The tree of the Go file at `path` from disk, when its bytes are
-        those whose md5 is `digest`; None when they are not, or cannot be
-        read or parsed."""
+    def _engine_tree(
+        self, path: Path, language: cs.SupportedLanguage, digest: str | None
+    ) -> Node | None:
+        """The tree of the file at `path`, read as `language` from disk, when
+        its bytes are those the engine read, whose md5 is `digest`; None when
+        they are not, or cannot be read or parsed."""
         file_bytes = _read_bytes_or_none(path)
         if file_bytes is None or digest is None or _md5_hex(file_bytes) != digest:
             return None
-        return self._parse_tree(path, cs.SupportedLanguage.GO, file_bytes)
+        return self._parse_tree(path, language, file_bytes)
 
     def _parse_tree(
         self, path: Path, language: cs.SupportedLanguage, file_bytes: bytes

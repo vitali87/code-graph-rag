@@ -570,11 +570,18 @@ type RawJsTsCallee = tuple[
 # `Engine.js_ts_call_edges`: what a call writes, `JsTsCallEdges`' fields, an
 # edge as `JsTsCallEdge`'s.
 type RawJsTsCallEdges = tuple[list[tuple[str, str, str, PropertyDict]], list[str]]
-# `Engine.js_ts_file_edges`: what each file writes, `JsTsFileEdges`' fields,
-# and the rows that take all of them.
-type RawJsTsRunEdges = tuple[
-    list[tuple[list[GoCallRow], list[str]]], list[GoCallRow], JsTsFlowsHandle
+# One JS/TS caller as the I/O group's walks read it, as
+# `Engine.js_ts_file_edges` hands it back: `JsTsCaller`'s fields, its callees
+# as `((start byte, end byte), (label, qn) or None)`.
+type RawJsTsIoCaller = tuple[
+    str, int, int, str, str, list[tuple[tuple[int, int], tuple[str, str] | None]]
 ]
+# `Engine.js_ts_file_edges`: what each file writes, `JsTsFileEdges`' fields,
+# its callers raw; and with that of each file, the rows that take all of them.
+type RawJsTsFileEdges = tuple[
+    list[GoCallRow], list[str], list[RawJsTsIoCaller], str | None
+]
+type RawJsTsRunEdges = tuple[list[RawJsTsFileEdges], list[GoCallRow], JsTsFlowsHandle]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
 # resolution's `js_package` and `js_tsconfig` lines, and each manifest and
@@ -986,7 +993,8 @@ class Engine(Protocol):
     # What JS/TS files write of their calls and of what they refer to, by
     # their modules, in the order asked, and the rows that take all of them.
     # `strings` is what `go_calls` takes; `before` what the last call left of
-    # the files `modules` leaves out.
+    # the files `modules` leaves out. With `io`, each file lists its callers
+    # for the I/O group's walks.
     def js_ts_file_edges(
         self,
         linked: JsTsLinkedHandle,
@@ -998,6 +1006,7 @@ class Engine(Protocol):
         ]
         | None,
         before: JsTsFlowsHandle | None,
+        io: bool,
     ) -> RawJsTsRunEdges: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,

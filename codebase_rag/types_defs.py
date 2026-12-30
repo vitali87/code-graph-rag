@@ -1590,13 +1590,34 @@ class JsTsCallEdges(NamedTuple):
     unresolved: list[str]
 
 
+class JsTsCaller(NamedTuple):
+    """One JS/TS caller as the I/O group's walks read it from the Rust engine
+    (docs/reports/PHASE4_JSTS.md, section 6), where Python's call pass would
+    reach it: its node's kind and byte span in the file's tree, its qualified
+    name, its label (`Module` for the file itself), and what
+    `resolve_function_call` binds each call under it to, None for one that
+    reaches no definition, by the call's first byte and the one past its
+    last."""
+
+    kind: str
+    start_byte: int
+    end_byte: int
+    qualified_name: str
+    label: str
+    callees: Mapping[tuple[int, int], tuple[NodeType, str] | None]
+
+
 class JsTsFileEdges(NamedTuple):
     """What a JS/TS file writes of its calls and of what it refers to: its
     rows, in the order Python writes them, and the names it leaves
-    unresolved, for the file that defines one later."""
+    unresolved, for the file that defines one later; with the I/O group on,
+    its callers as that group's walks read them; and the md5 of the bytes
+    the engine read, None for a file it could not."""
 
     rows: list[GoCallRow]
     unresolved: list[str]
+    callers: Sequence[JsTsCaller] = ()
+    digest: str | None = None
 
 
 class JsTsRunEdges(NamedTuple):
