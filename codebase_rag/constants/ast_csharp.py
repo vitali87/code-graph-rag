@@ -1,5 +1,7 @@
 # C# tree-sitter node types and field names (tree-sitter-c-sharp).
 
+from .ast_nodes import TS_BINARY_EXPRESSION
+
 TS_CSHARP_COMPILATION_UNIT = "compilation_unit"
 
 # Namespace forms: a block `namespace N { ... }` holds its declarations in a
@@ -614,6 +616,35 @@ CSHARP_INTEGER_BASE_PREFIXES: dict[str, int] = {"0x": 16, "0b": 2}
 CSHARP_DECIMAL_BASE = 10
 # A unary minus or plus written on a literal (`-1`) folds into the constant.
 TS_CSHARP_PREFIX_UNARY_EXPRESSION = "prefix_unary_expression"
+# The receivers whose type is read off the expression itself.
+TS_CSHARP_DEFAULT_EXPRESSION = "default_expression"
+CSHARP_SELF_TYPED_RECEIVERS = frozenset(
+    {
+        *CSHARP_LITERAL_ARG_TYPES,
+        *TS_CSHARP_CAST_RECEIVERS,
+        TS_CSHARP_DEFAULT_EXPRESSION,
+        TS_CSHARP_INTEGER_LITERAL,
+        TS_CSHARP_REAL_LITERAL,
+        TS_CSHARP_OBJECT_CREATION_EXPRESSION,
+        TS_CSHARP_PREFIX_UNARY_EXPRESSION,
+        TS_BINARY_EXPRESSION,
+    }
+)
+# Those of a type no project declares, whatever they are written with.
+# `nameof(A.B)` is one too, but parses as a call.
+CSHARP_NAMEOF_OPERATOR = "nameof"
+CSHARP_FRAMEWORK_VALUES = frozenset(
+    {
+        "typeof_expression",
+        "sizeof_expression",
+        "array_creation_expression",
+        "implicit_array_creation_expression",
+        "anonymous_object_creation_expression",
+        "tuple_expression",
+        "null_literal",
+    }
+)
+TS_CSHARP_EXTENSION_DECLARATION = "extension_declaration"
 CSHARP_UNARY_MINUS = "-"
 # The modifier that makes a local a constant, whose value C#'s constant
 # conversions read: `const int k = 5`.

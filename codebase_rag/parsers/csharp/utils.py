@@ -962,6 +962,23 @@ def extension_receiver_type(method_node: Node) -> str | None:
     return annotate_type_ref(name) if name else None
 
 
+def extension_block_methods(root: Node) -> frozenset[str]:
+    """The names of the methods a file's C# 14 `extension(T t) { ... }`
+    blocks declare."""
+    names: set[str] = set()
+    pending = [(root, False)]
+    while pending:
+        node, in_block = pending.pop()
+        if node.type in cs.CSHARP_MEMBER_ONLY_TYPES:
+            name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+            if in_block and name:
+                names.add(name)
+            continue
+        in_block = in_block or node.type == cs.TS_CSHARP_EXTENSION_DECLARATION
+        pending.extend((child, in_block) for child in node.named_children)
+    return frozenset(names)
+
+
 def index_extension_method(
     store: dict[str, list[tuple[str, str, str, int]]],
     ingested_qn: str,
