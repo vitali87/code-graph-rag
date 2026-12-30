@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Iterable, Iterator, Mapping
 from functools import lru_cache
 from types import MappingProxyType
@@ -1330,6 +1331,10 @@ _VALUE_SCOPES = frozenset(
 # Statements whose embedded statement, not being part of a statement list,
 # is a scope of its own (§7.3): `if (c) M(o is string s);` binds `s` there.
 _EMBEDDING_STATEMENTS = frozenset({"if_statement", "lock_statement"})
+# Callables whose calls resolve with the enclosing method's type map.
+_INLINE_CALLABLES = frozenset(
+    {cs.TS_CSHARP_LAMBDA_EXPRESSION, cs.TS_CSHARP_ANONYMOUS_METHOD_EXPRESSION}
+)
 # The scans hold a few trees' nodes at most: one file is parsed at a time.
 _SCOPE_CACHE_SIZE = 64
 # Query clauses that declare a range variable of their own.
@@ -1347,6 +1352,52 @@ class _Binder(NamedTuple):
     node: Node
     start: int
     end: int
+
+
+class _NestedScopes(NamedTuple):
+    """One name's binders in a type member, in the order their scopes start.
+
+    Two scopes of a member are apart or one holds the other, so the scope
+    nearest a site is the last to start before it or one of those around that
+    one. Generated code gives thousands of lambdas in one method the same
+    parameter name, and asking each of them cost more than all else together.
+    """
+
+    binders: tuple[_Binder, ...]
+    starts: tuple[int, ...]
+    # The place of the nearest scope around each, or None.
+    around: tuple[int | None, ...]
+
+    @classmethod
+    def of(cls, found: Iterable[_Binder]) -> _NestedScopes:
+        # Of two binders with one scope the later found is the nearer, and a
+        # sort keeps their order.
+        binders = tuple(sorted(found, key=lambda b: (b.start, -b.end)))
+        around: list[int | None] = []
+        held_open: list[int] = []
+        for place, binder in enumerate(binders):
+            while held_open and binders[held_open[-1]].end < binder.end:
+                held_open.pop()
+            around.append(held_open[-1] if held_open else None)
+            held_open.append(place)
+        return cls(binders, tuple(b.start for b in binders), tuple(around))
+
+    def nearest(self, site: Node) -> Node | None:
+        last = bisect_right(self.starts, site.start_byte) - 1
+        place = last if last >= 0 else None
+        while place is not None:
+            if site.end_byte <= self.binders[place].end:
+                return self.binders[place].node
+            place = self.around[place]
+        return None
+
+
+class BlockLocal(NamedTuple):
+    """Where a block declares a local."""
+
+    statement: Node
+    declaration: Node
+    declarator: Node
 
 
 def _text(node: Node | None) -> str | None:
@@ -1384,7 +1435,6 @@ def _binds_as_name(node: Node, parent: Node) -> bool:
     return parent.type == cs.TS_CSHARP_QUERY_EXPRESSION
 
 
-@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
 def _member_binders(member: Node) -> Mapping[str, tuple[_Binder, ...]]:
     """Every value name bound inside one type member, nested types aside:
     each binder of it, with the bytes of the scope nearest that binder."""
@@ -1481,14 +1531,68 @@ def _query_span(binder: Node) -> tuple[int, int] | None:
     return start, end
 
 
-def _holds(start: int, end: int, site: Node) -> bool:
-    return start <= site.start_byte and site.end_byte <= end
+@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
+def _member_scopes(member: Node) -> Mapping[str, _NestedScopes]:
+    return MappingProxyType(
+        {
+            name: _NestedScopes.of(found)
+            for name, found in _member_binders(member).items()
+        }
+    )
+
+
+def held_by_type_map(binder: Node) -> bool:
+    """Whether a method's type map models `binder`: a declared local, or a
+    parameter of the method itself or of a local function, whose calls get
+    their own map. A lambda's parameters are not in the map its calls use."""
+    owner = binder.parent
+    if owner is not None and owner.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
+        return True
+    if owner is not None and owner.type == cs.TS_CSHARP_PARAMETER:
+        owner = owner.parent
+    return (
+        owner is not None
+        and owner.type == cs.TS_CSHARP_PARAMETER_LIST
+        and (owner.parent is None or owner.parent.type not in _INLINE_CALLABLES)
+    )
+
+
+@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
+def _names_bound_past_the_map(member: Node) -> tuple[str, ...]:
+    """The names a member binds somewhere that a type map does not model. The
+    others, most of a long method's, need no look at each of its calls."""
+    return tuple(
+        name
+        for name, scopes in _member_scopes(member).items()
+        if not all(held_by_type_map(binder.node) for binder in scopes.binders)
+    )
+
+
+@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
+def block_locals(block: Node) -> Mapping[str, BlockLocal]:
+    """The locals declared directly in `block`, by name. Of a name declared
+    twice, which is an error, the first."""
+    found: dict[str, BlockLocal] = {}
+    for statement in block.named_children:
+        for declaration in statement.named_children:
+            if declaration.type != cs.TS_CSHARP_VARIABLE_DECLARATION:
+                continue
+            for declarator in declaration.named_children:
+                if declarator.type != cs.TS_CSHARP_VARIABLE_DECLARATOR:
+                    continue
+                name = _text(declarator.child_by_field_name(cs.FIELD_NAME))
+                if name is not None:
+                    found.setdefault(
+                        name, BlockLocal(statement, declaration, declarator)
+                    )
+    return MappingProxyType(found)
 
 
 def _member_binder(member: Node, name: str, site: Node) -> Node | None:
     """The binder of `name` in `member` in scope at `site`, the one whose
     scope is nearest it."""
-    return _innermost(_member_binders(member).get(name, ()), site)
+    scopes = _member_scopes(member).get(name)
+    return scopes.nearest(site) if scopes is not None else None
 
 
 def _value_member(site: Node) -> Node | None:
@@ -1508,15 +1612,9 @@ def _value_member(site: Node) -> Node | None:
     return child
 
 
-def _innermost(found: tuple[_Binder, ...], site: Node) -> Node | None:
-    nearest: _Binder | None = None
-    for candidate in found:
-        if _holds(candidate.start, candidate.end, site) and (
-            nearest is None
-            or (nearest.start <= candidate.start and candidate.end <= nearest.end)
-        ):
-            nearest = candidate
-    return nearest.node if nearest is not None else None
+def _binders_at(site: Node, member: Node, names: Iterable[str]) -> dict[str, Node]:
+    found = ((name, _member_binder(member, name, site)) for name in names)
+    return {name: binder for name, binder in found if binder is not None}
 
 
 def value_binders_at(site: Node) -> dict[str, Node]:
@@ -1527,19 +1625,23 @@ def value_binders_at(site: Node) -> dict[str, Node]:
     member = _value_member(site)
     if member is None:
         return {}
-    binders = {
-        name: _innermost(found, site) for name, found in _member_binders(member).items()
-    }
-    return {name: binder for name, binder in binders.items() if binder is not None}
+    return _binders_at(site, member, _member_scopes(member))
+
+
+def binders_past_the_map_at(site: Node) -> dict[str, Node]:
+    """`value_binders_at`, without those a method's type map models."""
+    member = _value_member(site)
+    if member is None:
+        return {}
+    found = _binders_at(site, member, _names_bound_past_the_map(member))
+    return {name: node for name, node in found.items() if not held_by_type_map(node)}
 
 
 def value_binder_at(site: Node, name: str) -> Node | None:
     """The innermost binder of `name` in scope at `site`, as in
     `value_binders_at`."""
     member = _value_member(site)
-    if member is None:
-        return None
-    return _innermost(_member_binders(member).get(name, ()), site)
+    return _member_binder(member, name, site) if member is not None else None
 
 
 def _first_named_child(node: Node, node_type: str) -> Node | None:
