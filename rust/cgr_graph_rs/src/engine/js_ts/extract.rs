@@ -830,10 +830,13 @@ fn class_path<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Vec
 }
 
 /// `_resolve_method_name` for JS/TS: the field or declarator an arrow or
-/// function expression is the value of, else the `name` field's text.
+/// function expression is the value of, else the `name` field's text. A
+/// field the parser found no name for gives its value none.
 fn member_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
+    let is_written = |name: &String| !name.is_empty();
     named_expression_binding(node, source, ancestry)
-        .or_else(|| arrow_binding_name(node, source, ancestry))
+        .filter(is_written)
+        .or_else(|| arrow_binding_name(node, source, ancestry).filter(is_written))
         .or_else(|| {
             node.child_by_field_name(sx::FIELD_NAME)
                 .map(|name| text(name, source))
@@ -1250,6 +1253,9 @@ pub fn span(node: Node<'_>) -> Span {
 pub struct Location {
     pub kind: Kind,
     pub qualified_name: String,
+    /// Whether a pass named it: false for a function known by its position
+    /// alone (`is_named`).
+    pub is_named: bool,
 }
 
 /// `_generate_anonymous_function_name`: a function no pass names is known
@@ -1430,6 +1436,7 @@ impl<'t> File<'_, 't> {
             Location {
                 kind,
                 qualified_name: qualified_name.to_owned(),
+                is_named: true,
             },
         );
     }

@@ -513,6 +513,9 @@ EG_RUST_JS_TS_INDEX = "js_ts_index"
 # leave what they are asked of, which an extension from before phase 4's step
 # 7 lacks.
 EG_RUST_JS_TS_LOCAL_TYPES = "js_ts_local_types"
+# The getters and setters JS/TS callers run, which an extension from before the
+# second part of that step lacks.
+EG_RUST_JS_TS_ACCESSOR_USES = "js_ts_accessor_uses"
 EG_RUST_JS_TS_CALLS = "calls"
 # Its module resolution alone, which an extension from before phase 4's step
 # 5 lacks.

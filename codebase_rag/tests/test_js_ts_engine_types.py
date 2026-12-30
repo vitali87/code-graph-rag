@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import random
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -33,22 +33,28 @@ from tree_sitter import Node
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, index_engine, js_ts_engine
 from codebase_rag import exceptions as ex
-from codebase_rag.engine_frame import JsTsLinkedHandle, RawJsTsCaller
+from codebase_rag.engine_frame import RawJsTsCaller
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.ts_frontend.bindings import TsBindings
+from codebase_rag.tests.js_ts_calls_harness import (
+    PROJECT,
+    SELECTION,
+    Indexed,
+    Recorder,
+    damaged,
+    written_repo,
+)
 from codebase_rag.tests.js_ts_engine_corpus import written_snippets
 from codebase_rag.tests.js_ts_types_corpus import (
     TYPES_LIBRARY,
     generated_typed_sources,
 )
-from codebase_rag.types_defs import JsTsIndexParts, JsTsLocalTypes
+from codebase_rag.types_defs import JsTsLocalTypes
 from evals.cgr_graph import _StatefulIngestor
 
-_PROJECT = "demo"
-_SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
 _SHOWN = 10
 _SEEDS = (4101, 4102, 4103)
 _GENERATED = 90
@@ -69,7 +75,7 @@ class Corner(NamedTuple):
     reads: Mapping[str, Mapping[str, str | None]]
 
 
-_LID, _BOX = f"{_PROJECT}.a.Lid", f"{_PROJECT}.a.Box"
+_LID, _BOX = f"{PROJECT}.a.Lid", f"{PROJECT}.a.Box"
 _CLASSES = "class Lid { seal() {} }\nclass Box { lid() { return new Lid(); } }\n"
 _FACTORIES = """\
 export class Lid {}
@@ -86,12 +92,12 @@ export default class Shelf {}
 export function boxed(): Box { return new Box(); }
 export const lidded = () => new Lid();
 """
-_OF_LIB = f"{_PROJECT}.lib."
+_OF_LIB = f"{PROJECT}.lib."
 
 
 def _corner(source: str, reads: Mapping[str, str | None], name: str = "a.ts") -> Corner:
     """A corner of one file, its one function `f` reading the variables."""
-    return Corner({name: _CLASSES + source}, {f"{_PROJECT}.a.f": reads})
+    return Corner({name: _CLASSES + source}, {f"{PROJECT}.a.f": reads})
 
 
 CORNERS: dict[str, Corner] = {
@@ -103,8 +109,8 @@ CORNERS: dict[str, Corner] = {
         "  a.x(); b.x(); c.x(); g.x(); i.x();\n"
         "  for (const j of h) j.x();\n}\n",
         {
-            "a.x": f"{_PROJECT}.a.Opener",
-            "b.x": f"{_PROJECT}.a.Opener",
+            "a.x": f"{PROJECT}.a.Opener",
+            "b.x": f"{PROJECT}.a.Opener",
             "c.x": None,
             "g.x": _LID,
             "j.x": _BOX,
@@ -127,7 +133,7 @@ CORNERS: dict[str, Corner] = {
             ),
         },
         {
-            f"{_PROJECT}.a.f": {
+            f"{PROJECT}.a.f": {
                 "a.x": "boxed",
                 "b.x": "lidded",
                 "c.x": f"{_OF_LIB}Shelf",
@@ -160,11 +166,11 @@ CORNERS: dict[str, Corner] = {
             ),
         },
         {
-            f"{_PROJECT}.a.f": {
+            f"{PROJECT}.a.f": {
                 "a.x": f"{_OF_LIB}Box",
                 "b.x": f"{_OF_LIB}Shelf",
                 "c.x": f"{_OF_LIB}Box",
-                "d.x": f"{_PROJECT}.common.Tin",
+                "d.x": f"{PROJECT}.common.Tin",
                 "e.x": "made",
             }
         },
@@ -263,14 +269,14 @@ CORNERS: dict[str, Corner] = {
             )
         },
         {
-            f"{_PROJECT}.a.outer.inner": {
+            f"{PROJECT}.a.outer.inner": {
                 "a.x": _BOX,
                 "b.x": None,
                 "d.x": None,
                 "e.x": None,
                 "c.x": _LID,
             },
-            f"{_PROJECT}.a.outer.Tin.m": {"a.z": _BOX, "c.z": _LID},
+            f"{PROJECT}.a.outer.Tin.m": {"a.z": _BOX, "c.z": _LID},
         },
     ),
     "a_destructured_or_caught_name": _corner(
@@ -307,7 +313,7 @@ CORNERS: dict[str, Corner] = {
             ),
         },
         {
-            f"{_PROJECT}.foo.bar.f": {
+            f"{PROJECT}.foo.bar.f": {
                 "a.x": "baz",
             }
         },
@@ -329,8 +335,8 @@ CORNERS: dict[str, Corner] = {
             .encode(),
         },
         {
-            f"{_PROJECT}.bom.f": {"a.x": f"{_PROJECT}.bom.Box"},
-            f"{_PROJECT}.lines.f": {"a.x": f"{_PROJECT}.lines.Box"},
+            f"{PROJECT}.bom.f": {"a.x": f"{PROJECT}.bom.Box"},
+            f"{PROJECT}.lines.f": {"a.x": f"{PROJECT}.lines.Box"},
         },
     ),
     "a_component": Corner(
@@ -347,8 +353,8 @@ CORNERS: dict[str, Corner] = {
             ),
         },
         {
-            f"{_PROJECT}.Card.vue.f": {"a.lid": f"{_PROJECT}.Card.vue.Box"},
-            f"{_PROJECT}.Page.svelte.f": {"b.seal": f"{_PROJECT}.Page.svelte.Lid"},
+            f"{PROJECT}.Card.vue.f": {"a.lid": f"{PROJECT}.Card.vue.Box"},
+            f"{PROJECT}.Page.svelte.f": {"b.seal": f"{PROJECT}.Page.svelte.Lid"},
         },
     ),
     "an_import_of_no_file": Corner(
@@ -360,24 +366,22 @@ CORNERS: dict[str, Corner] = {
                 "  a.x(); b.x(); c.x();\n}\n"
             ),
         },
-        {f"{_PROJECT}.a.f": {"c.x": f"{_OF_LIB}Lid"}},
+        {f"{PROJECT}.a.f": {"c.x": f"{_OF_LIB}Lid"}},
     ),
 }
 
 
-class _Recorder:
-    """What `updater`'s call pass typed for each JS/TS caller, by module, and
-    each expression's class the TypeScript compiler gave it."""
+class _Recorder(Recorder):
+    """What a run's call pass typed for each JS/TS caller, by module."""
 
     def __init__(self, updater: GraphUpdater) -> None:
-        self.updater = updater
+        super().__init__(updater)
         self.callers: dict[str, list[tuple[RawJsTsCaller, str]]] = {}
         self.answers: dict[str, list[_Answer]] = {}
-        self.expression_types: dict[tuple[str, int, int], str] = {}
 
     def patch(self, patch: pytest.MonkeyPatch) -> None:
+        super().patch(patch)
         typed = CallProcessor._caller_local_types
-        expression_type = TsBindings.expression_type
 
         def recorded(
             processor: CallProcessor,
@@ -405,57 +409,15 @@ class _Recorder:
                 )
             return found
 
-        def checked(bindings: TsBindings, module: str, node: Node) -> str | None:
-            found = expression_type(bindings, module, node)
-            if found and (file := bindings._key(module)):
-                row, column = node.start_point
-                self.expression_types[file, row + 1, column] = found
-            return found
-
-        def linking[**P](
-            original: Callable[P, JsTsIndexParts],
-        ) -> Callable[P, JsTsIndexParts]:
-            def run(*args: P.args, **kwargs: P.kwargs) -> JsTsIndexParts:
-                kwargs["calls"] = True
-                return original(*args, **kwargs)
-
-            return run
-
         patch.setattr(CallProcessor, "_caller_local_types", recorded)
-        patch.setattr(TsBindings, "expression_type", checked)
-        patch.setattr(js_ts_engine, "js_ts_index", linking(js_ts_engine.js_ts_index))
 
 
-class Typed:
-    """A repository Python indexed, with what its call pass typed for each
-    JS/TS caller and what the engine's fold of the same files left for the
-    call pass."""
+class Typed(Indexed[_Recorder]):
+    """An indexed repository with the types of each JS/TS caller's
+    variables, Python's and the engine's."""
 
     def __init__(self, repo: Path, scratch: Path) -> None:
-        self.repo = repo
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-            parsers, queries = load_parsers()
-            if not cs.JS_TS_LANGUAGES <= set(parsers):
-                pytest.skip("the JS/TS parsers are not available")
-            updater = GraphUpdater(
-                ingestor=_StatefulIngestor(),
-                repo_path=repo,
-                parsers=parsers,
-                queries=queries,
-                project_name=_PROJECT,
-                skip_embeddings=True,
-                state_dir=scratch / "state",
-                index_engine=parse_index_engine(_SELECTION),
-            )
-            self.python = _Recorder(updater)
-            self.python.patch(patch)
-            updater.run(force=True)
-        parts = updater.js_ts_engine_index
-        assert parts is not None, "the preview did not fold the JS/TS files"
-        assert parts.linked is not None
-        self.linked: JsTsLinkedHandle = parts.linked
-        self.paths = {folded.module_qn: folded.file.path for folded in parts.files}
+        super().__init__(repo, scratch, _Recorder)
 
     def asked(self) -> dict[str, list[RawJsTsCaller]]:
         return {
@@ -477,13 +439,6 @@ class Typed:
             if qn == caller_qn
         )
         return self.python.answers[module_qn][at]
-
-    def source(self, caller_qn: str) -> bytes:
-        """The bytes of the file a caller is in."""
-        module_qn = max(
-            (qn for qn in self.paths if caller_qn.startswith(f"{qn}.")), key=len
-        )
-        return (self.repo / self.paths[module_qn]).read_bytes()
 
 
 class Size(NamedTuple):
@@ -518,14 +473,6 @@ def _assert_same(read: Typed) -> Size:
     return Size(callers, typed, spanned)
 
 
-def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
-    for rel, data in files.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
-    return root
-
-
 def _class_at(answer: _Answer, source: bytes, read: str) -> str | None:
     """The class of the variable of `variable.member` where `source` holds
     it: the innermost span's around it, else the caller's one type."""
@@ -541,29 +488,11 @@ def _class_at(answer: _Answer, source: bytes, read: str) -> str | None:
     return (min(held)[1] if held else types.get(name)) or None
 
 
-def _damaged(rng: random.Random, source: str) -> str:
-    """`source` with a few of its words lost, repeated, swapped or put in,
-    so its tree holds what the parser recovers."""
-    words = re.findall(r"\s+|\w+|.", source, re.DOTALL)
-    for _ in range(1 + rng.randrange(5)):
-        at, other = rng.randrange(len(words)), rng.randrange(len(words))
-        match rng.randrange(4):
-            case 0:
-                words[at] = ""
-            case 1:
-                words[at] += words[other]
-            case 2:
-                words[at], words[other] = words[other], words[at]
-            case _:
-                words[at] += rng.choice(("{", "}", "(", ")", "=>", "class ", "`"))
-    return "".join(words)
-
-
 class TestTheTypesArePythons:
     @pytest.mark.parametrize("corner", sorted(CORNERS))
     def test_on_each_corner(self, corner: str, tmp_path: Path) -> None:
         files, reads = CORNERS[corner]
-        read = Typed(_repo(tmp_path / "repo", files), tmp_path)
+        read = Typed(written_repo(tmp_path / "repo", files), tmp_path)
 
         found = {
             caller: {
@@ -583,7 +512,7 @@ class TestTheTypesArePythons:
             for index, (extension, text) in enumerate(written_snippets())
         }
 
-        size = _assert_same(Typed(_repo(tmp_path / "repo", files), tmp_path))
+        size = _assert_same(Typed(written_repo(tmp_path / "repo", files), tmp_path))
         # The corpus must not shrink unnoticed: it held 6,105 callers when this
         # was written, 627 of them with types and 39 with spans.
         assert size.callers > 5300
@@ -599,7 +528,7 @@ class TestTheTypesArePythons:
         }
 
         size = _assert_same(
-            Typed(_repo(tmp_path / "repo", TYPES_LIBRARY | files), tmp_path)
+            Typed(written_repo(tmp_path / "repo", TYPES_LIBRARY | files), tmp_path)
         )
         # 900 callers or more for each seed, 354 with types and 123 with spans.
         assert size.callers > 780
@@ -611,12 +540,12 @@ class TestTheTypesArePythons:
         sources = rng.sample(written_snippets(), _DAMAGED)
         sources += generated_typed_sources(rng, _DAMAGED // 4)
         files = {
-            f"d{index:04d}{extension}": _damaged(rng, text)
+            f"d{index:04d}{extension}": damaged(rng, text)
             for index, (extension, text) in enumerate(sources)
         }
 
         size = _assert_same(
-            Typed(_repo(tmp_path / "repo", TYPES_LIBRARY | files), tmp_path)
+            Typed(written_repo(tmp_path / "repo", TYPES_LIBRARY | files), tmp_path)
         )
         # 348 callers with types and 124 with spans.
         assert size.typed > 300
@@ -632,7 +561,7 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> Typed:
         f"g{index:04d}{extension}": text
         for index, (extension, text) in enumerate(sources)
     }
-    return Typed(_repo(root / "repo", TYPES_LIBRARY | files), root)
+    return Typed(written_repo(root / "repo", TYPES_LIBRARY | files), root)
 
 
 class TestTheEngineIsAsked:
@@ -659,19 +588,21 @@ class TestTheEngineIsAsked:
             generated.linked,
             {
                 module_qn: [(start, end + 1, kind), (start, end, "class"), callers[0]],
-                f"{_PROJECT}.gone": [callers[0]],
+                f"{PROJECT}.gone": [callers[0]],
             },
         )
 
         assert found[module_qn][:2] == [None, None]
         assert found[module_qn][2] is not None
-        assert found[f"{_PROJECT}.gone"] == [None]
+        assert found[f"{PROJECT}.gone"] == [None]
 
     def test_a_file_gone_since_the_fold_has_no_answer(self, tmp_path: Path) -> None:
-        read = Typed(_repo(tmp_path / "repo", {"a.js": "function f() {}\n"}), tmp_path)
+        read = Typed(
+            written_repo(tmp_path / "repo", {"a.js": "function f() {}\n"}), tmp_path
+        )
         (read.repo / "a.js").unlink()
 
-        assert set(read.engine()[f"{_PROJECT}.a"]) == {None}
+        assert set(read.engine()[f"{PROJECT}.a"]) == {None}
 
     def test_the_compilers_class_of_an_expression_comes_first(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -685,14 +616,14 @@ class TestTheEngineIsAsked:
         )
         monkeypatch.setattr(TsBindings, "_key", lambda _bindings, _module: "a.ts")
 
-        read = Typed(_repo(tmp_path / "repo", {"a.ts": source}), tmp_path)
+        read = Typed(written_repo(tmp_path / "repo", {"a.ts": source}), tmp_path)
 
         assert read.python.expression_types == {("a.ts", 4, 12): _LID}
-        assert read.of(f"{_PROJECT}.a.f")[0] == {"a": _LID}
+        assert read.of(f"{PROJECT}.a.f")[0] == {"a": _LID}
         assert _assert_same(read).typed
         read.python.expression_types.clear()
-        assert [found and found.types for found in read.engine()[f"{_PROJECT}.a"]] != [
-            types for types, _spans in read.python.answers[f"{_PROJECT}.a"]
+        assert [found and found.types for found in read.engine()[f"{PROJECT}.a"]] != [
+            types for types, _spans in read.python.answers[f"{PROJECT}.a"]
         ]
 
     def test_the_fold_leaves_nothing_for_the_calls_unasked(
@@ -724,13 +655,13 @@ class TestTheEngineIsAsked:
         parsers, queries = load_parsers()
         updater = GraphUpdater(
             ingestor=_StatefulIngestor(),
-            repo_path=_repo(tmp_path / "repo", {"a.js": "function f() {}\n"}),
+            repo_path=written_repo(tmp_path / "repo", {"a.js": "function f() {}\n"}),
             parsers=parsers,
             queries=queries,
-            project_name=_PROJECT,
+            project_name=PROJECT,
             skip_embeddings=True,
             state_dir=tmp_path / "state",
-            index_engine=parse_index_engine(_SELECTION),
+            index_engine=parse_index_engine(SELECTION),
         )
 
         updater.run(force=True)
@@ -756,7 +687,7 @@ class TestTheEngineIsAsked:
         with pytest.raises(ValueError, match="calls needs index"):
             js_ts_engine.js_ts_index(
                 generated.repo,
-                _PROJECT,
+                PROJECT,
                 [],
                 None,
                 None,

@@ -940,7 +940,17 @@ it is next to merge, in a commit of its own on top.
         `CallProcessor._caller_local_types` does. *Worked when:*
         `test_js_ts_engine_types.py` finds no difference, on 1, 2 and every
         thread.
-     2. *Getters read as members* (`_ingest_js_ts_getter_reads`).
+     2. *Getters read as members*: the accessors each member access of a
+        caller runs, by the class its receiver is of where it is read
+        (`_ingest_js_ts_getter_reads`). `js_ts_accessor_uses` answers them
+        from the same index and tables. *Worked when:*
+        `test_js_ts_engine_accessors.py` finds no difference, on 1, 2 and
+        every thread, and neither do 15 npm packages (57,762 callers, 3,410
+        accesses). It keeps what Python leaves out, for a change of its own
+        after the switch: a `static {}` block, what a `case` declares, what
+        a `case` or a `finally` holds after a write in the part before it, a
+        loop over an array parameter, and a static accessor behind an
+        instance one of its name two classes up.
      3. *The target of each call*, with the rest of the compiler's facts.
      4. *Functions as values, JSX, the callable flow and the two
         pre-passes*; then the preview takes its call rows from the engine,

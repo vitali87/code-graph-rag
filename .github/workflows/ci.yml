@@ -208,6 +208,10 @@ jobs:
       WINDOWS_SEARCH_CASE: codebase_rag/tests/test_mcp_read_traversal_diagnostics.py::TestFindFilesAndSearchText::test_find_files_and_search_text_respect_ignores_and_secrets
       WINDOWS_REGEX_CASE: codebase_rag/tests/test_mcp_read_traversal_diagnostics.py::TestDiagnosticsReviewEdgeCases::test_regex_worker_isolates_checkout_imports_and_supports_frozen_entry_point
       WINDOWS_FRAME_CASE: codebase_rag/tests/test_engine_merge.py::test_every_existing_hand_off_and_naming_test_agrees_with_the_frame
+      # A few Linux jobs lost a child process or an xdist worker to a segfault
+      # that left no trace. Python children inherit this and then print where
+      # they were. On Windows it would also report exceptions the code handles.
+      PYTHONFAULTHANDLER: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
     strategy:
       fail-fast: false
       matrix:
