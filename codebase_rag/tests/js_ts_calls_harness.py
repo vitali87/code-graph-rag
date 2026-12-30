@@ -15,28 +15,70 @@ from __future__ import annotations
 
 import random
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
 from codebase_rag import go_engine, js_ts_engine
-from codebase_rag.engine_frame import JsTsLinkedHandle
+from codebase_rag.engine_frame import JsTsFlowsHandle, JsTsLinkedHandle
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.string_call import load_string_call_specs
 from codebase_rag.parsers.ts_frontend.bindings import TsBindings
-from codebase_rag.types_defs import JsTsIndexParts
+from codebase_rag.types_defs import (
+    GoCallRow,
+    GoDefinitionLink,
+    GoDefinitionRow,
+    JsTsCompilerCalls,
+    JsTsFileEdges,
+    JsTsIndexParts,
+)
 from evals.cgr_graph import _StatefulIngestor
 
 PROJECT = "demo"
 # Every language of the family on Rust, and on Python.
 SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
 ON_PYTHON = SELECTION.replace("=rust", "=python")
+
+
+class JsTsRows(NamedTuple):
+    """A file's rows as a test writes them (`JsTsFileRows`)."""
+
+    path: str
+    nodes: Sequence[GoDefinitionRow]
+    updates: Sequence[GoDefinitionRow]
+    relationships: Sequence[GoDefinitionLink]
+    digest: str
+    pending: go_engine.GoPendingFacts | None = None
+
+
+class JsTsRunEdges(NamedTuple):
+    """What a run's JS/TS files write of their calls: each file's by its
+    module, all of them at once, with what takes them all (`JsTsFollowed`)."""
+
+    files: dict[str, JsTsFileEdges]
+    followed: list[GoCallRow]
+    flows: JsTsFlowsHandle
+
+
+def run_edges(
+    linked: JsTsLinkedHandle,
+    modules: Sequence[str],
+    compiler: JsTsCompilerCalls | None = None,
+    strings: go_engine.StringCallNames | None = None,
+) -> JsTsRunEdges:
+    """What the engine answers for whole files (`js_ts_file_edges`)."""
+    files: dict[str, JsTsFileEdges] = {}
+    followed = js_ts_engine.js_ts_file_edges(
+        linked, modules, files.__setitem__, compiler, strings
+    )
+    return JsTsRunEdges(files, *followed)
 
 
 # The rows the engine writes in place of Python's pass 2 and stage 6: each

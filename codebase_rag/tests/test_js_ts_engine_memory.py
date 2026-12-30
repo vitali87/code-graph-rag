@@ -5,7 +5,9 @@ the end of the run, they made a run on Rust take twice the memory of one on
 Python's engine (React's repository: 2.0 GB against 1.0 GB). So the run lets
 go of them once its own tables hold them, no fold hands over what only the
 comparisons with Python's run read, and the names the engine's rows repeat
-are one string each.
+are one string each. The rows of the definitions and of the calls are made
+Python's one file at a time: VS Code's, 17,000 files' at once, took more than
+13 GB.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ _FILES = {
         "  constructor(private side: number) {}\n"
         "  area(): number { return this.side * this.side; }\n"
         "}\n"
+        "export function unit(): Shape { return new Square(1); }\n"
     ),
     "main.js": (
         "import { Square } from './shapes';\n"
@@ -47,20 +50,31 @@ _FILES = {
 }
 
 
-def _held(kind: type[td.JsTsFoldedFile] | type[td.JsTsDefinitionRows]) -> list[str]:
-    """The files of this module's repository that a live object of the kind is
+def _folded() -> list[str]:
+    """The files of this module's repository that a live `JsTsFoldedFile` is
     about: other tests' runs may still hold theirs."""
     gc.collect()
     return sorted(
-        found.file.path if isinstance(found, td.JsTsFoldedFile) else found.path
+        found.file.path
         for found in gc.get_objects()
-        if isinstance(found, kind)
-        and (
-            found.module_qn
-            if isinstance(found, td.JsTsFoldedFile)
-            else str(found.nodes[0].qualified_name)
-        ).startswith(_PROJECT)
+        if isinstance(found, td.JsTsFoldedFile) and found.module_qn.startswith(_PROJECT)
     )
+
+
+def _rows_of() -> set[str]:
+    """The modules of this module's repository that a live row of a definition
+    or of a call is about."""
+    found: set[str] = set()
+    for held in gc.get_objects():
+        if isinstance(held, td.GoDefinitionRow):
+            found.add(held.qualified_name)
+        elif isinstance(held, td.JsTsFileEdges):
+            found.update(start for _label, start, *_ in held.rows)
+    return {
+        ".".join(name.split(".")[:2])
+        for name in found
+        if name.startswith(f"{_PROJECT}.")
+    }
 
 
 def _updater(repo: Path, state: Path) -> GraphUpdater:
@@ -81,41 +95,68 @@ class TestTheRunLetsGoOfWhatItsTablesHold:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = written_repo(tmp_path / "repo", _FILES)
-        held: list[tuple[list[str], list[str]]] = []
-        written: list[list[str]] = []
+        held: list[tuple[list[str], set[str]]] = []
         calls = GraphUpdater._run_js_ts_calls_on_the_engine
-        write = js_ts_engine.write_definition_rows
 
         def noting(
             updater: GraphUpdater,
             files: Iterable[tuple[Path, cs.SupportedLanguage]],
         ) -> bool:
-            held.append((_held(td.JsTsFoldedFile), _held(td.JsTsDefinitionRows)))
+            held.append((_folded(), _rows_of()))
             return calls(updater, files)
 
-        def writing(
-            found: Sequence[td.JsTsDefinitionRows],
-            file_props: Mapping[str, go_engine.GoFileProps],
-            sink: IngestorProtocol,
-        ) -> None:
-            written.append(_held(td.JsTsDefinitionRows))
-            write(found, file_props, sink)
-
         monkeypatch.setattr(GraphUpdater, "_run_js_ts_calls_on_the_engine", noting)
-        monkeypatch.setattr(js_ts_engine, "write_definition_rows", writing)
         updater = _updater(repo, tmp_path / "state")
 
         updater.run(force=True)
 
-        assert written
-        assert all(files[: len(_FILES)] == sorted(_FILES) for files in written)
         assert held
-        assert all(kept == ([], []) for kept in held), held
+        assert all(kept == ([], set()) for kept in held), held
         # What the call pass asks with is all that stays.
         assert updater.js_ts_engine_files is not None
         assert sorted(read.path for read in updater.js_ts_engine_files) == sorted(
             _FILES
         )
+
+    def test_one_file_after_another(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = written_repo(tmp_path / "repo", _FILES)
+        both = {f"{_PROJECT}.{Path(name).stem}" for name in _FILES}
+        written: dict[str, list[set[str]]] = {"definitions": [], "calls": []}
+        write_rows = js_ts_engine.write_definition_rows
+        write_calls = js_ts_engine.CallWriter.write
+
+        def rows(
+            found: Sequence[td.JsTsFileRows],
+            file_props: Mapping[str, go_engine.GoFileProps],
+            sink: IngestorProtocol,
+        ) -> None:
+            class Watching:
+                def ensure_node_batch(
+                    self, label: str, properties: td.PropertyDict
+                ) -> None:
+                    written["definitions"].append(_rows_of())
+                    sink.ensure_node_batch(label, properties)
+
+                ensure_relationship_batch = sink.ensure_relationship_batch
+
+            write_rows(found, file_props, Watching())
+
+        def calls(
+            writer: js_ts_engine.CallWriter, module_qn: str, edges: td.JsTsFileEdges
+        ) -> None:
+            written["calls"].append(_rows_of())
+            write_calls(writer, module_qn, edges)
+
+        monkeypatch.setattr(js_ts_engine, "write_definition_rows", rows)
+        monkeypatch.setattr(js_ts_engine.CallWriter, "write", calls)
+
+        _updater(repo, tmp_path / "state").run(force=True)
+
+        for kind, alive in written.items():
+            assert set().union(*alive) == both, kind
+            assert all(len(modules) <= 1 for modules in alive), (kind, alive)
 
 
 def _shared(rows: Iterable[td.GoDefinitionRow]) -> bool:

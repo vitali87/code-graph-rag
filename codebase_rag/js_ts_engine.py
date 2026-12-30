@@ -42,7 +42,7 @@ module extras' load-time CALLS, the nodes pass 2 writes twice written twice,
 and, when the run's capture groups ask for them, the Parameter, Field,
 EnumVariant and Constant nodes with what declares each. Each file's rows
 carry what its pass 2 queues for the passes after stage 6
-(`JsTsDefinitionRows.pending`): each function's and method's type facts with
+(`JsTsFileRows.pending`): each function's and method's type facts with
 the masked spans of its annotations, each parameter's and field's declared
 type, and its IMPORTS entries with their sites, each list in Python's order,
 which the run puts where its lists stood at the file's place
@@ -81,7 +81,7 @@ from collections.abc import (
     Sequence,
 )
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 
@@ -93,12 +93,12 @@ from .engine_frame import (
     JsTsFlowsHandle,
     JsTsLinkedHandle,
     JsTsReadHandle,
+    JsTsRowsHandle,
     ModuleClaim,
     RawGoDefinitionLink,
     RawGoDefinitionRow,
     RawJsTsCallEdges,
     RawJsTsCaller,
-    RawJsTsDefinitionRows,
     RawJsTsFileEdges,
     RawJsTsFolded,
     RawJsTsHeldName,
@@ -143,11 +143,12 @@ from .types_defs import (
     JsTsCompilerCalls,
     JsTsCompilerLinks,
     JsTsDefinitionFile,
-    JsTsDefinitionRows,
     JsTsExport,
     JsTsExtras,
     JsTsFileEdges,
+    JsTsFileRows,
     JsTsFoldedFile,
+    JsTsFollowed,
     JsTsImports,
     JsTsIndexOptions,
     JsTsIndexParts,
@@ -160,7 +161,6 @@ from .types_defs import (
     JsTsResolution,
     JsTsResolved,
     JsTsResolvedName,
-    JsTsRunEdges,
     JsTsSlotDefinition,
     JsTsSlotFile,
     NodeIdentifier,
@@ -396,7 +396,12 @@ def js_ts_index(
         parents={qn: list(found) for qn, found in parents},
         index_text=text or "",
         unreadable=tuple(unreadable),
-        rows=[_definition_rows(found, digests) for found in _emptied(rows or [])],
+        rows=[
+            _FileRows(rows, at, path, digests[path])
+            for at, path in enumerate(rows.paths())
+        ]
+        if rows is not None
+        else (),
         resolution_reads=tuple(reads),
         linked=held_linked[0] if held_linked else None,
     )
@@ -524,35 +529,39 @@ def js_ts_call_edges(
 def js_ts_file_edges(
     linked: JsTsLinkedHandle,
     modules: Sequence[str],
+    written: Callable[[str, JsTsFileEdges], None],
     compiler: JsTsCompilerCalls | None = None,
     strings: StringCallNames | None = None,
     before: JsTsFlowsHandle | None = None,
     io: bool = False,
-) -> JsTsRunEdges:
+) -> JsTsFollowed:
     """What each JS/TS file of `modules` writes of its calls and of what it
     refers to, as `CallProcessor.process_calls_in_file` writes it but for the
     edges other passes write from there; and what
     `CallProcessor.finalize_callable_param_flow` writes once all of them are
-    walked. A module that is no JS/TS file of the run writes nothing.
+    walked. `written` takes each module with its file's, in the order of
+    `modules`, while the engine reads the files after it: those of a large
+    repository take gigabytes together. What it raises ends the walk and is
+    raised here. A module that is no JS/TS file of the run writes nothing.
     `compiler` is as in `js_ts_call_edges`; `strings` are the dispatchers
     `.cgr.toml` declares (`string_call_names`). `before` is what the same
-    updater's last run left (`JsTsRunEdges.flows`) of the files `modules`
+    updater's last run left (`JsTsFollowed.flows`) of the files `modules`
     leaves out, one of which may hand on or return a function that one of
     `modules` calls. With `io`, each file lists its callers as the I/O group's
     walks read them (`JsTsCaller`)."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_JS_TS_FILE_EDGES):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
-    files, followed, flows = made.js_ts_file_edges(
-        linked, compiler or JsTsCompilerCalls(), modules, strings, before, io
-    )
-    return JsTsRunEdges(
-        {
-            module_qn: _file_edges(written)
-            for module_qn, written in zip(modules, files, strict=True)
-        },
-        followed,
-        flows,
+    return JsTsFollowed(
+        *made.js_ts_file_edges(
+            linked,
+            compiler or JsTsCompilerCalls(),
+            modules,
+            lambda module_qn, raw: written(module_qn, _file_edges(raw)),
+            strings,
+            before,
+            io,
+        )
     )
 
 
@@ -595,24 +604,33 @@ def js_ts_flow_scans(
     return made.js_ts_flow_scans(sources)
 
 
-def hand_back_calls(
-    found: JsTsRunEdges,
-    unresolved: MutableMapping[str, set[str]],
-    sink: IngestorProtocol,
-) -> None:
-    """Write the engine's call pass into a run, as Go's
-    (`go_engine.hand_back_calls`): each file's rows through `sink`, then those
-    that take every file, and the names each file's calls left unresolved
-    beside those the run recorded for its module."""
-    relationships = 0
-    for module_qn, edges in found.files.items():
-        relationships += write_call_rows(edges.rows, sink)
+class CallWriter:
+    """Writes the engine's call pass into a run, as Go's is
+    (`go_engine.hand_back_calls`): each file's rows through `sink` as the
+    engine hands them over, then those that take every file, and the names
+    each file's calls left unresolved beside those the run recorded for its
+    module in `unresolved`."""
+
+    def __init__(
+        self, unresolved: MutableMapping[str, set[str]], sink: IngestorProtocol
+    ) -> None:
+        self.unresolved = unresolved
+        self._sink = sink
+        self.files = 0
+        self._relationships = 0
+
+    def write(self, module_qn: str, edges: JsTsFileEdges) -> None:
+        # Before its rows: a file is begun even where the graph refuses them.
+        self.files += 1
+        self._relationships += write_call_rows(edges.rows, self._sink)
         if edges.unresolved:
-            unresolved.setdefault(module_qn, set()).update(edges.unresolved)
-    relationships += write_call_rows(found.followed, sink)
-    logger.debug(
-        f"The Rust engine wrote JS/TS's calls: {len(found.files)} files, {relationships} relationships"
-    )
+            self.unresolved.setdefault(module_qn, set()).update(edges.unresolved)
+
+    def finish(self, followed: JsTsFollowed) -> None:
+        self._relationships += write_call_rows(followed.rows, self._sink)
+        logger.debug(
+            f"The Rust engine wrote JS/TS's calls: {self.files} files, {self._relationships} relationships"
+        )
 
 
 def _call_edges(raw: RawJsTsCallEdges) -> JsTsCallEdges:
@@ -640,18 +658,30 @@ def _link(raw: RawGoDefinitionLink) -> GoDefinitionLink:
     )
 
 
-def _definition_rows(
-    raw: RawJsTsDefinitionRows, digests: Mapping[str, str]
-) -> JsTsDefinitionRows:
-    path, nodes, updates, links, pending = raw
-    return JsTsDefinitionRows(
-        path,
-        [_row(row) for row in nodes],
-        [_row(row) for row in updates],
-        [_link(link) for link in links],
-        digests[path],
-        _pending(pending),
-    )
+class _FileRows(NamedTuple):
+    """The rows of the file at `at` of those the engine holds, each list made
+    as it is asked for and kept by whoever asks alone."""
+
+    held: JsTsRowsHandle
+    at: int
+    path: str
+    digest: str
+
+    @property
+    def nodes(self) -> list[GoDefinitionRow]:
+        return [_row(row) for row in self.held.nodes(self.at)]
+
+    @property
+    def updates(self) -> list[GoDefinitionRow]:
+        return [_row(row) for row in self.held.updates(self.at)]
+
+    @property
+    def relationships(self) -> list[GoDefinitionLink]:
+        return [_link(link) for link in self.held.relationships(self.at)]
+
+    @property
+    def pending(self) -> GoPendingFacts:
+        return _pending(self.held.pending(self.at))
 
 
 def _pending(raw: RawJsTsPending) -> GoPendingFacts:
@@ -876,7 +906,7 @@ def _site_props(
     return props
 
 
-def constant_types(found: Sequence[JsTsDefinitionRows]) -> list[PendingConstantType]:
+def constant_types(found: Sequence[JsTsFileRows]) -> list[PendingConstantType]:
     """The declared types of the constants the engine's rows of `found`
     write, as `emit_constant_rows` queues them for the OF_TYPE pass: each
     typed constant with the module that defines it and the file's path."""
@@ -901,7 +931,7 @@ def constant_types(found: Sequence[JsTsDefinitionRows]) -> list[PendingConstantT
 
 
 def write_definition_rows(
-    found: Sequence[JsTsDefinitionRows],
+    found: Sequence[JsTsFileRows],
     file_props: Mapping[str, GoFileProps],
     sink: IngestorProtocol,
 ) -> None:
@@ -917,25 +947,26 @@ def write_definition_rows(
     already. The first error is raised once every row was tried, and the run
     that raises it commits no hash, so the next one writes them all again."""
     attempts = Attempts()
-    nodes = 0
+    nodes = relationships = 0
     for file in found:
         props = file_props.get(file.path, GoFileProps({}, {}))
         for row in file.nodes:
+            nodes += 1
             module = row.label == cs.NodeLabel.MODULE
             properties: PropertyDict = dict(row.properties)
             properties.update(props.module if module else props.definition)
             attempts.run(sink.ensure_node_batch, row.label, properties)
         for row in file.updates:
             attempts.run(sink.ensure_node_batch, row.label, dict(row.properties))
-        nodes += len(file.nodes)
     for file in found:
         for link in file.relationships:
+            relationships += 1
             attempts.run(write_link, sink, link)
     logger.debug(
         ls.JS_TS_ENGINE_DEFINITIONS_WRITTEN.format(
             files=len(found),
             nodes=nodes,
-            relationships=sum(len(file.relationships) for file in found),
+            relationships=relationships,
         )
     )
     attempts.raise_first()

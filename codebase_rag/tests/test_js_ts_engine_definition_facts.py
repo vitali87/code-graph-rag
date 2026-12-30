@@ -11,7 +11,7 @@ carries what its pass 2 queues for the passes after stage 6: each function's
 and method's type facts with the masked spans of its annotations, which the
 type pass turns into RETURNS and ACCEPTS edges, each parameter's and field's
 declared type, which the OF_TYPE pass resolves, and its IMPORTS entries with
-their sites, which the flush writes (`js_ts_engine.JsTsDefinitionRows`). The
+their sites, which the flush writes (`JsTsFileRows`). The
 run keeps each file's place in its lists as pass 2 comes to it, which parses
 no JS/TS file, and puts the engine's there (`go_engine.GoFactsGate`, the gate
 Go's go through, released once for both families).
@@ -54,7 +54,7 @@ from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.field_nodes import PendingFieldType
 from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.parameter_nodes import PendingParameterType
-from codebase_rag.tests.js_ts_calls_harness import SELECTION
+from codebase_rag.tests.js_ts_calls_harness import SELECTION, JsTsRows
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
     _assert_engines_agree,
@@ -66,7 +66,7 @@ from codebase_rag.types_defs import (
     GoDefinitionLink,
     GoDefinitionRow,
     GoFileProps,
-    JsTsDefinitionRows,
+    JsTsFileRows,
     PendingTypeFact,
     PropertyDict,
     PropertyValue,
@@ -246,7 +246,7 @@ class Written:
     """The engine's rows each run wrote, by the sink it wrote them to."""
 
     def __init__(self) -> None:
-        self.made: list[tuple[object, list[JsTsDefinitionRows]]] = []
+        self.made: list[tuple[object, list[JsTsFileRows]]] = []
 
     def last(self, updater: GraphUpdater | None) -> list[str]:
         """The files the last of `updater`'s runs wrote the engine's rows
@@ -262,7 +262,7 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
     real = js_ts_engine.write_definition_rows
 
     def recorded(
-        found: list[JsTsDefinitionRows],
+        found: list[JsTsFileRows],
         file_props: Mapping[str, GoFileProps],
         sink: object,
     ) -> None:
@@ -578,7 +578,7 @@ class TestTheWriter:
         function = (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "m.F")
         parameter = (cs.NodeLabel.PARAMETER, cs.KEY_QUALIFIED_NAME, "m.F.0")
         place: PropertyDict = {cs.KEY_INDEX: 0}
-        found = JsTsDefinitionRows(
+        found = JsTsRows(
             "f.js",
             [
                 GoDefinitionRow(cs.NodeLabel.MODULE, "m", {cs.KEY_QUALIFIED_NAME: "m"}),

@@ -1474,7 +1474,7 @@ class JsTsIndexParts(NamedTuple):
     the JS/TS definitions it finds, each class's parents and the project
     index hand-off's JS/TS sections as the engine writes them;
     the JS/TS files it could not read; the rows of each file the fold was
-    asked to build them for (`JsTsDefinitionRows`), in walk order; and each
+    asked to build them for (`JsTsFileRows`), in walk order; and each
     manifest and tsconfig its module resolution read, by its path from the
     root, with the md5 of the bytes read, None where it could not be
     read; and, when the fold was asked for it, what the run's calls are
@@ -1488,7 +1488,7 @@ class JsTsIndexParts(NamedTuple):
     parents: Mapping[str, Sequence[str]]
     index_text: str
     unreadable: tuple[str, ...]
-    rows: Sequence[JsTsDefinitionRows] = ()
+    rows: Sequence[JsTsFileRows] = ()
     resolution_reads: tuple[tuple[str, str | None], ...] = ()
     linked: JsTsLinkedHandle | None = None
 
@@ -1635,15 +1635,14 @@ class JsTsFileEdges(NamedTuple):
     digest: str | None = None
 
 
-class JsTsRunEdges(NamedTuple):
-    """What a run's JS/TS files write of their calls: each file's by its
-    module, and the rows that take all of them, from a function that calls
-    its parameter to what the parameter was given, and from the call of what
-    a factory returned to that; and what those rows take of each file walked
-    so far, which the updater's next run starts from."""
+class JsTsFollowed(NamedTuple):
+    """What takes the calls of every JS/TS file of a run: the rows from a
+    function that calls its parameter to what the parameter was given, and
+    from the call of what a factory returned to that; and what those rows
+    take of each file walked so far, which the updater's next run starts
+    from."""
 
-    files: dict[str, JsTsFileEdges]
-    followed: list[GoCallRow]
+    rows: list[GoCallRow]
     flows: JsTsFlowsHandle
 
 
@@ -1673,7 +1672,7 @@ class GoDefinitionRows(NamedTuple):
     digest: str | None = None
 
 
-class JsTsDefinitionRows(NamedTuple):
+class JsTsFileRows(Protocol):
     """A JS/TS file's rows as the Rust engine builds them (docs/reports/
     PHASE4_JSTS.md, section 3, "The rows"): its path from the root, its node
     rows as pass 2 first writes them, its members' (constants, parameters,
@@ -1684,14 +1683,26 @@ class JsTsDefinitionRows(NamedTuple):
     and CALLS and what declares each member, and the md5 of the bytes the
     engine read them from, as lowercase hex; and what its pass 2 queues for
     the passes after stage 6 (type facts, members' types, IMPORTS entries),
-    in Python's order, None where it was not read."""
+    in Python's order, None where it was not read. A list may be made anew
+    each time it is asked for: a repository's together take gigabytes."""
 
-    path: str
-    nodes: Sequence[GoDefinitionRow]
-    updates: Sequence[GoDefinitionRow]
-    relationships: Sequence[GoDefinitionLink]
-    digest: str
-    pending: GoPendingFacts | None = None
+    @property
+    def path(self) -> str: ...
+
+    @property
+    def nodes(self) -> Sequence[GoDefinitionRow]: ...
+
+    @property
+    def updates(self) -> Sequence[GoDefinitionRow]: ...
+
+    @property
+    def relationships(self) -> Sequence[GoDefinitionLink]: ...
+
+    @property
+    def digest(self) -> str: ...
+
+    @property
+    def pending(self) -> GoPendingFacts | None: ...
 
 
 class GoFileProps(NamedTuple):

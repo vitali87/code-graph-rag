@@ -118,6 +118,7 @@ from codebase_rag.tests.js_ts_calls_harness import (
     ON_PYTHON,
     SELECTION,
     FoldedBeside,
+    JsTsRows,
 )
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
@@ -128,7 +129,7 @@ from codebase_rag.types_defs import (
     JsTsClaim,
     JsTsClassParents,
     JsTsDefinitionFile,
-    JsTsDefinitionRows,
+    JsTsFileRows,
     JsTsImports,
     JsTsIndexParts,
     JsTsParentRef,
@@ -1769,7 +1770,7 @@ def _list_differences[T](
 
 
 def _engine_members(
-    rows: JsTsDefinitionRows,
+    rows: JsTsFileRows,
 ) -> tuple[dict[tuple[str, str], PropertyDict], list[_MemberEdge]]:
     """The engine's members of one file: each node, merged as the store
     merges a node written twice, without its file's paths, which the run
@@ -2099,9 +2100,21 @@ def _index_on(read: Read, threads: int) -> JsTsIndexParts:
 
 
 def _unlinked(parts: JsTsIndexParts) -> JsTsIndexParts:
-    """The fold without its handle for the call pass, which each fold makes
-    its own of."""
-    return parts._replace(linked=None)
+    """The fold without its handles, which each fold makes its own of: that
+    for the call pass, and that of its rows, each file's of which are made
+    here."""
+    rows = [
+        JsTsRows(
+            file.path,
+            file.nodes,
+            file.updates,
+            file.relationships,
+            file.digest,
+            file.pending,
+        )
+        for file in parts.rows
+    ]
+    return parts._replace(linked=None, rows=rows)
 
 
 class TestTheReadIsTheSameEverywhere:
