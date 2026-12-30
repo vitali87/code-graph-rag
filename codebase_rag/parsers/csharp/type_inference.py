@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -485,20 +485,55 @@ def _takes_any_value(parameter: str) -> bool:
     )
 
 
-def _type_parameter_bounds_at(node: Node) -> dict[str, tuple[str, ...]]:
-    # The type parameters in scope where `node` is written, those of every
-    # type, method and local function around it, the nearest of a name
-    # first, each with the types and kinds its `where` clauses write. They
-    # shadow a type of the same name in the file (Greptile review of PR
-    # 2814).
-    found: dict[str, tuple[str, ...]] = {}
-    current = node.parent
+class _ParametersInScope(NamedTuple):
+    """The type parameters in scope at a place, those of every type, method
+    and local function around it, the nearest of a name first, as its `Scope`
+    holds them. They shadow a type of the same name in the file (Greptile
+    review of PR 2814)."""
+
+    # The types and kinds each one's `where` clauses write.
+    bounds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    lifts: tuple[tuple[str, bool], ...] = ()
+    # Each one's `type_parameter_token`.
+    tokens: tuple[tuple[str, str], ...] = ()
+
+
+# A file's calls are read declaration by declaration, so few are enough, and a
+# node kept here keeps its file's whole tree.
+@lru_cache(maxsize=4)
+def _parameters_within(declaration: Node) -> _ParametersInScope:
+    # What is in scope everywhere in a declaration, so that a method's calls
+    # climb no further than the method.
+    bounds: dict[str, tuple[str, ...]] = {}
+    tokens: dict[str, str] = {}
+    current: Node | None = declaration
     while current is not None:
         if current.type in cs.CSHARP_GENERIC_DECLARATIONS:
-            for name, bounds in _declared_bounds(current).items():
-                found.setdefault(name, bounds)
+            where = _declared_at(current)
+            for name, written in _declared_bounds(current).items():
+                bounds.setdefault(name, written)
+                tokens.setdefault(name, type_parameter_token(name, where))
         current = current.parent
-    return found
+    return _ParametersInScope(
+        tuple(bounds.items()),
+        tuple(lifts_in_scope(declaration).items()),
+        tuple(tokens.items()),
+    )
+
+
+def _parameters_in_scope_at(node: Node) -> _ParametersInScope:
+    # `node` is an expression or a type's body, never itself a declaration,
+    # whose own type parameters would be in scope in part of it.
+    around = node.parent
+    while around is not None and around.type not in cs.CSHARP_GENERIC_DECLARATIONS:
+        around = around.parent
+    return _parameters_within(around) if around is not None else _ParametersInScope()
+
+
+def _type_parameter_bounds_at(node: Node) -> dict[str, tuple[str, ...]]:
+    # The type parameters in scope where `node` is written, each with the
+    # types and kinds its `where` clauses write.
+    return dict(_parameters_in_scope_at(node).bounds)
 
 
 def _declared_bounds(declaration: Node) -> dict[str, tuple[str, ...]]:
@@ -527,21 +562,6 @@ def _predefined_at(written: str, node: Node) -> str | None:
     if core in _type_parameters_at(node):
         return None
     return predefined_keyword(written)
-
-
-def _type_parameter_tokens_at(node: Node) -> dict[str, str]:
-    # The token (`type_parameter_token`) of each type parameter in scope
-    # where `node` is written: the nearest declaration's of a name, as
-    # `_type_parameter_bounds_at` finds it.
-    tokens: dict[str, str] = {}
-    current = node.parent
-    while current is not None:
-        if current.type in cs.CSHARP_GENERIC_DECLARATIONS:
-            where = _declared_at(current)
-            for name in _declared_bounds(current):
-                tokens.setdefault(name, type_parameter_token(name, where))
-        current = current.parent
-    return tokens
 
 
 def _own_type_tokens(node: Node) -> dict[str, str]:
@@ -7807,14 +7827,12 @@ class CSharpTypeInferenceEngine:
             in_scope |= self._type_parameters_in_scope(class_qn)
         # The declarations around the call add the `where` clauses, and a
         # local function's own type parameters.
-        bounds = _type_parameter_bounds_at(call.node)
+        found = _parameters_in_scope_at(call.node)
         return Scope(
             partial(self._resolve_in, call.module_qn),
-            in_scope | frozenset(bounds),
+            in_scope | {name for name, _ in found.bounds},
             self._is_reference,
-            tuple(bounds.items()),
-            tuple(lifts_in_scope(call.node).items()),
-            tuple(_type_parameter_tokens_at(call.node).items()),
+            *found,
         )
 
     def _scope_at(self, node: Node, module_qn: str) -> Scope:
@@ -7822,14 +7840,12 @@ class CSharpTypeInferenceEngine:
         # the type parameters around it in scope, which a type of the file
         # of the same name does not stand for, each spelled as its token, and
         # their `where` clauses.
-        bounds = _type_parameter_bounds_at(node)
+        found = _parameters_in_scope_at(node)
         return Scope(
             partial(self._resolve_in, module_qn),
-            frozenset(bounds),
+            frozenset(name for name, _ in found.bounds),
             self._is_reference,
-            tuple(bounds.items()),
-            tuple(lifts_in_scope(node).items()),
-            tuple(_type_parameter_tokens_at(node).items()),
+            *found,
         )
 
     def _resolve_in(self, module_qn: str, name: str, arity: int) -> str | None:

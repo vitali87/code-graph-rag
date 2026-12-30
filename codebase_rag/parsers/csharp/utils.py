@@ -27,6 +27,7 @@ def _normalize_type_name(text: str) -> str:
     return strip_angle_type_arguments(text).strip().rstrip(cs.CHAR_QUESTION_MARK)
 
 
+@lru_cache(maxsize=cs.CSHARP_TYPE_TEXT_CACHE_SIZE)
 def strip_generic_arguments(text: str) -> str:
     """A type path with every segment's generic arguments removed.
 
