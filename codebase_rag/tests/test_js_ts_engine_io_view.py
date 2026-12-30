@@ -14,16 +14,18 @@ from __future__ import annotations
 
 import json
 import random
-from collections.abc import Callable, Iterable, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Iterable, MutableMapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, graph_updater, js_ts_engine
+from codebase_rag import engine_frame, graph_updater
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.js_ts_engine import CallWriter
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.call_resolver import CallResolver
 from codebase_rag.parsers.engine_io_view import EngineIoFile
@@ -33,7 +35,7 @@ from codebase_rag.tests.test_go_engine_incremental import (
     _assert_engines_agree,
     _assert_fresh,
 )
-from codebase_rag.types_defs import JsTsCaller, JsTsFileEdges, JsTsRunEdges
+from codebase_rag.types_defs import JsTsCaller, JsTsFileEdges, JsTsFollowed
 
 _PYTHON = cs.IndexEngine.PYTHON.value
 _IO_RELATIONSHIPS = tuple(
@@ -335,13 +337,15 @@ class Asked:
     (`--engine-mode both`), and the JS/TS files Python's pass walked."""
 
     def __init__(self) -> None:
-        self.answered: list[tuple[dict[str, set[str]], JsTsRunEdges]] = []
+        self.answered: list[
+            tuple[MutableMapping[str, set[str]], dict[str, JsTsFileEdges]]
+        ] = []
         self.walked: list[tuple[CallProcessor, Path]] = []
 
     def files(self, run: Synced) -> dict[str, JsTsFileEdges]:
         """What the engine answered for each module of the last pass of `run`."""
         noted = _held(run).factory.import_processor.unresolved_references
-        passes = [found.files for into, found in self.answered if into is noted]
+        passes = [files for into, files in self.answered if into is noted]
         return passes[-1] if passes else {}
 
     def callers(self, run: Synced) -> dict[str, JsTsCaller]:
@@ -363,22 +367,24 @@ class Asked:
 @pytest.fixture
 def asked(monkeypatch: pytest.MonkeyPatch) -> Asked:
     made = Asked()
-    real_hand_back = js_ts_engine.hand_back_calls
+    real_write, real_finish = CallWriter.write, CallWriter.finish
+    walked: dict[CallWriter, dict[str, JsTsFileEdges]] = defaultdict(dict)
     real_walk = CallProcessor.process_calls_in_file
 
-    def handing_back(
-        found: JsTsRunEdges,
-        unresolved: dict[str, set[str]],
-        sink: js_ts_engine.IngestorProtocol,
-    ) -> None:
-        made.answered.append((unresolved, found))
-        real_hand_back(found, unresolved, sink)
+    def writing(self: CallWriter, module_qn: str, edges: JsTsFileEdges) -> None:
+        walked[self][module_qn] = edges
+        real_write(self, module_qn, edges)
+
+    def finishing(self: CallWriter, followed: JsTsFollowed) -> None:
+        made.answered.append((self.unresolved, walked.pop(self, {})))
+        real_finish(self, followed)
 
     def walking(self: CallProcessor, file_path: Path, *args, **kwargs) -> None:
         made.walked.append((self, file_path))
         real_walk(self, file_path, *args, **kwargs)
 
-    monkeypatch.setattr(js_ts_engine, "hand_back_calls", handing_back)
+    monkeypatch.setattr(CallWriter, "write", writing)
+    monkeypatch.setattr(CallWriter, "finish", finishing)
     monkeypatch.setattr(CallProcessor, "process_calls_in_file", walking)
     return made
 

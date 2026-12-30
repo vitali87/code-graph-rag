@@ -7,6 +7,7 @@
 //! every JS/TS source the tests write and on generated ones.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,8 +21,9 @@ use super::nodes::{preorder, CALLABLES};
 use super::reach::{guarded_regions, write_reach};
 use super::resolver::{Receiver, Resolved, Verdict};
 use super::view::{method_parts, Facts, Linked, ModuleTables};
+use super::walk::FileEdges;
 use super::{file::File, AccessorCaller, CallerNode, CallerTypes, CallsQuery, NameQuery};
-use crate::engine::go::calls::Property;
+use crate::engine::go::calls::{Property, Row};
 use crate::engine::go::extract::text;
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::facts::Groups;
@@ -1513,19 +1515,33 @@ fn many_calls_of_names_written_again_and_again_write_their_edges_in_time() {
 }
 
 impl Project {
+    /// What the walk of `proj.a` alone gives, and the rows after it.
+    fn file_edges(&self, io: bool) -> (FileEdges, Vec<Row>) {
+        let mut files = Vec::new();
+        let (rows, _) = Engine::new(1)
+            .unwrap()
+            .js_ts_file_edges(
+                &self.linked,
+                &Facts::default(),
+                &["proj.a".to_owned()],
+                &Flows::default(),
+                io,
+                |_, file| {
+                    files.push(file);
+                    Ok::<(), Infallible>(())
+                },
+            )
+            .unwrap();
+        (files.remove(0), rows)
+    }
+
     /// What the module `proj.a` writes: each caller with the ends of its
     /// edges, in the order the file writes them.
     fn file_rows(&self) -> Vec<String> {
-        let (mut files, ..) = Engine::new(1).unwrap().js_ts_file_edges(
-            &self.linked,
-            &Facts::default(),
-            &["proj.a".to_owned()],
-            &Flows::default(),
-            false,
-        );
+        let (file, _) = self.file_edges(false);
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let mut callers: Vec<(String, Vec<String>)> = Vec::new();
-        for row in files.remove(0).rows {
+        for row in file.rows {
             let start = short(&row.start.1);
             let end = format!("{}{}", mark(row.rel_type), short(&row.end.1));
             match callers.last_mut().filter(|(caller, _)| *caller == start) {
@@ -1544,16 +1560,10 @@ impl Project {
     /// The callers of `proj.a` as the I/O group's walks take them, each with
     /// the text of the calls listed for it and what they reach.
     fn io_callers(&self, source: &str) -> Vec<String> {
-        let (files, ..) = Engine::new(1).unwrap().js_ts_file_edges(
-            &self.linked,
-            &Facts::default(),
-            &["proj.a".to_owned()],
-            &Flows::default(),
-            true,
-        );
-        assert_eq!(files[0].digest, Some(md5_bytes(source.as_bytes())));
+        let (file, _) = self.file_edges(true);
+        assert_eq!(file.digest, Some(md5_bytes(source.as_bytes())));
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
-        let shown = files[0].io.iter().map(|caller| {
+        let shown = file.io.iter().map(|caller| {
             let calls = caller.callees.iter().map(|((start, end), callee)| {
                 let reached = callee.as_ref().map_or_else(
                     || "nothing".to_owned(),
@@ -1744,13 +1754,17 @@ impl Project {
     /// known. And what the next run starts from.
     fn followed(&self, modules: &[&str], before: &Flows) -> (Vec<String>, Flows) {
         let modules: Vec<String> = (modules.iter().map(|name| format!("proj.{name}"))).collect();
-        let (_, rows, flows) = Engine::new(1).unwrap().js_ts_file_edges(
-            &self.linked,
-            &Facts::default(),
-            &modules,
-            before,
-            false,
-        );
+        let (rows, flows) = Engine::new(1)
+            .unwrap()
+            .js_ts_file_edges(
+                &self.linked,
+                &Facts::default(),
+                &modules,
+                before,
+                false,
+                |_, _| Ok::<(), Infallible>(()),
+            )
+            .unwrap();
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let shown = rows.into_iter().map(|row| {
             let line = row.properties.iter().find_map(|(key, value)| match value {

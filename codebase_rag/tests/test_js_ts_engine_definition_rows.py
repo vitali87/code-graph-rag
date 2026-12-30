@@ -48,6 +48,7 @@ from codebase_rag.tests.js_ts_calls_harness import (
     MEMBER_LABELS,
     MEMBER_RELATIONSHIPS,
     SELECTION,
+    JsTsRows,
 )
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
@@ -69,7 +70,7 @@ from codebase_rag.types_defs import (
     GoDefinitionLink,
     GoDefinitionRow,
     GoFileProps,
-    JsTsDefinitionRows,
+    JsTsFileRows,
     PropertyDict,
     PropertyValue,
 )
@@ -222,9 +223,9 @@ class Written:
     its own."""
 
     def __init__(self) -> None:
-        self.made: list[tuple[IngestorProtocol, Sequence[JsTsDefinitionRows]]] = []
+        self.made: list[tuple[IngestorProtocol, Sequence[JsTsFileRows]]] = []
 
-    def of(self, updater: GraphUpdater) -> list[JsTsDefinitionRows]:
+    def of(self, updater: GraphUpdater) -> list[JsTsFileRows]:
         return [
             file for sink, found in self.made if sink is updater._sink for file in found
         ]
@@ -242,7 +243,7 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
     real = js_ts_engine.write_definition_rows
 
     def recorded(
-        found: Sequence[JsTsDefinitionRows],
+        found: Sequence[JsTsFileRows],
         file_props: Mapping[str, GoFileProps],
         sink: IngestorProtocol,
     ) -> None:
@@ -835,7 +836,7 @@ class TestTheWriter:
         inner = _Calls()
         module = (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, "m")
         child = (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "m.C")
-        found = JsTsDefinitionRows(
+        found = JsTsRows(
             "f.js",
             [
                 GoDefinitionRow(cs.NodeLabel.MODULE, "m", {cs.KEY_QUALIFIED_NAME: "m"}),
@@ -895,10 +896,10 @@ class TestTheWriter:
                     raise RuntimeError("store refused")
                 super().ensure_node_batch(label, properties)
 
-        def rows(name: str) -> JsTsDefinitionRows:
+        def rows(name: str) -> JsTsRows:
             module = (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, f"m.{name}")
             function = (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, f"m.{name}.F")
-            return JsTsDefinitionRows(
+            return JsTsRows(
                 f"{name}.js",
                 [
                     GoDefinitionRow(label, qn, {key: qn})

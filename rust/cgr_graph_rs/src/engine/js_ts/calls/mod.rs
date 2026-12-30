@@ -264,35 +264,42 @@ impl Engine {
     }
 
     /// What each file writes of its calls and of what it refers to, in the
-    /// order Python writes it; then the edges that take all of them, to the
-    /// functions handed on from one to another (`callable_flow`). Those take
-    /// what `before` holds of the run's other files too, as the walks of
-    /// earlier runs left it. Returns what the next run then starts from. With
-    /// `io`, each file lists its callers for the I/O group's walks (`io`).
-    pub fn js_ts_file_edges(
+    /// order Python writes it, given to `written` file by file while the next
+    /// ones are read: all of them would take gigabytes on a large repository.
+    /// Then the edges that take all of them, to the functions handed on from
+    /// one to another (`callable_flow`). Those take what `before` holds of the
+    /// run's other files too, as the walks of earlier runs left it. Returns
+    /// them and what the next run then starts from. With `io`, each file lists
+    /// its callers for the I/O group's walks (`io`). An error of `written`
+    /// ends the walk.
+    pub fn js_ts_file_edges<E>(
         &self,
         linked: &Linked,
         facts: &Facts,
         modules: &[String],
         before: &Flows,
         io: bool,
-    ) -> (Vec<FileEdges>, Vec<Row>, Flows) {
+        mut written: impl FnMut(&str, FileEdges) -> Result<(), E>,
+    ) -> Result<(Vec<Row>, Flows), E> {
         let members = linked.member_names();
         let view = View::new(linked, &members, facts);
-        let mut files = self.map_ordered(modules, |module_qn| whole_file(&view, module_qn, io));
-        let walked = modules
-            .iter()
-            .zip(&mut files)
-            .filter_map(|(module_qn, file)| {
-                let (_, path, _) = view.js_ts_file(module_qn)?;
-                Some((path.to_owned(), Arc::new(take(&mut file.flow))))
-            });
+        let mut walked = Vec::with_capacity(modules.len());
+        self.each_ordered(
+            modules,
+            |module_qn| whole_file(&view, module_qn, io),
+            |module_qn, mut file| {
+                if let Some((_, path, _)) = view.js_ts_file(module_qn) {
+                    walked.push((path.to_owned(), Arc::new(take(&mut file.flow))));
+                }
+                written(module_qn, file)
+            },
+        )?;
         let held: HashSet<&str> = (linked.index.modules.values())
             .map(|module| module.path.as_str())
             .collect();
         let flows = before.with(walked, |path| held.contains(path));
         let followed = finalize(&Walked::new(&view, &flows), &flows.files());
-        (files, followed, flows)
+        Ok((followed, flows))
     }
 }
 

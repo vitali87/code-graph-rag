@@ -62,6 +62,7 @@ use super::js_ts::calls::judge::Callee;
 use super::js_ts::calls::resolver::{Receiver, Resolved};
 use super::js_ts::calls::spans::SpanBinding;
 use super::js_ts::calls::view::{self as js_ts_view, CallPlace, ModuleTables, Place};
+use super::js_ts::calls::walk as js_ts_walk;
 use super::js_ts::calls::{
     AccessorCaller, CallerNode, CallerTypes, CallsQuery, NameQuery, Written,
 };
@@ -1018,10 +1019,10 @@ impl PyEngine {
     /// class's parents; the project index hand-off's JS/TS sections as
     /// text, the resolution's `js_package` and `js_tsconfig` lines among
     /// them; the JS/TS files that could not be
-    /// read; with `rows_paths`, each such file's rows as `(path, nodes,
-    /// updates, relationships, pending)`, the nodes and updates as
-    /// `go_definition_props` hands rows and the relationships as
-    /// `go_definition_rows` does, else None; and each manifest and tsconfig
+    /// read; with `rows_paths`, a `JsTsRows` of each such file's rows, the
+    /// nodes and updates as `go_definition_props` hands rows and the
+    /// relationships as `go_definition_rows` does, else None; and each
+    /// manifest and tsconfig
     /// resolution read, `(path from the root, md5 of the bytes read or
     /// None)`. `pending` is what the file's pass 2 queues for after stage
     /// 6, `(language, module qn, type facts, parameter types, field types,
@@ -1184,6 +1185,7 @@ impl PyEngine {
         });
         let modules = calls.then(|| ModuleTables::of(&files));
         let parts = js_ts_index_tuple(py, &index, files, text, unreadable, rows, resolver.reads())?;
+        give_back_freed();
         let Some(modules) = modules else {
             return Ok(parts);
         };
@@ -1390,10 +1392,12 @@ impl PyEngine {
 
     /// What each JS/TS file of `modules` writes of its calls and of what it
     /// refers to (`engine::js_ts::calls::walk`), as `js_ts_call_edges` is
-    /// told what the compiler says: `([(start label, start name, type, end
-    /// label, end name, [(property, value)])], [name])`, in the order Python
-    /// writes them, the names those a file may define later. A module that
-    /// is no JS/TS file of the run writes nothing. With them come the rows
+    /// told what the compiler says. `written` is called with each module and
+    /// `([(start label, start name, type, end label, end name, [(property,
+    /// value)])], [name])`, in the order of `modules` and of Python's writes,
+    /// the names those a file may define later, while the files after it are
+    /// read; what it raises ends the walk and is raised here. A module that
+    /// is no JS/TS file of the run writes nothing. Returned are the rows
     /// that take every file, to the functions one hands to another
     /// (`engine::callable_flow`). `strings` is what `go_calls` takes: the
     /// project's dispatchers, and the functions their strings can name.
@@ -1404,7 +1408,7 @@ impl PyEngine {
     /// byte, end byte, name, label, [((start byte, end byte) of a call,
     /// (label, name) or None)])]`; and always by the md5 of the bytes read,
     /// None for a file that could not be.
-    #[pyo3(signature = (linked, compiler, modules, strings=None, before=None, io=false))]
+    #[pyo3(signature = (linked, compiler, modules, written, strings=None, before=None, io=false))]
     #[allow(clippy::too_many_arguments)]
     fn js_ts_file_edges<'py>(
         &self,
@@ -1412,6 +1416,7 @@ impl PyEngine {
         linked: &PyJsTsLinked,
         compiler: RawCompilerCalls,
         modules: Vec<String>,
+        written: Py<PyAny>,
         strings: Option<RawStringCalls>,
         before: Option<&PyJsTsFlows>,
         io: bool,
@@ -1422,26 +1427,23 @@ impl PyEngine {
         };
         let nothing = Flows::default();
         let before = before.map_or(&nothing, |held| &held.flows);
-        let (files, followed, flows) = py.detach(|| {
-            self.engine
-                .js_ts_file_edges(&linked.linked, &facts, &modules, before, io)
-        });
-        let rows_of = |rows: &[calls::Row]| -> PyResult<Vec<CallRow<'py>>> {
-            rows.iter().map(|row| call_row(py, row)).collect()
-        };
-        let files = files
-            .into_iter()
-            .map(|file| {
-                let callers = file.io.iter().map(|caller| js_ts_io_caller(py, caller));
-                Ok((
-                    rows_of(&file.rows)?,
-                    file.unresolved,
-                    callers.collect::<PyResult<_>>()?,
-                    file.digest,
-                ))
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        Ok((files, rows_of(&followed)?, PyJsTsFlows { flows }))
+        let (followed, flows) = py.detach(|| {
+            self.engine.js_ts_file_edges(
+                &linked.linked,
+                &facts,
+                &modules,
+                before,
+                io,
+                |module_qn, file| {
+                    Python::attach(|py| {
+                        written.call1(py, (module_qn, js_ts_file_edges_tuple(py, file)?))?;
+                        Ok::<(), PyErr>(())
+                    })
+                },
+            )
+        })?;
+        give_back_freed();
+        Ok((call_rows(py, &followed)?, PyJsTsFlows { flows }))
     }
 
     /// Module resolution on the engine (`engine::js_ts::resolve`), the
@@ -2903,9 +2905,25 @@ type JsTsFileEdges<'py> = (
     Vec<Bound<'py, PyTuple>>,
     Option<String>,
 );
-/// What each file writes, the rows that take all of them, and what the next
-/// run's take.
-type JsTsRunEdges<'py> = (Vec<JsTsFileEdges<'py>>, Vec<CallRow<'py>>, PyJsTsFlows);
+/// The rows that take what every file writes, and what the next run's take.
+type JsTsRunEdges<'py> = (Vec<CallRow<'py>>, PyJsTsFlows);
+
+fn js_ts_file_edges_tuple(
+    py: Python<'_>,
+    file: js_ts_walk::FileEdges,
+) -> PyResult<JsTsFileEdges<'_>> {
+    let callers = file.io.iter().map(|caller| js_ts_io_caller(py, caller));
+    Ok((
+        call_rows(py, &file.rows)?,
+        file.unresolved,
+        callers.collect::<PyResult<_>>()?,
+        file.digest,
+    ))
+}
+
+fn call_rows<'py>(py: Python<'py>, rows: &[calls::Row]) -> PyResult<Vec<CallRow<'py>>> {
+    rows.iter().map(|row| call_row(py, row)).collect()
+}
 
 fn call_row<'py>(py: Python<'py>, row: &calls::Row) -> PyResult<CallRow<'py>> {
     let properties = row
@@ -3185,61 +3203,109 @@ type JsTsFactNames = (
     Vec<&'static str>,
 );
 
-/// One JS/TS file's rows as they cross to Python (see `js_ts_index`).
-type JsTsRowsTuple<'py> = (
-    String,
-    Vec<NodeRowTuple<'py>>,
-    Vec<NodeRowTuple<'py>>,
-    Vec<RelationshipTuple<'py>>,
-    Bound<'py, PyTuple>,
-);
-
 /// An IMPORTS entry as it crosses to Python (see `js_ts_index`).
 type JsTsImportTuple = (
     String,
     Option<((usize, usize, usize, usize), Option<String>, Option<String>)>,
 );
 
-fn js_ts_rows_tuple(py: Python<'_>, found: js_ts_rows::FileRows) -> PyResult<JsTsRowsTuple<'_>> {
-    let rows = |rows: &[NodeRow]| {
-        rows.iter()
-            .map(|row| node_row(py, row))
-            .collect::<PyResult<Vec<_>>>()
-    };
-    let pending = &found.pending;
-    let imports: Vec<JsTsImportTuple> = pending
-        .imports
-        .iter()
-        .map(|import| {
-            (
-                import.full_name.clone(),
-                import
-                    .site
-                    .as_ref()
-                    .map(|site| (site.site, site.alias.clone(), site.imported.clone())),
-            )
-        })
-        .collect();
-    let facts = (
-        found.language.as_str(),
-        found.module_qn.as_str(),
-        pending_facts(py, &pending.type_facts)?,
-        pending_types(&pending.parameter_types),
-        pending_types(&pending.field_types),
-        imports,
-    )
-        .into_pyobject(py)?;
-    Ok((
-        found.path.clone(),
-        rows(&found.nodes)?,
-        rows(&found.updates)?,
-        found
+/// The rows a fold built of a run's JS/TS files (see `js_ts_index`), held for
+/// the run to ask for file by file and list by list: as Python's objects all
+/// at once, those of a large repository take gigabytes.
+#[pyclass(frozen, name = "JsTsRows", module = "cgr_graph_rs")]
+pub struct PyJsTsRows {
+    files: Vec<js_ts_rows::FileRows>,
+}
+
+impl PyJsTsRows {
+    fn file(&self, at: usize) -> PyResult<&js_ts_rows::FileRows> {
+        self.files
+            .get(at)
+            .ok_or_else(|| PyIndexError::new_err(JS_TS_NO_SUCH_FILE))
+    }
+}
+
+impl Drop for PyJsTsRows {
+    fn drop(&mut self) {
+        self.files = Vec::new();
+        give_back_freed();
+    }
+}
+
+#[pymethods]
+impl PyJsTsRows {
+    /// Each file's path from the root, in walk order: the others ask for a
+    /// file by its place here.
+    fn paths(&self) -> Vec<&str> {
+        self.files.iter().map(|file| file.path.as_str()).collect()
+    }
+
+    fn nodes<'py>(&self, py: Python<'py>, at: usize) -> PyResult<Vec<NodeRowTuple<'py>>> {
+        node_rows(py, &self.file(at)?.nodes)
+    }
+
+    /// The nodes pass 2 writes again.
+    fn updates<'py>(&self, py: Python<'py>, at: usize) -> PyResult<Vec<NodeRowTuple<'py>>> {
+        node_rows(py, &self.file(at)?.updates)
+    }
+
+    fn relationships<'py>(
+        &self,
+        py: Python<'py>,
+        at: usize,
+    ) -> PyResult<Vec<RelationshipTuple<'py>>> {
+        self.file(at)?
             .relationships
-            .into_iter()
-            .map(|row| relationship_tuple(py, &row))
-            .collect::<PyResult<Vec<_>>>()?,
-        facts,
-    ))
+            .iter()
+            .map(|row| relationship_tuple(py, row))
+            .collect()
+    }
+
+    /// What the file's pass 2 queues for after stage 6: its language, its
+    /// module, the type facts of its functions and methods, the declared
+    /// types of its parameters and of its fields, and its IMPORTS entries.
+    fn pending<'py>(&self, py: Python<'py>, at: usize) -> PyResult<Bound<'py, PyTuple>> {
+        let file = self.file(at)?;
+        let pending = &file.pending;
+        let imports: Vec<JsTsImportTuple> = pending
+            .imports
+            .iter()
+            .map(|import| {
+                (
+                    import.full_name.clone(),
+                    import
+                        .site
+                        .as_ref()
+                        .map(|site| (site.site, site.alias.clone(), site.imported.clone())),
+                )
+            })
+            .collect();
+        (
+            file.language.as_str(),
+            file.module_qn.as_str(),
+            pending_facts(py, &pending.type_facts)?,
+            pending_types(&pending.parameter_types),
+            pending_types(&pending.field_types),
+            imports,
+        )
+            .into_pyobject(py)
+    }
+}
+
+fn node_rows<'py>(py: Python<'py>, rows: &[NodeRow]) -> PyResult<Vec<NodeRowTuple<'py>>> {
+    rows.iter().map(|row| node_row(py, row)).collect()
+}
+
+/// Give the system back what a step of the run has freed. glibc keeps it for
+/// its threads' next allocations, each thread's apart, and what the next step
+/// takes would come on top: of the 3.2 GB a run on 4,000 files took, 1.9 GB
+/// were freed ones.
+fn give_back_freed() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: takes no pointer, and any thread may call it at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 /// What the walks of a project's JS/TS files read of the functions one hands
@@ -3275,6 +3341,9 @@ impl PyJsTsRead {
         self.held.lock().ok()?.take()
     }
 }
+
+/// Raised for a place past the files a `JsTsRows` holds.
+const JS_TS_NO_SUCH_FILE: &str = "no JS/TS file has rows at that place";
 
 /// Raised for a fold given files read for another project or for other member
 /// groups.
@@ -3573,13 +3642,7 @@ fn js_ts_index_tuple<'py>(
     rows: Option<Vec<js_ts_rows::FileRows>>,
     reads: Vec<(String, Option<String>)>,
 ) -> PyResult<Bound<'py, PyTuple>> {
-    let rows = rows
-        .map(|rows| {
-            rows.into_iter()
-                .map(|found| js_ts_rows_tuple(py, found))
-                .collect::<PyResult<Vec<_>>>()
-        })
-        .transpose()?;
+    let rows = rows.map(|files| PyJsTsRows { files });
     let modules: Vec<(String, String, String)> = index
         .modules
         .iter()
@@ -4193,6 +4256,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyJsTsLinked>()?;
     m.add_class::<PyJsTsRead>()?;
     m.add_class::<PyJsTsFlows>()?;
+    m.add_class::<PyJsTsRows>()?;
     m.add_class::<PyGoRead>()?;
     m.add_class::<PyGoRows>()
 }

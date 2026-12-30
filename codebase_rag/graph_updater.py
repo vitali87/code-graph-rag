@@ -274,8 +274,9 @@ from .types_defs import (
     IndexEngineSelection,
     JsonValue,
     JsProjectIndex,
-    JsTsDefinitionRows,
     JsTsEngineRead,
+    JsTsFileEdges,
+    JsTsFileRows,
     JsTsIndexParts,
     JsTsMemberGroups,
     JsTsModuleTables,
@@ -2728,7 +2729,7 @@ class GraphUpdater:
         # the rows it built of those the run re-parsed, from stage 6 until
         # they are written (`_write_js_ts_definition_rows`).
         self.js_ts_engine_files: list[JsTsEngineRead] | None = None
-        self._js_ts_engine_rows: Sequence[JsTsDefinitionRows] = ()
+        self._js_ts_engine_rows: Sequence[JsTsFileRows] = ()
         # The same index, held for JS/TS's call pass, which the engine runs
         # where it holds one (`_run_js_ts_calls_on_the_engine`).
         self._js_ts_engine_calls: engine_frame.JsTsLinkedHandle | None = None
@@ -4697,7 +4698,8 @@ class GraphUpdater:
             raise
         self._js_ts_rows_files = []
         self._js_ts_engine_rows = ()
-        dp.pending_constant_types.extend(js_ts_engine.constant_types(rows))
+        if self._js_ts_member_groups().constants:
+            dp.pending_constant_types.extend(js_ts_engine.constant_types(rows))
         self._js_ts_facts = {
             file.path: go_engine.GoDefinitionFacts(
                 file.path, file.pending, go_engine.GoPendingFacts([], [], [], [])
@@ -15746,20 +15748,34 @@ class GraphUpdater:
         imports = self.factory.import_processor
         io = self._io_group_on()
         asked = [read for read in self.js_ts_engine_files if read.path in walked]
+        writer = js_ts_engine.CallWriter(imports.unresolved_references, self._sink)
+        # With what the I/O group's walks read of each file, which wait for
+        # the rows of all of them.
+        listed: dict[str, JsTsFileEdges] = {}
+
+        def written(module_qn: str, edges: JsTsFileEdges) -> None:
+            writer.write(module_qn, edges)
+            if io:
+                listed[module_qn] = edges._replace(rows=[])
+
         try:
-            found = js_ts_engine.js_ts_file_edges(
+            followed = js_ts_engine.js_ts_file_edges(
                 held,
                 [read.module_qn for read in asked],
+                written,
                 imports.ts_bindings.calls(),
                 self._string_calls(),
                 before,
                 io,
             )
         except (RuntimeError, ValueError) as error:
+            if writer.files:
+                # The graph refused a row: Python's pass would be refused too.
+                raise
             logger.warning(ls.JS_TS_ENGINE_CALLS_FAILED, error=error)
             return False
-        self._js_ts_flows = found.flows
-        js_ts_engine.hand_back_calls(found, imports.unresolved_references, self._sink)
+        self._js_ts_flows = followed.flows
+        writer.finish(followed)
         if io:
             self._walk_io_on_the_engine(
                 EngineIoFile(
@@ -15771,7 +15787,7 @@ class GraphUpdater:
                     digest=edges.digest,
                 )
                 for read in asked
-                if (edges := found.files.get(read.module_qn)) is not None
+                if (edges := listed.get(read.module_qn)) is not None
             )
         return True
 
