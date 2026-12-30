@@ -73,6 +73,21 @@ for _ in range(3):
 print("parsed")
 """
 
+# The grammar the extension compiles in, for the engine that will read Python:
+# parsed by the crate's own runtime and by py-tree-sitter, node for node.
+_PARSE_COMPILED = """
+import sys
+from tree_sitter import Parser
+from codebase_rag.crate_grammars import crate_grammar, crate_language
+from codebase_rag.parsers.native_trees import describe
+source = sys.stdin.buffer.read()
+grammar = crate_grammar("python")
+parser = Parser(crate_language("python"))
+for _ in range(3):
+    assert grammar.describe(source) == describe(parser.parse(source).root_node)
+print("parsed")
+"""
+
 
 def _nested(depth: int, innermost: str) -> str:
     # One space per level, so the nesting costs the scanner one saved indent
@@ -105,7 +120,7 @@ def _run(
         [sys.executable, "-X", "faulthandler", "-c", script, *args],
         input=stdin,
         capture_output=True,
-        env={**os.environ, "PYTHONPATH": _ROOT},
+        env={**os.environ, "PYTHONPATH": os.pathsep.join((_ROOT, *sys.path))},
         check=False,
         timeout=600,
     )
@@ -127,6 +142,14 @@ def test_deep_python_indexing_and_direct_parsing_survive(tmp_path: Path) -> None
     assert _calls(tmp_path, DEEP) == shallow
 
     result = _run(_PARSE, stdin=_nested(DEEP, 'print("deep")').encode())
+    assert result.returncode == 0, result.stderr.decode(errors="replace")[-3000:]
+    assert result.stdout.decode().split() == ["parsed"]
+
+
+# At the 511 levels of the first crash, and at the issue's depth.
+@pytest.mark.parametrize("depth", [510, DEEP])
+def test_the_compiled_grammar_parses_as_deep(depth: int) -> None:
+    result = _run(_PARSE_COMPILED, stdin=_nested(depth, 'print("deep")').encode())
     assert result.returncode == 0, result.stderr.decode(errors="replace")[-3000:]
     assert result.stdout.decode().split() == ["parsed"]
 

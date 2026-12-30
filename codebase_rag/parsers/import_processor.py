@@ -40,6 +40,7 @@ from ..types_defs import (
     LanguageQueries,
     LuaMemberAlias,
     PropertyDict,
+    PyModuleTables,
     ScalaAlias,
     ScalaBlockImports,
     ScalaImportBinding,
@@ -5928,6 +5929,28 @@ class ImportProcessor:
         order = tuple(sorted(mapping, key=lambda key: _site_start(sites.get(key))))
         if order != tuple(mapping):
             self.python_binding_order[module_qn] = order
+
+    def python_module_tables(
+        self, module_qn: str, overloads: frozenset[int]
+    ) -> PyModuleTables:
+        """What the hand-off reads of a Python module: its import parse's
+        tables, with the `overloads` pass 2 folded in it."""
+        mapping = self.import_mapping.get(module_qn, {})
+        sites = self._import_sites.get(module_qn, {})
+        return PyModuleTables(
+            exported=self.python_module_all.get(module_qn),
+            # Kept only where it is not the map's own order.
+            binding_order=self.python_binding_order.get(module_qn, tuple(mapping)),
+            rebinds=self.python_import_rebinds.get(module_qn, {}),
+            import_scopes={
+                name: cs.ImportScope(scope)
+                for name, site in sites.items()
+                if (scope := site.get(cs.KEY_IMPORT_SCOPE)) is not None
+            },
+            conditional=self.conditional_imports.get(module_qn, set()),
+            runtime=self.python_runtime_export_states.get(module_qn),
+            overloads=overloads,
+        )
 
     @property
     def python_star_rules(self) -> PythonStarRules:

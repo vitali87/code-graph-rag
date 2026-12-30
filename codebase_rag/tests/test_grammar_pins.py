@@ -1,9 +1,9 @@
 """The grammars compiled into cgr-graph-rs, held to the Python packages cgr pins.
 
-The crate compiles Go's, JavaScript's, TypeScript's and TSX's grammars and
-the patched C and C++ forks in (rust/cgr_graph_rs/src/grammars), and the
-parser loader hands py-tree-sitter
-the C and C++ ones on every install (codebase_rag/crate_grammars.py). So each
+The crate compiles Go's, JavaScript's, Python's, TypeScript's and TSX's
+grammars and the patched C and C++ forks in (rust/cgr_graph_rs/src/grammars),
+and the parser loader hands py-tree-sitter the C and C++ ones on every install
+(codebase_rag/crate_grammars.py). So each
 compiled grammar must be exactly the release or commit `uv.lock` holds for
 its Python package, and must be the same grammar, not just the same version
 (docs/reports/PHASE2_FRAME.md, section 11): these compare the pins in
@@ -26,6 +26,11 @@ runtime, not two (`TestCrateOnly`).
 TypeScript's Python package and crate each hold two grammars, TypeScript's
 and TSX's (docs/reports/PHASE4_JSTS.md, section 3), so the two languages
 share one pin and are compared apart, each through its own entry point.
+
+Python's grammar is compiled in with its scanner repaired (issue #3831,
+rust/cgr_graph_rs/src/grammars/bounded_scanner.rs). The repair changes no tree
+the package's own grammar can finish, so it is compared like the others;
+test_deep_python_indent_scanner.py parses what the package's cannot.
 """
 
 from __future__ import annotations
@@ -45,7 +50,7 @@ from packaging.requirements import Requirement
 from tree_sitter import Language, Node, Parser
 
 from codebase_rag import constants as cs
-from codebase_rag import crate_grammars, parser_loader
+from codebase_rag import crate_grammars, index_engine, parser_loader
 from codebase_rag.crate_grammars import (
     crate_grammar,
     crate_language,
@@ -83,6 +88,7 @@ COMPILED: dict[str, Compiled] = {
         "tree-sitter-javascript", "tree-sitter-javascript"
     ),
     cs.SupportedLanguage.LEAN: Compiled(None, "tree-sitter-lean4"),
+    cs.SupportedLanguage.PYTHON: Compiled("tree-sitter-python", "tree-sitter-python"),
     cs.SupportedLanguage.TS: Compiled(
         _TYPESCRIPT, _TYPESCRIPT, cs.LANG_ATTR_TYPESCRIPT
     ),
@@ -252,6 +258,38 @@ TSX_SOURCES = [
     b"const broken = <div><span></div>;\nconst x = <T>(y);\nfunction f(: Props) { return <a; }\n",
     b"",
 ]
+# Python reaches its external scanner through every line: indentation, a
+# comment between two levels, a line joined inside brackets or by a backslash,
+# and strings of every prefix and quote, f-strings inside f-strings included.
+PYTHON_SOURCES = [
+    b"from __future__ import annotations\n\nimport os, sys as system\n"
+    b"from . import sibling\nfrom ..pkg.mod import (a, b as c,)\nfrom x import *\n\n"
+    b"@decorated\n@app.route('/x', methods=['GET'])\n"
+    b"async def fetch(url: str, /, *args: int, timeout=1.5, **kw) -> dict[str, int]:\n"
+    b'    """Fetch it."""\n    async with session.get(url) as resp, other():\n'
+    b"        return await resp.json()\n\n"
+    b"class Box[T: Shape](Base[T], metaclass=Meta):\n    __slots__ = ('items',)\n"
+    b"    limit: ClassVar[int] = 3\n\n    @property\n    def size(self) -> int:\n"
+    b"        return len(self.items)\n\n    @overload\n    def get(self) -> T: ...\n\n"
+    b"type Pair[K, V] = tuple[K, V]\n",
+    b"def walk(tree, *, depth=0):\n    global count\n    for i, (k, v) in enumerate(tree):\n"
+    b"        if (n := len(v)) > 3 and not k or v is None:\n            continue\n"
+    b"        elif k in {1, 2, *extra}:\n            yield from walk(v)\n"
+    b"        else:\n            del v[0], k\n    else:\n        raise ValueError from None\n"
+    b"    # a comment one level out\n    while True:\n        try:\n            pass\n"
+    b"        except* (OSError, KeyError) as error:\n            break\n"
+    b"        finally:\n            assert x, 'm'\n    return [y for y in x if y] + [*a, *b]\n",
+    b"match command.split():\n    case ['go', direction] if direction in exits:\n        go()\n"
+    b"    case Point(x=0, y=0) | {'k': 1, **rest}:\n        pass\n"
+    b"    case [Color.RED, *_] as seen:\n        pass\n    case _:\n        ...\n"
+    b"handlers = {'a': lambda x, *y: x @ y, 'b': print}\nprint >>sys.stderr, 'old'\n",
+    "naïve = f\"{f'{a!r:>{width}}'} é {b=}\" rb'\\x00' u'ü'\n"
+    "text = '''one\n  two \"\"\" three\n'''\nlong = 1 + \\\n    2\n"
+    "call(\n  a,\n        b=1,\n    **c\n)\nn = 0xFF + 1_000 + 3j + 1e-3\n".encode(),
+    b"def crlf():\r\n    if True:\r\n\treturn 1\r\n    return 2\r\n\r\nclass A: x = 1; y = 2\r\n",
+    b"def broken(a, :\n    return a +\nclass (B:\n  x = = 3\nif x\n    pass\n      y = 'open\n",
+    b"",
+]
 # Sources for each compiled grammar that reach what tends to break when one
 # grammar is read by two runtimes: external scanners (C++ raw strings, Go's
 # automatic semicolons), error recovery, MISSING nodes, fields, aliases,
@@ -332,6 +370,7 @@ SOURCES: dict[str, list[bytes]] = {
         b"",
     ],
     cs.SupportedLanguage.JS: JAVASCRIPT_SOURCES,
+    cs.SupportedLanguage.PYTHON: PYTHON_SOURCES,
     cs.SupportedLanguage.TS: TYPESCRIPT_SOURCES,
     cs.SupportedLanguage.TSX: TSX_SOURCES,
 }
@@ -349,6 +388,12 @@ REPO_FILES: dict[str, list[str]] = {
         "evals/oracles/ts_oracle/ts_ast.js",
         "evals/flows_corpus/javascript/app.js",
         "fixtures/well_known_symbols/box.js",
+    ],
+    cs.SupportedLanguage.PYTHON: [
+        "codebase_rag/handoff.py",
+        "codebase_rag/constants/ast_python.py",
+        "codebase_rag/tests/test_grammar_pins.py",
+        "evals/flows_corpus/python/app.py",
     ],
     # TSX parses TypeScript written without `<T>x` assertions.
     cs.SupportedLanguage.TS: ["fixtures/well_known_symbols/iterables.ts"],
@@ -523,6 +568,15 @@ class TestPins:
             f"float away from the grammar compiled into cgr-graph-rs; {BUMP_GUIDE}"
         )
 
+    def test_the_base_install_pins_pythons_exactly(self) -> None:
+        # Python's grammar is a base dependency too, so an install without the
+        # extra must not float away from the compiled one either.
+        dist = _packaged(cs.SupportedLanguage.PYTHON).dist
+        base = _toml(REPO_ROOT / "pyproject.toml")["project"]["dependencies"]
+        found = [Requirement(r) for r in base if Requirement(r).name == dist]
+        specifiers = [(s.operator, s.version) for r in found for s in r.specifier]
+        assert specifiers == [("==", _uv_package(dist)["version"])], BUMP_GUIDE
+
     @pytest.mark.parametrize("name", PACKAGED)
     def test_the_installed_python_package_is_the_locked_one(self, name: str) -> None:
         dist = _packaged(name).dist
@@ -573,10 +627,12 @@ class TestFingerprints:
             name: grammar_fingerprint(_crate(name)).digest for name in COMPILED
         }
         assert len(set(fingerprints.values())) == len(COMPILED)
-        import tree_sitter_python
-
-        python = grammar_fingerprint(Language(tree_sitter_python.language()))
-        assert python.digest not in fingerprints.values()
+        try:
+            import tree_sitter_rust
+        except ImportError:
+            return
+        rust = grammar_fingerprint(Language(tree_sitter_rust.language()))
+        assert rust.digest not in fingerprints.values()
 
     def test_a_missing_name_is_marked_apart_from_an_empty_one(self) -> None:
         assert crate_grammars._name_bytes(None) != crate_grammars._name_bytes("")
@@ -797,6 +853,26 @@ class TestLoader:
         # engine and the edit tools parse as the Rust engine does.
         _, queries = parser_loader.load_parsers()
         assert queries[cs.SupportedLanguage(name)][cs.QUERY_LANGUAGE] == _crate(name)
+
+    @pytest.mark.usefixtures("no_engine_preview")
+    def test_python_stays_on_its_package_until_the_engine_reads_it(self) -> None:
+        python = cs.SupportedLanguage.PYTHON
+        _, queries = parser_loader.load_parsers()
+        language = queries[python][cs.QUERY_LANGUAGE]
+        # The package's, with its scanner repaired: neither the package's own
+        # nor the compiled one, whose scanner is repaired as well.
+        assert language != _crate(python)
+        assert language != _package_language(python)
+        assert grammar_fingerprint(language) == grammar_fingerprint(_crate(python))
+
+    def test_a_preview_of_python_takes_the_crates(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        python = cs.SupportedLanguage.PYTHON
+        monkeypatch.setattr(index_engine, "PREVIEW", frozenset({python}))
+        _, queries = parser_loader.load_parsers()
+        # Bounded where it is compiled in, so not a copy of a copy.
+        assert queries[python][cs.QUERY_LANGUAGE] == _crate(python)
 
     @pytest.mark.parametrize("name", sorted(cs.C_FAMILY_LANGUAGES))
     def test_a_commented_macro_keeps_the_function_after_it(self, name: str) -> None:

@@ -590,7 +590,8 @@ The pins change as AGENTS.md's "Bumping a compiled grammar" asks:
 
 - `tree-sitter-python = "=0.25.0"` moves from the crate's dev-dependencies
   to its dependencies, and joins the fuzz workspace;
-- `GRAMMARS` gains `python`, with the crate's `HIGHLIGHTS_QUERY`;
+- `GRAMMARS` gains `python`, with the crate's `HIGHLIGHTS_QUERY` and an entry
+  point that returns the bounded copy;
 - the Python pins become `tree-sitter-python==0.25.0`, in the base
   dependencies and in `treesitter-full`, which today ask for floors of
   0.25.0 and 0.23.6;
@@ -598,10 +599,10 @@ The pins change as AGENTS.md's "Bumping a compiled grammar" asks:
 
 The compiled grammar has the same scanner as the package's, so the engine
 parses with the bounded copy `bounded_scanner.rs` makes, as the parser
-loader does. From the step that reads Python (step 4), the loader hands
-py-tree-sitter the crate's grammar under the preview, as it does Go's and
-JS/TS's (`crate_grammars.engine_languages`), still through the bounded
-copy. The modifiers (`async`) and decorators are read with a highlights
+loader does. Each of the two has a copy of its own, since a scanner's
+`serialize` is not told which grammar it runs for. Under the preview the
+loader hands py-tree-sitter the crate's grammar, as it does Go's and JS/TS's
+(`crate_grammars.engine_languages`), which is the bounded copy already. The modifiers (`async`) and decorators are read with a highlights
 query: the grammar's `HIGHLIGHTS_QUERY` and the repository's
 `queries/highlights/python.scm`. For a language the engine indexes, the
 first part already comes from the crate's copy (`_highlights_source`), so
@@ -1046,15 +1047,24 @@ Phase 5 removes this view with the I/O group's move.
   incremental comparison, after an edit.
 - **`index.txt` format version 4** adds Python's sections. Python writes
   them from its tables and Rust from its index:
-  - `py_all` (module, the names its `__all__` lists, or `computed`);
-  - `py_star` (module, its star sources in binding order);
-  - `py_binding_order` (module, names);
+  - `py_all` (module, the names its `__all__` lists). `__all__ = []` gets an
+    empty list, since it exports nothing. A computed `__all__` gets no line,
+    as a module without one: both export every public name;
+  - `py_binding_order` (module, the names it imports in the order it binds
+    them last, a star import as `*<module>`). The star sources are read off
+    it, so they need no section of their own;
   - `py_rebind` (module, name, targets);
   - `py_import_scope` (module, name, `function` or `type_checking`);
   - `py_conditional` (module, names);
-  - `py_overload` (the stubs folded, by span);
+  - `py_runtime` (module, what its namespace holds once it has run, for each
+    way through its branches). The table came after this plan
+    (`python_runtime_exports.py`), and what a star import or a re-export
+    hands on is read from it;
+  - `py_overload` (module, the start bytes of the stubs folded);
   - `py_class_alias` (class, alias, members);
-  - `py_source_root` (name, folder);
+  - `py_non_method` (class, the members its body binds to what is no method),
+    which decides whether a call reaches a base's method;
+  - `py_source_root` (name, the folders asked for it, in order);
   - `py_stub` (stub, the implementation it yields to).
 - **The `rust` cells** (Windows and macOS, 3.13) run Python on Rust with
   every check strict. That exercises case-insensitive file systems (an

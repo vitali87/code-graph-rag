@@ -144,7 +144,7 @@ class TestTheGoSections:
         # methods sit under their type, declared in the other file, with
         # their own file and the package both files share; a parameter list
         # gives one type per parameter, the results one per result.
-        assert lines[0] == "# cgr handoff index.txt 3"
+        assert lines[0] == "# cgr handoff index.txt 4"
         assert _go_lines(lines) == [
             'go_method\tdemo.store.item.Item.Name\t{"file":"store/methods.go",'
             '"package":"store:store","params":[],"results":["string"]}',
@@ -252,7 +252,7 @@ class TestTheGoSections:
     ) -> None:
         lines = _index(LANGUAGE_FIXTURES[language], tmp_path)
 
-        assert lines[0] == "# cgr handoff index.txt 3"
+        assert lines[0] == "# cgr handoff index.txt 4"
         assert _go_lines(lines) == []
 
 
