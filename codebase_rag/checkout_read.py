@@ -144,6 +144,23 @@ def _relative_parts(root: Path, real_root: Path, path: Path | str) -> tuple[str,
         )
     candidate = Path(raw_str)
     if not candidate.is_absolute():
+        if not root.is_absolute() and root.parts:
+            parts = _strip_prefix_parts(candidate, (root,))
+            if parts is not None:
+                return parts
+            if sys.platform == "win32":
+                norm_cand = PureWindowsPath(os.path.normpath(raw_str))
+                norm_root = PureWindowsPath(os.path.normpath(str(root)))
+                if (
+                    norm_root.parts
+                    and norm_root.parts != (".",)
+                    and len(norm_cand.parts) >= len(norm_root.parts)
+                    and all(
+                        a.casefold() == b.casefold()
+                        for a, b in zip(norm_cand.parts, norm_root.parts, strict=False)
+                    )
+                ):
+                    return norm_cand.parts[len(norm_root.parts) :]
         return candidate.parts
     abs_root = Path(os.path.abspath(root))
     parts = _strip_prefix_parts(candidate, (root, abs_root, real_root))
@@ -660,7 +677,7 @@ def open_checkout_file(
             allow_in_root_symlinks=allow_in_root_symlinks,
             max_bytes=max_bytes,
         )
-    with os.fdopen(fd, "rb") as handle:
+    with open(fd, "rb") as handle:
         yield handle, fst
 
 

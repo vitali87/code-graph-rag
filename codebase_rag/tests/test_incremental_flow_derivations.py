@@ -1033,14 +1033,20 @@ def test_unreadable_flow_receiver_aborts_before_deletion_and_recovers(
     cache = state_file(root, cs.HASH_CACHE_FILENAME)
     hashes = cache.read_bytes()
     registry_path = (root / "registry.py").resolve()
-    real_read_bytes = Path.read_bytes
+    import codebase_rag.graph_updater as gu
 
-    def fail_on_registry(self: Path) -> bytes:
-        if self.resolve() == registry_path:
+    real_read_bytes = gu.read_checkout_bytes
+
+    def fail_on_registry(
+        read_root: Path, path: Path | str, *args: object, **kwargs: object
+    ) -> bytes:
+        candidate = Path(path)
+        full = candidate if candidate.is_absolute() else read_root / candidate
+        if full.resolve() == registry_path:
             raise PermissionError("receiver temporarily unreadable")
-        return real_read_bytes(self)
+        return real_read_bytes(read_root, path, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(Path, "read_bytes", fail_on_registry)
+    monkeypatch.setattr(gu, "read_checkout_bytes", fail_on_registry)
     synced = _updater(store, root)
     if mode == "new":
         with pytest.raises(PermissionError, match="receiver temporarily unreadable"):

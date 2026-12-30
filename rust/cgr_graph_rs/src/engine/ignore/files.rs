@@ -91,9 +91,7 @@ fn read_bounded_ignore_bytes(root: &Path, path: &Path) -> Option<Result<Vec<u8>,
     match read_checkout_bounded(root, path, false, MAX_IGNORE_FILE_BYTES) {
         Ok(bytes) => Some(Ok(bytes)),
         Err(
-            CheckoutReadError::NotFound
-            | CheckoutReadError::Rejected
-            | CheckoutReadError::TooLarge,
+            CheckoutReadError::NotFound | CheckoutReadError::Rejected | CheckoutReadError::TooLarge,
         ) => None,
         Err(CheckoutReadError::Io(_)) => Some(Err(())),
     }

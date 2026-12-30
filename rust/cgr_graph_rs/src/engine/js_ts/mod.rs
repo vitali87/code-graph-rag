@@ -96,8 +96,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tree_sitter::{Language, Parser, Tree};
 
-use super::go::props::NodeRow;
 use super::checkout_read::{open_checkout_file, read_checkout_head};
+use super::go::props::NodeRow;
 use super::go::{joined, wide_source};
 use super::ignore::PatternError;
 use super::merge::{FileSummary, NamingInputs, ProjectIndex};

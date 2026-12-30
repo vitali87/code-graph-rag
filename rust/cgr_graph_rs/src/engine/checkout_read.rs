@@ -90,9 +90,45 @@ pub(crate) fn read_checkout_bounded(
 /// Relative components of `path` beneath `root`, without resolving any links
 /// below `root`.
 fn relative_parts(root: &Path, real_root: &Path, path: &Path) -> Option<Vec<std::ffi::OsString>> {
-    let rel = if !path.is_absolute() {
-        path
-    } else if let Ok(stripped) = path.strip_prefix(root) {
+    let to_parts = |p: &Path| -> Option<Vec<std::ffi::OsString>> {
+        let mut parts = Vec::new();
+        for component in p.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => parts.push(std::ffi::OsString::from("..")),
+                Component::Normal(part) => parts.push(part.to_os_string()),
+                Component::RootDir | Component::Prefix(_) => return None,
+            }
+        }
+        Some(parts)
+    };
+
+    if !path.is_absolute() {
+        let parts = to_parts(path)?;
+        if !root.is_absolute() {
+            if let Some(root_parts) = to_parts(root) {
+                if !root_parts.is_empty() && parts.len() >= root_parts.len() {
+                    let prefix_matches = parts.iter().zip(root_parts.iter()).all(|(a, b)| {
+                        #[cfg(windows)]
+                        {
+                            a.to_string_lossy()
+                                .eq_ignore_ascii_case(&b.to_string_lossy())
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            a == b
+                        }
+                    });
+                    if prefix_matches {
+                        return Some(parts[root_parts.len()..].to_vec());
+                    }
+                }
+            }
+        }
+        return Some(parts);
+    }
+
+    let rel = if let Ok(stripped) = path.strip_prefix(root) {
         stripped
     } else if let Ok(stripped) = path.strip_prefix(real_root) {
         stripped
@@ -101,16 +137,7 @@ fn relative_parts(root: &Path, real_root: &Path, path: &Path) -> Option<Vec<std:
     } else {
         return None;
     };
-    let mut parts = Vec::new();
-    for component in rel.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => parts.push(std::ffi::OsString::from("..")),
-            Component::Normal(part) => parts.push(part.to_os_string()),
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    Some(parts)
+    to_parts(rel)
 }
 
 #[cfg(unix)]
@@ -172,7 +199,9 @@ fn open_platform(
                 )
             };
             if n < 0 {
-                return Err(io::Error::last_os_error().raw_os_error().unwrap_or(libc::EINVAL));
+                return Err(io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or(libc::EINVAL));
             }
             let n = n as usize;
             if n < buf.len() {
@@ -245,7 +274,9 @@ fn open_platform(
             let file = unsafe { File::from_raw_fd(fd as RawFd) };
             return Some(validate_regular(file));
         }
-        let err = io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+        let err = io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO);
         if err == libc::ENOSYS || err == libc::EPERM || err == libc::EINVAL {
             SUPPORTED.store(2, Ordering::Relaxed);
             return None;
@@ -267,8 +298,7 @@ fn open_platform(
         }
     })?;
     let abs_root = std::path::absolute(root).ok();
-    let rel_parts =
-        relative_parts(root, &real_root, path).ok_or(CheckoutReadError::Rejected)?;
+    let rel_parts = relative_parts(root, &real_root, path).ok_or(CheckoutReadError::Rejected)?;
     if rel_parts.is_empty() {
         return Err(CheckoutReadError::Rejected);
     }
@@ -281,7 +311,9 @@ fn open_platform(
         )
     };
     if root_fd < 0 {
-        let err = io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+        let err = io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO);
         return Err(map_errno(err));
     }
 
@@ -385,7 +417,9 @@ fn open_platform(
                 dir_fds.push(OwnedFd(child));
                 continue;
             }
-            let err = io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+            let err = io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EIO);
             if !is_symlink_errno(err) && err != libc::ENOTDIR {
                 return Err(map_errno(err));
             }
@@ -421,7 +455,9 @@ fn open_platform(
             let file = unsafe { File::from_raw_fd(leaf) };
             return validate_regular(file);
         }
-        let err = io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+        let err = io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO);
         if !is_symlink_errno(err) {
             return Err(map_errno(err));
         }
@@ -504,8 +540,7 @@ fn open_platform(
             CheckoutReadError::Io(err)
         }
     })?;
-    let rel_parts =
-        relative_parts(root, &real_root, path).ok_or(CheckoutReadError::Rejected)?;
+    let rel_parts = relative_parts(root, &real_root, path).ok_or(CheckoutReadError::Rejected)?;
     let stack = normalize_lex(rel_parts).ok_or(CheckoutReadError::Rejected)?;
 
     let root_file = OpenOptions::new()
@@ -565,7 +600,12 @@ fn open_platform(
         for part in &stack {
             expected.push(part);
         }
-        if file_cf != expected.to_string_lossy().trim_end_matches('\\').to_ascii_lowercase() {
+        if file_cf
+            != expected
+                .to_string_lossy()
+                .trim_end_matches('\\')
+                .to_ascii_lowercase()
+        {
             return Err(CheckoutReadError::Rejected);
         }
     }
@@ -659,7 +699,11 @@ mod tests {
         );
 
         let abs_inside = root.join("abs_inside.ts");
-        symlink(fs::canonicalize(root.join("sub/real.ts")).unwrap(), &abs_inside).unwrap();
+        symlink(
+            fs::canonicalize(root.join("sub/real.ts")).unwrap(),
+            &abs_inside,
+        )
+        .unwrap();
         assert!(matches!(
             read_checkout_bytes(&root, &abs_inside, false, usize::MAX),
             Err(CheckoutReadError::Rejected)
@@ -689,10 +733,17 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
 
         let outside_ts = outside.join("secret.ts");
-        fs::write(&outside_ts, b"export function leakedSecret() { return 42; }\n").unwrap();
+        fs::write(
+            &outside_ts,
+            b"export function leakedSecret() { return 42; }\n",
+        )
+        .unwrap();
         let outside_cfg = outside.join("secret.json");
-        fs::write(&outside_cfg, b"{\"compilerOptions\":{\"paths\":{\"@leak/*\":[\"*\"]}}}\n")
-            .unwrap();
+        fs::write(
+            &outside_cfg,
+            b"{\"compilerOptions\":{\"paths\":{\"@leak/*\":[\"*\"]}}}\n",
+        )
+        .unwrap();
         let outside_ignore = outside.join("secret.ignore");
         fs::write(&outside_ignore, b"leaked_pattern/\n").unwrap();
         let outside_go = outside.join("secret.go");
@@ -776,5 +827,59 @@ mod tests {
                 &IgnoreRules::new(Vec::<&str>::new(), Vec::<&str>::new()),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn relative_checkout_root_accepts_root_prefixed_and_bare_paths() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let rel_root = PathBuf::from("target").join(format!(
+            "cgr-checkout-read-rel-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&rel_root).unwrap();
+        let _guard = TempDir(rel_root.clone());
+
+        let nested_name = rel_root.clone();
+        fs::create_dir_all(rel_root.join("sub")).unwrap();
+        fs::create_dir_all(rel_root.join(&nested_name)).unwrap();
+        fs::write(rel_root.join("a.py"), b"top-level").unwrap();
+        fs::write(rel_root.join("sub/b.py"), b"sub-file").unwrap();
+        fs::write(rel_root.join(&nested_name).join("a.py"), b"nested-trap").unwrap();
+
+        // Root-prefixed path must read `<rel_root>/a.py`, NOT `<rel_root>/<rel_root>/a.py`.
+        assert_eq!(
+            read_checkout_bytes(&rel_root, &rel_root.join("a.py"), false, usize::MAX).unwrap(),
+            b"top-level"
+        );
+        // Leading `./` spelling on root still strips the root prefix.
+        let dotted_root = Path::new(".").join(&rel_root);
+        assert_eq!(
+            read_checkout_bytes(&dotted_root, &rel_root.join("a.py"), false, usize::MAX).unwrap(),
+            b"top-level"
+        );
+        // Bare checkout key stays root-relative.
+        assert_eq!(
+            read_checkout_bytes(&rel_root, Path::new("sub/b.py"), false, usize::MAX).unwrap(),
+            b"sub-file"
+        );
+        // A nested file under a same-named subdir is still reachable when root-prefixed.
+        assert_eq!(
+            read_checkout_bytes(
+                &rel_root,
+                &rel_root.join(&nested_name).join("a.py"),
+                false,
+                usize::MAX
+            )
+            .unwrap(),
+            b"nested-trap"
+        );
+        // Traversal out of a relative root is still rejected.
+        assert!(matches!(
+            read_checkout_bytes(&rel_root, &rel_root.join("../outside.py"), true, usize::MAX),
+            Err(CheckoutReadError::Rejected)
+        ));
     }
 }

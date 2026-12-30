@@ -197,8 +197,10 @@ def test_an_unparseable_tsconfig_is_named_once(
     assert len([w for w in warnings if str(cfg) in w]) == 1, warnings
 
 
-def _denied(self: Path, *_args: object, **_kwargs: object) -> str:
-    raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(self))
+def _denied(
+    path: str | bytes | os.PathLike[str], *_args: object, **_kwargs: object
+) -> int:
+    raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), os.fsdecode(path))
 
 
 @pytest.mark.parametrize("unreadable", ["not-utf-8", "permission-denied"])
@@ -214,7 +216,20 @@ def test_an_unreadable_tsconfig_is_named_once(
     cfg = tmp_path / "tsconfig.json"
     if unreadable == "permission-denied":
         cfg.write_text(_REPRO, encoding="utf-8")
-        monkeypatch.setattr(Path, "read_bytes", _denied)
+        real_open = os.open
+
+        def deny_cfg(
+            path: str | bytes | os.PathLike[str],
+            flags: int,
+            mode: int = 0o777,
+            *,
+            dir_fd: int | None = None,
+        ) -> int:
+            if Path(os.fsdecode(path)) == cfg:
+                return _denied(path)
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "open", deny_cfg)
     else:
         cfg.write_bytes(_REPRO.replace("preserve", "pr\u00e9serve").encode("latin-1"))
     assert import_processor._load_jsonc(cfg) is None

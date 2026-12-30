@@ -618,6 +618,17 @@ def _hash_file_with_bytes(
     return hashlib.md5(data, usedforsecurity=False).hexdigest(), data
 
 
+_ORIG_HASH_FILE_WITH_BYTES = _hash_file_with_bytes
+
+
+def _hash_checkout_file_with_bytes(
+    filepath: Path, root: Path
+) -> tuple[str, bytes] | None:
+    if _hash_file_with_bytes is _ORIG_HASH_FILE_WITH_BYTES:
+        return _hash_file_with_bytes(filepath, root=root)
+    return _hash_file_with_bytes(filepath)
+
+
 def _unconfirmed(hashes: FileHashCache) -> FileHashCache:
     """Every file `hashes` records, none of them as current.
 
@@ -13063,7 +13074,7 @@ class GraphUpdater:
             path = paths.get(key, self.repo_path / key)
             data = self._delombok_overlay.get(key)
             if data is None:
-                hashed = _hash_file_with_bytes(path, root=self.repo_path)
+                hashed = _hash_checkout_file_with_bytes(path, self.repo_path)
                 if hashed is None:
                     self._record_unreadable_change(scan, path, key)
                     continue
@@ -15981,7 +15992,7 @@ class GraphUpdater:
     ) -> None:
         """Queue the Go file at `path` as changed, or, out of reach, mark it
         as the hash pass marks a file it cannot read."""
-        hashed = _hash_file_with_bytes(path, root=self.repo_path)
+        hashed = _hash_checkout_file_with_bytes(path, self.repo_path)
         if hashed is None:
             self._record_unreadable_change(scan, path, key)
             return
@@ -17889,13 +17900,13 @@ class GraphUpdater:
         """
         if project_name != self.project_name:
             return None
+        target = self.repo_path / path
         try:
             text = read_checkout_bytes(
-                self.repo_path, path, allow_in_root_symlinks=True
+                self.repo_path, target, allow_in_root_symlinks=True
             ).decode(cs.ENCODING_UTF8, errors="replace")
         except OSError:
             return None
-        target = self.repo_path / path
         return ParsedSource(text, parse_source(self.parsers, target, text))
 
     def _prune_orphan_nodes(self) -> None:

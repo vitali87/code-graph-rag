@@ -338,3 +338,44 @@ def test_rust_js_ts_preview_refuses_file_swapped_after_walk(tmp_path: Path) -> N
     read = js_ts_engine.js_ts_read(root, claims)
     assert read[0] is None
     assert read[1] is not None
+
+
+def test_relative_checkout_root_reads_root_prefixed_and_bare_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relative roots must not be joined twice for root-prefixed paths, while bare keys stay root-relative."""
+    from codebase_rag.parser_loader import load_parsers
+
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (repo / "repo").mkdir()
+    (repo / "a.py").write_text("top = 1\n", encoding="utf-8")
+    (repo / "sub" / "b.py").write_text("sub = 2\n", encoding="utf-8")
+    (repo / "repo" / "a.py").write_text("nested = 3\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    rel_root = Path("repo")
+
+    # Root-prefixed path reads repo/a.py, NOT repo/repo/a.py.
+    assert read_checkout_bytes(rel_root, rel_root / "a.py") == b"top = 1\n"
+    assert read_checkout_bytes(Path("./repo"), rel_root / "a.py") == b"top = 1\n"
+    # Bare checkout key remains root-relative.
+    assert read_checkout_text(rel_root, "sub/b.py") == "sub = 2\n"
+    # A root-prefixed path into a nested directory matching the root name still reads repo/repo/a.py.
+    assert read_checkout_bytes(rel_root, rel_root / "repo" / "a.py") == b"nested = 3\n"
+    # Traversal above the relative root is still rejected.
+    with pytest.raises(CheckoutPathRejected):
+        read_checkout_bytes(rel_root, rel_root / ".." / "outside.py")
+
+    # GraphUpdater._read_project_source works with a relative repo_path for both normal
+    # keys and keys under a same-named nested directory.
+    parsers, _ = load_parsers()
+    updater = GraphUpdater.__new__(GraphUpdater)
+    updater.repo_path = rel_root
+    updater.project_name = "demo"
+    updater.parsers = parsers
+    parsed_top = updater._read_project_source("demo", "a.py")
+    assert parsed_top is not None and parsed_top.text == "top = 1\n"
+    parsed_nested = updater._read_project_source("demo", "repo/a.py")
+    assert parsed_nested is not None and parsed_nested.text == "nested = 3\n"
+    assert updater._read_project_source("demo", "../outside.py") is None
