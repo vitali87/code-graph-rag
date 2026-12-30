@@ -1919,9 +1919,15 @@ class TestTheEngineIsAsked:
         source = "function go() {}\nfunction f() { go(); }\n"
         read = Read(written_repo(tmp_path / "repo", {"a.js": source}), tmp_path)
         assert _assert_same(read).exact == 1
+        answered = read.engine()
+        disk = read.linked_to_the_disk()
+        assert js_ts_engine.js_ts_resolved_names(disk, read.python.asked) == answered
         (read.repo / "a.js").unlink()
 
-        assert read.engine() == {f"{PROJECT}.a": [None]}
+        gone = js_ts_engine.js_ts_resolved_names(disk, read.python.asked)
+        assert gone == {f"{PROJECT}.a": [None]}
+        # One whose bytes the run holds is read from them.
+        assert read.engine() == answered
 
     def test_a_chain_longer_than_the_bound_is_untyped(self, tmp_path: Path) -> None:
         source = (

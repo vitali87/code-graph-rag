@@ -1,31 +1,52 @@
-"""The I/O group's view of the Go files the Rust engine indexes, until phase
-5 moves that group (docs/reports/PHASE3_GO.md, section 5).
+"""The I/O group's view of the files whose calls the Rust engine walks, until
+phase 5 moves that group (docs/reports/PHASE3_GO.md, section 5, for Go;
+docs/reports/PHASE4_JSTS.md, section 6, for JavaScript and TypeScript).
 
 With the `io` group on, Python's I/O access, RPC exposure and flow walks
-still run on each Go caller, but what Go's analysis knows of the caller is
-the engine's: its call pass lists each caller where Python's call pass
-would reach it (`GoCaller`), with its local variable types, its positional
-parameter slots and the callee `resolve_function_call` binds each call
-under it to. Python finds the caller's node in its own tree of the file by
-its span (`find_caller`), `CallProcessor.walk_engine_callers` runs the
-three walks on it, and the resolver answers a Go call the flow walk asks
-of from the caller's table, by the call's key (`site_key`).
+still run on each caller, but what the language's analysis knows of the
+caller is the engine's: its call pass lists each caller where Python's call
+pass would reach it (`GoCaller`, `JsTsCaller`), with the callee
+`resolve_function_call` binds each call under it to, and for Go its local
+variable types and its positional parameter slots, which the walks read off
+a JS/TS caller's node themselves. Python finds the caller's node in its own
+tree of the file by its span (`find_caller`),
+`CallProcessor.walk_engine_callers` runs the three walks on it, and the
+resolver answers a call the flow walk asks of from the caller's table: a Go
+call by its key (`site_key`), a JS/TS one by its span.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 from tree_sitter import Node
 
 from .. import constants as cs
-from ..types_defs import GoCaller
+from ..types_defs import GoCaller, JsTsCaller
 from .frontends.protocol import CallSiteKey
 from .semantic_call_join import call_site_key
 from .utils import safe_decode_text
 
+type EngineCaller = GoCaller | JsTsCaller
 
-def find_caller(root: Node, caller: GoCaller) -> Node | None:
+
+class EngineIoFile(NamedTuple):
+    """A file the engine walked the calls of, as the I/O group's walks take
+    it: its path from the root and, when the run holds it, on disk, its
+    language, its module, its callers and the md5 of the bytes the engine
+    read."""
+
+    key: str
+    path: Path | None
+    language: cs.SupportedLanguage
+    module_qn: str
+    callers: Sequence[EngineCaller]
+    digest: str | None
+
+
+def find_caller(root: Node, caller: EngineCaller) -> Node | None:
     """The caller's node in `root`'s tree: the node of its kind spanning
     exactly its bytes, reached from the smallest node spanning them, which
     may be a child that spans them too."""

@@ -11,7 +11,8 @@ install could only get the upstream C and C++ grammars, which drop the
 declaration after a `#define` whose value holds a block comment (#555); and
 the Python engine would parse C differently from the Rust engine, which uses
 the compiled forks. For a language the Rust engine indexes
-(`rust_engine_languages`: Go, and one under a preview), Python's trees of its
+(`rust_engine_languages`: Go, JavaScript, TypeScript and TSX, and one under a
+preview), Python's trees of its
 files, which the I/O group's walks read beside the engine's (docs/reports/
 PHASE3_GO.md, section 5), come from the compiled grammar too, so both read
 the same trees. The package still decides whether the language is installed,

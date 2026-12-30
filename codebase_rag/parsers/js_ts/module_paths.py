@@ -189,52 +189,6 @@ def resolve_js_workspace_import(
     return None
 
 
-def js_workspace_configs(workspace: JsWorkspace, entry: str) -> list[Path]:
-    """The files a tsconfig's `extends` entry can name in a first-party
-    package, in the order TypeScript asks for them; none when it names no
-    such package.
-
-    TypeScript resolves the entry as a `require` of a JSON file: through the
-    package's `exports` alone where it declares one, else the path as written
-    in the package, and for the package itself or a folder of it the file its
-    manifest's `tsconfig` names, then its `tsconfig.json`."""
-    for name, package_dir in workspace.packages:
-        subpath = _package_subpath(name, entry)
-        if subpath is None:
-            continue
-        targets = _config_targets(workspace.manifests.get(package_dir, {}), subpath)
-        paths = [Path(os.path.normpath(package_dir / target)) for target in targets]
-        return [
-            path
-            for path in paths
-            if path != package_dir and path.is_relative_to(package_dir)
-        ]
-    return []
-
-
-def _config_targets(manifest: dict[str, JsonValue], subpath: str) -> list[str]:
-    if cs.JS_PACKAGE_EXPORTS_KEY in manifest:
-        exported = _exports_matches(
-            manifest[cs.JS_PACKAGE_EXPORTS_KEY],
-            subpath,
-            require=True,
-            conditions=cs.TSCONFIG_EXTENDS_CONDITIONS,
-        )
-        return [
-            target
-            for target in exported.paths
-            if target.startswith(cs.PATH_CURRENT_DIR)
-            and target.endswith(cs.TSCONFIG_EXTENSION)
-        ]
-    default = f"{subpath}{cs.SEPARATOR_SLASH}{cs.TSCONFIG_FILENAMES[0]}"
-    written: JsonValue = subpath
-    if subpath == cs.PATH_CURRENT_DIR:
-        written = manifest.get(cs.JS_PACKAGE_TSCONFIG_KEY)
-    if not isinstance(written, str):
-        return [default]
-    return [written, f"{written}{cs.TSCONFIG_EXTENSION}", default]
-
-
 def names_js_workspace_package(
     packages: list[tuple[str, Path]], import_path: str
 ) -> bool:

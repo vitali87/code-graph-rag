@@ -40,13 +40,14 @@ that patches the built-in names or endings the frame holds copies of, what
 Python's walk or module naming decides with, or how a file is parsed into the
 map is not compared, and keeps Python's naming.
 
-The one language the build indexes on Rust (`rust_engine_languages()`) is
-Go, which Python no longer indexes (`RUST_ONLY_LANGUAGES`), so there is
-nothing to compare it with, and `both` compares only a language under
-preview; an updater with none is skipped before its repository is read. What
-Python's Go code answered before it was deleted is recorded, and
-`test_go_engine_recorded.py` holds the engine to it. The Rust side holds what
-the port has moved and Python's passes the rest.
+The languages the build indexes on Rust (`rust_engine_languages()`) are Go
+and JavaScript, TypeScript and TSX. Python no longer indexes Go
+(`RUST_ONLY_LANGUAGES`), so there is nothing to compare it with, and `both`
+compares the other three and a language under preview; an updater with none is
+skipped before its repository is read. What Python's Go code answered before
+it was deleted is recorded, and `test_go_engine_recorded.py` holds the engine
+to it. The Rust side holds what the port has moved and Python's passes the
+rest.
 
 The `--engine-preview` option (docs/reports/PHASE3_GO.md, section 10) names
 languages whose port is under way: for the session it sets
@@ -60,6 +61,10 @@ whatever a test has put in their place, and a repository is not compared
 while the run has no grammar for any of its languages on Rust, as then
 neither engine parses those files. A test that counts what Python's passes
 do still sees the comparison's Python run beside its own.
+
+A run made inside `not_compared()` is not compared: a test whose files are
+unreadable for a moment has each engine miss a read of its own. The next run
+outside it is, as a sync from the last one compared.
 
 `@pytest.mark.index_engine("javascript=python")` sets one test's selection
 over the mode's, for an internals test that must stay on Python until it is
@@ -390,6 +395,9 @@ class EngineSession:
     for that test: their patches are applied over this one and undone after.
     """
 
+    # Set by `not_compared`, for the runs inside it.
+    paused = False
+
     def __init__(self, mode: EngineMode) -> None:
         from codebase_rag.config import settings
 
@@ -458,7 +466,7 @@ class EngineSession:
     def _compare(
         self, updater: GraphUpdater, run: Run, apply: Apply, how: Applied
     ) -> None:
-        if not _comparable(updater):
+        if self.paused or not _comparable(updater):
             return
         label = self._label()
         report = compare_engines(
@@ -559,6 +567,15 @@ class EngineSession:
         for following in self._following.values():
             following.close()
         self._patch.undo()
+
+
+@contextmanager
+def not_compared() -> Generator[None]:
+    """The runs made inside are the test's alone: `both` does not index their
+    repository on the two engines."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(EngineSession, "paused", True)
+        yield
 
 
 def frame_holds_python_constants() -> bool:

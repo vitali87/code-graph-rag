@@ -48,6 +48,22 @@ where
         .collect()
 }
 
+/// The code points of the str `text` stands for: `string_from_code_points`
+/// undone, for a str handed back to Python.
+pub fn code_points(text: &str) -> impl Iterator<Item = u32> + '_ {
+    text.chars().map(|held| {
+        let held = u32::from(held);
+        held.checked_sub(SURROGATE_STAND_IN)
+            .map_or(held, |place| SURROGATES.start() + place)
+    })
+}
+
+/// Whether `text` holds the stand-in of a lone surrogate.
+pub fn holds_stand_in(text: &str) -> bool {
+    text.chars()
+        .any(|held| u32::from(held) >= SURROGATE_STAND_IN)
+}
+
 /// The private-use char a lone surrogate stands as.
 fn stand_in(surrogate: u32) -> char {
     char::from_u32(SURROGATE_STAND_IN + (surrogate - SURROGATES.start()))

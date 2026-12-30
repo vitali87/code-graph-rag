@@ -14,6 +14,7 @@ use std::rc::Rc;
 use tree_sitter::Node;
 
 use super::captured::Around;
+use super::loops::BlockBindings;
 use super::names::{Env, Name, NameSet, Names, UNKNOWN};
 use super::nodes::{
     annotated_parameters, enclosing_type, field_name, name_of, pattern_names, unparenthesized,
@@ -132,6 +133,9 @@ pub struct FileScopes<'c, 't> {
     writes: OnceCell<Writes>,
     javascript_writes: OnceCell<Writes>,
     pub(super) around: RefCell<HashMap<usize, Rc<Around>>>,
+    pub(super) block_bindings: RefCell<HashMap<usize, Rc<BlockBindings<'t>>>>,
+    /// The class of the elements each function called for them hands back.
+    pub(super) elements: RefCell<HashMap<usize, Name>>,
 }
 
 /// The statement an `export` declares, or the statement itself; None for an
@@ -179,6 +183,8 @@ impl<'c, 't> FileScopes<'c, 't> {
             writes: OnceCell::new(),
             javascript_writes: OnceCell::new(),
             around: RefCell::default(),
+            block_bindings: RefCell::default(),
+            elements: RefCell::default(),
         }
     }
 

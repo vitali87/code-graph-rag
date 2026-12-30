@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tree_sitter::{Node, Tree};
 
-use super::closures::OwnScopes;
+use super::closures::{Layers, OwnScopes};
 use super::dynamic::{is_import, Rewrites};
 use super::intros::OwnNames;
 use super::nodes::{self, HOISTED};
@@ -26,7 +26,7 @@ use crate::engine::js_ts::ancestry::Ancestry;
 use crate::engine::js_ts::docs::{definition_docstring, SiblingIndex};
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::syntax as sx;
-use crate::engine::js_ts::{read_source, Grammar, Parsers};
+use crate::engine::js_ts::{read_source, Grammar, Parsers, Sources};
 
 /// How many bytes of source the trees a run keeps for later may hold.
 const KEPT_BYTES: usize = 32 << 20;
@@ -45,16 +45,19 @@ struct Kept {
     bytes: usize,
 }
 
-/// The files of a run read again for its calls, under `root`.
+/// The files of a run read again for its calls, under `root`, or from the
+/// bytes the run read itself (`Sources`).
 pub struct Store<'a> {
     root: &'a Path,
+    sources: &'a Sources,
     kept: Mutex<Kept>,
 }
 
 impl<'a> Store<'a> {
-    pub fn new(root: &'a Path) -> Store<'a> {
+    pub fn new(root: &'a Path, sources: &'a Sources) -> Store<'a> {
         Store {
             root,
+            sources,
             kept: Mutex::default(),
         }
     }
@@ -65,7 +68,7 @@ impl<'a> Store<'a> {
         if let Some(found) = self.taken(path) {
             return Some(found);
         }
-        let (bytes, digest) = read_source(self.root, path)?;
+        let (bytes, digest) = read_source(self.root, path, self.sources)?;
         let tree = Parsers::default().of(grammar)?.parse(&bytes, None)?;
         let source = Arc::new(Source {
             bytes,
@@ -165,6 +168,8 @@ type BlockMembers<'t> = HashMap<String, Vec<Node<'t>>>;
 /// `JsTypeInferenceEngine` keeps of the file it reads.
 pub struct File<'t> {
     pub source: &'t [u8],
+    /// The md5 of the bytes read, before they were decoded.
+    pub digest: &'t str,
     pub root: Node<'t>,
     pub path: String,
     pub module_qn: String,
@@ -180,6 +185,8 @@ pub struct File<'t> {
     pub(super) own_names: RefCell<HashMap<usize, Rc<HashSet<String>>>>,
     pub(super) assigned_names: RefCell<HashMap<usize, Rc<HashSet<String>>>>,
     pub(super) own_scopes: RefCell<HashMap<usize, Rc<OwnScopes>>>,
+    pub(super) layers: RefCell<Layers>,
+    pub(super) type_parameters: RefCell<HashMap<usize, Rc<HashSet<String>>>>,
     pub(super) introduced: RefCell<HashMap<usize, Rc<OwnNames<'t>>>>,
     named_values: OnceCell<HashMap<String, Node<'t>>>,
     writes: OnceCell<HashMap<String, Vec<Node<'t>>>>,
@@ -203,6 +210,7 @@ impl<'t> File<'t> {
         let root = source.tree.root_node();
         File {
             source: &source.bytes,
+            digest: &source.digest,
             root,
             path: path.to_owned(),
             module_qn: module_qn.to_owned(),
@@ -222,6 +230,8 @@ impl<'t> File<'t> {
             own_names: RefCell::default(),
             assigned_names: RefCell::default(),
             own_scopes: RefCell::default(),
+            layers: RefCell::default(),
+            type_parameters: RefCell::default(),
             introduced: RefCell::default(),
             named_values: OnceCell::new(),
             writes: OnceCell::new(),

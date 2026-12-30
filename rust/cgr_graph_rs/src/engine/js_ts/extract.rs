@@ -56,6 +56,7 @@ use super::props::{
 use super::prototypes::Prototypes;
 use super::syntax as sx;
 use super::{docs, Grammar, WalkRules};
+use crate::engine::cut_names::CutNames;
 use crate::engine::go::extract::{children, named_children, text};
 use crate::engine::go::props::{NodeRow, Properties, Value, MODULE};
 use crate::engine::merge::{Label, Registry};
@@ -625,7 +626,7 @@ fn js_scope_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> 
     match node.kind() {
         sx::ARROW_FUNCTION => arrow_binding_name(node, source, ancestry),
         sx::FUNCTION_EXPRESSION | sx::GENERATOR_FUNCTION => {
-            named_expression_binding(node, source, ancestry).or_else(|| own_name(node, source))
+            stored_name(node, source, ancestry).or_else(|| own_name(node, source))
         }
         _ => js_get_name(node, source, ancestry),
     }
@@ -729,7 +730,7 @@ pub(super) fn ancestor_function_name<'t>(
     source: &[u8],
     ancestry: &Ancestry<'t>,
 ) -> Option<String> {
-    named_expression_binding(node, source, ancestry)
+    stored_name(node, source, ancestry)
         .or_else(|| own_name(node, source))
         .or_else(|| function_name(node, source, ancestry))
 }
@@ -851,6 +852,37 @@ fn member_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Op
             node.child_by_field_name(sx::FIELD_NAME)
                 .map(|name| text(name, source))
         })
+}
+
+/// How far above a definition what names it can be: an arrow's declarator or
+/// field, past parentheses.
+const NAME_ABOVE: usize = 3;
+
+/// The token `name` was read off (`_name_span`): the `name` field of the
+/// definition, or the name of the declarator or field that holds it.
+fn name_token<'t>(
+    node: Node<'t>,
+    name: &str,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Option<Node<'t>> {
+    let mut current = Some(node);
+    for _ in 0..=NAME_ABOVE {
+        let here = current?;
+        let field = if here.kind() == sx::FIELD_DEFINITION {
+            sx::FIELD_PROPERTY
+        } else {
+            sx::FIELD_NAME
+        };
+        let token = here
+            .child_by_field_name(field)
+            .filter(|token| source.get(token.byte_range()) == Some(name.as_bytes()));
+        if token.is_some() {
+            return token;
+        }
+        current = ancestry.parent(here);
+    }
+    None
 }
 
 /// `callable_property`: a property declared with a function type, an
@@ -1191,6 +1223,13 @@ pub fn named_expression_binding<'t>(
     stored_under_name(holder, value, source)
 }
 
+/// `named_expression_binding` where it says something: a field the parser
+/// found no name for (`class C { = function given() {} }`) leaves its function
+/// the name of its own.
+fn stored_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
+    named_expression_binding(node, source, ancestry).filter(|name| !name.is_empty())
+}
+
 /// `registered_function_name`: the simple name pass 2 registers a function
 /// under, its own, that of what it is stored in, or its position's.
 pub(super) fn registered_name<'t>(
@@ -1199,7 +1238,7 @@ pub(super) fn registered_name<'t>(
     ancestry: &Ancestry<'t>,
 ) -> String {
     if let Some(name) =
-        named_expression_binding(function, source, ancestry).or_else(|| own_name(function, source))
+        stored_name(function, source, ancestry).or_else(|| own_name(function, source))
     {
         return name;
     }
@@ -1304,6 +1343,10 @@ pub struct Location {
     pub is_named: bool,
     /// The class a member is registered for (`container_qn`).
     pub container: Option<String>,
+    /// Whether it is a member declared without a body
+    /// (`_is_bodiless_ts_member`): an interface's, an object type's or an
+    /// `abstract` one, which never runs itself.
+    pub is_bodiless: bool,
 }
 
 impl Location {
@@ -1314,6 +1357,7 @@ impl Location {
             qualified_name: qualified_name.to_owned(),
             is_named: true,
             container: None,
+            is_bodiless: false,
         }
     }
 }
@@ -1484,9 +1528,25 @@ pub struct File<'r, 't> {
     /// enum variants, and what pass 2 queues of them for after stage 6, in its order (`facts`).
     pub members: Vec<Member>,
     pub pending: Pending,
+    /// What finds a name an invalid byte cut short, where the file can hold
+    /// one, and those found.
+    pub cuts: Option<CutNames<'r>>,
+    pub cut_names: Vec<String>,
 }
 
 impl<'t> File<'_, 't> {
+    /// Keep `name`, read of the definition `node`, if an invalid byte cut it
+    /// short (`warn_if_name_truncated`).
+    fn check_name(&mut self, node: Node<'t>, name: Option<&str>) {
+        let (Some(cuts), Some(name)) = (&self.cuts, name.filter(|name| !name.is_empty())) else {
+            return;
+        };
+        let token = name_token(node, name, self.reader.source, &self.reader.ancestry);
+        if cuts.cut(name, token) {
+            self.cut_names.push(name.to_owned());
+        }
+    }
+
     /// Whether a literal written to a constructor's prototype holds `node`
     /// (`prototypes.literal_member`).
     pub fn is_prototype_member(&self, node: Node<'t>) -> bool {
@@ -1553,6 +1613,9 @@ pub struct Extracted {
     pub callable_params: Vec<(String, Vec<(String, usize)>)>,
     pub extras: Extras,
     pub classes: Vec<parents::ClassParents>,
+    /// The names an invalid byte cut short (`cut_names`), which the run
+    /// warns of.
+    pub cut_names: Vec<String>,
     pub registrations: Vec<Registration>,
     pub read: Vec<String>,
     pub line_claims: Vec<String>,
@@ -1604,6 +1667,8 @@ pub fn extract<'r>(
         groups: rules.groups,
         members: Vec::new(),
         pending: Pending::default(),
+        cuts: CutNames::of(root, source),
+        cut_names: Vec::new(),
     };
     if let Some(limit) = file.groups.constants {
         let declared = facts::declared_constants(root, source, &file.reader.siblings, limit);
@@ -1617,6 +1682,10 @@ pub fn extract<'r>(
     };
     functions(&mut file, &captures, &folded);
     for class in &captures.classes {
+        if file.cuts.is_some() {
+            let written = js_get_name(*class, source, &file.reader.ancestry);
+            file.check_name(*class, written.as_deref());
+        }
         let Some(identity) = class_identity(*class, source, module_qn, &file.reader.ancestry)
         else {
             continue;
@@ -1666,6 +1735,7 @@ pub fn extract<'r>(
         callable_params: file.callable_params,
         extras,
         classes: file.classes,
+        cut_names: file.cut_names,
         registrations,
         read,
         line_claims,
@@ -1685,6 +1755,10 @@ fn functions<'t>(file: &mut File<'_, 't>, captures: &Captures<'t>, folded: &Hash
             || folded.contains(&node.start_byte())
         {
             continue;
+        }
+        if file.cuts.is_some() && !file.is_prototype_member(*node) {
+            let written = js_get_name(*node, source, &file.reader.ancestry);
+            file.check_name(*node, written.as_deref());
         }
         let Some(identity) = function_identity(file, *node) else {
             let identity = anonymous_identity(*node, source, file.module_qn, &file.reader.ancestry);
@@ -1766,6 +1840,7 @@ fn members<'t>(
         let Some(member_name) = member_name(member, source, &file.reader.ancestry) else {
             continue;
         };
+        file.check_name(member, Some(&member_name));
         let start = member.start_position();
         let natural = format!("{class_qn}{DOT}{member_name}");
         let name = file
@@ -1785,6 +1860,7 @@ fn members<'t>(
         file.mark_callable_params(member, &name);
         let landed = Location {
             container: Some(class_qn.to_owned()),
+            is_bodiless: kind_in(member, &BODILESS_MEMBERS),
             ..Location::named(Kind::Method, &name)
         };
         file.locations.insert(span(member), landed);

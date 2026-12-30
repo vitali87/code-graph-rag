@@ -14,7 +14,8 @@
 //! - **A bare specifier** is read by the config that governs the importer's
 //!   folder, the nearest one above it and no other
 //!   (`_js_governing_config`): as one of its `paths` aliases, the longest
-//!   prefix first, then under its `baseUrl` (`_js_rule_paths`), the first
+//!   prefix first, then under its `baseUrl`, then, for a Svelte component's
+//!   `$lib/`, in the source folder's `lib` (`_js_rule_paths`), the first
 //!   of these on disk winning; then as a
 //!   workspace package, its `exports` read with the importer's
 //!   `customConditions` (`workspace`); else it is external, its name its
@@ -35,6 +36,7 @@
 //! before all of these (`Answered`, as `TsBindings.imported_module` hands
 //! it): only whether a relative specifier names a file is still the disk's.
 
+pub mod chains;
 pub mod files;
 pub mod jsonc;
 pub mod paths;
@@ -77,6 +79,12 @@ pub const COMPONENT_EXTENSIONS: [&str; 3] = [".vue", ".svelte", ".astro"];
 pub const EXTERNAL_SCHEMES: [&str; 9] = [
     "blob", "bun", "data", "file", "http", "https", "jsr", "node", "npm",
 ];
+/// `cs.EXT_SVELTE`, `cs.SVELTE_LIB_PREFIX` and `cs.SVELTE_LIB_DIRECTORY`:
+/// what an import of a Svelte project's library folder starts with, and that
+/// folder's name in its source folder.
+pub const EXT_SVELTE: &str = ".svelte";
+pub const SVELTE_LIB_PREFIX: &str = "$lib/";
+pub const SVELTE_LIB_DIRECTORY: &str = "lib/";
 /// `cs.JS_INDEX_STEM`: a folder's entry file.
 pub const INDEX_STEM: &str = "index";
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
@@ -96,14 +104,10 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
             "VITE_CONFIG_FILENAMES",
             vite::VITE_CONFIG_FILENAMES.to_vec(),
         ),
-        ("VITE_DEFINE_CONFIG", vec![vite::VITE_DEFINE_CONFIG]),
-        ("VITE_RESOLVE", vec![vite::VITE_RESOLVE]),
-        ("VITE_ALIAS", vec![vite::VITE_ALIAS]),
-        ("JS_FILE_URL_TO_PATH", vec![vite::JS_FILE_URL_TO_PATH]),
-        ("JS_URL_CONSTRUCTOR", vec![vite::JS_URL_CONSTRUCTOR]),
-        ("JS_IMPORT_META_URL", vec![vite::JS_IMPORT_META_URL]),
-        ("JS_PATH_RESOLVE", vite::JS_PATH_RESOLVE.to_vec()),
         ("JS_EXTERNAL_IMPORT_SCHEMES", EXTERNAL_SCHEMES.to_vec()),
+        ("EXT_SVELTE", vec![EXT_SVELTE]),
+        ("SVELTE_LIB_PREFIX", vec![SVELTE_LIB_PREFIX]),
+        ("SVELTE_LIB_DIRECTORY", vec![SVELTE_LIB_DIRECTORY]),
         ("JS_INDEX_STEM", vec![INDEX_STEM]),
         ("IMPORT_TARGET_UNREACHABLE", vec![own_language::UNREACHABLE]),
         (
@@ -119,10 +123,6 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("TS_PATHS_KEY", vec![tsconfig::TS_PATHS_KEY]),
         ("TS_BASE_URL_KEY", vec![tsconfig::TS_BASE_URL_KEY]),
         ("TS_EXTENDS_KEY", vec![tsconfig::TS_EXTENDS_KEY]),
-        (
-            "TS_CUSTOM_CONDITIONS_KEY",
-            vec![tsconfig::TS_CUSTOM_CONDITIONS_KEY],
-        ),
         ("TSCONFIG_EXTENSION", vec![tsconfig::TSCONFIG_EXTENSION]),
         (
             "DEP_FILE_PACKAGE_JSON",
@@ -150,14 +150,6 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
             workspace::JS_BUILD_OUTPUT_DIRS.to_vec(),
         ),
         ("JS_SOURCE_DIR", vec![workspace::JS_SOURCE_DIR]),
-        (
-            "JS_PACKAGE_TSCONFIG_KEY",
-            vec![workspace::JS_PACKAGE_TSCONFIG_KEY],
-        ),
-        (
-            "TSCONFIG_EXTENDS_CONDITIONS",
-            workspace::TSCONFIG_EXTENDS_CONDITIONS.to_vec(),
-        ),
     ]
 }
 
@@ -228,7 +220,7 @@ impl Resolver {
             return self.relative(&folder, specifier);
         }
         Resolved {
-            target: self.bare(&folder, specifier, require),
+            target: self.bare(importer, specifier, require),
             missing: None,
         }
     }
@@ -305,10 +297,11 @@ impl Resolver {
     }
 
     /// `_resolve_js_bare_import_target`.
-    fn bare(&self, folder: &[&str], specifier: &str, require: bool) -> Target {
+    fn bare(&self, importer: &str, specifier: &str, require: bool) -> Target {
         static NONE: BTreeSet<String> = BTreeSet::new();
-        let rules = self.nearest(folder);
-        let paths = rules.map_or_else(Vec::new, |rules| rule_paths(rules, specifier));
+        let rules = self.nearest(&folder_of(importer));
+        let mut paths = rules.map_or_else(Vec::new, |rules| rule_paths(rules, specifier));
+        paths.extend(svelte_library_path(importer, specifier));
         let first_party = paths
             .iter()
             .find_map(|path| self.module_rel_on_disk(path))
@@ -402,7 +395,7 @@ fn folder_of(importer: &str) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// `_js_rule_paths`: every path from the root `rules` map `specifier` to, its
+/// `_js_config_paths`: every path from the root `rules` map `specifier` to, its
 /// aliases' normalised targets first, the longest matching prefix before the
 /// rest and the config's order between prefixes of one length, then the one
 /// its `baseUrl` gives.
@@ -427,9 +420,35 @@ fn rule_paths(rules: &Rules, specifier: &str) -> Vec<String> {
         .collect()
 }
 
-/// `_js_base_url_path`.
+/// The path from the root a `$lib/` specifier names: under the library folder
+/// of the source folder `importer` is in, the innermost one, tried after the
+/// config's (`_js_rule_paths`). Only an import written in a Svelte component,
+/// or of one, is Svelte's.
+fn svelte_library_path(importer: &str, specifier: &str) -> Option<String> {
+    let rest = specifier.strip_prefix(SVELTE_LIB_PREFIX)?;
+    if !importer.ends_with(EXT_SVELTE) && !specifier.ends_with(EXT_SVELTE) {
+        return None;
+    }
+    let folder = folder_of(importer);
+    let source = folder
+        .iter()
+        .rposition(|part| *part == workspace::JS_SOURCE_DIR)?;
+    let base: String = folder[..=source]
+        .iter()
+        .map(|part| format!("{part}{SLASH}"))
+        .collect();
+    under_base(&format!("{base}{SVELTE_LIB_DIRECTORY}"), rest)
+}
+
+/// The path from the root a config's `baseUrl` gives `specifier`.
 fn base_url_path(rules: &Rules, specifier: &str) -> Option<String> {
-    let joined = normpath(&format!("{}{specifier}", rules.base_url.as_deref()?));
+    under_base(rules.base_url.as_deref()?, specifier)
+}
+
+/// `_js_base_url_path`: the path from the root `specifier` names under the
+/// folder `base`; None for one outside the project.
+fn under_base(base: &str, specifier: &str) -> Option<String> {
+    let joined = normpath(&format!("{base}{specifier}"));
     let outside = joined == PARENT || joined.starts_with(&format!("{PARENT}{SLASH}"));
     (!outside).then_some(joined)
 }

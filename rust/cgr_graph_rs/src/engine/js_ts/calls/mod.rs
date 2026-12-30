@@ -53,6 +53,8 @@
 //!    what its calls hand to parameters. Once every file is walked,
 //!    `engine::callable_flow` follows them to where they are called, as
 //!    `CallProcessor.finalize_callable_param_flow` does.
+//! 8. What Python's I/O access and flow walks take of each caller until they
+//!    are ported (`io`): its node, and what each call under it reaches.
 
 pub mod accessors;
 pub mod annotations;
@@ -72,6 +74,7 @@ pub mod file;
 pub mod flow;
 pub mod generics;
 pub mod intros;
+pub mod io;
 pub mod judge;
 pub mod locals;
 pub mod loops;
@@ -264,17 +267,19 @@ impl Engine {
     /// order Python writes it; then the edges that take all of them, to the
     /// functions handed on from one to another (`callable_flow`). Those take
     /// what `before` holds of the run's other files too, as the walks of
-    /// earlier runs left it. Returns what the next run then starts from.
+    /// earlier runs left it. Returns what the next run then starts from. With
+    /// `io`, each file lists its callers for the I/O group's walks (`io`).
     pub fn js_ts_file_edges(
         &self,
         linked: &Linked,
         facts: &Facts,
         modules: &[String],
         before: &Flows,
+        io: bool,
     ) -> (Vec<FileEdges>, Vec<Row>, Flows) {
         let members = linked.member_names();
         let view = View::new(linked, &members, facts);
-        let mut files = self.map_ordered(modules, |module_qn| whole_file(&view, module_qn));
+        let mut files = self.map_ordered(modules, |module_qn| whole_file(&view, module_qn, io));
         let walked = modules
             .iter()
             .zip(&mut files)
@@ -293,8 +298,8 @@ impl Engine {
 
 /// What one file writes; nothing for a module that is no JS/TS file of the
 /// run that can be read.
-fn whole_file(view: &View<'_>, module_qn: &str) -> FileEdges {
-    in_file(view, module_qn, |typer, _| file_edges(typer)).unwrap_or_default()
+fn whole_file(view: &View<'_>, module_qn: &str, io: bool) -> FileEdges {
+    in_file(view, module_qn, |typer, _| file_edges(typer, io)).unwrap_or_default()
 }
 
 /// What `read` makes of a file, given the type inference reading it and its

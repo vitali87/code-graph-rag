@@ -3,7 +3,8 @@ under way.
 
 docs/reports/PHASE3_GO.md, section 10 (step 2). Until a language joins the
 ones the build lists, the engine runs it only where a preview names it, as it
-does JavaScript and TypeScript now (docs/reports/PHASE4_JSTS.md). The preview
+did Go and then JavaScript and TypeScript (docs/reports/PHASE4_JSTS.md), which
+are previewed here on a build that lists nothing. The preview
 is a module flag, not a setting: the test plugin's `--engine-preview` and the
 scripts' `--preview` set it in their own process. Without one, every run is
 today's; with one, a selection asking for a previewed language on Rust puts
@@ -62,7 +63,8 @@ def _warned(language: L) -> str:
 @pytest.fixture
 def js_ts_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
     """JavaScript and TypeScript on the Rust engine wherever it is asked for,
-    as `--engine-preview javascript,typescript,tsx` puts them."""
+    as `--engine-preview javascript,typescript,tsx` would put them on a build
+    that does not list them."""
     monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
 
@@ -91,8 +93,8 @@ def warnings(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
 
 
 # On a build that lists no language, as every build before phase 3's step 10
-# did: since then the engine lists Go itself, and the preview is for the
-# languages that follow it.
+# did: since then the engine lists Go itself, since phase 4's the JavaScript
+# family, and the preview is for the languages that follow them.
 @pytest.mark.usefixtures("engine_lists_nothing")
 class TestThePreview:
     def test_none_unless_asked(self) -> None:
@@ -109,8 +111,9 @@ class TestThePreview:
         )
 
         assert result.returncode == 0, result.stderr[-4000:]
-        # No preview; the build lists Go.
-        assert result.stdout.split() == ["0", "1"]
+        # No preview; the build lists Go and the three of the JavaScript
+        # family.
+        assert result.stdout.split() == ["0", "4"]
 
     @pytest.mark.usefixtures("no_engine_preview")
     def test_without_one_the_build_lists_nothing(self) -> None:

@@ -365,6 +365,15 @@ mod tests {
     }
 
     #[test]
+    fn a_function_stored_under_a_name_the_parser_missed_goes_by_its_own() {
+        let source = "class C {\n   = function given() {};\n}\n";
+
+        let found = read_as("a.js", "javascript", source).unwrap();
+
+        assert_eq!(names(&found), ["given"]);
+    }
+
+    #[test]
     fn a_parameter_called_or_handed_on_keeps_its_place() {
         let found = read(
             "import { go as start } from './b';\n\

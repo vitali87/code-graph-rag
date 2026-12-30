@@ -9,18 +9,26 @@ keyed on the name's own bytes; these tests pin both directions of that.
 
 from __future__ import annotations
 
+import ast
+import re
 import tempfile
 from pathlib import Path
 
+import pytest
 from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.index_engine import IndexEngineSelection, parse_index_engine
+from codebase_rag.tests.js_ts_calls_harness import ON_PYTHON, SELECTION
 from evals.cgr_graph import _StatefulIngestor
 
 
 def _index(
-    parsers_and_queries: tuple[dict, dict], filename: str, source: bytes
+    parsers_and_queries: tuple[dict, dict],
+    filename: str,
+    source: bytes,
+    index_engine: IndexEngineSelection | None = None,
 ) -> tuple[set[str], list[str]]:
     """Index one file, returning (symbol names, #1810 warnings)."""
     parsers, queries = parsers_and_queries
@@ -38,6 +46,7 @@ def _index(
             parsers=parsers,
             queries=queries,
             project_name="proj",
+            index_engine=index_engine,
         ).run(force=True)
     finally:
         logger.remove(sink)
@@ -62,6 +71,8 @@ def _index(
 TRUNCATING = {
     "python": ("a.py", b"class Greeter:\n    def greet(self):\n        return 1\n"),
     "javascript": ("a.js", b"class Greeter { greet() { return 1; } }\n"),
+    "typescript": ("a.ts", b"class Greeter { greet(): number { return 1; } }\n"),
+    "go": ("a.go", b"package a\n\nfunc greet() int { return 1 }\n"),
     "java": (
         "a.java",
         b"public class Greeter { public String greet(String n) { return n; } }\n",
@@ -190,3 +201,75 @@ def test_synthesized_name_span_and_probe_buffer_alignment(
     assert buf is not None
     assert buf[leaf.start_byte : leaf.end_byte] == b"1"
     assert buf[: py_tree.root_node.start_byte].isspace()
+
+
+def _cut_names(warnings: list[str]) -> set[str]:
+    return {
+        ast.literal_eval(found.group(1))
+        for warning in warnings
+        if (found := re.search(r"the name (.+) was extracted", warning))
+    }
+
+
+# A bad byte in a name of each kind, in others that name nothing of the graph
+# (a local, a call, a string), and beside valid non-ASCII ones.
+JS_TS_CUT_SOURCE = b"""
+function func\xfftion_one() { const lo\xffcal = 1; return cal\xffled("te\xffxt"); }
+export function expor\xffted() { return 1; }
+class Pla\xffin {
+  meth\xffod() { return 1; }
+  static sta\xfftic_one() { return 1; }
+  fie\xffld = (n) => n;
+  "quo\xffted"() { return 1; }
+}
+const literal = { mem\xffber() { return 1; } };
+function caf\xc3\xa9() { return 1; }
+"""
+JS_TS_CUT_NAMES = {
+    "tion_one",
+    "expor",
+    "Pla",
+    "meth",
+    "tic_one",
+    "fie",
+    '"quo\ufffdted"',
+    "ber",
+}
+
+
+@pytest.mark.parametrize("filename", ["a.js", "a.ts", "a.tsx"])
+def test_the_rust_engine_warns_of_the_js_and_ts_names_python_warns_of(
+    parsers_and_queries: tuple[dict, dict], filename: str
+) -> None:
+    found = {}
+    for engine, selection in (
+        (cs.IndexEngine.PYTHON, ON_PYTHON),
+        (cs.IndexEngine.RUST, SELECTION),
+    ):
+        _names, warnings = _index(
+            parsers_and_queries,
+            filename,
+            JS_TS_CUT_SOURCE,
+            parse_index_engine(selection),
+        )
+        found[engine] = _cut_names(warnings)
+    assert found[cs.IndexEngine.RUST] == found[cs.IndexEngine.PYTHON]
+    assert found[cs.IndexEngine.RUST] == JS_TS_CUT_NAMES
+
+
+def test_go_names_cut_short_are_reported(
+    parsers_and_queries: tuple[dict, dict],
+) -> None:
+    """Go is indexed by the Rust engine alone: each kind of declaration."""
+    source = b"""package a
+
+// Copyright \xa9 2003
+type Rea\xffder interface { Rea\xffd() int }
+type Fi\xffle struct { na\xffme string }
+type Ali\xffas = int
+func (f File) Clo\xffse() int { return cal\xffled("te\xffxt") }
+func op\xffen() int { return 1 }
+func caf\xc3\xa9() int { return 1 }
+"""
+    _names, warnings = _index(parsers_and_queries, "a.go", source)
+    assert _cut_names(warnings) == {"Rea", "Fi", "Ali", "Clo", "op"}

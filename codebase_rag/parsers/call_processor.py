@@ -77,7 +77,7 @@ from .dart.factory_results import factory_bindings as dart_factory_bindings
 from .dart.loop_elements import loop_bindings as dart_loop_bindings
 from .definition_docstring import extract_definition_docstring
 from .dispatch_registry import DispatchRegistryProcessor
-from .engine_io_view import find_caller
+from .engine_io_view import EngineCaller, find_caller
 from .field_nodes import declared_fields
 from .flow_access import FlowProcessor, PriorResourceFlow
 from .import_processor import ImportProcessor, js_declared_value
@@ -4413,28 +4413,29 @@ class CallProcessor:
         file_path: Path,
         root_node: Node,
         module_qn: str,
-        callers: Sequence[GoCaller],
+        language: cs.SupportedLanguage,
+        callers: Sequence[EngineCaller],
     ) -> int:
-        """The I/O group's walks over a Go file whose calls the Rust engine
+        """The I/O group's walks over a file whose calls the Rust engine
         walked (engine_io_view.py): each caller it listed, found in this
         tree by its span, walked as `_ingest_function_calls` walks one, with
-        the engine's local types and parameter slots, and the callee of each
-        call answered from the engine's table for it. A caller whose walk
-        fails costs its own edges, as in the call pass (#3173). Its calls
-        resolve among Go's own definitions, as Go's call pass resolves them
-        (issue #3954). Returns how many callers the tree holds no node for:
-        a tree of other bytes than the engine read, whose edges are missing."""
+        what the engine says of it, the callee of each call among that. A
+        caller whose walk fails costs its own edges, as in the call pass
+        (#3173). Its calls resolve among its language family's own
+        definitions, as the call pass resolves them (issue #3954). Returns
+        how many callers the tree holds no node for: a tree of other bytes
+        than the engine read, whose edges are missing."""
         self._call_file = file_path
         missed = 0
         try:
-            with self._resolver.function_registry.in_language(cs.SupportedLanguage.GO):
+            with self._resolver.function_registry.in_language(language):
                 for caller in callers:
                     node = find_caller(root_node, caller)
                     if node is None:
                         missed += 1
                         continue
                     try:
-                        self._walk_engine_caller(node, caller, module_qn)
+                        self._walk_engine_caller(node, caller, module_qn, language)
                     except Exception as e:
                         self._record_caller_failure(
                             ls.CALLER_CALLS_FAILED, caller.qualified_name, e
@@ -4444,9 +4445,12 @@ class CallProcessor:
         return missed
 
     def _walk_engine_caller(
-        self, caller_node: Node, caller: GoCaller, module_qn: str
+        self,
+        caller_node: Node,
+        caller: EngineCaller,
+        module_qn: str,
+        language: cs.SupportedLanguage,
     ) -> None:
-        language = cs.SupportedLanguage.GO
         caller_spec = (
             cs.NodeLabel(caller.label),
             cs.KEY_QUALIFIED_NAME,
@@ -4462,7 +4466,11 @@ class CallProcessor:
         self._rpc_exposure.process_caller(
             caller_node, module_qn, language, caller_spec, has_own_pass
         )
-        self._resolver.go_engine_callees = caller.callees
+        go = caller if isinstance(caller, GoCaller) else None
+        if isinstance(caller, GoCaller):
+            self._resolver.go_engine_callees = caller.callees
+        else:
+            self._resolver.js_ts_engine_callees = caller.callees
         try:
             self._flow_processor.process_flow_for_caller(
                 caller_node,
@@ -4470,13 +4478,14 @@ class CallProcessor:
                 caller.qualified_name,
                 module_qn,
                 language,
-                caller.class_context,
-                dict(caller.local_types),
+                None if go is None else go.class_context,
+                None if go is None else dict(go.local_types),
                 has_own_pass=has_own_pass,
-                parameter_slots=caller.parameter_slots,
+                parameter_slots=None if go is None else go.parameter_slots,
             )
         finally:
             self._resolver.go_engine_callees = {}
+            self._resolver.js_ts_engine_callees = None
 
     def _process_lean_calls(self, root_node: Node, module_qn: str) -> None:
         """CALLS from each Lean declaration, or from the file for what is
@@ -20894,8 +20903,9 @@ class CallProcessor:
         # never resolvable by NAME, so the generic path (whose trie fallback
         # guesses one same-named method) is suppressed. With typed
         # installations the index provides the targets; without any, the
-        # site degrades to REFERENCES over EVERY method of that name, so
-        # liveness survives while no wrong-class CALLS is fabricated.
+        # site degrades to REFERENCES over EVERY method of that name in the
+        # caller's own language family, so liveness survives while no
+        # wrong-class CALLS is fabricated.
         registry = self._resolver.function_registry
         classes = self.js_symbol_member_types.get(sym_qn)
         if classes:
@@ -20912,7 +20922,9 @@ class CallProcessor:
         fan: list[tuple[str, str]] = [
             (registry[qn], qn)
             for qn in sorted(name_matches)
-            if qn in registry and registry[qn] in (NodeType.FUNCTION, NodeType.METHOD)
+            if qn in registry
+            and registry[qn] in (NodeType.FUNCTION, NodeType.METHOD)
+            and registry.is_nameable(qn)
         ]
         return fan, False
 

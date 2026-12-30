@@ -560,46 +560,36 @@ GO_ENGINE_READ_APART = (
     "(changed or unreadable in between): their definition rows are the "
     "engine's read, and the next update reads them again"
 )
-# The JS/TS preview's fold only compares beside pass 2 (js_ts_engine.py), so
-# an extension without it, or a fold that raises, leaves the update Python's.
-JS_TS_PREVIEW_FOLD_MISSING = (
+# Asked before the update's first write (`GraphUpdater._js_ts_engine_ready`).
+JS_TS_ENGINE_FOLD_MISSING = (
     "A preview puts JavaScript, TypeScript and TSX on the Rust engine, but this "
-    "cgr-graph-rs holds no JS/TS fold: the update goes on without the engine's "
-    "comparison. Rebuild the extension from this checkout."
+    "cgr-graph-rs does not read their files ahead: this update indexes them on "
+    "Python. Rebuild the extension from this checkout."
 )
-JS_TS_PREVIEW_FOLD_FAILED = (
-    "The Rust engine's JS/TS fold failed ({error}): the update goes on without "
-    "the engine's comparison"
-)
-JS_TS_PREVIEW_CALLS_FAILED = (
+JS_TS_ENGINE_CALLS_FAILED = (
     "The Rust engine's JS/TS calls failed ({error}): Python's call pass walks the "
     "JS/TS files instead"
 )
 JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
-    "The Rust engine's JS/TS definition rows replaced Python's: {files} files, "
-    "{nodes} definitions, {relationships} relationships"
+    "The Rust engine wrote JS/TS's definition rows: {files} files, "
+    "{nodes} nodes, {relationships} relationships"
 )
-JS_TS_ENGINE_EXPORTS_HANDED_BACK = (
-    "The Rust engine's JS/TS export tables replaced Python's: {modules} modules"
+JS_TS_ENGINE_HANDED_BACK = (
+    "The Rust engine filled the run's tables for {modules} JS/TS modules"
 )
 JS_TS_RESOLUTION_READ_CHANGED = (
     "{count} manifest(s) or tsconfig(s) JS/TS module resolution read changed "
     "since the walk hashed them (first: {path}): the run's JS/TS files are "
     "read again by the next run"
 )
-JS_TS_ENGINE_ROWS_KEPT = (
-    "The Rust engine did not read {count} JS/TS file(s) as the run did "
-    "(changed or unreadable in between, or read otherwise): every JS/TS "
-    "file keeps pass 2's definition rows and facts"
+JS_TS_ENGINE_DEFINITIONS_REPLACED = (
+    "The Rust engine named JS/TS's definitions otherwise than their files' "
+    "places in pass 2 did: {gone} names went and {new} came"
 )
-JS_TS_ENGINE_CALLS_KEPT = (
-    "A file that a JS/TS import names was made or deleted while the run read the "
-    "repository: Python's call pass walks the JS/TS files"
-)
-JS_TS_ENGINE_IMPORTS_KEPT = (
-    "The Rust engine resolved the imports of {count} JS/TS file(s) otherwise "
-    "than pass 2 did (a file they import moved in between): they keep pass "
-    "2's IMPORTS entries"
+JS_TS_ENGINE_READ_APART = (
+    "The Rust engine read {count} JS/TS file(s) other than the last update that "
+    "read them did, or could not read them (changed or unreadable in "
+    "between): the next update reads them again, with the files this one read"
 )
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
@@ -634,6 +624,13 @@ TSCONFIG_EXTENDS_UNPROVEN = (
     "are not read, and every JSON file counts as one of the configs a change "
     "to which reads the rules again"
 )
+# By what the reading of the configs calls each (`Warning` in
+# `rust/cgr_graph_rs/src/engine/js_ts/resolve/chains.rs`).
+TSCONFIG_WARNINGS = {
+    "unparseable": TSCONFIG_UNPARSEABLE,
+    "cut": TSCONFIG_EXTENDS_CUT,
+    "unproven": TSCONFIG_EXTENDS_UNPROVEN,
+}
 
 SCALA_SEMANTICDB_FAILED = (
     "Cannot read Scala SemanticDB input {path}. Skipping it ({error})."

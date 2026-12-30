@@ -194,12 +194,53 @@ def check_lean_parses_with_the_crates_grammar() -> None:
     )
 
 
+# One line of each grammar's own: a regex and a template string, which their
+# external scanners read, a type annotation, and JSX.
+JS_TS_PROGRAMS = {
+    "javascript": b"const a = /x/.test(`${b}`);\n",
+    "typescript": b"const a: string = `${b as string}`;\n",
+    "tsx": b"const a = <T.B c={d as string}>e</T.B>;\n",
+}
+
+
+def check_js_and_ts_run_on_the_rust_engine() -> None:
+    """JavaScript, TypeScript and TSX must be there for `CGR_INDEX_ENGINE=rust`.
+
+    cgr-graph-rs lists them since docs/reports/PHASE4_JSTS.md's step 10, and
+    Python parses them with the grammars compiled into it. A wheel built
+    without them would index the three on Python, with a warning at most.
+    """
+    from codebase_rag import constants as cs
+    from codebase_rag.crate_grammars import crate_language
+    from codebase_rag.index_engine import parse_index_engine, resolve_index_engines
+    from codebase_rag.parser_loader import load_parsers
+
+    crate_version = version("cgr-graph-rs")
+    engines = resolve_index_engines(parse_index_engine(cs.IndexEngine.RUST))
+    parsers, queries = load_parsers()
+    for name, program in JS_TS_PROGRAMS.items():
+        lang = cs.SupportedLanguage(name)
+        if engines[lang] != cs.IndexEngine.RUST:
+            raise SmokeFailure(f"cgr-graph-rs {crate_version} indexes no {lang}")
+        if lang not in queries or queries[lang][cs.QUERY_LANGUAGE] != crate_language(
+            lang
+        ):
+            raise SmokeFailure(
+                f"the parser loader did not take {lang} from cgr-graph-rs "
+                f"{crate_version}; it would parse with another grammar"
+            )
+        if parsers[lang].parse(program).root_node.has_error:
+            raise SmokeFailure(f"{lang} does not parse {program!r}")
+    print(f"      {', '.join(JS_TS_PROGRAMS)}: on cgr-graph-rs {crate_version}")
+
+
 CHECKS = (
     check_package_imports,
     check_cli_entry_point,
     check_mcp_server_lists_tools,
     check_c_and_cpp_parse_with_the_crates_grammars,
     check_lean_parses_with_the_crates_grammar,
+    check_js_and_ts_run_on_the_rust_engine,
 )
 
 

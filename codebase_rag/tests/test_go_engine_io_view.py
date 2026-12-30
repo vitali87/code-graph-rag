@@ -25,7 +25,7 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import pytest
@@ -45,6 +45,7 @@ from codebase_rag.engine_frame import GoIndexHandle
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.call_resolver import CallResolver
+from codebase_rag.parsers.engine_io_view import EngineIoFile
 from codebase_rag.tests import test_go_engine_incremental as incremental
 from codebase_rag.tests.test_go_engine_index import _write
 from codebase_rag.tests.test_go_engine_interfaces import (
@@ -562,17 +563,20 @@ class TestTheRunReadsGoFromTheEngine:
         # mode both` indexes the repository again.
         repo = _write(tmp_path / "repo", {"app/app.go": self._SAVE})
         own_state = tmp_path / "rust" / "state"
-        real = GraphUpdater._go_tree
+        real = GraphUpdater._engine_tree
 
         def unloadable(
-            self: GraphUpdater, path: Path, digest: str | None
+            self: GraphUpdater,
+            path: Path,
+            language: cs.SupportedLanguage,
+            digest: str | None,
         ) -> Node | None:
             if self._state_dir == own_state and path.name == "app.go":
                 return None
-            return real(self, path, digest)
+            return real(self, path, language, digest)
 
         with monkeypatch.context() as failing:
-            failing.setattr(GraphUpdater, "_go_tree", unloadable)
+            failing.setattr(GraphUpdater, "_engine_tree", unloadable)
             rust = incremental.Synced(repo, tmp_path / "rust")
         hashes = json.loads(
             (own_state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
@@ -652,19 +656,15 @@ class TestTheRunReadsGoFromTheEngine:
         repo = _write(tmp_path / "repo", {"app/app.go": save})
         path = repo / "app" / "app.go"
         own_state = tmp_path / "rust" / "state"
-        real = GraphUpdater._walk_go_io_on_the_engine
+        real = GraphUpdater._walk_io_on_the_engine
 
-        def edited_first(
-            self: GraphUpdater,
-            found: GoCallParts,
-            by_key: Mapping[str, Path],
-        ) -> None:
+        def edited_first(self: GraphUpdater, files: Iterable[EngineIoFile]) -> None:
             if self._state_dir == own_state:
                 path.write_text("// moved\n" + save, encoding=cs.ENCODING_UTF8)
-            real(self, found, by_key)
+            real(self, files)
 
         with monkeypatch.context() as racing:
-            racing.setattr(GraphUpdater, "_walk_go_io_on_the_engine", edited_first)
+            racing.setattr(GraphUpdater, "_walk_io_on_the_engine", edited_first)
             rust = incremental.Synced(repo, tmp_path / "rust")
         path.write_text(save, encoding=cs.ENCODING_UTF8)
         hashes = json.loads(
@@ -692,7 +692,7 @@ class TestTheRunReadsGoFromTheEngine:
         shifted = parser.parse(("// moved\n" + self._SAVE).encode()).root_node
 
         missed = rust.updater.factory.call_processor.walk_engine_callers(
-            repo / "app" / "app.go", shifted, "demo.app.app", callers
+            repo / "app" / "app.go", shifted, "demo.app.app", L.GO, callers
         )
 
         assert missed == len(callers)
