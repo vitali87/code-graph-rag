@@ -67,6 +67,19 @@ pub fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// `lexical(path)` spelt from `folder`, for a path below it alone. A folder
+/// given as `.` has no name in a normalised path, so neither side is compared
+/// as written.
+pub fn below(path: &Path, folder: &Path) -> Option<PathBuf> {
+    let path = lexical(path);
+    let below = path.strip_prefix(lexical(folder)).ok()?;
+    let mut parts = below.components().peekable();
+    parts.peek()?;
+    parts
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| folder.join(below))
+}
+
 /// A path below the root as `PurePath.as_posix()` spells it from the root:
 /// its parts joined with `/`, empty for the root itself; None for one that
 /// is not below it.

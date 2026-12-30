@@ -801,7 +801,7 @@ class TestTheRunWritesTheEnginesRows:
 
         updater = _indexed(repo, tmp_path, L.PYTHON)
 
-        assert updater.js_ts_engine_index is None
+        assert updater.js_ts_engine_files is None
         assert written.made == []
 
 

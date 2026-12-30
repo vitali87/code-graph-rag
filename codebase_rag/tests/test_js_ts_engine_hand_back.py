@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import random
 import re
-from collections.abc import Callable, Mapping, Sequence, Set
+from collections.abc import Callable, Collection, Mapping, Sequence, Set
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -33,6 +33,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.conftest import needs_binding_permissions
 from codebase_rag.tests.js_ts_calls_harness import SELECTION, written_repo
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
@@ -45,7 +46,7 @@ from codebase_rag.tests.test_go_engine_incremental import (
 )
 from codebase_rag.tests.test_js_ts_engine_definition_props import CORNERS, FOLD_CORNERS
 from codebase_rag.tests.test_js_ts_engine_exports import REPOSITORIES
-from codebase_rag.types_defs import NodeType, ResultRow
+from codebase_rag.types_defs import JsTsIndexParts, NodeType, ResultRow
 from evals.cgr_graph import _StatefulIngestor
 
 _PROJECT = "demo"
@@ -318,7 +319,7 @@ class TestTheRunsTablesArePythons:
         rust = Run(repo, tmp_path / "rust", SELECTION, before)
 
         _assert_same_run(rust, python)
-        assert rust.updater.js_ts_engine_index is not None
+        assert rust.updater.js_ts_engine_files is not None
 
     @pytest.mark.parametrize(
         "before", [None, _named_otherwise], ids=["as_placed", "named_otherwise"]
@@ -517,13 +518,64 @@ class TestARunAfterAnEdit:
             _assert_same(python.graph, rust.graph, "graph after the run")
             assert late in modules
 
+    @needs_binding_permissions
+    @pytest.mark.parametrize("base", ["Base", "__Base"])
+    def test_an_importer_keeps_the_base_of_a_file_that_cannot_be_read(
+        self, base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The run keeps what it holds of such a file, whatever its classes
+        # are named, so an importer it parses again still finds them.
+        importer = (
+            f"import {{ {base} }} from './base';\n"
+            f"export class Kept extends {base} {{}}\n"
+        )
+        repo = written_repo(
+            tmp_path / "repo",
+            {"base.ts": f"export class {base} {{}}\n", "kept.ts": importer},
+        )
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=SELECTION)
+            (inherits,) = _edges(rust.graph, cs.RelationshipType.INHERITS)
+            written_repo(repo, {"kept.ts": importer + "export const added = 1;\n"})
+            read_ahead = GraphUpdater._read_js_ts_ahead
 
-def test_a_fold_not_asked_for_the_calls_is_refused(tmp_path: Path) -> None:
+            def denied(updater: GraphUpdater, *args: object) -> None:
+                (repo / "base.ts").chmod(0)
+                try:
+                    read_ahead(updater, *args)
+                finally:
+                    (repo / "base.ts").chmod(0o644)
+
+            monkeypatch.setattr(GraphUpdater, "_read_js_ts_ahead", denied)
+            rust.run()
+
+            assert _edges(rust.graph, cs.RelationshipType.INHERITS) == [inherits]
+
+
+def _edges(graph: Sequence[str], kind: cs.RelationshipType) -> list[str]:
+    return [line for line in graph if line.startswith(f"E\t{kind.value}\t")]
+
+
+def test_a_fold_not_asked_for_the_calls_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # What it reads of each file's tables comes with the calls' index.
     repo = written_repo(tmp_path / "repo", _SYNCED)
-    updater = Run(repo, tmp_path / "rust", SELECTION).updater
-    parts = updater.js_ts_engine_index
-    assert parts is not None
+    handed: list[JsTsIndexParts] = []
+    hand_back = js_ts_hand_back.hand_back
+
+    def recorded(
+        parts: JsTsIndexParts,
+        reparsed: Collection[str],
+        into: js_ts_hand_back.JsTsTables,
+    ) -> None:
+        handed.append(parts)
+        hand_back(parts, reparsed, into)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(js_ts_hand_back, "hand_back", recorded)
+        updater = Run(repo, tmp_path / "rust", SELECTION).updater
+    parts = handed[-1]
     into = js_ts_hand_back.JsTsTables(
         repo_path=repo,
         registry=updater.function_registry,

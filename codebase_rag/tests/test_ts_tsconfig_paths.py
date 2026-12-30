@@ -10,7 +10,7 @@ from codebase_rag.editing import import_paths
 from codebase_rag.editing.import_paths import ScriptConfigs
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.import_processor import ImportProcessor
-from codebase_rag.parsers.js_configs import load_tsconfig_index
+from codebase_rag.parsers.js_configs import load_tsconfig_index, tsconfig_inputs
 from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
 from codebase_rag.tests.test_symlink_policy import _make_undecodable
 from codebase_rag.types_defs import JsonValue
@@ -667,3 +667,40 @@ def test_rename_discovers_configs_once_for_all_specifiers(tmp_path: Path) -> Non
         assert rule.aliases == scripts.paths == (("@/", "libs/group/src/lib/", True),)
         assert scripts.nearest(("other",)) is None
         discover.assert_called_once_with(tmp_path)
+
+
+def test_a_repository_named_as_the_current_directory_reads_the_same_configs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `.` has no name in a normalised path, so a base or a referenced project
+    # compared with it as text would seem to lie out of the repository.
+    base = {"compilerOptions": {"baseUrl": "src", "paths": {"@/*": ["*"]}}}
+    exports = {"name": "shared", "exports": {"./base": "./base.json"}}
+    written: dict[str, JsonValue] = {
+        "base.json": base,
+        "tsconfig.json": {"extends": "./base.json", "references": [{"path": "./lib"}]},
+        "lib/tsconfig.json": {"extends": "../base.json"},
+        "app/tsconfig.json": {"extends": "shared/base"},
+        "package.json": {"name": "demo", "workspaces": ["packages/*"]},
+        "packages/shared/package.json": exports,
+        "packages/shared/base.json": {"compilerOptions": {"baseUrl": "."}},
+        "away/tsconfig.json": {"extends": "../../outside.json"},
+    }
+    root = tmp_path / "repo"
+    for name, data in written.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(json.dumps(data), encoding="utf-8")
+    (tmp_path / "outside.json").write_text(json.dumps(base), encoding="utf-8")
+    monkeypatch.chdir(root)
+    here = Path()
+
+    index = load_tsconfig_index(here)
+
+    assert index == load_tsconfig_index(root)
+    assert index.governing[""].base_url == "src/"
+    assert index.governing["app/"].base_url == "packages/shared/"
+    assert index.governing["away/"].base_url is None
+    assert tsconfig_inputs(here, [here / "tsconfig.json"]) == [
+        path.relative_to(root)
+        for path in tsconfig_inputs(root, [root / "tsconfig.json"])
+    ]
