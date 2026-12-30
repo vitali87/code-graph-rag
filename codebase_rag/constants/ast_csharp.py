@@ -44,6 +44,9 @@ CSHARP_DIRECTIVE_NODES = frozenset({"#", TS_CSHARP_PREPROC_ELSE})
 # Files whose type-name twins are remembered at once: ingestion reads one
 # file's declarations together, so a handful covers every reuse.
 CSHARP_ARITY_TWIN_CACHE_SIZE = 4
+# Type names, and pairs of them, whose reading is kept: a repository writes the
+# same few thousand over and over, and each is a short text.
+CSHARP_TYPE_TEXT_CACHE_SIZE = 4096
 
 # Member declarations -> Function/Method nodes.
 TS_CSHARP_METHOD_DECLARATION = "method_declaration"
