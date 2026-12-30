@@ -49,6 +49,55 @@ _PY_TRAVERSE_QUERY = (
     f"({cs.TS_PY_NAMED_EXPRESSION}) @named_expr "
     f"({cs.TS_PY_CASE_CLAUSE}) @case_clause"
 )
+# Deepest chain of unpacked names a value may follow (`a, b = c, d`;
+# `c, d = e, f`): generated chains are cut here, not left unbounded.
+_MAX_UNPACK_CHAIN = 8
+
+
+def _unpacked_value_for(left: Node, right: Node, name: str) -> Node | None:
+    """The value a literal-sequence unpacking pairs with `name` among its
+    targets, or None when the positions do not correspond (a count mismatch,
+    a splat in the values or more than one star target). A starred target
+    collects a list and pairs no single value."""
+    targets = [t for t in left.named_children if t.type != cs.TS_COMMENT]
+    values = [v for v in right.named_children if v.type != cs.TS_COMMENT]
+    stars = [
+        i
+        for i, target in enumerate(targets)
+        if target.type in (cs.TS_PY_LIST_SPLAT_PATTERN, cs.TS_PY_LIST_SPLAT)
+        or (target.type == cs.TS_PY_ATTRIBUTE and _is_starred_attribute(target))
+    ]
+    if any(
+        node.type in (cs.TS_PY_LIST_SPLAT, cs.TS_PY_DICTIONARY_SPLAT)
+        for value in values
+        for node in (value, *value.named_children)
+    ):
+        return None
+    if not stars:
+        if len(values) != len(targets):
+            return None
+    elif len(stars) > 1 or len(values) < len(targets) - 1:
+        return None
+    for index, target in enumerate(targets):
+        if target.type != cs.TS_PY_IDENTIFIER:
+            continue
+        if safe_decode_text(target) != name:
+            continue
+        if stars:
+            star = stars[0]
+            if index == star:
+                return None
+            if index < star:
+                return values[index]
+            tail = len(targets) - star - 1
+            return values[len(values) - tail + (index - star - 1)]
+        return values[index]
+    return None
+
+
+def _is_starred_attribute(node: Node) -> bool:
+    obj = node.child_by_field_name(cs.FIELD_OBJECT)
+    return obj is not None and obj.type == cs.TS_PY_LIST_SPLAT
 
 
 def _identifier_type(node: Node, local_var_types: dict[str, str]) -> str | None:
@@ -500,6 +549,75 @@ def _names_bound_by_others(
         if binder.id not in literal_binders and name in literal_names:
             found.add(name)
     return found
+
+
+def _literal_position_blocked(scope: Node, assignment: Node, name: str) -> bool:
+    """Whether some binding of `name` other than `assignment` gives it a
+    value other than a literal. A literal position of an unpacking types
+    like a plain literal assignment (`a = ""; a = ""` is still `str`):
+    another literal binding, or another unpacking whose paired value for
+    the name is a literal, keeps it; a call, a loop or with target, an
+    import or a parameter makes the flat map's type uncertain. A named
+    expression counts only when it sits in `scope`'s own body."""
+    if name in _parameter_names_of(scope):
+        return True
+    scope_id = _scope_of(assignment)
+    for binder, identifier in _bindings_in(scope):
+        if binder.id == assignment.id or safe_decode_text(identifier) != name:
+            continue
+        if binder.type == cs.TS_PY_ASSIGNMENT:
+            left = binder.child_by_field_name(cs.TS_FIELD_LEFT)
+            right = binder.child_by_field_name(cs.TS_FIELD_RIGHT)
+            if left is not None and left.type == cs.TS_PY_IDENTIFIER:
+                if right is not None and python_literal_type(right) is not None:
+                    continue
+                return True
+            if left is not None and right is not None:
+                paired = _unpacked_value_for(left, right, name)
+                if paired is not None and python_literal_type(paired) is not None:
+                    continue
+                return True
+        if binder.type == cs.TS_PY_NAMED_EXPRESSION:
+            if _walrus_scope_id(binder) != scope_id:
+                continue
+            _, value_node = _walrus_parts(binder)
+            if value_node is not None and python_literal_type(value_node) is not None:
+                continue
+        return True
+    return False
+
+
+def _parameter_names_of(scope: Node) -> frozenset[str]:
+    """The parameter names of `scope` when it is a def, else nothing."""
+    if scope.type != cs.TS_PY_FUNCTION_DEFINITION:
+        return frozenset()
+    return frozenset(_parameter_names(scope))
+
+
+def _last_binding_value(scope: Node, name: str) -> Node | None:
+    """The value node of the binding that LAST binds `name` in `scope`'s
+    body: a plain assignment's right-hand side, an unpacking's paired
+    position, or a walrus value. None when the last binding has no single
+    value (a loop target, an import, an unpaired splat)."""
+    last: tuple[int, Node | None] | None = None
+    for binder, identifier in _bindings_in(scope):
+        if safe_decode_text(identifier) != name:
+            continue
+        position = identifier.start_byte
+        if last is not None and position <= last[0]:
+            continue
+        value: Node | None = None
+        if binder.type == cs.TS_PY_ASSIGNMENT:
+            left = binder.child_by_field_name(cs.TS_FIELD_LEFT)
+            right = binder.child_by_field_name(cs.TS_FIELD_RIGHT)
+            if left is not None and left.type == cs.TS_PY_IDENTIFIER:
+                value = right
+            elif left is not None and right is not None:
+                value = _unpacked_value_for(left, right, name)
+        elif binder.type == cs.TS_PY_NAMED_EXPRESSION:
+            _, value = _walrus_parts(binder)
+        last = (position, value)
+    return last[1] if last else None
 
 
 def _deleted_names(statement: Node) -> Iterator[tuple[Node, Node]]:
@@ -1509,6 +1627,25 @@ def under_type_checking(node: Node) -> bool:
     return False
 
 
+def _binds_only_its_own_class(caller: Node, name: str) -> bool:
+    """Whether `name` is a class the nearest def binding it defines, and that
+    def gives the name no other value: calling it constructs that class."""
+    scope: Node | None = caller
+    while scope is not None:
+        if scope.type == cs.TS_PY_FUNCTION_DEFINITION:
+            if name in scope_facts(scope).params:
+                return False
+            binders = {
+                binder.type
+                for binder, identifier in _bindings_in(scope)
+                if safe_decode_text(identifier) == name
+            }
+            if binders:
+                return binders == {cs.TS_PY_CLASS_DEFINITION}
+        scope = scope.parent
+    return False
+
+
 def _function_binds(scope: Node, name: str) -> bool:
     """Whether a def enclosing `scope` (or `scope` itself) binds `name`, an
     import included: Python skips class bodies, as `_locally_bound_names`
@@ -1605,6 +1742,10 @@ if TYPE_CHECKING:
         ) -> dict[str, str]: ...
 
         def _extract_full_method_call(self, attr_node: Node) -> str | None: ...
+
+        def _parameter_call_type(
+            self, call: Node, callee: str, module_qn: str
+        ) -> str | None: ...
 
         def _resolve_method_qualified_name(
             self,
@@ -1928,7 +2069,12 @@ class PythonAstAnalyzerMixin(_AstBase):
             dropped_targets,
         )
         decisions = self._decide_case_bindings(
-            node, case_clauses, assignments, dropped_targets, local_var_types, module_qn
+            node,
+            case_clauses,
+            assignments,
+            dropped_targets,
+            local_var_types,
+            module_qn,
         )
         # The decisions go into the map over whatever the passes above
         # wrote, so an annotation cannot restore a type an alias dropped
@@ -2772,12 +2918,17 @@ class PythonAstAnalyzerMixin(_AstBase):
         right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
         if left is None or right is None:
             return
+        nested = _scope_of(assignment) != caller.id
         elements = self._unpacked_elements(right, caller, bound, reads, module_qn)
+        from_values = False
         if not elements and right.type in cs.PY_UNPACKING_VALUE_TYPES:
             # `r, w = Reader(), Writer()`: nothing annotates the right-hand
             # side, so each position takes the type of its own value (issue
             # #4369).
-            elements = self._unpacked_value_elements(right, reads, module_qn)
+            elements = self._unpacked_value_elements(
+                right, caller, bound, reads, module_qn, nested=nested
+            )
+            from_values = True
         targets = [t for t in left.named_children if t.type != cs.TS_COMMENT]
         if len(elements) == 1 and elements[0][1]:
             elements = [elements[0]] * len(targets)  # `tuple[T, ...]`
@@ -2788,24 +2939,60 @@ class PythonAstAnalyzerMixin(_AstBase):
         # body: `nonlocal a` then `a, b = pair()` rebinds the enclosing
         # `a`, while `b` belongs to the inner scope and must not reach this
         # map (Greptile, #1922).
-        nested = _scope_of(assignment) != caller.id
         declared = _nonlocal_names(assignment, caller) if nested else frozenset()
-        for target, (element, _homogeneous) in zip(targets, elements, strict=True):
+        values = (
+            [v for v in right.named_children if v.type != cs.TS_COMMENT]
+            if from_values
+            else []
+        )
+        for index, (target, (element, _homogeneous)) in enumerate(
+            zip(targets, elements, strict=True)
+        ):
             # A nested pattern or a starred target binds no one type.
             name = (
                 safe_decode_text(target) if target.type == cs.TS_PY_IDENTIFIER else None
             )
-            if name and element and (not nested or name in declared):
+            if not name or (nested and name not in declared):
+                continue
+            if (
+                not element
+                and not nested
+                and index < len(values)
+                and not _literal_position_blocked(caller, assignment, name)
+            ):
+                # A literal value types its position like a plain assignment
+                # does (`head, tail = "", ""`), unless another binding of the
+                # name (or the parameter) gives it a non-literal value. The
+                # last literal binding decides (`head, tail = "", ""` then
+                # `head = 0` is `int`).
+                last_value = _last_binding_value(caller, name)
+                if last_value is not None and (
+                    literal := self._literal_type(last_value, module_qn)
+                ):
+                    local_var_types[name] = literal
+                continue
+            if element:
                 local_var_types.setdefault(name, element)
 
     def _unpacked_value_elements(
-        self, right: Node, reads: dict[str, str], module_qn: str
+        self,
+        right: Node,
+        caller: Node,
+        bound: frozenset[str],
+        reads: dict[str, str],
+        module_qn: str,
+        *,
+        nested: bool = False,
     ) -> list[tuple[str, bool]]:
         """(element type, False) per position of a literal sequence RHS
         (`r, w = Reader(), Writer()`). A position whose value cannot be typed
         keeps `""`, so the positions that can be typed still are. A splat in a
         value (`r, w = *xs, Writer()`, `r, w = (*xs,), Writer()`) shifts the
-        positions, so the value gives no positional type at all."""
+        positions, so the value gives no positional type at all.
+
+        `nested`: the right-hand side sits in a nested def's body (a
+        `nonlocal` unpacking), so its values are typed without this map's
+        names, which may mean something else there (CodeRabbit, PR #4374)."""
         values = [
             child for child in right.named_children if child.type != cs.TS_COMMENT
         ]
@@ -2817,14 +3004,147 @@ class PythonAstAnalyzerMixin(_AstBase):
             return []
         return [
             (
-                self._infer_type_from_expression_simple(value, module_qn)
-                or self._infer_type_from_expression_complex(value, module_qn, reads)
-                or _identifier_type(value, reads)
+                self._unpacked_value_type(
+                    value, caller, bound, reads, module_qn, nested=nested
+                )
                 or "",
                 False,
             )
             for value in values
         ]
+
+    def _unpacked_value_type(
+        self,
+        value: Node,
+        caller: Node,
+        bound: frozenset[str],
+        reads: dict[str, str],
+        module_qn: str,
+        *,
+        nested: bool = False,
+        depth: int = 0,
+    ) -> str | None:
+        """The type of one value of a literal sequence. A callee the function
+        binds itself (`def pair(Reader): r, w = Reader(), Writer()`) is not the
+        module's class or factory of that name, so only the parameter's own
+        annotation can type its call. A class the function defines is what its
+        name says.
+
+        `nested`: the value is read in a nested def's body, where the map's
+        names may mean something else. As the nonlocal walrus path does, only
+        a value read without any local (a constructor call) types it."""
+        callee = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if nested:
+            own = _own_scope(value)
+            head = call_head(value)
+            if (
+                own is not None
+                and head is not None
+                and safe_decode_text(head) in self.locally_bound_names(own, module_qn)
+            ):
+                return None
+            return self._infer_type_from_expression_simple(value, module_qn)
+        if (
+            value.type == cs.TS_PY_CALL
+            and callee is not None
+            and callee.type == cs.TS_PY_IDENTIFIER
+            and (name := safe_decode_text(callee)) in bound
+            and name
+            and not _binds_only_its_own_class(caller, name)
+        ):
+            return self._parameter_call_type(value, name, module_qn)
+        if value.type == cs.TS_PY_IDENTIFIER:
+            return self._identifier_type_at(
+                value, caller, bound, reads, module_qn, depth=depth
+            )
+        return self._infer_type_from_expression_simple(
+            value, module_qn
+        ) or self._infer_type_from_expression_complex(value, module_qn, reads)
+
+    def _identifier_type_at(
+        self,
+        value: Node,
+        caller: Node,
+        bound: frozenset[str],
+        reads: dict[str, str],
+        module_qn: str,
+        depth: int = 0,
+    ) -> str | None:
+        """The type a bare-name value of an unpacking holds AT THE UNPACKING
+        POSITION. `reads` is the function-wide map, which a later binding
+        (`p = other()` after the unpack) may already have changed, so the
+        binding that reaches the position decides: a call or literal from its
+        own value, an annotated binding from its annotation, an unpacked
+        target from its paired value, and any other binder from the map only
+        when nothing binds the name later (CodeRabbit, PR #4374)."""
+        name = safe_decode_text(value)
+        if not name:
+            return None
+        if depth > _MAX_UNPACK_CHAIN:
+            return None
+        bindings = [
+            (identifier.end_byte, binder)
+            for binder, identifier in _bindings_in(caller)
+            if identifier.end_byte <= value.start_byte
+            and safe_decode_text(identifier) == name
+        ]
+        if not bindings:
+            # A typed parameter: no binding node in the body rebinds it.
+            return reads.get(name)
+        _, nearest = max(bindings, key=lambda event: event[0])
+        call = _call_bound_by(nearest)
+        if call is not None:
+            inferred = self._infer_type_from_expression_simple(
+                call, module_qn
+            ) or self._infer_type_from_expression_complex(call, module_qn, reads)
+            if inferred:
+                return inferred
+            return self._annotation_type_of(nearest, module_qn)
+        bound_value = (
+            nearest.child_by_field_name(cs.TS_FIELD_RIGHT)
+            if nearest.type == cs.TS_PY_ASSIGNMENT
+            else None
+        )
+        if bound_value is not None:
+            left = nearest.child_by_field_name(cs.TS_FIELD_LEFT)
+            if left is not None and left.type in cs.PY_UNPACKING_TARGET_TYPES:
+                paired = _unpacked_value_for(left, bound_value, name)
+                if paired is None:
+                    return None
+                if python_literal_type(paired) is not None:
+                    return self._literal_type(paired, module_qn)
+                return self._unpacked_value_type(
+                    paired, caller, bound, reads, module_qn, depth=depth + 1
+                )
+            if python_literal_type(bound_value) is not None:
+                return self._literal_type(bound_value, module_qn)
+            if bound_value.type == cs.TS_PY_IDENTIFIER:
+                return self._identifier_type_at(
+                    bound_value, caller, bound, reads, module_qn, depth=depth + 1
+                )
+            return self._annotation_type_of(nearest, module_qn)
+        # Any other binder (a `for` or `with` target, an import, ...): the
+        # map describes the name only if nothing bound it again after this
+        # position.
+        later = [
+            identifier
+            for binder, identifier in _bindings_in(caller)
+            if identifier.end_byte > value.start_byte
+            and safe_decode_text(identifier) == name
+        ]
+        if later:
+            return None
+        return self._annotation_type_of(nearest, module_qn) or reads.get(name)
+
+    def _annotation_type_of(self, binding: Node, module_qn: str) -> str | None:
+        """The declared type of an annotated binding (`p: T = ...` or a bare
+        `p: T`) when the value itself says nothing, as the annotation pass
+        reads it for a plain assignment."""
+        annotation_node = binding.child_by_field_name(cs.TS_FIELD_TYPE)
+        if annotation_node is None:
+            return None
+        annotation = annotation_text(annotation_node) or ""
+        return self._type_of_annotated_name(annotation, module_qn) or None
 
     def _unpacked_elements(
         self,

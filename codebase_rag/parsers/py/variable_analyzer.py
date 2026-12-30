@@ -186,64 +186,139 @@ def _is_splat(item: ASTNode) -> bool:
     return item.type in (cs.TS_PY_LIST_SPLAT, cs.TS_PY_LIST_SPLAT_PATTERN)
 
 
+def _is_starred_target(node: ASTNode) -> bool:
+    """Whether a target is starred at this level: `*name`, `*self.rest`, or
+    the tree-sitter `*self.rest` spelling whose attribute object is the
+    splat."""
+    if _is_splat(node):
+        return True
+    if node.type != cs.TS_PY_ATTRIBUTE:
+        return False
+    obj = node.child_by_field_name(cs.FIELD_OBJECT)
+    return obj is not None and obj.type == cs.TS_PY_LIST_SPLAT
+
+
+def _direct_attribute_name(node: ASTNode, receiver: str) -> str | None:
+    """The attribute name when `node` is a DIRECT attribute of the receiver
+    identifier (`self.r`, `cls.w`), else None. A nested target
+    (`self.pipe.r`) belongs to another object whose type is unknown here, so
+    it is not a member of this class."""
+    if node.type != cs.TS_PY_ATTRIBUTE:
+        return None
+    obj = node.child_by_field_name(cs.FIELD_OBJECT)
+    attr = node.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
+    if obj is None or attr is None:
+        return None
+    if obj.type == cs.TS_PY_LIST_SPLAT and obj.named_children:
+        obj = obj.named_children[0]
+    if obj.type != cs.TS_PY_IDENTIFIER or safe_decode_text(obj) != receiver:
+        return None
+    attr_local = safe_decode_text(attr)
+    return f"{receiver}{cs.SEPARATOR_DOT}{attr_local}" if attr_local else None
+
+
+def _target_attribute_name(target: ASTNode, receiver: str) -> str | None:
+    """The direct receiver attribute a target writes, also when the target is
+    starred (`*self.rest`) or wrapped in a starred pattern."""
+    if target.type == cs.TS_PY_LIST_SPLAT_PATTERN and target.named_children:
+        target = target.named_children[0]
+    return _direct_attribute_name(target, receiver)
+
+
+def _is_direct_self_attribute(node: ASTNode) -> bool:
+    return (
+        _direct_attribute_name(node, cs.PY_KEYWORD_SELF) is not None
+        or _direct_attribute_name(node, cs.PY_KEYWORD_CLS) is not None
+    )
+
+
+def _pair_unpacking_targets(
+    targets: list[ASTNode], values: list[ASTNode]
+) -> list[ASTNode | None]:
+    """The value each unpacking target receives, None where positions do not
+    correspond: no star and a different count, a splat in the values, more
+    than one star, or too few values. A starred target also pairs None, since
+    it collects a list no single value is; the targets before and after the
+    star keep their leading and trailing values."""
+    stars = [i for i, target in enumerate(targets) if _is_starred_target(target)]
+    if any(
+        node.type in (cs.TS_PY_LIST_SPLAT, cs.TS_PY_DICTIONARY_SPLAT)
+        for value in values
+        for node in (value, *value.named_children)
+    ):
+        return [None] * len(targets)
+    if not stars:
+        if len(values) != len(targets):
+            return [None] * len(targets)
+        return list(values)
+    if len(stars) > 1:
+        return [None] * len(targets)
+    star = stars[0]
+    tail = len(targets) - star - 1
+    if len(values) < len(targets) - 1:
+        return [None] * len(targets)
+    trailing = list(values[len(values) - tail :]) if tail else []
+    return [*values[:star], None, *trailing]
+
+
 def _self_assignment_pairs(
     assignment: ASTNode, prefix: str
 ) -> list[tuple[str, ASTNode | None]]:
-    """(attribute name, value node) for each `self.<name>` target of an
-    assignment whose left-hand side names it: a single attribute, or the
-    attributes an unpacking pairs with its literal-sequence right-hand side,
-    by position (`self.r, self.w = Reader(), Writer()`, issue #4369).
+    """(attribute name, value node or None when unpaired) for each direct
+    `<receiver>.<name>` target of an assignment: a single attribute, or the
+    direct attributes an unpacking writes (`self.r, self.w = Reader(),
+    Writer()`, issue #4369).
 
-    An unpacking with a splat or a different count on each side pairs nothing:
-    positions past a splat do not correspond to sources of the same index.
-    """
+    A target nested in another attribute (`self.pipe.r`) is another object's
+    member here and pairs nothing. Unpacking positions that do not correspond
+    (a splat, a count mismatch, a non-literal right-hand side) pair None, so
+    the caller records the write as unknown rather than dropping it."""
     left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
     right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
     if left is None:
         return []
+    receiver = prefix.removesuffix(cs.SEPARATOR_DOT)
     if left.type == cs.TS_PY_ATTRIBUTE:
-        attr_name = safe_decode_text(left)
-        return (
-            [(attr_name, right)] if attr_name and attr_name.startswith(prefix) else []
-        )
-    if (
-        left.type not in cs.PY_UNPACKING_TARGET_TYPES
-        or right is None
-        or right.type not in cs.PY_UNPACKING_VALUE_TYPES
-    ):
+        attr_name = _direct_attribute_name(left, receiver)
+        return [(attr_name, right)] if attr_name else []
+    if left.type not in cs.PY_UNPACKING_TARGET_TYPES:
         return []
     targets = [target for target in left.named_children if target.type != cs.TS_COMMENT]
-    values = [value for value in right.named_children if value.type != cs.TS_COMMENT]
-    if (
-        len(targets) != len(values)
-        or any(map(_is_splat, targets))
-        or any(
-            node.type in (cs.TS_PY_LIST_SPLAT, cs.TS_PY_DICTIONARY_SPLAT)
-            for value in values
-            for node in (value, *value.named_children)
-        )
-    ):
-        return []
+    if right is None or right.type not in cs.PY_UNPACKING_VALUE_TYPES:
+        values: list[ASTNode] = []
+    else:
+        values = [
+            value for value in right.named_children if value.type != cs.TS_COMMENT
+        ]
+    paired = _pair_unpacking_targets(targets, values)
     pairs: list[tuple[str, ASTNode | None]] = []
-    for target, value in zip(targets, values, strict=True):
-        if target.type != cs.TS_PY_ATTRIBUTE:
-            continue
-        attr_name = safe_decode_text(target)
-        if attr_name and attr_name.startswith(prefix):
-            pairs.append((attr_name, value))
+    for target, value in zip(targets, paired, strict=True):
+        attr_name = _target_attribute_name(target, receiver)
+        if attr_name:
+            pairs.append((attr_name, None if _is_starred_target(target) else value))
     return pairs
 
 
+def _assigns_by_unpacking(assignment: ASTNode) -> bool:
+    """Whether the assignment's left-hand side is an unpacking target
+    (`a, b = ...`), so a value of None is an unpaired position rather than
+    the right-hand side itself."""
+    left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+    return left is not None and left.type in cs.PY_UNPACKING_TARGET_TYPES
+
+
 def _writes_a_self_attribute(left: ASTNode) -> bool:
-    """Whether an assignment's left-hand side writes an attribute: a single
-    attribute, or an unpacking target holding one (`self.a, self.b = ...`,
-    issue #4369)."""
+    """Whether an assignment's left-hand side writes a direct receiver
+    attribute: a single attribute, or an unpacking target holding one
+    (`self.a, self.b = ...`, issue #4369). A nested attribute or a write on
+    another object is not this class's member."""
     if left.type == cs.TS_PY_ATTRIBUTE:
-        return True
+        return _is_direct_self_attribute(left)
     if left.type not in cs.PY_UNPACKING_TARGET_TYPES:
         return False
     return any(
-        target.type == cs.TS_PY_ATTRIBUTE
+        _target_attribute_name(target, cs.PY_KEYWORD_SELF) is not None
+        or _target_attribute_name(target, cs.PY_KEYWORD_CLS) is not None
         for target in left.named_children
         if target.type != cs.TS_COMMENT
     )
@@ -745,7 +820,7 @@ def _attributes_bound_to_non_literals(assignments: list[ASTNode]) -> set[str]:
     names: set[str] = set()
     for assignment in assignments:
         for attr_name, value in _self_assignment_pairs(assignment, cs.PY_SELF_PREFIX):
-            if value is not None and python_literal_type(value) is None:
+            if value is None or python_literal_type(value) is None:
                 names.add(attr_name)
     return names
 
@@ -1147,17 +1222,14 @@ class PythonVariableAnalyzerMixin(_VarBase):
         module_qn: str,
         rebound: set[str] | None = None,
         prefix: str = cs.PY_SELF_PREFIX,
-        value: ASTNode | None = None,
     ) -> None:
         """`rebound`: the `self.` attributes some assignment among those read
         gives a value other than a literal, which a literal does not type.
-        `value`: the node assigned to the attribute when it is one position of
-        a literal-sequence unpacking rather than the assignment's own right-hand
-        side (issue #4369)."""
+        A direct target of an unpacking whose position pairs no value (a
+        splat, a count mismatch, a non-literal right-hand side) is not typed
+        from this assignment (issue #4369)."""
         annotation_node = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
         for attr_name, right_node in _self_assignment_pairs(assignment, prefix):
-            if value is not None and right_node != value:
-                continue
             if annotation_node is not None:
                 if typed := self._annotated_attribute_type(annotation_node, module_qn):
                     local_var_types[attr_name] = typed
@@ -1480,21 +1552,26 @@ class PythonVariableAnalyzerMixin(_VarBase):
     def _assignment_member_types(
         self, assignment: ASTNode, ctx: _MethodWriteContext
     ) -> list[tuple[str, str]]:
-        """(member name, member type) for each `self.<name>` target of one
-        assignment: one for a plain attribute target, and one per attribute of
-        a literal-sequence unpacking (`self.r, self.w = Reader(), Writer()`,
-        issue #4369)."""
-        pairs = _self_assignment_pairs(assignment, ctx.prefix)
+        """(member name, member type) for each direct `<receiver>.<name>`
+        target of one assignment: one for a plain attribute target, and one
+        per attribute an unpacking writes (`self.r, self.w = Reader(),
+        Writer()`, issue #4369).
+
+        A write whose value cannot be paired records `_UNKNOWN_MEMBER_TYPE`
+        so an earlier or sibling method's type does not look certain. An
+        unannotated `self.x = None` placeholder records nothing."""
+        unpacking = _assigns_by_unpacking(assignment)
+        annotation = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
+        local = _live_parameters(assignment, ctx)
+        self._process_self_assignment(
+            assignment, local, ctx.module_qn, ctx.rebound, ctx.prefix
+        )
         resolved: list[tuple[str, str]] = []
-        for attr_name, value in pairs:
+        for attr_name, value in _self_assignment_pairs(assignment, ctx.prefix):
             member = cs.PY_SELF_PREFIX + attr_name[len(ctx.prefix) :]
             if value is not None and _callee_is_shadowed(assignment, ctx, value):
                 resolved.append((member, _UNKNOWN_MEMBER_TYPE))
                 continue
-            local = _live_parameters(assignment, ctx)
-            self._process_self_assignment(
-                assignment, local, ctx.module_qn, ctx.rebound, ctx.prefix, value
-            )
             if attr_name in local:
                 resolved.append(
                     (
@@ -1507,9 +1584,14 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 continue
             # Untyped writes (other than unannotated `self.x = None`
             # placeholders) record an unknown sentinel so an earlier or sibling
-            # method's type cannot look certain (Greptile P1, #4128).
-            annotation = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
-            if annotation is None and (value is None or value.type == cs.TS_PY_NONE):
+            # method's type cannot look certain (Greptile P1, #4128). A target
+            # of an unpacking whose position pairs no value (a splat, a count
+            # mismatch, a non-literal right-hand side) has no known type and
+            # records the sentinel too (CodeRabbit, PR #4374).
+            if annotation is None and (
+                (value is not None and value.type == cs.TS_PY_NONE)
+                or (value is None and not unpacking)
+            ):
                 continue
             resolved.append((member, _UNKNOWN_MEMBER_TYPE))
         return resolved

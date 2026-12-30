@@ -166,3 +166,427 @@ def test_documented_corner_values_keep_the_type_name_convention(
     )
     assert maps["annotated"]["r"] == "Reader"
     assert maps["annotated"]["w"] == "Writer"
+
+
+_NESTED = """class Reader:
+    def close(self):
+        return "reader"
+
+
+class Writer:
+    def close(self):
+        return "writer"
+
+
+class Pipe:
+    def __init__(self):
+        self.r, self.w = Reader(), Writer()
+
+    def nested_unpacked(self):
+        self.pipe.r, self.w = Reader(), Writer()
+        return self.pipe.r.close()
+
+    def nested_plain(self):
+        self.pipe.r = Reader()
+        return self.pipe.r.close()
+
+    def stop(self):
+        return self.r.close()
+"""
+
+
+def test_nested_attribute_targets_record_no_member_type(
+    temp_repo: Path, tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    """A target nested in another attribute (`self.pipe.r`) is a member of
+    `self.pipe`, whose type is unknown here, so no member type is recorded
+    and `self.pipe.r.close()` does not resolve to `Reader.close`
+    (Claven07, PR #4374). The plain single-attribute path shares the helper
+    and behaves the same."""
+    calls = _calls(temp_repo, mock_ingestor, _NESTED)
+    assert not [
+        c for c in calls if c[0].endswith((".nested_unpacked", ".nested_plain"))
+    ]
+    maps = _local_types_map(tmp_path, _NESTED)
+    assert all("self.pipe.r" not in m for m in maps.values())
+    assert ("main.Pipe.stop", "main.Reader.close") in calls
+
+
+_SPLAT = """class Reader:
+    def close(self):
+        return "reader"
+
+
+class Writer:
+    def close(self):
+        return "writer"
+
+
+class Other:
+    def close(self):
+        return "other"
+
+
+def swapped():
+    return Writer(), Other()
+
+
+class Pipe:
+    def __init__(self):
+        self.r, self.w = Reader(), Writer()
+
+    def splat_reset(self):
+        self.r, *rest = Writer(), Other()
+
+    def call_reset(self):
+        self.r, self.w = swapped()
+
+    def splat_target(self):
+        self.head, *self.tail = Reader(), Writer(), Other()
+
+    def stop(self):
+        return self.r.close()
+
+    def head_call(self):
+        return self.head.close()
+
+    def tail_call(self):
+        return self.tail.close()
+"""
+
+
+def test_splat_and_unpaired_attribute_writes_invalidate_the_member_type(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    """A write whose value cannot be paired records an unknown member type
+    instead of being dropped: `self.r, *rest = Writer(), Other()` and
+    `self.r, self.w = swapped()` must stop `self.r.close()` from looking
+    certainly `Reader.close`, while the target before a star still takes its
+    value (Claven07 and CodeRabbit, PR #4374)."""
+    calls = _calls(temp_repo, mock_ingestor, _SPLAT)
+    assert ("main.Pipe.stop", "main.Reader.close") not in calls
+    assert not [c for c in calls if c[0].endswith(".tail_call")]
+    assert ("main.Pipe.head_call", "main.Reader.close") in calls
+
+
+def test_literal_positions_type_unpacked_locals_like_plain_assignments(
+    temp_repo: Path, tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    """`head, tail = "", ""` types both targets `str`, and `0`/`[]` give
+    `int`/`list`, as the same values do in a plain assignment (Claven07, PR
+    #4374). A name bound by anything else as well keeps that other binding's
+    type or none."""
+    source = """class LoopContext:
+    def index(self):
+        return 0
+
+
+class Other:
+    def index(self):
+        return 1
+
+
+def literals():
+    head, tail = "", ""
+    return head, tail
+
+
+def nums():
+    a, b = 0, []
+    return a, b
+
+
+def literal_call(word):
+    head, tail = "", ""
+    return tail.index("x")
+
+
+def literal_then_other():
+    head, tail = "", ""
+    head = Other()
+    return head, tail
+
+
+def literal_param(head):
+    head, tail = "", ""
+    return head, tail
+
+
+def literal_for(head, xs):
+    head, tail = "", ""
+    for head in xs:
+        pass
+    return head, tail
+
+
+def literal_then_literal():
+    head, tail = "", ""
+    head, tail = 1, 2
+    return head, tail
+
+
+def literal_after_literal():
+    head = 0
+    head, tail = "", ""
+    return head, tail
+
+
+def literal_then_int():
+    head, tail = "", ""
+    head = 0
+    return head, tail
+"""
+    maps = _local_types_map(tmp_path, source)
+    assert maps["literals"]["head"] == "str"
+    assert maps["literals"]["tail"] == "str"
+    assert maps["nums"]["a"] == "int"
+    assert maps["nums"]["b"] == "list"
+    assert maps["literal_then_other"]["head"] == "Other"
+    assert "head" not in maps["literal_param"]
+    assert "head" not in maps["literal_for"]
+    # Literal-only bindings keep the literal type; the last literal wins.
+    assert maps["literal_then_literal"]["head"] == "int"
+    assert maps["literal_then_literal"]["tail"] == "int"
+    assert maps["literal_after_literal"]["head"] == "str"
+    assert maps["literal_then_int"]["head"] == "int"
+    assert maps["literal_then_int"]["tail"] == "str"
+    calls = _calls(temp_repo, mock_ingestor, source)
+    assert ("main.literal_call", "main.LoopContext.index") not in calls
+
+
+_SHADOWED = """class Reader:
+    def close(self):
+        return "reader"
+
+
+class Writer:
+    def close(self):
+        return "writer"
+
+
+def bare(Reader):
+    r, w = Reader(), Writer()
+    return r.close()
+
+
+def own_class():
+    class Reader:
+        def close(self):
+            return "inner"
+
+    r, w = Reader(), Writer()
+    return r.close()
+"""
+
+
+def test_callee_bound_by_the_function_is_not_the_module_class(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    """`def bare(Reader): r, w = Reader(), Writer()` calls the parameter,
+    not the module's `Reader`; only a class the function defines itself
+    types its target (CodeRabbit, PR #4374)."""
+    calls = _calls(temp_repo, mock_ingestor, _SHADOWED)
+    assert not [c for c in calls if c[0] == "main.bare"]
+    assert ("main.own_class", "main.own_class.Reader.close") in calls
+
+
+_IDENTIFIER = """class Reader:
+    def close(self):
+        return "reader"
+
+
+class Writer:
+    def close(self):
+        return "writer"
+
+
+class Other:
+    def close(self):
+        return "other"
+
+
+def opaque():
+    return Other()
+
+
+def literal_position():
+    p = Reader()
+    r, w = p, Writer()
+    p = Other()
+    return r.close()
+
+
+def superseded(p: Reader):
+    p = opaque()
+    r, w = Reader(), p
+    return w.close()
+
+def superseded_tuple(p: tuple[Reader, Reader]):
+    p = opaque()
+    r, w = p
+    return w.close()
+
+
+def chained():
+    p, q = Reader(), Writer()
+    r, w = p, Writer()
+    return r.close()
+
+
+def chained_swapped():
+    a, b = Reader(), Writer()
+    c, d = b, a
+    return c.close(), d.close()
+
+
+def chained_literal():
+    p, q = "", ""
+    r, w = p, Writer()
+    return r
+"""
+
+
+def test_identifier_value_is_read_at_the_unpacking_position(
+    temp_repo: Path, tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    """A bare-name value takes the type it holds where the unpacking
+    stands, not the function-wide map's later binding; a rebinding before
+    the unpacking supersedes an annotation (CodeRabbit, PR #4374).
+    A target unpacked earlier carries its paired value along."""
+    maps = _local_types_map(tmp_path, _IDENTIFIER)
+    assert maps["literal_position"]["r"] == "Reader"
+    # `opaque()` returns `Other()`: its value, not the superseded annotation.
+    assert maps["superseded"]["w"].rsplit(".", 1)[-1] == "Other"
+    # `p: tuple[Reader, Reader]` rebound before the unpack: unknown, not stale.
+    assert "w" not in maps["superseded_tuple"]
+    assert maps["chained"]["r"] == "Reader"
+    assert maps["chained_swapped"]["c"] == "Writer"
+    assert maps["chained_swapped"]["d"] == "Reader"
+    assert maps["chained_literal"]["r"] == "str"
+    calls = _calls(temp_repo, mock_ingestor, _IDENTIFIER)
+    assert ("main.literal_position", "main.Reader.close") in calls
+    assert ("main.superseded", "main.Other.close") in calls
+    assert ("main.superseded_tuple", "main.Reader.close") not in calls
+    assert ("main.chained", "main.Reader.close") in calls
+
+
+_NONLOCAL = """class Reader:
+    def close(self):
+        return "reader"
+
+
+class Writer:
+    def close(self):
+        return "writer"
+
+
+class Other:
+    def close(self):
+        return "other"
+
+
+def opaque():
+    return Other()
+
+
+def outer(p: Reader):
+    r = opaque()
+
+    def inner(p: Writer):
+        nonlocal r
+        r, unused = p, 0
+
+    inner(Writer())
+    return r.close()
+
+
+def outer_constructor():
+    def inner():
+        nonlocal r
+        r, unused = Writer(), 0
+
+    inner()
+    return r.close()
+"""
+
+
+def test_nested_nonlocal_unpacking_reads_its_value_in_the_inner_scope(
+    temp_repo: Path, tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    """The `nonlocal` unpacking's right-hand side belongs to the inner def:
+    `p` there is the inner parameter, not the outer `p: Reader`, so the
+    outer map keeps `Other` rather than the wrong `Reader` (CodeRabbit, PR
+    #4374). A constructor call the inner body does not shadow still types
+    the target."""
+    calls = _calls(temp_repo, mock_ingestor, _NONLOCAL)
+    assert ("main.outer", "main.Other.close") in calls
+    assert ("main.outer", "main.Reader.close") not in calls
+    maps = _local_types_map(tmp_path, _NONLOCAL)
+    assert maps["outer"]["r"].rsplit(".", 1)[-1] == "Other"
+    assert maps["outer_constructor"]["r"].rsplit(".", 1)[-1] == "Writer"
+
+
+_CLS = """class Reader:
+    def close(self):
+        return "reader"
+
+
+class Writer:
+    def close(self):
+        return "writer"
+
+
+class Plain:
+    @classmethod
+    def build(cls):
+        cls.w = Writer()
+
+    @classmethod
+    def stop(cls):
+        w = cls.w
+        return w.close()
+
+    def stop_self(self):
+        return self.w.close()
+
+
+class Unpacked:
+    @classmethod
+    def build(cls):
+        cls.r, cls.w = Reader(), Writer()
+
+    @classmethod
+    def stop(cls):
+        w = cls.w
+        return w.close()
+
+    def stop_self(self):
+        return self.w.close()
+
+
+def fetch_plain(p: Plain):
+    return p.w.close()
+
+
+def fetch_unpacked(p: Unpacked):
+    return p.w.close()
+"""
+
+
+def test_cls_unpacking_matches_plain_cls_assignment(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    """`cls.r, cls.w = Reader(), Writer()` in a classmethod behaves as the
+    plain `cls.w = Writer()` does: a sibling classmethod reading `w = cls.w`
+    and an instance method reading `self.w` reach `Writer.close` exactly,
+    and an externally typed receiver too (Claven07, PR #4374)."""
+    calls = _calls(temp_repo, mock_ingestor, _CLS)
+    for caller in (
+        "main.Plain.stop",
+        "main.Unpacked.stop",
+        "main.Plain.stop_self",
+        "main.Unpacked.stop_self",
+        "main.fetch_plain",
+        "main.fetch_unpacked",
+    ):
+        assert (caller, "main.Writer.close") in calls, caller
