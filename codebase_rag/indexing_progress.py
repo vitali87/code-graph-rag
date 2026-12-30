@@ -482,9 +482,17 @@ class RunProgress:
     ) -> None:
         self._tracker = tracker
         self._reporter = reporter
+        self._ended = False
+
+    def end(self) -> None:
+        """Report nothing more. The run's updater is kept for `reingest`, and
+        what it does there is not this run's progress."""
+        self._ended = True
+        self._reporter = None
 
     def emit(self, event: IndexingProgressEvent, *, force: bool = False) -> None:
-        self.notify(self._tracker.record(event), force=force)
+        if not self._ended:
+            self.notify(self._tracker.record(event), force=force)
 
     def notify(self, event: IndexingProgressEvent, *, force: bool = False) -> None:
         if self._reporter is not None:
@@ -534,6 +542,7 @@ def reported_run(
         run.notify(tracker.finish(error=str(exc)), force=True)
         raise
     finally:
+        run.end()
         tracker.set_live_counts(None)
         if reporter is not None:
             reporter.attach_on_sent(None)

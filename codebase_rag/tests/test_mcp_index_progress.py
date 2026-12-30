@@ -259,6 +259,31 @@ async def test_update_repository_reports_progress_including_in_sync_path(
             assert any("phase=completed" in (m or "") for _, _, m in upd_events)
 
 
+async def test_a_finished_run_keeps_its_status_when_its_updater_is_used_again(
+    sample_repo: Path,
+) -> None:
+    """`reingest` works on the updater the index left behind."""
+    server, ingestor = mcp_server.create_server()
+    with ingestor:
+        async with Client(server) as client:
+            indexed = await client.call_tool("index_repository")
+            assert not indexed.is_error
+            finished = _text(await client.call_tool("indexing_status"))
+            assert json.loads(finished)["phase"] == IndexingPhase.COMPLETED
+
+            edited = sample_repo / "pkg" / "service.py"
+            edited.write_text(
+                edited.read_text(encoding="utf-8")
+                + "\n\ndef twice(x: int) -> int:\n    return compute(compute(x))\n",
+                encoding="utf-8",
+            )
+            again = await client.call_tool("reingest", {"paths": ["pkg/service.py"]})
+            assert not again.is_error, _text(again)
+            assert "pkg/service.py" in _text(again)
+
+            assert _text(await client.call_tool("indexing_status")) == finished
+
+
 async def test_long_run_delivers_heartbeats_and_nonblocking_indexing_status(
     sample_repo: Path,
     monkeypatch: pytest.MonkeyPatch,
