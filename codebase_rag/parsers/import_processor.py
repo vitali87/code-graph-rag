@@ -11,6 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import lru_cache, partial
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Self
 
@@ -3981,6 +3982,12 @@ def _python_dunder_all(root: Node) -> frozenset[str] | None:
     return _DunderAllReader(root).read()
 
 
+# Every name written in one of these is a type.
+_CSHARP_TYPE_NAME_LISTS = frozenset(
+    {cs.TS_CSHARP_BASE_LIST, cs.TS_CSHARP_TYPE_ARGUMENT_LIST}
+)
+
+
 class _KnownModules(NamedTuple):
     """The modules of the run and the tables that look one up by a name."""
 
@@ -4073,6 +4080,7 @@ class ImportProcessor:
         "_import_site_writers",
         "_inferred_module_imports",
         "_csharp_module_namespaces",
+        "_csharp_declared_namespaces",
         "_csharp_module_identifiers",
         "_csharp_recovered_usings",
         "_cpp_declaration_mappings",
@@ -4220,6 +4228,8 @@ class ImportProcessor:
         self._import_site_writers: dict[tuple[str, str], str] = {}
         self._inferred_module_imports: dict[str, set[str]] = {}
         self._csharp_module_namespaces: dict[str, dict[str, set[str]]] = {}
+        # Every namespace of the table above; None once the table has changed.
+        self._csharp_declared_namespaces: frozenset[str] | None = None
         self._csharp_module_identifiers: dict[str, frozenset[str]] = {}
         # Recovered `using` maps for unchanged C# files.
         self._csharp_recovered_usings: dict[str, dict[str, str]] = {}
@@ -4894,12 +4904,7 @@ class ImportProcessor:
         """What the file's import statements are read against."""
         if language == cs.SupportedLanguage.CSHARP:
             self._csharp_recovered_usings.pop(module_qn, None)
-            self._csharp_module_namespaces[module_qn] = self._collect_csharp_namespaces(
-                root_node
-            )
-            self._csharp_module_identifiers[module_qn] = (
-                self._collect_csharp_identifiers(root_node)
-            )
+            self._scan_csharp_module(module_qn, root_node)
         elif language == cs.SupportedLanguage.SCALA:
             self._scala_scans[module_qn] = scan_scala_packages(root_node)
         elif language == cs.SupportedLanguage.PYTHON and (
@@ -5150,6 +5155,15 @@ class ImportProcessor:
             found.setdefault(full, set()).update(self._csharp_declared_type_names(body))
             self._walk_csharp_namespaces(body, full, found)
 
+    def _scan_csharp_module(self, module_qn: str, root_node: Node) -> None:
+        self._csharp_module_namespaces[module_qn] = self._collect_csharp_namespaces(
+            root_node
+        )
+        self._csharp_declared_namespaces = None
+        self._csharp_module_identifiers[module_qn] = self._collect_csharp_identifiers(
+            root_node
+        )
+
     def _collect_csharp_namespaces(self, root_node: Node) -> dict[str, set[str]]:
         # Namespaces appear only at the top level and inside namespace bodies,
         # so the walk prunes into nothing else; nesting composes dotted names.
@@ -5158,16 +5172,6 @@ class ImportProcessor:
         found: dict[str, set[str]] = {}
         self._walk_csharp_namespaces(root_node, "", found)
         return found
-
-    @staticmethod
-    def _csharp_field_of(node: Node) -> str | None:
-        parent = node.parent
-        if parent is None:
-            return None
-        for index, child in enumerate(parent.children):
-            if child.id == node.id:
-                return parent.field_name_for_child(index)
-        return None
 
     def _collect_csharp_identifiers(self, root_node: Node) -> frozenset[str]:
         # Three tiers of identifier occurrences: TYPE-POSITION mentions are
@@ -5179,26 +5183,28 @@ class ImportProcessor:
         type_positions: set[str] = set()
         mentions: set[str] = set()
         declared: set[str] = set()
+        # Read from the parent down: a node finds its parent by a walk from the
+        # root, and its own field by a look at every child beside it.
         stack = [root_node]
         while stack:
-            node = stack.pop()
-            stack.extend(node.children)
-            if node.type != cs.TS_CSHARP_IDENTIFIER:
-                continue
-            text = safe_decode_text(node)
-            if not text:
-                continue
-            field = self._csharp_field_of(node)
-            parent_type = node.parent.type if node.parent is not None else None
-            if field == cs.TS_CSHARP_FIELD_TYPE or parent_type in (
-                cs.TS_CSHARP_BASE_LIST,
-                cs.TS_CSHARP_TYPE_ARGUMENT_LIST,
-            ):
-                type_positions.add(text)
-            elif field == cs.TS_CSHARP_FIELD_NAME:
-                declared.add(text)
-            else:
-                mentions.add(text)
+            parent = stack.pop()
+            for index, node in enumerate(parent.children):
+                if node.type != cs.TS_CSHARP_IDENTIFIER:
+                    stack.append(node)
+                    continue
+                text = safe_decode_text(node)
+                if not text:
+                    continue
+                field = parent.field_name_for_child(index)
+                if (
+                    field == cs.TS_CSHARP_FIELD_TYPE
+                    or parent.type in _CSHARP_TYPE_NAME_LISTS
+                ):
+                    type_positions.add(text)
+                elif field == cs.TS_CSHARP_FIELD_NAME:
+                    declared.add(text)
+                else:
+                    mentions.add(text)
         return frozenset(type_positions | (mentions - declared))
 
     def drop_module_import_state(self, module_qn: str) -> None:
@@ -5225,6 +5231,7 @@ class ImportProcessor:
         # identifier evidence, or the requeue would rebuild edges a clean
         # rebuild of the same tree never emits (issue #1347).
         self._csharp_module_namespaces.pop(module_qn, None)
+        self._csharp_declared_namespaces = None
         self._csharp_module_identifiers.pop(module_qn, None)
         self._csharp_recovered_usings.pop(module_qn, None)
         self._scala_scans.pop(module_qn, None)
@@ -5237,6 +5244,18 @@ class ImportProcessor:
         global namespace); None when the file was not scanned."""
         declared = self._csharp_module_namespaces.get(module_qn)
         return None if declared is None else declared.keys()
+
+    def csharp_repository_namespaces(self) -> frozenset[str]:
+        """The namespaces the scanned C# files declare types in, together.
+
+        Kept between calls: every qualified call asks, and a repository has
+        thousands of files to gather them from.
+        """
+        if self._csharp_declared_namespaces is None:
+            self._csharp_declared_namespaces = frozenset(
+                chain.from_iterable(self._csharp_module_namespaces.values())
+            )
+        return self._csharp_declared_namespaces
 
     def drop_cpp_module_import_state(self, module_qn: str) -> None:
         """Retract a deleted C/C++ module and the include maps built over it."""
@@ -5351,12 +5370,7 @@ class ImportProcessor:
             tree = parser.parse(
                 grammar_bytes(source, cs.SupportedLanguage.CSHARP, Path(path))
             )
-            self._csharp_module_namespaces[module_qn] = self._collect_csharp_namespaces(
-                tree.root_node
-            )
-            self._csharp_module_identifiers[module_qn] = (
-                self._collect_csharp_identifiers(tree.root_node)
-            )
+            self._scan_csharp_module(module_qn, tree.root_node)
             self._csharp_recovered_usings[module_qn] = self._collect_csharp_usings(
                 tree.root_node
             )
