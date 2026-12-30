@@ -36,8 +36,8 @@ use super::pytext::{
     path_error_text, seconds_text, spawn_error_text,
 };
 use super::{analysis_env, Limits};
-use crate::engine::go::read_head;
 use crate::engine::ignore::python_str::strip;
+use crate::engine::read::read_head;
 use crate::engine::state::json::{self, float_repr, Value};
 use crate::engine::state::python_mtime;
 use crate::json_text::push_string;

@@ -625,23 +625,28 @@ both engines read one query.
   as CPython refuses it. The engine needs:
   - each single-byte codec Python knows, as a 256-entry table generated from
     Python's `codecs` and checked in;
-  - the multi-byte codecs (Shift JIS, EUC-JP, GBK, GB18030, Big5, EUC-KR)
-    from `encoding_rs`, checked against Python's on a corpus;
   - every other codec the reader accepts today, which is any that
-    `codecs.lookup` resolves and that decodes ASCII as ASCII: CP932, CP949,
-    CP950, Big5-HKSCS, EUC-JIS-2004, EUC-JISX0213, GB2312, Johab, the
-    ISO-2022-JP family and the rest that check lets through. For these the
-    I/O layer decodes the bytes with Python's own codec, under the GIL,
-    once the pooled read has them, and hands the engine the text. A codec
-    of `encoding_rs` whose output differs from Python's on any byte
-    (GB2312 is decoded as GBK there, for one) goes this way too.
+    `codecs.lookup` resolves and that decodes ASCII as ASCII: Shift JIS,
+    EUC-JP, GBK, GB18030, Big5, EUC-KR, CP932, CP949, CP950, Big5-HKSCS,
+    EUC-JIS-2004, EUC-JISX0213, GB2312, Johab, the ISO-2022-JP family and
+    the rest that check lets through. For these the I/O layer decodes the
+    bytes with Python's own codec, under the GIL, once the pooled read has
+    them, and hands the engine the text. So does a file its codec cannot
+    decode, or a declaration the reader warns about.
+
+  This plan first gave the common multi-byte codecs to `encoding_rs`. Step 3
+  compared the two on every sequence of one and two bytes: only CP949 is the
+  same. Shift JIS, EUC-JP, GB18030 and Big5 read bytes Python has a
+  character for as another one (the wave dash is a full-width tilde there),
+  and GBK and EUC-KR read thousands of sequences Python refuses. So the
+  crate would add nothing.
 
   So every file the reader decodes today, the engine decodes the same, and
   none depends on the per-file fallback (below) for its rows when that
   fallback ends at step 4d. A test enumerates every codec that passes the
   reader's check and holds the engine's decoding of a sample to Python's.
-  Latin-1 is decoded as Latin-1, never as `encoding_rs`'s windows-1252,
-  which the WHATWG labels give it.
+  Latin-1 is decoded as Latin-1, never as windows-1252, which the WHATWG
+  labels give it.
 - **Notebooks.** `notebook.py`'s reader is ported. It skips outputs,
   attachments and metadata token by token without decoding them, blanks
   line magics and cell magics, keeps each code line on the line of the JSON
@@ -1411,15 +1416,14 @@ No new gating job:
     time.
   - `python_notebook`: any bytes as a notebook. A module source or a
     refusal, its lines on the notebook's lines.
-  - `python_source_decode`: any bytes with any coding cookie. The engine's
-    decoding equals the generated tables' answer, or the file is refused.
-- **Toolchains.** At most two new crates besides the grammar:
-  - `encoding_rs`, for the multi-byte codecs;
-  - a TOML reader, if step 5 takes the `toml` crate rather than writing one.
-
-  Each enters the licences (`scripts/generate_rust_licenses.py`).
-  Whether either needs a newer Rust than `RUST_TOOLCHAIN` is checked in
-  the step that adds it; this plan expects not.
+  - `python_source_decode`: any bytes with any coding cookie. The
+    declaration is the one Python finds, and a decoded text has one
+    character for each byte, an ASCII byte its own.
+- **Toolchains.** At most one new crate besides the grammar: a TOML reader,
+  if step 5 takes the `toml` crate rather than writing one. It would enter
+  the licences (`scripts/generate_rust_licenses.py`). Whether it needs a
+  newer Rust than `RUST_TOOLCHAIN` is checked in the step that adds it; this
+  plan expects not.
 
 ## 11. The steps
 
@@ -1506,7 +1510,9 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    moved reading, the fold, the properties, the rows and the call
    skeleton out of Go's engine.
    - Adds: PEP 263 decoding in `engine/read.rs`, with the generated codec
-     tables and `encoding_rs`; the `python_source_decode` fuzz target.
+     tables; the `python_source_decode` fuzz target. The tables are the ones
+     the XML reader already has (`formats/charsets.rs`). Python's own reader
+     asks the engine first, so every Python file is read this way at once.
    - Tests: every byte sequence of the single-byte codecs against Python's
      `codecs`; the multi-byte codecs on a corpus;
      `test_python_declared_encoding_readers.py` and
@@ -1694,8 +1700,8 @@ Each step records, in a table appended here by its pull request:
   installation.
 - **PEP 263 needs Python's codecs.** A file in a codec the engine lacks
   would lose its definitions once step 4d ends the per-file fallback.
-  *Recommendation:* generated single-byte tables and `encoding_rs`,
-  checked against Python's `codecs`, and Python's own codec, called by the
+  *Recommendation:* generated single-byte tables, checked against Python's
+  `codecs`, and Python's own codec, called by the
   I/O layer, for every other codec the reader accepts, so no file needs
   the fallback for its encoding. A test enumerates the codecs the reader
   accepts and fails on one the engine decodes otherwise. Phase 8, which
