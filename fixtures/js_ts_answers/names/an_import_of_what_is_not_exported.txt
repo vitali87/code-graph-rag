@@ -1,0 +1,37 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.kit2.Box	{"label":"Class"}
+definition	demo.kit2.Box.open	{"label":"Method"}
+definition	demo.kit2.Lid	{"label":"Class"}
+definition	demo.kit2.Lid.open	{"label":"Method"}
+imports	demo.a	{"held":"demo.kit2.held","shared":"demo.kit2.shared"}
+js_export	demo.kit2	{"binding":"demo.kit2.shared","kind":"local","name":"shared"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.kit2	{"language":"typescript","path":"kit2.ts"}
+simple_name	Box	["demo.kit2.Box"]
+simple_name	Lid	["demo.kit2.Lid"]
+simple_name	f	["demo.a.f"]
+simple_name	open	["demo.kit2.Box.open","demo.kit2.Lid.open"]
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit2.Box.open"	{"arg_count":0,"col":35,"end_col":41,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.kit2"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.kit2"	Class	"demo.kit2.Box"	{}
+E	DEFINES	Module	"demo.kit2"	Class	"demo.kit2.Lid"	{}
+E	DEFINES_CONSTANT	Module	"demo.kit2"	Constant	"demo.kit2.held"	{}
+E	DEFINES_CONSTANT	Module	"demo.kit2"	Constant	"demo.kit2.shared"	{}
+E	DEFINES_METHOD	Class	"demo.kit2.Box"	Method	"demo.kit2.Box.open"	{}
+E	DEFINES_METHOD	Class	"demo.kit2.Lid"	Method	"demo.kit2.Lid.open"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit2"	{"alias":"held","col":0,"end_col":38,"end_line":1,"imported_name":"held","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit2"	{"alias":"shared","col":0,"end_col":38,"end_line":1,"imported_name":"shared","line":1}
+E	INSTANTIATES	Module	"demo.kit2"	Class	"demo.kit2.Box"	{"arg_count":0,"col":13,"end_col":22,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	INSTANTIATES	Module	"demo.kit2"	Class	"demo.kit2.Box"	{"arg_count":0,"col":22,"end_col":31,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+N	Class	"demo.kit2.Box"	{"absolute_path":"<root>/kit2.ts","anchor_hash":"ah1:33630d35444eca0fa33eada6be6e000a45126b53cd2b765daff7cc88d91a5f48","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Box","path":"kit2.ts","start_col":0,"start_line":1}
+N	Class	"demo.kit2.Lid"	{"absolute_path":"<root>/kit2.ts","anchor_hash":"ah1:3427d3117d6e59de4d63a980c82f3307cee61959d9751e9ca8b0a26f89ef8acc","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"Lid","path":"kit2.ts","start_col":0,"start_line":2}
+N	Constant	"demo.kit2.held"	{"absolute_path":"<root>/kit2.ts","name":"held","path":"kit2.ts","start_col":6,"start_line":3,"value":"new Box()"}
+N	Constant	"demo.kit2.shared"	{"absolute_path":"<root>/kit2.ts","name":"shared","path":"kit2.ts","start_col":13,"start_line":4,"value":"new Box()"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a1049b1dcf498ef3519286945f45eccc0eca5a12f970c83f5059d3d7c1794a3b","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"23264cc492caef2d","ast_fingerprint_nodes":13,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":2}
+N	Method	"demo.kit2.Box.open"	{"absolute_path":"<root>/kit2.ts","anchor_hash":"ah1:fb6f488cced9543df546aa4c015aee638647595a687f19b96e2aee564a9b49f7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"open","name_start_col":12,"name_start_line":1,"param_types":[],"path":"kit2.ts","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.kit2.Lid.open"	{"absolute_path":"<root>/kit2.ts","anchor_hash":"ah1:fb6f488cced9543df546aa4c015aee638647595a687f19b96e2aee564a9b49f7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"open","name_start_col":12,"name_start_line":2,"param_types":[],"path":"kit2.ts","positional_params":[],"start_col":12,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"127a9688eeca4bcf53d38c3b35d4d813a8bb7a5b853607035e24301429205bac","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.kit2"	{"absolute_path":"<root>/kit2.ts","flow_covered":true,"interface_fingerprint":"246754802d6d0ed19cdf66b23652baa6287cb3073d11716d409e4d9d1949cdc7","name":"kit2.ts","path":"kit2.ts","unresolved_references":[],"unresolved_specifiers":[]}

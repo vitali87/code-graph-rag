@@ -53,6 +53,7 @@ from codebase_rag.tests import (
     test_tsconfig_jsonc,
 )
 from codebase_rag.tests.js_ts_resolution_corpus import Workspace, workspace
+from codebase_rag.tests.recorded_answers import JS_TS_ANSWERS
 from codebase_rag.tests.test_js_ts_engine_definition_props import Read, _assert_same
 from codebase_rag.tests.test_symlink_policy import _make_undecodable
 from codebase_rag.types_defs import JsonValue, JsProjectIndex, JsTsResolved
@@ -63,6 +64,21 @@ _SEED = 5005
 _WORKSPACES = 160
 _REQUESTS = 90
 _SHOWN = 20
+# The recorded answers' folder, and the names of those held there.
+RESOLUTION = "resolution"
+_GENERATED = "generated"
+RESOLVED = (
+    _GENERATED,
+    "strings_no_path_holds",
+    "nested_manifest",
+    "extends_and_base_urls",
+    "names_not_utf8",
+    "links",
+    "two_configs",
+    "configs_at_any_depth",
+    "components_and_vite",
+    "svelte_library",
+)
 _SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
 # Deeper than Python's default recursion limit, well within what
 # `json.loads` reads.
@@ -152,6 +168,40 @@ def _assert_resolved_alike(repo: Path, requests: list[tuple[str, str, bool]]) ->
     )
 
 
+def _answered(repo: Path, requests: list[tuple[str, str, bool]]) -> list[str]:
+    """What the recorded answers hold of `repo`: a line for each request, by
+    the workspace's name, the request's place and what it asks, and those of
+    the packages and tsconfigs read. Escaped, as a name may hold a lone
+    surrogate."""
+    if JS_TS_ANSWERS.recording:
+        answers, lines = _python(repo, requests)
+    else:
+        resolved = js_ts_engine.js_ts_resolve(repo, _PROJECT, requests)
+        answers, lines = list(resolved.answers), list(resolved.lines)
+    return [
+        json.dumps([repo.name, *line], separators=(",", ":"))
+        for line in (
+            *((at, *asked, *answers[at]) for at, asked in enumerate(requests)),
+            *((line,) for line in lines),
+        )
+    ]
+
+
+def _hold(name: str, found: list[str]) -> None:
+    """Holds the answers to those recorded from Python (`js_ts_recorded.py`),
+    which were given on Linux: a file system may hold no name that is not
+    UTF-8, or no link."""
+    if sys.platform == "linux":
+        JS_TS_ANSWERS.hold(f"{RESOLUTION}/{name}", found)
+
+
+def _assert_resolved(
+    name: str, repo: Path, requests: list[tuple[str, str, bool]]
+) -> None:
+    _assert_resolved_alike(repo, requests)
+    _hold(name, _answered(repo, requests))
+
+
 def _every_request(
     files: Mapping[str, str | bytes], specifiers: list[str]
 ) -> list[tuple[str, str, bool]]:
@@ -171,11 +221,13 @@ class TestTheEngineResolvesAsPython:
         _engine_or_skip()
         rng = random.Random(_SEED)
         asked = 0
+        answered: list[str] = []
         reached = set()
         for index in range(_WORKSPACES):
             made: Workspace = workspace(rng, _REQUESTS)
             repo = _write(tmp_path / f"w{index:03d}", made.files)
             _assert_resolved_alike(repo, made.requests)
+            answered += _answered(repo, made.requests)
             asked += len(made.requests)
             reached.update(
                 (found.is_package, found.unresolved, found.missing)
@@ -184,6 +236,7 @@ class TestTheEngineResolvesAsPython:
                 ).answers
             )
 
+        _hold(_GENERATED, answered)
         # The corpus must not shrink unnoticed, and must reach every kind
         # of answer.
         assert asked == _WORKSPACES * _REQUESTS
@@ -221,7 +274,9 @@ class TestTheEngineResolvesAsPython:
         repo = _write(tmp_path / "repo", files)
         specifiers = ["s", "s/x", "s/y", "s/z", "s/w", "@s/a", "@n"]
 
-        _assert_resolved_alike(repo, _every_request(files, specifiers))
+        _assert_resolved(
+            "strings_no_path_holds", repo, _every_request(files, specifiers)
+        )
 
     def test_on_a_manifest_nested_past_the_recursion_limit(
         self, tmp_path: Path
@@ -239,7 +294,9 @@ class TestTheEngineResolvesAsPython:
         }
         repo = _write(tmp_path / "repo", files)
 
-        _assert_resolved_alike(repo, _every_request(files, ["s/a", "s/b", "s"]))
+        _assert_resolved(
+            "nested_manifest", repo, _every_request(files, ["s/a", "s/b", "s"])
+        )
 
     def test_on_an_extends_past_the_root_and_baseurls_of_every_type(
         self, tmp_path: Path
@@ -264,7 +321,9 @@ class TestTheEngineResolvesAsPython:
         }
         repo = _write(tmp_path / "repo", files)
 
-        _assert_resolved_alike(repo, _every_request(files, ["util", "web/util"]))
+        _assert_resolved(
+            "extends_and_base_urls", repo, _every_request(files, ["util", "web/util"])
+        )
 
     def test_on_names_that_are_not_utf8(self, tmp_path: Path) -> None:
         _engine_or_skip()
@@ -288,7 +347,9 @@ class TestTheEngineResolvesAsPython:
             '{"name": "hidden"}', encoding="utf-8"
         )
 
-        _assert_resolved_alike(repo, _every_request(files, ["@a", "s/a", "hidden"]))
+        _assert_resolved(
+            "names_not_utf8", repo, _every_request(files, ["@a", "s/a", "hidden"])
+        )
 
     @pytest.mark.skipif(
         sys.platform == cs.PLATFORM_WINDOWS, reason="links need privileges on Windows"
@@ -327,8 +388,8 @@ class TestTheEngineResolvesAsPython:
         (repo / "linked").symlink_to(repo / "real", target_is_directory=True)
         (repo / "other" / "package.json").symlink_to(repo / "real" / "package.json")
 
-        _assert_resolved_alike(
-            repo, _every_request(files, ["real", "@r", "other", "util"])
+        _assert_resolved(
+            "links", repo, _every_request(files, ["real", "@r", "other", "util"])
         )
 
     def test_two_configs_of_one_folder_the_first_governs(self, tmp_path: Path) -> None:
@@ -344,7 +405,7 @@ class TestTheEngineResolvesAsPython:
         }
         repo = _write(tmp_path / "repo", files)
 
-        _assert_resolved_alike(repo, _every_request(files, ["util", "#/util"]))
+        _assert_resolved("two_configs", repo, _every_request(files, ["util", "#/util"]))
 
     def test_on_configs_at_any_depth_and_bases_in_packages(
         self, tmp_path: Path
@@ -388,7 +449,11 @@ class TestTheEngineResolvesAsPython:
         }
         repo = _write(tmp_path / "repo", files)
 
-        _assert_resolved_alike(repo, _every_request(files, ["@/util", "x", "legacy"]))
+        _assert_resolved(
+            "configs_at_any_depth",
+            repo,
+            _every_request(files, ["@/util", "x", "legacy"]),
+        )
 
         answers, _lines = _python(
             repo,
@@ -451,7 +516,7 @@ class TestTheEngineResolvesAsPython:
             *("~", "~/Panel", "~/x", "../src/Card", "./web/Panel.astro"),
         ]
 
-        _assert_resolved_alike(repo, _every_request(files, specifiers))
+        _assert_resolved("components_and_vite", repo, _every_request(files, specifiers))
 
         answers, _lines = _python(
             repo,
@@ -498,7 +563,7 @@ class TestTheEngineResolvesAsPython:
             "$lib/../../../../x",
         ]
 
-        _assert_resolved_alike(repo, _every_request(files, specifiers))
+        _assert_resolved("svelte_library", repo, _every_request(files, specifiers))
 
         answers, _lines = _python(
             repo,

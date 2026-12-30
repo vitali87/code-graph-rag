@@ -1,0 +1,54 @@
+# cgr handoff index.txt 3
+definition	demo.Link.Link	{"label":"Function"}
+definition	demo.List.svelte.Row	{"label":"Class"}
+definition	demo.List.svelte.load	{"label":"Function"}
+definition	demo.List.svelte.pick	{"label":"Function"}
+definition	demo.Page.astro.Page	{"label":"Class"}
+definition	demo.use.U	{"label":"Class"}
+imports	demo.Page.astro	{"Link":"demo.Link.Link","load":"demo.List.svelte.load"}
+imports	demo.use	{"Page":"demo.Page.astro.Page"}
+inherits	demo.use.U	["demo.Page.astro.Page"]
+js_export	demo.Link	{"binding":"demo.Link.Link","kind":"local","name":"Link"}
+js_export	demo.List.svelte	{"binding":"demo.List.svelte.load","kind":"local","name":"load"}
+js_export	demo.Page.astro	{"binding":"demo.Page.astro.Page","kind":"local","name":"Page"}
+module	demo.Link	{"language":"tsx","path":"Link.tsx"}
+module	demo.List.svelte	{"language":"tsx","path":"List.svelte"}
+module	demo.Page.astro	{"language":"tsx","path":"Page.astro"}
+module	demo.use	{"language":"javascript","path":"use.js"}
+simple_name	Link	["demo.Link.Link"]
+simple_name	Page	["demo.Page.astro.Page"]
+simple_name	Row	["demo.List.svelte.Row"]
+simple_name	U	["demo.use.U"]
+simple_name	load	["demo.List.svelte.load"]
+simple_name	pick	["demo.List.svelte.pick"]
+E	CALLS	Module	"demo.List.svelte"	Function	"demo.List.svelte.load"	{"arg_count":0,"col":7,"end_col":13,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Module	"demo.List.svelte"	Function	"demo.List.svelte.pick"	{"arg_count":1,"col":35,"end_col":44,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Module	"demo.Page.astro"	Function	"demo.List.svelte.load"	{"arg_count":0,"col":10,"end_col":16,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Link"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.List.svelte"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Page.astro"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.use"	{}
+E	DEFINES	Module	"demo.Link"	Function	"demo.Link.Link"	{}
+E	DEFINES	Module	"demo.List.svelte"	Class	"demo.List.svelte.Row"	{}
+E	DEFINES	Module	"demo.List.svelte"	Function	"demo.List.svelte.load"	{}
+E	DEFINES	Module	"demo.List.svelte"	Function	"demo.List.svelte.pick"	{}
+E	DEFINES	Module	"demo.Page.astro"	Class	"demo.Page.astro.Page"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.U"	{}
+E	HAS_PARAMETER	Function	"demo.List.svelte.pick"	Parameter	"demo.List.svelte.pick.0"	{"index":0}
+E	IMPORTS	Module	"demo.Page.astro"	Module	"demo.Link"	{"alias":"Link","col":0,"end_col":30,"end_line":2,"imported_name":"Link","line":2}
+E	IMPORTS	Module	"demo.Page.astro"	Module	"demo.List.svelte"	{"alias":"load","col":0,"end_col":37,"end_line":3,"imported_name":"load","line":3}
+E	IMPORTS	Module	"demo.use"	Module	"demo.Page.astro"	{"alias":"Page","col":0,"end_col":36,"end_line":1,"imported_name":"Page","line":1}
+E	INHERITS	Class	"demo.use.U"	Class	"demo.Page.astro.Page"	{"base_index":0,"col":16,"end_col":20,"end_line":2,"line":2}
+E	REFERENCES	Module	"demo.Page.astro"	Class	"demo.Page.astro.Page"	{"col":4,"end_col":8,"end_line":7,"line":7,"resolution":"exact"}
+E	REFERENCES	Module	"demo.Page.astro"	Function	"demo.Link.Link"	{"col":1,"end_col":5,"end_line":6,"line":6,"resolution":"exact"}
+N	Class	"demo.List.svelte.Row"	{"absolute_path":"<root>/List.svelte","anchor_hash":"ah1:398908c97e974e01557053174f678c75d3650acf7fdb31a885e62816cc695eb3","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"Row","path":"List.svelte","start_col":0,"start_line":5}
+N	Class	"demo.Page.astro.Page"	{"absolute_path":"<root>/Page.astro","anchor_hash":"ah1:4cf6f30ed2b12e48d3c7f6ede9d10264d11c4c1545b605a150a40fee6ba20f59","decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"Page","path":"Page.astro","start_col":7,"start_line":4}
+N	Class	"demo.use.U"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:8cffb58a9286c9d6373a5badcb9a91e36b68a3c7da07f97c9831383fdd6279b6","decorators":[],"end_line":2,"is_exported":false,"modifiers":["extends"],"name":"U","path":"use.js","start_col":0,"start_line":2}
+N	Function	"demo.Link.Link"	{"absolute_path":"<root>/Link.tsx","anchor_hash":"ah1:71bc99c9c13928da24a48a4f7aebf85fac4be040396b1f72b5a17f4e36d31b1d","ast_branch_fingerprints":["09b68cd69ee33b66"],"ast_fingerprint":"cdbce71ef8176aa1","ast_fingerprint_nodes":7,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Link","name_start_col":16,"name_start_line":1,"param_types":[],"path":"Link.tsx","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.List.svelte.load"	{"absolute_path":"<root>/List.svelte","anchor_hash":"ah1:28cbd43561b67e2a42bd782d201dd4aa24e3952838b141f994620ae113bb844b","ast_branch_fingerprints":[],"ast_fingerprint":"033cfcb0a8570be0","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"load","name_start_col":16,"name_start_line":2,"param_types":[],"path":"List.svelte","positional_params":[],"start_col":7,"start_line":2}
+N	Function	"demo.List.svelte.pick"	{"absolute_path":"<root>/List.svelte","anchor_hash":"ah1:387cf1c440635ac85d53e6e1756248e212515aa4ec076fa97e2fac6273d98bde","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"pick","name_start_col":9,"name_start_line":6,"param_types":[""],"path":"List.svelte","positional_params":["row"],"start_col":0,"start_line":6}
+N	Module	"demo.Link"	{"absolute_path":"<root>/Link.tsx","flow_covered":true,"interface_fingerprint":"b146fc5103a5ca32c5316860df044200cd04264c9fbb1677b45ef39963aa696a","name":"Link.tsx","path":"Link.tsx","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.List.svelte"	{"absolute_path":"<root>/List.svelte","flow_covered":true,"interface_fingerprint":"4f672bedebc60bb702225c1fc671980cc2dc30819048e59e64d566fba10a6ca2","name":"List.svelte","path":"List.svelte","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Page.astro"	{"absolute_path":"<root>/Page.astro","flow_covered":true,"interface_fingerprint":"1d7a48481acf9c8fafa6d79e5bab15885d53496fffc308bd277df4fc27ef1520","name":"Page.astro","path":"Page.astro","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.use"	{"absolute_path":"<root>/use.js","flow_covered":true,"interface_fingerprint":"7d6acd53637830f0c80dea2523c95baad8eec5a1a4be02bca2b233c5d9a69ab1","name":"use.js","path":"use.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.List.svelte.pick.0"	{"absolute_path":"<root>/List.svelte","has_default":false,"index":0,"is_variadic":false,"name":"row","path":"List.svelte","start_col":14,"start_line":6}

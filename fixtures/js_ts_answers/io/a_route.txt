@@ -1,0 +1,55 @@
+# cgr handoff index.txt 3
+definition	demo.client.send	{"label":"Function"}
+definition	demo.help.save	{"label":"Function"}
+definition	demo.server.update	{"label":"Function"}
+imports	demo.help	{"writeFileSync":"fs.writeFileSync"}
+imports	demo.server	{"express":"express","save":"demo.help.save"}
+js_export	demo.client	{"binding":"demo.client.send","kind":"local","name":"send"}
+module	demo.client	{"language":"typescript","path":"client.ts"}
+module	demo.help	{"language":"javascript","path":"help.js"}
+module	demo.server	{"language":"javascript","path":"server.js"}
+simple_name	save	["demo.help.save"]
+simple_name	send	["demo.client.send"]
+simple_name	update	["demo.server.update"]
+E	CALLS	Function	"demo.server.update"	Function	"demo.help.save"	{"arg_count":1,"col":28,"end_col":42,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.client"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.help"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.server"	{}
+E	DEFINES	Module	"demo.client"	Function	"demo.client.send"	{}
+E	DEFINES	Module	"demo.help"	Function	"demo.help.save"	{}
+E	DEFINES	Module	"demo.server"	Function	"demo.server.update"	{}
+E	DEFINES_CONSTANT	Module	"demo.help"	Constant	"demo.help.writeFileSync"	{}
+E	DEFINES_CONSTANT	Module	"demo.server"	Constant	"demo.server.app"	{}
+E	DEFINES_CONSTANT	Module	"demo.server"	Constant	"demo.server.express"	{}
+E	DEFINES_CONSTANT	Module	"demo.server"	Constant	"demo.server.save"	{}
+E	EXPOSES	Function	"demo.server.update"	Resource	"resource::ENDPOINT::demo::POST /items"	{}
+E	HAS_PARAMETER	Function	"demo.client.send"	Parameter	"demo.client.send.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.server.update"	Parameter	"demo.server.update.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.server.update"	Parameter	"demo.server.update.1"	{"index":1}
+E	IMPORTS	Module	"demo.help"	ExternalModule	"fs"	{"alias":"writeFileSync","col":0,"end_col":40,"end_line":1,"imported_name":"writeFileSync","line":1}
+E	IMPORTS	Module	"demo.server"	ExternalModule	"express"	{"alias":"express","col":0,"end_col":35,"end_line":1,"line":1}
+E	IMPORTS	Module	"demo.server"	Module	"demo.help"	{"alias":"save","col":0,"end_col":35,"end_line":2,"imported_name":"save","line":2}
+E	REFERENCES	Module	"demo.help"	Function	"demo.help.save"	{"col":0,"end_col":68,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Module	"demo.help"	Function	"demo.help.save"	{"col":15,"end_col":68,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Module	"demo.server"	Function	"demo.server.update"	{"col":19,"end_col":25,"end_line":5,"line":5,"resolution":"exact"}
+E	RESOLVES_TO	Resource	"resource::NETWORK::http://localhost/items"	Resource	"resource::ENDPOINT::demo::POST /items"	{"resolution":"heuristic"}
+E	WRITES_TO	Function	"demo.client.send"	Resource	"resource::NETWORK::http://localhost/items"	{"method":"POST"}
+E	WRITES_TO	Function	"demo.help.save"	Resource	"resource::FILE::items.txt"	{}
+N	Constant	"demo.help.writeFileSync"	{"absolute_path":"<root>/help.js","name":"writeFileSync","path":"help.js","start_col":8,"start_line":1}
+N	Constant	"demo.server.app"	{"absolute_path":"<root>/server.js","name":"app","path":"server.js","start_col":6,"start_line":3,"value":"express()"}
+N	Constant	"demo.server.express"	{"absolute_path":"<root>/server.js","name":"express","path":"server.js","start_col":6,"start_line":1,"value":"require('express')"}
+N	Constant	"demo.server.save"	{"absolute_path":"<root>/server.js","name":"save","path":"server.js","start_col":8,"start_line":2}
+N	ExternalModule	"express"	{"name":"express","path":"express"}
+N	ExternalModule	"fs"	{"name":"fs","path":"fs"}
+N	Function	"demo.client.send"	{"absolute_path":"<root>/client.ts","anchor_hash":"ah1:96184aa11a3bc50866a9d032fba4811cb5120b2262b5ca69977e5e77f8e531e6","ast_branch_fingerprints":["e275c85669397c44"],"ast_fingerprint":"a811cd4f8a60266f","ast_fingerprint_nodes":14,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","async"],"name":"send","name_start_col":22,"name_start_line":1,"param_types":["string"],"path":"client.ts","positional_params":["item"],"start_col":7,"start_line":1}
+N	Function	"demo.help.save"	{"absolute_path":"<root>/help.js","anchor_hash":"ah1:0d3955fa35d01b3708b7700a99545555f4a098be5bc498abc078be45b7a7a3e7","ast_branch_fingerprints":["c917fd848710e6ff"],"ast_fingerprint":"69dc929176aa159f","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"save","name_start_col":15,"name_start_line":2,"path":"help.js","positional_params":["held"],"start_col":15,"start_line":2}
+N	Function	"demo.server.update"	{"absolute_path":"<root>/server.js","anchor_hash":"ah1:36d70c7612871aa00ba583d14cf79b1f6ad019cef0e0cd5d442253474ec5b5e5","ast_branch_fingerprints":["6af20568ef1aa647","cb1db33f4e0a12e3"],"ast_fingerprint":"8b6e1e4c715c3072","ast_fingerprint_nodes":15,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"update","name_start_col":9,"name_start_line":4,"param_types":["",""],"path":"server.js","positional_params":["req","res"],"start_col":0,"start_line":4}
+N	Module	"demo.client"	{"absolute_path":"<root>/client.ts","flow_covered":true,"interface_fingerprint":"621ab1c6f641adecf3417e14d2302986bb4b7a8bf7147a3f239a63c36473c393","name":"client.ts","path":"client.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.help"	{"absolute_path":"<root>/help.js","flow_covered":true,"interface_fingerprint":"fc3d6aaa47c09ad55715d3c94201d46dab212c1699e59e9f08cd7af7e77785d0","name":"help.js","path":"help.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.server"	{"absolute_path":"<root>/server.js","flow_covered":true,"interface_fingerprint":"2c3b90aa6d31134fe169eb9672e837b0bdb5988bf93940c9bdf059b02f07caab","name":"server.js","path":"server.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.client.send.0"	{"absolute_path":"<root>/client.ts","has_default":false,"index":0,"is_variadic":false,"name":"item","path":"client.ts","start_col":27,"start_line":1,"type_name":"string"}
+N	Parameter	"demo.server.update.0"	{"absolute_path":"<root>/server.js","has_default":false,"index":0,"is_variadic":false,"name":"req","path":"server.js","start_col":16,"start_line":4}
+N	Parameter	"demo.server.update.1"	{"absolute_path":"<root>/server.js","has_default":false,"index":1,"is_variadic":false,"name":"res","path":"server.js","start_col":21,"start_line":4}
+N	Resource	"resource::ENDPOINT::demo::POST /items"	{"kind":"ENDPOINT","name":"POST /items","project":"demo"}
+N	Resource	"resource::FILE::items.txt"	{"kind":"FILE","name":"items.txt"}
+N	Resource	"resource::NETWORK::http://localhost/items"	{"kind":"NETWORK","name":"http://localhost/items"}

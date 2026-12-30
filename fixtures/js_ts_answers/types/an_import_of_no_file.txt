@@ -1,0 +1,22 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.lib.Lid	{"label":"Class"}
+imports	demo.a	{"Far":"demo.far.Far","Gone":"demo.lib.Gone","Lid":"demo.lib.Lid"}
+imports	demo.lib	{"Gone":"demo.gone.Gone"}
+js_export	demo.lib	{"binding":"demo.gone.Gone","kind":"reexport","name":"Gone"}
+js_export	demo.lib	{"binding":"demo.lib.Lid","kind":"local","name":"Lid"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.lib	{"language":"typescript","path":"lib.ts"}
+simple_name	Lid	["demo.lib.Lid"]
+simple_name	f	["demo.a.f"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.lib"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.lib"	Class	"demo.lib.Lid"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.lib"	{"alias":"Gone","col":0,"end_col":34,"end_line":1,"imported_name":"Gone","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.lib"	{"alias":"Lid","col":0,"end_col":34,"end_line":1,"imported_name":"Lid","line":1}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.lib.Lid"	{"arg_count":0,"col":43,"end_col":52,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+N	Class	"demo.lib.Lid"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:0c0578ff13a21d5de94c62221d1b46ae4409eebc59c0637532c6da95533868f7","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Lid","path":"lib.ts","start_col":7,"start_line":2}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:d335e667a20a2bb0e22ae70c565aed3b8bba30ccd0b918db00b24c6bba7b73c0","ast_branch_fingerprints":["7b4b15104002b393","eb1fcb37fde88c5d"],"ast_fingerprint":"d5287f3d713dca52","ast_fingerprint_nodes":42,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"c3be55a6897a9c104a8819c7cf0d0ec2e5f7f472b93414e92a21d171116b9f38","name":"a.ts","path":"a.ts","unresolved_references":["demo.far.Far"],"unresolved_specifiers":["./far"]}
+N	Module	"demo.lib"	{"absolute_path":"<root>/lib.ts","flow_covered":true,"interface_fingerprint":"9e4e922fbf79d9d567bd10ba4a17c3c09f5d8666d12ef6b05a5b6759588a17f1","name":"lib.ts","path":"lib.ts","unresolved_references":["demo.gone.Gone"],"unresolved_specifiers":["./gone"]}

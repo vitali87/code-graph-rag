@@ -1,0 +1,88 @@
+# cgr handoff index.txt 3
+definition	demo.f.App	{"label":"Function"}
+definition	demo.f.App.render	{"label":"Function"}
+definition	demo.f.App.render.anonymous_2_37	{"label":"Function"}
+definition	demo.f.App.render.anonymous_2_60	{"label":"Function"}
+definition	demo.f.Page	{"label":"Function"}
+definition	demo.f.Widget	{"label":"Class"}
+definition	demo.f.Widget.render	{"label":"Method"}
+definition	demo.j.Base	{"label":"Class"}
+definition	demo.j.Base.constructor	{"label":"Method"}
+definition	demo.j.agen	{"label":"Function"}
+definition	demo.j.lazy	{"label":"Function"}
+definition	demo.j.typed	{"label":"Function"}
+inherits	demo.f.Widget	["React.Component"]
+js_default_export	demo.f	{"binding":"demo.f.Page"}
+js_export	demo.f	{"binding":"demo.f.App","kind":"local","name":"App"}
+js_export	demo.f	{"binding":"demo.f.Page","kind":"local","name":"default"}
+js_export	demo.j	{"binding":"demo.j.Base","kind":"local","name":"Base"}
+js_export	demo.j	{"binding":"demo.j.agen","kind":"local","name":"agen"}
+module	demo.f	{"language":"tsx","path":"f.tsx"}
+module	demo.j	{"language":"typescript","path":"j.ts"}
+simple_name	App	["demo.f.App"]
+simple_name	Base	["demo.j.Base"]
+simple_name	Page	["demo.f.Page"]
+simple_name	Widget	["demo.f.Widget"]
+simple_name	agen	["demo.j.agen"]
+simple_name	anonymous_2_37	["demo.f.App.render.anonymous_2_37"]
+simple_name	anonymous_2_60	["demo.f.App.render.anonymous_2_60"]
+simple_name	constructor	["demo.j.Base.constructor"]
+simple_name	lazy	["demo.j.lazy"]
+simple_name	render	["demo.f.App.render","demo.f.Widget.render"]
+simple_name	typed	["demo.j.typed"]
+E	CALLS	Function	"demo.f.App"	Function	"demo.f.App.render"	{"arg_count":0,"col":9,"end_col":17,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.f"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.j"	{}
+E	DEFINES	Function	"demo.f.App"	Function	"demo.f.App.render"	{}
+E	DEFINES	Function	"demo.f.App.render"	Function	"demo.f.App.render.anonymous_2_37"	{}
+E	DEFINES	Function	"demo.f.App.render"	Function	"demo.f.App.render.anonymous_2_60"	{}
+E	DEFINES	Module	"demo.f"	Class	"demo.f.Widget"	{}
+E	DEFINES	Module	"demo.f"	Function	"demo.f.App"	{}
+E	DEFINES	Module	"demo.f"	Function	"demo.f.Page"	{}
+E	DEFINES	Module	"demo.j"	Class	"demo.j.Base"	{}
+E	DEFINES	Module	"demo.j"	Function	"demo.j.agen"	{}
+E	DEFINES	Module	"demo.j"	Function	"demo.j.lazy"	{}
+E	DEFINES	Module	"demo.j"	Function	"demo.j.typed"	{}
+E	DEFINES_CONSTANT	Module	"demo.f"	Constant	"demo.f.App"	{}
+E	DEFINES_CONSTANT	Module	"demo.j"	Constant	"demo.j.typed"	{}
+E	DEFINES_METHOD	Class	"demo.f.Widget"	Method	"demo.f.Widget.render"	{}
+E	DEFINES_METHOD	Class	"demo.j.Base"	Method	"demo.j.Base.constructor"	{}
+E	HAS_FIELD	Class	"demo.j.Base"	Field	"demo.j.Base.d"	{}
+E	HAS_FIELD	Class	"demo.j.Base"	Field	"demo.j.Base.k"	{}
+E	HAS_FIELD	Class	"demo.j.Base"	Field	"demo.j.Base.x"	{}
+E	HAS_PARAMETER	Function	"demo.f.App.render.anonymous_2_60"	Parameter	"demo.f.App.render.anonymous_2_60.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.j.agen"	Parameter	"demo.j.agen.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.j.lazy"	Parameter	"demo.j.lazy.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.j.typed"	Parameter	"demo.j.typed.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.j.Base.constructor"	Parameter	"demo.j.Base.constructor.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.j.Base"	ExternalModule	"I"	{"col":41,"end_col":42,"end_line":1,"line":1}
+E	INHERITS	Class	"demo.f.Widget"	ExternalModule	"React.Component"	{"base_index":0,"col":21,"end_col":36,"end_line":7,"line":7}
+E	REFERENCES	Function	"demo.f.App.render"	Function	"demo.f.App.render.anonymous_2_37"	{"col":37,"end_col":47,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.f.App.render"	Function	"demo.f.App.render.anonymous_2_60"	{"col":60,"end_col":83,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.f.Page"	Function	"demo.f.App"	{"col":40,"end_col":58,"end_line":6,"line":6,"resolution":"exact"}
+N	Class	"demo.f.Widget"	{"absolute_path":"<root>/f.tsx","anchor_hash":"ah1:736be5df3f2cb0f40f949ae285262b01b99333b990d0596af7e4ef18c2292067","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"Widget","path":"f.tsx","start_col":0,"start_line":7}
+N	Class	"demo.j.Base"	{"absolute_path":"<root>/j.ts","anchor_hash":"ah1:8b720199d2202469f7d724f9fd9512ed460d80aec41cea5128ddfe5cdc528746","decorators":[],"end_line":6,"is_exported":true,"modifiers":["export","abstract","implements"],"name":"Base","path":"j.ts","start_col":7,"start_line":1}
+N	Constant	"demo.f.App"	{"absolute_path":"<root>/f.tsx","docstring":"A component.","name":"App","path":"f.tsx","start_col":13,"start_line":2,"value":"({ items }: Props) => {\n  const render = () => <div onClick={() => go()}>{items.map((i) => <Item key={i} />)}</div>;\n  return render();\n}"}
+N	Constant	"demo.j.typed"	{"absolute_path":"<root>/j.ts","name":"typed","path":"j.ts","start_col":6,"start_line":9,"value":"<T,>(v: T): T => v"}
+N	ExternalModule	"I"	{"name":"I","path":"I"}
+N	ExternalModule	"React.Component"	{"name":"Component","path":"React.Component"}
+N	Field	"demo.j.Base.d"	{"absolute_path":"<root>/j.ts","is_static":false,"modifiers":["declare"],"name":"d","path":"j.ts","start_col":10,"start_line":5,"type_name":"string"}
+N	Field	"demo.j.Base.k"	{"absolute_path":"<root>/j.ts","is_static":true,"modifiers":["static","readonly"],"name":"k","path":"j.ts","start_col":18,"start_line":4}
+N	Field	"demo.j.Base.x"	{"absolute_path":"<root>/j.ts","is_static":false,"modifiers":["private","readonly"],"name":"x","path":"j.ts","start_col":41,"start_line":2,"type_name":"T"}
+N	Function	"demo.f.App"	{"absolute_path":"<root>/f.tsx","anchor_hash":"ah1:841ca1ee53f1416965b734cdc5f454fbf0cc1dfa5bcbdd3dea70d4bd651f921c","ast_branch_fingerprints":["0e4f62db378fd9ed","27a4a2a088347044"],"ast_fingerprint":"76018e4e6604102b","ast_fingerprint_nodes":50,"decorators":[],"docstring":"A component.","end_line":5,"is_exported":true,"modifiers":[],"name":"App","name_start_col":19,"name_start_line":2,"param_types":["Props"],"path":"f.tsx","positional_params":["{ items }"],"start_col":19,"start_line":2}
+N	Function	"demo.f.App.render"	{"absolute_path":"<root>/f.tsx","anchor_hash":"ah1:1797df3cc09583e7c26aa4f83728f8698813539d5ea47749cc06b2a33aed96fb","ast_branch_fingerprints":[],"ast_fingerprint":"133bf388748807d8","ast_fingerprint_nodes":37,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"render","name_start_col":17,"name_start_line":3,"param_types":[],"path":"f.tsx","positional_params":[],"start_col":17,"start_line":3}
+N	Function	"demo.f.App.render.anonymous_2_37"	{"absolute_path":"<root>/f.tsx","anchor_hash":"ah1:2b684feba8901fe7c6ead3602c8c5cc221b36c9586e0074c2d5fe213745d0d7e","ast_branch_fingerprints":[],"ast_fingerprint":"5c1b0b2a6ec31664","ast_fingerprint_nodes":3,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"anonymous_2_37","name_start_col":37,"name_start_line":3,"param_types":[],"path":"f.tsx","positional_params":[],"start_col":37,"start_line":3}
+N	Function	"demo.f.App.render.anonymous_2_60"	{"absolute_path":"<root>/f.tsx","anchor_hash":"ah1:6c7086574d9e9fe27118dfd7bd8beac736c0b93d1408ba6e01d10b516305b361","ast_branch_fingerprints":[],"ast_fingerprint":"add6c47cf211b8ee","ast_fingerprint_nodes":9,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"anonymous_2_60","name_start_col":60,"name_start_line":3,"param_types":[""],"path":"f.tsx","positional_params":["i"],"start_col":60,"start_line":3}
+N	Function	"demo.f.Page"	{"absolute_path":"<root>/f.tsx","anchor_hash":"ah1:006f1c56c4dd423a29cb74473a1d53556c00bf3d1bd33f2f3dc3279956690898","ast_branch_fingerprints":["ba638c02a5d42343"],"ast_fingerprint":"7362e1e781b50738","ast_fingerprint_nodes":12,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export","default"],"name":"Page","name_start_col":24,"name_start_line":6,"param_types":[],"path":"f.tsx","positional_params":[],"start_col":15,"start_line":6}
+N	Function	"demo.j.agen"	{"absolute_path":"<root>/j.ts","anchor_hash":"ah1:591fded1bc5f55574994d716e6737a2779beb1c734b28da9d3ed6ed163f7dec4","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["export","async"],"name":"agen","name_start_col":23,"name_start_line":7,"param_types":["T","{ b: number; c: string }"],"path":"j.ts","positional_params":["a","{ b, c }?"],"return_type":"AsyncGenerator<T>","start_col":7,"start_line":7}
+N	Function	"demo.j.lazy"	{"absolute_path":"<root>/j.ts","anchor_hash":"ah1:8aba2b0960beba9ce644a59828b5ada20e600c1af28312c62b301f9dbac950c3","ast_branch_fingerprints":[],"ast_fingerprint":"c69ff498870d363e","ast_fingerprint_nodes":1,"decorators":[],"end_line":8,"is_exported":false,"modifiers":["async"],"name":"lazy","name_start_col":11,"name_start_line":8,"path":"j.ts","positional_params":["x"],"start_col":11,"start_line":8}
+N	Function	"demo.j.typed"	{"absolute_path":"<root>/j.ts","anchor_hash":"ah1:7bdca68b90ff05c9b08887b864e11f7fe96a55d24beda4ac7b9f3fa196ff008a","ast_branch_fingerprints":[],"ast_fingerprint":"c69ff498870d363e","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"typed","name_start_col":14,"name_start_line":9,"param_types":["T"],"path":"j.ts","positional_params":["v"],"return_type":"T","start_col":14,"start_line":9}
+N	Method	"demo.f.Widget.render"	{"absolute_path":"<root>/f.tsx","anchor_hash":"ah1:0c5a3e65f3beedfa7ecd4a150ed09155745f90f31c5a4f091674fe6164971360","ast_branch_fingerprints":["09b68cd69ee33b66"],"ast_fingerprint":"cdbce71ef8176aa1","ast_fingerprint_nodes":7,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"render","name_start_col":39,"name_start_line":7,"param_types":[],"path":"f.tsx","positional_params":[],"start_col":39,"start_line":7}
+N	Method	"demo.j.Base.constructor"	{"absolute_path":"<root>/j.ts","anchor_hash":"ah1:cddadb02c64fc507b97e231d29e7bdfa0889d06bd48a33d7e9c4feb5f1b4ba9f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["protected","private","readonly"],"name":"constructor","name_start_col":12,"name_start_line":2,"param_types":["T"],"path":"j.ts","positional_params":["x"],"start_col":2,"start_line":2}
+N	Module	"demo.f"	{"absolute_path":"<root>/f.tsx","flow_covered":true,"interface_fingerprint":"5fa27ba00c3f31ecaa27475aa3b5d6051eda9c023bff6d398b3372a42e9f9a2b","name":"f.tsx","path":"f.tsx","unresolved_references":["Component"],"unresolved_specifiers":[]}
+N	Module	"demo.j"	{"absolute_path":"<root>/j.ts","flow_covered":true,"interface_fingerprint":"738fe818bec99ab9b1e613c2a4cb993ebe659ddebc553f9fac43427a3bec8f94","name":"j.ts","path":"j.ts","unresolved_references":["I"],"unresolved_specifiers":[]}
+N	Parameter	"demo.f.App.render.anonymous_2_60.0"	{"absolute_path":"<root>/f.tsx","has_default":false,"index":0,"is_variadic":false,"name":"i","path":"f.tsx","start_col":61,"start_line":3}
+N	Parameter	"demo.j.Base.constructor.0"	{"absolute_path":"<root>/j.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"j.ts","start_col":41,"start_line":2,"type_name":"T"}
+N	Parameter	"demo.j.agen.0"	{"absolute_path":"<root>/j.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"j.ts","start_col":46,"start_line":7,"type_name":"T"}
+N	Parameter	"demo.j.lazy.0"	{"absolute_path":"<root>/j.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"j.ts","start_col":17,"start_line":8}
+N	Parameter	"demo.j.typed.0"	{"absolute_path":"<root>/j.ts","has_default":false,"index":0,"is_variadic":false,"name":"v","path":"j.ts","start_col":19,"start_line":9,"type_name":"T"}

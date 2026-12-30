@@ -1,0 +1,139 @@
+# cgr handoff index.txt 3
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.app.C	{"label":"Class"}
+definition	demo.app.D	{"label":"Class"}
+definition	demo.app.E	{"label":"Class"}
+definition	demo.box.Box	{"label":"Class"}
+definition	demo.main.F	{"label":"Class"}
+definition	demo.main.G	{"label":"Class"}
+definition	demo.main.H	{"label":"Class"}
+definition	demo.main.I	{"label":"Class"}
+definition	demo.mixins.J	{"label":"Class"}
+definition	demo.mixins.mix	{"label":"Function"}
+definition	demo.mixins.mix.anonymous_2_43	{"label":"Class"}
+definition	demo.obj.Add	{"label":"Class"}
+definition	demo.obj.Named	{"label":"Class"}
+imports	demo.app	{"Box":"demo.box.default","Obj":"demo.Card.vue.default","Picked":"demo.passing.Picked","Whole":"demo.box.=","ops":"demo.obj.="}
+imports	demo.main	{"Add":"demo.app.Add","Named":"demo.app.default","obj":"demo.app"}
+imports	demo.mixins	{"Named":"demo.Card.vue.default","Other":"demo.obj.default"}
+imports	demo.passing	{"Add":"demo.obj.Add","Picked":"demo.obj.default"}
+inherits	demo.app.A	["demo.main.H"]
+inherits	demo.app.B	["demo.app.E"]
+inherits	demo.app.C	["demo.app.E"]
+inherits	demo.app.D	["demo.Card.vue.default"]
+inherits	demo.app.E	["demo.obj.Named"]
+inherits	demo.main.F	["Named"]
+inherits	demo.main.G	["demo.obj.Named"]
+inherits	demo.main.H	["demo.main.G"]
+inherits	demo.main.I	["obj.Add"]
+inherits	demo.mixins.J	["demo.Card.vue.default","demo.app.B"]
+js_export	demo.box	{"binding":"demo.box.Box","kind":"local","name":"="}
+js_export	demo.obj	{"binding":"demo.obj","kind":"namespace","name":"="}
+js_export	demo.obj	{"binding":"demo.obj.Add","kind":"local","name":"Add"}
+js_export	demo.obj	{"binding":"demo.obj.Named","kind":"local","name":"default"}
+js_export	demo.passing	{"binding":"demo.obj.Add","kind":"member","name":"Add"}
+js_export	demo.passing	{"binding":"demo.obj.default","kind":"member","name":"Picked"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.box	{"language":"typescript","path":"box.ts"}
+module	demo.main	{"language":"javascript","path":"main.js"}
+module	demo.mixins	{"language":"typescript","path":"mixins.ts"}
+module	demo.obj	{"language":"typescript","path":"obj.ts"}
+module	demo.passing	{"language":"javascript","path":"passing.js"}
+simple_name	A	["demo.app.A"]
+simple_name	Add	["demo.obj.Add"]
+simple_name	B	["demo.app.B"]
+simple_name	Box	["demo.box.Box"]
+simple_name	C	["demo.app.C"]
+simple_name	D	["demo.app.D"]
+simple_name	E	["demo.app.E"]
+simple_name	F	["demo.main.F"]
+simple_name	G	["demo.main.G"]
+simple_name	H	["demo.main.H"]
+simple_name	I	["demo.main.I"]
+simple_name	J	["demo.mixins.J"]
+simple_name	Named	["demo.obj.Named"]
+simple_name	anonymous_2_43	["demo.mixins.mix.anonymous_2_43"]
+simple_name	mix	["demo.mixins.mix"]
+E	CALLS	Module	"demo.mixins"	Function	"demo.mixins.mix"	{"arg_count":1,"col":27,"end_col":37,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Module	"demo.mixins"	Function	"demo.mixins.mix"	{"arg_count":2,"col":16,"end_col":38,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.box"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.mixins"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.obj"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.passing"	{}
+E	DEFINES	Function	"demo.mixins.mix"	Class	"demo.mixins.mix.anonymous_2_43"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.C"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.D"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.E"	{}
+E	DEFINES	Module	"demo.box"	Class	"demo.box.Box"	{}
+E	DEFINES	Module	"demo.main"	Class	"demo.main.F"	{}
+E	DEFINES	Module	"demo.main"	Class	"demo.main.G"	{}
+E	DEFINES	Module	"demo.main"	Class	"demo.main.H"	{}
+E	DEFINES	Module	"demo.main"	Class	"demo.main.I"	{}
+E	DEFINES	Module	"demo.mixins"	Class	"demo.mixins.J"	{}
+E	DEFINES	Module	"demo.mixins"	Function	"demo.mixins.mix"	{}
+E	DEFINES	Module	"demo.obj"	Class	"demo.obj.Add"	{}
+E	DEFINES	Module	"demo.obj"	Class	"demo.obj.Named"	{}
+E	DEFINES_CONSTANT	Module	"demo.main"	Constant	"demo.main.Add"	{}
+E	DEFINES_CONSTANT	Module	"demo.main"	Constant	"demo.main.Named"	{}
+E	DEFINES_CONSTANT	Module	"demo.main"	Constant	"demo.main.obj"	{}
+E	DEFINES_CONSTANT	Module	"demo.mixins"	Constant	"demo.mixins.Named"	{}
+E	DEFINES_CONSTANT	Module	"demo.passing"	Constant	"demo.passing.Add"	{}
+E	DEFINES_CONSTANT	Module	"demo.passing"	Constant	"demo.passing.Picked"	{}
+E	HAS_PARAMETER	Function	"demo.mixins.mix"	Parameter	"demo.mixins.mix.0"	{"index":0}
+E	IMPORTS	Module	"demo.app"	Module	"demo.box"	{"alias":"Box","col":0,"end_col":24,"end_line":2,"imported_name":"default","line":2}
+E	IMPORTS	Module	"demo.app"	Module	"demo.box"	{"alias":"Whole","col":0,"end_col":32,"end_line":1,"imported_name":"=","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.obj"	{"alias":"ops","col":0,"end_col":30,"end_line":3,"imported_name":"=","line":3}
+E	IMPORTS	Module	"demo.app"	Module	"demo.passing"	{"alias":"Picked","col":0,"end_col":35,"end_line":5,"imported_name":"Picked","line":5}
+E	IMPORTS	Module	"demo.main"	Module	"demo.app"	{"alias":"Add","col":0,"end_col":20,"end_line":3,"imported_name":"Add","line":3}
+E	IMPORTS	Module	"demo.main"	Module	"demo.app"	{"alias":"Named","col":0,"end_col":44,"end_line":1,"imported_name":"default","line":1}
+E	IMPORTS	Module	"demo.main"	Module	"demo.app"	{"alias":"obj","col":0,"end_col":29,"end_line":2,"line":2}
+E	IMPORTS	Module	"demo.mixins"	Module	"demo.obj"	{"alias":"Other","col":0,"end_col":26,"end_line":2,"imported_name":"default","line":2}
+E	IMPORTS	Module	"demo.passing"	Module	"demo.obj"	{"alias":"Add","col":0,"end_col":50,"end_line":1,"imported_name":"Add","line":1}
+E	IMPORTS	Module	"demo.passing"	Module	"demo.obj"	{"alias":"Picked","col":0,"end_col":50,"end_line":1,"imported_name":"default","line":1}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.app.C"	{"base_index":0,"col":16,"end_col":21,"end_line":6,"line":6}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.main.H"	{"base_index":0,"col":16,"end_col":21,"end_line":6,"line":6}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.app.E"	{"base_index":0,"col":16,"end_col":19,"end_line":7,"line":7}
+E	INHERITS	Class	"demo.app.C"	Class	"demo.app.E"	{"base_index":0,"col":16,"end_col":23,"end_line":8,"line":8}
+E	INHERITS	Class	"demo.app.E"	Class	"demo.obj.Named"	{"base_index":0,"col":16,"end_col":22,"end_line":10,"line":10}
+E	INHERITS	Class	"demo.main.F"	ExternalModule	"Named"	{"base_index":0,"col":16,"end_col":21,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.main.G"	Class	"demo.obj.Named"	{"base_index":0,"col":16,"end_col":27,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.main.H"	Class	"demo.main.G"	{"base_index":0,"col":16,"end_col":19,"end_line":6,"line":6}
+E	INHERITS	Class	"demo.main.H"	Class	"demo.mixins.mix.anonymous_2_43"	{"base_index":0,"col":16,"end_col":19,"end_line":6,"line":6}
+E	INHERITS	Class	"demo.main.I"	ExternalModule	"obj.Add"	{"base_index":0,"col":16,"end_col":23,"end_line":7,"line":7}
+E	INHERITS	Class	"demo.mixins.J"	Class	"demo.app.B"	{"base_index":1,"col":31,"end_col":36,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.mixins.J"	Class	"demo.box.Box"	{"base_index":1,"col":31,"end_col":36,"end_line":4,"line":4}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:adca37ca7fc32c4bb576256c61493b2951e33d93df9cb69aae41152c1d0bba7e","decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"A","path":"app.ts","start_col":0,"start_line":6}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:70535f5a961866ad1bb953efa9d1b816adf940fdafa75020d4e2f97c2ad2c8ae","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"B","path":"app.ts","start_col":0,"start_line":7}
+N	Class	"demo.app.C"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:4fdb99cff2768fa54a49d98f7501a5f434e51da1db25db8d94363cc0094ac458","decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"C","path":"app.ts","start_col":0,"start_line":8}
+N	Class	"demo.app.D"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:de70df0a52be5ef21e4ed52a10b3073b09c568216967e39053388c068c0a1638","decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"D","path":"app.ts","start_col":0,"start_line":9}
+N	Class	"demo.app.E"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:45f9c0e2eabb59e6688d57185589434d771caa07d8e528a089edd6888501cad6","decorators":[],"end_line":10,"is_exported":false,"modifiers":[],"name":"E","path":"app.ts","start_col":0,"start_line":10}
+N	Class	"demo.box.Box"	{"absolute_path":"<root>/box.ts","anchor_hash":"ah1:9942c88ac2dce8aabcd0a48a93511fa4c098f0277ba40c8870f66132b2d2b424","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Box","path":"box.ts","start_col":0,"start_line":1}
+N	Class	"demo.main.F"	{"absolute_path":"<root>/main.js","anchor_hash":"ah1:e245e1773f45a948671d741e54648c40c477947e4cdee7aa140bdbc5d2b0de18","decorators":[],"end_line":4,"is_exported":false,"modifiers":["extends"],"name":"F","path":"main.js","start_col":0,"start_line":4}
+N	Class	"demo.main.G"	{"absolute_path":"<root>/main.js","anchor_hash":"ah1:7cf6a2cc8cb43fe8e1fdabb8a69f9f3ce03d27600d61072a007aa629cc326124","decorators":[],"end_line":5,"is_exported":false,"modifiers":["extends"],"name":"G","path":"main.js","start_col":0,"start_line":5}
+N	Class	"demo.main.H"	{"absolute_path":"<root>/main.js","anchor_hash":"ah1:8a5559021c13a54c36f6ef1921450b35a8414ed8338e43eaa7dc0f1c84219121","decorators":[],"end_line":6,"is_exported":false,"modifiers":["extends"],"name":"H","path":"main.js","start_col":0,"start_line":6}
+N	Class	"demo.main.I"	{"absolute_path":"<root>/main.js","anchor_hash":"ah1:dfbf4bd2a401de8667a686e257d3dc72a54a4e5c028a0afccccbaf307c0c10bb","decorators":[],"end_line":7,"is_exported":false,"modifiers":["extends"],"name":"I","path":"main.js","start_col":0,"start_line":7}
+N	Class	"demo.mixins.J"	{"absolute_path":"<root>/mixins.ts","anchor_hash":"ah1:6e4a8efa5292103be140d391b534b8e23a1fcca00a47a32ef4f86a90e9ac7b66","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"J","path":"mixins.ts","start_col":0,"start_line":4}
+N	Class	"demo.mixins.mix.anonymous_2_43"	{"absolute_path":"<root>/mixins.ts","anchor_hash":"ah1:75f60f7dfedd4afa4f2176c672226d444860cdce16a8ff7986e92d8412040915","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"anonymous_2_43","path":"mixins.ts","start_col":43,"start_line":3}
+N	Class	"demo.obj.Add"	{"absolute_path":"<root>/obj.ts","anchor_hash":"ah1:a939a25953d51b145de2137223b07f4dfce990fb67fff35abcabb554c7e5235b","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"Add","path":"obj.ts","start_col":0,"start_line":2}
+N	Class	"demo.obj.Named"	{"absolute_path":"<root>/obj.ts","anchor_hash":"ah1:7d5ccd1198a36af363ec69179b046d652c9d70a6363b1ad35a1f67545a0b6f7f","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Named","path":"obj.ts","start_col":0,"start_line":1}
+N	Constant	"demo.main.Add"	{"absolute_path":"<root>/main.js","name":"Add","path":"main.js","start_col":8,"start_line":3}
+N	Constant	"demo.main.Named"	{"absolute_path":"<root>/main.js","name":"Named","path":"main.js","start_col":17,"start_line":1}
+N	Constant	"demo.main.obj"	{"absolute_path":"<root>/main.js","name":"obj","path":"main.js","start_col":6,"start_line":2,"value":"require('./obj')"}
+N	Constant	"demo.mixins.Named"	{"absolute_path":"<root>/mixins.ts","name":"Named","path":"mixins.ts","start_col":17,"start_line":1}
+N	Constant	"demo.passing.Add"	{"absolute_path":"<root>/passing.js","name":"Add","path":"passing.js","start_col":25,"start_line":1}
+N	Constant	"demo.passing.Picked"	{"absolute_path":"<root>/passing.js","name":"Picked","path":"passing.js","start_col":17,"start_line":1}
+N	ExternalModule	"Named"	{"name":"Named","path":"Named"}
+N	ExternalModule	"obj.Add"	{"name":"Add","path":"obj.Add"}
+N	Function	"demo.mixins.mix"	{"absolute_path":"<root>/mixins.ts","anchor_hash":"ah1:a20bb1a6d6c20878388a5c1fd105be04541d05a72922adc21f09d703f056a781","ast_branch_fingerprints":["df790a4d8e8e222f"],"ast_fingerprint":"7841bea21e73a283","ast_fingerprint_nodes":6,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"mix","name_start_col":9,"name_start_line":3,"param_types":["unknown[]"],"path":"mixins.ts","positional_params":["...bases"],"start_col":0,"start_line":3}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"f61ec2779c4554d7c13cb82feefa0ff8f19fe70ae23d51ea4b1994615b826e60","name":"app.ts","path":"app.ts","unresolved_references":["default","demo.Card.vue","demo.Card.vue.default"],"unresolved_specifiers":[]}
+N	Module	"demo.box"	{"absolute_path":"<root>/box.ts","flow_covered":true,"interface_fingerprint":"240518e0c1dda611d263dfcb6879da7248a797b17e1048ec9cc8641a0e8048c7","name":"box.ts","path":"box.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.main"	{"absolute_path":"<root>/main.js","flow_covered":true,"interface_fingerprint":"9043077266d6f53236152f19369ce4fb179daf5f21e3987d043a586235a2b05f","name":"main.js","path":"main.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.mixins"	{"absolute_path":"<root>/mixins.ts","flow_covered":true,"interface_fingerprint":"2565d3c9da181db734ad61c05fc570d6d540f26a73df21102b6db6e08ec6a2c5","name":"mixins.ts","path":"mixins.ts","unresolved_references":["default","demo.Card.vue","demo.Card.vue.default"],"unresolved_specifiers":[]}
+N	Module	"demo.obj"	{"absolute_path":"<root>/obj.ts","flow_covered":true,"interface_fingerprint":"3ddf60ff2100b88c61dd438722f7f47ecf9910bba757c27f5ae4d8afa4baa305","name":"obj.ts","path":"obj.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.passing"	{"absolute_path":"<root>/passing.js","flow_covered":true,"interface_fingerprint":"686baa9decd34463833d8226421196754ba13532b8c7bc5d900e8d49807e4572","name":"passing.js","path":"passing.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.mixins.mix.0"	{"absolute_path":"<root>/mixins.ts","has_default":false,"index":0,"is_variadic":true,"name":"bases","path":"mixins.ts","start_col":16,"start_line":3,"type_name":"unknown[]"}

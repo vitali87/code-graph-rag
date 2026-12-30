@@ -1,0 +1,32 @@
+# cgr handoff index.txt 3
+definition	demo.a.Box	{"label":"Class"}
+definition	demo.a.Box.open	{"label":"Method"}
+definition	demo.a.Box.seal	{"label":"Method"}
+definition	demo.a.Low	{"label":"Class"}
+definition	demo.a.Low.m	{"label":"Method"}
+inherits	demo.a.Low	["demo.a.Box"]
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Box	["demo.a.Box"]
+simple_name	Low	["demo.a.Low"]
+simple_name	m	["demo.a.Low.m"]
+simple_name	open	["demo.a.Box.open"]
+simple_name	seal	["demo.a.Box.seal"]
+E	CALLS	Method	"demo.a.Low.m"	Method	"demo.a.Box.open"	{"arg_count":0,"col":79,"end_col":85,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Low.m"	Method	"demo.a.Box.seal"	{"arg_count":0,"col":92,"end_col":98,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Box"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Low"	{}
+E	DEFINES_METHOD	Class	"demo.a.Box"	Method	"demo.a.Box.open"	{}
+E	DEFINES_METHOD	Class	"demo.a.Box"	Method	"demo.a.Box.seal"	{}
+E	DEFINES_METHOD	Class	"demo.a.Low"	Method	"demo.a.Low.m"	{}
+E	HAS_FIELD	Class	"demo.a.Low"	Field	"demo.a.Low.open"	{}
+E	HAS_FIELD	Class	"demo.a.Low"	Field	"demo.a.Low.seal"	{}
+E	INHERITS	Class	"demo.a.Low"	Class	"demo.a.Box"	{"base_index":0,"col":18,"end_col":21,"end_line":2,"line":2}
+N	Class	"demo.a.Box"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:e593d8dd7c7a326f01e1895eefb4c782a58b8d8e147796412f190bbcfbffddc3","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Box","path":"a.ts","start_col":0,"start_line":1}
+N	Class	"demo.a.Low"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:4b129980a42846f225ae2c9e806b756a58e0ea11aa259b4c1fcb7565e4c4677a","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Low","path":"a.ts","start_col":0,"start_line":2}
+N	Field	"demo.a.Low.open"	{"absolute_path":"<root>/a.ts","is_static":false,"modifiers":["declare"],"name":"open","path":"a.ts","start_col":32,"start_line":2,"type_name":"() => void"}
+N	Field	"demo.a.Low.seal"	{"absolute_path":"<root>/a.ts","is_static":false,"modifiers":[],"name":"seal","path":"a.ts","start_col":50,"start_line":2,"type_name":"() => void"}
+N	Method	"demo.a.Box.open"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:fb6f488cced9543df546aa4c015aee638647595a687f19b96e2aee564a9b49f7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"open","name_start_col":12,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.a.Box.seal"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:514c6e772d4d060d5abe7bf0f250ae6ae80f52d3c14f3b01127ed7e5c3c06a78","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"seal","name_start_col":22,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":22,"start_line":1}
+N	Method	"demo.a.Low.m"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:9ec95586c6a00a17d29d631fc3853ee8c0c8c7d58fee6758e8184753becbc2f8","ast_branch_fingerprints":["f86248fe66216cb3"],"ast_fingerprint":"73b6df7b92e9ff2a","ast_fingerprint_nodes":13,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"m","name_start_col":68,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":68,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"7c3c1a4c0583d174544d85e1fbed683198de80892134c44ce8ce8af4d2c3b721","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}

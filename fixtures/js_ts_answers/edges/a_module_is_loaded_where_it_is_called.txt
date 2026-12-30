@@ -1,0 +1,116 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.f.anonymous_3_21	{"label":"Function"}
+definition	demo.a.f.anonymous_3_59	{"label":"Function"}
+definition	demo.a.f.anonymous_5_30	{"label":"Function"}
+definition	demo.a.f.anonymous_6_27	{"label":"Function"}
+definition	demo.a.f.anonymous_6_66	{"label":"Function"}
+definition	demo.a.g	{"label":"Function"}
+definition	demo.a.h	{"label":"Function"}
+definition	demo.a.h.anonymous_11_39	{"label":"Function"}
+definition	demo.a.k	{"label":"Function"}
+definition	demo.m.Chart	{"label":"Class"}
+definition	demo.m.Chart.draw	{"label":"Method"}
+definition	demo.m.run	{"label":"Function"}
+definition	demo.n.lone	{"label":"Function"}
+definition	demo.n.run	{"label":"Function"}
+imports	demo.m	{"go":"demo.n.run"}
+js_export	demo.m	{"binding":"demo.m.Chart","kind":"local","name":"Chart"}
+js_export	demo.m	{"binding":"demo.m.run","kind":"local","name":"run"}
+js_export	demo.m	{"binding":"demo.n.run","kind":"reexport","name":"go"}
+js_export	demo.n	{"binding":"demo.n.lone","kind":"local","name":"lone"}
+js_export	demo.n	{"binding":"demo.n.run","kind":"local","name":"run"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.m	{"language":"typescript","path":"m.ts"}
+module	demo.n	{"language":"typescript","path":"n.ts"}
+simple_name	Chart	["demo.m.Chart"]
+simple_name	anonymous_11_39	["demo.a.h.anonymous_11_39"]
+simple_name	anonymous_3_21	["demo.a.f.anonymous_3_21"]
+simple_name	anonymous_3_59	["demo.a.f.anonymous_3_59"]
+simple_name	anonymous_5_30	["demo.a.f.anonymous_5_30"]
+simple_name	anonymous_6_27	["demo.a.f.anonymous_6_27"]
+simple_name	anonymous_6_66	["demo.a.f.anonymous_6_66"]
+simple_name	draw	["demo.m.Chart.draw"]
+simple_name	f	["demo.a.f"]
+simple_name	g	["demo.a.g"]
+simple_name	h	["demo.a.h"]
+simple_name	k	["demo.a.k"]
+simple_name	lone	["demo.n.lone"]
+simple_name	run	["demo.m.run","demo.n.run"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.m.run"	{"arg_count":0,"col":32,"end_col":37,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.m.run"	{"arg_count":0,"col":35,"end_col":40,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.m.run"	{"arg_count":0,"col":38,"end_col":43,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.m.run"	{"arg_count":0,"col":43,"end_col":47,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.n.run"	{"arg_count":0,"col":44,"end_col":48,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.m.Chart.draw"	{"arg_count":0,"col":74,"end_col":80,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.g"	Function	"demo.n.run"	{"arg_count":0,"col":58,"end_col":63,"end_line":15,"kwarg_names":[],"line":15,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.m"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.n"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_3_21"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_3_59"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_5_30"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_6_27"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_6_66"	{}
+E	DEFINES	Function	"demo.a.h"	Function	"demo.a.h.anonymous_11_39"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.g"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.h"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.k"	{}
+E	DEFINES	Module	"demo.m"	Class	"demo.m.Chart"	{}
+E	DEFINES	Module	"demo.m"	Function	"demo.m.run"	{}
+E	DEFINES	Module	"demo.n"	Function	"demo.n.lone"	{}
+E	DEFINES	Module	"demo.n"	Function	"demo.n.run"	{}
+E	DEFINES_METHOD	Class	"demo.m.Chart"	Method	"demo.m.Chart.draw"	{}
+E	HAS_PARAMETER	Function	"demo.a.f.anonymous_3_21"	Parameter	"demo.a.f.anonymous_3_21.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.f.anonymous_6_27"	Parameter	"demo.a.f.anonymous_6_27.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.f.anonymous_6_66"	Parameter	"demo.a.f.anonymous_6_66.0"	{"index":0}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"pkg"	{"col":18,"end_col":31,"end_line":5,"line":5}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":16,"end_col":29,"end_line":15,"line":15}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":16,"end_col":29,"end_line":20,"line":20}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":16,"end_col":29,"end_line":21,"line":21}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":18,"end_col":31,"end_line":2,"line":2}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":2,"end_col":15,"end_line":4,"line":4}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":2,"end_col":15,"end_line":7,"line":7}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":20,"end_col":33,"end_line":12,"line":12}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":21,"end_col":34,"end_line":16,"line":16}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":26,"end_col":39,"end_line":10,"line":10}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":28,"end_col":41,"end_line":3,"line":3}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":40,"end_col":53,"end_line":4,"line":4}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":46,"end_col":59,"end_line":7,"line":7}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"col":63,"end_col":76,"end_line":11,"line":11}
+E	IMPORTS	Module	"demo.a"	Module	"demo.n"	{"col":41,"end_col":54,"end_line":15,"line":15}
+E	IMPORTS	Module	"demo.a"	Module	"demo.n"	{"col":41,"end_col":54,"end_line":20,"line":20}
+E	IMPORTS	Module	"demo.a"	Module	"demo.n"	{"col":44,"end_col":57,"end_line":21,"line":21}
+E	IMPORTS	Module	"demo.m"	Module	"demo.n"	{"alias":"go","col":0,"end_col":32,"end_line":3,"imported_name":"run","line":3}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.m.Chart"	{"arg_count":0,"col":2,"end_col":15,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.m.Chart"	{"arg_count":0,"col":60,"end_col":73,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.m.Chart"	{"arg_count":0,"col":74,"end_col":85,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_3_21"	{"col":21,"end_col":37,"end_line":4,"line":4,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_3_59"	{"col":59,"end_col":85,"end_line":4,"line":4,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_5_30"	{"col":30,"end_col":43,"end_line":6,"line":6,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_6_27"	{"col":27,"end_col":43,"end_line":7,"line":7,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.anonymous_6_66"	{"col":66,"end_col":82,"end_line":7,"line":7,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.h"	Function	"demo.a.h.anonymous_11_39"	{"col":39,"end_col":55,"end_line":12,"line":12,"resolution":"exact"}
+N	Class	"demo.m.Chart"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:36b19852bc7abc2cd683cbc7dfd12cf1072bf30381ebf8c08fadff5273eb870f","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Chart","path":"m.ts","start_col":7,"start_line":2}
+N	ExternalModule	"pkg"	{"name":"pkg","path":"pkg"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:45a00aea20d225c909fce0e1b93e9748ee529bdcfed943b12c0cef2e4cfa161f","ast_branch_fingerprints":["208b399198502a03","4f3deba2cd14ccf9","693193f8241c650a","786573faac9a7409","7b4b15104002b393","961a0064dabe7c22","cbad60968ad7e6a8","f4cc5fb2cdd3b3c3"],"ast_fingerprint":"e43310336b7a3c82","ast_fingerprint_nodes":178,"decorators":[],"end_line":8,"is_exported":true,"modifiers":["async"],"name":"f","name_start_col":15,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.a.f.anonymous_3_21"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:92431fe50d3082e755b89d9ccf6f92ed4fd3891bad305ba67bc14ce9b6d69c8b","ast_branch_fingerprints":[],"ast_fingerprint":"bcede117dbabe9eb","ast_fingerprint_nodes":5,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"anonymous_3_21","name_start_col":21,"name_start_line":4,"param_types":[""],"path":"a.ts","positional_params":["it"],"start_col":21,"start_line":4}
+N	Function	"demo.a.f.anonymous_3_59"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:99de2ce82a2b56be17f83830a6cfa8ab23c7768ab5687f78b61b0b3b5f06f6f7","ast_branch_fingerprints":[],"ast_fingerprint":"4c45d77cd2635f60","ast_fingerprint_nodes":4,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"anonymous_3_59","name_start_col":59,"name_start_line":4,"param_types":[""],"path":"a.ts","positional_params":["{ Chart }"],"start_col":59,"start_line":4}
+N	Function	"demo.a.f.anonymous_5_30"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:46ce54628db44d736ca068f90bb6ea0bc6ff8cc1f5c8e7a6c921af021e0a6bbe","ast_branch_fingerprints":[],"ast_fingerprint":"bcede117dbabe9eb","ast_fingerprint_nodes":5,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"anonymous_5_30","name_start_col":30,"name_start_line":6,"param_types":[],"path":"a.ts","positional_params":[],"start_col":30,"start_line":6}
+N	Function	"demo.a.f.anonymous_6_27"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:92431fe50d3082e755b89d9ccf6f92ed4fd3891bad305ba67bc14ce9b6d69c8b","ast_branch_fingerprints":[],"ast_fingerprint":"bcede117dbabe9eb","ast_fingerprint_nodes":5,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"anonymous_6_27","name_start_col":27,"name_start_line":7,"param_types":[""],"path":"a.ts","positional_params":["it"],"start_col":27,"start_line":7}
+N	Function	"demo.a.f.anonymous_6_66"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:92431fe50d3082e755b89d9ccf6f92ed4fd3891bad305ba67bc14ce9b6d69c8b","ast_branch_fingerprints":[],"ast_fingerprint":"bcede117dbabe9eb","ast_fingerprint_nodes":5,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"anonymous_6_66","name_start_col":66,"name_start_line":7,"param_types":[""],"path":"a.ts","positional_params":["it"],"start_col":66,"start_line":7}
+N	Function	"demo.a.g"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:62acda260e740228b560120935fab93ec9af4f2c4dabc73c23cb689622bce254","ast_branch_fingerprints":["0fa643bbfacf08cb","47047bf5f7cd2044","7b4b15104002b393","e52adf45b13ad14d"],"ast_fingerprint":"73d0ba7f854bcbfe","ast_fingerprint_nodes":52,"decorators":[],"end_line":18,"is_exported":true,"modifiers":["async"],"name":"g","name_start_col":15,"name_start_line":14,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":14}
+N	Function	"demo.a.h"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:cdbe2ae78ff08a11c414e20e16c6a75d9b66889144d3ed6fb08c9fbbd042e203","ast_branch_fingerprints":["41da7b2d025e1df8","7b4b15104002b393","899f1d74b8bd019e","f79fe2f0eeb2ce1a","fedd9d8a7db41f1a"],"ast_fingerprint":"610cb273f5785e03","ast_fingerprint_nodes":77,"decorators":[],"end_line":13,"is_exported":true,"modifiers":["async"],"name":"h","name_start_col":15,"name_start_line":9,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":9}
+N	Function	"demo.a.h.anonymous_11_39"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:c69881aca1c2a618dc620d0b845e26c37bf9c9e5ada6629ac151c82177eb0c93","ast_branch_fingerprints":[],"ast_fingerprint":"bcede117dbabe9eb","ast_fingerprint_nodes":5,"decorators":[],"end_line":12,"is_exported":false,"modifiers":[],"name":"anonymous_11_39","name_start_col":39,"name_start_line":12,"param_types":[],"path":"a.ts","positional_params":[],"start_col":39,"start_line":12}
+N	Function	"demo.a.k"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:8e26e6598d1e982918fa78dded0ae21f777d79bdc144ddc02f4c49cbe8f178dd","ast_branch_fingerprints":["0fa643bbfacf08cb","7b4b15104002b393","b8e827c46cdf8cb3","ba0b1909b3cf6d50","e52adf45b13ad14d"],"ast_fingerprint":"94849b92eee6452b","ast_fingerprint_nodes":66,"decorators":[],"end_line":22,"is_exported":true,"modifiers":["async"],"name":"k","name_start_col":15,"name_start_line":19,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":19}
+N	Function	"demo.m.run"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"run","name_start_col":16,"name_start_line":1,"param_types":[],"path":"m.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.n.lone"	{"absolute_path":"<root>/n.ts","anchor_hash":"ah1:74bfd9e600b7dc81cd9cf00979a6b9dd61512ee5137b7c0547912bcd6e91082b","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"lone","name_start_col":16,"name_start_line":2,"param_types":[],"path":"n.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Function	"demo.n.run"	{"absolute_path":"<root>/n.ts","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"run","name_start_col":16,"name_start_line":1,"param_types":[],"path":"n.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Method	"demo.m.Chart.draw"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:cc7f9c725402f815e77afa9d181dd5a52def402caf23035168600c7fcab6d3ee","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"draw","name_start_col":21,"name_start_line":2,"param_types":[],"path":"m.ts","positional_params":[],"start_col":21,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"200503a1272de53e490ce0d35d6dedafd483a9f850bd9da5b6f6fb3769c9c4da","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.m"	{"absolute_path":"<root>/m.ts","flow_covered":true,"interface_fingerprint":"68cd58e9e8f221de5453884a80744f714363040c96d9579cfd0c5f4e078a4596","name":"m.ts","path":"m.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.n"	{"absolute_path":"<root>/n.ts","flow_covered":true,"interface_fingerprint":"11ce2ec6b5f0ae317c7b5196af82eea4ab072e5df6938d90a1def927643d6d1a","name":"n.ts","path":"n.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.anonymous_3_21.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"it","path":"a.ts","start_col":22,"start_line":4}
+N	Parameter	"demo.a.f.anonymous_6_27.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"it","path":"a.ts","start_col":28,"start_line":7}
+N	Parameter	"demo.a.f.anonymous_6_66.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"it","path":"a.ts","start_col":67,"start_line":7}

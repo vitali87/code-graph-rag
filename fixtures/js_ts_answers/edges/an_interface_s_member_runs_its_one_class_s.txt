@@ -1,0 +1,66 @@
+# cgr handoff index.txt 3
+definition	demo.a.Lone	{"label":"Interface"}
+definition	demo.a.Lone.run	{"label":"Method"}
+definition	demo.a.Lone.stop	{"label":"Method"}
+definition	demo.a.Many	{"label":"Interface"}
+definition	demo.a.Many.run	{"label":"Method"}
+definition	demo.a.One	{"label":"Class"}
+definition	demo.a.One.run	{"label":"Method"}
+definition	demo.a.Only	{"label":"Class"}
+definition	demo.a.Only.run	{"label":"Method"}
+definition	demo.a.Two	{"label":"Class"}
+definition	demo.a.Two.run	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Lone	["demo.a.Lone"]
+simple_name	Many	["demo.a.Many"]
+simple_name	One	["demo.a.One"]
+simple_name	Only	["demo.a.Only"]
+simple_name	Two	["demo.a.Two"]
+simple_name	f	["demo.a.f"]
+simple_name	run	["demo.a.Lone.run","demo.a.Many.run","demo.a.One.run","demo.a.Only.run","demo.a.Two.run"]
+simple_name	stop	["demo.a.Lone.stop"]
+E	ACCEPTS	Function	"demo.a.f"	Interface	"demo.a.Lone"	{"col":14,"end_col":18,"end_line":6,"line":6}
+E	ACCEPTS	Function	"demo.a.f"	Interface	"demo.a.Many"	{"col":23,"end_col":27,"end_line":6,"line":6}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Lone.run"	{"arg_count":0,"col":33,"end_col":38,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Lone.stop"	{"arg_count":0,"col":42,"end_col":48,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Many.run"	{"arg_count":0,"col":52,"end_col":57,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Only.run"	{"arg_count":0,"col":33,"end_col":38,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.One"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Only"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Two"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Interface	"demo.a.Lone"	{}
+E	DEFINES	Module	"demo.a"	Interface	"demo.a.Many"	{}
+E	DEFINES_METHOD	Class	"demo.a.One"	Method	"demo.a.One.run"	{}
+E	DEFINES_METHOD	Class	"demo.a.Only"	Method	"demo.a.Only.run"	{}
+E	DEFINES_METHOD	Class	"demo.a.Two"	Method	"demo.a.Two.run"	{}
+E	DEFINES_METHOD	Interface	"demo.a.Lone"	Method	"demo.a.Lone.run"	{}
+E	DEFINES_METHOD	Interface	"demo.a.Lone"	Method	"demo.a.Lone.stop"	{}
+E	DEFINES_METHOD	Interface	"demo.a.Many"	Method	"demo.a.Many.run"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.1"	{"index":1}
+E	IMPLEMENTS	Class	"demo.a.One"	Interface	"demo.a.Many"	{"col":21,"end_col":25,"end_line":4,"line":4}
+E	IMPLEMENTS	Class	"demo.a.Only"	Interface	"demo.a.Lone"	{"col":22,"end_col":26,"end_line":3,"line":3}
+E	IMPLEMENTS	Class	"demo.a.Two"	Interface	"demo.a.Many"	{"col":21,"end_col":25,"end_line":5,"line":5}
+E	OF_TYPE	Parameter	"demo.a.f.0"	Interface	"demo.a.Lone"	{}
+E	OF_TYPE	Parameter	"demo.a.f.1"	Interface	"demo.a.Many"	{}
+E	OVERRIDES	Method	"demo.a.One.run"	Method	"demo.a.Many.run"	{}
+E	OVERRIDES	Method	"demo.a.Only.run"	Method	"demo.a.Lone.run"	{}
+E	OVERRIDES	Method	"demo.a.Two.run"	Method	"demo.a.Many.run"	{}
+N	Class	"demo.a.One"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:fd5fbf0e2a4296d5361c79e44f745ae83b91ab850bc813e6befd99abee7d25fb","decorators":[],"end_line":4,"is_exported":true,"modifiers":["implements"],"name":"One","path":"a.ts","start_col":0,"start_line":4}
+N	Class	"demo.a.Only"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:5bbde09e0624e76b235d4c4ff898e653a3b724c2fe53784602e891355a592253","decorators":[],"end_line":3,"is_exported":true,"modifiers":["implements"],"name":"Only","path":"a.ts","start_col":0,"start_line":3}
+N	Class	"demo.a.Two"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:bd82d2552b189e05383d39b7f5725be9f242ce6e732f37bc2b1aff53795299b5","decorators":[],"end_line":5,"is_exported":true,"modifiers":["implements"],"name":"Two","path":"a.ts","start_col":0,"start_line":5}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:3453ca9fd3e38956d43420dceefaedf0d8cedfc33de70588ed539ea1c8a0176d","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"0df03f308fcd0414","ast_fingerprint_nodes":19,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":6,"param_types":["Lone","Many"],"path":"a.ts","positional_params":["a","b"],"start_col":0,"start_line":6}
+N	Interface	"demo.a.Lone"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:b5088a720cc99d1c507f0be0a5449ad22f8ae4420d9032f6d1d928c1811bc562","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Lone","path":"a.ts","start_col":0,"start_line":1}
+N	Interface	"demo.a.Many"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:86c16512386a4c1c6d336e10884530f8d5fec9466db2545b2ef84f2cdf4aff6b","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Many","path":"a.ts","start_col":0,"start_line":2}
+N	Method	"demo.a.Lone.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a92d09260edf1cc4dffa46b223cea9d7e48270354c5fdbf8dbe89f2decaac23c","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"run","name_start_col":17,"name_start_line":1,"param_types":[],"path":"a.ts","return_type":"void","start_col":17,"start_line":1}
+N	Method	"demo.a.Lone.stop"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:079117d4a158a66b63bd45cde348beb691b6449993aa7170e8690a4d8959052e","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"stop","name_start_col":30,"name_start_line":1,"param_types":[],"path":"a.ts","return_type":"void","start_col":30,"start_line":1}
+N	Method	"demo.a.Many.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a92d09260edf1cc4dffa46b223cea9d7e48270354c5fdbf8dbe89f2decaac23c","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"run","name_start_col":17,"name_start_line":2,"param_types":[],"path":"a.ts","return_type":"void","start_col":17,"start_line":2}
+N	Method	"demo.a.One.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:57d82263a017231af2cc1d4b8a0556d63a456b762a3192c3009acaae12da304c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"run","name_start_col":28,"name_start_line":4,"param_types":[],"path":"a.ts","positional_params":[],"start_col":28,"start_line":4}
+N	Method	"demo.a.Only.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:57d82263a017231af2cc1d4b8a0556d63a456b762a3192c3009acaae12da304c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"run","name_start_col":29,"name_start_line":3,"param_types":[],"path":"a.ts","positional_params":[],"start_col":29,"start_line":3}
+N	Method	"demo.a.Two.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:57d82263a017231af2cc1d4b8a0556d63a456b762a3192c3009acaae12da304c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"run","name_start_col":28,"name_start_line":5,"param_types":[],"path":"a.ts","positional_params":[],"start_col":28,"start_line":5}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"538bee31703869a124548f526b5fc970834aa53247d70697bd7493027c48692a","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"a.ts","start_col":11,"start_line":6,"type_name":"Lone"}
+N	Parameter	"demo.a.f.1"	{"absolute_path":"<root>/a.ts","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"a.ts","start_col":20,"start_line":6,"type_name":"Many"}

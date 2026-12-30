@@ -1,0 +1,31 @@
+# cgr handoff index.txt 3
+definition	demo.util.x	{"label":"Class"}
+definition	demo.util.x.Base	{"label":"Class"}
+definition	demo.util.x.Base@1	{"label":"Function"}
+definition	demo.util.x.Base@1_11	{"label":"Class"}
+definition	demo.util.x.Child	{"label":"Class"}
+inherits	demo.util.x.Child	["demo.util.x.Base@1"]
+module	demo.util	{"language":"python","path":"util.py"}
+module	demo.util.x	{"language":"javascript","path":"util/x.js"}
+simple_name	Base	["demo.util.x.Base","demo.util.x.Base@1","demo.util.x.Base@1_11"]
+simple_name	Base@1	["demo.util.x.Base@1"]
+simple_name	Base@1_11	["demo.util.x.Base@1_11"]
+simple_name	Child	["demo.util.x.Child"]
+simple_name	x	["demo.util.x"]
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x.Base"	{}
+E	DEFINES	Module	"demo.util.x"	Class	"demo.util.x.Base@1_11"	{}
+E	DEFINES	Module	"demo.util.x"	Class	"demo.util.x.Child"	{}
+E	DEFINES	Module	"demo.util.x"	Function	"demo.util.x.Base@1"	{}
+E	INHERITS	Class	"demo.util.x.Child"	Function	"demo.util.x.Base@1"	{"base_index":0,"col":73,"end_col":77,"end_line":1,"line":1}
+E	REFERENCES	Module	"demo.util.x"	Function	"demo.util.x.Base@1"	{"col":26,"end_col":51,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.util.x"	Function	"demo.util.x.Base@1"	{"col":33,"end_col":51,"end_line":1,"line":1,"resolution":"exact"}
+N	Class	"demo.util.x"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:601e54ac9ac3688f26205e7388ecde53e98111fc5821bfb0fa172b7501d900fa","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"x","path":"util.py","start_col":0,"start_line":1}
+N	Class	"demo.util.x.Base"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:b53185fc65576c0154b7b12822f9f2a590e02dd8bc8fc0697f03012b4237a36f","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Base","path":"util.py","start_col":4,"start_line":2}
+N	Class	"demo.util.x.Base@1_11"	{"absolute_path":"<root>/util/x.js","anchor_hash":"ah1:41ce7b4d83195befb39548d6325cb13ca1578b0d7be4ed7146a4a9997ed72bba","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","path":"util/x.js","start_col":11,"start_line":1}
+N	Class	"demo.util.x.Child"	{"absolute_path":"<root>/util/x.js","anchor_hash":"ah1:62345e6cc17d0cc2f79134b29543df0f7147f24f83059138a0228b203d3deec9","decorators":[],"end_line":1,"is_exported":true,"modifiers":["extends"],"name":"Child","path":"util/x.js","start_col":53,"start_line":1}
+N	Function	"demo.util.x.Base@1"	{"absolute_path":"<root>/util/x.js","anchor_hash":"ah1:7d6afe44e7f2ca71b0b5a0b42d80c2c88519933b23325d0dd743453dd6128dd9","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","name_start_col":42,"name_start_line":1,"param_types":[],"path":"util/x.js","positional_params":[],"start_col":33,"start_line":1}
+N	Module	"demo.util"	{"absolute_path":"<root>/util.py","flow_covered":true,"interface_fingerprint":"687e0b8d4b6e21b01218d38a095956a96e8c534ae949f0e2085e7f661e35bb0f","name":"util.py","path":"util.py","unresolved_references":[]}
+N	Module	"demo.util.x"	{"absolute_path":"<root>/util/x.js","flow_covered":true,"interface_fingerprint":"7c33ea5227d3ee63ba7e2c890dac0b905aa84b5a3779d5cf6105b46dc8756fb0","name":"x.js","path":"util/x.js","unresolved_references":[],"unresolved_specifiers":[]}
