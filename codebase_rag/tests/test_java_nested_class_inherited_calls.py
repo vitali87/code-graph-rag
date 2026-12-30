@@ -168,6 +168,73 @@ public class Arguments {
     static Object typeArgument(Item item) { return item.run(); }
 }
 """,
+    "u/Blocks.java": """package u;
+import m.Base;
+import m.Other;
+public class Blocks {
+    void f(boolean b) {
+        if (b) {
+            class Parent extends Base { }
+            class Child extends Parent { String b1() { return this.run(); } }
+        } else {
+            class Parent extends Other { }
+            class Child extends Parent { String b2() { return this.run(); } }
+        }
+    }
+}
+""",
+    "u/Own.java": """package u;
+public class Own {
+    void f(boolean b) {
+        if (b) {
+            class Root { String go() { return "1"; } }
+            class Leaf extends Root { String o1() { return this.go(); } }
+        } else {
+            class Root { String go() { return "2"; } }
+            class Leaf extends Root { String o2() { return this.go(); } }
+        }
+    }
+}
+""",
+    "u/Recs.java": """package u;
+public class Recs {
+    record A() {
+        static class Root { String go() { return "1"; } }
+        static class Node extends Root { String r1() { return this.go(); } }
+    }
+    record B() {
+        static class Root { String go() { return "2"; } }
+        static class Node extends Root { String r2() { return this.go(); } }
+    }
+}
+""",
+    "u/TopRec.java": """package u;
+record TopRec() {
+    static class Root { String go() { return "1"; } }
+    static class Node extends Root { String t1() { return this.go(); } }
+}
+record TopRec2() {
+    static class Root { String go() { return "2"; } }
+    static class Node extends Root { String t2() { return this.go(); } }
+}
+""",
+    "u/Closed.java": """package u;
+import m.Base;
+public class Closed {
+    void f(boolean b) {
+        if (b) { class Base { String run() { return "x"; } } }
+        class Kid extends Base { String c1() { return this.run(); } }
+    }
+    void g() {
+        class Root { String go() { return "outer"; } }
+        class In {
+            class Root { String go() { return "inner"; } }
+            class Leaf extends Root { String c2() { return this.go(); } }
+        }
+        class In2 { class Leaf2 extends Root { String c3() { return this.go(); } } }
+    }
+}
+""",
 }
 
 
@@ -284,6 +351,28 @@ def test_type_argument_is_no_supertype(calls: dict[str, dict[str, str]]) -> None
     ],
 )
 def test_own_outer_and_top_level_calls_stay(
+    calls: dict[str, dict[str, str]], caller: str, callee: str
+) -> None:
+    assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
+
+
+@pytest.mark.parametrize(
+    ("caller", "callee"),
+    [
+        ("b1", _BASE_RUN),
+        ("b2", _OTHER_RUN),
+        ("o1", "u.Own.Own.f.Root.go()"),
+        ("o2", "u.Own.Own.f.Root@8.go()"),
+        ("r1", "u.Recs.Recs.Root.go()"),
+        ("r2", "u.Recs.Recs.Root@8.go()"),
+        ("t1", "u.TopRec.Root.go()"),
+        ("t2", "u.TopRec.Root@7.go()"),
+        ("c1", _BASE_RUN),
+        ("c2", "u.Closed.Closed.g.In.Root.go()"),
+        ("c3", "u.Closed.Closed.g.Root.go()"),
+    ],
+)
+def test_supertype_is_the_one_in_scope_at_the_class(
     calls: dict[str, dict[str, str]], caller: str, callee: str
 ) -> None:
     assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
