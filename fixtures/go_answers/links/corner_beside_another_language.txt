@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.app.Run	{"label":"Function"}
 definition	demo.pkg.InPkg	{"label":"Function"}
 definition	demo.util.go.Helper	{"label":"Function"}
@@ -14,6 +13,7 @@ module	demo.pkg	{"language":"go","path":"pkg.go"}
 module	demo.pkg.py	{"language":"python","path":"pkg/__init__.py"}
 module	demo.util.go	{"language":"go","path":"util.go"}
 module	demo.util.py	{"language":"python","path":"util.py"}
+py_runtime	demo.util.py	{"paths":[[["Helper",null],["Run",null]]]}
 simple_name	Helper	["demo.util.go.Helper","demo.util.py.Helper"]
 simple_name	InPkg	["demo.pkg.InPkg"]
 simple_name	Run	["demo.app.app.Run","demo.util.go.Run","demo.util.py.Run"]

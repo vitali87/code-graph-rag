@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 go_package	demo.s.s	{"clause":"s"}
 module	demo.s.s	{"language":"go","path":"s/s.go"}
 E	CONTAINS_MODULE	Folder	"<root>/s"	Module	"demo.s.s"	{}

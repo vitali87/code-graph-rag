@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.gen.userv1connect.user.connect.NewUserServiceClient	{"label":"Function"}
 definition	demo.gen.userv1connect.user.connect.NewUserServiceHandler	{"label":"Function"}
 definition	demo.gen.userv1connect.user.connect.UserServiceClient	{"label":"Interface"}

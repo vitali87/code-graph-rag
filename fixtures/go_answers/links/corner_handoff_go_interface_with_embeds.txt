@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.shapes.cube.Cube	{"label":"Class"}
 definition	demo.shapes.cube.Cube.Area	{"label":"Method"}
 definition	demo.shapes.cube.Cube.Volume	{"label":"Method"}

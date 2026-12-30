@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.cascade.A0	{"label":"Interface"}
 definition	demo.p.cascade.A0.M	{"label":"Method"}
 definition	demo.p.cascade.A1	{"label":"Interface"}

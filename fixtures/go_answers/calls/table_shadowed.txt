@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.a.handler	{"label":"Function"}
 definition	demo.p.b.TableParam	{"label":"Function"}
 definition	demo.p.b.TablePkg	{"label":"Function"}

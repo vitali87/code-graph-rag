@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.new.New	{"label":"Function"}
 definition	demo.a.new.T	{"label":"Class"}
 definition	demo.a.new.T.Run	{"label":"Method"}

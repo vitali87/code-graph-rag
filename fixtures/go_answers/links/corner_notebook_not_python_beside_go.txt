@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.analysis.ipynb.Plot	{"label":"Function"}
 go_package	demo.analysis.ipynb	{"clause":"m"}
 module	demo.analysis.ipynb	{"language":"go","path":"analysis.ipynb.go"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.g.g.Dump	{"label":"Function"}
 go_package	demo.g.g	{"clause":"g"}
 imports	demo.g.g	{"os":"os"}

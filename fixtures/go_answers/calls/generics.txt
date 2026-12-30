@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.g.g.Box	{"label":"Class"}
 definition	demo.g.g.Box.Get	{"label":"Method"}
 definition	demo.g.g.Box.With	{"label":"Method"}

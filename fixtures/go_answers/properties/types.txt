@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.t.t.Empty	{"label":"Interface"}
 definition	demo.t.t.F	{"label":"Function"}
 definition	demo.t.t.G1	{"label":"Class"}

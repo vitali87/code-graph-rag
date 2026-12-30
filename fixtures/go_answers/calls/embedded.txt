@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.e.e.Inner	{"label":"Class"}
 definition	demo.e.e.Inner.Ping	{"label":"Method"}
 definition	demo.e.e.Outer	{"label":"Class"}

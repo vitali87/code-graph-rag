@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.r.r.Named	{"label":"Function"}
 definition	demo.r.r.Pair	{"label":"Function"}
 definition	demo.r.r.Selected	{"label":"Function"}
