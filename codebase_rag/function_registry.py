@@ -590,12 +590,15 @@ class FunctionRegistryTrie:
 
         With `languages`, each definition's, they are recorded as theirs, and
         a type and a value of one name keep it both (TypeScript's
-        declaration spaces, `claim_other_space`).
+        declaration spaces, `claim_other_space`). So does another language's
+        type whose name a value of `dropped` shared: it keeps the name beside
+        the engine's value, or alone once the engine has none.
         """
         adopted = list(adopted)
         taken = {entry.qualified_name for entry in adopted}
         naturals = {qn_markers.natural_qn(qn) for qn in dropped}
         naturals.update(entry.natural for entry in adopted)
+        others = self._types_of_others(dropped)
         self._forget_definitions(dropped, taken)
         self._forget_variants(naturals)
         for name in held:
@@ -610,10 +613,20 @@ class FunctionRegistryTrie:
         if languages is None:
             for entry in adopted:
                 self._adopt_definition(entry)
-            return
-        for name in taken | set(dropped):
-            self._type_twins.pop(name, None)
-            self._twin_languages.pop(name, None)
+        else:
+            for name in taken | set(dropped):
+                self._type_twins.pop(name, None)
+                self._twin_languages.pop(name, None)
+            self._adopt_in_languages(adopted, languages, dropped)
+        for name, (kind, language) in others.items():
+            self._keep_type(name, kind, language)
+
+    def _adopt_in_languages(
+        self,
+        adopted: Iterable[EngineDefinition],
+        languages: Iterable[cs.SupportedLanguage],
+        dropped: Collection[QualifiedName],
+    ) -> None:
         adopting: set[QualifiedName] = set()
         for entry, language in zip(adopted, languages, strict=True):
             name = entry.qualified_name
@@ -624,6 +637,33 @@ class FunctionRegistryTrie:
                     self.claim_other_space(name, entry.label)
                 self._adopt_definition(entry)
             adopting.add(name)
+
+    def _types_of_others(
+        self, names: Iterable[QualifiedName]
+    ) -> dict[QualifiedName, tuple[NodeType, cs.SupportedLanguage]]:
+        """The type each of `names` shares its name with (`claim_other_space`)
+        where it is another language family's, with that language."""
+        found: dict[QualifiedName, tuple[NodeType, cs.SupportedLanguage]] = {}
+        for name in names:
+            if (kind := self._type_twins.get(name)) is None:
+                continue
+            if (own := self._languages.get(name)) is None:
+                continue
+            family = language_family(own)
+            for language in self._twin_languages.get(name, ()):
+                if language is not None and language not in family:
+                    found[name] = kind, language
+        return found
+
+    def _keep_type(
+        self, name: QualifiedName, kind: NodeType, language: cs.SupportedLanguage
+    ) -> None:
+        # `language`'s type under a name whose value was handed back: beside
+        # the new value, or the name's own entry where there is none. A type
+        # that took the name holds its only place.
+        with self.in_language(language):
+            if name not in self._entries or self.claim_other_space(name, kind):
+                self.insert(name, kind)
 
     def _forget_definitions(
         self,
