@@ -729,7 +729,7 @@ def held_names(
         qn
         for module_qn, path in modules.items()
         if is_js_ts_path(path)
-        for qn, _label in registry.find_with_prefix(module_qn)
+        for qn in registry.names_under(module_qn)
         if registry.language_of(qn) not in cs.JS_TS_LANGUAGES
     }
     held = []

@@ -33,6 +33,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.conftest import needs_binding_permissions
 from codebase_rag.tests.js_ts_calls_harness import SELECTION, written_repo
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
@@ -518,6 +519,43 @@ class TestARunAfterAnEdit:
                 run.run()
             _assert_same(python.graph, rust.graph, "graph after the run")
             assert late in modules
+
+    @needs_binding_permissions
+    @pytest.mark.parametrize("base", ["Base", "__Base"])
+    def test_an_importer_keeps_the_base_of_a_file_that_cannot_be_read(
+        self, base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The run keeps what it holds of such a file, whatever its classes
+        # are named, so an importer it parses again still finds them.
+        importer = (
+            f"import {{ {base} }} from './base';\n"
+            f"export class Kept extends {base} {{}}\n"
+        )
+        repo = written_repo(
+            tmp_path / "repo",
+            {"base.ts": f"export class {base} {{}}\n", "kept.ts": importer},
+        )
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=SELECTION)
+            (inherits,) = _edges(rust.graph, cs.RelationshipType.INHERITS)
+            written_repo(repo, {"kept.ts": importer + "export const added = 1;\n"})
+            read_ahead = GraphUpdater._read_js_ts_ahead
+
+            def denied(updater: GraphUpdater, *args: object) -> None:
+                (repo / "base.ts").chmod(0)
+                try:
+                    read_ahead(updater, *args)
+                finally:
+                    (repo / "base.ts").chmod(0o644)
+
+            monkeypatch.setattr(GraphUpdater, "_read_js_ts_ahead", denied)
+            rust.run()
+
+            assert _edges(rust.graph, cs.RelationshipType.INHERITS) == [inherits]
+
+
+def _edges(graph: Sequence[str], kind: cs.RelationshipType) -> list[str]:
+    return [line for line in graph if line.startswith(f"E\t{kind.value}\t")]
 
 
 def test_a_fold_not_asked_for_the_calls_is_refused(tmp_path: Path) -> None:

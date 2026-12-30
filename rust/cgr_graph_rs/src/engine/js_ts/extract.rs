@@ -626,7 +626,7 @@ fn js_scope_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> 
     match node.kind() {
         sx::ARROW_FUNCTION => arrow_binding_name(node, source, ancestry),
         sx::FUNCTION_EXPRESSION | sx::GENERATOR_FUNCTION => {
-            named_expression_binding(node, source, ancestry).or_else(|| own_name(node, source))
+            stored_name(node, source, ancestry).or_else(|| own_name(node, source))
         }
         _ => js_get_name(node, source, ancestry),
     }
@@ -730,7 +730,7 @@ pub(super) fn ancestor_function_name<'t>(
     source: &[u8],
     ancestry: &Ancestry<'t>,
 ) -> Option<String> {
-    named_expression_binding(node, source, ancestry)
+    stored_name(node, source, ancestry)
         .or_else(|| own_name(node, source))
         .or_else(|| function_name(node, source, ancestry))
 }
@@ -1223,6 +1223,13 @@ pub fn named_expression_binding<'t>(
     stored_under_name(holder, value, source)
 }
 
+/// `named_expression_binding` where it says something: a field the parser
+/// found no name for (`class C { = function given() {} }`) leaves its function
+/// the name of its own.
+fn stored_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
+    named_expression_binding(node, source, ancestry).filter(|name| !name.is_empty())
+}
+
 /// `registered_function_name`: the simple name pass 2 registers a function
 /// under, its own, that of what it is stored in, or its position's.
 pub(super) fn registered_name<'t>(
@@ -1231,7 +1238,7 @@ pub(super) fn registered_name<'t>(
     ancestry: &Ancestry<'t>,
 ) -> String {
     if let Some(name) =
-        named_expression_binding(function, source, ancestry).or_else(|| own_name(function, source))
+        stored_name(function, source, ancestry).or_else(|| own_name(function, source))
     {
         return name;
     }
