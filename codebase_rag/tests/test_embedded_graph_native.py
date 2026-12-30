@@ -861,10 +861,6 @@ class TestIngest:
 
 
 @needs_rust
-def _opened(graph: native.NativeGraph) -> bool:
-    return graph._file.reader is not None or graph._file.writer is not None
-
-
 class TestHandles:
     def test_they_close_after_the_files_last_engine_connection(
         self, tmp_path: Path
@@ -932,7 +928,8 @@ class TestHandles:
                 conn.run("CALL pagerank.get() YIELD node RETURN count(node) AS c")
             else:
                 conn.run("MATCH (:Module)-[:R*1..2]->(b) RETURN id(b) AS id")
-            assert _opened(conn.native)
+            file = conn.native._file
+            assert file.reader is not None or file.writer is not None
             assert index.stat().st_size == whole
 
             conn.run(fill)
