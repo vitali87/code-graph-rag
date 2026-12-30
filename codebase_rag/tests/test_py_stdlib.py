@@ -3,6 +3,7 @@ interpreter cgr runs in and whatever is installed beside it."""
 
 from __future__ import annotations
 
+import gc
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag import parser_fingerprint
 from codebase_rag.parsers import py_stdlib
+from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.py import external_class_may_bind
 from codebase_rag.parsers.py_stdlib import (
     names_stdlib_module,
@@ -178,6 +180,24 @@ def test_the_interpreter_is_not_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not external_class_may_bind("textwrap.TextWrapper", "no_such")
 
 
+def test_nothing_is_kept_for_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An earlier cgr shared what it had read with every other process of the
+    # user, and wrote it from a destructor.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+
+    processor = ImportProcessor(repo_path=tmp_path, project_name="project")
+    assert processor.stdlib_extractor.extract_module_path("json.loads") == "json"
+    del processor
+    gc.collect()
+
+    assert not hasattr(ImportProcessor, "__del__")
+    assert list(home.iterdir()) == []
+
+
 def test_a_class_has_its_bases_members_by_each_of_its_paths() -> None:
     by_package = stdlib_class_members("unittest.TestCase")
     assert by_package is not None
@@ -208,9 +228,8 @@ def test_of_any_other_class_nothing_is_known() -> None:
 
 
 def test_a_new_table_makes_a_graph_stale() -> None:
-    package = Path(py_stdlib.__file__).parents[1]
-    table = package / "parsers" / cs.PY_STDLIB_TABLE_FILE
-    assert table in parser_fingerprint._fingerprint_sources(package)
+    package = Path(parser_fingerprint.__file__).parent
+    assert py_stdlib._TABLE in parser_fingerprint._fingerprint_sources(package)
 
 
 _IMPORTER = """\
@@ -225,7 +244,7 @@ from acme.plugins import codec
 
 def _imports_of(root: Path) -> set[str]:
     repo = root / "project"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     (repo / "app.py").write_text(_IMPORTER, encoding="utf-8")
     graph = MagicMock()
     run_updater(repo, graph)
@@ -236,18 +255,18 @@ def _imports_of(root: Path) -> set[str]:
 
 
 def test_a_package_installed_beside_cgr_changes_no_graph(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    alone = _imports_of(tmp_path_factory.mktemp("alone"))
+    alone = _imports_of(tmp_path / "alone")
 
-    site = tmp_path_factory.mktemp("site-packages")
+    site = tmp_path / "site-packages"
     (site / "acme" / "plugins").mkdir(parents=True)
     (site / "acme" / "__init__.py").write_text("def top_fn(): ...\n", encoding="utf-8")
     (site / "acme" / "plugins" / "codec.py").write_text("", encoding="utf-8")
     monkeypatch.syspath_prepend(str(site))
     monkeypatch.setattr("site.getsitepackages", lambda: [str(site)])
 
-    assert _imports_of(tmp_path_factory.mktemp("beside")) == alone
+    assert _imports_of(tmp_path / "beside") == alone
     assert alone == {
         # Of 3.12 alone, and of 3.14 alone.
         "telnetlib",
