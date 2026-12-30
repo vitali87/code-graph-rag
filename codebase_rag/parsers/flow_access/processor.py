@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 from ... import constants as cs
 from ...capture import CaptureSelection
+from ...language_spec import decode_node_text
 from ...services import IngestorProtocol
 from ..call_resolver import CallResolver
 from ..dart.utils import (
@@ -281,7 +282,7 @@ def _scala_returns_unit(func_node: Node) -> bool:
     return_type = func_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
     if return_type is None or return_type.text is None:
         return False
-    return return_type.text.decode(cs.ENCODING_UTF8).strip() in cs.SCALA_UNIT_TYPES
+    return decode_node_text(return_type.text).strip() in cs.SCALA_UNIT_TYPES
 
 
 def _scala_body_value(func_node: Node) -> Node | None:
@@ -405,7 +406,7 @@ def _py_pattern_names(target: Node) -> list[str]:
         node = pending.pop()
         if node.type in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE):
             if node.text is not None:
-                names.append(node.text.decode(cs.ENCODING_UTF8))
+                names.append(decode_node_text(node.text))
         elif node.type != cs.TS_PY_SUBSCRIPT:
             pending.extend(node.named_children)
     return names
@@ -497,7 +498,7 @@ def _return_value_nodes(return_node: Node) -> list[Node]:
 def _py_unpacked_names(target: Node) -> list[str]:
     # Every name a tuple/list target binds, through nesting and `*rest`.
     if target.type == cs.TS_PY_IDENTIFIER and target.text is not None:
-        return [target.text.decode(cs.ENCODING_UTF8)]
+        return [decode_node_text(target.text)]
     if (
         target.type in cs.PY_UNPACKING_TARGET_TYPES
         or target.type == cs.TS_PY_LIST_SPLAT_PATTERN
@@ -553,7 +554,7 @@ def _py_target_bindings(
     # taint in any target, so each gets all of it. An attribute or subscript
     # target binds no name.
     if target.type == cs.TS_PY_IDENTIFIER and target.text is not None:
-        return [(target.text.decode(cs.ENCODING_UTF8), taints.get(value.id))]
+        return [(decode_node_text(target.text), taints.get(value.id))]
     if target.type not in cs.PY_UNPACKING_TARGET_TYPES:
         return []
     pairs = _py_unpacking_pairs(target, value)
@@ -668,7 +669,7 @@ def _py_future_features(statement: Node) -> list[str]:
             else feature
         )
         if name is not None and name.text is not None:
-            features.append(name.text.decode(cs.ENCODING_UTF8))
+            features.append(decode_node_text(name.text))
     return features
 
 
@@ -957,7 +958,7 @@ def _taint_transparent_receiver(call: Node, d: LanguageDescriptor) -> Node | Non
         receiver is None
         or method is None
         or method.text is None
-        or method.text.decode(cs.ENCODING_UTF8) not in d.taint_transparent_methods
+        or decode_node_text(method.text) not in d.taint_transparent_methods
     ):
         return None
     return receiver
@@ -969,7 +970,7 @@ def _dart_formal_parameter_name(node: Node) -> str | None:
     ]
     if not idents or idents[-1].text is None:
         return None
-    return idents[-1].text.decode(cs.ENCODING_UTF8)
+    return decode_node_text(idents[-1].text)
 
 
 def _merge_optional_taints(left: Taint | None, right: Taint | None) -> Taint | None:
@@ -1059,7 +1060,7 @@ def _keyword_argument(node: Node) -> tuple[str, Node] | None:
     value = node.child_by_field_name(cs.FIELD_VALUE)
     if key is None or key.text is None or value is None:
         return None
-    return key.text.decode(cs.ENCODING_UTF8), value
+    return decode_node_text(key.text), value
 
 
 def _arg_handle_targets(
@@ -1078,7 +1079,7 @@ def _is_short_circuit(node: Node) -> bool:
     return (
         operator is not None
         and operator.text is not None
-        and operator.text.decode(cs.ENCODING_UTF8) in cs.JS_SHORT_CIRCUIT_OPERATORS
+        and decode_node_text(operator.text) in cs.JS_SHORT_CIRCUIT_OPERATORS
     )
 
 
@@ -1642,7 +1643,7 @@ class FlowProcessor:
         left = node.child_by_field_name(cs.TS_FIELD_LEFT)
         if left is None or left.type != cs.TS_CSHARP_IDENTIFIER or not left.text:
             return self._walk_flat_loop_inner(node, state, jc)
-        name = left.text.decode(cs.ENCODING_UTF8)
+        name = decode_node_text(left.text)
         # Only the body sees the iteration variable. Successive loops may
         # bind the same spelling to elements from unrelated projections.
         body = state.copy()
@@ -2037,7 +2038,7 @@ class FlowProcessor:
         name_node = pattern.named_children[-1] if pattern.named_children else None
         if name_node is None or name_node.type != d.identifier_type:
             return
-        name = name_node.text.decode(cs.ENCODING_UTF8) if name_node.text else None
+        name = decode_node_text(name_node.text) if name_node.text else None
         if not name:
             return
         taint = self._js_expr_taint(subject, tainted, jc)
@@ -2181,9 +2182,7 @@ class FlowProcessor:
         d = jc.descriptor
         node_type = node.type
         if node_type == d.identifier_type:
-            return (
-                tainted.get(node.text.decode(cs.ENCODING_UTF8)) if node.text else None
-            )
+            return tainted.get(decode_node_text(node.text)) if node.text else None
         if node_type in (d.member_expression_type, d.subscript_type):
             if (binding := self._js_member_source(node, jc)) is not None:
                 return Taint(frozenset({binding}), frozenset())
@@ -2481,7 +2480,7 @@ class FlowProcessor:
         self, node: Node, tainted: _TaintMap, handles: _HandleMap, jc: _JsCtx
     ) -> tuple[Taint | None, frozenset[HandleBinding]]:
         if node.type == cs.TS_DART_IDENTIFIER and node.text:
-            alias = node.text.decode(cs.ENCODING_UTF8)
+            alias = decode_node_text(node.text)
             return tainted.get(alias), handles.get(alias, frozenset())
         if node.type == cs.TS_DART_STRING_LITERAL:
             return self._dart_interpolation_taint(node, tainted, jc), frozenset()
@@ -2533,7 +2532,7 @@ class FlowProcessor:
                 and inner[0].type == "identifier_dollar_escaped"
                 and inner[0].text
             ):
-                taint = tainted.get(inner[0].text.decode(cs.ENCODING_UTF8))
+                taint = tainted.get(decode_node_text(inner[0].text))
             else:
                 taint, _ = self._dart_rhs(inner, tainted, {}, jc)
             if taint is not None:
@@ -2621,7 +2620,7 @@ class FlowProcessor:
                 if (name := _dart_formal_parameter_name(node)) is not None:
                     names.append(name)
             elif node.type == cs.TS_DART_IDENTIFIER and node.text:
-                names.append(node.text.decode(cs.ENCODING_UTF8))
+                names.append(decode_node_text(node.text))
             else:
                 stack.extend(node.named_children)
         return names
@@ -2822,7 +2821,7 @@ class FlowProcessor:
         if macro is None or macro.text is None:
             return
         sink = self._js_match_sink(
-            macro.text.decode(cs.ENCODING_UTF8), jc.flow.macro_sinks, jc
+            decode_node_text(macro.text), jc.flow.macro_sinks, jc
         )
         if sink is None:
             return
@@ -2926,7 +2925,7 @@ class FlowProcessor:
                     prev_sep = i > 0 and kids[i - 1].type == scope_separator
                     next_sep = i + 1 < len(kids) and kids[i + 1].type == scope_separator
                     if not prev_sep and not next_sep:
-                        out.add(child.text.decode(cs.ENCODING_UTF8))
+                        out.add(decode_node_text(child.text))
                 elif child.type == cs.TS_RS_TOKEN_TREE:
                     stack.append(child)
         return out
@@ -3014,14 +3013,14 @@ class FlowProcessor:
         if (
             candidate is not None
             and candidate.text
-            and candidate.text.decode(cs.ENCODING_UTF8) == name
+            and decode_node_text(candidate.text) == name
         ):
             return candidate
         for child in node.named_children:
             if (
                 child.type == cs.TS_CSHARP_IDENTIFIER
                 and child.text
-                and child.text.decode(cs.ENCODING_UTF8) == name
+                and decode_node_text(child.text) == name
             ):
                 return child
         return None
@@ -3096,7 +3095,7 @@ class FlowProcessor:
             return None
         return call_site_key(
             name_node,
-            name_node.text.decode(cs.ENCODING_UTF8),
+            decode_node_text(name_node.text),
             jc.flow.module_qn,
             self._resolver.type_inference.module_qn_to_file_path,
             self._resolver.type_inference.repo_path,
@@ -3385,7 +3384,7 @@ class FlowProcessor:
 
     def _record_py_read(self, node: Node, state: _TaintMap) -> _TaintMap:
         if self._py_reads is not None and node.text is not None:
-            self._py_reads[node.id] = state.get(node.text.decode(cs.ENCODING_UTF8))
+            self._py_reads[node.id] = state.get(decode_node_text(node.text))
         return state
 
     def _walk_py_annotation(
@@ -3698,7 +3697,7 @@ class FlowProcessor:
         state = self._py_eval_in_order(value, state, ctx, taints)
         if name is None or name.text is None:
             return state
-        bound = name.text.decode(cs.ENCODING_UTF8)
+        bound = decode_node_text(name.text)
         taint = taints[value.id]
         if (found := self._py_comprehension_scope(node, state, ctx)) is not None:
             # Walrus inside a comprehension reads its loop vars but binds in enclosing scope.
@@ -3736,7 +3735,7 @@ class FlowProcessor:
             or left.text is None
         ):
             return
-        lhs = left.text.decode(cs.ENCODING_UTF8)
+        lhs = decode_node_text(left.text)
         merged = _merge_optional_taints(
             self._py_read(left, lhs, tainted), self._py_value_taint(right, tainted, ctx)
         )
@@ -3771,7 +3770,7 @@ class FlowProcessor:
         # One node of the value walk: the operands to expand next, and the
         # taint this node itself contributes as a leaf.
         if node.type == cs.TS_PY_IDENTIFIER and node.text is not None:
-            text = node.text.decode(cs.ENCODING_UTF8)
+            text = decode_node_text(node.text)
             # A VALUE use of a locally-defined closure name escapes it: it may
             # be stored/passed/returned and run later with any cell value, so
             # its capture falls back to the def-site MAY snapshot (#1211).
@@ -4214,7 +4213,7 @@ class FlowProcessor:
             for name in _py_pattern_names(target):
                 tainted.pop(_py_handle_key(name), None)
             return
-        key = _py_handle_key(target.text.decode(cs.ENCODING_UTF8))
+        key = _py_handle_key(decode_node_text(target.text))
         bound = frozenset(
             found[1]
             for handles in self._py_handle_views(tainted)
@@ -4452,9 +4451,7 @@ class FlowProcessor:
         while stack:
             current = stack.pop()
             if current.type == cs.TS_PY_IDENTIFIER and current.text is not None:
-                taint = self._py_read(
-                    current, current.text.decode(cs.ENCODING_UTF8), tainted
-                )
+                taint = self._py_read(current, decode_node_text(current.text), tainted)
                 if taint is not None:
                     params |= taint.params
             elif current.type == cs.TS_PY_CALL:
@@ -5101,7 +5098,7 @@ class FlowProcessor:
             if current.type == cs.TS_PY_CALL:
                 pending.append(current.child_by_field_name(cs.TS_FIELD_ARGUMENTS))
             elif current.type == cs.TS_PY_IDENTIFIER and current.text is not None:
-                self._note_capture_escape(current.text.decode(cs.ENCODING_UTF8))
+                self._note_capture_escape(decode_node_text(current.text))
             elif current.type == cs.TS_PY_KEYWORD_ARGUMENT:
                 # `other(send=None)`: the label names a PARAMETER, not the
                 # closure; only the value can carry it onward.
