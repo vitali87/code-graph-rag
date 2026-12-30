@@ -36,18 +36,24 @@ def normalize_sql_reference(reference: str) -> str:
 
     Splits into segments on dots OUTSIDE quotes only, folds unquoted segments
     to lowercase, and keeps quoted segments verbatim (quotes stripped, doubled
-    quotes unescaped, embedded dots encoded as QUOTED_DOT). Empty segments
-    vanish, so a malformed reference still yields its salvageable parts
-    rather than nothing.
+    quotes unescaped, embedded dots encoded as QUOTED_DOT). Whitespace
+    outside quotes at a segment's edges (`app . "MyFunc"`) is not part of the
+    identifier, unlike whitespace inside the quotes. Empty segments vanish,
+    so a malformed reference still yields its salvageable parts rather than
+    nothing.
     """
     segments: list[str] = []
     buf: list[str] = []
+    # Whitespace outside quotes, kept only between a segment's characters:
+    # at its edges it separates the segment from the dot, not its name.
+    pending: list[str] = []
     in_quotes = False
     saw_quotes = False
     i = 0
 
     def flush() -> None:
         nonlocal saw_quotes
+        pending.clear()
         if saw_quotes:
             segment = _encode_quoted_segment("".join(buf))
         else:
@@ -64,6 +70,9 @@ def normalize_sql_reference(reference: str) -> str:
                 buf.append('"')
                 i += 2
                 continue
+            if not in_quotes:
+                buf.extend(pending)
+                pending.clear()
             in_quotes = not in_quotes
             saw_quotes = True
             i += 1
@@ -72,6 +81,13 @@ def normalize_sql_reference(reference: str) -> str:
             flush()
             i += 1
             continue
+        if ch.isspace() and not in_quotes:
+            if buf:
+                pending.append(ch)
+            i += 1
+            continue
+        buf.extend(pending)
+        pending.clear()
         buf.append(ch)
         i += 1
     flush()
