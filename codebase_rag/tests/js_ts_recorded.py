@@ -9,14 +9,15 @@ of a run after an edit, as the edit leaves them; files each corpus of those
 tests generates, whole and damaged; and `corpus`, every source the JavaScript
 and TypeScript tests wrote when the answers were recorded. `COMPILED` holds
 the repositories indexed with answers of the TypeScript compiler, which are
-invented, as no answer of it may part what two runs make of it. What each
+invented, as no answer of it may part what two runs make of it;
+`REALLY_COMPILED` those it answers for itself. What each
 specifier of `test_js_ts_engine_resolution.py` resolves to is held beside them,
 under `resolution`.
 
 A change that moves a graph on purpose records the answers again, and the
 pull request says why the lines moved:
 
-    CGR_RECORD_JS_TS_ANSWERS=1 python -m pytest codebase_rag/tests/test_js_ts_engine_recorded.py codebase_rag/tests/test_js_ts_engine_resolution.py
+    CGR_RECORD_JS_TS_ANSWERS=1 CGR_TEST_TYPESCRIPT=evals/oracles/ts_oracle/node_modules/typescript/lib/typescript.js python -m pytest codebase_rag/tests/test_js_ts_engine_recorded.py codebase_rag/tests/test_js_ts_engine_real_compiler.py codebase_rag/tests/test_js_ts_engine_resolution.py
 """
 
 from __future__ import annotations
@@ -200,8 +201,8 @@ def _with_links(files: Files) -> Compiled:
     return Compiled(files, lambda: invented_links(texts, load_parsers()[0], _SEED))
 
 
-def _with_calls(corpus: _Corpus) -> Compiled:
-    files = {
+def _undamaged(corpus: _Corpus) -> dict[str, str]:
+    return {
         **corpus.library,
         **{
             f"g{at:04d}{extension}": text
@@ -210,6 +211,10 @@ def _with_calls(corpus: _Corpus) -> Compiled:
             )
         },
     }
+
+
+def _with_calls(corpus: _Corpus) -> Compiled:
+    files = _undamaged(corpus)
     return Compiled(files, lambda: invented_calls(files, _SEED))
 
 
@@ -228,6 +233,11 @@ COMPILED: dict[str, Compiled] = {
     "compiled/type_of_a_call": TOLD_TYPE,
     "compiled/edges": _with_calls(_CORPORA["edges"]),
     "compiled/files": _with_calls(_CORPORA["files"]),
+}
+
+# Those the compiler itself answers for (`test_js_ts_engine_real_compiler.py`).
+REALLY_COMPILED: dict[str, Files] = {
+    f"really_compiled/{name}": _undamaged(_CORPORA[name]) for name in ("edges", "files")
 }
 
 
