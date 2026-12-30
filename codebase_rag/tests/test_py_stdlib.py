@@ -103,6 +103,16 @@ def test_the_committed_table_is_what_its_generator_renders() -> None:
     ]
 
 
+@pytest.mark.parametrize("body", ["raise SystemExit(1)", "raise ImportError", "1 / 0"])
+def test_a_module_that_ends_the_program_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    # `idlelib.pyshell` does where the interpreter was built without Tk.
+    (tmp_path / "leaves_early.py").write_text(f"{body}\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+    assert generator._imported("leaves_early") is None
+
+
 def test_a_class_keeps_what_any_release_binds_and_the_newest_bases() -> None:
     def release(name: str, base: str, *names: str) -> generator.Library:
         return generator.Library(

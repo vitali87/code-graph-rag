@@ -520,12 +520,15 @@ def store(): return Store()
     parsers, queries = load_parsers()
     updater = GraphUpdater(MagicMock(), root, parsers, queries)
     updater.run()
-    fixtures = updater.factory.type_inference.python_type_inference.fixtures
+    engine = updater.factory.type_inference.python_type_inference
+    fixtures, answers = engine.fixtures, engine._answers
+    assert answers._final
+    assert not (answers._asked or answers._open or answers._waiting)
     held: list[object] = [
         fixtures._scopes,
         fixtures._chains,
-        fixtures._types,
         fixtures._last,
+        answers._final,
     ]
     seen = 0
     while held:
