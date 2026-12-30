@@ -626,6 +626,39 @@ def test_graph_updater_holds_sync_lock_across_progress_callbacks(
         pass
 
 
+def test_an_unchanged_file_that_parses_again_is_counted_once(tmp_path: Path) -> None:
+    """`util.js` beside `util.py` renames both modules, so the unchanged
+    `util.py` parses again: an update must not report "5 of 4 files"."""
+    from codebase_rag.parser_loader import load_parsers
+
+    parsers, queries = load_parsers()
+    if cs.SupportedLanguage.JS not in parsers:
+        pytest.skip("the JavaScript grammar is not installed")
+    root = tmp_path / "repo"
+    root.mkdir()
+    for name in ("a", "util", "z"):
+        (root / f"{name}.py").write_text(f"def {name}(): pass\n", encoding="utf-8")
+    events: list[IndexingProgressEvent] = []
+    _server, ingestor = mcp_server.create_server()
+    with ingestor:
+        for callback in (None, events.append):
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=root,
+                parsers=parsers,
+                queries=queries,
+                progress_callback=callback,
+            ).run()
+            (root / "util.js").write_text("function u() {}\n", encoding="utf-8")
+
+    parsing = [
+        (e.files_processed, e.files_total)
+        for e in events
+        if e.phase == IndexingPhase.PARSING_FILES and e.files_total is not None
+    ]
+    assert parsing == [(2, 4), (3, 4), (4, 4)]
+
+
 @pytest.mark.parametrize("engine", ["python", "rust"])
 def test_every_file_is_counted_whichever_engine_walks_its_calls(
     tmp_path: Path, engine: str

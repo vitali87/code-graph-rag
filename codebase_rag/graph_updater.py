@@ -32,7 +32,7 @@ from types import MappingProxyType
 from typing import Concatenate, NamedTuple, Self, cast
 
 from loguru import logger
-from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn
+from rich.progress import Progress, SpinnerColumn, TextColumn
 from tree_sitter import Node, Parser, QueryCursor
 
 from . import (
@@ -2410,10 +2410,13 @@ def _is_rust_method_edge(row: ResultRow) -> bool:
     )
 
 
-def _advance_past_settled(progress: Progress, task: TaskID, scan: _FileScan) -> None:
-    """Advance the bar past the files the hash pass settled without a parse."""
-    if scan.skipped_count or scan.unreadable_count:
-        progress.advance(task, scan.skipped_count + scan.unreadable_count)
+def _settled_count(eligible: Sequence[tuple[Path, str]], scan: _FileScan) -> int:
+    """How many files this run settles without a parse.
+
+    Not what the hash pass skipped: a name partner or a caller of a changed
+    file parses again although its bytes did not change, and would count twice.
+    """
+    return max(0, len(eligible) - len(scan.changed_entries))
 
 
 def _without_stale_targets(
@@ -12924,10 +12927,9 @@ class GraphUpdater:
                 disable=not sys.stderr.isatty(),
             ) as progress,
         ):
-            task = progress.add_task("", total=len(eligible_files))
-            _advance_past_settled(progress, task, scan)
-            total_files = len(eligible_files)
-            settled_files = scan.skipped_count + scan.unreadable_count
+            settled_files = _settled_count(eligible_files, scan)
+            total_files = settled_files + len(scan.changed_entries)
+            task = progress.add_task("", total=total_files, completed=settled_files)
             self._emit_progress(
                 IndexingPhase.PARSING_FILES,
                 files_processed=settled_files,
