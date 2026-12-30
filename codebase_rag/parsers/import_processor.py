@@ -5943,9 +5943,9 @@ class ImportProcessor:
             binding_order=self.python_binding_order.get(module_qn, tuple(mapping)),
             rebinds=self.python_import_rebinds.get(module_qn, {}),
             import_scopes={
-                name: cs.ImportScope(scope)
+                name: cs.ImportScope(site[cs.KEY_IMPORT_SCOPE])
                 for name, site in sites.items()
-                if (scope := site.get(cs.KEY_IMPORT_SCOPE)) is not None
+                if cs.KEY_IMPORT_SCOPE in site
             },
             conditional=self.conditional_imports.get(module_qn, set()),
             runtime=self.python_runtime_export_states.get(module_qn),
