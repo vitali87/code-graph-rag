@@ -11055,6 +11055,30 @@ class GraphUpdater:
                 self._callers_left_out(captured),
             )
 
+    @contextmanager
+    def _settling_a_reparse(
+        self,
+        cache_path: Path,
+        captured: Sequence[ResultRow],
+        captured_trace: list[CapturedTraceEdge],
+        gone: Collection[str],
+    ) -> Generator[None]:
+        """Leave the next run what it needs, however a re-ingest's re-parse
+        ends."""
+        try:
+            yield
+        except BaseException:
+            # The edges unchanged files hold into the re-parsed ones went with
+            # the old subtrees and come back only as the resolve ends: stopped
+            # before that, nothing else would have the next run read those
+            # files.
+            self._checkpoint_unchanged_reparse(
+                cache_path, self._callers_left_out(captured)
+            )
+            raise
+        finally:
+            self._reingest_rows_then_trace_edges(captured_trace, gone)
+
     @staticmethod
     def _callers_left_out(rejected: Sequence[ResultRow]) -> set[str]:
         """The files of the captured edges the restore did not bring back,
@@ -17866,7 +17890,9 @@ class GraphUpdater:
         self.factory.import_processor.reset_java_path_caches(
             (known_paths - gone.keys()) | present.keys()
         )
-        try:
+        with self._settling_a_reparse(
+            cache_path, captured, captured_trace, gone.keys()
+        ):
             parsed = self._reingest_reparse(reparse, gone)
             self.ast_grep_tier.finish_imports()
             self.factory.structure_processor.file_rows.clear()
@@ -17894,16 +17920,6 @@ class GraphUpdater:
                 prefetched_php_paths=prefetched_php_paths,
                 config_changed=any(is_route_config(Path(key)) for key in all_keys),
             )
-        except BaseException:
-            # The edges unchanged files hold into these went with the old
-            # subtrees and come back only as the resolve ends: stopped before
-            # that, nothing else would have the next run read those files.
-            self._checkpoint_unchanged_reparse(
-                cache_path, self._callers_left_out(captured)
-            )
-            raise
-        finally:
-            self._reingest_rows_then_trace_edges(captured_trace, gone.keys())
         # AFTER the re-parse, never before: the surviving node of the correct
         # kind and its re-pointed containment edges are written by the parse
         # above, so pruning first would delete the old node while every edge

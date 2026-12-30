@@ -23,6 +23,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence, Set
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -670,11 +671,11 @@ def test_a_caller_of_what_the_store_refused_is_read_again(
         )
         with monkeypatch.context() as patch:
             patch.setattr(js_ts_engine, "write_definition_rows", refusing)
+            again = (
+                rust.run if how == "sync" else partial(rust.reingest, ["make.ts"], [])
+            )
             with pytest.raises(RuntimeError, match="store refused"):
-                if how == "sync":
-                    rust.run()
-                else:
-                    rust.reingest(["make.ts"], [])
+                again()
 
         rust.run()
 
