@@ -413,14 +413,15 @@ class TestTheSelection:
     @pytest.mark.parametrize(
         ("spec", "family"),
         [
-            ("auto", E.PYTHON),
+            ("auto", E.RUST),
             ("rust", E.RUST),
-            ("go=rust", E.PYTHON),
+            ("go=rust", E.RUST),
             ("rust,c=python,cpp=python", E.RUST),
-            ("auto,javascript=rust,typescript=rust,tsx=rust", E.RUST),
+            ("python,javascript=rust,typescript=rust,tsx=rust", E.RUST),
+            ("javascript=python,typescript=python,tsx=python", E.PYTHON),
             ("rust,javascript=python,typescript=python,tsx=python", E.PYTHON),
             ("python", E.PYTHON),
-            ("auto,go=python", E.PYTHON),
+            ("auto,go=python", E.RUST),
         ],
     )
     def test_go_always_runs_on_rust_and_js_ts_where_asked_in_this_build(
@@ -431,7 +432,7 @@ class TestTheSelection:
         family: E,
     ) -> None:
         # The engine lists Go, which Python no longer indexes, and the
-        # JavaScript family, whose default is still Python.
+        # JavaScript family, which it still indexes where asked.
         updater = make_updater(tmp_path, index_engine=parse_index_engine(spec))
 
         assert dict(updater.engines) == {

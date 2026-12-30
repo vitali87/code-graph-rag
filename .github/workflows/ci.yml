@@ -223,9 +223,10 @@ jobs:
         # The engine each cell indexes on (`--engine-mode`,
         # docs/reports/PHASE1_SEAMS.md, section 2). Each entry only adds the
         # key to the cells it matches, or makes a cell of its own, so the
-        # regular shards have 26 cells: the 3.12 cells test the Python engine
-        # on every system, Windows and macOS 3.13 the Rust engine, and Ubuntu
-        # 3.13, where the extra indexes cost least, compares the two.
+        # regular shards have 26 cells: the 3.12 cells test the default
+        # selection on every system, Windows and macOS 3.13 the Rust engine,
+        # and Ubuntu 3.13, where the extra indexes cost least, compares the
+        # two.
         exclude:
           # In sixths below.
           - os: ubuntu-latest

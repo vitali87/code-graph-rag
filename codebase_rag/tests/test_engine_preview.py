@@ -124,7 +124,7 @@ def test_both_compares_a_previewed_language_and_finds_python_equal_to_itself(
 
 @pytest.mark.parametrize(
     ("mode", "rust", "replicas"),
-    [("python", "['go']", "[]"), ("rust", WITH_JAVA, "[]")],
+    [("python", LISTED, "[]"), ("rust", WITH_JAVA, "[]")],
 )
 def test_only_both_compares_and_only_a_selection_asking_for_rust_moves(
     pytester: pytest.Pytester,
@@ -134,8 +134,8 @@ def test_only_both_compares_and_only_a_selection_asking_for_rust_moves(
     rust: str,
     replicas: str,
 ) -> None:
-    # `python` leaves the previewed language on Python; Go has Rust alone
-    # whatever is asked. Neither mode compares.
+    # `python` leaves the previewed language on Python, with the languages on
+    # Rust by default there. Neither mode compares.
     pytester.makepyfile(PREVIEWED)
 
     result = _run(pytester, "-s", "--engine-mode", mode, "--engine-preview", PREVIEW)

@@ -127,12 +127,19 @@ class TestThePreview:
     ) -> None:
         named = resolve_index_engines(parse_index_engine(f"python,{_FAMILY_ON_RUST}"))
         everything = resolve_index_engines(parse_index_engine("rust"))
-        default = resolve_index_engines(parse_index_engine("auto"))
 
         assert named == _PREVIEWED
         assert everything == named
-        # A preview moves no default.
-        assert default == _GO_ALONE
+        assert warnings == []
+
+    def test_a_preview_moves_no_default(
+        self, monkeypatch: pytest.MonkeyPatch, warnings: list[str]
+    ) -> None:
+        # Java's is Python, the JavaScript family's Rust already.
+        previewed = cs.JS_TS_LANGUAGES | {L.JAVA}
+        monkeypatch.setattr(index_engine, "PREVIEW", previewed)
+
+        assert resolve_index_engines(parse_index_engine("auto")) == _PREVIEWED
         assert warnings == []
 
     @pytest.mark.usefixtures("no_engine_preview")
