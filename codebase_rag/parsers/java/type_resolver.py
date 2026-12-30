@@ -120,10 +120,10 @@ class JavaLocalType(NamedTuple):
 def _innermost_type_at(
     types: Sequence[JavaLocalType], offset: int
 ) -> JavaLocalType | None:
-    return max(
-        (found for found in types if found.start <= offset < found.block_end),
-        key=lambda found: found.start,
-        default=None,
+    # In source order, the last one still open is the innermost.
+    return next(
+        (found for found in reversed(types) if found.start <= offset < found.block_end),
+        None,
     )
 
 
