@@ -45,6 +45,14 @@ impl<'t> Ancestry<'t> {
         Ancestry { parents }
     }
 
+    /// A table of nothing, whose every step out descends from the root: for
+    /// a file asked about a few nodes.
+    pub fn unread() -> Self {
+        Ancestry {
+            parents: HashMap::new(),
+        }
+    }
+
     /// `node.parent()`.
     pub fn parent(&self, node: Node<'t>) -> Option<Node<'t>> {
         match self.parents.get(&node.id()) {

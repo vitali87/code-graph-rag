@@ -5,7 +5,7 @@
 move together (JS with TS, C with C++)." This document decides how the Rust
 engine indexes JavaScript, TypeScript and TSX, the first family of phase 4:
 where the line between JS/TS and the later phases runs, how TypeScript's
-types are read without a type checker, how module resolution moves, what
+types are read, how module resolution moves, what
 phase 3 taught and where it changes the plan, how the default moves and
 JS/TS's Python code goes, the pull requests in order, and the numbers the
 default has to meet.
@@ -77,7 +77,9 @@ silent, that one's rules hold.
   Python knows of TypeScript's types it reads from the syntax: annotations,
   `new` expressions, casts, returns, JSDoc tags (section 2). `tsc` and Node
   appear only as test oracles: the evaluations' `evals/oracles/ts_oracle`
-  and the edit tests that check an edit still compiles (#3628).
+  and the edit tests that check an edit still compiles (#3628). That was so
+  when this plan was written; since #4276 there is one (section 2, "The
+  compiler's facts").
 - **One embedded view.** A Vue, Svelte or Astro file is read as TSX with its
   markup and styles blanked, byte for byte in place (#4227, after this plan
   was written: `utils/component_source.py`, `engine::js_ts::component`), and
@@ -172,7 +174,7 @@ built into this plan's steps rather than found again.
 | Question | Decision | Instead of |
 |---|---|---|
 | Where JS/TS ends in phase 4 | Everything that writes JS/TS's definitions, imports, exports, types, inheritance, overrides and calls, in every capture group but `io` (section 1) | Porting the I/O group's frameworks or the edit tools for one family |
-| TypeScript's types | Ported as Python reads them, from the syntax; no type checker is added (section 2) | Running `tsc` while indexing |
+| TypeScript's types | Ported as Python reads them, from the syntax, joined with the facts the TypeScript frontend already collects (section 2); the frontend itself stays as it is | A type checker of the engine's own |
 | The grammars | `tree-sitter-javascript` 0.25.0 and `tree-sitter-typescript` 0.23.2 compiled into the crate, their Python pins made exact (section 3) | Floors that let the two engines parse with different grammars |
 | Module resolution | Ported whole into the engine: `package.json`, `exports` maps, workspaces, tsconfig `paths`, `baseUrl`, `extends` and `customConditions`, index files, re-exports (section 4) | Python resolving specifiers for the engine |
 | The reads | The engine reads each JS/TS file once, before pass 2, and is the only reader of it from step 4: properties, rows, facts and the index all come from that read (section 3) | Pass 2 still reading JS/TS for its own tables (lesson 1) |
@@ -210,11 +212,11 @@ So every module under `parsers/js_ts/` goes, and no JS/TS indexing is left
 in Python once phase 4 ends. The edit tools and analyses keep their own
 JS/TS code, as Go's kept theirs.
 
-## 2. TypeScript's types without a type checker
+## 2. TypeScript's types
 
-Go's types came from `go/types` through a helper program. JS/TS has no
-such thing today, and this phase adds none: every TypeScript type the graph
-holds is read from the source by `parsers/js_ts/type_inference.py`
+Go's types came from `go/types` through a helper program. JS/TS had no such
+thing when this was written, and this phase adds none: a TypeScript type is
+read from the source by `parsers/js_ts/type_inference.py`
 (`JsTypeInferenceEngine`), the JS/TS functions of `parsers/type_inference.py`
 and `parsers/type_facts.py`, and the call processor's JS/TS readers. The
 port reproduces them rule for rule:
@@ -240,10 +242,30 @@ port reproduces them rule for rule:
   RETURNS and ACCEPTS (`type_facts.py`), each parameter's and field's type
   for OF_TYPE, as #3974 did for Go.
 
-Adding a type checker would change the graph, which this phase must not:
-the reference graphs and answers record what Python reads from the syntax.
-Whether cgr should later run `tsc` the way it runs `go/types` is a
-question for after the rewrite (section 13).
+### The compiler's facts
+
+This plan first left the question of running `tsc` for after the rewrite.
+#4276 answered it: `parsers/ts_frontend/` runs a pinned TypeScript compiler
+of cgr's own over the project's JS/TS files, and `TS_FRONTEND` defaults to
+`auto`, so on a machine with Node an index has a type checker's facts today.
+A machine without Node, `TS_FRONTEND=treesitter` and the test suite (its
+conftest) still read types from the syntax alone, as the list above says.
+
+The engine takes those facts as Python has them, already joined to the
+graph's names, and asks no compiler itself. The frontend stays in Python
+until phase 5. Each fact goes to the step that reads it:
+
+| Fact (`SemanticFacts`) | Read by | Handed to the engine |
+|---|---|---|
+| `expression_types` | The types of a caller's variables | Step 7, part 1 (`js_ts_local_types`) |
+| `resolved_call_sites`, `external_sites`, `ambiguous_sites`, `member_sites` | The target of a call | Step 7, part 3 |
+| `module_resolutions` | An import's module | Step 7, part 3: the fold resolves every specifier itself until then |
+| `base_targets` | A class's parents | Step 7, part 3, with the resolutions |
+
+Until part 3 is in, the engine's index of a project the compiler read can
+differ from Python's in the last two, so the comparisons of section 7 run
+without the compiler, as the suite does. The switch (step 12) needs them run
+with it too.
 
 ## 3. The Rust JS/TS engine, stage by stage
 
@@ -907,6 +929,22 @@ it is next to merge, in a commit of its own on top.
      four JS/TS evaluations on both engines in Toolchain Tests.
    - Tests: body-parser's, ky's and zustand's graphs and answers on the
      preview equal the recorded ones; the preview count posted.
+   - In four pull requests, by what each answers. The first three hold the
+     engine's answers to Python's on every JS/TS source the tests write and
+     on generated ones; no run asks for them until the last.
+     1. *The types of a caller's variables* (`engine/js_ts/calls/`): the
+        caller's own, those it reads from the functions around it, and
+        where in the source each holds another type, with the compiler's
+        class of an expression first. The fold leaves the call pass its
+        index and tables (`JsTsLinked`), and `js_ts_local_types` answers as
+        `CallProcessor._caller_local_types` does. *Worked when:*
+        `test_js_ts_engine_types.py` finds no difference, on 1, 2 and every
+        thread.
+     2. *Getters read as members* (`_ingest_js_ts_getter_reads`).
+     3. *The target of each call*, with the rest of the compiler's facts.
+     4. *Functions as values, JSX, the callable flow and the two
+        pre-passes*; then the preview takes its call rows from the engine,
+        and the four evaluations run on both engines.
 8. **Incremental runs and the watcher.**
    - Adds: no read-back for JS/TS, the `reingest` entry, the callable-flow
      scan of JS/TS files on the engine, `both`'s incremental comparison for
@@ -1020,11 +1058,10 @@ accident of Python's (an iteration order, a reused updater's state).
 
 ### For a maintainer to decide
 
-1. **Whether to add a type checker.** This plan ports what Python reads
-   from the syntax and adds no `tsc`. Running `tsc` (or its successor) as
-   Go runs `go/types` would give exact types and callees, would need Node
-   on the user's machine, and would change the graph. *Recommendation:*
-   not in phase 4; revisit after the rewrite, as a frontend like Go's.
+1. **Whether to add a type checker.** Settled since: #4276 added one, as a
+   frontend like Go's, on by default where the project and the machine
+   allow it. The engine takes its facts (section 2, "The compiler's
+   facts").
 2. **The third pinned repository.** `pmndrs/zustand` v5.1.0 adds tsconfig
    `paths`, an `exports` map and TSX in 52 files. Decorators, `.d.ts`
    files, overloads and a multi-package workspace are still not pinned.
@@ -1039,8 +1076,8 @@ accident of Python's (an iteration order, a reused updater's state).
    way back is gone.
 5. **The way back's spelling** (above): three tokens, or a family token.
    *Recommendation:* three tokens.
-6. **Step 7's size.** One pull request or four. *Recommendation:* four, by
-   resolution family, if one would pass about 5,000 lines of Rust.
+6. **Step 7's size.** Four pull requests (section 11): the first alone is
+   about 4,200 lines of Rust.
 7. **The timing repositories.** zod v4.6.7 and nest v12.6.3 measure gate 7
    by hand in the pull requests, as `golang/tools` did for Go; neither is
    pinned in CI. *Recommendation:* yes; pin neither, since one zod index

@@ -51,6 +51,9 @@ use super::go::props::{self as go_props, NodeRow, Value};
 use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
+use super::js_ts::calls::spans::SpanBinding;
+use super::js_ts::calls::view::{self as js_ts_view, ModuleTables, Place};
+use super::js_ts::calls::{CallerNode, CallerTypes};
 use super::js_ts::{
     bases as js_ts_bases, component as js_ts_component, facts as js_ts_facts, fold as js_ts_fold,
     imports as js_ts_imports, index_lines as js_ts_index_lines, parents as js_ts_parents,
@@ -910,11 +913,13 @@ impl PyEngine {
     /// 6, `(language, module qn, type facts, parameter types, field types,
     /// imports)`, the facts and types as `go_definition_facts` hands them
     /// and each import as `(target, site or None)`, a site `((line, col,
-    /// end_line, end_col), alias or None, imported name or None)`. Raises
+    /// end_line, end_col), alias or None, imported name or None)`. With
+    /// `calls`, which takes the index too, a `JsTsLinked` follows, holding
+    /// what the call pass reads (`js_ts_local_types`). Raises
     /// `ValueError` where Python raises on a pattern. The interpreter lock
     /// is released but for the call of `others`.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=true))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=true, calls=false))]
     fn js_ts_index<'py>(
         &self,
         py: Python<'py>,
@@ -935,7 +940,11 @@ impl PyEngine {
         fields: bool,
         variants: bool,
         index: bool,
+        calls: bool,
     ) -> PyResult<Bound<'py, PyTuple>> {
+        if calls && !index {
+            return Err(PyValueError::new_err("calls needs index"));
+        }
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
         let walk_rules = WalkRules {
@@ -1006,7 +1015,7 @@ impl PyEngine {
         let unreadable = prepared.unreadable;
         let case = case_table.map(structure::CaseTable::new);
         let elements = elements.unwrap_or_default();
-        let (index, files, text, rows) = py
+        let (index, files, text, rows, private) = py
             .detach(|| -> Result<_, String> {
                 let fold_inputs = js_ts_fold::Inputs {
                     index,
@@ -1018,8 +1027,9 @@ impl PyEngine {
                     naming: &inputs,
                     rules: &walk_rules,
                 };
-                let (index, files) = js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs)
-                    .map_err(|error| error.to_string())?;
+                let (index, files, private) =
+                    js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs)
+                        .map_err(|error| error.to_string())?;
                 let text = fold_inputs
                     .index
                     .then(|| js_ts_index_lines::resolved_text(&index, &files, &resolver));
@@ -1033,10 +1043,55 @@ impl PyEngine {
                     };
                     js_ts_rows::rows(&index, &files, &inputs, &paths.into_iter().collect())
                 });
-                Ok((index, files, text, rows))
+                Ok((index, files, text, rows, private))
             })
             .map_err(PyRuntimeError::new_err)?;
-        js_ts_index_tuple(py, index, files, text, unreadable, rows, resolver.reads())
+        let modules = calls.then(|| ModuleTables::of(&files));
+        let parts = js_ts_index_tuple(py, &index, files, text, unreadable, rows, resolver.reads())?;
+        let Some(modules) = modules else {
+            return Ok(parts);
+        };
+        let linked = PyJsTsLinked {
+            linked: js_ts_view::Linked {
+                root,
+                index,
+                modules,
+                private,
+                missing: resolved.missing,
+            },
+        };
+        parts
+            .add((Bound::new(py, linked)?,))?
+            .cast_into::<PyTuple>()
+            .map_err(PyErr::from)
+    }
+
+    /// The types of the variables of JS/TS callers, as Python's call pass
+    /// reads them (`engine::js_ts::calls`): each `(module, [(start byte, end
+    /// byte, node kind)])` of `callers` answered, in order, with each
+    /// caller's `({variable: type}, [(start byte, end byte, variable,
+    /// type)])`, or None for one its module's file does not hold.
+    /// `expression_types` is the TypeScript compiler's class of each
+    /// expression by `(path from the root, line, byte column)`. The
+    /// interpreter lock is released meanwhile.
+    fn js_ts_local_types(
+        &self,
+        py: Python<'_>,
+        linked: &PyJsTsLinked,
+        expression_types: HashMap<Place, String>,
+        callers: Vec<(String, Vec<CallerNode>)>,
+    ) -> Vec<Vec<Option<JsTsLocalTypes>>> {
+        let facts = js_ts_view::Facts { expression_types };
+        py.detach(|| {
+            self.engine
+                .js_ts_local_types(&linked.linked, &facts, &callers)
+                .into_iter()
+                .map(|found| {
+                    let crossing = |found: CallerTypes| (found.types, found.spans);
+                    found.into_iter().map(|one| one.map(crossing)).collect()
+                })
+                .collect()
+        })
     }
 
     /// Module resolution on the engine (`engine::js_ts::resolve`), the
@@ -2653,10 +2708,21 @@ fn js_ts_rows_tuple(py: Python<'_>, found: js_ts_rows::FileRows) -> PyResult<JsT
     ))
 }
 
+/// What the fold leaves for the run's JS/TS call pass, held until the engine
+/// is asked with it (`Engine.js_ts_local_types`).
+#[pyclass(frozen, name = "JsTsLinked", module = "cgr_graph_rs")]
+pub struct PyJsTsLinked {
+    linked: js_ts_view::Linked,
+}
+
+/// A caller's variables' types, and where they hold another (see
+/// `js_ts_local_types`).
+type JsTsLocalTypes = (HashMap<String, String>, Vec<SpanBinding>);
+
 /// The fold's index as it crosses to Python (see `js_ts_index`).
 fn js_ts_index_tuple<'py>(
     py: Python<'py>,
-    index: merge::ProjectIndex,
+    index: &merge::ProjectIndex,
     files: Vec<js_ts_fold::Folded>,
     text: Option<String>,
     unreadable: Vec<String>,
@@ -3250,6 +3316,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyChangeBaseline>()?;
     m.add_class::<PyModuleNaming>()?;
     m.add_class::<PyGoIndex>()?;
+    m.add_class::<PyJsTsLinked>()?;
     m.add_class::<PyGoRead>()?;
     m.add_class::<PyGoRows>()
 }

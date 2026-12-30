@@ -139,7 +139,8 @@ impl<'a> Tables<'a> {
             })
     }
 
-    fn export(&self, barrel: &str, name: &str) -> Option<&'a Export> {
+    /// What `barrel` exports as `name`.
+    pub fn export(&self, barrel: &str, name: &str) -> Option<&'a Export> {
         self.lookup.exports.get(barrel)?.get(name).copied()
     }
 

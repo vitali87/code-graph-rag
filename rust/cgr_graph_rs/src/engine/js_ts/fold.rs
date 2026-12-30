@@ -121,14 +121,17 @@ struct Pending {
     private: HashSet<String>,
 }
 
+/// The project index the fold filled, each file's own part, and the
+/// definitions the files' modules do not export.
+pub type Filled = (ProjectIndex, Vec<Folded>, HashSet<String>);
+
 /// Fold the read files, in walk order, into `index` (whose modules the
-/// claims named), then name each deferred base against the whole registry:
-/// the index filled, and each file's own part.
+/// claims named), then name each deferred base against the whole registry.
 pub fn fold(
     mut index: ProjectIndex,
     mut files: Vec<Read>,
     inputs: &Inputs<'_>,
-) -> Result<(ProjectIndex, Vec<Folded>), super::reexports::WalkBudgetExceeded> {
+) -> Result<Filled, super::reexports::WalkBudgetExceeded> {
     for (held, label) in inputs.held.iter().cloned() {
         index.registry.hold_labelled(held, label);
     }
@@ -143,7 +146,7 @@ pub fn fold(
         point_imports(&mut index, &folded, inputs);
         deferred_bases(&mut index, &folded, inputs, &pending)?;
     }
-    Ok((index, folded))
+    Ok((index, folded, pending.private))
 }
 
 /// Stage 6's first step for the import maps: each binding pointed at a

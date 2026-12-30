@@ -509,6 +509,11 @@ EG_RUST_GO_RECORDS = "go_records"
 EG_RUST_JS_TS_READ = "js_ts_read"
 # The fold of what it reads into the project index, in walk order.
 EG_RUST_JS_TS_INDEX = "js_ts_index"
+# The types of a JS/TS caller's variables, and the fold's argument that has it
+# leave what they are asked of, which an extension from before phase 4's step
+# 7 lacks.
+EG_RUST_JS_TS_LOCAL_TYPES = "js_ts_local_types"
+EG_RUST_JS_TS_CALLS = "calls"
 # Its module resolution alone, which an extension from before phase 4's step
 # 5 lacks.
 EG_RUST_JS_TS_RESOLVE = "js_ts_resolve"

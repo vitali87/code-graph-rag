@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{fold, Folded, Inputs};
+use super::{fold, Filled, Folded, Inputs};
 use crate::engine::ignore::IgnoreRules;
 use crate::engine::js_ts::bases::{Other, Others};
 use crate::engine::js_ts::facts::Groups;
@@ -124,8 +124,21 @@ fn folded_between(
     between: impl FnOnce(&Path),
 ) -> (ProjectIndex, Vec<Folded>) {
     let scratch = Scratch::new(name);
+    let (index, files, _) = filled(&scratch, files, (held, others), (groups, index), between);
+    (index, files)
+}
+
+/// The fold of `files` written under `scratch`, which a caller that reads
+/// them again keeps.
+pub(in crate::engine) fn filled(
+    scratch: &Scratch,
+    files: &[(&str, &str)],
+    (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
+    (groups, index): (Groups, bool),
+    between: impl FnOnce(&Path),
+) -> Filled {
     let naming = naming();
-    let claims = claimed(&scratch, files);
+    let claims = claimed(scratch, files);
     let ignore = IgnoreRules::new([""; 0], [""; 0]);
     let inputs = NamingInputs {
         root: &scratch.0,

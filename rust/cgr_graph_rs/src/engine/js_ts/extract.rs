@@ -770,7 +770,7 @@ fn nested_parts<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> O
 /// `resolve_class_identity`: the FQN walk's name for a class declaration,
 /// class expression or namespace, else the `name` field (or the declarator
 /// a class is bound by) under the classes around it.
-fn class_identity<'t>(
+pub(super) fn class_identity<'t>(
     node: Node<'t>,
     source: &[u8],
     module_qn: &str,
