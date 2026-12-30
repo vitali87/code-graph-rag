@@ -888,3 +888,35 @@ def test_local_function_redeclaring_a_name_hides_the_captured_type(
         " var sink = Missing.Make(); sink.Take(y); } }",
     )
     assert not {c for c in calls if c[2] == cs.EdgeResolution.EXACT}, calls
+
+
+@pytest.mark.parametrize(
+    "value", ["Make()", "new Reversed()"], ids=["call-result", "creation"]
+)
+@pytest.mark.parametrize(
+    ("template", "caller"),
+    [
+        pytest.param(
+            "void Outer(Sink sink) {{ void Inner() {{ {} }} }}",
+            "Inner",
+            id="in-local-function",
+        ),
+        pytest.param("void Outer(Sink sink) {{ {} }}", "Outer", id="in-method"),
+    ],
+)
+def test_lambda_local_hides_the_outer_name(
+    csharp_project: Path,
+    mock_ingestor: MagicMock,
+    template: str,
+    caller: str,
+    value: str,
+) -> None:
+    body = f"System.Action f = () => {{ var sink = {value}; sink.Take(new B()); }};"
+    calls = _take_calls(
+        csharp_project,
+        mock_ingestor,
+        f"static Reversed Make() => null; {template.format(body)}",
+    )
+    assert {(s.split("(")[0], t, r) for s, t, r in calls} == {
+        (caller, "Reversed.Take(B)", cs.EdgeResolution.EXACT)
+    }
