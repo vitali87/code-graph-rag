@@ -30,6 +30,10 @@ from codebase_rag import exceptions as ex
 from codebase_rag import logs as lg
 from codebase_rag import tool_errors as te
 from codebase_rag.config import given_in_dotenv, settings
+from codebase_rag.indexing_progress import (
+    MCPProgressReporter,
+    bind_progress_reporter,
+)
 from codebase_rag.mcp.tools import (
     MCPToolsRegistry,
     create_mcp_tools_registry,
@@ -203,7 +207,21 @@ def create_server(workspace: str | None = None) -> tuple[Server, MemgraphIngesto
             if invalid is not None:
                 return _failed_call(invalid)
 
-            result = await handler(**arguments)
+            reporter: MCPProgressReporter | None = None
+            if name in (
+                cs.MCPToolName.INDEX_REPOSITORY,
+                cs.MCPToolName.UPDATE_REPOSITORY,
+            ):
+                reporter = MCPProgressReporter(ctx.session)
+            try:
+                with bind_progress_reporter(reporter):
+                    result = await handler(**arguments)
+                if reporter is not None:
+                    await reporter.drain()
+            except BaseException:
+                if reporter is not None:
+                    reporter.close()
+                raise
 
             if isinstance(result, te.ToolFailure):
                 return _failed_call(result)
