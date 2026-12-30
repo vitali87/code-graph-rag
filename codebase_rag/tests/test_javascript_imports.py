@@ -961,3 +961,27 @@ const area = multiply(PI, 2);
         f"All imported modules: {imported_modules}"
     )
     print("   - No IndexError occurred (bug is fixed)")
+
+
+def test_an_import_whose_name_is_still_being_typed_keeps_the_files_calls(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    """`helper as ,` before another `as` parses with an empty local name."""
+    project = temp_repo / "half_typed_import"
+    project.mkdir()
+    (project / "lib.js").write_text(
+        "export function helper() {}\nexport function other() {}\n", encoding="utf-8"
+    )
+    (project / "main.js").write_text(
+        "import { helper as , other as second } from './lib';\n"
+        "function run() { missing(); second(); }\n",
+        encoding="utf-8",
+    )
+
+    run_updater(project, mock_ingestor)
+
+    calls = {
+        (call.args[0][2], call.args[2][2])
+        for call in get_relationships(mock_ingestor, "CALLS")
+    }
+    assert ("half_typed_import.main.run", "half_typed_import.lib.other") in calls

@@ -675,9 +675,10 @@ class TestTheAccessorsArePythons:
         size = _assert_same(
             Read(written_repo(tmp_path / "repo", ACCESSORS_LIBRARY | files), tmp_path)
         )
-        # 178 callers run 276 accessors.
-        assert size.running > 130
-        assert size.uses > 200
+        # 148 callers run 217 accessors. Which files are drawn, and so how
+        # many, changes with every source a test adds.
+        assert size.running > 100
+        assert size.uses > 150
 
 
 @pytest.fixture(scope="module")
