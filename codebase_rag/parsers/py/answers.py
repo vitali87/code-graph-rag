@@ -32,7 +32,7 @@ type Work = Callable[[], Answer]
 _MAX_NESTED = 12
 
 
-class _PutOff(BaseException):
+class _PutOff(BaseException):  # NOSONAR
     """Unwinds the interpreter's stack to where the first question was asked.
 
     Not an `Exception`: the inference passes catch those to carry on without
@@ -204,24 +204,34 @@ class Answers:
                 least = min(members, key=lambda member: member.key)
                 if least is not first:
                     return least
-                first.circle = len(members)
-                first.due = members
-                first.heard = []
-                first.askers = {}
-                for member in members:
-                    member.answer = None
-            while first.due:
-                member = first.due[-1]
-                first.asked = set()
-                first.heard.append((member, member.work()))
-                for key in first.asked:
-                    first.askers.setdefault(key, set()).add(member)
-                first.due.pop()
+                self._begin_rounds(first, members)
+            self._ask_round(first)
             if first.circle == len(self._waiting) - first.waiting_from + 1:
                 first.due = self._told(first)
                 if not first.due:
                     break
         return first
+
+    @staticmethod
+    def _begin_rounds(first: _Question, members: list[_Question]) -> None:
+        first.circle = len(members)
+        first.due = members
+        first.heard = []
+        first.askers = {}
+        for member in members:
+            member.answer = None
+
+    @staticmethod
+    def _ask_round(first: _Question) -> None:
+        """Asks whoever is due. One leaves the list only once it answered: a
+        question put off meanwhile unwinds this too."""
+        while first.due:
+            member = first.due[-1]
+            first.asked = set()
+            first.heard.append((member, member.work()))
+            for key in first.asked:
+                first.askers.setdefault(key, set()).add(member)
+            first.due.pop()
 
     @staticmethod
     def _told(first: _Question) -> list[_Question]:
