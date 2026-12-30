@@ -474,12 +474,15 @@ class JavaTypeResolverMixin:
         name alone, each under the scope its qualified name puts it in."""
         if offset is None or not (headers := self._java_class_headers(module_qn)):
             return {}
+        found = (
+            headers.unscoped_member_at(name, offset),
+            headers.local_type_at(name, offset),
+        )
+        # Both can be under one scope, as a record is not in a qualified name.
+        # The inner one starts later, and it is the one to keep.
         return {
             qn.rpartition(cs.SEPARATOR_DOT)[0]: qn
-            for placed in (
-                headers.unscoped_member_at(name, offset),
-                headers.local_type_at(name, offset),
-            )
+            for placed in sorted(filter(None, found), key=lambda each: each.start)
             if (qn := self._local_type_qn(placed, module_qn))
         }
 

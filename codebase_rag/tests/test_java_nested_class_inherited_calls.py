@@ -218,6 +218,25 @@ record DeepRec() {
     static class Node extends Root { String d2() { return this.go(); } }
 }
 """,
+    "u/LocRec.java": """package u;
+class LocRec {
+    void f() {
+        class Root { String go() { return "local"; } }
+        record Rec() {
+            static class Root { String go() { return "member"; } }
+            static class Node extends Root { String l1() { return this.go(); } }
+        }
+        class Node extends Root { String l2() { return this.go(); } }
+    }
+    record Outer() {
+        static class Root { String go() { return "member"; } }
+        static void g() {
+            class Root { String go() { return "local"; } }
+            class Leaf extends Root { String l3() { return this.go(); } }
+        }
+    }
+}
+""",
     "u/TopRec.java": """package u;
 record TopRec() {
     static class Root { String go() { return "1"; } }
@@ -377,6 +396,9 @@ def test_own_outer_and_top_level_calls_stay(
         ("r2", "u.Recs.Recs.Root@8.go()"),
         ("d1", "u.DeepRec.Root.go()"),
         ("d2", "u.DeepRec.Root@7.go()"),
+        ("l1", "u.LocRec.LocRec.f.Root@6.go()"),
+        ("l2", "u.LocRec.LocRec.f.Root.go()"),
+        ("l3", "u.LocRec.LocRec.g.Root.go()"),
         ("t1", "u.TopRec.Root.go()"),
         ("t2", "u.TopRec.Root@7.go()"),
         ("c1", _BASE_RUN),
