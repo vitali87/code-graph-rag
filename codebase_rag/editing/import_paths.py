@@ -37,7 +37,7 @@ from typing import NamedTuple
 
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
-from ..parsers.import_processor import TsconfigIndex, load_tsconfig_index
+from ..parsers.js_configs import TsconfigIndex, load_tsconfig_index
 from ..types_defs import TsconfigRules
 from ..utils import tsconfig as tc
 from ..utils.path_utils import module_stem

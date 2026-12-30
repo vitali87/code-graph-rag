@@ -624,6 +624,13 @@ TSCONFIG_EXTENDS_UNPROVEN = (
     "are not read, and every JSON file counts as one of the configs a change "
     "to which reads the rules again"
 )
+# By what the reading of the configs calls each (`Warning` in
+# `rust/cgr_graph_rs/src/engine/js_ts/resolve/chains.rs`).
+TSCONFIG_WARNINGS = {
+    "unparseable": TSCONFIG_UNPARSEABLE,
+    "cut": TSCONFIG_EXTENDS_CUT,
+    "unproven": TSCONFIG_EXTENDS_UNPROVEN,
+}
 
 SCALA_SEMANTICDB_FAILED = (
     "Cannot read Scala SemanticDB input {path}. Skipping it ({error})."

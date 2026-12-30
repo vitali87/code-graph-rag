@@ -584,6 +584,22 @@ type RawJsTsFileEdges = tuple[
     list[GoCallRow], list[str], list[RawJsTsIoCaller], str | None
 ]
 type RawJsTsRunEdges = tuple[list[RawJsTsFileEdges], list[GoCallRow], JsTsFlowsHandle]
+# A config's rules, as `types_defs.TsconfigRules` holds them.
+type RawJsTsConfigRules = tuple[
+    str, str, list[tuple[str, str, bool]], bool, str | None, list[str]
+]
+# What `Engine.js_ts_configs` answers: each config's rules, the digest of each
+# file the `extends` chains name and of each config read, the configs there but
+# unreadable, whether part of a chain is unknown, and the warnings, `(which,
+# path, digest)`.
+type RawJsTsConfigs = tuple[
+    list[RawJsTsConfigRules],
+    dict[str, str],
+    dict[str, str],
+    list[str],
+    bool,
+    list[tuple[str, Path, str]],
+]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
 # resolution's `js_package` and `js_tsconfig` lines, and each manifest and
@@ -1023,6 +1039,15 @@ class Engine(Protocol):
         project_name: str,
         requests: Sequence[tuple[str, str, bool]],
     ) -> RawJsTsResolution: ...
+
+    # The tsconfig, jsconfig and Vite configs under `root`
+    # (parsers/js_configs.py), and every config TypeScript reads for some,
+    # following `budget` `extends` entries at most.
+    def js_ts_configs(self, root: Path, budget: int) -> RawJsTsConfigs: ...
+
+    def js_ts_config_inputs(
+        self, root: Path, budget: int, configs: Sequence[Path]
+    ) -> list[Path]: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,

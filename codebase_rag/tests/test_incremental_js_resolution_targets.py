@@ -27,6 +27,7 @@ from codebase_rag import constants as cs
 from codebase_rag import engine_frame
 from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
+from codebase_rag.parsers.js_configs import load_tsconfig_index
 from codebase_rag.tests.test_incremental_deleted_dependents import (
     _materialise,
     _snapshot,
@@ -519,13 +520,11 @@ def test_a_sync_that_cannot_read_its_cache_to_mark_stops_before_its_deletes(
 def test_unencodable_tsconfig_extends_is_ignored_without_raising(
     tmp_path: Path,
 ) -> None:
-    from codebase_rag.parsers import import_processor as ip
-
     (tmp_path / "tsconfig.json").write_text(
         '{"extends": "./\\ud800", "compilerOptions": {"baseUrl": "src"}}',
         encoding="utf-8",
     )
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
     assert index.extended.keys == frozenset()
 
 
@@ -555,8 +554,6 @@ def test_workspace_manifest_lstat_permission_error_is_marked_unreadable(
 def test_extensionless_extends_recorded_even_after_visit_budget_exhausted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from codebase_rag.parsers import import_processor as ip
-
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     (tmp_path / "rules").mkdir()
@@ -570,7 +567,7 @@ def test_extensionless_extends_recorded_even_after_visit_budget_exhausted(
         '{"extends": "../rules/base"}', encoding="utf-8"
     )
     monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 0)
-    index = ip.load_tsconfig_index(tmp_path)
+    index = load_tsconfig_index(tmp_path)
     assert index.extended.cut is True
     assert "rules/base" in index.extended.keys
 

@@ -36,6 +36,7 @@
 //! before all of these (`Answered`, as `TsBindings.imported_module` hands
 //! it): only whether a relative specifier names a file is still the disk's.
 
+pub mod chains;
 pub mod files;
 pub mod jsonc;
 pub mod paths;
@@ -103,13 +104,6 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
             "VITE_CONFIG_FILENAMES",
             vite::VITE_CONFIG_FILENAMES.to_vec(),
         ),
-        ("VITE_DEFINE_CONFIG", vec![vite::VITE_DEFINE_CONFIG]),
-        ("VITE_RESOLVE", vec![vite::VITE_RESOLVE]),
-        ("VITE_ALIAS", vec![vite::VITE_ALIAS]),
-        ("JS_FILE_URL_TO_PATH", vec![vite::JS_FILE_URL_TO_PATH]),
-        ("JS_URL_CONSTRUCTOR", vec![vite::JS_URL_CONSTRUCTOR]),
-        ("JS_IMPORT_META_URL", vec![vite::JS_IMPORT_META_URL]),
-        ("JS_PATH_RESOLVE", vite::JS_PATH_RESOLVE.to_vec()),
         ("JS_EXTERNAL_IMPORT_SCHEMES", EXTERNAL_SCHEMES.to_vec()),
         ("EXT_SVELTE", vec![EXT_SVELTE]),
         ("SVELTE_LIB_PREFIX", vec![SVELTE_LIB_PREFIX]),
@@ -129,10 +123,6 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("TS_PATHS_KEY", vec![tsconfig::TS_PATHS_KEY]),
         ("TS_BASE_URL_KEY", vec![tsconfig::TS_BASE_URL_KEY]),
         ("TS_EXTENDS_KEY", vec![tsconfig::TS_EXTENDS_KEY]),
-        (
-            "TS_CUSTOM_CONDITIONS_KEY",
-            vec![tsconfig::TS_CUSTOM_CONDITIONS_KEY],
-        ),
         ("TSCONFIG_EXTENSION", vec![tsconfig::TSCONFIG_EXTENSION]),
         (
             "DEP_FILE_PACKAGE_JSON",
@@ -160,14 +150,6 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
             workspace::JS_BUILD_OUTPUT_DIRS.to_vec(),
         ),
         ("JS_SOURCE_DIR", vec![workspace::JS_SOURCE_DIR]),
-        (
-            "JS_PACKAGE_TSCONFIG_KEY",
-            vec![workspace::JS_PACKAGE_TSCONFIG_KEY],
-        ),
-        (
-            "TSCONFIG_EXTENDS_CONDITIONS",
-            workspace::TSCONFIG_EXTENDS_CONDITIONS.to_vec(),
-        ),
     ]
 }
 

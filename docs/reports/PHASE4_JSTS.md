@@ -469,7 +469,7 @@ differential test.
   tsconfig `customConditions` (#2935); then `main`, `module`, `types`; then
   a build output folder (`dist`, `build`, `out`, `lib`) mapped back to its
   source (`_source_module`).
-- **tsconfig** (`_find_tsconfig_files` and `_ConfigReader`):
+- **tsconfig** (`load_tsconfig_index`, which asks the crate since step 11b):
   `tsconfig.json`, `tsconfig.base.json` and `jsconfig.json` at any depth,
   skipping `TS_ALIAS_SKIP_DIRS` and dot folders, never raising in a folder
   cgr may not enter (#3748) and never following a link out of the
@@ -494,7 +494,10 @@ differential test.
 The engine reads the JSON with the crate's own copy of `json.loads`
 (`src/engine/state/json.rs`), so it accepts and refuses exactly what
 Python does, and the JSONC stripper is ported with the cases of
-`test_tsconfig_jsonc.py`. Each manifest and tsconfig the engine reads joins
+`test_tsconfig_jsonc.py`. Since step 11b it is the only reader of these
+configs: Python's own resolution, a sync's change detection, the edit tools
+and the TypeScript compiler's inputs take the rules from it
+(`parsers/js_configs.py`). Each manifest and tsconfig the engine reads joins
 the digest check: one edited between the run's walk and the engine's read
 marks the run's JS/TS files to be read again.
 
@@ -1202,6 +1205,17 @@ it is next to merge, in a commit of its own on top.
       around a caller were each worked out again for every caller.
     - Worked when: each marked test has its counterpart, and the graphs are
       unchanged.
+    - **11b. One reader of the configs.**
+      - Adds: `resolve/chains.rs`, Python's reader of `extends` chains with
+        its budget, its loop check and what a sync has to know of each file
+        read; `js_ts_configs` and `js_ts_config_inputs`, by which Python
+        asks for the rules (`parsers/js_configs.py`).
+      - Leaves: Python's reader of tsconfig, jsconfig and Vite configs.
+      - Fixes: the engine's own walk had neither the budget nor the loop
+        check, so two folder links back up, each named by an `extends`,
+        doubled it without end.
+      - Worked when: the graphs are unchanged, and each test that looked
+        inside Python's reader asks the same of the rules.
 12. **The default moves.**
     - Adds: the family's `INDEX_ENGINE_DEFAULTS` entry turned to `rust`,
       the breaking-change note (what changed, the way back for one release,
