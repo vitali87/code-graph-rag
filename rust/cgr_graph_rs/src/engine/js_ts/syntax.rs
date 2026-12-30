@@ -101,6 +101,7 @@ names! {
         COMPUTED_PROPERTY_NAME = "computed_property_name",
         CONTINUE_STATEMENT = "continue_statement",
         DECORATOR = "decorator",
+        DO_STATEMENT = "do_statement",
         ELSE_CLAUSE = "else_clause",
         ESCAPE_SEQUENCE = "escape_sequence",
         EXPORT_CLAUSE = "export_clause",

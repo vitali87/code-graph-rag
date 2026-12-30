@@ -1371,6 +1371,34 @@ class JsTsLocalTypes(NamedTuple):
     spans: list[tuple[int, int, str, str]]
 
 
+class JsTsAccessorCaller(NamedTuple):
+    """A JS/TS caller whose member accesses the Rust engine reads: its node
+    by its start byte, end byte and kind, its qualified name, the class it is
+    a member of, whether the node itself is read and not its children alone
+    (a class field's value), and whether its variables' types
+    (`JsTsLocalTypes`) say what they hold."""
+
+    start: int
+    end: int
+    kind: str
+    qualified_name: str
+    class_qn: str | None = None
+    include_root: bool = False
+    typed: bool = True
+
+
+class JsTsAccessorUse(NamedTuple):
+    """A member access that runs a getter or a setter: where it is, the
+    accessor's label and qualified name, and whether several of the name
+    stand on that side of the class."""
+
+    start: int
+    end: int
+    label: str
+    qualified_name: str
+    is_overload: bool
+
+
 class GoDefinitionLink(NamedTuple):
     """A relationship row the Rust engine builds for a Go file: what
     contains its Module or one of its definitions, or declares one of its

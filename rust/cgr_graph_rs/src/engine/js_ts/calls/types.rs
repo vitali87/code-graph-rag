@@ -68,7 +68,7 @@ fn element_marker(element: Option<String>) -> Option<String> {
         .map(|element| format!("{LIST_OPEN}{element}{LIST_CLOSE}"))
 }
 
-fn member_of(holder: &str, name: &str) -> String {
+pub fn member_of(holder: &str, name: &str) -> String {
     format!("{holder}{DOT}{name}")
 }
 
@@ -96,11 +96,6 @@ impl<'c, 't> Files<'c, 't> {
             by_module: RefCell::default(),
             gave_up: Cell::new(false),
         }
-    }
-
-    /// Whether a lookup gave up since this was last asked.
-    pub fn gave_up(&self) -> bool {
-        self.gave_up.take()
     }
 }
 
@@ -146,6 +141,11 @@ impl<'c, 't> Typer<'c, 't> {
             .borrow_mut()
             .insert(module_qn.to_owned(), opened);
         opened.map(|file| Typer { file, ..self })
+    }
+
+    /// Whether a lookup gave up since this was last asked.
+    pub fn gave_up(self) -> bool {
+        self.files.gave_up.take()
     }
 
     pub fn source(&self) -> &'t [u8] {
@@ -451,12 +451,21 @@ impl<'c, 't> Typer<'c, 't> {
 
     /// `follow_js_reexports`; None when the lookup gave up, which costs the
     /// caller its types.
-    fn followed(self, qualified_name: &str, member: bool, exported: bool) -> Option<String> {
+    pub fn followed(self, qualified_name: &str, member: bool, exported: bool) -> Option<String> {
         let found = self.view.followed(qualified_name, member, exported);
         if found.is_none() {
             self.files.gave_up.set(true);
         }
         found
+    }
+
+    /// `_find_method_ast_node`: a method's node, and the reading of the file
+    /// that declares its class.
+    pub fn method_node(self, method_qn: &str) -> Option<(Typer<'c, 't>, Node<'t>)> {
+        let (module_qn, class, method) = method_parts(method_qn)?;
+        let there = self.in_module(module_qn)?;
+        let node = nodes::method_of_class(there.file.root, class, method, there.source())?;
+        Some((there, node))
     }
 
     /// `_infer_js_method_return_type`: what `Class.method()` returns, read
@@ -471,12 +480,9 @@ impl<'c, 't> Typer<'c, 't> {
         let found = self
             .view
             .method_return(&method_qn, || {
-                let (module_qn, class, method) = method_parts(&method_qn)?;
-                let found = self.in_module(module_qn).and_then(|there| {
-                    let node =
-                        nodes::method_of_class(there.file.root, class, method, there.source())?;
-                    there.returned_type(node, &method_qn)
-                });
+                let found = self
+                    .method_node(&method_qn)
+                    .and_then(|(there, node)| there.returned_type(node, &method_qn));
                 (!self.files.gave_up.get()).then_some(found)
             })
             .filter(|found| !found.is_empty())?;

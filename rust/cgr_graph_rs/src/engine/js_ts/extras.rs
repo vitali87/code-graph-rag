@@ -219,6 +219,7 @@ fn claim<'t>(file: &mut File<'_, 't>, node: Node<'t>, qualified_name: &str) {
         .or_insert_with(|| Location {
             kind: Kind::Function,
             qualified_name: qualified_name.to_owned(),
+            is_named: true,
         });
 }
 
@@ -764,6 +765,9 @@ fn flush_anonymous<'t>(file: &mut File<'_, 't>) {
     for (node, identity) in std::mem::take(&mut file.deferred) {
         if !file.locations.contains_key(&span(node)) {
             register_function(file, node, &identity);
+            if let Some(location) = file.locations.get_mut(&span(node)) {
+                location.is_named = false;
+            }
         }
     }
 }

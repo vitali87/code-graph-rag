@@ -345,6 +345,7 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
         "c.ts": (
             "function broken( {\n  const x = ;\n}\nclass { m() {} }\n"
             "function ok() {}\nconst = () => 1;\nclass K extends { q() {} }\n"
+            "class F { a = 1;  = () => 1;  = function () {}; b = () => 2; }\n"
         ),
         "d.js": (
             b"// caf\xc3\xa9\n/** Doc \xff\xfe. */\nfunction f\xc3\xa9() {}\n"

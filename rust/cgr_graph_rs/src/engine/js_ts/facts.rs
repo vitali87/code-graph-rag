@@ -435,16 +435,20 @@ fn list_names(list: Option<Node<'_>>, source: &[u8]) -> Vec<String> {
 
 /// `_enclosing_type_params`: the type parameters every declaration around
 /// `node` declares. A JS/TS declaration holds them in its `type_parameters`
-/// field alone: no JS/TS grammar has the `type_parameter_list` Python looks
-/// for among the children otherwise.
+/// field, and one the parser gave up on among its children. No JS/TS grammar
+/// has the `type_parameter_list` Python looks for there too.
 fn enclosing_type_params(node: Node<'_>, source: &[u8]) -> HashSet<String> {
     let mut names = HashSet::new();
     let mut current = node.parent();
     while let Some(ancestor) = current {
-        names.extend(list_names(
-            ancestor.child_by_field_name(sx::FIELD_TYPE_PARAMETERS),
-            source,
-        ));
+        let declared = ancestor
+            .child_by_field_name(sx::FIELD_TYPE_PARAMETERS)
+            .or_else(|| {
+                named_children(ancestor)
+                    .into_iter()
+                    .find(|child| child.kind() == sx::TYPE_PARAMETERS)
+            });
+        names.extend(list_names(declared, source));
         current = ancestor.parent();
     }
     names

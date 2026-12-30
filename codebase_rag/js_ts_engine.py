@@ -84,10 +84,11 @@ otherwise than pass 2 parsed them, or named otherwise, keeps Python's
 EXPORTS_MODULE row on either engine: those are C++'s module exports alone.
 
 Step 7 moves the call pass, in parts. Asked with `calls`, the fold leaves
-what the call pass reads (`JsTsIndexParts.linked`), and the first part,
-`js_ts_local_types`, answers what types a caller's variables hold, as the
-call pass types a receiver. No run asks yet: the tests hold the answers to
-Python's.
+what the call pass reads (`JsTsIndexParts.linked`), and it is asked with it:
+`js_ts_local_types` answers what types a caller's variables hold, as the
+call pass types a receiver, and `js_ts_accessor_uses` which getters and
+setters its member accesses run. No run asks yet: the tests hold the answers
+to Python's.
 """
 
 from __future__ import annotations
@@ -128,6 +129,8 @@ from .types_defs import (
     GoDefinitionLink,
     GoDefinitionRow,
     GoFileProps,
+    JsTsAccessorCaller,
+    JsTsAccessorUse,
     JsTsClaim,
     JsTsClassParents,
     JsTsDefinitionFile,
@@ -331,6 +334,30 @@ def js_ts_local_types(
     )
     return {
         module_qn: [None if one is None else JsTsLocalTypes(*one) for one in answers]
+        for module_qn, answers in zip(callers, found, strict=True)
+    }
+
+
+def js_ts_accessor_uses(
+    linked: JsTsLinkedHandle,
+    callers: Mapping[str, Sequence[JsTsAccessorCaller]],
+    expression_types: Mapping[tuple[str, int, int], str] | None = None,
+) -> dict[str, list[list[JsTsAccessorUse] | None]]:
+    """The getters and setters each JS/TS caller of `callers` runs by a member
+    access, by module and in the order written, as
+    `CallProcessor._ingest_js_ts_getter_reads` references them; the rest as in
+    `js_ts_local_types`."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_ACCESSOR_USES):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    found = made.js_ts_accessor_uses(
+        linked, expression_types or {}, list(callers.items())
+    )
+    return {
+        module_qn: [
+            None if uses is None else [JsTsAccessorUse(*use) for use in uses]
+            for uses in answers
+        ]
         for module_qn, answers in zip(callers, found, strict=True)
     }
 

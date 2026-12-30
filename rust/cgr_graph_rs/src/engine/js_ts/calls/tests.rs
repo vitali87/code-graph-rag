@@ -1,7 +1,9 @@
 //! The types of callers' variables on small projects: what a receiver reads
-//! at one place of its source, by the caller's kind and the name.
-//! `codebase_rag/tests/test_js_ts_engine_types.py` holds the same answers to
-//! Python's on every JS/TS source the tests write and on generated ones.
+//! at one place of its source, by the caller's kind and the name; and the
+//! getters and setters their member accesses run.
+//! `codebase_rag/tests/test_js_ts_engine_types.py` and
+//! `test_js_ts_engine_accessors.py` hold the same answers to Python's on
+//! every JS/TS source the tests write and on generated ones.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,12 +14,13 @@ use super::file::{Arena, Store};
 use super::nodes::{preorder, CALLABLES};
 use super::reach::{guarded_regions, write_reach};
 use super::view::{method_parts, Facts, Linked, ModuleTables};
-use super::{file::File, CallerNode, CallerTypes};
+use super::{file::File, AccessorCaller, CallerNode, CallerTypes};
 use crate::engine::go::extract::text;
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::fold::tests::filled;
 use crate::engine::js_ts::{Grammar, Parsers};
+use crate::engine::merge::Label;
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
 
@@ -513,4 +516,320 @@ fn a_methods_name_is_taken_apart() {
     );
     assert_eq!(method_parts("Box.lid"), None);
     assert_eq!(method_parts("lid"), None);
+}
+
+const ACCESSORS: &str = "\
+class Lid { get size() { return 1; } set last(k) {} static get size() { return 0; } }
+class Box { get size() { return 1; } set size(k) {} get last() { return 1; } }
+class Low extends Box { get last() { return 2; } static set last(k) {} }
+";
+
+/// A caller by its node: a function when `class` is none, else a member of
+/// the class, whose types are asked for.
+fn accessor_caller(node: CallerNode, name: &str, class: Option<&str>) -> AccessorCaller {
+    AccessorCaller {
+        node,
+        qualified_name: format!("proj.a.{name}"),
+        class_context: class.map(|class| format!("proj.a.{class}")),
+        include_root: false,
+        is_typed: true,
+    }
+}
+
+impl Project {
+    /// What the caller's accesses run in `proj.a`: each access as written, a
+    /// colon and the accessor's name after the module's, `*` after one of
+    /// several.
+    fn uses(&self, caller: AccessorCaller, facts: &Facts) -> Vec<String> {
+        let source = &self.sources["proj.a"];
+        let asked = [("proj.a".to_owned(), vec![caller])];
+        let mut found = Engine::new(1)
+            .unwrap()
+            .js_ts_accessor_uses(&self.linked, facts, &asked);
+        let uses = found.remove(0).remove(0);
+        uses.expect("the caller is in the file")
+            .into_iter()
+            .map(|found| {
+                assert_eq!(found.label, Label::Method);
+                format!(
+                    "{}: {}{}",
+                    &source[found.start..found.end],
+                    found.target.trim_start_matches("proj."),
+                    if found.is_overload { "*" } else { "" }
+                )
+            })
+            .collect()
+    }
+}
+
+/// What the function `f` of one file runs.
+fn assert_uses(name: &str, source: &str, uses: &[&str]) {
+    let source = format!("{ACCESSORS}{source}");
+    let project = Project::new(name, &[("a.ts", &source)]);
+    let caller = accessor_caller(caller(&source, "f"), "f", None);
+
+    assert_eq!(project.uses(caller, &Facts::default()), uses, "{source}");
+}
+
+#[test]
+fn a_receiver_is_of_the_class_it_is_constructed_annotated_or_cast_as() {
+    assert_uses(
+        "accessors-receivers",
+        "function f(a: Box, { b }: { b: Box }, k) {\n\
+         const c = new Lid(), d: Lid = k, e = d, g: Box = new Lid(), { h } = c;\n\
+         a.size; b.size; c.size; d.size; e.size; g.size; h.size; k.size;\n\
+         (k as Box).last; (c)!.size; Lid.size; Box.size; new Lid().size; a.other; }\n",
+        &[
+            "a.size: a.Box.size",
+            "c.size: a.Lid.size",
+            "d.size: a.Lid.size",
+            "e.size: a.Lid.size",
+            "g.size: a.Lid.size",
+            "(k as Box).last: a.Box.last",
+            "(c)!.size: a.Lid.size",
+            "Lid.size: a.Lid.size@1",
+        ],
+    );
+}
+
+#[test]
+fn a_read_runs_the_getter_a_write_the_setter_and_an_update_both() {
+    assert_uses(
+        "accessors-kinds",
+        "function f(a: Box, b: Lid, k) {\n\
+         a.size = 1; a.size += 1; a.size++; [a.size, b.last] = k;\n\
+         ({ x: a.size, y: b.last = b.size } = k); (a.size as any) = 1;\n\
+         for (a.size of k) {} a.size.x = 1; k[a.size] = 1; b.last; a.last = 1; }\n",
+        &[
+            "a.size: a.Box.size@2",
+            "a.size: a.Box.size",
+            "a.size: a.Box.size@2",
+            "a.size: a.Box.size",
+            "a.size: a.Box.size@2",
+            "a.size: a.Box.size@2",
+            "b.last: a.Lid.last",
+            "a.size: a.Box.size@2",
+            "b.last: a.Lid.last",
+            "b.size: a.Lid.size",
+            "a.size: a.Box.size@2",
+            "a.size: a.Box.size@2",
+            "a.size: a.Box.size",
+            "a.size: a.Box.size",
+        ],
+    );
+}
+
+#[test]
+fn this_and_super_are_the_class_a_member_is_in() {
+    let source = format!(
+        "{ACCESSORS}class Own extends Low {{\n\
+         run(k) {{ this.size; super.last; k(() => this.last);\n\
+         k(function () {{ this.size; }}); k({{ go() {{ this.size; }} }}); }}\n\
+         static go() {{ this.last = 1; super.last = 1; this.size; }}\n\
+         get size() {{ return this.size + super.size; }}\n}}\n"
+    );
+    let project = Project::new("accessors-this", &[("a.ts", &source)]);
+    let uses = |head: &str, name: &str| {
+        let start = source.find(head).unwrap();
+        let tree = Parsers::default()
+            .of(Grammar::TypeScript)
+            .unwrap()
+            .parse(&source, None)
+            .unwrap();
+        let member = preorder(tree.root_node())
+            .filter(|node| node.kind() == "method_definition")
+            .find(|node| (node.start_byte()..node.end_byte()).contains(&start))
+            .unwrap();
+        let node = (member.start_byte(), member.end_byte(), "method_definition");
+        let node = (node.0, node.1, node.2.to_owned());
+        let caller = accessor_caller(node, &format!("Own.{name}"), Some("Own"));
+        project.uses(caller, &Facts::default())
+    };
+
+    assert_eq!(
+        uses("run(k)", "run"),
+        [
+            "this.size: a.Own.size",
+            "super.last: a.Low.last",
+            "this.last: a.Low.last"
+        ]
+    );
+    assert_eq!(
+        uses("static go()", "go"),
+        ["this.last: a.Low.last@3", "super.last: a.Low.last@3"]
+    );
+}
+
+#[test]
+fn a_variable_holds_a_class_in_its_scope_until_it_may_be_written() {
+    assert_uses(
+        "accessors-scopes",
+        "function f(k) {\nlet a = new Box(), b = new Box(), c = new Box(), d = new Box();\n\
+         { const a = new Lid(); a.size; }\na.last;\n\
+         if (k) { b = new Lid(); b.size; } else b.last;\nb.last;\n\
+         { c = new Lid(); }\nc.size;\n\
+         while (k) { d.last; d = new Lid(); d.size; }\nd.last;\n\
+         k && (a = new Lid()); a.size;\n\
+         try { k(); } catch (c) { c.size; }\n\
+         { var e = new Lid(); }\ne.size;\n\
+         { let c; { c = new Box(); } c.last; }\nc.size; }\n",
+        &[
+            "a.size: a.Lid.size",
+            "a.last: a.Box.last",
+            "b.size: a.Lid.size",
+            "b.last: a.Box.last",
+            "c.size: a.Lid.size",
+            "d.size: a.Lid.size",
+            "e.size: a.Lid.size",
+            "c.last: a.Box.last",
+            "c.size: a.Lid.size",
+        ],
+    );
+}
+
+#[test]
+fn a_loops_variable_holds_what_its_iterable_does() {
+    assert_uses(
+        "accessors-loops",
+        "function made(): Lid[] { return []; }\nconst some = () => [new Box(), new Box()];\n\
+         class Shop { static all(): Box[] { return []; } }\n\
+         function f(k) {\nconst lids: Lid[] = k;\n\
+         for (const a of [new Box(), new Lid()]) { a.size; }\n\
+         for (const a of lids) { a.size; }\nfor (const a of made()) { a.size; }\n\
+         for (const a of some()) { a.last; }\nfor (const a of Shop.all()) { a.last; }\n\
+         for (const a in made()) { a.size; }\nfor (var b of [new Box()]) {}\nb.last;\n\
+         for (let c = new Lid(); c.size; c = k) { c.size; } }\n",
+        &[
+            "a.size: a.Lid.size",
+            "a.size: a.Lid.size",
+            "a.last: a.Box.last",
+            "a.last: a.Box.last",
+            "b.last: a.Box.last",
+        ],
+    );
+}
+
+#[test]
+fn a_name_from_around_holds_what_its_scope_leaves_it_and_a_type_may_hide_a_class() {
+    assert_uses(
+        "accessors-around",
+        "const shared = new Lid();\nlet again = new Box(); again = new Lid();\n\
+         function outer(a: Box, k) {\nlet b = new Box();\n\
+         function f<Lid>(c: Lid, d: Box, k) {\n\
+         shared.size; again.size; a.last; b.last; c.size; d.last; e.last;\n\
+         (k as Lid).size; k((shared: Box) => shared.last); }\n\
+         if (k) { b = k; }\nconst e = new Box(); }\n",
+        &[
+            "shared.size: a.Lid.size",
+            "a.last: a.Box.last",
+            "d.last: a.Box.last",
+            "e.last: a.Box.last",
+            "shared.last: a.Box.last",
+        ],
+    );
+}
+
+#[test]
+fn a_function_with_a_name_is_read_as_a_caller_of_its_own() {
+    assert_uses(
+        "accessors-functions",
+        "function f(k) {\nconst a = new Box();\nk(() => { a.last; });\n\
+         const named = () => { a.last; };\nk(function named() { a.last; });\n\
+         class In { m() { a.last; } }\nk({ on: () => a.last, off() { a.size; } }); }\n",
+        &["a.last: a.Box.last"],
+    );
+}
+
+#[test]
+fn a_fields_value_is_read_itself_and_its_variables_have_no_types() {
+    let source = format!("{ACCESSORS}const a = new Box();\nclass Own {{ held = a.last; }}\n");
+    let project = Project::new("accessors-fields", &[("a.ts", &source)]);
+    let start = source.find("a.last").unwrap();
+    let node = (
+        start,
+        start + "a.last".len(),
+        "member_expression".to_owned(),
+    );
+    let mut caller = accessor_caller(node, "Own", Some("Own"));
+
+    assert!(project.uses(caller.clone(), &Facts::default()).is_empty());
+    caller.include_root = true;
+    caller.is_typed = false;
+    assert_eq!(
+        project.uses(caller, &Facts::default()),
+        ["a.last: a.Box.last"]
+    );
+}
+
+#[test]
+fn an_accessor_does_not_run_itself_and_one_of_several_says_so() {
+    let source = "class Box {\n  get size() { return this.size; }\n}\n\
+                  class Low { get last() { return 1; } }\n\
+                  class Low { get last() { return 2; } }\n\
+                  function f(a: Low) { a.last; }\n";
+    let project = Project::new("accessors-self", &[("a.ts", source)]);
+    let start = source.find("get size").unwrap();
+    let end = start + "get size() { return this.size; }".len();
+    let node = (start, end, "method_definition".to_owned());
+
+    let own = accessor_caller(node, "Box.size", Some("Box"));
+    assert!(project.uses(own, &Facts::default()).is_empty());
+    let of = accessor_caller(caller(source, "f"), "f", None);
+    assert_eq!(project.uses(of, &Facts::default()), ["a.last: a.Low.last"]);
+}
+
+#[test]
+fn a_caller_no_file_holds_runs_no_accessor() {
+    let project = Project::new("accessors-missing", &[("a.ts", ACCESSORS)]);
+    let whole = accessor_caller((0, ACCESSORS.len(), "program".to_owned()), "a", None);
+    let part = accessor_caller((0, 1, "program".to_owned()), "a", None);
+    let asked = [
+        ("proj.a".to_owned(), vec![whole.clone(), part]),
+        ("proj.gone".to_owned(), vec![whole]),
+    ];
+
+    let found =
+        Engine::new(1)
+            .unwrap()
+            .js_ts_accessor_uses(&project.linked, &Facts::default(), &asked);
+
+    assert_eq!(found, [vec![Some(Vec::new()), None], vec![None]]);
+}
+
+#[test]
+fn deep_and_wide_sources_are_read_in_time() {
+    const DEEP: usize = 300;
+    const WIDE: usize = 4_000;
+    let deep = |open: &str, inner: &str, close: &str| {
+        format!(
+            "function f(k) {{ let b = new Box(); {}{inner}{} }}\n",
+            open.repeat(DEEP),
+            close.repeat(DEEP)
+        )
+    };
+    let shapes = [
+        ("blocks", deep("{ b = new Box(); ", "b.last;", "}")),
+        ("branches", deep("if (k) { b.last; b = k; ", "", "}")),
+        ("loops", deep("while (k) { b = new Box(); ", "b.last;", "}")),
+        ("functions", deep("k(() => { ", "b.last;", " });")),
+        ("ternaries", deep("k ? (b = k) : ", "b.last;", "")),
+        ("wrappers", deep("(", "b", ")") + "b.last;"),
+        (
+            "wide",
+            format!(
+                "function f(b: Box, k) {{ {} }}\n",
+                "b.last; { b.size = k; }".repeat(WIDE)
+            ),
+        ),
+    ];
+    let shapes = shapes.map(|(name, source)| (name, format!("{ACCESSORS}{source}")));
+
+    for (name, source) in shapes {
+        let project = Project::new(&format!("accessors-{name}"), &[("a.ts", &source)]);
+        let caller = accessor_caller(caller(&source, "f"), "f", None);
+        let started = Instant::now();
+        project.uses(caller, &Facts::default());
+        let elapsed = started.elapsed();
+        assert!(elapsed < BUDGET, "{name}: {elapsed:?}");
+    }
 }

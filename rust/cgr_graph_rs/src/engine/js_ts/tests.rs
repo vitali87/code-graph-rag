@@ -319,6 +319,17 @@ fn a_function_with_no_name_waits_for_the_later_passes() {
 }
 
 #[test]
+fn a_function_a_field_of_no_name_holds_is_no_member() {
+    assert_eq!(
+        names(
+            Grammar::TypeScript,
+            "class A { a = 1;  = () => 1;  = function () {}; b = () => 2; }\n"
+        ),
+        named(&[("Class", "A"), ("Method", "A.b")])
+    );
+}
+
+#[test]
 fn a_declaration_is_named_by_the_fqn_walk_and_an_arrow_by_its_ancestors() {
     let source = concat!(
         "function outer() {\n",

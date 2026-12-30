@@ -8863,7 +8863,8 @@ class CallResolver:
         map_id = id(import_map)
         if map_id not in self._wildcard_cache:
             self._wildcard_cache[map_id] = (
-                [(k, v) for k, v in import_map.items() if k[0] == "*"]
+                # A name can be empty: `import { a as , b }` is an edit half made.
+                [(k, v) for k, v in import_map.items() if k.startswith("*")]
                 if import_map
                 else []
             )
