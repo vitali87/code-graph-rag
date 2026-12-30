@@ -1001,6 +1001,21 @@ CORNERS: dict[str, Corner] = {
             }
         },
     ),
+    # The parser reads the call into the return type, whose `)` it misses.
+    "a_call_in_a_return_type_in_broken_code_is_the_functions_alone": Corner(
+        {"a.ts": "function run(cb) {}\nfunction go(): ((id)run(i => 1): y {}\n"},
+        {"a.ts": {"a.go": ("i => 1: &a.go.anonymous_1_24", "run(i => 1): a.run")}},
+    ),
+    # Found on Nuxt, whose `InlineLinkComponent` has `__inlineLink` alone.
+    "a_member_of_an_object_type_is_called_whatever_its_name_starts_with": Corner(
+        {
+            "a.ts": (
+                "type Inline = Base & { __inline?: (n: number) => void };\n"
+                "export function go(c: Inline) { return c.__inline?.(1); }\n"
+            )
+        },
+        {"a.ts": {"a.go": ("__inline?.(1): a.Inline.__inline",)}},
+    ),
     "a_class_without_a_name_owns_what_its_members_do": Corner(
         {
             "a.js": (

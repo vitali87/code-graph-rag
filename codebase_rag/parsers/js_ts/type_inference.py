@@ -1361,8 +1361,8 @@ class JsTypeInferenceEngine:
         return kind == NodeType.INTERFACE or (
             kind == NodeType.TYPE
             and any(
-                label == NodeType.METHOD
-                for _, label in self.function_registry.find_with_prefix(qn)
+                self.function_registry.get(member) == NodeType.METHOD
+                for member in self.function_registry.names_under(qn)
             )
         )
 
