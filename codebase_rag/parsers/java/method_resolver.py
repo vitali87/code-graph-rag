@@ -959,8 +959,16 @@ class JavaMethodResolverMixin:
     ) -> str | None:
         if context_node is None:
             return None
-        names = self._java_call_scope(context_node, module_qn).receivers
-        return self._resolve_java_type_name(names[0], module_qn) if names else None
+        scope = self._java_call_scope(context_node, module_qn)
+        if not scope.receivers:
+            return None
+        # The simple name alone may mean another nested class of this file, or
+        # an import.
+        if scope.path:
+            class_qn = f"{module_qn}{cs.SEPARATOR_DOT}{scope.path}"
+            if self.function_registry.get(class_qn) in _JAVA_TYPE_NODE_TYPES:
+                return class_qn
+        return self._resolve_java_type_name(scope.receivers[0], module_qn)
 
     def _enclosing_anon_base_qn(
         self, context_node: ASTNode | None, module_qn: str

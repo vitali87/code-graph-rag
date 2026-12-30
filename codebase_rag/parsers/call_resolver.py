@@ -5800,7 +5800,9 @@ class CallResolver:
         """`in_view`: a class the call site's receiver is declared as, in view
         for that call as an imported one is (issue #3276)."""
         method_name = call_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        candidates = self._js_member_candidates(method_name, in_view)
+        named = self.function_registry.find_ending_with(method_name)
+        if not named:
+            return None
         # Only candidates VISIBLE to the calling module count: parent module
         # imported here or defined here (express's tryRender imports ./view, so
         # View.render qualifies; an unrelated example's GithubView.render does
@@ -5808,33 +5810,16 @@ class CallResolver:
         # a file with no relation to the sole View.render must drop, not grow a
         # false cross-module edge that hides real dead code. A JS require maps
         # the MODULE (`require('./view')` -> express.lib.view), so a visible
-        # candidate's parent may equal an import or sit anywhere under one.
-        import_map = self.import_processor.import_mapping.get(module_qn) or {}
-        imported = set(import_map.values())
-        # A default import names `<module>.default`; the class the module
-        # default-exports is what it makes visible (issue #3179).
-        imported |= {
-            self.import_processor.follow_js_default_import(
-                value,
-                self.type_inference.module_qn_to_file_path,
-                self.function_registry,
-                member=self.import_processor.is_js_member_import(module_qn, local),
-            )
-            for local, value in import_map.items()
-        }
-        if in_view is not None:
-            imported.add(in_view)
+        # candidate's parent may equal an import or sit anywhere under one:
+        # either way its qn starts with the import's and a dot. A name like
+        # `render` has hundreds of candidates, so visibility, one comparison
+        # with every import at once, is asked first.
+        in_sight = self._js_prefixes_in_sight(module_qn, in_view)
         visible = [
             qn
-            for qn in candidates
-            if qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}")
-            or any(
-                qn.rpartition(cs.SEPARATOR_DOT)[0] == imp
-                or qn.rpartition(cs.SEPARATOR_DOT)[0].startswith(
-                    f"{imp}{cs.SEPARATOR_DOT}"
-                )
-                for imp in imported
-            )
+            for qn in named
+            if qn.startswith(in_sight)
+            and self._is_js_member_candidate(qn, method_name, in_view)
         ]
         # A declaration that never runs (an interface or abstract member, issue
         # #2524) must not make its sole implementation ambiguous: the two share
@@ -5846,25 +5831,43 @@ class CallResolver:
             return self.function_registry[visible[0]], visible[0]
         return None
 
-    def _js_member_candidates(self, method_name: str, in_view: str | None) -> list[str]:
-        candidates: list[str] = []
-        for qn in self.function_registry.find_ending_with(method_name):
-            parent_qn, sep, leaf = qn.rpartition(cs.SEPARATOR_DOT)
-            if not sep or leaf != method_name:
-                continue
-            # Member-like: the parent is itself a registered node (a class, a
-            # prototype constructor Function, an object scope); a free
-            # function's parent is a module, which is never in the registry.
-            if parent_qn not in self.function_registry:
-                continue
-            # Only a receiver declared with this type (or a subtype) can
-            # use a signature. An unrelated object may have the same key.
-            if self._ts_type_signature(qn) and (
-                in_view is None or parent_qn not in self._mro(in_view)
-            ):
-                continue
-            candidates.append(qn)
-        return candidates
+    def _js_prefixes_in_sight(
+        self, module_qn: str, in_view: str | None
+    ) -> tuple[str, ...]:
+        # What the qn of a member the module can see starts with.
+        import_map = self.import_processor.import_mapping.get(module_qn) or {}
+        in_sight = {module_qn, *import_map.values()}
+        # A default import names `<module>.default`; the class the module
+        # default-exports is what it makes visible (issue #3179).
+        in_sight |= {
+            self.import_processor.follow_js_default_import(
+                value,
+                self.type_inference.module_qn_to_file_path,
+                self.function_registry,
+                member=self.import_processor.is_js_member_import(module_qn, local),
+            )
+            for local, value in import_map.items()
+        }
+        if in_view is not None:
+            in_sight.add(in_view)
+        return tuple(f"{qn}{cs.SEPARATOR_DOT}" for qn in in_sight)
+
+    def _is_js_member_candidate(
+        self, qn: str, method_name: str, in_view: str | None
+    ) -> bool:
+        parent_qn, sep, leaf = qn.rpartition(cs.SEPARATOR_DOT)
+        if not sep or leaf != method_name:
+            return False
+        # Member-like: the parent is itself a registered node (a class, a
+        # prototype constructor Function, an object scope); a free
+        # function's parent is a module, which is never in the registry.
+        if parent_qn not in self.function_registry:
+            return False
+        # Only a receiver declared with this type (or a subtype) can
+        # use a signature. An unrelated object may have the same key.
+        return not self._ts_type_signature(qn) or (
+            in_view is not None and parent_qn in self._mro(in_view)
+        )
 
     def _ts_type_signature(self, qn: str) -> bool:
         return (
@@ -8834,11 +8837,7 @@ class CallResolver:
         self, parts: list[str], module_qn: str
     ) -> bool:
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        namespaces = {
-            namespace
-            for module_namespaces in self.import_processor._csharp_module_namespaces.values()
-            for namespace in module_namespaces
-        }
+        namespaces = self.import_processor.csharp_repository_namespaces()
         for cut in range(len(parts), 0, -1):
             prefix = cs.SEPARATOR_DOT.join(parts[:cut])
             local_name, separator, remainder = prefix.partition(cs.SEPARATOR_DOT)
