@@ -285,6 +285,7 @@ class JavaTypeResolverMixin:
     _java_type_declaration: Callable[..., ASTNode | None]
     _instance_type_ref: Callable[..., str]
     same_package_type_qn: Callable[..., str | None]
+    wildcard_import_type_qn: Callable[..., str | None]
     _static_import_class_qn: Callable[..., str | None]
 
     def _module_qn_to_java_fqn(self, module_qn: str) -> str | None:
@@ -582,6 +583,7 @@ class JavaTypeResolverMixin:
         return (
             self._module_local_type(type_name, module_qn)
             or self.same_package_type_qn(type_name, module_qn)
+            or self.wildcard_import_type_qn(type_name, module_qn)
             or type_name
         )
 

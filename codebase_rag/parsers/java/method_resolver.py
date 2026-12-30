@@ -785,6 +785,11 @@ class JavaMethodResolverMixin:
     ) -> str: ...
 
     @abstractmethod
+    def _scoped_member_type(
+        self, type_name: str, module_qn: str, scope: ASTNode
+    ) -> str | None: ...
+
+    @abstractmethod
     def _is_library_type(self, written: ASTNode, module_qn: str) -> bool: ...
 
     @abstractmethod
@@ -910,6 +915,12 @@ class JavaMethodResolverMixin:
                 object_ref, local_var_types, module_qn, context_node
             )
 
+        # Enclosing member and local types shadow the file's imports (JLS 6.5.5.1).
+        if context_node is not None and (
+            member := self._scoped_member_type(object_ref, module_qn, context_node)
+        ):
+            return member
+
         import_map = self.import_processor.import_mapping.get(module_qn)
         if import_map is not None and object_ref in import_map:
             return self._imported_class_qn(import_map[object_ref], module_qn)
@@ -925,7 +936,7 @@ class JavaMethodResolverMixin:
         # (`Checker.INSTANCE...`, gson's `AccessChecker.INSTANCE`) has qn
         # `module.Outer.Nested`, which the direct check above misses; use the
         # nested-aware type resolver so the static-field access chain resolves.
-        nested_qn = self._resolve_java_type_name(object_ref, module_qn)
+        nested_qn = self._resolve_java_type_name(object_ref, module_qn, context_node)
         if nested_qn != object_ref and self.function_registry.get(nested_qn) in (
             NodeType.CLASS,
             NodeType.INTERFACE,
@@ -1357,6 +1368,36 @@ class JavaMethodResolverMixin:
                     return class_qn
         return None
 
+    def wildcard_import_type_qn(self, type_name: str, module_qn: str) -> str | None:
+        # On-demand imports (`import pkg.*;`, `import pkg.Outer.*;`) bind a
+        # simple type name only when a single imported scope defines it; skip
+        # the scan for JDK and other external types absent from the registry.
+        if not any(
+            self.function_registry.get(qn) in JAVA_TYPE_DECL_NODE_TYPES
+            for qn in self.simple_name_lookup.get(type_name, ())
+        ):
+            return None
+        imports = self.import_processor.import_mapping.get(module_qn)
+        if not imports:
+            return None
+        candidates: set[str] = set()
+        for name, prefix in imports.items():
+            if not name.startswith(cs.IMPORTED_NAME_WILDCARD):
+                continue
+            target = self._static_import_class_qn(
+                f"{prefix}{cs.SEPARATOR_DOT}{type_name}", module_qn
+            )
+            if target is None and (fqn_prefix := self._module_qn_to_java_fqn(prefix)):
+                # The import path is pinned to the first source root whose
+                # package directory exists (e.g. src/main/java); a type in the
+                # same package under another source root still matches by FQN.
+                target = self._static_import_class_qn(
+                    f"{fqn_prefix}{cs.SEPARATOR_DOT}{type_name}", module_qn
+                )
+            if target is not None:
+                candidates.add(target)
+        return candidates.pop() if len(candidates) == 1 else None
+
     def _instance_type_ref(self, type_name: str, module_qn: str) -> str:
         # The inheritance walk needs the registered receiver even when the
         # method occurs only on an ancestor. Searching files for a Box that
@@ -1376,18 +1417,7 @@ class JavaMethodResolverMixin:
             )
         ):
             return sibling
-        imports = self.import_processor.import_mapping.get(module_qn, {})
-        candidates = {
-            target
-            for name, prefix in imports.items()
-            if name.startswith(cs.IMPORTED_NAME_WILDCARD)
-            and (
-                target := self._static_import_class_qn(
-                    f"{prefix}{cs.SEPARATOR_DOT}{resolved}", module_qn
-                )
-            )
-        }
-        return candidates.pop() if len(candidates) == 1 else resolved
+        return self.wildcard_import_type_qn(resolved, module_qn) or resolved
 
     def _resolve_instance_method(
         self,
@@ -1838,15 +1868,19 @@ class JavaMethodResolverMixin:
             and len(parents) == java_written_supertype_count(declaration)
         )
 
-    def _java_member_type_ref(self, type_name: str, module_qn: str) -> str:
+    def _java_member_type_ref(
+        self, type_name: str, module_qn: str, scope: ASTNode | None = None
+    ) -> str:
         # `_java_type_ref`, which leaves a dotted name as written, plus a
         # member type named through its enclosing one (`Outer.Inner`): the
         # registered type `Outer` names here, then `.Inner`.
-        ref = self._java_type_ref(type_name, module_qn)
+        ref = self._java_type_ref(type_name, module_qn, scope)
         outer, dot, member = ref.partition(cs.SEPARATOR_DOT)
         if not dot or self.function_registry.get(ref) in _JAVA_TYPE_NODE_TYPES:
             return ref
-        nested = f"{self._java_type_ref(outer, module_qn)}{cs.SEPARATOR_DOT}{member}"
+        nested = (
+            f"{self._java_type_ref(outer, module_qn, scope)}{cs.SEPARATOR_DOT}{member}"
+        )
         if self.function_registry.get(
             nested
         ) in _JAVA_TYPE_NODE_TYPES or nested.startswith(cs.JAVA_STDLIB_PREFIXES):
@@ -1905,11 +1939,13 @@ class JavaMethodResolverMixin:
                 return member
         return None
 
-    def _java_type_ref(self, type_name: str, module_qn: str) -> str:
+    def _java_type_ref(
+        self, type_name: str, module_qn: str, scope: ASTNode | None = None
+    ) -> str:
         # The registered project type `type_name` names from `module_qn`, or
         # the name itself for a JDK or other external type.
         base = type_name.split(cs.CHAR_ANGLE_OPEN, 1)[0].strip()
-        return self._resolve_java_type_name(base, module_qn)
+        return self._resolve_java_type_name(base, module_qn, scope)
 
     def same_package_type_qn(self, type_name: str, module_qn: str) -> str | None:
         # Files in src/test/java and src/main/java can declare the same
@@ -2262,14 +2298,14 @@ class JavaMethodResolverMixin:
             return self._instance_member_type_qn(
                 instance, base, module_qn, local_var_types
             )
-        ref = self._java_member_type_ref(base, module_qn)
+        ref = self._java_member_type_ref(base, module_qn, creation)
         if self.function_registry.get(ref) in _JAVA_TYPE_NODE_TYPES:
             return ref
         outer, dot, member = base.rpartition(cs.SEPARATOR_DOT)
         if not dot:
             return None
         if inherited := self._inherited_member_type(
-            self._java_member_type_ref(outer, module_qn), member
+            self._java_member_type_ref(outer, module_qn, creation), member
         ):
             return inherited
         return self._static_import_class_qn(base, module_qn)
