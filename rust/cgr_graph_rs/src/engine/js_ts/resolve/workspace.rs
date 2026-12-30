@@ -29,7 +29,7 @@
 //!   of them through an ignored folder; each a source file of exactly that
 //!   spelling in its folder, else a folder holding an `index` one. A path
 //!   holding a lone surrogate names no file.
-//! - **A tsconfig's base** (`js_workspace_configs`): what an `extends` entry
+//! - **A tsconfig's base** (`configs`): what an `extends` entry
 //!   naming a package can mean, its `exports` read as a `require` of a JSON
 //!   file with TypeScript's own conditions.
 
@@ -65,12 +65,12 @@ pub const JS_REQUIRE_CONDITIONS: [&str; 2] = ["default", "require"];
 pub const JS_BUILD_OUTPUT_DIRS: [&str; 4] = ["build", "dist", "lib", "out"];
 pub const JS_SOURCE_DIR: &str = "src";
 
-/// `cs.JS_PACKAGE_TSCONFIG_KEY`: the manifest field naming the package's own
+/// The manifest field naming the package's own
 /// tsconfig.
-pub const JS_PACKAGE_TSCONFIG_KEY: &str = "tsconfig";
-/// `cs.TSCONFIG_EXTENDS_CONDITIONS`: what an `extends` selects beside a
+const JS_PACKAGE_TSCONFIG_KEY: &str = "tsconfig";
+/// What an `extends` selects beside a
 /// `require`'s conditions.
-pub const TSCONFIG_EXTENDS_CONDITIONS: [&str; 2] = ["node", "types"];
+const TSCONFIG_EXTENDS_CONDITIONS: [&str; 2] = ["node", "types"];
 
 /// One first-party package: its name, its folder from the root (empty for
 /// the root) and its manifest.
@@ -234,7 +234,7 @@ pub fn names_package(packages: &[Package], specifier: &str) -> bool {
         .any(|package| package_subpath(&package.name, specifier).is_some())
 }
 
-/// `js_workspace_configs`: the files a tsconfig's `extends` entry can name in
+/// The files a tsconfig's `extends` entry can name in
 /// a first-party package, in the order TypeScript asks for them; none when
 /// it names no such package.
 pub fn configs(packages: &[Package], files: &Files, entry: &str) -> Vec<PathBuf> {
@@ -253,7 +253,8 @@ pub fn configs(packages: &[Package], files: &Files, entry: &str) -> Vec<PathBuf>
         .collect()
 }
 
-/// `_config_targets`.
+/// What `subpath` of a package is as a config: its `exports` read as a
+/// `require`, else the file itself.
 fn config_targets(manifest: &Node, subpath: &str) -> Vec<String> {
     if let Some(exports) = get(manifest, JS_PACKAGE_EXPORTS_KEY) {
         let selecting = Selecting {
