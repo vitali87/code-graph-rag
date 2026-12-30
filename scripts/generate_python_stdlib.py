@@ -158,8 +158,13 @@ def _class_id(cls: type) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
-def _is_public(path: str) -> bool:
-    return not any(part.startswith("_") for part in path.split("."))
+def _is_listed(path: str) -> bool:
+    """Whether a class goes in by this path. `argparse._SubParsersAction` does:
+    projects subclass it. A private module's classes have a public path too,
+    and `__loader__` is each module's own."""
+    module, _, name = path.rpartition(".")
+    private = any(part.startswith("_") for part in module.split("."))
+    return not private and not name.startswith("__")
 
 
 def _entry(cls: type) -> ClassEntry:
@@ -187,15 +192,15 @@ def _is_bound_elsewhere(name: str) -> bool:
     return held is not None and not isinstance(held, types.ModuleType)
 
 
-def _public_classes(name: str, module: types.ModuleType) -> dict[str, type]:
-    """A module's public classes by the path they are imported by."""
+def _classes_of(name: str, module: types.ModuleType) -> dict[str, type]:
+    """A module's classes by the path they are imported by."""
     if name.partition(".")[0] in CLASSLESS:
         return {}
     prefix = "" if name == BUILTINS else f"{name}."
     return {
         path: value
         for attribute, value in vars(module).items()
-        if isinstance(value, type) and _is_public(path := f"{prefix}{attribute}")
+        if isinstance(value, type) and _is_listed(path := f"{prefix}{attribute}")
     }
 
 
@@ -208,7 +213,7 @@ def dump() -> Library:
         if _is_bound_elsewhere(name):
             bound.append(name)
         if (module := _imported(name)) is not None:
-            paths |= _public_classes(name, module)
+            paths |= _classes_of(name, module)
     # A module no file holds (`os.path`) is there once its package is.
     modules.update(
         name

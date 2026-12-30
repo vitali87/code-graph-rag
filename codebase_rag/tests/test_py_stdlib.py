@@ -215,6 +215,14 @@ def test_a_class_has_its_bases_members_by_each_of_its_paths() -> None:
     assert "visit_Constant" in visitor
 
 
+def test_a_private_class_of_a_public_module_is_listed() -> None:
+    # argparse calls it to list a parser's commands, so a project's override
+    # of it has a caller (chatgpt-codex-connector, PR #4422).
+    assert external_class_may_bind("argparse._SubParsersAction", "_get_subactions")
+    assert external_class_may_bind("argparse._SubParsersAction", "format_usage")
+    assert not external_class_may_bind("argparse._SubParsersAction", "of_its_own")
+
+
 def test_a_builtin_class_goes_by_its_bare_name_too() -> None:
     assert stdlib_class_members("dict") == stdlib_class_members("builtins.dict")
     assert external_class_may_bind("Exception", "add_note")
