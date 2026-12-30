@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::files::Files;
 use super::jsonc;
-use super::paths::{normpath, pure};
+use super::paths::{below, normpath, pure};
 use std::collections::HashMap;
 
 use super::{missing_marks, tsconfig, Resolved, Resolver};
@@ -103,6 +103,30 @@ const STRINGS: &str = r#"{
 
 fn json(text: &str) -> crate::engine::state::json::Node {
     document_kept(text).unwrap()
+}
+
+#[test]
+fn a_path_below_a_folder_is_spelt_from_the_folder_as_given() {
+    let found = |path: &str, folder: &str| {
+        below(Path::new(path), Path::new(folder)).map(|path| path.to_str().unwrap().to_owned())
+    };
+
+    assert_eq!(
+        found("./a/../base.json", ".").as_deref(),
+        Some("./base.json")
+    );
+    assert_eq!(found("/r/a/../b.json", "/r").as_deref(), Some("/r/b.json"));
+    for (path, folder) in [
+        (".", "."),
+        ("./a/..", "."),
+        ("./../b.json", "."),
+        ("/r", "/r"),
+        ("/r/../s/b.json", "/r"),
+        ("/rest/b.json", "/r"),
+        ("../../b.json", ".."),
+    ] {
+        assert_eq!(found(path, folder), None, "{path} in {folder}");
+    }
 }
 
 #[test]

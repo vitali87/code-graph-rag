@@ -274,7 +274,8 @@ from .types_defs import (
     IndexEngineSelection,
     JsonValue,
     JsProjectIndex,
-    JsTsDefinitionFile,
+    JsTsDefinitionRows,
+    JsTsEngineRead,
     JsTsIndexParts,
     JsTsMemberGroups,
     JsTsModuleTables,
@@ -2722,12 +2723,12 @@ class GraphUpdater:
         # The same index once the link has run on it, held for Go's call
         # pass, which the engine runs.
         self._go_engine_calls: engine_frame.GoIndexHandle | None = None
-        # What the Rust engine read of the run's JS/TS files, where the
-        # family runs on Rust (js_ts_engine.py), and the index its
-        # fold made of them at stage 6, which the run's tables are filled
-        # from (js_ts_hand_back.py). None on a run that did not fold them.
-        self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
-        self.js_ts_engine_index: JsTsIndexParts | None = None
+        # The JS/TS files the Rust engine's fold holds, where the family runs
+        # on Rust (js_ts_engine.py), None on a run that did not fold them; and
+        # the rows it built of those the run re-parsed, from stage 6 until
+        # they are written (`_write_js_ts_definition_rows`).
+        self.js_ts_engine_files: list[JsTsEngineRead] | None = None
+        self._js_ts_engine_rows: Sequence[JsTsDefinitionRows] = ()
         # The same index, held for JS/TS's call pass, which the engine runs
         # where it holds one (`_run_js_ts_calls_on_the_engine`).
         self._js_ts_engine_calls: engine_frame.JsTsLinkedHandle | None = None
@@ -4278,7 +4279,7 @@ class GraphUpdater:
         """Whether this run or re-ingest fills its JS/TS tables from the
         engine's fold, due at stage 6 or made."""
         return (
-            self._js_ts_engine_walk is not None or self.js_ts_engine_index is not None
+            self._js_ts_engine_walk is not None or self.js_ts_engine_files is not None
         )
 
     def _read_js_ts_ahead(
@@ -4391,8 +4392,15 @@ class GraphUpdater:
             compiler=self.factory.import_processor.ts_bindings.links(),
             read=self._js_ts_read,
         )
-        self.js_ts_engine_index = parts
-        self.js_ts_engine_files = [folded.file for folded in parts.files]
+        # No more of the parts than the passes after read: the run's tables
+        # hold the rest, and a large repository's parts take a gigabyte.
+        self.js_ts_engine_files = [
+            JsTsEngineRead(
+                folded.file.path, folded.file.digest, folded.module_qn, folded.language
+            )
+            for folded in parts.files
+        ]
+        self._js_ts_engine_rows = parts.rows
         js_ts_hand_back.hand_back(
             parts,
             frozenset(reparsed),
@@ -4461,19 +4469,25 @@ class GraphUpdater:
         walk hashed (`hashes`): edited in between, its rules are not those of
         the state the run records, and no rule of change detection names the
         JS/TS files a manifest or tsconfig governs, so the next run reads them
-        all again and resolves them by what is on disk then. A file the walk
-        did not hash, or one it could not read and the engine could not
-        either, is no difference."""
+        all again and resolves them by what is on disk then. One the engine
+        could not read is marked itself, as `_retry_unread_js_configs` marks
+        those Python's rules could not. A file the walk did not hash, or one
+        it could not read and the engine could not either, is no
+        difference."""
         changed = js_ts_engine.resolution_reads_changed(parts.resolution_reads, hashes)
         if not changed:
             return
         logger.warning(
             ls.JS_TS_RESOLUTION_READ_CHANGED, count=len(changed), path=changed[0]
         )
-        # One the run could not read is marked already: the next sync reads it
-        # again and re-parses every file it governs, as after an edit.
+        # The next sync reads a marked one again and re-parses every file it
+        # governs, as after an edit. The run marked those it could not read.
+        unread = {path for path, digest in parts.resolution_reads if digest is None}
+        self._mark_unreadable_for_retry([path for path in changed if path in unread])
         if any(
-            (hashes or {}).get(path) != cs.HASH_CACHE_UNREADABLE for path in changed
+            (hashes or {}).get(path) != cs.HASH_CACHE_UNREADABLE
+            for path in changed
+            if path not in unread
         ):
             self._mark_unreadable_for_retry(
                 sorted(key for path, key in files if js_ts_engine.is_js_ts_path(path))
@@ -4661,8 +4675,8 @@ class GraphUpdater:
         in the run's lists at the files' places. The files stay due until
         their rows are written: a run stopped in between writes them on its
         way out (`_write_js_ts_rows_on_the_way_out`)."""
-        parts = self.js_ts_engine_index
-        if parts is None or not self._js_ts_rows_files:
+        rows = self._js_ts_engine_rows
+        if self.js_ts_engine_files is None or not self._js_ts_rows_files:
             return
         dp = self.factory.definition_processor
         props: dict[str, GoFileProps] = {}
@@ -4675,15 +4689,16 @@ class GraphUpdater:
                 },
                 module=dp.module_file_props(path, language),
             )
-        js_ts_engine.write_definition_rows(parts.rows, props, self._sink)
+        js_ts_engine.write_definition_rows(rows, props, self._sink)
         self._js_ts_rows_files = []
-        dp.pending_constant_types.extend(js_ts_engine.constant_types(parts.rows))
+        self._js_ts_engine_rows = ()
+        dp.pending_constant_types.extend(js_ts_engine.constant_types(rows))
         self._js_ts_facts = {
-            rows.path: go_engine.GoDefinitionFacts(
-                rows.path, rows.pending, go_engine.GoPendingFacts([], [], [], [])
+            file.path: go_engine.GoDefinitionFacts(
+                file.path, file.pending, go_engine.GoPendingFacts([], [], [], [])
             )
-            for rows in parts.rows
-            if rows.pending is not None
+            for file in rows
+            if file.pending is not None
         }
 
     def _write_js_ts_rows_on_the_way_out(self) -> None:
@@ -5514,7 +5529,7 @@ class GraphUpdater:
         self._js_ts_engine_walk = None
         self._js_ts_walk_hashes = None
         self.js_ts_engine_files = None
-        self.js_ts_engine_index = None
+        self._js_ts_engine_rows = ()
         self._js_resolution_rules_refreshed = False
         self._pending_js_config_hashes = None
         self._go_engine_index = None
@@ -14580,7 +14595,7 @@ class GraphUpdater:
             overloads=dict(dp.folded_overloads),
         )
         # The engine's hand-back filled them for every module it folded.
-        if self._is_full_build or self.js_ts_engine_index is not None:
+        if self._is_full_build or self.js_ts_engine_files is not None:
             return tables
         for module_qn, path in dp.module_qn_to_file_path.items():
             language = self._imports_language(path)
@@ -15721,16 +15736,15 @@ class GraphUpdater:
         before = None if self._is_full_build else self._js_ts_flows
         if walked:
             self._js_ts_flows = None
-        parts = self.js_ts_engine_index
-        if held is None or parts is None:
+        if held is None or self.js_ts_engine_files is None:
             return False
         imports = self.factory.import_processor
         io = self._io_group_on()
-        asked = [folded for folded in parts.files if folded.file.path in walked]
+        asked = [read for read in self.js_ts_engine_files if read.path in walked]
         try:
             found = js_ts_engine.js_ts_file_edges(
                 held,
-                [folded.module_qn for folded in asked],
+                [read.module_qn for read in asked],
                 imports.ts_bindings.calls(),
                 self._string_calls(),
                 before,
@@ -15744,15 +15758,15 @@ class GraphUpdater:
         if io:
             self._walk_io_on_the_engine(
                 EngineIoFile(
-                    key=folded.file.path,
-                    path=walked[folded.file.path],
-                    language=folded.language,
-                    module_qn=folded.module_qn,
+                    key=read.path,
+                    path=walked[read.path],
+                    language=read.language,
+                    module_qn=read.module_qn,
                     callers=edges.callers,
                     digest=edges.digest,
                 )
-                for folded in asked
-                if (edges := found.files.get(folded.module_qn)) is not None
+                for read in asked
+                if (edges := found.files.get(read.module_qn)) is not None
             )
         return True
 

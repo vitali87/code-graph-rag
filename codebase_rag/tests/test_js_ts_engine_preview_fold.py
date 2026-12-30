@@ -165,7 +165,7 @@ class _Fold:
 
 
 def _assert_dropped(updater: GraphUpdater, fold: _Fold, logged: list[str]) -> None:
-    assert updater.js_ts_engine_index is None
+    assert updater.js_ts_engine_files is None
     assert updater.js_ts_engine_files is None
     assert ls.JS_TS_ENGINE_FOLD_MISSING in logged
     # Found before a file was read ahead: the fold is never asked.
@@ -216,7 +216,7 @@ def test_a_reingest_without_the_fold_writes_the_graph_python_writes(
     store = _Store()
     updater = _updater(repo, tmp_path / "preview", SELECTION, store)
     updater.run(force=True)
-    assert updater.js_ts_engine_index is not None
+    assert updater.js_ts_engine_files is not None
     (repo / "a.js").write_text(_EDITED, encoding=cs.ENCODING_UTF8)
     python_run.reingest([repo / "a.js"])
     fold = _Fold(monkeypatch)

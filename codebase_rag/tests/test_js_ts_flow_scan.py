@@ -88,6 +88,8 @@ _SOURCES = {
         "module.exports = (cb) => cb(); wrap((cb) => cb()); (function () {})();\n"
     ),
     "whole.js": "module.exports = function whole(cb) { cb(); };\n",
+    # The parser takes the field for one whose name is missing.
+    "unnamed.js": "class C {\n   = function given(cb) { cb(); };\n}\n",
     "default.ts": "export default (cb) => { cb(); };\n",
     "forwards.ts": (
         "function wrap(ctx: number, cb: any) {\n"

@@ -468,6 +468,7 @@ class FunctionRegistryTrieProtocol(Protocol):
     def keys(self) -> KeysView[QualifiedName]: ...
     def items(self) -> ItemsView[QualifiedName, NodeType]: ...
     def find_with_prefix(self, prefix: str) -> list[tuple[QualifiedName, NodeType]]: ...
+    def names_under(self, prefix: str) -> list[QualifiedName]: ...
     def has_prefix(self, prefix: str) -> bool: ...
 
     def find_with_prefix_and_suffix(
@@ -1261,7 +1262,8 @@ class JsTsDefinitionFile(NamedTuple):
     """What the Rust engine reads of a JS/TS file: its path from the root,
     the md5 of the bytes it read, as lowercase hex, its node rows in pass
     2's order, the Module's first, each as `GoDefinitionRow` holds a Go
-    node's, the module extras' tables, each class's parents, and its import
+    node's (of a fold not asked for its index none, as a run writes
+    `JsTsIndexParts.rows`), the module extras' tables, each class's parents, and its import
     tables when the read was given the import processor to resolve them."""
 
     path: str
@@ -1313,6 +1315,18 @@ class JsTsFoldedFile(NamedTuple):
     reread: bool
     prototypes: Sequence[JsTsPrototypeParent]
     registered: int
+    language: SupportedLanguage
+
+
+class JsTsEngineRead(NamedTuple):
+    """A JS/TS file the Rust engine's fold holds, as the passes after stage 6
+    ask for it: its path from the root, the md5 of the bytes read, as
+    lowercase hex, its module and its language. The rest of what the fold
+    handed over (`JsTsFoldedFile`) is in the run's tables by then."""
+
+    path: str
+    digest: str
+    module_qn: str
     language: SupportedLanguage
 
 

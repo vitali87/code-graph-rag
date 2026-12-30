@@ -34,7 +34,7 @@ import json
 import os
 import random
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -56,7 +56,12 @@ from codebase_rag.tests.js_ts_resolution_corpus import Workspace, workspace
 from codebase_rag.tests.recorded_answers import JS_TS_ANSWERS
 from codebase_rag.tests.test_js_ts_engine_definition_props import Read, _assert_same
 from codebase_rag.tests.test_symlink_policy import _make_undecodable
-from codebase_rag.types_defs import JsonValue, JsProjectIndex, JsTsResolved
+from codebase_rag.types_defs import (
+    JsonValue,
+    JsProjectIndex,
+    JsTsIndexParts,
+    JsTsResolved,
+)
 from evals.cgr_graph import _StatefulIngestor
 
 _PROJECT = "demo"
@@ -736,11 +741,26 @@ class TestAManifestEditedBeforeTheReadIsReadAgain:
             read_ahead(updater, *args)
 
         monkeypatch.setattr(GraphUpdater, "_read_js_ts_ahead", editing)
+        read: list[JsTsIndexParts] = []
+        check = GraphUpdater._check_js_ts_resolution_reads
+
+        def checking(
+            updater: GraphUpdater,
+            parts: JsTsIndexParts,
+            files: Sequence[tuple[Path, str]],
+            hashes: dict[str, str] | None,
+        ) -> None:
+            read.append(parts)
+            check(updater, parts, files, hashes)
+
+        monkeypatch.setattr(GraphUpdater, "_check_js_ts_resolution_reads", checking)
         state = tmp_path / "state"
         updater = _index(repo, state)
-        assert updater.js_ts_engine_index is not None
-        reads = dict(updater.js_ts_engine_index.resolution_reads)
-        assert {"tsconfig.json", "package.json"} <= reads.keys()
+        assert updater.js_ts_engine_files is not None
+        assert read
+        for parts in read:
+            reads = dict(parts.resolution_reads)
+            assert {"tsconfig.json", "package.json"} <= reads.keys()
         return _hashes(state)
 
     @pytest.mark.parametrize("edit", ["tsconfig.json", "package.json"])

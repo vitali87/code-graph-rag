@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::files::{Files, Read};
-use super::paths::{from_root, holds_surrogate, lexical, normpath, CURRENT, PARENT, SLASH};
+use super::paths::{below, from_root, holds_surrogate, lexical, normpath, CURRENT, PARENT, SLASH};
 use super::tsconfig::{
     self, own_options, DeclaredPaths, TSCONFIG_EXTENSION, TSCONFIG_FILENAMES, TS_EXTENDS_KEY,
 };
@@ -393,10 +393,9 @@ impl<'f> Reader<'f> {
     /// nothing out of the root, or for the root, which has no file name.
     fn written(&self, entry: &str, cfg: &Path) -> Vec<PathBuf> {
         let root = self.files.root();
-        let written = lexical(&cfg.parent().unwrap_or(root).join(entry));
-        if written == root || !written.starts_with(root) {
+        let Some(written) = below(&cfg.parent().unwrap_or(root).join(entry), root) else {
             return Vec::new();
-        }
+        };
         let Some(name) = written.file_name() else {
             return Vec::new();
         };
@@ -753,7 +752,10 @@ impl<'f> Reader<'f> {
             self.resolve(&cfg);
             let data = self.load(&cfg, &cfg);
             for referenced in data.map_or_else(Vec::new, |data| references(&data, &cfg)) {
-                if self.probe(&referenced).found && referenced.starts_with(self.files.root()) {
+                let Some(referenced) = below(&referenced, self.files.root()) else {
+                    continue;
+                };
+                if self.probe(&referenced).found {
                     pending.push(referenced);
                 }
             }

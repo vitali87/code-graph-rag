@@ -235,10 +235,9 @@ def _hand_back_definitions(
     type, in place of what the files' places and the read-back registered,
     where any of them is named otherwise."""
     registry = into.registry
+    # A class named `__Base` is one of them too (`names_under`).
     under_unread = {
-        qn
-        for module_qn in unread
-        for qn, _label in registry.find_with_prefix(module_qn)
+        qn for module_qn in unread for qn in registry.names_under(module_qn)
     }
     owned = {
         qn: label
