@@ -1,0 +1,29 @@
+> tools/call importers {"module_qualified_name": "attrs.src.attrs.setters"}
+isError: false
+--- text
+[
+  {
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py",
+    "line": 27,
+    "col": 0,
+    "col_char": 0,
+    "end_line": 27,
+    "end_col": 66,
+    "end_col_char": 66,
+    "alias": "setters",
+    "imported_name": "setters"
+  },
+  {
+    "module": "attrs.tests.test_next_gen",
+    "path": "tests/test_next_gen.py",
+    "line": 484,
+    "col": 8,
+    "col_char": 8,
+    "end_line": 484,
+    "end_col": 38,
+    "end_col_char": 38,
+    "alias": "pipe",
+    "imported_name": "pipe"
+  }
+]

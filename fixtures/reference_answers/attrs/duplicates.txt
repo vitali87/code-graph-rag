@@ -1,0 +1,214 @@
+$ cgr -q duplicates --project attrs
+status: 0
+--- stdout
+                                                                 Duplicate Code Groups (attrs)                                                                  
+┏━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Group ┃ Kind    ┃ Similarity ┃ Member                                                                           ┃ Location                           ┃ Exact ┃
+┡━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ 1     │ exact   │       100% │ tests.test_cmp.TestDundersUnnamedClass.test_eq                                   │ tests/test_cmp.py:316-322          │       │
+│       │         │            │ tests.test_cmp.TestDundersPartialOrdering.test_eq                                │ tests/test_cmp.py:384-390          │       │
+│       │         │            │ tests.test_cmp.TestDundersPartialOrdering.test_lt                                │ tests/test_cmp.py:403-409          │       │
+│       │         │            │ tests.test_cmp.TestDundersFullOrdering.test_eq                                   │ tests/test_cmp.py:456-462          │       │
+│       │         │            │ tests.test_cmp.TestDundersFullOrdering.test_lt                                   │ tests/test_cmp.py:475-481          │       │
+│       │         │            │ tests.test_cmp.TestDundersFullOrdering.test_le                                   │ tests/test_cmp.py:483-489          │       │
+│       │         │            │ tests.test_cmp.TestDundersFullOrdering.test_gt                                   │ tests/test_cmp.py:491-497          │       │
+│       │         │            │ tests.test_cmp.TestDundersFullOrdering.test_ge                                   │ tests/test_cmp.py:499-505          │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 2     │ exact   │       100% │ tests.test_next_gen.TestImports.test_converters                                  │ tests/test_next_gen.py:456-462     │       │
+│       │         │            │ tests.test_next_gen.TestImports.test_exceptions                                  │ tests/test_next_gen.py:464-470     │       │
+│       │         │            │ tests.test_next_gen.TestImports.test_filters                                     │ tests/test_next_gen.py:472-478     │       │
+│       │         │            │ tests.test_next_gen.TestImports.test_setters                                     │ tests/test_next_gen.py:480-486     │       │
+│       │         │            │ tests.test_next_gen.TestImports.test_validators                                  │ tests/test_next_gen.py:488-494     │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 3     │ exact   │       100% │ tests.test_filters.TestInclude.test_allow                                        │ tests/test_filters.py:55-60        │       │
+│       │         │            │ tests.test_filters.TestInclude.test_drop_class                                   │ tests/test_filters.py:75-80        │       │
+│       │         │            │ tests.test_filters.TestExclude.test_allow                                        │ tests/test_filters.py:101-106      │       │
+│       │         │            │ tests.test_filters.TestExclude.test_drop_class                                   │ tests/test_filters.py:121-126      │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 4     │ exact   │       100% │ tests.test_validators.TestInstanceOf.test_success                                │ tests/test_validators.py:112-117   │       │
+│       │         │            │ tests.test_validators.TestInstanceOf.test_subclass                               │ tests/test_validators.py:119-125   │       │
+│       │         │            │ tests.test_validators.TestOptional.test_success                                  │ tests/test_validators.py:322-327   │       │
+│       │         │            │ tests.test_validators.TestOptional.test_success_with_none                        │ tests/test_validators.py:329-334   │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 5     │ exact   │       100% │ tests.test_dunders.TestEqOrder.test_lt_unordable                                 │ tests/test_dunders.py:213-217      │       │
+│       │         │            │ tests.test_dunders.TestEqOrder.test_le_unordable                                 │ tests/test_dunders.py:250-254      │       │
+│       │         │            │ tests.test_dunders.TestEqOrder.test_gt_unordable                                 │ tests/test_dunders.py:283-287      │       │
+│       │         │            │ tests.test_dunders.TestEqOrder.test_ge_unordable                                 │ tests/test_dunders.py:320-324      │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 6     │ exact   │       100% │ tests.test_validators.TestLtLeGeGt.test_retrieve_bound                           │ tests/test_validators.py:808-818   │       │
+│       │         │            │ tests.test_validators.TestMaxLen.test_retrieve_max_len                           │ tests/test_validators.py:881-890   │       │
+│       │         │            │ tests.test_validators.TestMinLen.test_retrieve_min_len                           │ tests/test_validators.py:954-963   │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 7     │ exact   │       100% │ tests.test_validators.TestLtLeGeGt.test_check_invalid                            │ tests/test_validators.py:849-857   │       │
+│       │         │            │ tests.test_validators.TestMaxLen.test_check_invalid                              │ tests/test_validators.py:922-932   │       │
+│       │         │            │ tests.test_validators.TestMinLen.test_check_invalid                              │ tests/test_validators.py:993-1003  │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 8     │ exact   │       100% │ tests.test_validators.TestLtLeGeGt.test_check_valid                              │ tests/test_validators.py:831-838   │       │
+│       │         │            │ tests.test_validators.TestMaxLen.test_check_valid                                │ tests/test_validators.py:903-913   │       │
+│       │         │            │ tests.test_validators.TestMinLen.test_check_valid                                │ tests/test_validators.py:974-984   │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 9     │ exact   │       100% │ tests.test_cmp.TestDundersPartialOrdering.test_le                                │ tests/test_cmp.py:411-419          │       │
+│       │         │            │ tests.test_cmp.TestDundersPartialOrdering.test_gt                                │ tests/test_cmp.py:421-429          │       │
+│       │         │            │ tests.test_cmp.TestDundersPartialOrdering.test_ge                                │ tests/test_cmp.py:431-439          │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 10    │ exact   │       100% │ tests.test_cmp.TestDundersUnnamedClass.test_ne                                   │ tests/test_cmp.py:324-333          │       │
+│       │         │            │ tests.test_cmp.TestDundersPartialOrdering.test_ne                                │ tests/test_cmp.py:392-401          │       │
+│       │         │            │ tests.test_cmp.TestDundersFullOrdering.test_ne                                   │ tests/test_cmp.py:464-473          │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 11    │ exact   │       100% │ tests.test_cmp.TestDundersUnnamedClass.test_class                                │ tests/test_cmp.py:309-314          │       │
+│       │         │            │ tests.test_cmp.TestDundersPartialOrdering.test_class                             │ tests/test_cmp.py:377-382          │       │
+│       │         │            │ tests.test_cmp.TestDundersFullOrdering.test_class                                │ tests/test_cmp.py:449-454          │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 12    │ exact   │       100% │ tests.test_hooks.TestTransformHook.test_hook_reorder_fields.hook                 │ tests/test_hooks.py:129-130        │       │
+│       │         │            │ tests.test_hooks.TestTransformHook.test_hook_reorder_fields_before_order_check.h │ tests/test_hooks.py:146-147        │       │
+│       │         │            │ ook                                                                              │                                    │       │
+│       │         │            │ tests.test_hooks.TestTransformHook.test_hook_conflicting_defaults_after_reorder. │ tests/test_hooks.py:164-165        │       │
+│       │         │            │ hook                                                                             │                                    │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 13    │ exact   │       100% │ src.attr._make._ClassBuilder.add_repr._attach_repr                               │ src/attr/_make.py:980-981          │       │
+│       │         │            │ src.attr._make._ClassBuilder.add_hash.attach_hash                                │ src/attr/_make.py:1051-1052        │       │
+│       │         │            │ src.attr._make._ClassBuilder.add_eq._attach_eq                                   │ src/attr/_make.py:1126-1127        │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 14    │ exact   │       100% │ tests.test_funcs.TestAsDict.test_type_error_with_retain_type                     │ tests/test_funcs.py:257-280        │       │
+│       │         │            │ tests.test_funcs.TestAsTuple.test_type_error_with_retain_type                    │ tests/test_funcs.py:461-484        │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 15    │ exact   │       100% │ tests.test_functional.TestFunctional.test_no_setattr_if_validate_without_validat │ tests/test_functional.py:649-671   │       │
+│       │         │            │ ors                                                                              │                                    │       │
+│       │         │            │ tests.test_functional.TestFunctional.test_no_setattr_if_convert_without_converte │ tests/test_functional.py:673-692   │       │
+│       │         │            │ rs                                                                               │                                    │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 16    │ exact   │       100% │ src.attr._make._ClassBuilder.add_init                                            │ src/attr/_make.py:1058-1081        │       │
+│       │         │            │ src.attr._make._ClassBuilder.add_attrs_init                                      │ src/attr/_make.py:1096-1119        │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 17    │ exact   │       100% │ tests.test_make.TestAutoDetect.test_detect_auto_repr                             │ tests/test_make.py:2328-2340       │       │
+│       │         │            │ tests.test_make.TestAutoDetect.test_detect_auto_hash                             │ tests/test_make.py:2361-2373       │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 18    │ exact   │       100% │ tests.test_validators.TestInstanceOf.test_fail                                   │ tests/test_validators.py:127-140   │       │
+│       │         │            │ tests.test_validators.TestOptional.test_fail                                     │ tests/test_validators.py:336-349   │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 19    │ exact   │       100% │ tests.test_make.TestDetermineAttrsEqOrder.test_mix                               │ tests/test_make.py:2157-2166       │       │
+│       │         │            │ tests.test_make.TestDetermineAttribEqOrder.test_mix                              │ tests/test_make.py:2224-2233       │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 20    │ exact   │       100% │ tests.typing_example.accessing_from_attr                                         │ tests/typing_example.py:452-462    │       │
+│       │         │            │ tests.typing_example.accessing_from_attrs                                        │ tests/typing_example.py:465-475    │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 21    │ exact   │       100% │ src.attr._make.and_                                                              │ src/attr/_make.py:3043-3063        │       │
+│       │         │            │ src.attr.validators.or_                                                          │ src/attr/validators.py:687-710     │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 22    │ exact   │       100% │ tests.test_make.TestFields.test_instance                                         │ tests/test_make.py:1265-1272       │       │
+│       │         │            │ tests.test_make.TestFieldsDict.test_instance                                     │ tests/test_make.py:1341-1348       │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 23    │ exact   │       100% │ tests.test_make.TestFields.test_handler_non_attrs_class                          │ tests/test_make.py:1274-1283       │       │
+│       │         │            │ tests.test_make.TestFieldsDict.test_handler_non_attrs_class                      │ tests/test_make.py:1350-1359       │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 24    │ exact   │       100% │ tests.test_validators.TestAnd.test_fail                                          │ tests/test_validators.py:281-288   │       │
+│       │         │            │ tests.test_validators.TestOr.test_fail                                           │ tests/test_validators.py:1296-1303 │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 25    │ exact   │       100% │ tests.test_hooks.TestTransformHook.test_hook_applied.hook                        │ tests/test_hooks.py:24-27          │       │
+│       │         │            │ tests.test_hooks.TestTransformHook.test_hook_applied_auto_attrib.hook            │ tests/test_hooks.py:44-47          │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 26    │ exact   │       100% │ tests.test_dunders.TestEqOrder.test_unequal_same_class                           │ tests/test_dunders.py:155-160      │       │
+│       │         │            │ tests.test_dunders.TestEqOrder.test_unequal_same_class_callable                  │ tests/test_dunders.py:163-168      │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 27    │ exact   │       100% │ tests.test_validators.TestNot_.test_composable_with_in_pass                      │ tests/test_validators.py:1119-1127 │       │
+│       │         │            │ tests.test_validators.TestNot_.test_composable_with_matches_re_pass              │ tests/test_validators.py:1151-1159 │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 28    │ exact   │       100% │ src.attr.validators._InstanceOfValidator.__call__                                │ src/attr/validators.py:94-105      │       │
+│       │         │            │ src.attr.validators._SubclassOfValidator.__call__                                │ src/attr/validators.py:560-571     │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 29    │ exact   │       100% │ tests.test_funcs.TestAsDict.test_type_error_with_retain_type.Coordinates.__init_ │ tests/test_funcs.py:268-271        │       │
+│       │         │            │ _                                                                                │                                    │       │
+│       │         │            │ tests.test_funcs.TestAsTuple.test_type_error_with_retain_type.Coordinates.__init │ tests/test_funcs.py:472-475        │       │
+│       │         │            │ __                                                                               │                                    │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 30    │ exact   │       100% │ src.attr._make._ClassBuilder.add_init._attach_init                               │ src/attr/_make.py:1074-1077        │       │
+│       │         │            │ src.attr._make._ClassBuilder.add_attrs_init._attach_attrs_init                   │ src/attr/_make.py:1112-1115        │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 31    │ exact   │       100% │ tests.test_make.TestDetermineAttrsEqOrder.test_order_without_eq                  │ tests/test_make.py:2147-2154       │       │
+│       │         │            │ tests.test_make.TestDetermineAttribEqOrder.test_order_without_eq                 │ tests/test_make.py:2214-2221       │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 32    │ exact   │       100% │ tests.test_annotations.TestAnnotations.test_pipe_nullary                         │ tests/test_annotations.py:326-334  │       │
+│       │         │            │ tests.test_annotations.TestAnnotations.test_optional_nullary                     │ tests/test_annotations.py:381-389  │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 33    │ exact   │       100% │ tests.test_validators.TestAnd.test_success                                       │ tests/test_validators.py:273-279   │       │
+│       │         │            │ tests.test_validators.TestOr.test_success                                        │ tests/test_validators.py:1288-1294 │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 34    │ exact   │       100% │ tests.test_validators.TestInstanceOf.test_repr                                   │ tests/test_validators.py:142-147   │       │
+│       │         │            │ tests.test_validators.TestSubclassOf.test_repr                                   │ tests/test_validators.py:1047-1052 │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 35    │ exact   │       100% │ tests.test_validators.TestSubclassOf.test_success                                │ tests/test_validators.py:1017-1022 │       │
+│       │         │            │ tests.test_validators.TestSubclassOf.test_subclass                               │ tests/test_validators.py:1024-1030 │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 36    │ exact   │       100% │ src.attr._cmp._is_comparable_to                                                  │ src/attr/_cmp.py:149-153           │       │
+│       │         │            │ src.attr._make.Factory.__getstate__                                              │ src/attr/_make.py:2769-2773        │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 37    │ exact   │       100% │ tests.test_dunders.TestNothing.test_copy                                         │ tests/test_dunders.py:946-951      │       │
+│       │         │            │ tests.test_dunders.TestNothing.test_deepcopy                                     │ tests/test_dunders.py:953-958      │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 38    │ exact   │       100% │ tests.test_init_subclass.test_init_subclass_vanilla.Base.__init_subclass__       │ tests/test_init_subclass.py:18-20  │       │
+│       │         │            │ tests.test_init_subclass.test_init_subclass_attrs.Base.__init_subclass__         │ tests/test_init_subclass.py:35-37  │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 39    │ exact   │       100% │ tests.test_annotations.TestAnnotations.test_pipe_non_introspectable              │ tests/test_annotations.py:319-324  │       │
+│       │         │            │ tests.test_annotations.TestAnnotations.test_optional_non_introspectable          │ tests/test_annotations.py:373-379  │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 40    │ exact   │       100% │ tests.test_validators.TestMaxLen.test_repr                                       │ tests/test_validators.py:934-938   │       │
+│       │         │            │ tests.test_validators.TestMinLen.test_repr                                       │ tests/test_validators.py:1005-1009 │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 41    │ similar │    80-100% │ tests.test_validators.TestDeepIterable.test_repr_member_and_iterable             │ tests/test_validators.py:587-601   │ 1     │
+│       │         │            │ tests.test_validators.TestDeepIterable.test_repr_sequence_member_and_iterable    │ tests/test_validators.py:603-622   │       │
+│       │         │            │ tests.test_validators.TestDeepIterable.test_repr_member_only                     │ tests/test_validators.py:557-568   │       │
+│       │         │            │ tests.test_validators.TestDeepMapping.test_repr                                  │ tests/test_validators.py:709-722   │ 1     │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 42    │ similar │    80-100% │ tests.test_funcs.TestAssoc.test_empty                                            │ tests/test_funcs.py:553-566        │ 1     │
+│       │         │            │ tests.test_funcs.TestAssoc.test_no_changes                                       │ tests/test_funcs.py:569-577        │ 2     │
+│       │         │            │ tests.test_funcs.TestEvolve.test_empty                                           │ tests/test_funcs.py:627-640        │ 1     │
+│       │         │            │ tests.test_funcs.TestEvolve.test_no_changes                                      │ tests/test_funcs.py:643-651        │ 2     │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 43    │ similar │    80-100% │ tests.test_slots.test_implicitly_weakrefable                                     │ tests/test_slots.py:506-518        │ 1     │
+│       │         │            │ tests.test_slots.tests_weakref_does_not_add_when_inheriting_with_weakref         │ tests/test_slots.py:548-565        │       │
+│       │         │            │ tests.test_slots.test_weakrefable                                                │ tests/test_slots.py:521-533        │ 1     │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 44    │ similar │        86% │ tests.test_validators.TestNot_.test_fails_because_success                        │ tests/test_validators.py:1094-1117 │       │
+│       │         │            │ tests.test_validators.TestNot_.test_composable_with_matches_re_fail              │ tests/test_validators.py:1161-1181 │       │
+│       │         │            │ tests.test_validators.TestNot_.test_composable_with_instance_of_fail             │ tests/test_validators.py:1193-1213 │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 45    │ similar │    80-100% │ tests.test_validators.TestDeepMapping.test_success                               │ tests/test_validators.py:636-644   │       │
+│       │         │            │ tests.test_validators.TestDeepMapping.test_fail_invalid_key                      │ tests/test_validators.py:687-696   │ 1     │
+│       │         │            │ tests.test_validators.TestDeepMapping.test_fail_invalid_member                   │ tests/test_validators.py:698-707   │ 1     │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 46    │ similar │        80% │ tests.test_slots.test_inheritance_from_nonslots                                  │ tests/test_slots.py:129-169        │       │
+│       │         │            │ tests.test_slots.test_inheritance_from_slots                                     │ tests/test_slots.py:228-268        │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 47    │ similar │        83% │ tests.test_make.TestTransformAttrs.test_multiple_inheritance_old                 │ tests/test_make.py:320-355         │       │
+│       │         │            │ tests.test_make.TestTransformAttrs.test_multiple_inheritance_proper_mro          │ tests/test_make.py:372-407         │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 48    │ similar │        89% │ tests.test_slots.test_slots_sub_class_with_independent_cached_properties_both_wo │ tests/test_slots.py:925-945        │       │
+│       │         │            │ rk                                                                               │                                    │       │
+│       │         │            │ tests.test_slots.test_slots_sub_class_avoids_duplicated_slots                    │ tests/test_slots.py:1001-1021      │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 49    │ similar │        80% │ tests.test_annotations.TestAnnotations.test_inheritance                          │ tests/test_annotations.py:654-671  │       │
+│       │         │            │ tests.test_annotations.TestAnnotations.test_resolve_twice                        │ tests/test_annotations.py:673-689  │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 50    │ similar │        80% │ tests.test_validators.TestDeepIterable.test_success_member_and_iterable          │ tests/test_validators.py:488-495   │       │
+│       │         │            │ tests.test_validators.TestDeepIterable.test_fail_invalid_iterable                │ tests/test_validators.py:535-544   │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 51    │ similar │        80% │ tests.test_validators.TestDeepIterable.test_fail_invalid_member                  │ tests/test_validators.py:526-533   │       │
+│       │         │            │ tests.test_validators.TestDeepIterable.test_fail_invalid_member_and_iterable     │ tests/test_validators.py:546-555   │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 52    │ similar │       100% │ tests.test_cmp.TestEqOrder.test_lt_same_type                                     │ tests/test_cmp.py:115-120          │       │
+│       │         │            │ tests.test_cmp.TestEqOrder.test_not_ge_same_type                                 │ tests/test_cmp.py:276-282          │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 53    │ similar │       100% │ tests.test_cmp.TestEqOrder.test_not_le_same_type                                 │ tests/test_cmp.py:175-181          │       │
+│       │         │            │ tests.test_cmp.TestEqOrder.test_gt_same_type                                     │ tests/test_cmp.py:216-221          │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 54    │ similar │       100% │ tests.test_cmp.TestEqOrder.test_not_lt_same_type                                 │ tests/test_cmp.py:125-130          │       │
+│       │         │            │ tests.test_cmp.TestEqOrder.test_ge_same_type                                     │ tests/test_cmp.py:265-271          │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 55    │ similar │       100% │ tests.test_cmp.TestEqOrder.test_le_same_type                                     │ tests/test_cmp.py:164-170          │       │
+│       │         │            │ tests.test_cmp.TestEqOrder.test_not_gt_same_type                                 │ tests/test_cmp.py:226-231          │       │
+├───────┼─────────┼────────────┼──────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┼───────┤
+│ 56    │ similar │       100% │ src.attr._make.Factory.__init__                                                  │ src/attr/_make.py:2765-2767        │       │
+│       │         │            │ tests.test_slots.test_nonslots_these.SimpleOrdinaryClass.__init__                │ tests/test_slots.py:180-183        │       │
+└───────┴─────────┴────────────┴──────────────────────────────────────────────────────────────────────────────────┴────────────────────────────────────┴───────┘
+56 duplicate group(s) covering 142 function(s).
+--- stderr

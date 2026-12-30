@@ -1,0 +1,39 @@
+> tools/call callees {"qualified_name": "attrs.src.attr._make._ClassBuilder.__init__"}
+isError: false
+--- text
+[
+  {
+    "label": "Method",
+    "qualified_name": "attrs.src.attr._make._ClassBuilder._make_getstate_setstate",
+    "path": "src/attr/_make.py",
+    "callee_path": "src/attr/_make.py",
+    "line": 740,
+    "col": 21,
+    "col_char": 21,
+    "end_line": 740,
+    "end_col": 46,
+    "end_col_char": 46,
+    "arg_count": 0,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "attrs.src.attr._make._ClassBuilder.__init__"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "attrs.src.attr._make._transform_attrs",
+    "path": "src/attr/_make.py",
+    "callee_path": "src/attr/_make.py",
+    "line": 667,
+    "col": 38,
+    "col_char": 38,
+    "end_line": 674,
+    "end_col": 9,
+    "end_col_char": 9,
+    "arg_count": 6,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "attrs.src.attr._make._ClassBuilder.__init__"
+  }
+]

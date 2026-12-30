@@ -1,0 +1,195 @@
+$ cgr -q context attrs.src.attr._make.fields --budget 1500 --project attrs --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "target": "attrs.src.attr._make.fields",
+  "resolved": "attrs.src.attr._make.fields",
+  "resolved_by": "name",
+  "reason": null,
+  "budget_tokens": 1500,
+  "used_tokens": 1481,
+  "pieces": [
+    {
+      "qualified_name": "attrs.src.attr._make.fields",
+      "file": "src/attr/_make.py",
+      "span": [
+        1836,
+        1879
+      ],
+      "why_included": "target",
+      "source": "def fields(cls):\n    \"\"\"\n    Return the tuple of *attrs* attributes for a class.\n\n    The tuple also allows accessing the fields by their names (see below for\n    examples).\n\n    Args:\n        cls (type): Class to introspect.\n\n    Raises:\n        TypeError: If *cls* is not a class.\n\n        attrs.exceptions.NotAnAttrsClassError:\n            If *cls* is not an *attrs* class.\n\n    Returns:\n        tuple (with name accessors) of `attrs.Attribute`\n\n    .. versionchanged:: 16.2.0 Returned tuple allows accessing the fields\n       by name.\n    .. versionchanged:: 23.1.0 Add support for generic classes.\n    \"\"\"\n    generic_base = get_generic_base(cls)\n\n    if generic_base is None and not isinstance(cls, type):\n        msg = \"Passed object must be a class.\"\n        raise TypeError(msg)\n\n    attrs = getattr(cls, \"__attrs_attrs__\", None)\n\n    if attrs is None:\n        if generic_base is not None:\n            attrs = getattr(generic_base, \"__attrs_attrs__\", None)\n            if attrs is not None:\n                # Even though this is global state, stick it on here to speed\n                # it up. We rely on `cls` being cached for this to be\n                # efficient.\n                cls.__attrs_attrs__ = attrs\n                return attrs\n        msg = f\"{cls!r} is not an attrs-decorated class.\"\n        raise NotAnAttrsClassError(msg)\n\n    return attrs",
+      "tokens": 412
+    },
+    {
+      "qualified_name": "attrs.src.attr._compat.get_generic_base",
+      "file": "src/attr/_compat.py",
+      "span": [
+        90,
+        90
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "def get_generic_base(cl):",
+      "tokens": 71
+    },
+    {
+      "qualified_name": "attrs.src.attr._funcs.asdict",
+      "file": "src/attr/_funcs.py",
+      "span": [
+        63,
+        63
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "attrs = fields(inst.__class__)",
+      "tokens": 69
+    },
+    {
+      "qualified_name": "attrs.src.attr._funcs.assoc",
+      "file": "src/attr/_funcs.py",
+      "span": [
+        387,
+        387
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "attrs = fields(inst.__class__)",
+      "tokens": 69
+    },
+    {
+      "qualified_name": "attrs.src.attr._funcs.astuple",
+      "file": "src/attr/_funcs.py",
+      "span": [
+        249,
+        249
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "attrs = fields(inst.__class__)",
+      "tokens": 70
+    },
+    {
+      "qualified_name": "attrs.src.attr._funcs.resolve_types",
+      "file": "src/attr/_funcs.py",
+      "span": [
+        459,
+        459
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "for field in fields(cls) if attribs is None else attribs:",
+      "tokens": 78
+    },
+    {
+      "qualified_name": "attrs.src.attr._make.evolve",
+      "file": "src/attr/_make.py",
+      "span": [
+        609,
+        609
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "attrs = fields(cls)",
+      "tokens": 66
+    },
+    {
+      "qualified_name": "attrs.src.attr._make.validate",
+      "file": "src/attr/_make.py",
+      "span": [
+        1923,
+        1923
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "for a in fields(inst.__class__):",
+      "tokens": 70
+    },
+    {
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs",
+      "file": "tests/test_annotations.py",
+      "span": [
+        125,
+        125
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "assert int is attr.fields(C).a.type",
+      "tokens": 81
+    },
+    {
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs",
+      "file": "tests/test_annotations.py",
+      "span": [
+        127,
+        127
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "assert attr.Factory(list) == attr.fields(C).x.default",
+      "tokens": 85
+    },
+    {
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs",
+      "file": "tests/test_annotations.py",
+      "span": [
+        128,
+        128
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "assert typing.List[int] is attr.fields(C).x.type",
+      "tokens": 84
+    },
+    {
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs",
+      "file": "tests/test_annotations.py",
+      "span": [
+        130,
+        130
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "assert int is attr.fields(C).y.type",
+      "tokens": 81
+    },
+    {
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs",
+      "file": "tests/test_annotations.py",
+      "span": [
+        131,
+        131
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "assert 2 == attr.fields(C).y.default",
+      "tokens": 81
+    },
+    {
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs",
+      "file": "tests/test_annotations.py",
+      "span": [
+        133,
+        133
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "assert int is attr.fields(C).z.type",
+      "tokens": 81
+    },
+    {
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs",
+      "file": "tests/test_annotations.py",
+      "span": [
+        135,
+        135
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "assert typing.Any == attr.fields(C).foo.type",
+      "tokens": 83
+    }
+  ],
+  "omitted": [
+    "attrs.tests.test_annotations.TestAnnotations.test_basic_annotations (direct caller: the call line)",
+    "attrs.tests.test_annotations.TestAnnotations.test_basic_annotations (direct caller: the call line)",
+    "attrs.tests.test_annotations.TestAnnotations.test_basic_annotations (direct caller: the call line)",
+    "attrs.tests.test_annotations.TestAnnotations.test_basic_resolve (direct caller: the call line)",
+    "attrs.tests.test_annotations.TestAnnotations.test_basic_resolve (direct caller: the call line)",
+    "attrs.tests.test_annotations.TestAnnotations.test_basic_resolve (direct caller: the call line)",
+    "attrs.tests.test_annotations.TestAnnotations.test_extra_resolve (direct caller: the call line)",
+    "attrs.tests.test_annotations.TestAnnotations.test_extra_resolve (direct caller: the call line)",
+    "attrs.tests.test_annotations.TestAnnotations.test_forward_reference (direct caller: the call line)",
+    "attrs.tests.test_annotations.TestAnnotations.test_forward_reference (direct caller: the call line)"
+  ],
+  "omitted_count": 433,
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
+}
+--- stderr

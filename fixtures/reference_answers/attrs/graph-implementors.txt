@@ -1,0 +1,18 @@
+$ cgr -q graph implementors attrs.src.attr.exceptions.FrozenError --project attrs
+status: 0
+--- stdout
+[
+  {
+    "label": "Class",
+    "path": "src/attr/exceptions.py",
+    "qualified_name": "attrs.src.attr.exceptions.FrozenAttributeError",
+    "relationship": "INHERITS"
+  },
+  {
+    "label": "Class",
+    "path": "src/attr/exceptions.py",
+    "qualified_name": "attrs.src.attr.exceptions.FrozenInstanceError",
+    "relationship": "INHERITS"
+  }
+]
+--- stderr

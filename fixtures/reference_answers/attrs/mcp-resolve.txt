@@ -1,0 +1,19 @@
+> tools/call resolve {"target": "validate"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "attrs.src.attr._make.validate",
+    "path": "src/attr/_make.py",
+    "start_line": 1911,
+    "end_line": 1926
+  },
+  {
+    "label": "Function",
+    "qualified_name": "attrs.src.attr.setters.validate",
+    "path": "src/attr/setters.py",
+    "start_line": 38,
+    "end_line": 53
+  }
+]

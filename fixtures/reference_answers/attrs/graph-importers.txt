@@ -1,0 +1,56 @@
+$ cgr -q graph importers attrs.src.attr.setters --project attrs
+status: 0
+--- stdout
+[
+  {
+    "alias": "setters",
+    "col": 0,
+    "end_col": 66,
+    "end_line": 10,
+    "imported_name": "setters",
+    "line": 10,
+    "module": "attrs.src.attr",
+    "path": "src/attr/__init__.py"
+  },
+  {
+    "alias": "setters",
+    "col": 0,
+    "end_col": 39,
+    "end_line": 22,
+    "imported_name": "setters",
+    "line": 22,
+    "module": "attrs.src.attr._make",
+    "path": "src/attr/_make.py"
+  },
+  {
+    "alias": "setters",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 10,
+    "imported_name": "setters",
+    "line": 10,
+    "module": "attrs.src.attr._next_gen",
+    "path": "src/attr/_next_gen.py"
+  },
+  {
+    "alias": null,
+    "col": 0,
+    "end_col": 26,
+    "end_line": 3,
+    "imported_name": "*",
+    "line": 3,
+    "module": "attrs.src.attrs.setters",
+    "path": "src/attrs/setters.py"
+  },
+  {
+    "alias": "setters",
+    "col": 0,
+    "end_col": 24,
+    "end_line": 10,
+    "imported_name": "setters",
+    "line": 10,
+    "module": "attrs.tests.test_setattr",
+    "path": "tests/test_setattr.py"
+  }
+]
+--- stderr

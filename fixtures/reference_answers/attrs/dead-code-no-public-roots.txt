@@ -1,0 +1,11 @@
+$ cgr -q dead-code --no-public-roots --project attrs
+status: 0
+--- stdout
+                             Dead Code Candidates (attrs)                              
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┓
+┃ Kind   ┃ Qualified Name                             ┃ Path              ┃     Lines ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━┩
+│ Method │ attrs.src.attr._make._CountingAttr.default │ src/attr/_make.py │ 2722-2738 │
+└────────┴────────────────────────────────────────────┴───────────────────┴───────────┘
+1 candidate(s) for review.
+--- stderr

@@ -1,0 +1,13 @@
+> tools/call get_code_snippet {"qualified_name": "attrs.src.attr.validators._InstanceOfValidator.__call__"}
+isError: false
+--- text
+{
+  "qualified_name": "attrs.src.attr.validators._InstanceOfValidator.__call__",
+  "source_code": "    def __call__(self, inst, attr, value):\n        \"\"\"\n        We use a callable class to be able to change the ``__repr__``.\n        \"\"\"\n        if not isinstance(value, self.type):\n            msg = f\"'{attr.name}' must be {self.type!r} (got {value!r} that is a {value.__class__!r}).\"\n            raise TypeError(\n                msg,\n                attr,\n                self.type,\n                value,\n            )\n",
+  "file_path": "src/attr/validators.py",
+  "line_start": 94,
+  "line_end": 105,
+  "docstring": "We use a callable class to be able to change the ``__repr__``.",
+  "found": true,
+  "error_message": null
+}

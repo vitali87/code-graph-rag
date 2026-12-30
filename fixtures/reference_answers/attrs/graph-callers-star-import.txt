@@ -1,0 +1,111 @@
+$ cgr -q graph callers attrs.src.attr.setters.pipe --project attrs
+status: 0
+--- stdout
+[
+  {
+    "arg_count": 2,
+    "callee_path": "src/attr/setters.py",
+    "col": 30,
+    "depth": 1,
+    "end_col": 69,
+    "end_line": 58,
+    "kwarg_names": [],
+    "label": "Module",
+    "line": 58,
+    "path": "src/attr/_make.py",
+    "qualified_name": "attrs.src.attr._make",
+    "resolution": "exact",
+    "through": "attrs.src.attr.setters.pipe"
+  },
+  {
+    "arg_count": 0,
+    "callee_path": "src/attr/setters.py",
+    "col": 29,
+    "depth": 1,
+    "end_col": 46,
+    "end_line": 184,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 184,
+    "path": "src/attr/_make.py",
+    "qualified_name": "attrs.src.attr._make.attrib",
+    "resolution": "exact",
+    "through": "attrs.src.attr.setters.pipe"
+  },
+  {
+    "arg_count": 0,
+    "callee_path": "src/attr/setters.py",
+    "col": 29,
+    "depth": 1,
+    "end_col": 46,
+    "end_line": 1413,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 1413,
+    "path": "src/attr/_make.py",
+    "qualified_name": "attrs.src.attr._make.attrs",
+    "resolution": "exact",
+    "through": "attrs.src.attr.setters.pipe"
+  },
+  {
+    "arg_count": 1,
+    "callee_path": "src/attr/setters.py",
+    "col": 55,
+    "depth": 1,
+    "end_col": 77,
+    "end_line": 74,
+    "kwarg_names": [],
+    "label": "Module",
+    "line": 74,
+    "path": "tests/test_setattr.py",
+    "qualified_name": "attrs.tests.test_setattr",
+    "resolution": "exact",
+    "through": "attrs.src.attr.setters.pipe"
+  },
+  {
+    "arg_count": 0,
+    "callee_path": "src/attr/setters.py",
+    "col": 35,
+    "depth": 1,
+    "end_col": 43,
+    "end_line": 131,
+    "kwarg_names": [],
+    "label": "Method",
+    "line": 131,
+    "path": "tests/test_setattr.py",
+    "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_pipe",
+    "resolution": "exact",
+    "through": "attrs.src.attr.setters.pipe"
+  },
+  {
+    "arg_count": 2,
+    "callee_path": "src/attr/setters.py",
+    "col": 32,
+    "depth": 1,
+    "end_col": 9,
+    "end_line": 322,
+    "kwarg_names": [],
+    "label": "Module",
+    "line": 320,
+    "path": "tests/typing_example.py",
+    "qualified_name": "attrs.tests.typing_example",
+    "resolution": "exact",
+    "through": "attrs.src.attr.setters.pipe"
+  },
+  {
+    "arg_count": 2,
+    "callee_path": "src/attr/setters.py",
+    "col": 33,
+    "depth": 1,
+    "end_col": 9,
+    "end_line": 337,
+    "kwarg_names": [],
+    "label": "Module",
+    "line": 335,
+    "path": "tests/typing_example.py",
+    "qualified_name": "attrs.tests.typing_example",
+    "resolution": "exact",
+    "through": "attrs.src.attr.setters.pipe"
+  }
+]
+--- stderr

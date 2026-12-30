@@ -1,0 +1,17 @@
+> tools/call definition {"qualified_name": "attrs.src.attr._typing_compat.AttrsInstance_"}
+isError: false
+--- text
+{
+  "label": "Class",
+  "qualified_name": "attrs.src.attr._typing_compat.AttrsInstance_",
+  "path": "src/attr/_typing_compat.pyi",
+  "start_line": 8,
+  "end_line": 9,
+  "start_col": 4,
+  "name_line": 8,
+  "decorators": [],
+  "name": "AttrsInstance_",
+  "docstring": null,
+  "source": "class AttrsInstance_(Protocol):\n        __attrs_attrs__: ClassVar[Any]",
+  "found": true
+}

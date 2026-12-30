@@ -1076,7 +1076,7 @@ Phase 5 removes this view with the I/O group's move.
     (`_typing_compat.pyi`) stands alone.
   - It has decorators and class-body fields throughout, and imports under
     `if` (`if PY_3_14_PLUS: import annotationlib`) and in function bodies.
-  - Its index writes 2,452 node rows and 4,973 relationship rows.
+  - Its graph has 2,132 nodes and 5,633 relationships.
 
   It covers what itsdangerous does not, and is recorded on Python, after
   step 0's interpreter change, before any Python code moves. It has no
@@ -1406,7 +1406,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    - attrs pinned: its entry in `repos.json`, its graph and its recorded
      answers, recorded on Python after the interpreter change below.
      *Worked when:* the reference-graphs job passes three runs alike, with
-     no other fixture changed.
+     no other fixture changed. Done in #AAAA.
    - The interpreter (section 2). Adds:
      - the standard library's table, generated from CPython 3.12, 3.13 and
        3.14 by a script, checked in, with a test that regenerates it and

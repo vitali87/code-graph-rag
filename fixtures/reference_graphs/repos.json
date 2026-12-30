@@ -1,5 +1,6 @@
 [
   {"name": "itsdangerous", "language": "python", "repository": "pallets/itsdangerous", "commit": "096c8d42545d3b68ea21a4f890fb2b2d8979c0bd"},
+  {"name": "attrs", "language": "python", "repository": "python-attrs/attrs", "commit": "3dca08ce5bbe673d7df25f44f3dda92505d1043d"},
   {"name": "body-parser", "language": "javascript", "repository": "expressjs/body-parser", "commit": "0aa4e1128ef88c7f68a851a44c6adbbed35dbfd4"},
   {"name": "ky", "language": "typescript", "repository": "sindresorhus/ky", "commit": "4a427011ad7b4ab98bb5f02ecaa5375fba5addca"},
   {"name": "zustand", "language": "typescript", "repository": "pmndrs/zustand", "commit": "9fed2eb2f3af672da9f7bf694b996df3831fc207"},

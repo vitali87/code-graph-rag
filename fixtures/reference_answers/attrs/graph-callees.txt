@@ -1,0 +1,51 @@
+$ cgr -q graph callees attrs.src.attr._make.attrs --project attrs
+status: 0
+--- stdout
+[
+  {
+    "arg_count": 4,
+    "callee_path": "src/attr/_make.py",
+    "col": 18,
+    "depth": 1,
+    "end_col": 65,
+    "end_line": 1406,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 1406,
+    "path": "src/attr/_make.py",
+    "qualified_name": "attrs.src.attr._make._determine_attrs_eq_order",
+    "resolution": "exact",
+    "through": "attrs.src.attr._make.attrs"
+  },
+  {
+    "arg_count": 1,
+    "callee_path": "src/attr/_make.py",
+    "col": 11,
+    "depth": 1,
+    "end_col": 26,
+    "end_line": 1528,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 1528,
+    "path": "src/attr/_make.py",
+    "qualified_name": "attrs.src.attr._make.attrs.wrap",
+    "resolution": "exact",
+    "through": "attrs.src.attr._make.attrs"
+  },
+  {
+    "arg_count": 0,
+    "callee_path": "src/attr/setters.py",
+    "col": 29,
+    "depth": 1,
+    "end_col": 46,
+    "end_line": 1413,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 1413,
+    "path": "src/attr/_make.py",
+    "qualified_name": "attrs.src.attr.setters.pipe",
+    "resolution": "exact",
+    "through": "attrs.src.attr._make.attrs"
+  }
+]
+--- stderr

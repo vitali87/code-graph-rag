@@ -1,0 +1,20 @@
+$ cgr -q graph resolve pipe --project attrs
+status: 0
+--- stdout
+[
+  {
+    "end_line": 3123,
+    "label": "Function",
+    "path": "src/attr/_make.py",
+    "qualified_name": "attrs.src.attr._make.pipe",
+    "start_line": 3066
+  },
+  {
+    "end_line": 26,
+    "label": "Function",
+    "path": "src/attr/setters.py",
+    "qualified_name": "attrs.src.attr.setters.pipe",
+    "start_line": 11
+  }
+]
+--- stderr
