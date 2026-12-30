@@ -92,6 +92,26 @@ class Overrides {
     void byObject(Both both, Overrides key) { both.load(key); }
 }
 """,
+    "u/Unrelated.java": """package u;
+class Shape {}
+class Circle extends Shape {}
+interface ByShape { default void draw(Shape shape) {} }
+interface ByObject { default void draw(Object any) {} }
+interface ShapeFirst extends ByShape, ByObject { }
+class ObjectFirst implements ByObject, ByShape { }
+enum Shade implements ByShape, ByObject { DARK }
+record Frame(int x) implements ByShape, ByObject { }
+abstract class Holder implements ByShape, ByObject { }
+class Held extends Holder { }
+class Unrelated {
+    void widenInterface(ShapeFirst to, Circle circle) { to.draw(circle); }
+    void widenClass(ObjectFirst to, Circle circle) { to.draw(circle); }
+    void widenEnum(Shade to, Circle circle) { to.draw(circle); }
+    void widenRecord(Frame to, Circle circle) { to.draw(circle); }
+    void widenSubclass(Held to, Circle circle) { to.draw(circle); }
+    void unrelatedArgument(ShapeFirst to, Unrelated other) { to.draw(other); }
+}
+""",
     "u/Nested.java": """package u;
 class Nested {
     static class Left {
@@ -122,6 +142,7 @@ interface Two extends One { }
 class Cycle { void cyclic(One one) { one.absent(); } }
 """,
 }
+_DRAW_SHAPE = "u.Unrelated.ByShape.draw(Shape)"
 _LEFT_ACT = "u.Nested.Nested.Left.Api.act()"
 _RIGHT_ACT = "u.Nested.Nested.Right.Api.act()"
 
@@ -206,6 +227,23 @@ def test_inherited_interface_method_is_linked(
     ],
 )
 def test_overriding_interface_wins_whatever_the_clause_order(
+    calls: dict[str, dict[str, str]], caller: str, callee: str
+) -> None:
+    assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
+
+
+@pytest.mark.parametrize(
+    ("caller", "callee"),
+    [
+        ("widenInterface", _DRAW_SHAPE),
+        ("widenClass", _DRAW_SHAPE),
+        ("widenEnum", _DRAW_SHAPE),
+        ("widenRecord", _DRAW_SHAPE),
+        ("widenSubclass", _DRAW_SHAPE),
+        ("unrelatedArgument", "u.Unrelated.ByObject.draw(Object)"),
+    ],
+)
+def test_most_specific_overload_of_unrelated_interfaces_wins(
     calls: dict[str, dict[str, str]], caller: str, callee: str
 ) -> None:
     assert calls.get(caller) == {callee: cs.EdgeResolution.EXACT}
