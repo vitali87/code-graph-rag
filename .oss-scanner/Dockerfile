@@ -4,8 +4,7 @@
 # offline, so everything the tests and the language frontends need is fetched
 # here. This mirrors the Linux unit-test job in .github/workflows/ci.yml:
 # Python 3.12, the locked extras and the dev group, and Go for the go/types
-# helper, plus a JDK for the javac frontend and ripgrep, which `cgr doctor`
-# looks for.
+# helper, plus a JDK for the javac frontend.
 # threat_model.md says how to run it.
 #
 # The `semantic` and `milvus` extras are left out: torch alone pulls several GB
@@ -54,9 +53,6 @@ RUN curl -fsSLO "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x
     && ./rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" \
     && rm rustup-init \
     && cargo --version
-
-# `cgr doctor` reports a machine without `rg` as incomplete.
-RUN cargo install --locked ripgrep@14.1.1 && rg --version
 
 # The uv release the production Dockerfile pins, copied from the same image so
 # the base image's pip, which may predate the emSign distrust, fetches nothing.
