@@ -81,22 +81,29 @@ def _member_declares_type_parameter(declaration: ASTNode, type_name: str) -> boo
     )
 
 
+class JavaEnclosingClass(NamedTuple):
+    """A class body around a call: a named class's, or an anonymous one's."""
+
+    # What its methods' qualified names start with below the module. An
+    # anonymous class has no name of its own, so the method around it stands in.
+    path: str
+    anonymous_base: str | None = None
+
+
 class JavaCallScope(NamedTuple):
     # From the innermost class outwards. An annotation declaration can
     # qualify a nested type but cannot be the receiver of a qualified this.
-    names: tuple[str, ...] = ()
     receivers: tuple[str, ...] = ()
     anonymous_base: str | None = None
     # The innermost receiver class's qualified name below the module, set by
     # the walk over a whole file.
     path: str | None = None
+    # Every class body around the node, innermost first, set by the same walk.
+    enclosing: tuple[JavaEnclosingClass, ...] = ()
 
     def enter(self, node: ASTNode, parent: ASTNode | None) -> JavaCallScope:
-        if node.type in cs.JAVA_CLASS_NODE_TYPES and (name := _declared_name(node)):
-            names = (name, *self.names)
-            if node.type in _JAVA_TYPE_DECL_AST_TYPES:
-                return JavaCallScope(names, (name, *self.receivers))
-            return self._replace(names=names)
+        if node.type in _JAVA_TYPE_DECL_AST_TYPES and (name := _declared_name(node)):
+            return JavaCallScope((name, *self.receivers))
         if node.type == cs.TS_CLASS_BODY:
             if parent is not None and parent.type == cs.TS_OBJECT_CREATION_EXPRESSION:
                 declared = safe_decode_text(parent.child_by_field_name(cs.FIELD_TYPE))
@@ -238,7 +245,10 @@ def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
             )
             type_paths.add(type_path)
             if node.type in _JAVA_TYPE_DECL_AST_TYPES:
-                scope = scope._replace(path=type_path)
+                scope = scope._replace(
+                    path=type_path,
+                    enclosing=(JavaEnclosingClass(type_path), *outer.enclosing),
+                )
             if node.type in _JAVA_HEADER_DECL_TYPES:
                 type_names.append(name)
             if node.type == cs.TS_CLASS_DECLARATION:
@@ -247,6 +257,11 @@ def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
                     extract_superclass(node),
                     _interface_type_names(node),
                 )
+        elif node.type == cs.TS_CLASS_BODY and scope is not outer:
+            anonymous = JavaEnclosingClass(
+                cs.SEPARATOR_DOT.join(path), scope.anonymous_base
+            )
+            scope = scope._replace(enclosing=(anonymous, *outer.enclosing))
         if scope is not scopes[-1]:
             starts.append(node.start_byte)
             scopes.append(scope)

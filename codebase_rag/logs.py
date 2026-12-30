@@ -278,7 +278,6 @@ CLASS_FOUND_TYPE = "  Found Type: {name} (qn: {qn})"
 CLASS_FOUND_STRUCT = "  Found Struct: {name} (qn: {qn})"
 CLASS_METHOD_OVERRIDE = "Method override: {method_qn} OVERRIDES {parent_method_qn}"
 
-JAVA_FOUND_STATIC = "Found static/local method: {result}"
 JAVA_OBJ_TYPE_UNKNOWN = "Could not determine type of object: {object}"
 JAVA_OBJ_TYPE_RESOLVED = "Object type resolved to: {type}"
 JAVA_CATCH_PARAMETER = "Catch parameter: {name} -> {type}"

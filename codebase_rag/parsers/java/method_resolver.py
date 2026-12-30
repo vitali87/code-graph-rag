@@ -485,23 +485,6 @@ def _array_rank(
     return _argument_rank(arg_element, param_element, supertypes)
 
 
-def _callable_visible_to_caller(
-    entity_type: str, qn: str, caller_qn: str | None
-) -> bool:
-    # A Java FUNCTION entry is a method declared inside another method's body, i.e.
-    # an anonymous/local class method, only visible lexically. The unqualified
-    # module-wide fallback must not let a call OUTSIDE that anon bind to it (M.use()
-    # -> an anon-local helper() elsewhere). Accept a FUNCTION only when the caller is
-    # lexically within its owning scope (owner qn prefixes the caller). METHOD and
-    # CONSTRUCTOR entries are top-level and stay module-visible.
-    if entity_type != cs.ENTITY_FUNCTION:
-        return True
-    if not caller_qn:
-        return False
-    owner = qn.split(cs.CHAR_PAREN_OPEN, maxsplit=1)[0].rsplit(cs.SEPARATOR_DOT, 1)[0]
-    return caller_qn == owner or caller_qn.startswith(f"{owner}{cs.SEPARATOR_DOT}")
-
-
 def _ranked(
     matches: Sequence[tuple[str, str]],
     arg_types: tuple[str | None, ...],
@@ -836,6 +819,9 @@ class JavaMethodResolverMixin:
     ) -> str | None: ...
 
     @abstractmethod
+    def _type_and_supertypes(self, class_qn: str) -> tuple[str, ...]: ...
+
+    @abstractmethod
     def _java_call_scope(self, node: ASTNode, module_qn: str) -> JavaCallScope: ...
 
     def _java_this_type(
@@ -1042,25 +1028,6 @@ class JavaMethodResolverMixin:
         parent_classes = self.class_inheritance.get(class_qn, [])
         return parent_classes[0] if parent_classes else None
 
-    def _resolve_static_or_local_method(
-        self,
-        method_name: str,
-        module_qn: str,
-        arg_count: int | None = None,
-        arg_types: tuple[str | None, ...] = (),
-        caller_qn: str | None = None,
-    ) -> tuple[str, str] | None:
-        matches = [
-            (entity_type, qn)
-            for qn, entity_type in self.function_registry.find_with_prefix(module_qn)
-            if entity_type in cs.JAVA_CALLABLE_ENTITY_TYPES
-            and qn.split(cs.CHAR_PAREN_OPEN)[0].endswith(
-                f"{cs.SEPARATOR_DOT}{method_name}"
-            )
-            and _callable_visible_to_caller(entity_type, qn, caller_qn)
-        ]
-        return _pick_overload(matches, arg_count, arg_types, self._candidate_lookups)
-
     def _resolve_unqualified_java_call(
         self,
         call_node: ASTNode,
@@ -1068,87 +1035,36 @@ class JavaMethodResolverMixin:
         module_qn: str,
         arg_count: int,
         arg_types: tuple[str | None, ...],
-        caller_qn: str | None,
     ) -> tuple[str, str] | None:
-        logger.debug("Resolving static/local method: {method}", method=method_name)
-        # An unqualified call `m(...)` is `this.m(...)`. Inside a method-body
-        # anonymous class (`new Base(){ read(){ m(); } }`), `this` is the anon,
-        # so bind against the anon's base type FIRST: `_lexical_class_qn` only
-        # sees the enclosing NAMED class and would mis-bind an inherited call to
-        # a same-named method there. Then the enclosing class hierarchy, then
-        # the file's static imports; the bare module-wide scan is the last
-        # resort (it ignores lexical scope).
-        if (anon_base_qn := self._enclosing_anon_base_qn(call_node, module_qn)) and (
-            result := self._resolve_instance_method(
-                anon_base_qn, method_name, module_qn, arg_count, arg_types
-            )
-        ):
-            logger.debug(ls.JAVA_FOUND_STATIC, result=result)
-            return result
-        if (enclosing_qn := self._lexical_class_qn(call_node, module_qn)) and (
-            result := self._resolve_instance_method(
-                enclosing_qn, method_name, module_qn, arg_count, arg_types
-            )
-        ):
-            logger.debug(ls.JAVA_FOUND_STATIC, result=result)
-            return result
-        decided, result = self._resolve_static_import_call(
-            call_node, method_name, module_qn, arg_count, arg_types, enclosing_qn
+        # JLS 15.12.1: a bare call means a method of the innermost class around
+        # it that has one of that name, its own or inherited, and only then a
+        # static import. A same-named method of any other class in the file is
+        # never what it calls, so without either the call gets no link: its
+        # method is inherited from a library class or generated.
+        result = self._resolve_enclosing_class_method(
+            call_node, method_name, module_qn, arg_count, arg_types
+        ) or self._resolve_static_import_call(
+            method_name, module_qn, arg_count, arg_types
         )
-        if decided:
-            return result
-        result = self._resolve_static_or_local_method(
-            method_name, module_qn, arg_count, arg_types, caller_qn
+        logger.debug(
+            "Unqualified call {method}: {result}", method=method_name, result=result
         )
-        if result:
-            logger.debug(ls.JAVA_FOUND_STATIC, result=result)
-        else:
-            logger.debug("Static/local method not found: {method}", method=method_name)
         return result
 
     def _resolve_static_import_call(
         self,
-        call_node: ASTNode,
         method_name: str,
         module_qn: str,
         arg_count: int,
         arg_types: tuple[str | None, ...],
-        checked_qn: str | None,
-    ) -> tuple[bool, tuple[str, str] | None]:
-        # (decided, callee). Undecided means no static import settles the
-        # call, which leaves it to the module-wide scan as before.
+    ) -> tuple[str, str] | None:
         imports = self.import_processor.java_static_imports.get(module_qn, ())
+        # A single-static-import shadows every on-demand one (JLS 6.4.1).
         named = [imp.class_path for imp in imports if imp.member == method_name]
         on_demand = [imp.class_path for imp in imports if imp.member is None]
-        if not (named or on_demand):
-            return False, None
-        # JLS 15.12.1: a static import is consulted only when no enclosing
-        # class declares or inherits a method of that name, so an outer
-        # class's method still wins; the module-wide scan cannot say which
-        # classes enclose the call.
-        if result := self._resolve_enclosing_class_method(
-            call_node, method_name, module_qn, arg_count, arg_types, checked_qn
-        ):
-            logger.debug(ls.JAVA_FOUND_STATIC, result=result)
-            return True, result
-        # A single-static-import shadows every on-demand one (JLS 6.4.1).
-        if result := self._resolve_static_imported_method(
+        return self._resolve_static_imported_method(
             named or on_demand, method_name, module_qn, arg_count, arg_types
-        ):
-            logger.debug("Found statically imported method: {result}", result=result)
-            return True, result
-        if named:
-            # The import names this very member, so the call means it even
-            # when its class is not in the repo (Math.max, JUnit's
-            # assertEquals); the scan would bind a same-named method of an
-            # unrelated class in this file instead.
-            logger.debug(
-                "Statically imported {method} from {classes} is not in the repo: no edge",
-                method=method_name,
-                classes=named,
-            )
-            return True, None
-        return False, None
+        )
 
     def _resolve_enclosing_class_method(
         self,
@@ -1157,22 +1073,52 @@ class JavaMethodResolverMixin:
         module_qn: str,
         arg_count: int,
         arg_types: tuple[str | None, ...],
-        checked_qn: str | None,
     ) -> tuple[str, str] | None:
-        # Every named class around the call, innermost first: a nested class
-        # registers as module.Outer.Inner, so the qn is the chain of names.
-        # `checked_qn` is the lexical class the caller already searched.
-        names = self._java_call_scope(call_node, module_qn).names
-        for depth in range(len(names)):
-            class_qn = cs.SEPARATOR_DOT.join((module_qn, *reversed(names[depth:])))
-            if class_qn == checked_qn:
-                continue
-            if self.function_registry.get(class_qn) in JAVA_TYPE_DECL_NODE_TYPES and (
-                result := self._resolve_instance_method(
-                    class_qn, method_name, module_qn, arg_count, arg_types
+        for path, anonymous_base in self._java_call_scope(
+            call_node, module_qn
+        ).enclosing:
+            owner_qn = f"{module_qn}{cs.SEPARATOR_DOT}{path}"
+            class_qn = owner_qn
+            if anonymous_base:
+                class_qn = self._resolve_java_type_name(anonymous_base, module_qn)
+            if result := self._resolve_instance_method(
+                class_qn, method_name, module_qn, arg_count, arg_types
+            ) or self._find_supertype_method(
+                class_qn, method_name, arg_count, arg_types
+            ):
+                return result
+            # What an anonymous class declares itself is registered under the
+            # method around it.
+            if anonymous_base and (
+                result := self._search_method_in_class(
+                    owner_qn, method_name, arg_count, arg_types
                 )
             ):
                 return result
+        # A compact source file's methods stand in no class (JLS 7.3).
+        return self._search_method_in_class(
+            module_qn, method_name, arg_count, arg_types
+        )
+
+    def _find_supertype_method(
+        self,
+        class_qn: str,
+        method_name: str,
+        arg_count: int,
+        arg_types: tuple[str | None, ...],
+    ) -> tuple[str, str] | None:
+        # The class headers name no interface of an enum, a record or another
+        # interface, and `_find_interface_method` stops at the first level.
+        for type_qn in self._type_and_supertypes(class_qn):
+            if result := self._search_method_in_class(
+                type_qn, method_name, arg_count, arg_types
+            ):
+                return result
+            # A superclass's method wins over an interface's (JLS 8.4.8), and
+            # what a library superclass declares is not known here.
+            superclass = self._get_superclass_name(type_qn)
+            if superclass and superclass not in self.function_registry:
+                return None
         return None
 
     def _resolve_static_imported_method(
@@ -2391,7 +2337,6 @@ class JavaMethodResolverMixin:
         call_node: ASTNode,
         local_var_types: dict[str, str],
         module_qn: str,
-        caller_qn: str | None = None,
     ) -> tuple[str, str] | None:
         if call_node.type != cs.TS_METHOD_INVOCATION:
             return None
@@ -2452,7 +2397,7 @@ class JavaMethodResolverMixin:
             if raw_receiver is not None:
                 return None
             return self._resolve_unqualified_java_call(
-                call_node, str(method_name), module_qn, arg_count, arg_types, caller_qn
+                call_node, str(method_name), module_qn, arg_count, arg_types
             )
 
         logger.debug("Resolving object type for: {object}", object=object_ref)

@@ -512,13 +512,12 @@ class JavaTypeInferenceEngine(
         call_node: ASTNode,
         local_var_types: dict[str, str] | None,
         module_qn: str,
-        caller_qn: str | None = None,
     ) -> tuple[str, str] | None:
         # A pick recorded for an earlier call must not lend this one its
         # overload family.
         self._family_picks.clear()
         return self._do_resolve_java_method_call(
-            call_node, local_var_types or {}, module_qn, caller_qn
+            call_node, local_var_types or {}, module_qn
         )
 
     def _find_containing_java_class(self, node: ASTNode) -> ASTNode | None:
