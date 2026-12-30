@@ -442,3 +442,11 @@ def test_windows_cache_parity_stays_in_the_required_unit_matrix() -> None:
             in other["run"]
         )
         assert hosted_step["run"].count("${{ env." + key + " }}") == 1
+
+
+def test_a_crash_leaves_a_traceback_in_linux_unit_tests_only() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    # Windows' handler also reports exceptions that the code goes on to handle.
+    assert jobs["test-unit"]["env"]["PYTHONFAULTHANDLER"] == (
+        f"${{{{ matrix.os == '{HOSTED}' && '1' || '' }}}}"
+    )
