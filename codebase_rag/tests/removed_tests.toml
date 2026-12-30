@@ -95960,3 +95960,9 @@ test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWrite
 replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_with_the_family_on_python_the_engine_writes_none"]
 reason = "Renamed: the family is off Rust because the selection keeps it on Python, not for want of a preview."
 pull_request = 4407
+
+[[removed]]
+test = "codebase_rag/tests/test_incremental_js_resolution_config.py::test_classifying_an_unrelated_edit_does_not_load_full_tsconfig_rules"
+replaced_by = ["codebase_rag/tests/test_incremental_js_resolution_config.py::test_classifying_edits_reads_the_configs_once"]
+reason = "Checked that Python read only the extends chains, not every rule, to tell whether an edited file is a config. Rust reads both at once, so the new test checks that a config known by its name needs no read and that all other edits of a run share one."
+pull_request = 4413
