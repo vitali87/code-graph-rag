@@ -40,16 +40,22 @@ def _in_lookup(frame: FrameType) -> bool:
     )
 
 
-def _lookup_lines(work: Callable[[], GraphUpdater]) -> int:
-    """Lines `work` runs in the lookup of a unique visible member."""
-    run = 0
+def _lines_per_lookup(work: Callable[[], GraphUpdater]) -> float:
+    """Lines each lookup of a unique visible member runs in `work`.
+
+    Per lookup, as `--engine-mode both` indexes a repository more than once.
+    """
+    lookup = call_resolver.CallResolver._resolve_js_member_call_unique.__code__
+    run = lookups = 0
 
     def count(frame: FrameType, event: str, _arg: str | None) -> Callable | None:
-        nonlocal run
+        nonlocal run, lookups
         if not _in_lookup(frame):
             return None
         if event == "line":
             run += 1
+        elif event == "call" and frame.f_code is lookup:
+            lookups += 1
         return count
 
     before = sys.gettrace()
@@ -58,7 +64,8 @@ def _lookup_lines(work: Callable[[], GraphUpdater]) -> int:
         work()
     finally:
         sys.settrace(before)
-    return run
+    assert lookups, "fixture guard: the lookup never ran"
+    return run / lookups
 
 
 def _view(name: str, method: str = "render") -> str:
@@ -84,7 +91,7 @@ def test_each_candidate_is_not_compared_with_every_import(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
     lines = {
-        imports: _lookup_lines(
+        imports: _lines_per_lookup(
             partial(
                 _index,
                 temp_repo / f"imports{imports}",
@@ -97,7 +104,7 @@ def test_each_candidate_is_not_compared_with_every_import(
 
     assert lines[5] > CANDIDATES, "fixture guard: no candidate was looked at"
     assert lines[45] - lines[5] < 40 * 10, (
-        f"{CANDIDATES} candidates run {lines[5]} lines with 5 imports "
+        f"{CANDIDATES} candidates run {lines[5]} lines a lookup with 5 imports "
         f"and {lines[45]} with 45"
     )
 
