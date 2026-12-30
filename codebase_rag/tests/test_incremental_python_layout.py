@@ -314,8 +314,9 @@ def test_a_run_that_fails_leaves_the_last_layout(
 
     with monkeypatch.context() as patch:
         patch.setattr(store, "flush_all", refusing)
+        again = _updater(store, root)
         with pytest.raises(ConnectionError, match="store refused"):
-            _updater(store, root).run(force=False)
+            again.run(force=False)
     assert _state_of(updater).read_bytes() == before
 
     _updater(store, root).run(force=False)

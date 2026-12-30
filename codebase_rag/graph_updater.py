@@ -9419,6 +9419,14 @@ class GraphUpdater:
             kept = None
         return kept or self._written_python_layout
 
+    def _note_python_layout(self, parsed: Iterable[str]) -> None:
+        """Keep the layout with this run's graph when the run read every file
+        again, so that all of it follows the layout."""
+        if (self._is_full_build or self._parser_changed) and any(
+            key.endswith(cs.PY_EXTENSIONS) for key in parsed
+        ):
+            self._pending_python_layout = self.factory.import_processor.python_layout
+
     def _keep_python_layout(self) -> None:
         layout = self._pending_python_layout
         self._pending_python_layout = None
@@ -13008,10 +13016,7 @@ class GraphUpdater:
         self._stash_js_excluded_config_hashes(
             is_full_build, {*present, *deleted_before_parse, *changed_excluded_js}
         )
-        if (is_full_build or self._parser_changed) and any(
-            key.endswith(cs.PY_EXTENSIONS) for key in present
-        ):
-            self._pending_python_layout = self.factory.import_processor.python_layout
+        self._note_python_layout(present)
         # Deferred to the post-flush commit point in `run` (issue #1615).
         self._stash_pending_caches(
             cache_path,
@@ -17119,7 +17124,7 @@ class GraphUpdater:
         config_waiters = self._js_resolution_config_waiters(
             (*keys, *extra_config_keys)
         ) | self._python_layout_waiters(
-            {*(created or ()), *gone}, present.keys() if created is None else keys
+            {*gone, *(key for key, _ in created_entries)}, keys
         )
         waiters = {
             *config_waiters,
