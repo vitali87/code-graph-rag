@@ -87,7 +87,9 @@ from .utils import (
     accessed_value,
     annotate_type_ref,
     array_element_text,
+    binders_past_the_map_at,
     binds_local,
+    block_locals,
     call_shape_lifts,
     collection_element_text,
     declared_namespace,
@@ -1189,10 +1191,6 @@ _TYPED_BINDERS = frozenset(
 )
 # Nodes that list whole members or statements, never a modifier of their own.
 _UNMODIFIED_CONTAINERS = frozenset({cs.TS_CSHARP_DECLARATION_LIST, cs.TS_CSHARP_BLOCK})
-# Callables whose calls resolve with the enclosing method's type map.
-_INLINE_CALLABLES = frozenset(
-    {cs.TS_CSHARP_LAMBDA_EXPRESSION, cs.TS_CSHARP_ANONYMOUS_METHOD_EXPRESSION}
-)
 
 
 def _declarator_named(declarator: Node, name: str) -> bool:
@@ -1518,22 +1516,6 @@ class _Ranking(NamedTuple):
     picks: list[Scored]
     certain: bool
     scored: bool
-
-
-def _held_by_map(binder: Node) -> bool:
-    """Whether the method's type map models `binder`: a declared local, or a
-    parameter of the method itself or of a local function, whose calls get
-    their own map. A lambda's parameters are not in the map its calls use."""
-    owner = binder.parent
-    if owner is not None and owner.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
-        return True
-    if owner is not None and owner.type == cs.TS_CSHARP_PARAMETER:
-        owner = owner.parent
-    return (
-        owner is not None
-        and owner.type == cs.TS_CSHARP_PARAMETER_LIST
-        and (owner.parent is None or owner.parent.type not in _INLINE_CALLABLES)
-    )
 
 
 def _local_declarator_type_text(type_node: Node | None, declarator: Node) -> str | None:
@@ -1878,9 +1860,7 @@ class CSharpTypeInferenceEngine:
         (issue #2938, bot review on PR #2990).
         """
         view = types
-        for name, binder in value_binders_at(site).items():
-            if _held_by_map(binder):
-                continue
+        for name, binder in binders_past_the_map_at(site).items():
             if view is types:
                 view = dict(types)
             if text := self._binder_type_text(binder, caller_qn):
@@ -2166,29 +2146,11 @@ class CSharpTypeInferenceEngine:
                     and safe_decode_text(bound) == name
                 ):
                     return True
-            elif current.type == cs.TS_CSHARP_BLOCK and self._block_declares(
-                current, name
-            ):
+            elif current.type == cs.TS_CSHARP_BLOCK and name in block_locals(current):
+                # C# forbids a use before its declaration, so the local's
+                # position within the block is no signal.
                 return True
             child, current = current, current.parent
-        return False
-
-    def _block_declares(self, block: Node, name: str) -> bool:
-        # A local declared directly in this block; C# forbids a use before
-        # its declaration, so its position within the block is no signal.
-        for statement in block.named_children:
-            for decl in statement.named_children:
-                if decl.type != cs.TS_CSHARP_VARIABLE_DECLARATION:
-                    continue
-                for declarator in decl.named_children:
-                    if (
-                        declarator.type == cs.TS_CSHARP_VARIABLE_DECLARATOR
-                        and safe_decode_text(
-                            declarator.child_by_field_name(cs.FIELD_NAME)
-                        )
-                        == name
-                    ):
-                        return True
         return False
 
     def _declared_type_name(self, decl: Node) -> str | None:
@@ -3477,9 +3439,9 @@ class CSharpTypeInferenceEngine:
         current = name_node.parent
         while current is not None and current.type != cs.TS_CSHARP_DECLARATION_LIST:
             if current.type == cs.TS_CSHARP_BLOCK and (
-                found := self._block_declaration(current, name)
+                found := block_locals(current).get(name)
             ):
-                return _declared_constness(found[0], found[2])
+                return _declared_constness(found.statement, found.declarator)
             if self._parameter_type(current, name):
                 return False, None
             current = current.parent
@@ -4444,13 +4406,12 @@ class CSharpTypeInferenceEngine:
         current = identifier.parent
         while current is not None and current.type != cs.TS_CSHARP_DECLARATION_LIST:
             if current.type == cs.TS_CSHARP_BLOCK and (
-                found := self._block_declaration(current, name)
+                found := block_locals(current).get(name)
             ):
-                _statement, decl, declarator = found
-                implicit = decl.child_by_field_name(cs.FIELD_TYPE)
+                implicit = found.declaration.child_by_field_name(cs.FIELD_TYPE)
                 if implicit is None or implicit.type != cs.TS_CSHARP_IMPLICIT_TYPE:
                     return None
-                return _initializer(declarator)
+                return _initializer(found.declarator)
             if self._parameter_type(current, name):
                 return None
             current = current.parent
@@ -6306,22 +6267,10 @@ class CSharpTypeInferenceEngine:
         return None
 
     def _block_local_type(self, block: Node, name: str) -> str | None:
-        found = self._block_declaration(block, name)
-        return self._declarator_written_type(*found[1:]) if found else None
-
-    def _block_declaration(
-        self, block: Node, name: str
-    ) -> tuple[Node, Node, Node] | None:
-        # (statement, declaration, declarator) of the local `name` a block
-        # declares.
-        for statement in block.named_children:
-            for decl in statement.named_children:
-                if decl.type != cs.TS_CSHARP_VARIABLE_DECLARATION:
-                    continue
-                declarator = self._declarator_named(decl, name)
-                if declarator is not None:
-                    return statement, decl, declarator
-        return None
+        found = block_locals(block).get(name)
+        if found is None:
+            return None
+        return self._declarator_written_type(found.declaration, found.declarator)
 
     @staticmethod
     def _declarator_named(decl: Node, name: str) -> Node | None:
@@ -6670,7 +6619,7 @@ class CSharpTypeInferenceEngine:
             if current.type == cs.TS_CSHARP_DECLARATION_LIST:
                 return None
             if current.type == cs.TS_CSHARP_BLOCK and (
-                found := self._block_declaration(current, name)
+                found := block_locals(current).get(name)
             ):
                 return _const_constant(*found)
             if self._parameter_type(current, name):
