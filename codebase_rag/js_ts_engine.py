@@ -150,6 +150,7 @@ from .services import IngestorProtocol
 from .types_defs import (
     DeferredImportEdge,
     EngineDefinition,
+    EngineFlowScan,
     GoDefinitionLink,
     GoDefinitionRow,
     GoFileProps,
@@ -506,6 +507,25 @@ def js_ts_file_edges(
         followed,
         flows,
     )
+
+
+def reads_flow() -> bool:
+    """Whether the extension reads a file for `js_ts_flow_scans`."""
+    made = engine_frame.engine()
+    return made is not None and hasattr(made, cs.EG_RUST_JS_TS_FLOW_SCANS)
+
+
+def js_ts_flow_scans(
+    sources: Sequence[tuple[str, cs.SupportedLanguage, bytes]],
+) -> list[EngineFlowScan | None]:
+    """What the callable-flow closure of a sync reads of each JS/TS file of
+    `sources`, its path, language and bytes, as `go_engine.go_flow_scans`
+    reads Go's: in order, None for a parse that did not finish. Raises
+    `RuntimeError` when the extension does not read them (`reads_flow`)."""
+    made = engine_frame.engine()
+    if made is None or not reads_flow():
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    return made.js_ts_flow_scans(sources)
 
 
 def hand_back_calls(

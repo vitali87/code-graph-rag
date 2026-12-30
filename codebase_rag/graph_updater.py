@@ -109,9 +109,9 @@ from .parsers.callable_flow_scope import (
     FlowState,
     call_site_fingerprint,
     defined_names,
+    engine_file_flow,
     extract_file_calls,
     flow_caller_paths,
-    go_file_flow,
     handed_names,
 )
 from .parsers.constant_nodes import (
@@ -252,6 +252,7 @@ from .types_defs import (
     EmbeddingPoint,
     EmbeddingQueryResult,
     EmbeddingSymbol,
+    EngineFlowScan,
     FileRoute,
     FunctionLocation,
     FunctionLocations,
@@ -13641,21 +13642,47 @@ class GraphUpdater:
         known: dict[str, tuple[bytes, FileFlowFunctions | None]],
     ) -> None:
         """Scan the Go files of `entries` that `known` does not hold for
-        their bytes together on the engine's pool; `_scan_flow_file` then
-        finds them there. Every other file is scanned through py-tree-sitter
-        as it is reached."""
+        their bytes, and the JS/TS ones while the family is on the engine,
+        together on the engine's pool; `_scan_flow_file` then finds them
+        there. Every other file is scanned through py-tree-sitter as it is
+        reached."""
         wanted = {
-            key: data
+            key: (language, data)
             for path, key, data in entries
-            if self._tree_sitter_language(path) == cs.SupportedLanguage.GO
+            if (language := self._tree_sitter_language(path)) is not None
+            and self._engine_scans_flow(language)
             and ((cached := known.get(key)) is None or cached[0] != data)
         }
-        if not wanted or not self._scans_flow(cs.SupportedLanguage.GO):
-            return
-        scans = go_engine.go_flow_scans(list(wanted.values()))
-        for (key, data), scan in zip(wanted.items(), scans, strict=True):
+        go = {
+            key: data
+            for key, (language, data) in wanted.items()
+            if language == cs.SupportedLanguage.GO
+        }
+        js_ts = [
+            (key, language, data)
+            for key, (language, data) in wanted.items()
+            if language != cs.SupportedLanguage.GO
+        ]
+        scanned: list[tuple[str, EngineFlowScan | None]] = []
+        if go:
+            scans = go_engine.go_flow_scans(list(go.values()))
+            scanned += zip(go, scans, strict=True)
+        if js_ts:
+            scans = js_ts_engine.js_ts_flow_scans(js_ts)
+            scanned += zip((key for key, _, _ in js_ts), scans, strict=True)
+        for key, scan in scanned:
             if scan is not None:
-                known[key] = (data, go_file_flow(scan))
+                language, data = wanted[key]
+                known[key] = (data, engine_file_flow(scan, language))
+
+    def _engine_scans_flow(self, language: cs.SupportedLanguage) -> bool:
+        """Whether the engine reads the files of `language` for the
+        closure."""
+        if language in cs.JS_TS_LANGUAGES:
+            is_on = self._js_ts_on_the_engine() and js_ts_engine.reads_flow()
+        else:
+            is_on = language == cs.SupportedLanguage.GO
+        return is_on and self._scans_flow(language)
 
     def _scan_queued_flow(
         self,

@@ -1074,10 +1074,24 @@ it is next to merge, in a commit of its own on top.
      1.8 s of that where Python's is 15 to 31 s; the largest part left is
      8b's scan.
    - 8b, the callable-flow scan of JS/TS files on the engine
-     (`_scan_flow_file`), as #3977 did for Go. It is to see a factory that
-     is assigned to an export (`exports.pick = () => { return show; }`):
-     the scan misses it, so a new updater that re-parses a caller alone
-     loses the caller's edge to `show`, on both engines.
+     (`_scan_flow_file`), as #3977 did for Go: `js_ts/flow_scan.rs` reads
+     the files a round of the closure reaches in one batch on the pool, and
+     the closure itself stays Python's. *Worked when:*
+     `test_js_ts_flow_scan.py` finds what Python's scan reads in every
+     source the tests write, in generated and in damaged ones, and a sync
+     that plans the same files. After one edit a sync takes 13 s in place
+     of 19 s on zod 4's npm package (103 files re-parsed) and 16 to 18 s in
+     place of 22 to 24 s on typeorm's (76 re-parsed, for an edit of another
+     file than the one 8a was timed with).
+     It also fixes a bug of the scan in both engines: a function took part
+     in callable flow only under a name of its own or a declared variable's,
+     so an update lost the callback edges of one stored in a constant
+     (`const run = function (cb) {}`), a class field, an object's key, an
+     export (`exports.pick = () => { return show; }`) or a default export.
+     The scan now names a function as pass 2 registers it. A factory that is
+     a whole module (`module.exports = () => { return show; }`) is still
+     missed by a new updater that re-parses a caller alone: the caller knows
+     it by a name of its own.
    - 8c, no read-back for JS/TS, with 4d: until then pass 2 reads the
      re-parsed files in Python, and needs what it reads back.
    - Tests: every test that syncs after an edit, on the preview, compared;

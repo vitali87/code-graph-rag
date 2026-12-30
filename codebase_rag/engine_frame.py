@@ -55,8 +55,8 @@ from .embedded_graph.extension import rust_extension
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .types_defs import (
     DescribedNode,
+    EngineFlowScan,
     GoCallRow,
-    GoFlowScan,
     GoLinkNode,
     GoLinkRelationship,
     JsTsAccessorCaller,
@@ -762,8 +762,15 @@ class Engine(Protocol):
     def go_package_clauses(self, paths: Sequence[Path]) -> list[str | None]: ...
 
     # What the callable-flow closure of a sync reads of each Go file's bytes
-    # (go_engine.py).
-    def go_flow_scans(self, sources: Sequence[bytes]) -> list[GoFlowScan | None]: ...
+    # (go_engine.py), and of each JS/TS file's, given as its path, its
+    # language and its bytes (js_ts_engine.py).
+    def go_flow_scans(
+        self, sources: Sequence[bytes]
+    ) -> list[EngineFlowScan | None]: ...
+
+    def js_ts_flow_scans(
+        self, sources: Sequence[tuple[str, str, bytes]]
+    ) -> list[EngineFlowScan | None]: ...
 
     # Go's definitions (phase 3, step 4; go_engine.py): the project index of
     # a run's files with Go's part filled, read on the pool and folded in

@@ -535,6 +535,9 @@ EG_RUST_JS_TS_RESOLVE = "js_ts_resolve"
 # extension from before the closure read Go on the engine lacks
 # (go_engine.py).
 EG_RUST_GO_FLOW_SCANS = "go_flow_scans"
+# The same of each JS/TS file, which an extension from before the second part
+# of phase 4's step 8 lacks (js_ts_engine.py).
+EG_RUST_JS_TS_FLOW_SCANS = "js_ts_flow_scans"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

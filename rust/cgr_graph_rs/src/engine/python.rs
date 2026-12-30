@@ -61,6 +61,7 @@ use super::js_ts::calls::view::{self as js_ts_view, CallPlace, ModuleTables, Pla
 use super::js_ts::calls::{
     AccessorCaller, CallerNode, CallerTypes, CallsQuery, NameQuery, Written,
 };
+use super::js_ts::flow_scan::Asked as FlowSource;
 use super::js_ts::{
     bases as js_ts_bases, component as js_ts_component, facts as js_ts_facts, fold as js_ts_fold,
     imports as js_ts_imports, index_lines as js_ts_index_lines, parents as js_ts_parents,
@@ -1839,6 +1840,19 @@ impl PyEngine {
     /// finish. The interpreter lock is released while the files are read.
     fn go_flow_scans(&self, py: Python<'_>, sources: Vec<Vec<u8>>) -> Vec<Option<FlowScanTuple>> {
         py.detach(|| self.engine.go_flow_scans(&sources))
+            .into_iter()
+            .map(|found| found.map(flow_scan_tuple))
+            .collect()
+    }
+
+    /// `go_flow_scans` for JS/TS (`engine::js_ts::flow_scan`): each source is
+    /// `(path, language, bytes)`.
+    fn js_ts_flow_scans(
+        &self,
+        py: Python<'_>,
+        sources: Vec<FlowSource>,
+    ) -> Vec<Option<FlowScanTuple>> {
+        py.detach(|| self.engine.js_ts_flow_scans(&sources))
             .into_iter()
             .map(|found| found.map(flow_scan_tuple))
             .collect()

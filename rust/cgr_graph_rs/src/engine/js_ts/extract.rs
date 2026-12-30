@@ -98,7 +98,7 @@ const FUNCTIONS: [&str; 6] = [
 ];
 /// The specs' function node types: the query's, and TypeScript's
 /// signatures, which only its grammars hold (`_TS_FUNCTION_NODE_TYPES`).
-const FUNCTION_TYPES: [&str; 7] = [
+pub(super) const FUNCTION_TYPES: [&str; 7] = [
     sx::FUNCTION_DECLARATION,
     sx::GENERATOR_FUNCTION_DECLARATION,
     sx::GENERATOR_FUNCTION,
@@ -109,7 +109,7 @@ const FUNCTION_TYPES: [&str; 7] = [
 ];
 /// The specs' class node types (`JS_TS_CLASS_NODES`, and
 /// `_TS_CLASS_NODE_TYPES`'s, which only TypeScript's grammars hold).
-const CLASSES: [&str; 7] = [
+pub(super) const CLASSES: [&str; 7] = [
     sx::CLASS_DECLARATION,
     sx::CLASS,
     sx::ABSTRACT_CLASS_DECLARATION,
@@ -1184,14 +1184,42 @@ pub fn named_expression_binding<'t>(
     }
     if let Some(target) = assignment_target(holder, value) {
         // Constructor-parented prototype members have a dedicated pass.
-        if !kind_in(target, &[sx::IDENTIFIER, sx::MEMBER_EXPRESSION])
-            || text(target, source).contains(PROTOTYPE)
-        {
+        if !kind_in(target, &NAMED_TARGETS) || text(target, source).contains(PROTOTYPE) {
             return None;
         }
     }
     stored_under_name(holder, value, source)
 }
+
+/// `registered_function_name`: the simple name pass 2 registers a function
+/// under, its own, that of what it is stored in, or its position's.
+pub(super) fn registered_name<'t>(
+    function: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> String {
+    if let Some(name) =
+        named_expression_binding(function, source, ancestry).or_else(|| own_name(function, source))
+    {
+        return name;
+    }
+    let (value, holder) = wrapped_value(function, ancestry);
+    holder
+        .filter(|holder| !holds_module_export(*holder, value, source))
+        .filter(|holder| {
+            assignment_target(*holder, value).is_none_or(|target| kind_in(target, &NAMED_TARGETS))
+        })
+        .and_then(|holder| stored_under_name(holder, value, source))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            let start = function.start_position();
+            format!("{ANONYMOUS}{}_{}", start.row, start.column)
+        })
+}
+
+/// The targets an assigned function takes its name from: `run = ...` and
+/// `exports.run = ...`, not `exports['run'] = ...`.
+const NAMED_TARGETS: [&str; 2] = [sx::IDENTIFIER, sx::MEMBER_EXPRESSION];
 
 /// Whether `node` is a function expression with a name of its own.
 fn is_named_expression(node: Node<'_>) -> bool {

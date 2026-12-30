@@ -109,6 +109,7 @@ from .types_defs import (
     AnnotationSpan,
     DeferredImportEdge,
     EngineDefinition,
+    EngineFlowScan,
     FunctionLocation,
     FunctionLocations,
     GoBuildConstraint,
@@ -121,7 +122,6 @@ from .types_defs import (
     GoDefinitionRows,
     GoFileCalls,
     GoFileProps,
-    GoFlowScan,
     GoIndexParts,
     GoInterfaceDecl,
     GoLinkParts,
@@ -1305,11 +1305,11 @@ def go_package_siblings(
     )
 
 
-def go_flow_scans(sources: Sequence[bytes]) -> list[GoFlowScan | None]:
+def go_flow_scans(sources: Sequence[bytes]) -> list[EngineFlowScan | None]:
     """What the callable-flow closure of a sync reads of each Go file of
     `sources`, its bytes, parsed and read on the engine's pool, in order;
     None for a parse that did not finish. `FileFlowFunctions` reads the same
-    from py-tree-sitter's tree (`go_file_flow` takes it). Raises
+    from py-tree-sitter's tree (`engine_file_flow` takes it). Raises
     `RuntimeError` when the extension does not read them."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_FLOW_SCANS):

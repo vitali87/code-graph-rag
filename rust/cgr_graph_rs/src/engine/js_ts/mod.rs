@@ -74,6 +74,7 @@ pub mod exports;
 pub mod extract;
 pub mod extras;
 pub mod facts;
+pub mod flow_scan;
 pub mod fold;
 pub mod imports;
 pub mod index_lines;

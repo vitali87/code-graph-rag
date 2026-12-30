@@ -526,9 +526,8 @@ class TestASyncAndAReIngest:
         _assert_same(runs.python.graph, runs.rust.graph, "graph")
         assert walked.on_python(runs.rust) == []
         # An updater that lives on knows what `pick` returns from the run that
-        # walked its file; a new one reads neither file again.
-        kept = handed if runs.how != "afresh" else {("each.each", "list.note")}
-        assert _calls(runs.rust) & handed == kept
+        # walked its file; a new one reads that file again to learn it.
+        assert _calls(runs.rust) >= handed
         # The callee's own edge has its place, and none stands beside it.
         assert _calls_lines(runs.rust, "each.each") == _calls_lines(
             runs.python, "each.each"

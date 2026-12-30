@@ -1102,17 +1102,18 @@ class GoLinkParts(NamedTuple):
 # label, start qn, rel_type, end label, end qn, properties)`, each end found
 # by its qualified name.
 type GoCallRow = tuple[str, str, str, str, str, list[tuple[str, PropertyValue]]]
-# A Go file as the callable-flow closure reads it on the engine
-# (`go_engine.go_flow_scans`): each function as (name, parameters, invoked
-# positions, forwards as (callee, position, keyword, parameter), returned
-# names); the type names; the factories whose result its calls call; each
-# argument a call hands on as (callee, position, keyword, name or None); and
-# the locals it assigns. No Go argument has a keyword.
-type GoFlowFunction = tuple[
+# A Go or JS/TS file as the callable-flow closure reads it on the engine
+# (`go_engine.go_flow_scans`, `js_ts_engine.js_ts_flow_scans`): each function
+# as (name, parameters, invoked positions, forwards as (callee, position,
+# keyword, parameter), returned names); the type names; the factories whose
+# result its calls call; each argument a call hands on as (callee, position,
+# keyword, name or None); and the locals it assigns. No argument in these
+# languages has a keyword.
+type EngineFlowFunction = tuple[
     str, list[str], list[int], list[tuple[str, int, None, int]], list[str]
 ]
-type GoFlowScan = tuple[
-    list[GoFlowFunction],
+type EngineFlowScan = tuple[
+    list[EngineFlowFunction],
     list[str],
     list[str],
     list[tuple[str, int, None, str | None]],
