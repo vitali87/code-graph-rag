@@ -2911,7 +2911,9 @@ class GraphUpdater:
         engine selection; it keeps its sync state in `state_dir` and makes
         no embeddings, so its runs neither read nor change this updater's.
         It writes its hand-offs to `handoff_dir` only, never to this
-        updater's, where the two runs would overwrite each other's.
+        updater's, where the two runs would overwrite each other's, and
+        does not inherit `progress_callback` so shadow runs never emit
+        progress events to the caller's stream.
         """
         replica = type(self)(
             ingestor=ingestor,
@@ -5436,7 +5438,6 @@ class GraphUpdater:
         self._exposes_map_kept = False
         self._prune_settled = False
 
-    @holds_sync_lock(require=_require_repo_dir)
     def _emit_progress(
         self,
         phase: IndexingPhase,
@@ -5468,6 +5469,7 @@ class GraphUpdater:
         except Exception as exc:
             logger.debug("Ignoring indexing progress callback error: {err}", err=exc)
 
+    @holds_sync_lock(require=_require_repo_dir)
     @engine_frame.one_run
     def run(self, force: bool = False) -> None:
         """Ingest the repository; ``force`` rebuilds instead of updating incrementally.

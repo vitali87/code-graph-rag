@@ -28,6 +28,7 @@ from codebase_rag.indexing_progress import (
 )
 from codebase_rag.mcp import server as mcp_server
 from codebase_rag.services.filtering import FilteringIngestor
+from codebase_rag.sync_lock import SyncInProgressError, repo_sync_lock
 from codebase_rag.tests.time_bounds import HANDOFF_TIMEOUT_S
 from codebase_rag.utils.path_utils import derive_project_name
 
@@ -531,3 +532,68 @@ async def test_progress_reporter_throttling_and_filtering_counts() -> None:
     gate.reset_counts()
     assert gate.nodes_emitted == 0
     assert gate.relationships_emitted == 0
+
+
+def test_graph_updater_holds_sync_lock_across_progress_callbacks(
+    sample_repo: Path,
+) -> None:
+    """Progress emission must run inside run()'s checkout lock, not take its own."""
+    from codebase_rag import sync_lock
+    from codebase_rag.parser_loader import load_parsers
+
+    parsers, queries = load_parsers()
+    project_name = derive_project_name(sample_repo)
+    observed_phases: list[IndexingPhase] = []
+    other_thread_blocked: list[bool] = []
+    acquire_calls = 0
+    real_try_acquire = sync_lock._try_acquire
+
+    def _counting_try_acquire(
+        key: str, repo_path: Path, lock_path: Path, project_name: str
+    ) -> bool:
+        nonlocal acquire_calls
+        acquire_calls += 1
+        return real_try_acquire(key, repo_path, lock_path, project_name)
+
+    def _on_progress(event: IndexingProgressEvent) -> None:
+        observed_phases.append(event.phase)
+        # While run() is in progress, another thread cannot acquire the checkout lock.
+        blocked = False
+
+        def _probe() -> None:
+            nonlocal blocked
+            try:
+                with repo_sync_lock(sample_repo, project_name):
+                    pass
+            except SyncInProgressError:
+                blocked = True
+
+        probe = threading.Thread(target=_probe)
+        probe.start()
+        probe.join(timeout=HANDOFF_TIMEOUT_S)
+        assert not probe.is_alive()
+        other_thread_blocked.append(blocked)
+
+    _server, ingestor = mcp_server.create_server()
+    with patch.object(sync_lock, "_try_acquire", side_effect=_counting_try_acquire):
+        with ingestor:
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=sample_repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=project_name,
+                progress_callback=_on_progress,
+            )
+            updater.run()
+
+    assert len(observed_phases) >= 3
+    assert IndexingPhase.PREPARING in observed_phases
+    assert IndexingPhase.COMPLETED in observed_phases
+    assert all(other_thread_blocked)
+    # One acquire by run(), plus one refused attempt per progress probe (never
+    # re-acquired/released inside _emit_progress).
+    assert acquire_calls == 1 + len(observed_phases)
+    # After run() returns, the checkout sync lock must be released cleanly.
+    with repo_sync_lock(sample_repo, project_name):
+        pass
