@@ -523,7 +523,9 @@ def store(): return Store()
     engine = updater.factory.type_inference.python_type_inference
     fixtures, answers = engine.fixtures, engine._answers
     assert answers._final
-    assert not (answers._asked or answers._open or answers._waiting)
+    assert not answers._asked
+    assert not answers._open
+    assert not answers._waiting
     held: list[object] = [
         fixtures._scopes,
         fixtures._chains,

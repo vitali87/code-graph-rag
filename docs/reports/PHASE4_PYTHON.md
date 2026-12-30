@@ -1424,8 +1424,8 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      in the 3.12 and 3.13 cells, and with the package installed or not.
      The reference graphs recorded again if they change, with why.
    - Return-type inference without recursion and with the cycle rule
-     (section 2), done in #MMMM. *Tests:* the 300-long chain resolves; a cycle's members
-     asked in two orders give one answer.
+     (section 2), done in #4424. *Tests:* the 300-long chain resolves; a
+     cycle's members asked in two orders give one answer.
    - The held updater's layout (section 4) settled with a held-updater
      test and a sync test, Python fixed where they differed. Done in #PPPP.
    - The Python evaluations take `--preview` and a target, and run in
