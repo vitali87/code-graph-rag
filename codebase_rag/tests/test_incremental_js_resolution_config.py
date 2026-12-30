@@ -13,7 +13,6 @@ section 4).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import stat
@@ -26,7 +25,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag import js_ts_engine
 from codebase_rag.checkout_state import state_file
-from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.graph_updater import GraphUpdater, _hash_file
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor as ip
 from codebase_rag.parsers.js_configs import TsconfigIndex, load_tsconfig_index
@@ -1029,8 +1028,7 @@ def test_cached_jsonc_reader_handles_crlf_and_cr_comments(tmp_path: Path) -> Non
     )
     index = load_tsconfig_index(tmp_path)
     assert index.governing[""].base_url == "src/"
-    digest = hashlib.md5(cfg.read_bytes()).hexdigest()
-    assert index.observed_digests == {"tsconfig.json": digest}
+    assert index.observed_digests == {"tsconfig.json": _hash_file(cfg)}
 
 
 def _fresh_snapshot(temp_repo: Path, files: dict[str, str]) -> Snapshot:
