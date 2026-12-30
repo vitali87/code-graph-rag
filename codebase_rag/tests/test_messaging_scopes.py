@@ -1,13 +1,13 @@
 """A topic, a client and a handler are read by the names a function sees."""
 
 from pathlib import Path
-from time import process_time
 
 import pytest
 
 from codebase_rag.messaging.catalog import Catalog
 from codebase_rag.messaging.facts import MAX_NAME, File, Name, parse_topic
 from codebase_rag.tests.test_database_schema import _build, _db
+from codebase_rag.tests.time_bounds import cpu_time
 
 _SITES = """
 MATCH (f)-[s:PUBLISHES_TO|CONSUMES_FROM]->(r:Resource {kind:'TOPIC'})
@@ -148,8 +148,8 @@ def test_a_name_longer_than_any_topic_is_not_kept() -> None:
     name = "a." * 500_000 + "b"
     file = File("app.py", imports={"a": "other"})
     catalog = Catalog([file, File("other.py")])
-    start = process_time()
-    catalog.lookup(file, name)
-    assert process_time() - start < 1
+    with cpu_time() as spent:
+        catalog.lookup(file, name)
+        assert spent() < 1
     assert Name(reference=name).bounded() == Name()
     assert parse_topic(f"kafka::{'x' * (MAX_NAME + 1)}") is None
