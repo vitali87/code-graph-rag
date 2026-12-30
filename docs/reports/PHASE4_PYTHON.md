@@ -1406,7 +1406,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    - attrs pinned: its entry in `repos.json`, its graph and its recorded
      answers, recorded on Python after the interpreter change below.
      *Worked when:* the reference-graphs job passes three runs alike, with
-     no other fixture changed. Done in #EEEE.
+     no other fixture changed. Done in #4426.
    - The interpreter (section 2). Adds:
      - the standard library's table, generated from CPython 3.12, 3.13 and
        3.14 by a script, checked in, with a test that regenerates it and
@@ -1430,7 +1430,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      test and a sync test, Python fixed where they differed. Done in #4425.
    - The Python evaluations take `--preview` and a target, and run in
      Toolchain Tests on Python on the pinned checkouts and on
-     `codebase_rag`, numbers recorded. Done in #EEEE: one command
+     `codebase_rag`, numbers recorded. Done in #4426: one command
      (`evals.python_suite`) runs them on one index, and
      `fixtures/python_evaluations` holds the scores CI compares.
    - The baselines of section 9 recorded again on the commit those land
