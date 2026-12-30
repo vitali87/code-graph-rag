@@ -91,6 +91,7 @@ from .utils import (
     call_shape_lifts,
     collection_element_text,
     declared_namespace,
+    extension_block_methods,
     generic_arity_of_type_text,
     inheritable_members_by_type,
     leaf_type_segment,
@@ -342,6 +343,10 @@ def _passes_its_element(extension_qn: str) -> bool:
     taken = type_arguments(callback)
     held = (collection_element_text(receiver), *type_arguments(receiver))
     return not taken or taken[0] in held
+
+
+def _type_leaf(type_qn: str) -> str:
+    return qn_markers.strip_dup_marker(type_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
 
 
 def _member_type(member_qn: str) -> str:
@@ -942,6 +947,16 @@ def _indexer_shape(entry: str) -> tuple[str, CSharpCallShape]:
         else (),
         modes=tuple(modes) if any(modes) else (),
         types=tuple(types),
+    )
+
+
+def _is_nameof(value: Node) -> bool:
+    # `nameof(A.B)` parses as a call of a method named `nameof`.
+    function = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    return (
+        value.type == cs.TS_CSHARP_INVOCATION_EXPRESSION
+        and function is not None
+        and safe_decode_text(function) == cs.CSHARP_NAMEOF_OPERATOR
     )
 
 
@@ -1575,6 +1590,7 @@ class CSharpTypeInferenceEngine:
         "_overload_families",
         "_call_picks",
         "_guessed_calls",
+        "_extension_blocks",
         "_typing_initializers",
         "_methods_by_name",
         "_explicit_by_member",
@@ -1643,6 +1659,9 @@ class CSharpTypeInferenceEngine:
         # chose (PR 2814 review).
         self._call_picks: dict[tuple[str, str | None, int, int], dict[str, Scored]] = {}
         self._guessed_calls: set[tuple[str, str | None, int, int]] = set()
+        # module qn -> the methods its `extension` blocks declare, read from
+        # its tree when a call asks; see `_in_extension_block`.
+        self._extension_blocks: dict[str, frozenset[str]] = {}
         # class qn -> method name -> the methods the class itself declares
         # under that name, in registry order; see `_direct_same_name_methods`.
         self._methods_by_name: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -2324,6 +2343,7 @@ class CSharpTypeInferenceEngine:
         self._overload_families.clear()
         self._call_picks.clear()
         self._guessed_calls.clear()
+        self._extension_blocks.clear()
 
     def csharp_member_overload_family(
         self, call_node: Node, module_qn: str, caller_qn: str | None
@@ -2444,7 +2464,106 @@ class CSharpTypeInferenceEngine:
         ):
             self._guessed_calls.add(key)
             return self._method_or_property_target(self._settle(call, guesses))
-        return None
+        return CSHARP_EXTERNAL_TARGET if self._receiver_lacks_member(call) else None
+
+    def _receiver_lacks_member(self, call: _MemberCall) -> bool:
+        # Whether the receiver's own expression says its type, and no method
+        # of the project can be a member of it. The name trie reads the call
+        # as text: `" a ".Trim()` bound any lone first-party `Trim`, and
+        # `typeof(A.B).GetMethod()` did too once the dot inside its
+        # parentheses hid that they are a call's (issue #4390). A local of
+        # the same type is judged alike (`_externally_targeted`).
+        receiver = self._unwrap_receiver(call.receiver)
+        if receiver is None:
+            return False
+        # A base or part of a project type the index did not join may have the
+        # member or take an extension, so its name still speaks for those.
+        extended = call.method_name in self.csharp_extension_methods
+        if receiver.type in cs.CSHARP_FRAMEWORK_VALUES or _is_nameof(receiver):
+            lacks = not extended
+        elif (written := self._self_typed_name(receiver, call)) is None:
+            return False
+        elif self._may_name_project_type(split_type_ref(written)[0]):
+            lacks = not (extended or self._may_declare(written, call.method_name))
+        else:
+            # The extensions were weighed against every such type but
+            # `default(T)`'s, which `_receiver_type_name` does not read.
+            lacks = not extended or receiver.type != cs.TS_CSHARP_DEFAULT_EXPRESSION
+        return lacks and not self._in_extension_block(call.method_name)
+
+    def _self_typed_name(self, receiver: Node, call: _MemberCall) -> str | None:
+        # The type a receiver's own expression says it has. None when it says
+        # none, or by a name that may stand for another type: `dynamic`, a
+        # type parameter or an alias. Which aliases are `global` is not
+        # recorded, so one that any file declares counts.
+        if receiver.type not in cs.CSHARP_SELF_TYPED_RECEIVERS:
+            return None
+        if receiver.type == cs.TS_CSHARP_DEFAULT_EXPRESSION:
+            written = self._annotated_type_field(receiver)
+        else:
+            written = self._receiver_type_name(
+                receiver, call.local_var_types, call.module_qn, call.caller_qn
+            )
+        if written is None:
+            return None
+        core = split_type_ref(written)[0]
+        head = core.partition(cs.SEPARATOR_DOT)[0]
+        imports = self.import_processor
+        aliased = (
+            usings[head]
+            for usings in (
+                imports.csharp_usings(call.module_qn),
+                *imports.import_mapping.values(),
+            )
+            if head in usings
+        )
+        if (
+            core == cs.CSHARP_DYNAMIC_KEYWORD
+            or core in _type_parameters_at(receiver)
+            or any(self._may_name_project_type(path) for path in aliased)
+        ):
+            return None
+        return written
+
+    def _may_declare(self, type_name: str, method_name: str) -> bool:
+        # Whether a type of the written name, or of the name of a base of
+        # one, declares the method. By name at every step, since a partial
+        # type's parts are not always joined: Newtonsoft's `JValue` derives
+        # from the part of `JToken` that does not declare `ToObject`.
+        written, arity = split_type_ref(type_name)
+        names: set[str] = set()
+        pending = arity_spellings(written.rsplit(cs.SEPARATOR_DOT, 1)[-1], arity)
+        while pending:
+            if (name := pending.pop()) in names:
+                continue
+            names.add(name)
+            for qn in self._types_named(name):
+                for base in self.class_inheritance.get(qn, ()):
+                    leaf = _type_leaf(base)
+                    pending += (leaf, qn_markers.strip_arity_marker(leaf))
+        return any(
+            _type_leaf(_member_type(qn)) in names
+            for qn in self.simple_name_lookup.get(method_name, ())
+        )
+
+    def _in_extension_block(self, method_name: str) -> bool:
+        # Whether a C# 14 `extension(string s) { ... }` block declares the
+        # method. The index holds it as a plain method of the block's class,
+        # without its receiver, so only the name can bind a call to it.
+        return any(
+            method_name in self._extension_blocks_of(module_qn)
+            for qn in self.simple_name_lookup.get(method_name, ())
+            if (module_qn := self.csharp_class_owner_module.get(_member_type(qn)))
+        )
+
+    def _extension_blocks_of(self, module_qn: str) -> frozenset[str]:
+        if (known := self._extension_blocks.get(module_qn)) is not None:
+            return known
+        path = self.module_qn_to_file_path.get(module_qn)
+        cached = self.ast_cache.load(path) if path is not None else None
+        names = extension_block_methods(cached[0]) if cached else frozenset()
+        self._extension_blocks[module_qn] = names
+        return names
 
     def _bare_target_in(
         self, bare: _MemberCall, class_qn: str, generic_call: bool
