@@ -848,8 +848,9 @@ class Engine(Protocol):
     # and the project index hand-off's JS/TS sections; with `rows_paths`,
     # those files' definition rows, their Modules contained by the
     # structure map `elements`, their members those of the capture groups
-    # `parameters`, `fields` and `variants` name, and what their pass 2
-    # queues for after stage 6; without `index`, stage 6 names no deferred
+    # `parameters`, `fields` and `variants` name, with `constant_limit` each
+    # module's constants, and what their pass 2 queues for after stage 6;
+    # without `index`, stage 6 names no deferred
     # base, and no parents or index text come back; with `calls`, the handle
     # the run's calls are asked with comes last.
     # Protocol stub mirroring Engine::js_ts_index in rust/cgr_graph_rs (python:S107 accepted).
@@ -874,6 +875,7 @@ class Engine(Protocol):
         index: bool = True,
         calls: bool = False,
         compiler: JsTsCompilerLinks | None = None,
+        constant_limit: int | None = None,
     ) -> RawJsTsIndex | RawJsTsLinkedIndex: ...
 
     # The types of the variables of JS/TS callers (phase 4, step 7), each

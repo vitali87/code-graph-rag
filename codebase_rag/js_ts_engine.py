@@ -144,6 +144,7 @@ from .go_engine import (
 )
 from .language_spec import get_language_for_extension
 from .parsers.class_ingest.base_targets import base_target_kinds
+from .parsers.constant_nodes import PendingConstantType
 from .parsers.js_ts.reexports import JsExport, JsMemberExport, JsNamespaceExport
 from .parsers.native_trees import rules as tree_rules
 from .services import IngestorProtocol
@@ -301,6 +302,8 @@ def js_ts_index(
         wanted["calls"] = True
     if compiler is not None:
         wanted["compiler"] = compiler
+    if groups.constants:
+        wanted["constant_limit"] = cs.CONSTANT_VALUE_MAX_CHARS
     (
         modules,
         files,
@@ -800,9 +803,9 @@ class JsTsRowsGate(GoRowsGate):
     holds Go's: each JS/TS file's rows wait inside `holding`, and once the
     engine's rows are written, `release` lets through all but its Module,
     definition, CONTAINS_MODULE, DEFINES, DEFINES_METHOD and load-time CALLS
-    rows, and, with `members`, its Parameter, Field and
-    EnumVariant rows and what declares each, which the engine's rows hold
-    too (step 4c). Inside `replacing`, the deferred containment edges into
+    rows, and, with `members`, its Parameter, Field, EnumVariant and Constant
+    rows and what declares each, which the engine's rows hold too (steps 4c
+    and 4d). Inside `replacing`, the deferred containment edges into
     the engine's definitions are dropped."""
 
     DEFINITION_LABELS: ClassVar[frozenset[str]] = cs.JS_TS_ENGINE_DEFINITION_LABELS
@@ -837,6 +840,30 @@ def with_pass_2s_imports(
     return facts
 
 
+def constant_types(found: Sequence[JsTsDefinitionRows]) -> list[PendingConstantType]:
+    """The declared types of the constants the engine's rows of `found`
+    write, as `emit_constant_rows` queues them for the OF_TYPE pass: each
+    typed constant with the module that defines it and the file's path."""
+    queued = []
+    for rows in found:
+        types = {
+            row.qualified_name: row.properties.get(cs.KEY_TYPE_NAME)
+            for row in rows.nodes
+            if row.label == cs.NodeLabel.CONSTANT
+        }
+        for link in rows.relationships:
+            if link.rel_type != cs.RelationshipType.DEFINES_CONSTANT:
+                continue
+            _, _, module_qn = link.start
+            _, _, constant_qn = link.end
+            type_name = types.get(constant_qn or "")
+            if module_qn and constant_qn and isinstance(type_name, str):
+                queued.append(
+                    PendingConstantType(constant_qn, module_qn, type_name, rows.path)
+                )
+    return queued
+
+
 def missing_files_as_pass_2(linked: JsTsLinkedHandle, imports: ImportProcessor) -> bool:
     """Whether the engine finds a file behind an import written with its
     extension (`./fmt.js`) just where the run's pass 2 did, which read the
@@ -865,9 +892,9 @@ def engine_definitions(found: JsTsDefinitionRows) -> set[tuple[str, str]]:
 
 
 def engine_members(found: JsTsDefinitionRows) -> set[tuple[str, str]]:
-    """Each parameter, field and enum variant the engine's rows of one file
-    write, when the capture groups asked for them, `(label, qualified
-    name)`."""
+    """Each constant, parameter, field and enum variant the engine's rows of
+    one file write, when the capture groups asked for them, `(label,
+    qualified name)`."""
     return _named(found, cs.JS_TS_ENGINE_MEMBER_LABELS)
 
 
@@ -881,9 +908,9 @@ def kept_files(
     of the bytes pass 2 parsed) that keep pass 2's rows: one the engine
     built no rows for, as it could not read it; one it read other bytes of,
     edited in between; and one whose Modules and definitions its rows name
-    otherwise than pass 2's held rows do (`held`), or whose parameters,
-    fields and enum variants they name otherwise (`held_members`). A digest
-    missing on either side matches nothing."""
+    otherwise than pass 2's held rows do (`held`), or whose constants,
+    parameters, fields and enum variants they name otherwise
+    (`held_members`). A digest missing on either side matches nothing."""
     built = {rows.path: rows for rows in found}
     held_members = held_members or {}
     kept = set()

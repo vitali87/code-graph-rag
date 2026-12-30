@@ -1373,6 +1373,8 @@ class JsTsIndexOptions(TypedDict, total=False):
 
     calls: bool
     compiler: JsTsCompilerLinks
+    # The longest value a constant's node keeps, in characters.
+    constant_limit: int
 
 
 class JsTsMemberGroups(NamedTuple):
@@ -1380,11 +1382,12 @@ class JsTsMemberGroups(NamedTuple):
     the Rust engine's fold reads them: `parameters` each callable's
     Parameter nodes, `fields` each class's and interface's Field nodes,
     `variants` (`enum_variants`) each TypeScript enum's EnumVariant
-    nodes."""
+    nodes, `constants` each module's Constant nodes."""
 
     parameters: bool = False
     fields: bool = False
     variants: bool = False
+    constants: bool = False
 
 
 class JsTsIndexParts(NamedTuple):
@@ -1577,9 +1580,9 @@ class GoDefinitionRows(NamedTuple):
 class JsTsDefinitionRows(NamedTuple):
     """A JS/TS file's rows as the Rust engine builds them (docs/reports/
     PHASE4_JSTS.md, section 3, "The rows"): its path from the root, its node
-    rows as pass 2 first writes them, its members' (parameters, fields, enum
-    variants) among them when the capture groups ask for those, the nodes
-    pass 2 writes again with a property or two (its Module's unresolved
+    rows as pass 2 first writes them, its members' (constants, parameters,
+    fields, enum variants) among them when the capture groups ask for those,
+    the nodes pass 2 writes again with a property or two (its Module's unresolved
     specifiers, a direct export's mark), the relationship rows that contain
     its Module and each of its definitions with the module extras' INHERITS
     and CALLS and what declares each member, and the md5 of the bytes the

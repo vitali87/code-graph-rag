@@ -4534,6 +4534,7 @@ class GraphUpdater:
             parameters=self.capture.rel_enabled(cs.RelationshipType.HAS_PARAMETER),
             fields=self.capture.rel_enabled(cs.RelationshipType.HAS_FIELD),
             variants=self.capture.rel_enabled(cs.RelationshipType.HAS_VARIANT),
+            constants=self.capture.rel_enabled(cs.RelationshipType.DEFINES_CONSTANT),
         )
 
     def _write_js_ts_definition_rows(self) -> None:
@@ -4611,6 +4612,14 @@ class GraphUpdater:
             after_file_relationships=drop_submitted_file,
         )
         self._js_ts_rows.discard()
+        dp.pending_constant_types[:] = [
+            *(
+                queued
+                for queued in dp.pending_constant_types
+                if queued.path not in files_written
+            ),
+            *js_ts_engine.constant_types(found),
+        ]
         # The same files' facts, as their rows, but the IMPORTS entries of a
         # file whose imports the engine resolved otherwise than pass 2 did.
         queued = self._go_facts.queued_by_file(files_written)

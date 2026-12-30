@@ -896,8 +896,9 @@ impl PyEngine {
     /// `(folder from the root, package qn or None)`, `.` for the root, and
     /// `case_table` as `Engine.structure` takes it; with `parameters`,
     /// `fields` and `variants`, the capture groups the run writes, the rows
-    /// hold each definition's members of those groups
-    /// (`engine::js_ts::facts`). Without `index`, stage 6 names no deferred
+    /// hold each definition's members of those groups, and with
+    /// `constant_limit`, the longest value kept in characters, each module's
+    /// constants (`engine::js_ts::facts`). Without `index`, stage 6 names no deferred
     /// base, and the parents and index text come back empty: a run that
     /// reads the rows alone asks for none of them.
     ///
@@ -931,7 +932,7 @@ impl PyEngine {
     /// `ValueError` where Python raises on a pattern. The interpreter lock
     /// is released but for the call of `others`.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=true, calls=false, compiler=None))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=true, calls=false, compiler=None, constant_limit=None))]
     fn js_ts_index<'py>(
         &self,
         py: Python<'py>,
@@ -954,6 +955,7 @@ impl PyEngine {
         index: bool,
         calls: bool,
         compiler: Option<JsTsCompilerLinks>,
+        constant_limit: Option<usize>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         if calls && !index {
             return Err(PyValueError::new_err("calls needs index"));
@@ -968,6 +970,7 @@ impl PyEngine {
                 parameters,
                 fields,
                 variants,
+                constants: constant_limit,
             },
         };
         let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);

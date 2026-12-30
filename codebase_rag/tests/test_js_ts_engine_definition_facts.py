@@ -78,10 +78,10 @@ _PROJECT = "demo"
 _SHOWN = 20
 # Every language of the family on Rust, which the preview allows.
 _SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
-_JS_TS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
-# Every member group on, as `--capture +parameters,+fields,+enum_variants`
-# sets them.
-_MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants"])
+_JS_TS_SUFFIXES = cs.JS_TS_ALL_EXTENSIONS
+# Every member group on, as `--capture
+# +parameters,+fields,+enum_variants,+constants` sets them.
+_MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants", "+constants"])
 
 # A repository whose walk interleaves JS/TS with Python, so each JS/TS file's
 # entries stand between Python's, as a sync re-parses some of each.
@@ -292,7 +292,7 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
 class TestTheRunTakesTheEnginesFacts:
     @pytest.mark.parametrize(
         "groups",
-        [[], ["+parameters", "+fields", "+enum_variants"]],
+        [[], ["+parameters", "+fields", "+enum_variants", "+constants"]],
         ids=["default", "members"],
     )
     def test_the_lists_are_pythons_fresh_on_a_sync_and_on_a_re_ingest(
@@ -787,6 +787,8 @@ class TestTheNames:
             "ENUM_VARIANT": cs.NodeLabel.ENUM_VARIANT,
             "HAS_VARIANT": cs.RelationshipType.HAS_VARIANT,
             "KEY_VALUE": cs.KEY_VALUE,
+            "CONSTANT": cs.NodeLabel.CONSTANT,
+            "DEFINES_CONSTANT": cs.RelationshipType.DEFINES_CONSTANT,
             "CHAR_COLON": cs.CHAR_COLON,
         }
         assert len(names) == len(dict(names))

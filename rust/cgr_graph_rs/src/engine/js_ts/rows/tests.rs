@@ -271,6 +271,7 @@ const MEMBERS: Groups = Groups {
     parameters: true,
     fields: true,
     variants: true,
+    constants: None,
 };
 
 #[test]

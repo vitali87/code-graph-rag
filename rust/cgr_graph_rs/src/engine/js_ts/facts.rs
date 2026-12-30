@@ -23,7 +23,12 @@
 //!   its keyword modifiers and doc comment;
 //! - a TypeScript enum's members (`_ts_variants` in
 //!   `codebase_rag/parsers/enum_variants.py`), a quoted one named by the
-//!   string the runtime reads, each with its written value and doc comment.
+//!   string the runtime reads, each with its written value and doc comment;
+//! - the file's constants (`_js_ts_constants` in
+//!   `codebase_rag/parsers/constant_nodes.py`): each name a `const` at the
+//!   module's own level binds, exported or ambient ones among them, with its
+//!   declared type, its value as written when it is short enough and its
+//!   declaration's doc comment.
 //!
 //! The extraction keeps them per definition, under the name the file's
 //! registrations gave it (`Owner`), in the order pass 2 queues and writes
@@ -39,6 +44,7 @@ use tree_sitter::Node;
 use super::docs::{self, SiblingIndex};
 use super::extract::{callable_property, Kind};
 use super::imports::{ImportSite, Imports};
+use super::loader::pattern_identifiers;
 use super::props::{annotation_text, WRAPPED_PARAMETERS};
 use super::syntax as sx;
 use crate::engine::go::extract::{children, named_children, text};
@@ -47,7 +53,7 @@ use crate::engine::go::facts::{
     INDEX, IS_STATIC, IS_VARIADIC, PARAMETER, TYPE_NAME,
 };
 use crate::engine::go::props::{
-    NodeRow, Properties, Value, DOCSTRING, MODIFIERS, NAME, START_COL, START_LINE,
+    NodeRow, Properties, Value, DOCSTRING, MODIFIERS, MODULE, NAME, START_COL, START_LINE,
 };
 use crate::engine::ignore::python_str::strip;
 
@@ -59,6 +65,9 @@ mod tests;
 pub const ENUM_VARIANT: &str = "EnumVariant";
 pub const HAS_VARIANT: &str = "HAS_VARIANT";
 pub const VALUE: &str = "value";
+/// `cs.NodeLabel.CONSTANT` and `cs.RelationshipType.DEFINES_CONSTANT`.
+pub const CONSTANT: &str = "Constant";
+pub const DEFINES_CONSTANT: &str = "DEFINES_CONSTANT";
 
 /// What a type annotation opens with (`cs.CHAR_COLON`).
 const COLON: char = ':';
@@ -96,6 +105,8 @@ pub const NAMES: &[(&str, &str)] = &[
     ("ENUM_VARIANT", ENUM_VARIANT),
     ("HAS_VARIANT", HAS_VARIANT),
     ("KEY_VALUE", VALUE),
+    ("CONSTANT", CONSTANT),
+    ("DEFINES_CONSTANT", DEFINES_CONSTANT),
     ("CHAR_COLON", ":"),
 ];
 
@@ -160,12 +171,15 @@ const TS_KEYWORDS: [&str; 5] = [
 
 /// The capture groups that ask pass 2 for members: `parameters` writes each
 /// callable's Parameter nodes, `fields` each class's and interface's Field
-/// nodes, `variants` (`enum_variants`) each enum's EnumVariant nodes.
+/// nodes, `variants` (`enum_variants`) each enum's EnumVariant nodes,
+/// `constants` each module's Constant nodes, with how many characters a
+/// value may have to be kept (`cs.CONSTANT_VALUE_MAX_CHARS`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Groups {
     pub parameters: bool,
     pub fields: bool,
     pub variants: bool,
+    pub constants: Option<usize>,
 }
 
 /// One parameter as the source declares it (`DeclaredParameter`).
@@ -204,6 +218,17 @@ pub struct DeclaredVariant {
     pub docstring: Option<String>,
 }
 
+/// One name a module-level `const` binds (`DeclaredConstant`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredConstant {
+    pub name: String,
+    pub line: usize,
+    pub column: usize,
+    pub type_name: Option<String>,
+    pub value: Option<String>,
+    pub docstring: Option<String>,
+}
+
 /// What one definition contributes beyond its own node: its type facts,
 /// when pass 2 queues any (`queue_type_facts`), and its parameters, fields
 /// and enum variants, when their groups are on.
@@ -217,12 +242,13 @@ pub struct Members {
 
 /// What declares a member: a parameter's edge carries its place
 /// (`HAS_PARAMETER {index}`), an enum variant's its position among the
-/// enum's (`HAS_VARIANT {index}`), a field's nothing.
+/// enum's (`HAS_VARIANT {index}`), a field's and a constant's nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
     Parameter(usize),
     Field,
     Variant(usize),
+    Constant,
 }
 
 impl Edge {
@@ -232,11 +258,12 @@ impl Edge {
             Edge::Parameter(index) => (HAS_PARAMETER, Some(vec![(INDEX, Value::Number(index))])),
             Edge::Field => (HAS_FIELD, None),
             Edge::Variant(index) => (HAS_VARIANT, Some(vec![(INDEX, Value::Number(index))])),
+            Edge::Constant => (DEFINES_CONSTANT, None),
         }
     }
 }
 
-/// A Parameter, Field or EnumVariant row and what declares it, under the
+/// A Parameter, Field, EnumVariant or Constant row and what declares it, under the
 /// label pass 2 gives its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
@@ -904,6 +931,116 @@ fn written_value(member: Node<'_>, source: &[u8]) -> Option<String> {
         }
     }
     None
+}
+
+// ------------------------------------------------------------- constants
+
+/// `_js_const_statement`: the `const` declaration a statement at the
+/// module's own level is, or exports, or declares as ambient.
+fn const_statement(outer: Node<'_>) -> Option<Node<'_>> {
+    let mut statement = outer;
+    if statement.kind() == sx::EXPORT_STATEMENT {
+        statement = statement.child_by_field_name(sx::FIELD_DECLARATION)?;
+    }
+    if statement.kind() == sx::AMBIENT_DECLARATION {
+        statement = named_children(statement)
+            .into_iter()
+            .find(|child| child.kind() == sx::LEXICAL_DECLARATION)?;
+    }
+    let is_const = statement.kind() == sx::LEXICAL_DECLARATION
+        && statement
+            .child_by_field_name(sx::FIELD_KIND)
+            .is_some_and(|kind| kind.kind() == sx::CONST);
+    is_const.then_some(statement)
+}
+
+/// `_js_ts_constants`: each name a `const` at the module's own level binds,
+/// in source order but for a pattern's, which Python takes from its last. A
+/// pattern's value and type describe the whole object, so the names it binds
+/// have none. A value of more than `limit` characters is left out rather than
+/// cut.
+pub fn declared_constants<'t>(
+    root: Node<'t>,
+    source: &[u8],
+    siblings: &SiblingIndex<'t>,
+    limit: usize,
+) -> Vec<DeclaredConstant> {
+    let mut found = Vec::new();
+    for statement in named_children(root).into_iter().filter_map(const_statement) {
+        let docstring =
+            docs::definition_docstring(statement, source, siblings).filter(|doc| !doc.is_empty());
+        for binding in named_children(statement)
+            .into_iter()
+            .filter(|child| child.kind() == sx::VARIABLE_DECLARATOR)
+        {
+            let target = binding.child_by_field_name(sx::FIELD_NAME);
+            let direct = target.is_some_and(|target| target.kind() == sx::IDENTIFIER);
+            let of_the_name = Some(binding).filter(|_| direct);
+            let type_name = of_the_name.and_then(|binding| annotation_type(binding, source));
+            let value = of_the_name
+                .and_then(|binding| binding.child_by_field_name(sx::FIELD_VALUE))
+                .map(|value| strip(&text(value, source)).to_owned())
+                .filter(|value| !value.is_empty() && value.chars().count() <= limit);
+            found.extend(
+                pattern_identifiers(target)
+                    .into_iter()
+                    .filter(|name| !name.is_missing())
+                    .map(|name| DeclaredConstant {
+                        name: text(name, source),
+                        line: name.start_position().row + 1,
+                        column: name.start_position().column,
+                        type_name: type_name.clone(),
+                        value: value.clone(),
+                        docstring: docstring.clone(),
+                    }),
+            );
+        }
+    }
+    found.retain(|constant| !constant.name.is_empty());
+    found
+}
+
+/// The rows `emit_constant_rows` writes for a module's constants: one for
+/// each name, where it is first bound, and all of it as its last binding
+/// has it.
+pub fn constant_members(module_qn: &str, declared: Vec<DeclaredConstant>) -> Vec<Member> {
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut last: Vec<DeclaredConstant> = Vec::new();
+    for constant in declared {
+        match places.get(&constant.name) {
+            Some(place) => last[*place] = constant,
+            None => {
+                places.insert(constant.name.clone(), last.len());
+                last.push(constant);
+            }
+        }
+    }
+    last.into_iter()
+        .map(|constant| {
+            let qualified_name = format!("{module_qn}{DOT}{}", constant.name);
+            let mut properties: Properties = vec![
+                (NAME, Value::Text(constant.name)),
+                (START_LINE, Value::Number(constant.line)),
+                (START_COL, Value::Number(constant.column)),
+            ];
+            let optional = [
+                (TYPE_NAME, constant.type_name),
+                (DOCSTRING, constant.docstring),
+                (VALUE, constant.value),
+            ];
+            properties.extend(
+                optional
+                    .into_iter()
+                    .filter_map(|(key, written)| Some((key, Value::Text(written?)))),
+            );
+            Member {
+                owner_label: MODULE,
+                owner_qn: module_qn.to_owned(),
+                edge: Edge::Constant,
+                row: NodeRow::new(CONSTANT, &qualified_name, properties),
+            }
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------ the owners

@@ -1480,8 +1480,8 @@ pub struct File<'r, 't> {
     pub containment: Vec<Containment>,
     /// The capture groups the run asks members for.
     pub groups: Groups,
-    /// The definitions' parameters, fields and enum variants, and what pass
-    /// 2 queues of them for after stage 6, in its order (`facts`).
+    /// The module's constants, then the definitions' parameters, fields and
+    /// enum variants, and what pass 2 queues of them for after stage 6, in its order (`facts`).
     pub members: Vec<Member>,
     pub pending: Pending,
 }
@@ -1542,8 +1542,8 @@ pub struct Extracted {
     pub rows: Vec<NodeRow>,
     /// One for each row but the Module's, in order.
     pub containment: Vec<Containment>,
-    /// The definitions' parameters, fields and enum variants, in the order
-    /// pass 2 writes them.
+    /// The module's constants, then the definitions' parameters, fields and
+    /// enum variants, in the order pass 2 writes them.
     pub members: Vec<Member>,
     /// Their type facts and declared types, in the order pass 2 queues
     /// them; the file's IMPORTS entries are the fold's (`rows`).
@@ -1605,6 +1605,10 @@ pub fn extract<'r>(
         members: Vec::new(),
         pending: Pending::default(),
     };
+    if let Some(limit) = file.groups.constants {
+        let declared = facts::declared_constants(root, source, &file.reader.siblings, limit);
+        file.members = facts::constant_members(module_qn, declared);
+    }
     let captures = Captures::of(root, grammar);
     let folded = if grammar.is_typescript() {
         overloads::folded(&captures.functions, source)

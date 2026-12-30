@@ -901,6 +901,10 @@ it is next to merge, in a commit of its own on top.
    - 4c, the type facts, IMPORTS entries, parameters and fields, put in
      Python's lists where pass 2 queued its own, as #3974 does. *Tests:* the
      same, with `CGR_CAPTURE=+parameters,+fields` too.
+   - 4d's first part, the constants of the `constants` group, which only
+     pass 2 read: each name a `const` at the module's own level binds, in
+     the engine's rows with its declared type for the OF_TYPE pass. *Tests:*
+     the rows and the types held to Python's as 4c's are.
    - 4d, pass 2 reads no JS/TS file: the read before pass 2, the slot
      registration, the digest check, as #3975 does. *Tests:* no JS/TS file
      parsed by pass 2 under the preview with the `io` group off; a file
