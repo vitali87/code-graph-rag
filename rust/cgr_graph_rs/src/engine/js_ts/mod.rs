@@ -97,7 +97,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tree_sitter::{Language, Parser, Tree};
 
 use super::go::props::NodeRow;
-use super::go::{joined, open_as_file, read_head, wide_source};
+use super::checkout_read::{open_checkout_file, read_checkout_head};
+use super::go::{joined, wide_source};
 use super::ignore::PatternError;
 use super::merge::{FileSummary, NamingInputs, ProjectIndex};
 use super::{md5_bytes, Engine};
@@ -242,7 +243,7 @@ impl Engine {
     ) -> Vec<Option<JsTsFile>> {
         self.map_init_ordered(claims, Parsers::default, |parsers, claim| {
             let grammar = Grammar::of(&claim.language)?;
-            let read = read_head(&joined(root, &claim.path), usize::MAX)?;
+            let read = read_checkout_head(root, &joined(root, &claim.path), true, usize::MAX)?;
             let digest = md5_bytes(&read);
             let source = wide_source(&read).unwrap_or(read);
             let tree = parsers.of(grammar)?.parse(&source, None)?;
@@ -369,7 +370,7 @@ impl Drop for Held<'_> {
 /// decodes them, a component's markup and styles blanked
 /// (`grammar_bytes`); None when it cannot be read.
 fn read_source(root: &Path, path: &str) -> Option<(Vec<u8>, String)> {
-    let read = read_head(&joined(root, path), usize::MAX)?;
+    let read = read_checkout_head(root, &joined(root, path), true, usize::MAX)?;
     let digest = md5_bytes(&read);
     let source = wide_source(&read).unwrap_or(read);
     Some((component::viewed(source, path), digest))
@@ -483,7 +484,7 @@ impl Engine {
         // naming on. Found out only once named, each would be named again
         // with every other file read again, once per name such files share.
         let opens: Vec<bool> = self.map_ordered(&family, |file| {
-            open_as_file(&joined(root, file.path)).is_some()
+            open_checkout_file(root, &joined(root, file.path), true).is_ok()
         });
         let mut failed: HashSet<&str> = family
             .iter()

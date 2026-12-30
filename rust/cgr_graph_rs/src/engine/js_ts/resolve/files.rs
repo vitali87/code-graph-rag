@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::paths::from_root;
+use crate::engine::checkout_read::read_checkout_bytes;
 use crate::engine::md5_bytes;
 
 /// One folder's names, as `Path.iterdir()` lists them.
@@ -130,7 +131,7 @@ impl Files {
     }
 
     fn read_recorded(&self, path: &Path, canonical: Option<&Path>) -> Option<Vec<u8>> {
-        let bytes = fs::read(path).ok();
+        let bytes = read_checkout_bytes(&self.root, path, true, usize::MAX).ok();
         let digest = bytes.as_deref().map(md5_bytes);
         let record_key = canonical
             .and_then(|resolved| from_root(resolved, &self.real_root))

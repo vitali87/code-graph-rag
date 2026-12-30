@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import os
 import posixpath
@@ -6,7 +7,17 @@ import stat
 import threading
 import tomllib
 from bisect import bisect_left
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -19,6 +30,11 @@ from tree_sitter import Language, Node, Parser
 
 from .. import constants as cs
 from .. import logs as ls
+from ..checkout_read import (
+    CheckoutPathRejected,
+    read_checkout_bytes,
+    read_checkout_bytes_with_stat,
+)
 from ..go_sources import discover_go_module_paths
 from ..language_spec import (
     LANGUAGE_SPECS,
@@ -706,6 +722,20 @@ def _is_js_whole_module_import(entry: DeferredImportEdge) -> bool:
     )
 
 
+_CONFIG_READ_ROOT: ContextVar[Path | None] = ContextVar(
+    "tsconfig_read_root", default=None
+)
+
+
+@contextmanager
+def _bind_config_root(root: Path | None) -> Generator[None]:
+    token = _CONFIG_READ_ROOT.set(root)
+    try:
+        yield
+    finally:
+        _CONFIG_READ_ROOT.reset(token)
+
+
 def _load_jsonc(path: Path) -> dict | None:
     return _read_jsonc(path).data
 
@@ -722,32 +752,66 @@ class _JsoncRead(NamedTuple):
 _UNREADABLE_JSONC = _JsoncRead(None, unreadable=True, digest=cs.HASH_CACHE_UNREADABLE)
 
 
-def _config_bytes(path: Path) -> bytes:
-    return path.read_bytes()
+def _config_bytes(path: Path, root: Path | None = None) -> bytes:
+    effective_root = _CONFIG_READ_ROOT.get() if root is None else root
+    if effective_root is not None:
+        return read_checkout_bytes(effective_root, path, allow_in_root_symlinks=True)
+    with open(
+        path,
+        "rb",
+        opener=lambda p, flags: os.open(p, flags | getattr(os, "O_NONBLOCK", 0)),
+    ) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise CheckoutPathRejected(
+                errno.EINVAL,
+                "path is not a regular file",
+                str(path),
+                reason="non_regular",
+            )
+        return handle.read()
 
 
 def _read_jsonc(path: Path) -> _JsoncRead:
     # tsconfig.json is JSONC (comments, trailing commas, a BOM), read the way
-    # TypeScript reads it. A config that still is not JSON, or that cannot be
-    # read or decoded, loses its `paths` and `baseUrl`, so every alias import
-    # turns external: say which file.
-    try:
-        stat = path.stat()
-    except OSError as exc:
-        if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+    # TypeScript reads it. Open first (confined beneath `_CONFIG_READ_ROOT`
+    # when active) and take fstat from the open descriptor so a symlink
+    # swapped between check and read is never followed (#4297).
+    root = _CONFIG_READ_ROOT.get()
+    if root is not None:
+        try:
+            raw, file_stat = read_checkout_bytes_with_stat(
+                root, path, allow_in_root_symlinks=True
+            )
+        except (FileNotFoundError, NotADirectoryError, CheckoutPathRejected):
             return _JsoncRead(None)
-        _warn_unparseable_tsconfig(path, 0)
-        return _UNREADABLE_JSONC
-    try:
-        raw = _config_bytes(path)
-    except OSError:
-        _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
-        return _UNREADABLE_JSONC
+        except OSError:
+            _warn_unparseable_tsconfig(path, 0)
+            return _UNREADABLE_JSONC
+        mtime_ns = file_stat.st_mtime_ns
+    else:
+        try:
+            with open(
+                path,
+                "rb",
+                opener=lambda p, flags: os.open(
+                    p, flags | getattr(os, "O_NONBLOCK", 0)
+                ),
+            ) as handle:
+                file_stat = os.fstat(handle.fileno())
+                if not stat.S_ISREG(file_stat.st_mode):
+                    return _JsoncRead(None)
+                raw = handle.read()
+                mtime_ns = file_stat.st_mtime_ns
+        except (FileNotFoundError, NotADirectoryError):
+            return _JsoncRead(None)
+        except OSError:
+            _warn_unparseable_tsconfig(path, 0)
+            return _UNREADABLE_JSONC
     digest = _config_digest(raw)
     try:
         text = raw.decode(cs.ENCODING_UTF8_SIG)
     except UnicodeDecodeError:
-        _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
+        _warn_unparseable_tsconfig(path, mtime_ns)
         return _JsoncRead(None, digest=digest)
     # A comment ends at any of the three line endings.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -757,7 +821,7 @@ def _read_jsonc(path: Path) -> _JsoncRead:
         except ValueError:
             continue
         return _JsoncRead(parsed if isinstance(parsed, dict) else None, digest=digest)
-    _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
+    _warn_unparseable_tsconfig(path, mtime_ns)
     return _JsoncRead(None, digest=digest)
 
 
@@ -1233,7 +1297,8 @@ class _ConfigReader:
         # walks (under `node_modules`, say) has no hash to mark for retry.
         read = self._reads.get(path)
         if read is None:
-            read = _read_jsonc(path)
+            with _bind_config_root(self.repo_path):
+                read = _read_jsonc(path)
             self._reads[path] = read
         if read.unreadable:
             self.unread.update((path, found or path))
@@ -1243,18 +1308,15 @@ class _ConfigReader:
     def script_source(self, path: Path) -> bytes | None:
         """The bytes of a config that is a script (Vite's), recorded as read;
         None without one that can be read."""
-        found, unreadable = self._probe(path)
-        if found:
-            try:
-                source = _config_bytes(path)
-            except OSError:
-                unreadable = True
-            else:
-                self._reads[path] = _JsoncRead(None, digest=_config_digest(source))
-                return source
-        if unreadable:
+        try:
+            source = _config_bytes(path, root=self.repo_path)
+        except (FileNotFoundError, NotADirectoryError, CheckoutPathRejected):
+            return None
+        except OSError:
             self.unread.add(path)
-        return None
+            return None
+        self._reads[path] = _JsoncRead(None, digest=_config_digest(source))
+        return source
 
     def _finish_frame(
         self,
@@ -1696,14 +1758,12 @@ def _read_digests(reader: _ConfigReader) -> dict[str, str]:
 
 def _unread_digest(reader: _ConfigReader, path: Path) -> str:
     # Of a file a chain names and the walk did not read: the spelling of an
-    # entry it passed by, or one past the budget.
-    found, unreadable = reader._probe(path)
-    if unreadable:
-        return cs.HASH_CACHE_UNREADABLE
-    if not found:
-        return ""
+    # entry it passed by, or one past the budget. Open confined directly so a
+    # link swapped between probe and open is never followed (#4297).
     try:
-        return _config_digest(_config_bytes(path))
+        return _config_digest(_config_bytes(path, root=reader.repo_path))
+    except (FileNotFoundError, NotADirectoryError, CheckoutPathRejected):
+        return ""
     except OSError:
         return cs.HASH_CACHE_UNREADABLE
 
@@ -5341,7 +5401,9 @@ class ImportProcessor:
         parser = parsers[cs.SupportedLanguage.CSHARP]
         for module_qn, path in pending:
             try:
-                source = Path(path).read_bytes()
+                source = read_checkout_bytes(
+                    self.repo_path, Path(path), allow_in_root_symlinks=True
+                )
             except OSError:
                 self._csharp_module_namespaces[module_qn] = {}
                 self._csharp_module_identifiers[module_qn] = frozenset()
@@ -6654,7 +6716,9 @@ class ImportProcessor:
         parser = parsers.get(cs.SupportedLanguage.SCALA)
         for qn, path in pending.items():
             try:
-                source = path.read_bytes()
+                source = read_checkout_bytes(
+                    self.repo_path, path, allow_in_root_symlinks=True
+                )
             except OSError:
                 self._scala_scans[qn] = _EMPTY_SCALA_SCAN
                 continue
@@ -7421,14 +7485,11 @@ class ImportProcessor:
     def _rust_read_manifest(self, directory: Path) -> dict:
         manifest = directory / cs.PKG_CARGO_TOML
         # Every manifest is looked up by name, not found by the indexer's
-        # walk, so one that is a pipe, or links to one, reaches here; the
-        # read below would block on it for good (#3721). It reads as absent.
-        if not is_regular_file(manifest):
-            return {}
         try:
-            return tomllib.loads(
-                manifest.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
-            )
+            text = read_checkout_bytes(
+                self.repo_path, manifest, allow_in_root_symlinks=True
+            ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
+            return tomllib.loads(text)
         except (OSError, tomllib.TOMLDecodeError):
             return {}
 
@@ -8149,13 +8210,10 @@ class ImportProcessor:
             if stem in decls:
                 continue
             path = self.repo_path.joinpath(*dir_parts, entry)
-            # The entry is found by this directory's own listing, not the
-            # walk, so it can be a pipe, which the read would block on for
-            # good (#3721); it is left unfilled like an unreadable entry.
-            if not is_regular_file(path):
-                continue
             try:
-                source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
+                source = read_checkout_bytes(
+                    self.repo_path, path, allow_in_root_symlinks=True
+                ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
             except OSError:
                 # The listing says the entry exists but the read failed: a
                 # storm's transient absence. Leave the stem unfilled so the
@@ -8216,12 +8274,10 @@ class ImportProcessor:
         else:
             self._rust_module_mod_decls[key] = None
             return None
-        # Found by a listing of its own, so it can be a pipe, which the read
-        # would block on for good (#3721); it is passed over as unreadable.
-        if not is_regular_file(path):
-            return None
         try:
-            source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
+            source = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=True
+            ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
         except OSError:
             # Uncached, so the next access retries: a storm's transient
             # absence must not bake in "this module declares nothing".
@@ -8306,7 +8362,9 @@ class ImportProcessor:
         the one `super::` inside it counts from.
         """
         try:
-            source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
+            source = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=True
+            ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
         except OSError:
             return []
         if _RS_PATH_ATTRIBUTE_PATTERN.search(source) is None:
@@ -10429,9 +10487,9 @@ class ImportProcessor:
             [*dir_parts, file_path.name]
         ):
             try:
-                source = file_path.read_text(
-                    encoding=cs.RS_ENCODING_UTF8, errors="ignore"
-                )
+                source = read_checkout_bytes(
+                    self.repo_path, file_path, allow_in_root_symlinks=True
+                ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
             except OSError:
                 pass
             else:
@@ -11903,10 +11961,12 @@ class ImportProcessor:
         if parser is not None:
             try:
                 for path in sorted(rglob_files(self.repo_path, "*" + cs.EXT_JL)):
-                    if not path.is_file():
-                        continue
                     try:
-                        tree = parser.parse(path.read_bytes())
+                        tree = parser.parse(
+                            read_checkout_bytes(
+                                self.repo_path, path, allow_in_root_symlinks=True
+                            )
+                        )
                     except OSError:
                         continue
                     rel = path.relative_to(self.repo_path).as_posix()
@@ -11939,13 +11999,15 @@ class ImportProcessor:
         if parser is not None:
             try:
                 for path in sorted(rglob_files(self.repo_path, "*" + cs.EXT_JL)):
-                    if not path.is_file():
-                        continue
                     rel = path.relative_to(self.repo_path).as_posix()
                     if self._julia_candidate_excluded(rel):
                         continue
                     try:
-                        tree = parser.parse(path.read_bytes())
+                        tree = parser.parse(
+                            read_checkout_bytes(
+                                self.repo_path, path, allow_in_root_symlinks=True
+                            )
+                        )
                     except OSError:
                         continue
                     stack: list[tuple[Node, list[str]]] = [(tree.root_node, [])]

@@ -22,7 +22,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use super::{joined, read_head};
+use super::joined;
+use crate::engine::checkout_read::read_checkout_head;
 use crate::engine::ignore::python_str::{is_space, rstrip, split, splitlines, strip};
 
 #[cfg(test)]
@@ -560,7 +561,8 @@ pub fn file_constraint(root: &Path, rel_path: &str) -> Expr {
     if rel_path.is_empty() {
         return Expr::always();
     }
-    let head = read_head(&joined(root, rel_path), HEADER_SCAN_BYTES).unwrap_or_default();
+    let head = read_checkout_head(root, &joined(root, rel_path), true, HEADER_SCAN_BYTES)
+        .unwrap_or_default();
     constraint_of(rel_path, &head)
 }
 

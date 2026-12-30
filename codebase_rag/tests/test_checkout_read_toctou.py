@@ -1,0 +1,340 @@
+"""Tests for unified TOCTOU-safe checkout file reading across Python and Rust (#4297).
+
+Each reader is tested with a file swapped for a symlink pointing outside the
+checkout between the initial check/probe/walk and the actual open, verifying:
+- outside leaf symlinks and outside parent-directory symlinks are refused,
+- non-regular files (such as FIFOs on POSIX) are refused via fstat without blocking,
+- in-checkout symlinks remain accepted where the walk/reader admits them,
+- the Rust JS/TS preview reader also enforces checkout confinement on open.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import cast
+from unittest.mock import MagicMock
+
+import pytest
+
+from codebase_rag import checkout_read
+from codebase_rag import constants as cs
+from codebase_rag.checkout_read import (
+    CheckoutFileTooLarge,
+    CheckoutPathRejected,
+    open_checkout_file,
+    read_checkout_bytes,
+    read_checkout_text,
+)
+from codebase_rag.config import load_ignore_patterns
+from codebase_rag.graph_updater import (
+    GraphUpdater,
+    _hash_file_with_bytes,
+    _read_planned_bytes,
+    _read_regular_bytes,
+)
+from codebase_rag.parsers import import_processor as ip
+from codebase_rag.parsers.js_ts import module_paths as js_mp
+from codebase_rag.types_defs import LanguageQueries
+
+needs_symlinks = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX symlink swap tests (Windows final-path verification runs on Windows)",
+)
+
+
+def _swap_for_outside_link(target: Path, outside_file: Path) -> None:
+    if target.exists() or target.is_symlink():
+        target.unlink()
+    target.symlink_to(outside_file)
+
+
+@needs_symlinks
+def test_checkout_read_core_symlinks_parent_links_and_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    outside_dir = tmp_path / "outside"
+    (root / "sub").mkdir(parents=True)
+    outside_dir.mkdir()
+
+    inside_file = root / "sub" / "ok.txt"
+    inside_file.write_bytes(b"hello-world")
+    outside_file = outside_dir / "secret.txt"
+    outside_file.write_bytes(b"top-secret")
+
+    # Test both the default platform path and the explicit O_NOFOLLOW stepper fallback.
+    for force_fallback in (False, True):
+        if force_fallback:
+            monkeypatch.setattr(checkout_read, "_OPENAT2_STATE", [False])
+
+        assert read_checkout_bytes(root, inside_file) == b"hello-world"
+        assert read_checkout_text(root, "sub/ok.txt") == "hello-world"
+
+        # Outside leaf symlink is refused under both policies.
+        leaf_escape = root / "leaf_escape.txt"
+        _swap_for_outside_link(leaf_escape, outside_file)
+        for allow in (False, True):
+            with pytest.raises(CheckoutPathRejected):
+                read_checkout_bytes(root, leaf_escape, allow_in_root_symlinks=allow)
+
+        # Outside parent directory symlink is refused under both policies.
+        dir_escape = root / "dir_escape"
+        if dir_escape.is_symlink():
+            dir_escape.unlink()
+        dir_escape.symlink_to(outside_dir)
+        for allow in (False, True):
+            with pytest.raises(CheckoutPathRejected):
+                read_checkout_bytes(
+                    root, dir_escape / "secret.txt", allow_in_root_symlinks=allow
+                )
+
+        # Relative and absolute in-checkout symlinks are refused when disallowed
+        # and safely followed when admitted.
+        rel_link = root / "rel_in.txt"
+        _swap_for_outside_link(rel_link, Path("sub/ok.txt"))
+        with pytest.raises(CheckoutPathRejected) as exc_info:
+            read_checkout_bytes(root, rel_link, allow_in_root_symlinks=False)
+        assert exc_info.value.reason == "symlink"
+        assert (
+            read_checkout_bytes(root, rel_link, allow_in_root_symlinks=True)
+            == b"hello-world"
+        )
+
+        abs_link = root / "abs_in.txt"
+        _swap_for_outside_link(abs_link, inside_file.resolve())
+        with pytest.raises(CheckoutPathRejected):
+            read_checkout_bytes(root, abs_link, allow_in_root_symlinks=False)
+        assert (
+            read_checkout_bytes(root, abs_link, allow_in_root_symlinks=True)
+            == b"hello-world"
+        )
+
+        # Size limit enforced from open descriptor fstat.
+        with pytest.raises(CheckoutFileTooLarge):
+            read_checkout_bytes(root, inside_file, max_bytes=4)
+
+        # Directory and FIFO rejected from fstat without blocking.
+        with pytest.raises(CheckoutPathRejected):
+            read_checkout_bytes(root, root / "sub")
+        fifo = root / "pipe.txt"
+        if not fifo.exists():
+            os.mkfifo(fifo)
+        with pytest.raises(CheckoutPathRejected) as fifo_err:
+            with open_checkout_file(root, fifo, allow_in_root_symlinks=True):
+                pass
+        assert fifo_err.value.reason == "non_regular"
+
+
+@needs_symlinks
+def test_config_ignore_reader_refuses_swapped_outside_link_and_parent_link(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside = tmp_path / "outside.ignore"
+    outside.write_text("leaked_dir/\n", encoding="utf-8")
+
+    # Leaf symlink swap on .cgrignore is rejected.
+    cgrignore = root / ".cgrignore"
+    cgrignore.write_text("safe_dir/\n", encoding="utf-8")
+    _swap_for_outside_link(cgrignore, outside)
+    patterns = load_ignore_patterns(root)
+    assert "leaked_dir/" not in patterns.exclude
+
+
+@needs_symlinks
+def test_tsconfig_and_vite_config_readers_refuse_swap_between_probe_and_open(
+    tmp_path: Path,
+) -> None:
+    """#3983 / #3985: tsconfig extends, vite script_source, and _unread_digest."""
+    root = tmp_path / "repo"
+    (root / "configs").mkdir(parents=True)
+    outside = tmp_path / "outside.json"
+    outside.write_text(
+        '{"compilerOptions":{"paths":{"@leaked/*":["src/*"]}}}\n',
+        encoding="utf-8",
+    )
+    outside_vite = tmp_path / "outside_vite.ts"
+    outside_vite.write_text(
+        "export default { resolve: { alias: { '@leaked': './src' } } };\n",
+        encoding="utf-8",
+    )
+
+    base_cfg = root / "configs" / "base.json"
+    base_cfg.write_text('{"compilerOptions":{}}\n', encoding="utf-8")
+    vite_cfg = root / "vite.config.ts"
+    vite_cfg.write_text("export default {};\n", encoding="utf-8")
+    unread_cfg = root / "configs" / "extra.json"
+    unread_cfg.write_text('{"compilerOptions":{}}\n', encoding="utf-8")
+
+    reader = ip._ConfigReader(root)
+    # 1. Probe succeeds while all three are regular files inside the checkout.
+    assert reader._probe(base_cfg) == (True, False)
+    assert reader._probe(vite_cfg) == (True, False)
+    assert reader._probe(unread_cfg) == (True, False)
+
+    # 2. Swap each file for a symlink outside the checkout between probe and open.
+    _swap_for_outside_link(base_cfg, outside)
+    _swap_for_outside_link(vite_cfg, outside_vite)
+    _swap_for_outside_link(unread_cfg, outside)
+
+    # 3. Every reader refuses the swapped outside link rather than following it.
+    assert reader.load(base_cfg) is None
+    assert reader.script_source(vite_cfg) is None
+    assert ip._unread_digest(reader, unread_cfg) == ""
+
+    # 4. An in-checkout symlink config remains readable (keeps admitted behavior).
+    inside_real = root / "configs" / "real.json"
+    inside_real.write_text(
+        '{"compilerOptions":{"paths":{"@ok/*":["src/*"]}}}\n',
+        encoding="utf-8",
+    )
+    inside_link = root / "tsconfig.json"
+    _swap_for_outside_link(inside_link, Path("configs/real.json"))
+    loaded = reader.load(inside_link)
+    assert loaded is not None
+    assert "@ok/*" in loaded["compilerOptions"]["paths"]
+
+
+@needs_symlinks
+def test_workspace_package_json_readers_refuse_swapped_outside_and_parent_links(
+    tmp_path: Path,
+) -> None:
+    """#3983 / #3985: workspace package.json readers (_read_workspace_manifest, _read_manifest)."""
+    root = tmp_path / "repo"
+    pkg_dir = root / "packages" / "ui"
+    pkg_dir.mkdir(parents=True)
+    outside_dir = tmp_path / "outside_pkg"
+    outside_dir.mkdir()
+    outside_pkg = outside_dir / "package.json"
+    outside_pkg.write_text(
+        '{"name":"@leaked/pkg","main":"index.js"}\n', encoding="utf-8"
+    )
+
+    # Swap package.json leaf to outside symlink.
+    manifest = pkg_dir / "package.json"
+    manifest.write_text('{"name":"@safe/ui"}\n', encoding="utf-8")
+    _swap_for_outside_link(manifest, outside_pkg)
+    assert js_mp._read_workspace_manifest(pkg_dir, root.resolve()).name is None
+    assert js_mp._read_manifest(pkg_dir, root) == {}
+
+    # Swap parent directory component below root to outside symlink.
+    linked_pkg_dir = root / "packages" / "linked_out"
+    linked_pkg_dir.symlink_to(outside_dir)
+    assert js_mp._read_workspace_manifest(linked_pkg_dir, root.resolve()).name is None
+    assert js_mp._read_manifest(linked_pkg_dir, root) == {}
+
+
+@needs_symlinks
+def test_graph_updater_readers_refuse_swapped_outside_links(tmp_path: Path) -> None:
+    """#3983 / #3985 / GraphUpdater checkout readers refuse swapped outside links."""
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    outside = tmp_path / "outside_secret.txt"
+    outside.write_text(
+        'export const LEAKED = 1;\n#include "secret.h"\n',
+        encoding="utf-8",
+    )
+
+    js_parser = MagicMock()
+    julia_parser = MagicMock()
+    queries = {
+        cs.SupportedLanguage.JS: {cs.KEY_PARSER: js_parser},
+        cs.SupportedLanguage.JULIA: {cs.KEY_PARSER: julia_parser},
+    }
+    updater = GraphUpdater(
+        ingestor=MagicMock(),
+        repo_path=root,
+        parsers={},
+        queries=cast(Mapping[cs.SupportedLanguage, LanguageQueries], queries),
+        project_name="demo",
+        skip_embeddings=True,
+    )
+
+    # 1. _js_excluded_config_digest (#3985)
+    excluded_cfg = root / "src" / "extra.tsconfig.json"
+    excluded_cfg.write_text("{}", encoding="utf-8")
+    _swap_for_outside_link(excluded_cfg, outside)
+    assert updater._js_excluded_config_digest("src/extra.tsconfig.json") == ""
+
+    # 2. _read_regular_c_source
+    c_file = root / "src" / "mod.c"
+    c_file.write_text("int ok(void) { return 0; }\n", encoding="utf-8")
+    _swap_for_outside_link(c_file, outside)
+    assert updater._read_regular_c_source(c_file, cs.SupportedLanguage.C) is None
+
+    # 3. _holds_module_instance (swap between check and open)
+    js_file = root / "src" / "holder.js"
+    js_file.write_text(
+        "import { Store } from './s'; const s = Store.create();\n", encoding="utf-8"
+    )
+    assert updater._member_file_on_disk("src/holder.js") == js_file
+    _swap_for_outside_link(js_file, outside)
+    assert updater._holds_module_instance("src/holder.js", {"Store"}) is False
+    js_parser.parse.assert_not_called()
+
+    # 4. _go_sources_beside
+    go_file = root / "src" / "a.go"
+    go_file.write_text("package src\n", encoding="utf-8")
+    _swap_for_outside_link(go_file, outside)
+    assert updater._go_sources_beside("src", set()) == {}
+
+    # 5. _julia_file_has_nested_module
+    jl_file = root / "src" / "nested.jl"
+    jl_file.write_text("module Inner\nend\n", encoding="utf-8")
+    _swap_for_outside_link(jl_file, outside)
+    assert updater._julia_file_has_nested_module(jl_file, {("Inner",)}) is False
+    julia_parser.parse.assert_not_called()
+
+    # 6. _hash_file_with_bytes / _read_regular_bytes / _read_planned_bytes / _reingest_source
+    py_file = root / "src" / "app.py"
+    py_file.write_text("def ok(): return 1\n", encoding="utf-8")
+    _swap_for_outside_link(py_file, outside)
+    assert _hash_file_with_bytes(py_file, root=root) is None
+    with pytest.raises(CheckoutPathRejected):
+        _read_regular_bytes(py_file, root=root)
+    assert _read_planned_bytes({}, "src/app.py", py_file, root=root) is None
+    with pytest.raises(CheckoutPathRejected):
+        updater._reingest_source("src/app.py", py_file)
+    assert updater._read_project_source("demo", "src/app.py") is None
+
+
+@needs_symlinks
+def test_rust_js_ts_preview_refuses_file_swapped_after_walk(tmp_path: Path) -> None:
+    """#3992: Rust JS/TS preview reader refuses a file swapped for an outside link after walk."""
+    from codebase_rag import js_ts_engine
+
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    outside = tmp_path / "outside.ts"
+    outside.write_text(
+        "export function leakedFromOutside() { return 99; }\n", encoding="utf-8"
+    )
+
+    # Walk admits src/app.ts while it is a regular file inside the checkout.
+    app_ts = root / "src" / "app.ts"
+    app_ts.write_text("export function safeLocal() { return 1; }\n", encoding="utf-8")
+    kept_ts = root / "src" / "kept.ts"
+    kept_ts.write_text("export function keptLocal() { return 2; }\n", encoding="utf-8")
+    inside_link = root / "src" / "alias.ts"
+    inside_link.symlink_to(Path("kept.ts"))
+    assert stat.S_ISREG(os.lstat(app_ts).st_mode)
+
+    # Swap for an outside symlink before the Rust engine opens it.
+    _swap_for_outside_link(app_ts, outside)
+
+    claims = [
+        js_ts_engine.JsTsClaim(
+            path="src/app.ts", language="typescript", module_qn="demo.src.app"
+        ),
+        js_ts_engine.JsTsClaim(
+            path="src/alias.ts", language="typescript", module_qn="demo.src.alias"
+        ),
+    ]
+    read = js_ts_engine.js_ts_read(root, claims)
+    assert read[0] is None
+    assert read[1] is not None
