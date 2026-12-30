@@ -95929,4 +95929,4 @@ pull_request = 4403
 test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestPythonsPassWalksThem::test_on_a_run_that_captures_the_io_group"
 replaced_by = ["codebase_rag/tests/test_js_ts_engine_io_view.py::TestTheIoGroupsView::test_each_corner"]
 reason = "Python's call pass no longer walks JS/TS on a run that captures the I/O group. The replacement checks that the engine does, and that the graph is still Python's, on more code."
-pull_request = 0
+pull_request = 4405
