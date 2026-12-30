@@ -790,34 +790,34 @@ namespace Acme
 # What a receiver says of itself: its type is read off the expression, and it
 # is no type of the project (issue #4390).
 _FRAMEWORK_VALUES = {
-    "string": '" a "',
-    "string_with_dot": '"a.b"',
-    "string_with_split_parens": '"f(a.b)"',
-    "string_with_angle": '"<a.b"',
-    "string_with_quote": r'"a\".b"',
-    "string_naming_a_type": '"A.Real"',
-    "verbatim": '@"c:\\x "".y"" (z.w)"',
-    "raw": '"""a "b".c (d.e) <f"""',
-    "interpolated": '$"a.{x}"',
-    "interpolated_call": '$"{Find(a.b)} <"',
-    "null_conditional": '" a "?',
-    "concatenation": '("a.b" + x)',
-    "char": "'.'",
-    "int": "1",
-    "real": "1.5",
-    "bool": "true",
-    "typeof_qualified": "typeof(A.Real)",
-    "typeof_nested": "typeof(A.Outer.Inner)",
-    "typeof_generic": "typeof(List<A.Real>)",
-    "typeof_open_generic": "typeof(A.Box<>)",
-    "typeof_parenthesized": "(typeof(A.Real))",
-    "nameof": "nameof(A.Real)",
-    "sizeof": "sizeof(A.Point)",
-    "default_framework": "default(System.Guid)",
-    "cast_framework": "((System.Uri)x)",
-    "new_framework": "new System.Uri(a.b)",
-    "array": "new A.Real[1]",
-    "tuple": "(a.b, 1)",
+    "string": ('" a "', "Trim()"),
+    "string_with_dot": ('"a.b"', "Trim()"),
+    "string_with_split_parens": ('"f(a.b)"', "Trim()"),
+    "string_with_angle": ('"<a.b"', "Trim()"),
+    "string_with_quote": (r'"a\".b"', "Trim()"),
+    "string_naming_a_type": ('"A.Real"', "Trim()"),
+    "verbatim": ('@"c:\\x "".y"" (z.w)"', "Trim()"),
+    "raw": ('"""a "b".c (d.e) <f"""', "Trim()"),
+    "interpolated": ('$"a.{x}"', "Trim()"),
+    "interpolated_call": ('$"{Find(a.b)} <"', "Trim()"),
+    "null_conditional": ('" a "?', "Trim()"),
+    "concatenation": ('("a.b" + x)', "Trim()"),
+    "char": ("'.'", "GetTypeCode()"),
+    "int": ("1", "GetTypeCode()"),
+    "real": ("1.5", "GetTypeCode()"),
+    "bool": ("true", "GetTypeCode()"),
+    "typeof_qualified": ("typeof(A.Real)", "GetMethods()"),
+    "typeof_nested": ("typeof(A.Outer.Inner)", "GetMethods()"),
+    "typeof_generic": ("typeof(List<A.Real>)", "GetMethods()"),
+    "typeof_open_generic": ("typeof(A.Box<>)", "GetMethods()"),
+    "typeof_parenthesized": ("(typeof(A.Real))", "GetMethods()"),
+    "nameof": ("nameof(A.Real)", "Trim()"),
+    "sizeof": ("sizeof(A.Point)", "GetTypeCode()"),
+    "default_framework": ("default(System.Guid)", "ToByteArray()"),
+    "cast_framework": ("((System.Uri)x)", "IsWellFormedOriginalString()"),
+    "new_framework": ("new System.Uri(a.b)", "IsWellFormedOriginalString()"),
+    "array": ("new A.Real[1]", "Initialize()"),
+    "tuple": ("(a.b, 1)", "CompareTo((a.b, 1))"),
 }
 _PROJECT_VALUES = {
     "default": "default(A.Real)",
@@ -828,12 +828,21 @@ _PROJECT_VALUES = {
 
 
 def _receiver_call_targets(
-    project: Path, mock_ingestor: MagicMock, receiver: str, sources: str
+    project: Path,
+    mock_ingestor: MagicMock,
+    receiver: str,
+    sources: str,
+    call: str = "Zap()",
+    constraint: str = "class",
 ) -> set[str]:
     (project / "Real.cs").write_text(
         """
 namespace A;
-public class Real { public Real(object o = null) { } public void Own() { } }
+public class Real : System.IO.MemoryStream
+{
+    public Real(object o = null) { }
+    public void Own() { }
+}
 public struct Point { }
 public class Box<T> { }
 public class Outer { public class Inner { } }
@@ -846,17 +855,21 @@ public class Outer { public class Inner { } }
 using System.Collections.Generic;
 namespace C;
 public class App {{
-    public void Run<T>(object x, dynamic a) where T : B.Lone {{ {receiver}.Zap(); }}
-    public void Call(object x, dynamic a) {{ {receiver}.Own(); }}
+    static dynamic Find(object o) {{ return o; }}
+    public unsafe void Run<T>(object x, dynamic a, dynamic b) where T : {constraint}
+    {{
+        {receiver}.{call};
+    }}
 }}
 """,
         encoding="utf-8",
     )
     run_updater(project, mock_ingestor, skip_if_missing=SKIP)
+    method = call.partition("(")[0]
     return {
         target
         for source, target in _call_pairs(mock_ingestor)
-        if ".C.App." in source and target.split("(")[0].endswith((".Zap", ".Own"))
+        if ".C.App.Run" in source and target.split("(")[0].endswith(f".{method}")
     }
 
 
@@ -867,19 +880,30 @@ public class Lone { public object Zap() { return null; } }
 
 
 @pytest.mark.parametrize(
-    "receiver",
+    ("receiver", "call"),
     [
-        pytest.param(receiver, id=name)
-        for name, receiver in (_FRAMEWORK_VALUES | _PROJECT_VALUES).items()
+        *_FRAMEWORK_VALUES.values(),
+        *((receiver, "Flush()") for receiver in _PROJECT_VALUES.values()),
     ],
+    ids=[*_FRAMEWORK_VALUES, *_PROJECT_VALUES],
 )
 def test_receiver_of_known_type_is_not_bound_by_name(
-    csharp_project: Path, mock_ingestor: MagicMock, receiver: str
+    csharp_project: Path, mock_ingestor: MagicMock, receiver: str, call: str
 ) -> None:
+    # `Flush` is a method `A.Real` has from its framework base.
+    method = call.partition("(")[0]
+    parameter = "object o" if call != f"{method}()" else ""
     targets = _receiver_call_targets(
-        csharp_project, mock_ingestor, receiver, _LONE_METHOD
+        csharp_project,
+        mock_ingestor,
+        receiver,
+        f"""
+namespace B;
+public class Lone {{ public object {method}({parameter}) {{ return null; }} }}
+""",
+        call=call,
     )
-    assert not any(t.endswith("B.Lone.Zap") for t in targets), targets
+    assert not targets
 
 
 @pytest.mark.parametrize("receiver", _PROJECT_VALUES.values(), ids=_PROJECT_VALUES)
@@ -887,14 +911,14 @@ def test_receiver_of_project_type_binds_its_own_method(
     csharp_project: Path, mock_ingestor: MagicMock, receiver: str
 ) -> None:
     targets = _receiver_call_targets(
-        csharp_project, mock_ingestor, receiver, _LONE_METHOD
+        csharp_project, mock_ingestor, receiver, _LONE_METHOD, call="Own()"
     )
     assert any(t.endswith("A.Real.Own") for t in targets), targets
 
 
 @pytest.mark.parametrize(
     "receiver",
-    ["(x.y as T)", "(x.y as dynamic)", "(x.y as W)", "Find(a.b)", "a[0]"],
+    ["(a.b as T)", "(a.b as dynamic)", "(a.b as W)", "Find(a.b)", "a[0]"],
 )
 def test_receiver_of_unread_type_is_still_bound_by_name(
     csharp_project: Path, mock_ingestor: MagicMock, receiver: str
@@ -906,6 +930,7 @@ def test_receiver_of_unread_type_is_still_bound_by_name(
         mock_ingestor,
         receiver,
         f"global using W = B.Lone;\n{_LONE_METHOD}",
+        constraint="B.Lone",
     )
     assert any(t.endswith("B.Lone.Zap") for t in targets), targets
 
@@ -981,6 +1006,7 @@ namespace L
     {
         public object Zap() { return null; }
         public object Zap(int i) { return null; }
+        public object Clone() { return null; }
     }
 }
 """,
@@ -998,17 +1024,28 @@ namespace L
     assert any(".L.Token.Zap" in t for t in targets), targets
 
 
-@pytest.mark.parametrize("target", ["B.Lone<int>", "Lone<int>", "B.Lone<A.Real>"])
+@pytest.mark.parametrize(
+    ("target", "namespace", "lone"),
+    [
+        ("B.Lone<int>", "namespace B;", "B.Lone"),
+        ("B.Lone<A.Real>", "namespace B;", "B.Lone"),
+        ("Lone<int>", "", "Lone"),
+    ],
+)
 def test_receiver_of_generic_alias_type_is_still_bound_by_name(
-    csharp_project: Path, mock_ingestor: MagicMock, target: str
+    csharp_project: Path,
+    mock_ingestor: MagicMock,
+    target: str,
+    namespace: str,
+    lone: str,
 ) -> None:
     targets = _receiver_call_targets(
         csharp_project,
         mock_ingestor,
-        "(x.y as W)",
+        "(a.b as W)",
         f"""global using W = {target};
-namespace B;
+{namespace}
 public class Lone<T> {{ public object Zap() {{ return null; }} }}
 """,
     )
-    assert any(t.endswith("B.Lone.Zap") for t in targets), targets
+    assert any(t.endswith(f".Other.{lone}.Zap") for t in targets), targets
