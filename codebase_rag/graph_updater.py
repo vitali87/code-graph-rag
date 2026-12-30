@@ -296,6 +296,7 @@ from .types_defs import (
     StemSiblingModules,
 )
 from .utils import path_utils, qn_markers
+from .utils.collector import collects_less_often
 from .utils.dependencies import has_semantic_dependencies
 from .utils.fqn_resolver import find_function_source_by_fqn
 from .utils.json_io import load_json, loads_json
@@ -5541,6 +5542,7 @@ class GraphUpdater:
 
     @holds_sync_lock(require=_require_repo_dir)
     @engine_frame.one_run
+    @collects_less_often
     def run(self, force: bool = False) -> None:
         """Ingest the repository; ``force`` rebuilds instead of updating incrementally.
 

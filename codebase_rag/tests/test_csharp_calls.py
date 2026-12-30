@@ -785,3 +785,267 @@ namespace Acme
         ("Local(Sink)", "Sink.Emit(string)"),
         ("Grouped(Sink)", "Sink.Emit(string)"),
     }
+
+
+# What a receiver says of itself: its type is read off the expression, and it
+# is no type of the project (issue #4390).
+_FRAMEWORK_VALUES = {
+    "string": ('" a "', "Trim()"),
+    "string_with_dot": ('"a.b"', "Trim()"),
+    "string_with_split_parens": ('"f(a.b)"', "Trim()"),
+    "string_with_angle": ('"<a.b"', "Trim()"),
+    "string_with_quote": (r'"a\".b"', "Trim()"),
+    "string_naming_a_type": ('"A.Real"', "Trim()"),
+    "verbatim": ('@"c:\\x "".y"" (z.w)"', "Trim()"),
+    "raw": ('"""a "b".c (d.e) <f"""', "Trim()"),
+    "interpolated": ('$"a.{x}"', "Trim()"),
+    "interpolated_call": ('$"{Find(a.b)} <"', "Trim()"),
+    "null_conditional": ('" a "?', "Trim()"),
+    "concatenation": ('("a.b" + x)', "Trim()"),
+    "char": ("'.'", "GetTypeCode()"),
+    "int": ("1", "GetTypeCode()"),
+    "real": ("1.5", "GetTypeCode()"),
+    "bool": ("true", "GetTypeCode()"),
+    "typeof_qualified": ("typeof(A.Real)", "GetMethods()"),
+    "typeof_nested": ("typeof(A.Outer.Inner)", "GetMethods()"),
+    "typeof_generic": ("typeof(List<A.Real>)", "GetMethods()"),
+    "typeof_open_generic": ("typeof(A.Box<>)", "GetMethods()"),
+    "typeof_parenthesized": ("(typeof(A.Real))", "GetMethods()"),
+    "nameof": ("nameof(A.Real)", "Trim()"),
+    "sizeof": ("sizeof(A.Point)", "GetTypeCode()"),
+    "default_framework": ("default(System.Guid)", "ToByteArray()"),
+    "cast_framework": ("((System.Uri)x)", "IsWellFormedOriginalString()"),
+    "new_framework": ("new System.Uri(a.b)", "IsWellFormedOriginalString()"),
+    "array": ("new A.Real[1]", "Initialize()"),
+    "tuple": ("(a.b, 1)", "CompareTo((a.b, 1))"),
+}
+_PROJECT_VALUES = {
+    "default": "default(A.Real)",
+    "cast": "((A.Real)x)",
+    "as_cast": "(x as A.Real)",
+    "new": "new A.Real(a.b)",
+}
+
+
+def _receiver_call_targets(
+    project: Path,
+    mock_ingestor: MagicMock,
+    receiver: str,
+    sources: str,
+    call: str = "Zap()",
+    constraint: str = "class",
+) -> set[str]:
+    (project / "Real.cs").write_text(
+        """
+namespace A;
+public class Real : System.IO.MemoryStream
+{
+    public Real(object o = null) { }
+    public void Own() { }
+}
+public struct Point { }
+public class Box<T> { }
+public class Outer { public class Inner { } }
+""",
+        encoding="utf-8",
+    )
+    (project / "Other.cs").write_text(sources, encoding="utf-8")
+    (project / "App.cs").write_text(
+        f"""
+using System.Collections.Generic;
+namespace C;
+public class App {{
+    static dynamic Find(object o) {{ return o; }}
+    public unsafe void Run<T>(object x, dynamic a, dynamic b) where T : {constraint}
+    {{
+        {receiver}.{call};
+    }}
+}}
+""",
+        encoding="utf-8",
+    )
+    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
+    method = call.partition("(")[0]
+    return {
+        target
+        for source, target in _call_pairs(mock_ingestor)
+        if ".C.App.Run" in source and target.split("(")[0].endswith(f".{method}")
+    }
+
+
+_LONE_METHOD = """
+namespace B;
+public class Lone { public object Zap() { return null; } }
+"""
+
+
+@pytest.mark.parametrize(
+    ("receiver", "call"),
+    [
+        *_FRAMEWORK_VALUES.values(),
+        *((receiver, "Flush()") for receiver in _PROJECT_VALUES.values()),
+    ],
+    ids=[*_FRAMEWORK_VALUES, *_PROJECT_VALUES],
+)
+def test_receiver_of_known_type_is_not_bound_by_name(
+    csharp_project: Path, mock_ingestor: MagicMock, receiver: str, call: str
+) -> None:
+    # `Flush` is a method `A.Real` has from its framework base.
+    method = call.partition("(")[0]
+    parameter = "object o" if call != f"{method}()" else ""
+    targets = _receiver_call_targets(
+        csharp_project,
+        mock_ingestor,
+        receiver,
+        f"""
+namespace B;
+public class Lone {{ public object {method}({parameter}) {{ return null; }} }}
+""",
+        call=call,
+    )
+    assert not targets
+
+
+@pytest.mark.parametrize("receiver", _PROJECT_VALUES.values(), ids=_PROJECT_VALUES)
+def test_receiver_of_project_type_binds_its_own_method(
+    csharp_project: Path, mock_ingestor: MagicMock, receiver: str
+) -> None:
+    targets = _receiver_call_targets(
+        csharp_project, mock_ingestor, receiver, _LONE_METHOD, call="Own()"
+    )
+    assert any(t.endswith("A.Real.Own") for t in targets), targets
+
+
+@pytest.mark.parametrize(
+    "receiver",
+    ["(a.b as T)", "(a.b as dynamic)", "(a.b as W)", "Find(a.b)", "a[0]"],
+)
+def test_receiver_of_unread_type_is_still_bound_by_name(
+    csharp_project: Path, mock_ingestor: MagicMock, receiver: str
+) -> None:
+    # A type parameter, `dynamic`, a global alias, and a call or an element
+    # whose type is not read may all be the class that declares the method.
+    targets = _receiver_call_targets(
+        csharp_project,
+        mock_ingestor,
+        receiver,
+        f"global using W = B.Lone;\n{_LONE_METHOD}",
+        constraint="B.Lone",
+    )
+    assert any(t.endswith("B.Lone.Zap") for t in targets), targets
+
+
+@pytest.mark.parametrize("using", ["", "global using E;\n"], ids=["unseen", "seen"])
+@pytest.mark.parametrize(
+    ("receiver", "extended"),
+    [
+        ('" a "', "string"),
+        ('"a.b"', "object"),
+        ("1", "int"),
+        ("typeof(A.Real)", "System.Type"),
+        ("typeof(A.Real)", "Type"),
+        ("nameof(A.Real)", "string"),
+        ("sizeof(A.Point)", "int"),
+        ("default(A.Real)", "A.Real"),
+    ],
+)
+def test_extension_method_binds_receiver_of_known_type(
+    csharp_project: Path,
+    mock_ingestor: MagicMock,
+    receiver: str,
+    extended: str,
+    using: str,
+) -> None:
+    # "unseen": the project file may import the namespace (`<Using>`).
+    targets = _receiver_call_targets(
+        csharp_project,
+        mock_ingestor,
+        receiver,
+        f"""{using}using System;
+namespace E;
+public static class Ext {{ public static void Zap(this {extended} s) {{ }} }}
+""",
+    )
+    assert any(t.startswith(f"{csharp_project.name}.Other.E.Ext.Zap(") for t in targets)
+
+
+@pytest.mark.parametrize(
+    ("receiver", "extended"),
+    [('" a "', "string"), ("typeof(A.Real)", "System.Type")],
+)
+def test_extension_block_method_binds_receiver_of_known_type(
+    csharp_project: Path, mock_ingestor: MagicMock, receiver: str, extended: str
+) -> None:
+    targets = _receiver_call_targets(
+        csharp_project,
+        mock_ingestor,
+        receiver,
+        f"""
+namespace E;
+public static class Ext {{
+    extension({extended} s) {{ public void Zap() {{ }} }}
+}}
+""",
+    )
+    assert any(t.endswith("E.Ext.Zap") for t in targets), targets
+
+
+def test_receiver_whose_base_is_an_unjoined_partial_type_keeps_its_method(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    # The two parts of `Token` are not joined and `Value` derives from the one
+    # without `Zap` (Newtonsoft.Json's JValue and JToken.ToObject).
+    (csharp_project / "Token.cs").write_text(
+        """
+namespace L
+{
+    public abstract partial class Token : System.ICloneable
+#if DYNAMIC
+        , System.IFormattable
+#endif
+    {
+        public object Zap() { return null; }
+        public object Zap(int i) { return null; }
+        public object Clone() { return null; }
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    (csharp_project / "Token.Async.cs").write_text(
+        "namespace L { public abstract partial class Token { } }", encoding="utf-8"
+    )
+    targets = _receiver_call_targets(
+        csharp_project,
+        mock_ingestor,
+        "new L.Value(a.b)",
+        "namespace L { public class Value : Token { public Value(object o) { } } }",
+    )
+    assert any(".L.Token.Zap" in t for t in targets), targets
+
+
+@pytest.mark.parametrize(
+    ("target", "namespace", "lone"),
+    [
+        ("B.Lone<int>", "namespace B;", "B.Lone"),
+        ("B.Lone<A.Real>", "namespace B;", "B.Lone"),
+        ("Lone<int>", "", "Lone"),
+    ],
+)
+def test_receiver_of_generic_alias_type_is_still_bound_by_name(
+    csharp_project: Path,
+    mock_ingestor: MagicMock,
+    target: str,
+    namespace: str,
+    lone: str,
+) -> None:
+    targets = _receiver_call_targets(
+        csharp_project,
+        mock_ingestor,
+        "(a.b as W)",
+        f"""global using W = {target};
+{namespace}
+public class Lone<T> {{ public object Zap() {{ return null; }} }}
+""",
+    )
+    assert any(t.endswith(f".Other.{lone}.Zap") for t in targets), targets

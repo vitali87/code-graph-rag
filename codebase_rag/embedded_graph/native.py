@@ -25,15 +25,17 @@ extension's connections to a file are opened once, kept while any engine
 connection to the file is open in this process and closed after the last; and
 the engine's statements and the extension's writes on one file take turns
 under one lock, so neither library works inside a transaction of the other's.
+What opening them does to the WAL index is undone (`_whole_wal_index`).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
-from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Generator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -48,6 +50,7 @@ from ..constants.embedded_graph import (
     EG_MEMORY_PATH,
     EG_PRAGMAS,
     EG_RUST_READER,
+    EG_WAL_INDEX_SUFFIX,
     EgDecode,
     EgSqlFn,
 )
@@ -177,6 +180,37 @@ _GRAPHS: dict[int, NativeGraph] = {}
 _FILES_GUARD = threading.Lock()
 
 
+def _wal_index_size(path: str) -> int:
+    try:
+        return os.stat(f"{path}{EG_WAL_INDEX_SUFFIX}").st_size
+    except FileNotFoundError:
+        return 0
+
+
+@contextmanager
+def _whole_wal_index(path: str) -> Generator[None]:
+    """Held around each call that may open one of the extension's connections.
+
+    SQLite cuts the WAL index (`-shm`) to nothing when it opens one nobody
+    else holds, and then regrows as much as the WAL needs at that moment. The
+    extension's copy finds nobody: POSIX does not report a process its own
+    locks, so Python's copy goes unseen. But that one keeps every part it has
+    mapped, and its next large write to a part no longer in the file ended the
+    process with a bus error. So the file gets its length back before the
+    engine runs again. The parts past the WAL's end hold nothing, and SQLite
+    clears each before it uses it.
+
+    By path, because opening the file here and closing it would drop the locks
+    both copies hold on it.
+    """
+    before = _wal_index_size(path)
+    try:
+        yield
+    finally:
+        if 0 < _wal_index_size(path) < before:
+            os.truncate(f"{path}{EG_WAL_INDEX_SUFFIX}", before)
+
+
 class RelMerge(NamedTuple):
     """What a relationship batch's MERGE query was built from."""
 
@@ -201,6 +235,10 @@ class NativeGraph:
     @property
     def lock(self) -> threading.RLock:
         return self._file.lock
+
+    @property
+    def path(self) -> str:
+        return self._file.path
 
     def _reader(self) -> Reader | None:
         with _FILES_GUARD:
@@ -231,7 +269,8 @@ class NativeGraph:
             return None
         version = _snapshot_version(self._conn)
         try:
-            return reader.run_procedure(version, name, list(args), seconds_left())
+            with _whole_wal_index(self.path):
+                return reader.run_procedure(version, name, list(args), seconds_left())
         except TimeoutError as error:
             raise QueryTimeout(EG_ERR_TIMEOUT) from error
 
@@ -258,7 +297,8 @@ class NativeGraph:
             if self._conn.in_transaction:
                 return None
             try:
-                return work(writer)
+                with _whole_wal_index(self.path):
+                    return work(writer)
             except RuntimeError as error:
                 logger.debug(
                     f"The Rust extension could not write a batch ({error}); the engine writes it"
@@ -355,7 +395,8 @@ def _walk_function(graph: NativeGraph, reader: Reader) -> Callable[..., str]:
     ) -> str:
         left = seconds_left()
         try:
-            rows = reader.walk(left, seeds, version, direction, max_depth, *types)
+            with _whole_wal_index(graph.path):
+                rows = reader.walk(left, seeds, version, direction, max_depth, *types)
         except TimeoutError:
             graph.walk_timed_out = True
             raise
