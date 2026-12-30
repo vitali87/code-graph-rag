@@ -93,6 +93,10 @@ _NON_GRAPH_HANDLERS = frozenset(
         # Filesystem glob/text search handlers (#3869); they touch no graph state.
         "find_files",
         "search_text",
+        # Live indexing progress snapshot (#4379): reads an in-memory status
+        # tracker without touching graph state so clients can poll while
+        # index_repository or update_repository holds `_ingestor_lock`.
+        "indexing_status",
     }
 )
 

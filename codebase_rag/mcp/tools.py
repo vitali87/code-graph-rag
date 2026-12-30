@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import sys
+import time
 import uuid
 from collections.abc import (
     AsyncGenerator,
@@ -63,11 +64,18 @@ from codebase_rag.graph_updater import (
     GraphUpdater,
     ReingestAborted,
 )
+from codebase_rag.indexing_progress import (
+    IndexingPhase,
+    IndexingProgressEvent,
+    IndexingStatusTracker,
+    current_progress_reporter,
+)
 from codebase_rag.mcp.rename_receipt import rename_receipt
 from codebase_rag.models import ToolMetadata
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.secure_files import ProjectFiles
 from codebase_rag.services import QueryProtocol
+from codebase_rag.services.filtering import FilteringIngestor
 from codebase_rag.services.gloss_cleanup import prune_orphaned_glosses
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.services.provenance import head_commit
@@ -103,6 +111,7 @@ from codebase_rag.types_defs import (
     DeleteProjectResult,
     DeleteProjectSuccessResult,
     GraphRowsPage,
+    IndexingStatusResult,
     JsonValue,
     ListProjectsErrorResult,
     ListProjectsResult,
@@ -666,6 +675,7 @@ class MCPToolsRegistry:
     _incomplete_project: str | None = None
     _incomplete_projects: Collection[str] = frozenset()
     _incomplete_unbounded: bool = False
+    _indexing_status: IndexingStatusTracker | None = None
     workspace: WorkspaceConfig | None = None
 
     def __init__(
@@ -678,6 +688,7 @@ class MCPToolsRegistry:
         self.ingestor = ingestor
         self.workspace = workspace
         self._ingestor_lock = asyncio.Lock()
+        self._indexing_status = IndexingStatusTracker()
         self._live_updater: GraphUpdater | None = None
         self._graph_incomplete = False
         # Provenance of a failed marker clear so only its own recovery may heal it.
@@ -785,6 +796,7 @@ class MCPToolsRegistry:
             T.UPDATE_REPOSITORY: self._tool(
                 T.UPDATE_REPOSITORY, self.update_repository, returns_json=False
             ),
+            T.INDEXING_STATUS: self._tool(T.INDEXING_STATUS, self.indexing_status),
             T.REINGEST: self._tool(
                 T.REINGEST,
                 self.reingest,
@@ -1833,58 +1845,147 @@ class MCPToolsRegistry:
         patterns = load_ignore_patterns(Path(self.project_root))
         return patterns.exclude or None, patterns.unignore or None
 
+    def _status_tracker(self) -> IndexingStatusTracker:
+        if self._indexing_status is None:
+            self._indexing_status = IndexingStatusTracker()
+        return self._indexing_status
+
+    async def indexing_status(self) -> IndexingStatusResult:
+        """Non-blocking snapshot of the active or most recent indexing run."""
+        return self._status_tracker().snapshot()
+
     def _sync_repository(self, *, clean_rebuild: bool) -> str:
         project_name = derive_project_name(Path(self.project_root))
-        if clean_rebuild:
-            logger.info(lg.MCP_CLEARING_PROJECT.format(project_name=project_name))
-        # Invalidate live updater and mark project incomplete before any write.
-        self._live_updater = None
-        self._invalidate_graph_for(project_name)
-        stranded = stranded_runs(self.ingestor, project_name, self._run_id)
-        if (
-            refusal := self._require_marker(project_name, writing=not clean_rebuild)
-        ) is not None:
-            raise RuntimeError(refusal)
-        if clean_rebuild:
-            self._cleanup_embeddings_then_begin_writing(project_name)
-            self.ingestor.delete_project(project_name)
-
-        self.ingestor.ensure_constraints()
-        self.ingestor.flush_all()
-
-        exclude_paths, unignore_paths = self._ignore_sets()
-        updater = GraphUpdater(
-            ingestor=self.ingestor,
-            repo_path=Path(self.project_root),
-            parsers=self.parsers,
-            queries=self.queries,
-            unignore_paths=unignore_paths,
-            exclude_paths=exclude_paths,
-            project_name=project_name,
+        operation = str(
+            cs.MCPToolName.INDEX_REPOSITORY
+            if clean_rebuild
+            else cs.MCPToolName.UPDATE_REPOSITORY
         )
-        if clean_rebuild:
-            updater.run()
-        else:
-            if stranded:
-                logger.warning(
-                    lg.REBUILD_OVER_STRANDED_RUNS.format(
-                        project=project_name, count=len(stranded)
+        tracker = self._status_tracker()
+        reporter = current_progress_reporter()
+        tracker.start(operation=operation, project=project_name)
+        if reporter is not None:
+            reporter.attach_on_sent(tracker.note_notification_sent)
+
+        def _emit(event: IndexingProgressEvent, *, force: bool = False) -> None:
+            normalised = tracker.record(event)
+            if reporter is not None:
+                reporter.emit(normalised, force=force)
+
+        try:
+            if clean_rebuild:
+                logger.info(lg.MCP_CLEARING_PROJECT.format(project_name=project_name))
+                _emit(
+                    IndexingProgressEvent(
+                        phase=IndexingPhase.CLEARING,
+                        elapsed_seconds=0.0,
+                        detail=f"clearing project {project_name}",
+                    ),
+                    force=True,
+                )
+            else:
+                _emit(
+                    IndexingProgressEvent(
+                        phase=IndexingPhase.PREPARING,
+                        elapsed_seconds=0.0,
+                    ),
+                    force=True,
+                )
+            # Invalidate live updater and mark project incomplete before any write.
+            self._live_updater = None
+            self._invalidate_graph_for(project_name)
+            stranded = stranded_runs(self.ingestor, project_name, self._run_id)
+            if (
+                refusal := self._require_marker(project_name, writing=not clean_rebuild)
+            ) is not None:
+                raise RuntimeError(refusal)
+            if clean_rebuild:
+                self._cleanup_embeddings_then_begin_writing(project_name)
+                self.ingestor.delete_project(project_name)
+
+            _emit(
+                IndexingProgressEvent(
+                    phase=IndexingPhase.PREPARING,
+                    elapsed_seconds=0.0,
+                    detail="ensuring constraints",
+                )
+            )
+            self.ingestor.ensure_constraints()
+            self.ingestor.flush_all()
+
+            exclude_paths, unignore_paths = self._ignore_sets()
+            updater = GraphUpdater(
+                ingestor=self.ingestor,
+                repo_path=Path(self.project_root),
+                parsers=self.parsers,
+                queries=self.queries,
+                unignore_paths=unignore_paths,
+                exclude_paths=exclude_paths,
+                project_name=project_name,
+                progress_callback=_emit,
+            )
+            rows_gate = getattr(updater, "_js_ts_rows", None)
+            if isinstance(rows_gate, FilteringIngestor):
+                tracker.set_live_counts(
+                    lambda gate=rows_gate: (
+                        gate.nodes_emitted,
+                        gate.relationships_emitted,
                     )
                 )
-            updater.run(force=bool(stranded))
-        self.ingestor.flush_all()
-        if (stuck := self._require_marker_cleared(project_name)) is not None:
-            raise RuntimeError(stuck)
-        retire_stranded_runs(self.ingestor, project_name, stranded)
-        self._live_updater = updater
-        if clean_rebuild:
-            return cs.MCP_INDEX_SUCCESS_PROJECT.format(
-                path=self.project_root, project_name=project_name
+            if clean_rebuild:
+                updater.run()
+            else:
+                if stranded:
+                    logger.warning(
+                        lg.REBUILD_OVER_STRANDED_RUNS.format(
+                            project=project_name, count=len(stranded)
+                        )
+                    )
+                updater.run(force=bool(stranded))
+            snap = tracker.snapshot()
+            _emit(
+                IndexingProgressEvent(
+                    phase=IndexingPhase.COMMITTING,
+                    elapsed_seconds=snap["elapsed_seconds"],
+                    files_processed=snap["files_processed"],
+                    files_total=snap["files_total"],
+                    items_processed=snap["items_processed"],
+                    items_total=snap["items_total"],
+                    nodes_created=snap["nodes_created"],
+                    relationships_created=snap["relationships_created"],
+                    detail="flushing graph",
+                )
             )
-        return cs.MCP_UPDATE_SUCCESS.format(path=self.project_root)
+            self.ingestor.flush_all()
+            if (stuck := self._require_marker_cleared(project_name)) is not None:
+                raise RuntimeError(stuck)
+            retire_stranded_runs(self.ingestor, project_name, stranded)
+            self._live_updater = updater
+            completed = tracker.finish()
+            if reporter is not None:
+                reporter.emit(completed, force=True)
+            if clean_rebuild:
+                return cs.MCP_INDEX_SUCCESS_PROJECT.format(
+                    path=self.project_root, project_name=project_name
+                )
+            return cs.MCP_UPDATE_SUCCESS.format(path=self.project_root)
+        except Exception as exc:
+            failed = tracker.finish(error=str(exc))
+            if reporter is not None:
+                reporter.emit(failed, force=True)
+            raise
+        finally:
+            tracker.set_live_counts(None)
+            if reporter is not None:
+                reporter.attach_on_sent(None)
 
     def _index_repository_sync(self) -> str:
         return self._sync_repository(clean_rebuild=True)
+
+    @staticmethod
+    def _consume_task_exception(task: asyncio.Task[None]) -> None:
+        if not task.cancelled():
+            task.exception()
 
     async def _run_ingest(
         self,
@@ -1894,9 +1995,43 @@ class MCPToolsRegistry:
         error_message: str,
     ) -> str:
         logger.info(start_log.format(path=self.project_root))
+        reporter = current_progress_reporter()
+        tracker = self._status_tracker()
+        if reporter is not None and self._ingestor_lock.locked():
+            reporter.emit(
+                IndexingProgressEvent(
+                    phase=IndexingPhase.PREPARING,
+                    elapsed_seconds=0.0,
+                    detail="waiting for active graph operation",
+                ),
+                force=True,
+            )
         try:
             async with self._ingestor_lock:
-                return await _run_in_thread(self._under_sync_lock, sync_fn)
+                heartbeat: asyncio.Task[None] | None = None
+                if reporter is not None:
+                    interval = reporter.heartbeat_interval_s
+
+                    async def _heartbeat_loop() -> None:
+                        while True:
+                            await asyncio.sleep(interval)
+                            last = reporter.last_sent_at
+                            if (
+                                last is not None
+                                and (time.monotonic() - last) < interval
+                            ):
+                                continue
+                            event = tracker.heartbeat_event()
+                            if event is not None:
+                                reporter.emit(event, force=True)
+
+                    heartbeat = asyncio.create_task(_heartbeat_loop())
+                    heartbeat.add_done_callback(self._consume_task_exception)
+                try:
+                    return await _run_in_thread(self._under_sync_lock, sync_fn)
+                finally:
+                    if heartbeat is not None and not heartbeat.done():
+                        heartbeat.cancel()
         except Exception as e:
             logger.error(error_log.format(error=e))
             return error_message.format(error=e)

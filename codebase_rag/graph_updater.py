@@ -73,6 +73,11 @@ from .go_types_owed import GoTypesOwed, GoTypesOwedState
 from .graph_query import QueryFn, _longer_project_prefixes
 from .handoff import clear_handoffs, write_file_plan, write_project_index
 from .index_engine import default_index_engine, resolve_index_engines
+from .indexing_progress import (
+    IndexingPhase,
+    IndexingProgressCallback,
+    IndexingProgressEvent,
+)
 from .interface_skip import (
     callers_to_reparse,
     stable_interface_modules,
@@ -2467,6 +2472,7 @@ class GraphUpdater:
         index_engine: IndexEngineSelection | None = None,
         handoff_dir: Path | None = None,
         python_frontend: cs.PythonFrontend | None = None,
+        progress_callback: IndexingProgressCallback | None = None,
     ):
         self._single_file: Path | None = None
         if repo_path.is_file():
@@ -2534,6 +2540,10 @@ class GraphUpdater:
         self.ingestor = ingestor
         self._go_rows = go_engine.GoRowsGate(ingestor, self.capture)
         self._js_ts_rows = js_ts_engine.JsTsRowsGate(self._go_rows, self.capture)
+        self._progress_callback: IndexingProgressCallback | None = progress_callback
+        self._run_started_at: float = 0.0
+        self._last_files_processed: int | None = None
+        self._last_files_total: int | None = None
         # The definitions the run writes, which the database schema's readers
         # and writers and the topics' publishers and consumers are found among
         # (`_refresh_source_facts`), and what the run reads of topics.
@@ -5427,6 +5437,37 @@ class GraphUpdater:
         self._prune_settled = False
 
     @holds_sync_lock(require=_require_repo_dir)
+    def _emit_progress(
+        self,
+        phase: IndexingPhase,
+        *,
+        files_processed: int | None = None,
+        files_total: int | None = None,
+        items_processed: int | None = None,
+        items_total: int | None = None,
+        detail: str | None = None,
+    ) -> None:
+        if files_processed is not None or files_total is not None:
+            self._last_files_processed = files_processed
+            self._last_files_total = files_total
+        if self._progress_callback is None:
+            return
+        event = IndexingProgressEvent(
+            phase=phase,
+            elapsed_seconds=max(0.0, time.monotonic() - self._run_started_at),
+            files_processed=files_processed,
+            files_total=files_total,
+            items_processed=items_processed,
+            items_total=items_total,
+            nodes_created=self._js_ts_rows.nodes_emitted,
+            relationships_created=self._js_ts_rows.relationships_emitted,
+            detail=detail,
+        )
+        try:
+            self._progress_callback(event)
+        except Exception as exc:
+            logger.debug("Ignoring indexing progress callback error: {err}", err=exc)
+
     @engine_frame.one_run
     def run(self, force: bool = False) -> None:
         """Ingest the repository; ``force`` rebuilds instead of updating incrementally.
@@ -5461,6 +5502,11 @@ class GraphUpdater:
         # First, so an interrupt anywhere below reads this run's answer, not
         # a reused updater's previous one.
         self.committed = False
+        self._js_ts_rows.reset_counts()
+        self._run_started_at = time.monotonic()
+        self._last_files_processed = None
+        self._last_files_total = None
+        self._emit_progress(IndexingPhase.PREPARING)
         self._reset_common_run_state()
         self._clear_run_artifacts()
         # Reset per-run parse tracking so a reused updater does not reprocess
@@ -5537,6 +5583,7 @@ class GraphUpdater:
         if not force and self._is_already_in_sync():
             self._finish_in_sync_run()
             self._retire_legacy_dotted_project()
+            self._emit_progress(IndexingPhase.COMPLETED, detail="already in sync")
             return
 
         # Cleared only when a REAL indexing run begins: an in-sync no-op above
@@ -5545,6 +5592,7 @@ class GraphUpdater:
         self.function_registry.clear_sources()
 
         logger.info(ls.PASS_1_STRUCTURE)
+        self._emit_progress(IndexingPhase.STRUCTURE)
         # Read BEFORE Pass 1: identify_structure emits this run's Package
         # nodes, so a read after it could not tell a new package from an old
         # one (issue #1570).
@@ -5563,6 +5611,7 @@ class GraphUpdater:
         # tree-sitter definitions to restore.
         self._cpp_frontend_covered = frozenset()
 
+        self._emit_progress(IndexingPhase.FRONTENDS)
         # LIBCLANG must run before Pass 2: _process_files consumes the
         # covered-file set to skip those files.
         if settings.CPP_FRONTEND != cs.CppFrontend.HYBRID:
@@ -5672,6 +5721,11 @@ class GraphUpdater:
         self._emit_scala_query_calls()
         self._write_unresolved_references()
 
+        self._emit_progress(
+            IndexingPhase.FINALIZING,
+            files_processed=self._last_files_processed,
+            files_total=self._last_files_total,
+        )
         self.factory.definition_processor.process_all_method_overrides(
             self._csharp_type_scopes, self.known_module_paths()
         )
@@ -5724,10 +5778,20 @@ class GraphUpdater:
         self._prepare_pending_flow_state()
 
         self._retry_unread_js_configs()
+        self._emit_progress(
+            IndexingPhase.COMMITTING,
+            files_processed=self._last_files_processed,
+            files_total=self._last_files_total,
+        )
         self._commit_run_state()
         if self._embeddings_interrupted:
             raise ex.EmbeddingsInterrupted
         self._retire_legacy_dotted_project()
+        self._emit_progress(
+            IndexingPhase.COMPLETED,
+            files_processed=self._last_files_processed,
+            files_total=self._last_files_total,
+        )
 
     def _clear_run_artifacts(self) -> None:
         if self.handoff_dir is not None:
@@ -12341,6 +12405,12 @@ class GraphUpdater:
             self._note_places = self._read_note_places(hashes)
 
     def _process_files(self, force: bool = False) -> None:
+        self._emit_progress(
+            IndexingPhase.PARSING_FILES,
+            files_processed=0,
+            files_total=None,
+            detail="scanning files",
+        )
         self.factory.import_processor.reset_rust_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
         self.factory.import_processor.reset_systemverilog()
@@ -12686,6 +12756,13 @@ class GraphUpdater:
         ):
             task = progress.add_task("", total=len(eligible_files))
             _advance_past_settled(progress, task, scan)
+            total_files = len(eligible_files)
+            settled_files = scan.skipped_count + scan.unreadable_count
+            self._emit_progress(
+                IndexingPhase.PARSING_FILES,
+                files_processed=settled_files,
+                files_total=total_files,
+            )
 
             pre_cleared = self._clear_entangled_state(scan.changed_entries, partners)
             for filepath, _file_key, is_new, file_bytes in scan.changed_entries:
@@ -12717,6 +12794,11 @@ class GraphUpdater:
                     task,
                     advance=1,
                     description=f"{changed_count} processed",
+                )
+                self._emit_progress(
+                    IndexingPhase.PARSING_FILES,
+                    files_processed=settled_files + changed_count,
+                    files_total=total_files,
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
@@ -15395,12 +15477,25 @@ class GraphUpdater:
         # may precede its symbol's definition.
         self.factory.call_processor.finalize_callable_field_bindings()
         self.factory.call_processor.finalize_js_symbol_bindings()
+        total_call_files = len(files)
+        processed_call_files = 0
+        self._emit_progress(
+            IndexingPhase.RESOLVING_CALLS,
+            files_processed=0,
+            files_total=total_call_files,
+        )
         for file_path, language in files:
             if go_on_the_engine is not None and language == cs.SupportedLanguage.GO:
                 go_on_the_engine.append(file_path)
                 continue
             root_node = self._ast_for(file_path)
             if root_node is None:
+                processed_call_files += 1
+                self._emit_progress(
+                    IndexingPhase.RESOLVING_CALLS,
+                    files_processed=processed_call_files,
+                    files_total=total_call_files,
+                )
                 continue
             # Issue #1837: there is deliberately no capture-based skip here.
             # The old one ("no calls and no functions, so nothing to walk")
@@ -15443,8 +15538,19 @@ class GraphUpdater:
             # than its tree. The tree stays: another file's types may read it.
             captures_cache.pop(file_path, None)
             self.ast_cache.release_nodes(file_path)
+            processed_call_files += 1
+            self._emit_progress(
+                IndexingPhase.RESOLVING_CALLS,
+                files_processed=processed_call_files,
+                files_total=total_call_files,
+            )
         if go_on_the_engine is not None:
             self._run_go_calls_on_the_engine(go_on_the_engine)
+            self._emit_progress(
+                IndexingPhase.RESOLVING_CALLS,
+                files_processed=total_call_files,
+                files_total=total_call_files,
+            )
         self.factory.call_processor.finalize_callable_param_flow()
         self.factory.call_processor.finalize_flow()
         self.factory.call_processor.finalize_dispatch()
@@ -18509,6 +18615,13 @@ class GraphUpdater:
                 )
             progress = _EmbeddingProgress(len(results), time.monotonic())
             project_name = self.project_name
+            self._emit_progress(
+                IndexingPhase.EMBEDDINGS,
+                files_processed=self._last_files_processed,
+                files_total=self._last_files_total,
+                items_processed=0,
+                items_total=len(results),
+            )
 
             def store(points: list[EmbeddingPoint]) -> int:
                 return store_embedding_batch(project_name, points)
@@ -18526,8 +18639,22 @@ class GraphUpdater:
                 if len(pending) >= flush_at:
                     embedded_count += flush()
                     progress.report(processed, embedded_count)
+                    self._emit_progress(
+                        IndexingPhase.EMBEDDINGS,
+                        files_processed=self._last_files_processed,
+                        files_total=self._last_files_total,
+                        items_processed=processed,
+                        items_total=len(results),
+                    )
 
             embedded_count += flush()
+            self._emit_progress(
+                IndexingPhase.EMBEDDINGS,
+                files_processed=self._last_files_processed,
+                files_total=self._last_files_total,
+                items_processed=len(results),
+                items_total=len(results),
+            )
 
             logger.info(
                 "Successfully generated {count} semantic embeddings",

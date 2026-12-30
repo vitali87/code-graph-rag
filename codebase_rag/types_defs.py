@@ -1786,6 +1786,28 @@ class DeleteProjectErrorResult(TypedDict):
 DeleteProjectResult = DeleteProjectSuccessResult | DeleteProjectErrorResult
 
 
+class IndexingStatusResult(TypedDict):
+    """Non-blocking snapshot of the active or most recent MCP indexing run."""
+
+    state: str
+    operation: str | None
+    project: str | None
+    phase: str | None
+    elapsed_seconds: float
+    files_processed: int | None
+    files_total: int | None
+    files_total_known: bool
+    items_processed: int | None
+    items_total: int | None
+    items_total_known: bool
+    nodes_created: int
+    relationships_created: int
+    overall_progress_known: bool
+    updates_sent: int
+    message: str
+    error: str | None
+
+
 # The server hands a result straight to json.dumps or str(), so any value is a
 # valid handler result; a narrower union only disagreed with the handlers.
 MCPHandlerType = Callable[..., Awaitable[object]]
