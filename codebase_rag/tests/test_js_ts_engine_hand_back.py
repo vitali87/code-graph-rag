@@ -53,7 +53,7 @@ from codebase_rag.tests.test_js_ts_engine_exports import REPOSITORIES
 from codebase_rag.types_defs import (
     EngineDefinition,
     GoFileProps,
-    JsTsDefinitionRows,
+    JsTsFileRows,
     JsTsIndexParts,
     NodeType,
     PropertyDict,
@@ -650,7 +650,7 @@ def test_a_caller_of_what_the_store_refused_is_read_again(
             )
 
     def refusing(
-        found: Sequence[JsTsDefinitionRows],
+        found: Sequence[JsTsFileRows],
         file_props: Mapping[str, GoFileProps],
         sink: IngestorProtocol,
     ) -> None:

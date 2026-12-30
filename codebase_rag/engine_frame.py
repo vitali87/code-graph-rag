@@ -508,16 +508,6 @@ type RawJsTsPending = tuple[
     list[RawGoMemberType],
     list[RawJsTsImport],
 ]
-# A JS/TS file's rows: its path from the root, its node rows, the nodes
-# pass 2 writes again, then its relationship rows, and what its pass 2
-# queues for after stage 6.
-type RawJsTsDefinitionRows = tuple[
-    str,
-    list[RawGoDefinitionRow],
-    list[RawGoDefinitionRow],
-    list[RawGoDefinitionLink],
-    RawJsTsPending,
-]
 type RawJsTsIndex = tuple[
     list[tuple[str, str, str]],
     list[RawJsTsFolded],
@@ -526,7 +516,7 @@ type RawJsTsIndex = tuple[
     list[tuple[str, list[str]]],
     str | None,
     list[str],
-    list[RawJsTsDefinitionRows] | None,
+    JsTsRowsHandle | None,
     list[tuple[str, str | None]],
 ]
 # The same with the handle a run's calls are asked with (`calls`).
@@ -580,11 +570,11 @@ type RawJsTsIoCaller = tuple[
     str, int, int, str, str, list[tuple[tuple[int, int], tuple[str, str] | None]]
 ]
 # `Engine.js_ts_file_edges`: what each file writes, `JsTsFileEdges`' fields,
-# its callers raw; and with that of each file, the rows that take all of them.
+# its callers raw; and what it returns, the rows that take all of them.
 type RawJsTsFileEdges = tuple[
     list[GoCallRow], list[str], list[RawJsTsIoCaller], str | None
 ]
-type RawJsTsRunEdges = tuple[list[RawJsTsFileEdges], list[GoCallRow], JsTsFlowsHandle]
+type RawJsTsRunEdges = tuple[list[GoCallRow], JsTsFlowsHandle]
 # A config's rules, as `types_defs.TsconfigRules` holds them.
 type RawJsTsConfigRules = tuple[
     str, str, list[tuple[str, str, bool]], bool, str | None, list[str]
@@ -649,6 +639,23 @@ class GoIndexHandle(Protocol):
     # registry: their locations, single results' types, structs' fields and
     # callables' invoked parameters (`RawGoRecords`).
     def go_records(self) -> RawGoRecords: ...
+
+
+class JsTsRowsHandle(Protocol):
+    """The rows a JS/TS fold built of the files a run re-parsed, made
+    Python's file by file and list by list as they are asked for: by a file's
+    place among `paths`, its node rows, the nodes pass 2 writes again, its
+    relationship rows, and what its pass 2 queues for after stage 6."""
+
+    def paths(self) -> list[str]: ...
+
+    def nodes(self, at: int) -> list[RawGoDefinitionRow]: ...
+
+    def updates(self, at: int) -> list[RawGoDefinitionRow]: ...
+
+    def relationships(self, at: int) -> list[RawGoDefinitionLink]: ...
+
+    def pending(self, at: int) -> RawJsTsPending: ...
 
 
 class JsTsFlowsHandle(Protocol):
@@ -1012,8 +1019,9 @@ class Engine(Protocol):
         asked: Sequence[tuple[str, Sequence[JsTsCallsQuery]]],
     ) -> list[list[list[RawJsTsCallEdges | None] | None]]: ...
 
-    # What JS/TS files write of their calls and of what they refer to, by
-    # their modules, in the order asked, and the rows that take all of them.
+    # What JS/TS files write of their calls and of what they refer to, handed
+    # to `written` by their modules, in the order asked, while the next are
+    # read; and then the rows that take all of them.
     # `strings` is what `go_calls` takes; `before` what the last call left of
     # the files `modules` leaves out. With `io`, each file lists its callers
     # for the I/O group's walks.
@@ -1022,6 +1030,7 @@ class Engine(Protocol):
         linked: JsTsLinkedHandle,
         compiler: JsTsCompilerCalls,
         modules: Sequence[str],
+        written: Callable[[str, RawJsTsFileEdges], None],
         strings: tuple[
             Sequence[tuple[str, int]],
             Sequence[tuple[str, Sequence[tuple[str, bool]]]],

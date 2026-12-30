@@ -9,7 +9,7 @@ and `test_js_ts_engine_flow.py`, and what the whole run stores here.
 
 A sync and a re-ingest ask it for the files they parse again, and hold what
 the walks before them read of the functions one file hands to another
-(`JsTsRunEdges.flows`).
+(`JsTsFollowed.flows`).
 
 What the engine walks is what it read of the files before pass 2: a file
 edited or made while the run goes on is the next run's. Python's pass still
@@ -21,6 +21,7 @@ that captures the I/O group asks of the engine besides is in
 from __future__ import annotations
 
 import random
+from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
@@ -37,8 +38,10 @@ from codebase_rag.capture import resolve_capture
 from codebase_rag.engine_frame import JsTsFlowsHandle, JsTsLinkedHandle
 from codebase_rag.go_engine import StringCallNames
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.js_ts_engine import CallWriter
 from codebase_rag.parsers.call_processor import CallProcessor
-from codebase_rag.tests.engine_modes import SCRATCH_RUN_KEY
+from codebase_rag.services import IngestorProtocol
+from codebase_rag.tests.engine_modes import SCRATCH_RUN_KEY, not_compared
 from codebase_rag.tests.js_ts_calls_harness import SELECTION, written_repo
 from codebase_rag.tests.test_engine_discovery import needs_permissions
 from codebase_rag.tests.test_go_engine_incremental import (
@@ -58,7 +61,7 @@ from codebase_rag.types_defs import (
     GoCallRow,
     JsTsCompilerCalls,
     JsTsFileEdges,
-    JsTsRunEdges,
+    JsTsFollowed,
 )
 from evals.cgr_graph import _StatefulIngestor
 
@@ -197,7 +200,8 @@ def walked(monkeypatch: pytest.MonkeyPatch) -> Walked:
     in_pass: list[GraphUpdater] = []
     real_pass = GraphUpdater._process_function_calls
     real_ast = GraphUpdater._ast_for
-    real_hand_back = js_ts_engine.hand_back_calls
+    real_write, real_finish = CallWriter.write, CallWriter.finish
+    modules: dict[CallWriter, list[str]] = defaultdict(list)
 
     def passing(self: GraphUpdater, only: Collection[Path] | None = None) -> None:
         in_pass.append(self)
@@ -211,17 +215,18 @@ def walked(monkeypatch: pytest.MonkeyPatch) -> Walked:
             made.parsed.append((self, file_path))
         return real_ast(self, file_path)
 
-    def handing_back(
-        found: JsTsRunEdges,
-        unresolved: dict[str, set[str]],
-        sink: js_ts_engine.IngestorProtocol,
-    ) -> None:
-        made.engine.append((unresolved, sorted(found.files)))
-        real_hand_back(found, unresolved, sink)
+    def writing(self: CallWriter, module_qn: str, edges: JsTsFileEdges) -> None:
+        modules[self].append(module_qn)
+        real_write(self, module_qn, edges)
+
+    def finishing(self: CallWriter, followed: JsTsFollowed) -> None:
+        made.engine.append((self.unresolved, sorted(modules.pop(self, []))))
+        real_finish(self, followed)
 
     monkeypatch.setattr(GraphUpdater, "_process_function_calls", passing)
     monkeypatch.setattr(GraphUpdater, "_ast_for", parsing)
-    monkeypatch.setattr(js_ts_engine, "hand_back_calls", handing_back)
+    monkeypatch.setattr(CallWriter, "write", writing)
+    monkeypatch.setattr(CallWriter, "finish", finishing)
     return made
 
 
@@ -361,19 +366,11 @@ def test_what_the_engine_answers_is_written_and_noted() -> None:
     store = _StatefulIngestor()
     noted = {f"{_PROJECT}.a": {"imported"}, f"{_PROJECT}.c": {"kept"}}
 
-    js_ts_engine.hand_back_calls(
-        JsTsRunEdges(
-            {
-                f"{_PROJECT}.a": JsTsFileEdges([written], ["absent"]),
-                f"{_PROJECT}.b": JsTsFileEdges([], ["missing", "missing"]),
-                f"{_PROJECT}.d": JsTsFileEdges([], []),
-            },
-            [followed],
-            _Flows(),
-        ),
-        noted,
-        store,
-    )
+    writer = CallWriter(noted, store)
+    writer.write(f"{_PROJECT}.a", JsTsFileEdges([written], ["absent"]))
+    writer.write(f"{_PROJECT}.b", JsTsFileEdges([], ["missing", "missing"]))
+    writer.write(f"{_PROJECT}.d", JsTsFileEdges([], []))
+    writer.finish(JsTsFollowed([followed], _Flows()))
 
     assert noted == {
         f"{_PROJECT}.a": {"imported", "absent"},
@@ -406,11 +403,12 @@ _RUNS = ("held", "re-ingest", "afresh")
 def _refusing(
     linked: JsTsLinkedHandle,
     modules: Sequence[str],
+    written: Callable[[str, JsTsFileEdges], None],
     compiler: JsTsCompilerCalls | None = None,
     strings: StringCallNames | None = None,
     before: JsTsFlowsHandle | None = None,
     io: bool = False,
-) -> JsTsRunEdges:
+) -> JsTsFollowed:
     raise RuntimeError(_REFUSED)
 
 
@@ -671,6 +669,24 @@ class TestPythonsPassWalksThem:
             assert warnings.count(refused) == 1
             assert walked.on_the_engine(rust) == []
             assert walked.on_python(rust) == sorted(_JS_TS)
+
+
+def test_a_row_the_graph_refuses_ends_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, walked: Walked
+) -> None:
+    # The rows are written while the engine reads on, so what the graph raises
+    # comes through the engine: no failure of the engine's, and no reason to
+    # have Python's pass write the same rows.
+    def refusing(rows: Sequence[GoCallRow], sink: IngestorProtocol) -> int:
+        raise RuntimeError(_REFUSED)
+
+    repo = written_repo(tmp_path / "repo", _FILES)
+    monkeypatch.setattr(js_ts_engine, "write_call_rows", refusing)
+
+    with pytest.raises(RuntimeError, match=_REFUSED), not_compared():
+        Synced(repo, tmp_path / "rust", spec=SELECTION)
+
+    assert not [path for _, path in walked.python if path.suffix != cs.EXT_PY]
 
 
 class TestAnEditWhileTheRunGoesOn:
