@@ -190,14 +190,14 @@ This process ensures that human reviewers focus on high-level design and logic r
 
 ### Agentic Framework
 
-- **PydanticAI for now**: PydanticAI is the agentic framework the project runs on today. That is a current choice, not a permanent commitment, and a well-argued case for moving is welcome. What it does rule out is arriving at a second framework by accident, so do not introduce one (LangChain, CrewAI, AutoGen) as part of a feature pull request. Open an issue first, as `GOVERNANCE.md` asks for architectural decisions.
+- **None in the package**: cgr no longer ships an LLM agent of its own; external agents use it through the MCP server. Do not introduce an agentic framework (PydanticAI, LangChain, CrewAI, AutoGen) as part of a feature pull request. Open an issue first, as `GOVERNANCE.md` asks for architectural decisions.
 
 ### External Service Integrations
 
 Integrations with external services (search APIs, model hosts, data providers) are welcome, on these terms:
 
 - **Free tier only**: The open-source tree carries capability that works without payment. Do not add configuration that selects a vendor's paid plan, and do not document a route to one. Paid capability belongs in [Enterprise Services](https://code-graph-rag.com/enterprise), not in an environment variable here.
-- **No single-vendor lock**: A generic capability resolves its backend from configuration, the way model and embedding providers already do in `codebase_rag/config.py`. A capability that works only for holders of one vendor's key is not a capability this project has.
+- **No single-vendor lock**: A generic capability resolves its backend from configuration, the way embedding providers already do in `codebase_rag/config.py`. A capability that works only for holders of one vendor's key is not a capability this project has.
 - **Keyless default**: Where a provider needs no account, it is the default, so the feature works on a fresh checkout.
 - **Disclose affiliation**: If you work for, or are compensated by, the service you are integrating, say so in the pull request description.
 
