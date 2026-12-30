@@ -164,11 +164,11 @@ def test_a_module_that_is_one_class_is_not_taken_for_it(
     def of_module() -> str | None:
         return engine._try_infer_from_self_assignments("item", module_qn)
 
-    engine._self_assignment_cache.clear()
+    engine._answers.clear()
     class_alone = of_class()
-    engine._self_assignment_cache.clear()
+    engine._answers.clear()
     module_alone = of_module()
-    engine._self_assignment_cache.clear()
+    engine._answers.clear()
 
     assert box.byte_range == root.byte_range
     assert class_alone != module_alone
