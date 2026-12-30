@@ -1375,7 +1375,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      - the cache file and its TTL deleted;
      - a breaking-change note.
 
-     Done in #NNNN.
+     Done in #4422.
 
      *Tests:* one snippet importing a module only 3.12 has, one only 3.13
      has, and an installed third-party package. Each gives the same graph
