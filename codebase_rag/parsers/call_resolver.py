@@ -8818,11 +8818,7 @@ class CallResolver:
         self, parts: list[str], module_qn: str
     ) -> bool:
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        namespaces = {
-            namespace
-            for module_namespaces in self.import_processor._csharp_module_namespaces.values()
-            for namespace in module_namespaces
-        }
+        namespaces = self.import_processor.csharp_repository_namespaces()
         for cut in range(len(parts), 0, -1):
             prefix = cs.SEPARATOR_DOT.join(parts[:cut])
             local_name, separator, remainder = prefix.partition(cs.SEPARATOR_DOT)
