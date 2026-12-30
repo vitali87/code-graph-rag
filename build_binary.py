@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from loguru import logger
 
@@ -44,6 +44,19 @@ def _build_package_args(pkg: PyInstallerPackage) -> list[str]:
     if pkg.hidden_import:
         args.extend([cs.PYINSTALLER_ARG_HIDDEN_IMPORT, pkg.hidden_import])
     return args
+
+
+def _data_file_args() -> list[str]:
+    return [
+        arg
+        for source in cs.PYINSTALLER_DATA_FILES
+        for arg in (
+            cs.PYINSTALLER_ARG_ADD_DATA,
+            cs.PYINSTALLER_DATA_FORMAT.format(
+                source=source, folder=PurePosixPath(source).parent
+            ),
+        )
+    ]
 
 
 def forbidden_bundle_entries(entries: list[str]) -> list[str]:
@@ -91,6 +104,8 @@ def build_binary() -> bool:
 
     for pkg in cs.PYINSTALLER_PACKAGES:
         cmd.extend(_build_package_args(pkg))
+
+    cmd.extend(_data_file_args())
 
     for mod in cs.PYINSTALLER_EXCLUDED_MODULES:
         cmd.extend([cs.PYINSTALLER_ARG_EXCLUDE_MODULE, mod])

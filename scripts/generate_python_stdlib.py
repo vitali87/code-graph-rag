@@ -60,7 +60,7 @@ SKIPPED_FOLDERS = frozenset(
     {"test", "tests", "idle_test", "__pycache__", "site-packages", "lib-dynload"}
 )
 # Importing the first opens a browser and the second prints a poem.
-SKIPPED_MODULES = frozenset({"antigravity", "this"})
+NOT_IMPORTED = frozenset({"antigravity", "this", MAIN})
 # Packages nobody derives a class from: their classes would be a third of the
 # table.
 CLASSLESS = frozenset(
@@ -105,34 +105,37 @@ class Library(TypedDict):
     aliases: dict[str, str]
 
 
+def _module_of(folder: tuple[str, ...], file: str) -> str | None:
+    """The dotted name of a source file of the library, if it is a module."""
+    stem = file.removesuffix(SOURCE)
+    if stem in (file, MAIN) or not stem.isidentifier():
+        return None
+    return ".".join(folder if stem == INIT else (*folder, stem))
+
+
 def _library_modules() -> set[str]:
     """Every module of the running interpreter's library, tests left out."""
     root = Path(sysconfig.get_paths()["stdlib"])
-    found = {name for name in sys.stdlib_module_names if name not in SKIPPED_MODULES}
+    found = set(sys.stdlib_module_names)
     for folder, folders, files in os.walk(root):
         parts = Path(folder).relative_to(root).parts
-        if parts and parts[0] not in sys.stdlib_module_names:
-            folders.clear()
-            continue
-        folders[:] = sorted(
+        folders[:] = [
             name
             for name in folders
-            if name not in SKIPPED_FOLDERS and name.isidentifier()
-        )
-        for file in files:
-            stem = file.removesuffix(SOURCE)
-            if stem == file or not stem.isidentifier():
-                continue
-            if stem == MAIN:
-                continue
-            dotted = parts if stem == INIT else (*parts, stem)
-            if dotted and dotted[0] in sys.stdlib_module_names:
-                found.add(".".join(dotted))
+            if name not in SKIPPED_FOLDERS
+            and (parts or name in sys.stdlib_module_names)
+        ]
+        modules = {_module_of(parts, file) for file in files}
+        found |= {
+            name
+            for name in modules
+            if name and name.partition(".")[0] in sys.stdlib_module_names
+        }
     return found
 
 
 def _imported(name: str) -> types.ModuleType | None:
-    if name in SKIPPED_MODULES or name == MAIN:
+    if name in NOT_IMPORTED:
         return None
     # A library module may print, warn or exit while it is imported, and one
     # of another platform fails however it likes.
@@ -144,7 +147,7 @@ def _imported(name: str) -> types.ModuleType | None:
         warnings.simplefilter("ignore")
         try:
             return importlib.import_module(name)
-        except (Exception, SystemExit):
+        except Exception:
             return None
 
 
@@ -176,27 +179,36 @@ def _entry(cls: type) -> ClassEntry:
     return ClassEntry(bases=bases, names=sorted(own))
 
 
+def _is_bound_elsewhere(name: str) -> bool:
+    """Whether a package binds its submodule's name to something else, asked
+    before the submodule is imported, which would bind it anew."""
+    package, _, leaf = name.rpartition(".")
+    held = vars(sys.modules[package]).get(leaf) if package in sys.modules else None
+    return held is not None and not isinstance(held, types.ModuleType)
+
+
+def _public_classes(name: str, module: types.ModuleType) -> dict[str, type]:
+    """A module's public classes by the path they are imported by."""
+    if name.partition(".")[0] in CLASSLESS:
+        return {}
+    prefix = "" if name == BUILTINS else f"{name}."
+    return {
+        path: value
+        for attribute, value in vars(module).items()
+        if isinstance(value, type) and _is_public(path := f"{prefix}{attribute}")
+    }
+
+
 def dump() -> Library:
     """What the running interpreter's library holds."""
     modules = _library_modules()
-    bound: set[str] = set()
+    bound: list[str] = []
     paths: dict[str, type] = {}
     for name in sorted(modules):
-        package, _, leaf = name.rpartition(".")
-        # Asked before the submodule itself is imported, which would bind its
-        # name in the package anew.
-        if package and package in sys.modules:
-            held = vars(sys.modules[package]).get(leaf)
-            if held is not None and not isinstance(held, types.ModuleType):
-                bound.add(name)
-        if (module := _imported(name)) is None:
-            continue
-        if name.partition(".")[0] in CLASSLESS:
-            continue
-        for attribute, value in vars(module).items():
-            path = attribute if name == BUILTINS else f"{name}.{attribute}"
-            if isinstance(value, type) and _is_public(path):
-                paths[path] = value
+        if _is_bound_elsewhere(name):
+            bound.append(name)
+        if (module := _imported(name)) is not None:
+            paths |= _public_classes(name, module)
     # A module no file holds (`os.path`) is there once its package is.
     modules.update(
         name
@@ -215,7 +227,7 @@ def dump() -> Library:
     return Library(
         release=".".join(map(str, sys.version_info[:3])),
         modules=sorted(modules),
-        bound=sorted(bound),
+        bound=bound,
         classes=classes,
         aliases=aliases,
     )
@@ -299,6 +311,8 @@ def rendered(library: Library) -> str:
 
 def main() -> int:
     if sys.argv[1:] == [DUMP]:
+        # One of the modules imported reads the command line.
+        del sys.argv[1:]
         json.dump(dump(), sys.stdout)
         return 0
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])

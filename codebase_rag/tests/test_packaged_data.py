@@ -20,11 +20,12 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+import build_binary
 from codebase_rag import constants as cs
 from codebase_rag import parser_loader
 from codebase_rag.analyzers import ast_grep_analyzer
 from codebase_rag.go_type_checker import HELPER_SOURCES
-from codebase_rag.parsers import ast_grep_tier
+from codebase_rag.parsers import ast_grep_tier, py_stdlib
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_frontend
 from codebase_rag.parsers.dart_frontend import frontend as dart_frontend
 from codebase_rag.parsers.java_frontend import frontend as java_frontend
@@ -98,6 +99,7 @@ def _runtime_data_files() -> list[Path]:
         *ast_grep_tier._PATTERNS_DIR.glob("*.yaml"),
         *ast_grep_analyzer._RULES_DIR.glob("*/*.yaml"),
         *highlights.glob("*.scm"),
+        py_stdlib._TABLE,
         *trace_agents.agent_files(),
     ]
     return sorted({path.resolve() for path in files})
@@ -245,6 +247,13 @@ def test_the_wheel_ships_no_data_the_package_does_not_read(
         and name not in _RUNTIME_WHEEL_PATHS
     )
     assert not stray
+
+
+def test_the_release_binary_carries_what_every_python_index_reads() -> None:
+    # PyInstaller follows imports, which lead to no data file.
+    args = build_binary._data_file_args()
+    table = py_stdlib._TABLE.relative_to(_ROOT)
+    assert args == ["--add-data", f"{table.as_posix()}:{table.parent.as_posix()}"]
 
 
 def test_the_watcher_ships_in_the_wheel(wheel_names: frozenset[str]) -> None:
