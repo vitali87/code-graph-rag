@@ -31,6 +31,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::convert::Infallible;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1002,8 +1003,8 @@ impl PyEngine {
     /// hold each definition's members of those groups, and with
     /// `constant_limit`, the longest value kept in characters, each module's
     /// constants (`engine::js_ts::facts`). With `index`, the simple names, the
-    /// parents and the index text come back too, which the comparisons with
-    /// Python's run read and no run does.
+    /// parents, the index text and each file's own node rows come back too,
+    /// which the comparisons with Python's run read and no run does.
     ///
     /// Returns `(modules, files, definitions, simple names, parents, index
     /// text, unreadable, rows)`: each module named, `(qn, path, language)`;
@@ -2546,12 +2547,7 @@ impl PyGoIndex {
         &self,
         py: Python<'py>,
         paths: Vec<String>,
-    ) -> PyResult<
-        Vec<(
-            String,
-            Vec<(&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>)>,
-        )>,
-    > {
+    ) -> PyResult<Vec<(String, Vec<NodeRowTuple<'py>>)>> {
         if !self.index.go.props_read {
             return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
         }
@@ -2810,47 +2806,69 @@ fn pending_types(found: &[PendingType]) -> Vec<(&str, &str, &str, &str)> {
 /// properties)`, each end a `(label, key, value)` node identifier and the
 /// properties None or `[(key, value), ...]`.
 type RelationshipTuple<'py> = (
-    (String, &'static str, OsString),
-    &'static str,
-    (String, &'static str, OsString),
-    Option<Vec<(&'static str, Bound<'py, PyAny>)>>,
+    (Bound<'py, PyString>, Fixed, OsString),
+    Fixed,
+    (Bound<'py, PyString>, Fixed, OsString),
+    Option<PropertyList<'py>>,
 );
+
+/// A row's properties as they cross to Python, in order.
+type PropertyList<'py> = Vec<(Fixed, Bound<'py, PyAny>)>;
+
+/// A name of the engine's own, such as a label or a property's key, which
+/// crosses to Python as the one string the interpreter keeps of it. A large
+/// repository's rows name the same few a million times over, and a string
+/// made for each took more memory than what the rows say.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Fixed(&'static str);
+
+impl<'py> IntoPyObject<'py> for Fixed {
+    type Target = PyString;
+    type Output = Bound<'py, PyString>;
+    type Error = Infallible;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        Ok(PyString::intern(py, self.0))
+    }
+}
 
 fn relationship_tuple<'py>(
     py: Python<'py>,
     row: &Relationship,
 ) -> PyResult<RelationshipTuple<'py>> {
-    let identifier = |end: &Endpoint| (end.label.clone(), end.key, end.value.clone());
+    let identifier = |end: &Endpoint| {
+        (
+            PyString::intern(py, &end.label),
+            Fixed(end.key),
+            end.value.clone(),
+        )
+    };
     let properties = row
         .properties
         .as_ref()
         .map(|properties| {
             properties
                 .iter()
-                .map(|(key, value)| Ok((*key, definition_value(py, value)?)))
+                .map(|(key, value)| Ok((Fixed(key), definition_value(py, value)?)))
                 .collect::<PyResult<Vec<_>>>()
         })
         .transpose()?;
     Ok((
         identifier(&row.start),
-        row.rel_type,
+        Fixed(row.rel_type),
         identifier(&row.end),
         properties,
     ))
 }
 
 /// A node row as `go_definition_props` hands it over.
-#[allow(clippy::type_complexity)]
-fn node_row<'py>(
-    py: Python<'py>,
-    row: &NodeRow,
-) -> PyResult<(&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>)> {
+fn node_row<'py>(py: Python<'py>, row: &NodeRow) -> PyResult<NodeRowTuple<'py>> {
     let properties = row
         .properties
         .iter()
-        .map(|(key, value)| Ok((*key, definition_value(py, value)?)))
+        .map(|(key, value)| Ok((Fixed(key), definition_value(py, value)?)))
         .collect::<PyResult<Vec<_>>>()?;
-    Ok((row.label, row.qualified_name.clone(), properties))
+    Ok((Fixed(row.label), row.qualified_name.clone(), properties))
 }
 
 /// A definition's property value as Python's dict holds it.
@@ -2876,14 +2894,7 @@ fn call_property<'py>(py: Python<'py>, value: &calls::Property) -> PyResult<Boun
 
 /// A relationship row of `go_calls` and `js_ts_file_edges`: its ends' labels
 /// and names around its type, then its properties in order.
-type CallRow<'py> = (
-    &'static str,
-    String,
-    &'static str,
-    &'static str,
-    String,
-    Vec<(&'static str, Bound<'py, PyAny>)>,
-);
+type CallRow<'py> = (Fixed, String, Fixed, Fixed, String, PropertyList<'py>);
 
 /// What a file writes, and its callers (see `js_ts_file_edges`).
 type JsTsFileEdges<'py> = (
@@ -2900,13 +2911,13 @@ fn call_row<'py>(py: Python<'py>, row: &calls::Row) -> PyResult<CallRow<'py>> {
     let properties = row
         .properties
         .iter()
-        .map(|(key, value)| Ok((*key, call_property(py, value)?)))
+        .map(|(key, value)| Ok((Fixed(key), call_property(py, value)?)))
         .collect::<PyResult<Vec<_>>>()?;
     Ok((
-        row.start.0,
+        Fixed(row.start.0),
         row.start.1.clone(),
-        row.rel_type,
-        row.end.0,
+        Fixed(row.rel_type),
+        Fixed(row.end.0),
         row.end.1.clone(),
         properties,
     ))
@@ -3279,7 +3290,7 @@ type JsTsSlots = (
     Vec<JsTsLocation>,
     Vec<String>,
 );
-type JsTsSlot = (String, String, String, &'static str, bool, usize, usize);
+type JsTsSlot = (String, String, String, Fixed, bool, usize, usize);
 
 fn js_ts_slots(file: &js_ts_fold::Read) -> JsTsSlots {
     let registrations = file.extracted.registrations.iter().enumerate();
@@ -3288,7 +3299,7 @@ fn js_ts_slots(file: &js_ts_fold::Read) -> JsTsSlots {
             registration.natural.clone(),
             registration.qualified_name.clone(),
             js_ts_fold::simple_name(&file.extracted, at, registration),
-            registration.kind.label(),
+            Fixed(registration.kind.label()),
             registration.typed,
             registration.line,
             registration.column,
@@ -3355,7 +3366,7 @@ impl PyJsTsLinked {
 
 /// Where a function or method starts and what is registered there (see
 /// `js_ts_tables`).
-type JsTsLocation = (usize, usize, &'static str, String, Option<String>, bool);
+type JsTsLocation = (usize, usize, Fixed, String, Option<String>, bool);
 
 /// What `js_ts_tables` answers.
 type JsTsTables = (
@@ -3374,7 +3385,7 @@ fn js_ts_placed(held: &HashMap<js_ts_extract::Span, js_ts_extract::Location>) ->
             (
                 *line,
                 *column,
-                found.kind.label(),
+                Fixed(found.kind.label()),
                 found.qualified_name.clone(),
                 found.container.clone(),
                 found.is_named,
@@ -3575,15 +3586,7 @@ fn js_ts_index_tuple<'py>(
         .map(|(qn, module)| (qn.clone(), module.path.clone(), module.language.clone()))
         .collect();
     let registry = &index.registry;
-    let definitions: Vec<(
-        String,
-        String,
-        &'static str,
-        String,
-        usize,
-        usize,
-        Option<&'static str>,
-    )> = registry
+    let definitions: Vec<(String, String, Fixed, String, usize, usize, Option<Fixed>)> = registry
         .registered()
         .iter()
         .map(|found| {
@@ -3591,11 +3594,11 @@ fn js_ts_index_tuple<'py>(
             let entry = registry
                 .entry(&found.qualified_name)
                 .filter(|_| !registry.is_held(&found.qualified_name))
-                .map(merge::Label::name);
+                .map(|label| Fixed(label.name()));
             (
                 found.qualified_name.clone(),
                 found.natural.clone(),
-                found.label.name(),
+                Fixed(found.label.name()),
                 found.name.clone(),
                 found.line,
                 found.column,
@@ -3633,7 +3636,11 @@ fn js_ts_index_tuple<'py>(
             let read = JsTsFile {
                 path: file.path,
                 digest: file.digest,
-                rows: extracted.rows,
+                rows: if text.is_some() {
+                    extracted.rows
+                } else {
+                    Vec::new()
+                },
                 extras: extracted.extras,
                 classes: extracted.classes,
                 imports: Vec::new(),
@@ -3762,7 +3769,7 @@ fn js_ts_file_tuple(
 
 /// One node row as it crosses to Python: its label, its qualified name and
 /// its properties.
-type NodeRowTuple<'py> = (&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>);
+type NodeRowTuple<'py> = (Fixed, String, PropertyList<'py>);
 
 /// A Go file as the callable-flow closure reads it, `FlowScan`'s fields in
 /// order: each function as `(name, parameters, invoked, forwards,

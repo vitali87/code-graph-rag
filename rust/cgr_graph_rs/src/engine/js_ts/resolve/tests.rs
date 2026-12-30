@@ -111,7 +111,10 @@ fn a_path_below_a_folder_is_spelt_from_the_folder_as_given() {
         below(Path::new(path), Path::new(folder)).map(|path| path.to_str().unwrap().to_owned())
     };
 
-    assert_eq!(found("./a/../base.json", ".").as_deref(), Some("./base.json"));
+    assert_eq!(
+        found("./a/../base.json", ".").as_deref(),
+        Some("./base.json")
+    );
     assert_eq!(found("/r/a/../b.json", "/r").as_deref(), Some("/r/b.json"));
     for (path, folder) in [
         (".", "."),

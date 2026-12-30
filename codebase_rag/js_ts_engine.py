@@ -75,6 +75,7 @@ from collections.abc import (
     Callable,
     Collection,
     Iterable,
+    Iterator,
     Mapping,
     MutableMapping,
     Sequence,
@@ -380,23 +381,22 @@ def js_ts_index(
         index=index,
         **wanted,
     )
-    folded = [_folded_file(file) for file in files]
+    folded = [_folded_file(file) for file in _emptied(files)]
     digests = {file.file.path: file.file.digest for file in folded}
+    labels = {qn: NodeType(entry) for qn, *_, entry in definitions if entry is not None}
     return JsTsIndexParts(
         modules={qn: path for qn, path, _language in modules},
         files=folded,
         definitions=[
             EngineDefinition(qn, natural, NodeType(label), name, line, column, None)
-            for qn, natural, label, name, line, column, _entry in definitions
+            for qn, natural, label, name, line, column, _entry in _emptied(definitions)
         ],
-        labels={
-            qn: NodeType(entry) for qn, *_, entry in definitions if entry is not None
-        },
+        labels=labels,
         simple_names={name: frozenset(found) for name, found in simple_names},
         parents={qn: list(found) for qn, found in parents},
         index_text=text or "",
         unreadable=tuple(unreadable),
-        rows=[_definition_rows(found, digests) for found in rows or ()],
+        rows=[_definition_rows(found, digests) for found in _emptied(rows or [])],
         resolution_reads=tuple(reads),
         linked=held_linked[0] if held_linked else None,
     )
@@ -680,6 +680,15 @@ def _deferred_import(
         language,
         None if site is None else _site_props(*site),
     )
+
+
+def _emptied[Raw](raw: list[Raw]) -> Iterator[Raw]:
+    """The entries of a list the extension made, in order, each let go of as
+    the next is asked for: a repository's rows are not held twice while the
+    run's own are made of them."""
+    raw.reverse()
+    while raw:
+        yield raw.pop()
 
 
 def _folded_file(raw: RawJsTsFolded) -> JsTsFoldedFile:
