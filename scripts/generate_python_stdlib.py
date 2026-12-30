@@ -137,8 +137,9 @@ def _library_modules() -> set[str]:
 def _imported(name: str) -> types.ModuleType | None:
     if name in NOT_IMPORTED:
         return None
-    # A library module may print, warn or exit while it is imported, and one
-    # of another platform fails however it likes.
+    # A library module may print or warn while it is imported, and one of
+    # another platform fails however it likes: IDLE exits the program when the
+    # interpreter was built without Tk.
     with (
         contextlib.redirect_stdout(io.StringIO()),
         contextlib.redirect_stderr(io.StringIO()),
@@ -147,7 +148,7 @@ def _imported(name: str) -> types.ModuleType | None:
         warnings.simplefilter("ignore")
         try:
             return importlib.import_module(name)
-        except Exception:
+        except (Exception, SystemExit):
             return None
 
 
@@ -244,7 +245,8 @@ def library_of(python: str) -> Library:
     # what is installed beside the library is read.
     result = subprocess.run(  # nosec B603 - a fixed argument list, no shell
         [python, "-I", "-S", __file__, DUMP],
-        capture_output=True,
+        # What it says when it fails goes to the caller's own error stream.
+        stdout=subprocess.PIPE,
         text=True,
         encoding=ENCODING,
         check=True,
