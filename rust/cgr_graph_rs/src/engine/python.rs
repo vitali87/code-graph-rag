@@ -2951,6 +2951,16 @@ pub struct PyJsTsLinked {
     linked: js_ts_view::Linked,
 }
 
+#[pymethods]
+impl PyJsTsLinked {
+    /// The modules an import written with its extension names that no file
+    /// stands for (`ImportProcessor._js_missing_file_modules`), by which the
+    /// run tells that a file was made or deleted since its own import pass.
+    fn missing_modules(&self) -> HashSet<String> {
+        self.linked.missing.clone()
+    }
+}
+
 /// A caller's variables' types, and where they hold another (see
 /// `js_ts_local_types`).
 type JsTsLocalTypes = (HashMap<String, String>, Vec<SpanBinding>);

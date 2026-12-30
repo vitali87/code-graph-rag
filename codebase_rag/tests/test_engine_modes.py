@@ -229,22 +229,32 @@ def test_planted(js_on_rust, planted, tmp_path):
     index(js_repo(tmp_path), tmp_path)
 """
 
-# A pass that raises on every file: each scratch run swallows it as the
-# test's own run does.
+# A pass that raises on a Python file, whose calls both engines leave to it:
+# each scratch run swallows it as the test's own run does.
 SWALLOWED = """
 from codebase_rag.parsers.call_processor import CallProcessor
 
 
 @pytest.fixture
 def broken_calls(monkeypatch):
-    def boom(*_args, **_kwargs):
-        raise RuntimeError("pass exploded")
+    original = CallProcessor._ingest_function_calls
+
+    def boom(self, node, caller, kind, module, language, *args, **kwargs):
+        if language == cs.SupportedLanguage.PYTHON:
+            raise RuntimeError("pass exploded")
+        original(self, node, caller, kind, module, language, *args, **kwargs)
 
     monkeypatch.setattr(CallProcessor, "_ingest_function_calls", boom)
 
 
+def mixed_repo(tmp_path):
+    repo = js_repo(tmp_path)
+    (repo / "tool.py").write_text("def run():\\n    print()\\n", encoding="utf-8")
+    return repo
+
+
 def test_swallowed(js_on_rust, broken_calls, tmp_path):
-    index(js_repo(tmp_path), tmp_path)
+    index(mixed_repo(tmp_path), tmp_path)
 """
 
 # A Rust side that does not finish.
@@ -874,19 +884,18 @@ def test_a_failure_a_scratch_run_swallows_is_reported(
 
     result.assert_outcomes(passed=1, errors=1)
     report = _report(result)
-    # Each run swallows the pass's failure for both callers and their file.
+    # Each run swallows the pass's failure for the function and its file.
     swallowed = [
-        "    Failed to process calls in repo.main.helper (main.js)*",
-        "    Failed to process calls in repo.main.main (main.js)*",
-        "    Failed to process calls in *main.js: pass exploded",
+        "    Failed to process calls in repo.tool.run (tool.py)*",
+        "    Failed to process calls in *tool.py: pass exploded",
     ]
     expected = [
         "  files: same",
         "  index: same",
         "  graph: same",
-        "  Python run swallowed 3 pass failures:",
+        "  Python run swallowed 2 pass failures:",
         *swallowed,
-        "  Rust run swallowed 3 pass failures:",
+        "  Rust run swallowed 2 pass failures:",
         *swallowed,
     ]
     assert len(report) == 1 + len(expected), report
@@ -907,7 +916,7 @@ def _fail_on_swallowed_pass_errors():
 def test_swallowed_alike(
     js_on_rust, broken_calls, tmp_path, _fail_on_swallowed_pass_errors
 ):
-    index(js_repo(tmp_path), tmp_path)
+    index(mixed_repo(tmp_path), tmp_path)
 
 
 def test_swallowed_on_one_side(
@@ -923,7 +932,7 @@ def test_swallowed_on_one_side(
             failures=[f"only on {engine}"]
         ),
     )
-    index(js_repo(tmp_path), tmp_path)
+    index(mixed_repo(tmp_path), tmp_path)
 """
     pytester.makepyfile(INDEXING + SWALLOWED + gate)
 

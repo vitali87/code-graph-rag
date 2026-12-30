@@ -1493,14 +1493,16 @@ def go_calls(
     )
 
 
-def _write_call_rows(rows: Iterable[GoCallRow], sink: IngestorProtocol) -> int:
+def write_call_rows(rows: Iterable[GoCallRow], sink: IngestorProtocol) -> int:
+    """Write an engine's call rows through `sink`, and count them."""
     written = 0
     for start_label, start, rel_type, end_label, end, properties in rows:
         held: PropertyDict = dict(properties)
-        # The verdict as the call processor holds it.
-        verdict = held.get(cs.KEY_RESOLUTION)
-        if isinstance(verdict, str):
+        # The verdict and the guess behind it as the call processor holds them.
+        if isinstance(verdict := held.get(cs.KEY_RESOLUTION), str):
             held[cs.KEY_RESOLUTION] = cs.EdgeResolution(verdict)
+        if isinstance(guess := held.get(cs.KEY_HEURISTIC_KIND), str):
+            held[cs.KEY_HEURISTIC_KIND] = cs.HeuristicKind(guess)
         sink.ensure_relationship_batch(
             (cs.NodeLabel(start_label), cs.KEY_QUALIFIED_NAME, start),
             cs.RelationshipType(rel_type),
@@ -1524,10 +1526,10 @@ def hand_back_calls(
     module."""
     relationships = 0
     for file in found.files:
-        relationships += _write_call_rows(file.rows, sink)
+        relationships += write_call_rows(file.rows, sink)
         if file.unresolved:
             unresolved.setdefault(file.module_qn, set()).update(file.unresolved)
-    relationships += _write_call_rows(found.flow_rows, sink)
+    relationships += write_call_rows(found.flow_rows, sink)
     logger.debug(
         f"The Rust engine wrote Go's calls: {len(found.files)} files, {relationships} relationships"
     )

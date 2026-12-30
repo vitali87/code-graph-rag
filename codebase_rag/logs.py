@@ -571,6 +571,10 @@ JS_TS_PREVIEW_FOLD_FAILED = (
     "The Rust engine's JS/TS fold failed ({error}): the update goes on without "
     "the engine's comparison"
 )
+JS_TS_PREVIEW_CALLS_FAILED = (
+    "The Rust engine's JS/TS calls failed ({error}): Python's call pass walks the "
+    "JS/TS files instead"
+)
 JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
     "The Rust engine's JS/TS definition rows replaced Python's: {files} files, "
     "{nodes} definitions, {relationships} relationships"
@@ -587,6 +591,10 @@ JS_TS_ENGINE_ROWS_KEPT = (
     "The Rust engine did not read {count} JS/TS file(s) as the run did "
     "(changed or unreadable in between, or read otherwise): every JS/TS "
     "file keeps pass 2's definition rows and facts"
+)
+JS_TS_ENGINE_CALLS_KEPT = (
+    "A file that a JS/TS import names was made or deleted while the run read the "
+    "repository: Python's call pass walks the JS/TS files"
 )
 JS_TS_ENGINE_IMPORTS_KEPT = (
     "The Rust engine resolved the imports of {count} JS/TS file(s) otherwise "

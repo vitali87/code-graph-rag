@@ -62,6 +62,18 @@ def damaged(rng: random.Random, source: str) -> str:
     return "".join(words)
 
 
+def on_pythons_call_pass(patch: pytest.MonkeyPatch, updater: GraphUpdater) -> None:
+    """Have Python's call pass walk `updater`'s JS/TS files under the preview
+    too, its own alone: what that pass answers, or leaves in the tables it
+    fills, is what the engine is held to."""
+    real = GraphUpdater._js_ts_calls_on_the_engine
+
+    def on_the_engine(asked: GraphUpdater) -> bool:
+        return asked is not updater and real(asked)
+
+    patch.setattr(GraphUpdater, "_js_ts_calls_on_the_engine", on_the_engine)
+
+
 class Recorder:
     """What `updater`'s run showed of itself: each expression's class the
     TypeScript compiler gave it. A comparison adds what it compares."""
@@ -90,6 +102,7 @@ class Recorder:
             return run
 
         patch.setattr(TsBindings, "expression_type", checked)
+        on_pythons_call_pass(patch, self.updater)
         patch.setattr(js_ts_engine, "js_ts_index", linking(js_ts_engine.js_ts_index))
 
 

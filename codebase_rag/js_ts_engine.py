@@ -91,13 +91,25 @@ its member accesses run, `js_ts_resolved_names` what a call's name resolves
 to, `js_ts_callees` what the call then calls, `js_ts_call_edges` the edges it
 writes, and `js_ts_file_edges` all that whole files write of their calls, of
 the functions they pass on as values and of what their JSX renders, with the
-edges to the functions one file hands to another's parameter. No run asks
-yet: the tests hold the answers to Python's.
+edges to the functions one file hands to another's parameter. A run that
+parses every file asks for the last, and writes what it answers
+(`hand_back_calls`) in place of Python's call pass, which then neither walks
+nor parses a JS/TS file (`GraphUpdater._run_js_ts_calls_on_the_engine`).
+Python's pass still walks them on a sync or a re-ingest (step 8), on a run
+that captures the I/O group (step 9), and where the engine read, named or
+resolved a file otherwise than pass 2, as its index then is not the run's.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
@@ -127,6 +139,7 @@ from .go_engine import (
     GoRowsGate,
     StringCallNames,
     pending_facts,
+    write_call_rows,
 )
 from .language_spec import get_language_for_extension
 from .parsers.class_ingest.base_targets import base_target_kinds
@@ -489,6 +502,26 @@ def js_ts_file_edges(
     )
 
 
+def hand_back_calls(
+    found: JsTsRunEdges,
+    unresolved: MutableMapping[str, set[str]],
+    sink: IngestorProtocol,
+) -> None:
+    """Write the engine's call pass into a run, as Go's
+    (`go_engine.hand_back_calls`): each file's rows through `sink`, then those
+    that take every file, and the names each file's calls left unresolved
+    beside those the run recorded for its module."""
+    relationships = 0
+    for module_qn, edges in found.files.items():
+        relationships += write_call_rows(edges.rows, sink)
+        if edges.unresolved:
+            unresolved.setdefault(module_qn, set()).update(edges.unresolved)
+    relationships += write_call_rows(found.followed, sink)
+    logger.debug(
+        f"The Rust engine wrote JS/TS's calls: {len(found.files)} files, {relationships} relationships"
+    )
+
+
 def _call_edges(raw: RawJsTsCallEdges) -> JsTsCallEdges:
     edges, unresolved = raw
     return JsTsCallEdges([JsTsCallEdge(*edge) for edge in edges], unresolved)
@@ -776,6 +809,15 @@ def with_pass_2s_imports(
             pending = pending._replace(imports=held.imports)
         facts[rows.path] = pending
     return facts
+
+
+def missing_files_as_pass_2(linked: JsTsLinkedHandle, imports: ImportProcessor) -> bool:
+    """Whether the engine finds a file behind an import written with its
+    extension (`./fmt.js`) just where pass 2 did. One made or deleted between
+    the two reads leaves the import's module its name, and so its IMPORTS
+    entry, while a call through it reaches the folder's index on one of them
+    alone."""
+    return linked.missing_modules() == imports.js_missing_file_modules
 
 
 def _named(found: JsTsDefinitionRows, labels: Collection[str]) -> set[tuple[str, str]]:

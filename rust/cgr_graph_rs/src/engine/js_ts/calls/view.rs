@@ -785,8 +785,8 @@ impl<'a> View<'a> {
         names.into_iter().flatten().map(String::as_str)
     }
 
-    /// `_is_bodiless_declaration`: an `abstract` member, or one an interface
-    /// or an object type declares.
+    /// `is_abstract` and `_is_bodiless_declaration`: an `abstract` member, or
+    /// one an interface or an object type declares.
     pub fn is_bodiless(&self, qualified_name: &str) -> bool {
         self.marks_of(qualified_name).is_abstract
             || matches!(

@@ -41,7 +41,7 @@ from codebase_rag.parsers.call_resolver import (
     NameMatch,
     resolution_label,
 )
-from codebase_rag.parsers.ts_frontend.bindings import TsBindings
+from codebase_rag.parsers.frontends.protocol import SemanticFacts
 from codebase_rag.tests.js_ts_calls_harness import (
     PROJECT,
     Indexed,
@@ -53,6 +53,11 @@ from codebase_rag.tests.js_ts_engine_corpus import written_snippets
 from codebase_rag.tests.js_ts_names_corpus import (
     NAMES_LIBRARY,
     generated_name_sources,
+)
+from codebase_rag.tests.test_js_ts_engine_compiler_links import (
+    _answering,
+    _declared,
+    _Point,
 )
 from codebase_rag.types_defs import JsTsNameQuery, JsTsResolvedName
 
@@ -1949,14 +1954,12 @@ class TestTheEngineIsAsked:
             "class Kit { go() {} }\nclass Lid { go() {} }\n"
             "function f(k) { new k.Thing().go(); }\n"
         )
-        monkeypatch.setattr(
-            TsBindings,
-            "expression_type",
-            lambda _bindings, _module, node: (
-                f"{PROJECT}.a.Kit" if node.type == cs.TS_NEW_EXPRESSION else None
-            ),
+        kind = _declared(_Point("a.ts", 1, 0))
+        facts = SemanticFacts(
+            checked_files=frozenset({"a.ts"}),
+            expression_types={("a.ts", 3, 16): kind},
         )
-        monkeypatch.setattr(TsBindings, "_key", lambda _bindings, _module: "a.ts")
+        _answering(monkeypatch, facts)
 
         read = Read(written_repo(tmp_path / "repo", {"a.ts": source}), tmp_path)
 

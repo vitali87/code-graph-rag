@@ -1239,6 +1239,24 @@ fn this_runs_the_members_of_the_class_and_of_those_below_it() {
 }
 
 #[test]
+fn a_member_an_interface_declares_never_runs_itself() {
+    assert_writes(
+        "edges-this-of-interface",
+        &[(
+            "a.ts",
+            "interface Shape { area(): number; name(): string }\n\
+             class Square extends Shape { f() { this.area(); this.name(); } }\n\
+             class Round extends Square { name() {} }\n",
+        )],
+        Some("Square"),
+        &[
+            ("this.area()", "a.Shape.area"),
+            ("this.name()", "a.Round.name a.Shape.name"),
+        ],
+    );
+}
+
+#[test]
 fn a_generic_an_element_a_factory_a_module_and_a_key_name_what_a_call_runs() {
     assert_writes(
         "edges-named",

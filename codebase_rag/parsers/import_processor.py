@@ -9821,6 +9821,12 @@ class ImportProcessor:
             require_exported=require_exported,
         )
 
+    @property
+    def js_missing_file_modules(self) -> frozenset[str]:
+        """The modules an import written with its extension names that no file
+        stands for, only a folder's index."""
+        return frozenset(self._js_missing_file_modules)
+
     def js_whole_export(self, module_qn: str) -> str | None:
         """What a `require` of the JS/TS module `module_qn` holds, when one
         value is the whole module: the binding `module.exports = Base` names,

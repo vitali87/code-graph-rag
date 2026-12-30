@@ -1281,7 +1281,7 @@ impl<'c, 't> Resolver<'c, 't> {
         }
         let concrete: Vec<&String> = candidates
             .iter()
-            .filter(|name| !self.view().marks_of(name).is_abstract)
+            .filter(|name| !self.view().is_bodiless(name))
             .collect();
         match (concrete.as_slice(), candidates.len()) {
             ([only], _) => Some((*only).clone()),
@@ -1445,10 +1445,9 @@ impl<'c, 't> Resolver<'c, 't> {
                 !no_method || (view.label(found) != Some(Label::Method) && !found.contains(COLON))
             })
             .collect();
-        let best = matches.iter().min_by_key(|found| {
-            let is_abstract = view.marks_of(found).is_abstract;
-            (is_abstract, self.distance(found), **found)
-        })?;
+        let best = matches
+            .iter()
+            .min_by_key(|found| (view.is_bodiless(found), self.distance(found), **found))?;
         self.guess(Verdict::Name {
             target: (*best).clone(),
             candidates: matches.len(),

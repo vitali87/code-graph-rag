@@ -603,6 +603,8 @@ class JsTsLinkedHandle(Protocol):
     `Engine.js_ts_local_types`: the project index as stage 6 left it and the
     import processor's tables."""
 
+    def missing_modules(self) -> set[str]: ...
+
 
 class GoReadHandle(Protocol):
     """A run's Go files `Engine.go_read` read before pass 2, held for

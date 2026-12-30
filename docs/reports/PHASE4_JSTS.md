@@ -908,7 +908,7 @@ it is next to merge, in a commit of its own on top.
      index timed against Python's. The call pass still parses each
      re-parsed JS/TS file with py-tree-sitter until step 7 moves it, as it
      did for Go before stage 7 moved (section 3, stage 7); the test that no
-     JS/TS file is parsed by Python at all belongs to step 7.
+     JS/TS file is parsed for its calls belongs to step 7, part 4c.
 5. **Module resolution.**
    - Adds: section 4, the digest of every manifest and tsconfig read, the
      `js_module_resolution` and `jsonc` fuzz targets; step 4a's bridge to
@@ -1037,9 +1037,19 @@ it is next to merge, in a commit of its own on top.
           for a change of its own, that `cb => cb()` is not seen to call `cb`,
           and that neither `new Panel(run)` nor `super(run)` is followed into
           the constructor.
-        - 4c, the switch: the preview takes its call rows, the IMPORTS and
-          the unresolved references from the engine, and the four
-          evaluations run on both engines.
+        - 4c, the switch: on a run that parses every file, the preview
+          writes the engine's call rows and keeps the names it left
+          unresolved, and Python's call pass neither walks nor parses a
+          JS/TS file. Python's pass stays on a sync and a re-ingest (step
+          8), on a run that captures the I/O group (step 9), and where the
+          engine read, named or resolved a file otherwise than pass 2 did or
+          its own pass fails. *Worked when:* `test_js_ts_engine_call_pass.py`
+          finds Python's graph with no JS/TS file walked or parsed for its
+          calls, and Python's graph again after every edit; every test file
+          that holds JS/TS source finds no difference with `--engine-mode
+          both` on the preview; `scripts/handoff.py compare` finds none
+          on body-parser, ky and zustand; and the four evaluations, which
+          already run on both engines in Toolchain Tests, score the same.
 8. **Incremental runs and the watcher.**
    - Adds: no read-back for JS/TS, the `reingest` entry, the callable-flow
      scan of JS/TS files on the engine, `both`'s incremental comparison for

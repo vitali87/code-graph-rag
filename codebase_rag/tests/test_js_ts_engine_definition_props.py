@@ -114,6 +114,7 @@ from codebase_rag.parsers.js_ts.reexports import (
     JsNamespaceExport,
 )
 from codebase_rag.services import IngestorProtocol
+from codebase_rag.tests.js_ts_calls_harness import on_pythons_call_pass
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
     written_snippets,
@@ -1335,6 +1336,7 @@ class Read:
             fold = _FoldRecorder(updater)
             facts = _FactsRecorder(updater)
             _keeping_pythons_exports(previewed, updater)
+            on_pythons_call_pass(previewed, updater)
             with _covering(store, recorder, imported, fold, facts):
                 updater.run(force=True)
         index = updater.js_ts_engine_index

@@ -376,6 +376,26 @@ CORNERS: dict[str, Corner] = {
             ),
         },
     ),
+    # Nor does a member that an interface or an object type declares: it is what
+    # the call names, written once, and only an override below it runs.
+    "an_interface_s_member_never_runs_itself": Corner(
+        {
+            "a.ts": (
+                "interface Shape { area(): number; name(): string }\n"
+                "type Tag = { text(): string };\n"
+                "class Square extends Shape { draw() { this.area(); this.name(); } }\n"
+                "class Round extends Square { name() { return ''; } }\n"
+                "class Label extends Tag { draw() { this.text(); } }\n"
+            ),
+        },
+        {
+            "a.Square.draw": (
+                "this.area(): a.Shape.area",
+                "this.name(): a.Round.name, a.Shape.name",
+            ),
+            "a.Label.draw": ("this.text(): a.Tag.text",),
+        },
+    ),
     # Where one class alone implements the interface, its member runs too; of two,
     # neither is known.
     "an_interface_s_member_runs_its_one_class_s": Corner(

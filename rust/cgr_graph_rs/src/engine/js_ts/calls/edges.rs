@@ -603,11 +603,11 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
     }
 
     /// `self_dispatch_targets`: the member of the class or one above it, and
-    /// each override below, but an `abstract` one, which never runs.
+    /// each override below, but one without a body, which never runs.
     fn dispatch_targets(&self, class: &str, member: &str) -> BTreeSet<Target> {
         let view = self.view();
         let typer = self.resolver.typer;
-        let runs = |name: &String| !view.marks_of(name).is_abstract;
+        let runs = |name: &String| !view.is_bodiless(name);
         let mut targets: BTreeSet<Target> = BTreeSet::new();
         let mut add = |name: String| {
             if let Some(label) = view.label(&name).filter(|label| *label != Label::Class) {
