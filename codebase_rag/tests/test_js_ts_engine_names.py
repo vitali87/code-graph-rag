@@ -44,6 +44,7 @@ from codebase_rag.parsers.call_resolver import (
 from codebase_rag.parsers.frontends.protocol import SemanticFacts
 from codebase_rag.tests.js_ts_calls_harness import (
     PROJECT,
+    Compiled,
     Indexed,
     Recorder,
     damaged,
@@ -1881,6 +1882,21 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> Read:
     return Read(written_repo(root / "repo", NAMES_LIBRARY | files), root)
 
 
+# The source alone tells nothing of what `k.Thing` constructs; the compiler does.
+TOLD = Compiled(
+    {
+        "a.ts": (
+            "class Kit { go() {} }\nclass Lid { go() {} }\n"
+            "function f(k) { new k.Thing().go(); }\n"
+        )
+    },
+    lambda: SemanticFacts(
+        checked_files=frozenset({"a.ts"}),
+        expression_types={("a.ts", 3, 16): _declared(_Point("a.ts", 1, 0))},
+    ),
+)
+
+
 class TestTheEngineIsAsked:
     def test_on_one_thread_two_and_every_core(self, generated: Read) -> None:
         def on(threads: int) -> dict[str, list[JsTsResolvedName | None]]:
@@ -1955,19 +1971,10 @@ class TestTheEngineIsAsked:
     def test_the_compilers_class_of_an_expression_types_a_chain(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The source alone tells nothing of what `k.Thing` constructs.
-        source = (
-            "class Kit { go() {} }\nclass Lid { go() {} }\n"
-            "function f(k) { new k.Thing().go(); }\n"
-        )
-        kind = _declared(_Point("a.ts", 1, 0))
-        facts = SemanticFacts(
-            checked_files=frozenset({"a.ts"}),
-            expression_types={("a.ts", 3, 16): kind},
-        )
-        _answering(monkeypatch, facts)
+        files, facts = TOLD
+        _answering(monkeypatch, facts())
 
-        read = Read(written_repo(tmp_path / "repo", {"a.ts": source}), tmp_path)
+        read = Read(written_repo(tmp_path / "repo", files), tmp_path)
 
         assert read.of("a.f")[-1] == "new k.Thing().go: a.Kit.go"
         _assert_same(read)

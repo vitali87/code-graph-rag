@@ -26,12 +26,11 @@ from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.frontends.protocol import SemanticFacts
 from codebase_rag.tests.js_ts_accessors_corpus import (
     ACCESSORS_LIBRARY,
     generated_accessor_sources,
 )
-from codebase_rag.tests.js_ts_calls_harness import damaged
+from codebase_rag.tests.js_ts_calls_harness import Compiled, damaged
 from codebase_rag.tests.js_ts_edges_corpus import (
     EDGES_LIBRARY,
     generated_edge_sources,
@@ -58,22 +57,41 @@ from codebase_rag.tests.js_ts_types_corpus import (
 )
 from codebase_rag.tests.recorded_answers import JS_TS_ANSWERS
 from codebase_rag.tests.test_js_ts_engine_accessors import CORNERS as ACCESSORS
+from codebase_rag.tests.test_js_ts_engine_accessors import NO_ACCESSOR
+from codebase_rag.tests.test_js_ts_engine_accessors import TOLD as TOLD_ACCESSOR
+from codebase_rag.tests.test_js_ts_engine_call_edges import CALLS_WRITTEN, SAID, say
 from codebase_rag.tests.test_js_ts_engine_call_edges import CORNERS as EDGES
 from codebase_rag.tests.test_js_ts_engine_call_edges import _invented as invented_calls
+from codebase_rag.tests.test_js_ts_engine_call_pass import _CONFIGURED
+from codebase_rag.tests.test_js_ts_engine_call_pass import _FILES as CALLED_ACROSS
 from codebase_rag.tests.test_js_ts_engine_callees import CORNERS as CALLEES
+from codebase_rag.tests.test_js_ts_engine_compiler_links import BASES, IMPORTS
 from codebase_rag.tests.test_js_ts_engine_compiler_links import (
     _invented as invented_links,
 )
 from codebase_rag.tests.test_js_ts_engine_components import _COMPONENTS
+from codebase_rag.tests.test_js_ts_engine_definition_facts import (
+    _MIXED,
+    _MIXED_EDIT,
+    _MIXED_REINGESTED,
+)
 from codebase_rag.tests.test_js_ts_engine_definition_props import (
     CORNERS,
     FACTS_CORNERS,
     FOLD_CORNERS,
 )
+from codebase_rag.tests.test_js_ts_engine_definition_rows import (
+    _EDIT,
+    _EDITED,
+    _MEMBERS,
+    _REINGESTED,
+)
 from codebase_rag.tests.test_js_ts_engine_exports import _SYNC_EDIT, _SYNCED
 from codebase_rag.tests.test_js_ts_engine_exports import REPOSITORIES as EXPORTS
 from codebase_rag.tests.test_js_ts_engine_files import CORNERS as FILES
+from codebase_rag.tests.test_js_ts_engine_files import ELEMENTS
 from codebase_rag.tests.test_js_ts_engine_flow import CORNERS as FLOW
+from codebase_rag.tests.test_js_ts_engine_flow import DISPATCHED, generated_dispatches
 from codebase_rag.tests.test_js_ts_engine_hand_back import (
     _EDITS as HAND_BACK_EDITS,
 )
@@ -83,8 +101,10 @@ from codebase_rag.tests.test_js_ts_engine_hand_back import (
 from codebase_rag.tests.test_js_ts_engine_hand_back import SHARED_NAMES
 from codebase_rag.tests.test_js_ts_engine_io_view import IO_CORNERS, generated_files
 from codebase_rag.tests.test_js_ts_engine_names import CORNERS as NAMES
+from codebase_rag.tests.test_js_ts_engine_names import TOLD as TOLD_NAME
 from codebase_rag.tests.test_js_ts_engine_resolution import RESOLUTION_CORNERS
 from codebase_rag.tests.test_js_ts_engine_types import CORNERS as TYPES
+from codebase_rag.tests.test_js_ts_engine_types import TOLD as TOLD_TYPE
 
 type Files = Mapping[str, str | bytes]
 type _Sources = Callable[[random.Random, int], list[tuple[str, str]]]
@@ -151,21 +171,28 @@ REPOSITORIES: dict[str, Files] = {
     **{f"flow/{name}": corner.files for name, corner in FLOW.items()},
     **{f"io/{name}": files for name, files in IO_CORNERS.items()},
     **{f"imports/{name}": files for name, files in RESOLUTION_CORNERS.items()},
+    **{f"written/{name}": files for name, files in CALLS_WRITTEN.items()},
+    "written/a_config_for_each_call": _CONFIGURED,
+    "written/calls_across_files": CALLED_ACROSS,
+    "written/members_of_each_kind": _MEMBERS,
+    "written/no_accessor": NO_ACCESSOR,
+    "written/other_languages_between": _MIXED,
+    "written/strings_that_name_a_call": DISPATCHED,
+    "synced/definitions": {**_EDITED, **_EDIT, **_REINGESTED},
     "synced/exports": {**_SYNCED, **_SYNC_EDIT},
+    "synced/other_languages_between": {
+        **_MIXED,
+        **_MIXED_EDIT,
+        **_MIXED_REINGESTED,
+    },
     **{
         f"synced/hand_back_{at}": {**HAND_BACK_SYNCED, edited: text}
         for at, (edited, text) in enumerate(HAND_BACK_EDITS.items())
     },
     **{f"generated/{name}": _generated(corpus) for name, corpus in _CORPORA.items()},
+    "generated/dispatches": generated_dispatches(_SEED, _GENERATED),
     "generated/io": generated_files(_SEED, _GENERATED),
 }
-
-
-class Compiled(NamedTuple):
-    """A repository, and what the compiler is said to answer on it."""
-
-    files: Files
-    facts: Callable[[], SemanticFacts]
 
 
 def _with_links(files: Files) -> Compiled:
@@ -192,6 +219,13 @@ COMPILED: dict[str, Compiled] = {
         for name, files in FOLD_CORNERS.items()
     },
     "compiled/definitions": _with_links(REPOSITORIES["generated/definitions"]),
+    **{f"compiled/calls/{name}": say(name) for name in SAID},
+    **{f"compiled/imports/{name}": told for name, told in IMPORTS.items()},
+    "compiled/accessor_of_a_call": TOLD_ACCESSOR,
+    "compiled/bases": BASES,
+    "compiled/elements": ELEMENTS,
+    "compiled/name_of_a_chain": TOLD_NAME,
+    "compiled/type_of_a_call": TOLD_TYPE,
     "compiled/edges": _with_calls(_CORPORA["edges"]),
     "compiled/files": _with_calls(_CORPORA["files"]),
 }

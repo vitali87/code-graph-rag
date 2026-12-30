@@ -1,0 +1,95 @@
+# cgr handoff index.txt 3
+definition	demo.a.Base	{"label":"Class"}
+definition	demo.a.Event	{"label":"Class"}
+definition	demo.b.Base	{"label":"Class"}
+definition	demo.c.Bus	{"label":"Class"}
+definition	demo.c.Dom	{"label":"Class"}
+definition	demo.c.Guess	{"label":"Class"}
+definition	demo.c.Late2	{"label":"Class"}
+definition	demo.c.Lost	{"label":"Class"}
+definition	demo.c.Mixed	{"label":"Class"}
+definition	demo.c.Own	{"label":"Class"}
+definition	demo.c.Told	{"label":"Class"}
+definition	demo.late.Late	{"label":"Class"}
+imports	demo.barrel	{"*demo.late":"demo.late","Emitter":"events.Emitter"}
+imports	demo.c	{"Emitter":"demo.barrel.Emitter","Late":"demo.barrel.Late"}
+inherits	demo.c.Bus	["events.Emitter"]
+inherits	demo.c.Dom	["builtin.Event"]
+inherits	demo.c.Guess	["demo.a.Base"]
+inherits	demo.c.Late2	["demo.late.Late"]
+inherits	demo.c.Lost	["demo.a.Base"]
+inherits	demo.c.Mixed	["demo.a.Base"]
+inherits	demo.c.Own	["demo.late.Late"]
+inherits	demo.c.Told	["demo.b.Base"]
+js_export	demo.a	{"binding":"demo.a.Base","kind":"local","name":"Base"}
+js_export	demo.a	{"binding":"demo.a.Event","kind":"local","name":"Event"}
+js_export	demo.b	{"binding":"demo.b.Base","kind":"local","name":"Base"}
+js_export	demo.barrel	{"binding":"events.Emitter","kind":"reexport","name":"Emitter"}
+js_export	demo.late	{"binding":"demo.late.Late","kind":"local","name":"Late"}
+js_star_export	demo.barrel	["demo.late"]
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.b	{"language":"typescript","path":"b.ts"}
+module	demo.barrel	{"language":"typescript","path":"barrel.ts"}
+module	demo.c	{"language":"typescript","path":"c.ts"}
+module	demo.late	{"language":"typescript","path":"late.ts"}
+simple_name	Base	["demo.a.Base","demo.b.Base"]
+simple_name	Bus	["demo.c.Bus"]
+simple_name	Dom	["demo.c.Dom"]
+simple_name	Event	["demo.a.Event"]
+simple_name	Guess	["demo.c.Guess"]
+simple_name	Late	["demo.late.Late"]
+simple_name	Late2	["demo.c.Late2"]
+simple_name	Lost	["demo.c.Lost"]
+simple_name	Mixed	["demo.c.Mixed"]
+simple_name	Own	["demo.c.Own"]
+simple_name	Told	["demo.c.Told"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.b"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.barrel"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.c"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.late"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Base"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Event"	{}
+E	DEFINES	Module	"demo.b"	Class	"demo.b.Base"	{}
+E	DEFINES	Module	"demo.c"	Class	"demo.c.Bus"	{}
+E	DEFINES	Module	"demo.c"	Class	"demo.c.Dom"	{}
+E	DEFINES	Module	"demo.c"	Class	"demo.c.Guess"	{}
+E	DEFINES	Module	"demo.c"	Class	"demo.c.Late2"	{}
+E	DEFINES	Module	"demo.c"	Class	"demo.c.Lost"	{}
+E	DEFINES	Module	"demo.c"	Class	"demo.c.Mixed"	{}
+E	DEFINES	Module	"demo.c"	Class	"demo.c.Own"	{}
+E	DEFINES	Module	"demo.c"	Class	"demo.c.Told"	{}
+E	DEFINES	Module	"demo.late"	Class	"demo.late.Late"	{}
+E	IMPORTS	Module	"demo.barrel"	ExternalModule	"events"	{"alias":"Emitter","col":0,"end_col":33,"end_line":1,"imported_name":"Emitter","line":1}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.late"	{"col":0,"end_col":23,"end_line":2,"imported_name":"*","line":2}
+E	IMPORTS	Module	"demo.c"	Module	"demo.barrel"	{"alias":"Emitter","col":0,"end_col":35,"end_line":1,"imported_name":"Emitter","line":1}
+E	IMPORTS	Module	"demo.c"	Module	"demo.barrel"	{"alias":"Late","col":0,"end_col":32,"end_line":2,"imported_name":"Late","line":2}
+E	INHERITS	Class	"demo.c.Bus"	ExternalModule	"events.Emitter"	{"base_index":0,"col":18,"end_col":25,"end_line":7,"line":7}
+E	INHERITS	Class	"demo.c.Dom"	ExternalModule	"builtin.Event"	{"base_index":0,"col":18,"end_col":23,"end_line":6,"line":6}
+E	INHERITS	Class	"demo.c.Guess"	Class	"demo.a.Base"	{"base_index":0,"col":20,"end_col":24,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.c.Late2"	Class	"demo.late.Late"	{"base_index":0,"col":20,"end_col":24,"end_line":10,"line":10}
+E	INHERITS	Class	"demo.c.Lost"	Class	"demo.a.Base"	{"base_index":0,"col":19,"end_col":23,"end_line":9,"line":9}
+E	INHERITS	Class	"demo.c.Mixed"	Class	"demo.a.Base"	{"base_index":0,"col":20,"end_col":24,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.c.Mixed"	Class	"demo.b.Base"	{"base_index":0,"col":20,"end_col":24,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.c.Own"	Class	"demo.late.Late"	{"base_index":0,"col":18,"end_col":22,"end_line":8,"line":8}
+E	INHERITS	Class	"demo.c.Told"	Class	"demo.b.Base"	{"base_index":0,"col":19,"end_col":23,"end_line":4,"line":4}
+N	Class	"demo.a.Base"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:58efe855b7ad35164b11c14586ab2f6cecb62f5fc027d89e69525f4b06cd5211","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Base","path":"a.ts","start_col":7,"start_line":1}
+N	Class	"demo.a.Event"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:9020faf75108951ca350216ac74078c66c01d1a2a6a8026d23ebd6fc76fb8d2b","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Event","path":"a.ts","start_col":7,"start_line":2}
+N	Class	"demo.b.Base"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:58efe855b7ad35164b11c14586ab2f6cecb62f5fc027d89e69525f4b06cd5211","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Base","path":"b.ts","start_col":7,"start_line":1}
+N	Class	"demo.c.Bus"	{"absolute_path":"<root>/c.ts","anchor_hash":"ah1:1fda8c0df3b13f6bab925772c2604889c5609bcb0ed1402fe3543b9316da7fd3","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"Bus","path":"c.ts","start_col":0,"start_line":7}
+N	Class	"demo.c.Dom"	{"absolute_path":"<root>/c.ts","anchor_hash":"ah1:101d608a86b6ab34d22e6e25477367adb68bd08dd4726b7ebfd45182ac8fec81","decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"Dom","path":"c.ts","start_col":0,"start_line":6}
+N	Class	"demo.c.Guess"	{"absolute_path":"<root>/c.ts","anchor_hash":"ah1:21a6be4ecf55bae872c5bff4097c9d5ff8c1982b4a749aa3b440758f5b025193","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"Guess","path":"c.ts","start_col":0,"start_line":3}
+N	Class	"demo.c.Late2"	{"absolute_path":"<root>/c.ts","anchor_hash":"ah1:dd6c51c50ba71db8b54dab8aa603ee4de14f04bd8a052621f40d2b978efa5dac","decorators":[],"end_line":10,"is_exported":false,"modifiers":[],"name":"Late2","path":"c.ts","start_col":0,"start_line":10}
+N	Class	"demo.c.Lost"	{"absolute_path":"<root>/c.ts","anchor_hash":"ah1:175982a5f254d3f607de27be5c00915876b84916df9462ef7316b9fc27635d6f","decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"Lost","path":"c.ts","start_col":0,"start_line":9}
+N	Class	"demo.c.Mixed"	{"absolute_path":"<root>/c.ts","anchor_hash":"ah1:ad3ffba3478b84cc0369cb4a23a264fe8e6f8822ecbfec0106bfd0e0b6b5d29a","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"Mixed","path":"c.ts","start_col":0,"start_line":5}
+N	Class	"demo.c.Own"	{"absolute_path":"<root>/c.ts","anchor_hash":"ah1:2398f76324566e02411eadec13932110136abc5e86345ca44b07ea1d36fee177","decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"Own","path":"c.ts","start_col":0,"start_line":8}
+N	Class	"demo.c.Told"	{"absolute_path":"<root>/c.ts","anchor_hash":"ah1:d737f74e53cc6525f99581045ce97f351fb336a58233bae7514480867b814ad7","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"Told","path":"c.ts","start_col":0,"start_line":4}
+N	Class	"demo.late.Late"	{"absolute_path":"<root>/late.ts","anchor_hash":"ah1:454acda7639241ad318df0426c530e8c1c35b9a21d26abe87676c247dc24c52e","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Late","path":"late.ts","start_col":7,"start_line":1}
+N	ExternalModule	"builtin.Event"	{"name":"Event","path":"builtin.Event"}
+N	ExternalModule	"events"	{"name":"events","path":"events"}
+N	ExternalModule	"events.Emitter"	{"name":"Emitter","path":"events.Emitter"}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"f8ed94d34f02b070396bf2c6539d1e86d02db361a5f868572a2f0ebd9356171c","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b"	{"absolute_path":"<root>/b.ts","flow_covered":true,"interface_fingerprint":"e67cc42c6838361aaabd4e749fd5431bf8b4ec3eea5dd24dcefc6744274acfb3","name":"b.ts","path":"b.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.barrel"	{"absolute_path":"<root>/barrel.ts","flow_covered":true,"interface_fingerprint":"927d1a91b9ec1530df0e5694bd3865e4f7c53d2fb11bfe176257a00455d59300","name":"barrel.ts","path":"barrel.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.c"	{"absolute_path":"<root>/c.ts","flow_covered":true,"interface_fingerprint":"03792a0cf200d7dbb7e18abdc7ca3377c5628214f7ef6d052a8ab86b14eee831","name":"c.ts","path":"c.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.late"	{"absolute_path":"<root>/late.ts","flow_covered":true,"interface_fingerprint":"47a066036098a55e966867a5b6a410763254e51814da283fa41f5204a003b074","name":"late.ts","path":"late.ts","unresolved_references":[],"unresolved_specifiers":[]}
