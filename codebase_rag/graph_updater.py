@@ -4461,19 +4461,25 @@ class GraphUpdater:
         walk hashed (`hashes`): edited in between, its rules are not those of
         the state the run records, and no rule of change detection names the
         JS/TS files a manifest or tsconfig governs, so the next run reads them
-        all again and resolves them by what is on disk then. A file the walk
-        did not hash, or one it could not read and the engine could not
-        either, is no difference."""
+        all again and resolves them by what is on disk then. One the engine
+        could not read is marked itself, as `_retry_unread_js_configs` marks
+        those Python's rules could not. A file the walk did not hash, or one
+        it could not read and the engine could not either, is no
+        difference."""
         changed = js_ts_engine.resolution_reads_changed(parts.resolution_reads, hashes)
         if not changed:
             return
         logger.warning(
             ls.JS_TS_RESOLUTION_READ_CHANGED, count=len(changed), path=changed[0]
         )
-        # One the run could not read is marked already: the next sync reads it
-        # again and re-parses every file it governs, as after an edit.
+        # The next sync reads a marked one again and re-parses every file it
+        # governs, as after an edit. The run marked those it could not read.
+        unread = {path for path, digest in parts.resolution_reads if digest is None}
+        self._mark_unreadable_for_retry([path for path in changed if path in unread])
         if any(
-            (hashes or {}).get(path) != cs.HASH_CACHE_UNREADABLE for path in changed
+            (hashes or {}).get(path) != cs.HASH_CACHE_UNREADABLE
+            for path in changed
+            if path not in unread
         ):
             self._mark_unreadable_for_retry(
                 sorted(key for path, key in files if js_ts_engine.is_js_ts_path(path))

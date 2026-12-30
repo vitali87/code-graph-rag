@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 
 use super::files::Files;
 use super::paths::{
-    holds_surrogate, joined, length, lexical, normpath, pure, CURRENT, PARENT, SLASH,
+    below, holds_surrogate, joined, length, normpath, pure, CURRENT, PARENT, SLASH,
 };
 use super::tsconfig;
 use super::value::{self, get, members, text};
@@ -248,8 +248,7 @@ pub fn configs(packages: &[Package], files: &Files, entry: &str) -> Vec<PathBuf>
     config_targets(&package.manifest, &subpath)
         .iter()
         .filter(|target| !holds_surrogate(target) && !target.contains('\0'))
-        .map(|target| lexical(&folder.join(target)))
-        .filter(|path| *path != folder && path.starts_with(&folder))
+        .filter_map(|target| below(&folder.join(target), &folder))
         .collect()
 }
 
