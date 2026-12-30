@@ -494,11 +494,10 @@ fn positional_params(node: Node<'_>, source: &[u8]) -> Option<Vec<String>> {
                 || child.child_by_field_name(sx::FIELD_VALUE).is_some();
             entries.push(pattern_entry(pattern, optional, source)?);
         } else if child.kind() == sx::ASSIGNMENT_PATTERN {
-            entries.push(pattern_entry(
-                child.child_by_field_name(sx::FIELD_LEFT),
-                true,
-                source,
-            )?);
+            // Its left side as written, a rest one too: only a damaged list
+            // gives a rest parameter a default.
+            let left = spelling(child.child_by_field_name(sx::FIELD_LEFT), source)?;
+            entries.push(format!("{left}{OPTIONAL_SUFFIX}"));
         } else {
             entries.push(pattern_entry(Some(child), false, source)?);
         }

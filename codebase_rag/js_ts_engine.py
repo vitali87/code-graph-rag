@@ -60,7 +60,7 @@ the call then calls, `js_ts_call_edges` the edges it writes, and
 functions they pass on as values and of what their JSX renders, with the
 edges to the functions one file hands to another's parameter. A run asks for
 the last for the files it re-parsed, and writes what it answers
-(`hand_back_calls`) in place of Python's call pass
+(`CallWriter`) in place of Python's call pass
 (`GraphUpdater._run_js_ts_calls_on_the_engine`), which still walks them where
 the engine's own pass fails. With the `io` capture group on, it also lists
 each JS/TS caller with the callee of each call under it (`JsTsCaller`), which
