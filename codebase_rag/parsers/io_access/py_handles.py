@@ -13,6 +13,7 @@ from typing import NamedTuple
 from tree_sitter import Node
 
 from ... import constants as cs
+from ...language_spec import decode_node_text
 from .constants import (
     DYNAMIC_TARGET,
     HTTP_METHOD_OPTION_KEY,
@@ -162,7 +163,7 @@ def _py_binding_pair(node: Node) -> tuple[str, Node] | None:
         or target.text is None
     ):
         return None
-    return target.text.decode(cs.ENCODING_UTF8), call
+    return decode_node_text(target.text), call
 
 
 def python_binding_from_node(
@@ -388,7 +389,7 @@ def _collect_scope_var_handles(
         target = python_bound_target(node)
         if target is None or target.text is None or _annotates_only(node):
             continue
-        name = target.text.decode(cs.ENCODING_UTF8)
+        name = decode_node_text(target.text)
         if name in decided or name in shadowed:
             continue
         bound = python_bindings_from_node(node, import_map, ctor_by_name, handles)
@@ -1105,7 +1106,7 @@ def _rebound_name(node: Node) -> tuple[str, bool] | None:
     else:
         value = None
     to_none = value is not None and value.type == cs.TS_PY_NONE
-    return target.text.decode(cs.ENCODING_UTF8), to_none
+    return decode_node_text(target.text), to_none
 
 
 def _collect_stream_targets(
@@ -1126,7 +1127,7 @@ def _collect_stream_targets(
     scope = _python_scope(call_node)
     if stream.text is None or scope is None:
         return []
-    name = stream.text.decode(cs.ENCODING_UTF8)
+    name = decode_node_text(stream.text)
     # A local of the same name (`err = open(...)` after `from sys import
     # stderr as err`) is not the standard stream.
     head = name.split(cs.SEPARATOR_DOT, 1)[0]
@@ -1194,7 +1195,7 @@ def python_handle_access(
     binding = _receiver_binding(receiver, import_map, ctor_by_name, handles)
     if binding is None:
         return None
-    method = method_node.text.decode(cs.ENCODING_UTF8)
+    method = decode_node_text(method_node.text)
     direction = IO_HANDLE_METHODS.get(binding.kind, {}).get(method)
     if direction is None:
         return None
@@ -1238,7 +1239,7 @@ def _receiver_binding(
     if receiver.type in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE):
         if receiver.text is None:
             return None
-        return handles.get(receiver.text.decode(cs.ENCODING_UTF8))
+        return handles.get(decode_node_text(receiver.text))
     if receiver.type != cs.TS_PY_CALL:
         return None
     ctor = registry_match(ctor_by_name, call_name(receiver), import_map)

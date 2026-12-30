@@ -14,6 +14,7 @@ from collections.abc import Callable
 from tree_sitter import Node
 
 from ... import constants as cs
+from ...language_spec import decode_node_text
 from .descriptor import LanguageDescriptor
 from .extract import DYNAMIC_TARGET, is_require_alias
 from .models import ResourceKind
@@ -38,7 +39,7 @@ def env_mapping_kind(
     text is a catalogued member-read prefix whose head is not shadowed."""
     if node.text is None:
         return None
-    text = node.text.decode(cs.ENCODING_UTF8)
+    text = decode_node_text(node.text)
     for prefix, kind in member_reads:
         if text == prefix and head_is_live(prefix.partition(cs.SEPARATOR_DOT)[0]):
             return kind
@@ -516,4 +517,4 @@ def _pattern_local(node: Node | None) -> str | None:
 def _text(node: Node | None) -> str | None:
     if node is None or node.text is None:
         return None
-    return node.text.decode(cs.ENCODING_UTF8)
+    return decode_node_text(node.text)

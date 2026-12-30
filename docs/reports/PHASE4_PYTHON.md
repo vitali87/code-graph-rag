@@ -541,13 +541,14 @@ record the new behaviour before any Python code moves.
     submodule (`unittest.main`). What a path names is its module when the
     table has it, else something its parent defines, so a module's other
     names need no line;
-  - each builtin and standard-library class: its bases, the names its body
+  - each builtin class and each class of a public module, private ones like
+    `argparse._SubParsersAction` included: its bases, the names its body
     binds, and the other paths it is imported by.
 
   A module or class is in the table if any of those releases has it, a class
   with the bases of the newest that does and the names of all of them. Both
-  engines read the same table. It is 321 KB, 72 KB compressed, and read in
-  8 ms.
+  engines read the same table. It is 367 KB, 82 KB compressed, and read in
+  10 ms.
 - **No `site-packages` is read.** A third-party import is classified by the
   rule an uninstalled one meets today: a name that starts upper-case is
   something its module defines; any other name is a submodule. That moves
