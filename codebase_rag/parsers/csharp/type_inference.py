@@ -1784,6 +1784,8 @@ class CSharpTypeInferenceEngine:
         types: dict[str, str] = {}
         self._collect_parameters(scope_node, types)
         bound_locals = self._collect_locals(scope_node, types)
+        if scope_node.type == cs.TS_CSHARP_LOCAL_FUNCTION_STATEMENT:
+            self._collect_captures(scope_node, types, bound_locals)
         if (
             not self._is_static_member(scope_node)
             and (body := _enclosing_type_body(scope_node))
@@ -1798,6 +1800,29 @@ class CSharpTypeInferenceEngine:
                 ):
                     types[name] = typ
         return types
+
+    def _collect_captures(
+        self, local_function: Node, types: dict[str, str], bound_locals: set[str]
+    ) -> None:
+        # The parameters and locals in scope where a local function stands
+        # (issue #4394). A name it binds itself hides the outer one even when
+        # its own type is not read. Binders the map does not hold, such as a
+        # `foreach` variable, are typed at each site by `site_types`.
+        for name, binder in value_binders_at(local_function).items():
+            if name in types or name in bound_locals or not _held_by_map(binder):
+                continue
+            if typ := self._captured_type(binder):
+                types[name] = typ
+
+    def _captured_type(self, binder: Node) -> str | None:
+        owner = binder.parent
+        if owner is None:
+            return None
+        if owner.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
+            declared = self._declared_type_name(owner.parent) if owner.parent else None
+            return declared or self._infer_initializer_type(owner)
+        written = _written_type_text(owner)
+        return annotate_type_ref(written) if written else None
 
     def _collect_parameters(self, scope_node: Node, types: dict[str, str]) -> None:
         param_list = scope_node.child_by_field_name(cs.FIELD_PARAMETERS)

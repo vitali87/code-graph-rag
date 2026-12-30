@@ -785,3 +785,106 @@ namespace Acme
         ("Local(Sink)", "Sink.Emit(string)"),
         ("Grouped(Sink)", "Sink.Emit(string)"),
     }
+
+
+CAPTURE_TYPES = """
+public class A { }
+public class B { }
+public class Sink {
+    public void Take(A a) { }
+    public void Take(B b) { }
+}
+public class Reversed {
+    public void Take(B b) { }
+    public void Take(A a) { }
+}
+"""
+
+
+def _take_calls(
+    project: Path, mock_ingestor: MagicMock, method: str
+) -> set[tuple[str, str, str]]:
+    (project / "C.cs").write_text(
+        f"{CAPTURE_TYPES}\npublic class C {{\n{method}\n}}\n", encoding="utf-8"
+    )
+    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
+    return {
+        (
+            edge.args[0][2].split(".")[-1],
+            ".".join(edge.args[2][2].split(".")[-2:]),
+            (edge.kwargs.get("properties") or edge.args[3])[cs.KEY_RESOLUTION],
+        )
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        if ".Take(" in edge.args[2][2]
+    }
+
+
+@pytest.mark.parametrize(
+    ("method", "caller", "callee"),
+    [
+        pytest.param(
+            "void Outer(Sink sink) { void Inner(B y) { sink.Take(y); } }",
+            "Inner",
+            "Sink.Take(B)",
+            id="parameter",
+        ),
+        pytest.param(
+            "void Outer(Reversed sink) { void Inner(A y) { sink.Take(y); } }",
+            "Inner",
+            "Reversed.Take(A)",
+            id="parameter-overloads-reversed",
+        ),
+        pytest.param(
+            "void Outer(Sink sink) { void Inner() { sink.Take(new B()); } }",
+            "Inner",
+            "Sink.Take(B)",
+            id="no-own-parameters",
+        ),
+        pytest.param(
+            "void Outer() { var sink = new Sink(); B y = new B();"
+            " void Inner() { sink.Take(y); } }",
+            "Inner",
+            "Sink.Take(B)",
+            id="locals",
+        ),
+        pytest.param(
+            "void Outer(Sink sink) { void Inner(B y) {"
+            " void Inner2() { sink.Take(y); } } }",
+            "Inner2",
+            "Sink.Take(B)",
+            id="two-levels-out",
+        ),
+        pytest.param(
+            "void Outer(Reversed sink) { void Inner(Sink sink, B y) {"
+            " void Inner2() { sink.Take(y); } } }",
+            "Inner2",
+            "Sink.Take(B)",
+            id="nearest-declaration-wins",
+        ),
+    ],
+)
+def test_local_function_types_what_it_captures(
+    csharp_project: Path,
+    mock_ingestor: MagicMock,
+    method: str,
+    caller: str,
+    callee: str,
+) -> None:
+    calls = _take_calls(csharp_project, mock_ingestor, method)
+    assert {(s.split("(")[0], t, r) for s, t, r in calls} == {
+        (caller, callee, cs.EdgeResolution.EXACT)
+    }
+
+
+def test_local_function_redeclaring_a_name_hides_the_captured_type(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    # `sink` in Inner is its own local, of a type nothing here declares, so
+    # Outer's Sink must not type it.
+    calls = _take_calls(
+        csharp_project,
+        mock_ingestor,
+        "void Outer(Sink sink) { void Inner(B y) {"
+        " var sink = Missing.Make(); sink.Take(y); } }",
+    )
+    assert not {c for c in calls if c[2] == cs.EdgeResolution.EXACT}, calls
