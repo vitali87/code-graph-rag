@@ -585,6 +585,41 @@ fn a_config_a_link_takes_out_of_the_root_sets_no_rule() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_manifest_that_is_a_link_out_or_a_pipe_names_no_package() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let scratch = tree(
+        "outside-manifest",
+        &[
+            ("package.json", r#"{"name": "escaped"}"#),
+            ("repo/packages/linked/index.ts", ""),
+            ("repo/packages/piped/index.ts", ""),
+            ("repo/packages/own/package.json", r#"{"name": "own"}"#),
+        ],
+    );
+    let root = scratch.0.join("repo");
+    let linked = root.join("packages/linked/package.json");
+    symlink(scratch.0.join("package.json"), linked).unwrap();
+    // A link back to the root is not walked, so nothing is found twice.
+    symlink(&root, root.join("packages/around")).unwrap();
+    let pipe = root.join("packages/piped/package.json");
+    let pipe = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a path that ends in a NUL, read for the call alone.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+
+    let resolver = Resolver::load(&root, PROJECT);
+
+    let names: Vec<&str> = resolver
+        .packages()
+        .iter()
+        .map(|package| package.name.as_str())
+        .collect();
+    assert_eq!(names, ["own"]);
+}
+
 #[test]
 fn an_extends_cycle_and_a_climb_past_the_root_end() {
     let climb = vec![".."; 64].join("/");
@@ -914,5 +949,321 @@ fn a_config_extending_package_json_caches_the_first_read_digest() {
     assert_eq!(
         reads.get("package.json").and_then(|d| d.as_deref()),
         Some(md5_bytes(version_a.as_bytes()).as_str())
+    );
+}
+
+#[test]
+fn a_manifest_read_for_its_name_serves_its_exports_too() {
+    // Read again for them, a manifest unreadable for a moment would say it
+    // exports nothing, and the import would take `src/index.ts` with no
+    // mark for the next sync to try again.
+    let manifest = "packages/a/package.json";
+    let scratch = tree(
+        "one-manifest-read",
+        &[
+            (
+                manifest,
+                r#"{"name": "@acme/a", "exports": {".": "./src/main.ts"}}"#,
+            ),
+            ("packages/a/src/main.ts", ""),
+            ("packages/a/src/index.ts", ""),
+            ("main.ts", ""),
+        ],
+    );
+    let resolver = Resolver::load(&scratch.0, PROJECT);
+    fs::remove_file(scratch.0.join(manifest)).unwrap();
+
+    let found = resolver.resolve("main.ts", "@acme/a", false);
+
+    assert_eq!(found.target.module_qn, "demo.packages.a.src.main");
+}
+
+/// What each import of `main.ts` names, by its specifier and whether a
+/// `require` makes it: a module from the root, or none of the project's.
+fn assert_modules(root: &Path, cases: &[(&str, bool, Option<&str>)]) {
+    let resolver = Resolver::load(root, PROJECT);
+    for (specifier, require, expected) in cases {
+        let found = resolver.resolve("main.ts", specifier, *require).target;
+        let module = (!found.is_package).then_some(found.module_qn);
+        let expected = expected.map(|module| format!("{PROJECT}.{module}"));
+        assert_eq!(module, expected, "{specifier} require={require}");
+    }
+}
+
+/// A package `@acme/sdk` with these `exports` and files, each empty.
+fn sdk(name: &str, exports: &str, files: &[&str]) -> Scratch {
+    let manifest =
+        format!(r#"{{"name": "@acme/sdk", "main": "./src/legacy.ts", "exports": {exports}}}"#);
+    let files: Vec<String> = files
+        .iter()
+        .map(|file| format!("packages/sdk/{file}"))
+        .collect();
+    let mut tree_files = vec![
+        ("packages/sdk/package.json", manifest.as_str()),
+        ("packages/sdk/src/legacy.ts", ""),
+        ("main.ts", ""),
+    ];
+    tree_files.extend(files.iter().map(|file| (file.as_str(), "")));
+    tree(name, &tree_files)
+}
+
+#[test]
+fn an_exact_export_then_the_longest_pattern_maps_and_a_source_stands_for_its_build() {
+    let scratch = sdk(
+        "exports-order",
+        r#"{
+          "./*": "./dist/*.js",
+          "./openapi/*": "./dist/gen/openapi/*/index.js",
+          "./a/b*": "./src/wrong.ts",
+          "./a/b": "./src/right.ts",
+          "./missing": "./src/missing.ts"
+        }"#,
+        &[
+            "gen/openapi/admin/index.ts",
+            "src/admin.ts",
+            "src/wrong.ts",
+            "src/right.ts",
+            "dist/admin.js",
+        ],
+    );
+
+    assert_modules(
+        &scratch.0,
+        &[
+            (
+                "@acme/sdk/openapi/admin",
+                false,
+                Some("packages.sdk.gen.openapi.admin.index"),
+            ),
+            ("@acme/sdk/admin", false, Some("packages.sdk.src.admin")),
+            ("@acme/sdk/a/b", false, Some("packages.sdk.src.right")),
+            ("@acme/sdk/missing", false, None),
+        ],
+    );
+}
+
+#[test]
+fn an_export_s_first_condition_that_holds_decides_by_the_module_system() {
+    let scratch = sdk(
+        "exports-conditions",
+        r#"{
+          "./admin": {"types": "./src/declarations.ts", "require": "./src/cjs/admin.ts", "import": "./src/esm/admin.ts"},
+          "./ordered": {"default": "./src/universal.ts", "import": "./src/esm/admin.ts"},
+          "./nested": {"import": {"browser": "./src/browser.ts"}, "default": "./src/fallback.ts"},
+          "./cjs_only": {"import": "./src/missing.ts", "require": "./src/cjs/admin.ts"},
+          "./env": {"browser": "./src/browser.ts"},
+          "./listed": [null, {"import": null}, "./src/fallback.ts"]
+        }"#,
+        &[
+            "src/declarations.ts",
+            "src/cjs/admin.ts",
+            "src/esm/admin.ts",
+            "src/universal.ts",
+            "src/browser.ts",
+            "src/fallback.ts",
+        ],
+    );
+
+    assert_modules(
+        &scratch.0,
+        &[
+            ("@acme/sdk/admin", false, Some("packages.sdk.src.esm.admin")),
+            ("@acme/sdk/admin", true, Some("packages.sdk.src.cjs.admin")),
+            (
+                "@acme/sdk/ordered",
+                false,
+                Some("packages.sdk.src.universal"),
+            ),
+            ("@acme/sdk/nested", false, Some("packages.sdk.src.fallback")),
+            // The first that holds decides, though its file is missing.
+            ("@acme/sdk/cjs_only", false, None),
+            (
+                "@acme/sdk/cjs_only",
+                true,
+                Some("packages.sdk.src.cjs.admin"),
+            ),
+            ("@acme/sdk/env", false, None),
+            ("@acme/sdk/listed", false, Some("packages.sdk.src.fallback")),
+            // `exports` names no entry of its own, and `main` is not read.
+            ("@acme/sdk", false, None),
+        ],
+    );
+}
+
+#[test]
+fn conditions_that_are_the_whole_of_exports_name_the_package_alone() {
+    let scratch = sdk(
+        "exports-root",
+        r#"{"import": "./dist/entry.js"}"#,
+        &["src/entry.ts", "src/admin.ts"],
+    );
+
+    assert_modules(
+        &scratch.0,
+        &[
+            ("@acme/sdk", false, Some("packages.sdk.src.entry")),
+            ("@acme/sdk/admin", false, None),
+        ],
+    );
+}
+
+#[test]
+fn a_target_out_of_its_package_or_no_path_can_hold_names_nothing() {
+    for (name, main, expected) in [
+        ("escape", "../shared/index.js", None),
+        ("nul", "./src\\u0000/index.js", None),
+        ("surrogate", "./src\\ud800/index.js", None),
+        (
+            "hidden",
+            "./.generated/index.js",
+            Some("packages.sdk..generated.index"),
+        ),
+    ] {
+        let manifest = format!(r#"{{"name": "@acme/sdk", "main": "{main}"}}"#);
+        let scratch = tree(
+            &format!("target-{name}"),
+            &[
+                ("packages/sdk/package.json", manifest.as_str()),
+                ("packages/shared/index.ts", ""),
+                ("packages/sdk/.generated/index.ts", ""),
+                ("main.ts", ""),
+            ],
+        );
+
+        assert_modules(&scratch.0, &[("@acme/sdk", false, expected)]);
+    }
+}
+
+#[test]
+fn the_packages_are_each_named_manifest_outside_node_modules_longest_name_first() {
+    let scratch = tree(
+        "packages-order",
+        &[
+            ("packages/sdk/package.json", r#"{"name": "@acme/sdk"}"#),
+            // A byte order mark before the text loses nothing.
+            (
+                "packages/inner/package.json",
+                "\u{feff}{\"name\": \"@acme/sdk-inner\"}",
+            ),
+            (
+                "node_modules/@acme/sdk/package.json",
+                r#"{"name": "@acme/sdk"}"#,
+            ),
+            ("bad_empty/package.json", "{}"),
+            ("bad_json/package.json", "{not json"),
+            ("apps/copyB/package.json", r#"{"name": "@acme/dup"}"#),
+            ("apps/copyA/package.json", r#"{"name": "@acme/dup"}"#),
+        ],
+    );
+    let resolver = Resolver::load(&scratch.0, PROJECT);
+
+    let packages: Vec<(&str, &str)> = resolver
+        .packages()
+        .iter()
+        .map(|package| (package.name.as_str(), package.directory.as_str()))
+        .collect();
+
+    assert_eq!(
+        packages,
+        [
+            ("@acme/sdk-inner", "packages/inner"),
+            ("@acme/dup", "apps/copyA"),
+            ("@acme/dup", "apps/copyB"),
+            ("@acme/sdk", "packages/sdk"),
+        ]
+    );
+}
+
+#[test]
+fn a_config_governs_its_own_folder_and_no_dotted_namesake() {
+    // `packages/app.test.ts` and a file of `packages/app/` have names that
+    // start alike, and so have the files of `a.b/` and `a/b/`.
+    let base = |folder: &str| format!(r#"{{"compilerOptions": {{"baseUrl": "{folder}"}}}}"#);
+    let (src, lib) = (base("src"), base("lib"));
+    let scratch = tree(
+        "dotted-siblings",
+        &[
+            ("packages/app/tsconfig.json", src.as_str()),
+            ("packages/app/src/util.ts", ""),
+            ("packages/app/main.ts", ""),
+            ("packages/app.test.ts", ""),
+            ("a.b/tsconfig.json", lib.as_str()),
+            ("a.b/lib/util.ts", ""),
+            ("a/b/tsconfig.json", src.as_str()),
+            ("a/b/src/util.ts", ""),
+            ("a/b/main.ts", ""),
+        ],
+    );
+
+    for (importer, expected) in [
+        ("packages/app/main.ts", "demo.packages.app.src.util"),
+        ("packages/app.test.ts", "util"),
+        ("a/b/main.ts", "demo.a.b.src.util"),
+    ] {
+        assert_eq!(module(&scratch.0, importer, "util"), expected, "{importer}");
+    }
+}
+
+#[test]
+fn a_base_url_that_is_no_string_leaves_the_extended_one() {
+    for declared in ["1", "true", r#"["src"]"#, r#"{"x": "src"}"#] {
+        let config = format!(
+            r#"{{"extends": "./tsconfig.base.json", "compilerOptions": {{"baseUrl": {declared}, "paths": {{"@/*": ["lib/*"]}}}}}}"#
+        );
+        let scratch = tree(
+            "base-url-kind",
+            &[
+                (
+                    "tsconfig.base.json",
+                    r#"{"compilerOptions": {"baseUrl": "src"}}"#,
+                ),
+                ("tsconfig.json", config.as_str()),
+                ("src/util.ts", ""),
+                ("lib/format.ts", ""),
+                ("main.ts", ""),
+            ],
+        );
+
+        assert_modules(
+            &scratch.0,
+            &[
+                ("util", false, Some("src.util")),
+                ("@/format", false, Some("lib.format")),
+            ],
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_target_naming_a_file_that_is_not_utf8_names_nothing() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    // The walk leaves such a file out, so no module has its name.
+    let scratch = tree(
+        "undecodable",
+        &[
+            (
+                "packages/sdk/package.json",
+                r#"{"name": "@acme/sdk", "exports": {"./admin": "./src/admin\udcff.js"}}"#,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"@admin": ["./src/admin\udcff.ts"]}}}"#,
+            ),
+            ("packages/sdk/src/index.ts", ""),
+            ("src/index.ts", ""),
+            ("main.ts", ""),
+        ],
+    );
+    for folder in ["packages/sdk/src", "src"] {
+        let name = OsStr::from_bytes(b"admin\xff.ts");
+        fs::write(scratch.0.join(folder).join(name), "").unwrap();
+    }
+
+    assert_modules(
+        &scratch.0,
+        &[("@acme/sdk/admin", false, None), ("@admin", false, None)],
     );
 }

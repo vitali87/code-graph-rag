@@ -104,6 +104,7 @@ from codebase_rag import constants as cs
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.engine_modes import not_compared
 
 JS = (
     "export function helper() { return 1; }\\n\\n"
@@ -182,6 +183,18 @@ def test_each_state_once(replicas, tmp_path):
     updater.run()
     assert len(replicas) == 2
     (repo / "extra.js").write_text("export function extra() {}\\n", encoding="utf-8")
+    updater.run()
+    assert len(replicas) == 4
+
+
+def test_left_out(replicas, tmp_path):
+    repo = js_repo(tmp_path)
+    updater = index(repo, tmp_path)
+    (repo / "extra.js").write_text("export function extra() {}\\n", encoding="utf-8")
+    with not_compared():
+        updater.run()
+    assert len(replicas) == 2
+    # The two graphs have not had the edit yet, so the next run gives it them.
     updater.run()
     assert len(replicas) == 4
 
@@ -751,13 +764,13 @@ def test_both_compares_only_what_has_moved(
 ) -> None:
     # Nothing asked for, Go, which Rust alone indexes, JavaScript on Rust and
     # equal to itself, a repository with no file on Rust, one state compared
-    # once and an edited one again, and a single-file target: each of these
-    # passes with no report.
+    # once and an edited one again, a run left out and the next one compared,
+    # and a single-file target: each of these passes with no report.
     pytester.makepyfile(INDEXING + COMPARISONS)
 
     result = _run(pytester, "--engine-mode", "both")
 
-    result.assert_outcomes(passed=6)
+    result.assert_outcomes(passed=7)
     assert not any("engines differ" in line for line in result.outlines)
 
 

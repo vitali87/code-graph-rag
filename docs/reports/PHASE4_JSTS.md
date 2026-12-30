@@ -630,7 +630,9 @@ hold:
 
 1. The `both` cells are clean on every test that indexes JS/TS, fresh and
    incremental, and the `rust` cells pass.
-2. No test is marked to run JS/TS on Python.
+2. No test is marked to run JS/TS on Python but those that patch or count
+   Python's own functions, each with its counterpart on Rust (section 11,
+   step 11).
 3. The reference graphs and recorded answers of body-parser, ky and zustand
    are unchanged with `--index-engine rust`, three runs, the later two at
    another path under another hash seed.
@@ -1168,10 +1170,38 @@ it is next to merge, in a commit of its own on top.
       which the engine never gave: Go had lost it since phase 3.
     - Worked when: every cell passes; the pull request lists the marked
       tests and the cells' times.
-11. **The internals tests, rewritten**, in four pull requests: the pure
-    functions as Rust tests; module resolution's as Rust tests and the
-    corpus; the tests of JS/TS's tables as graph-level tests; the
-    call-count tests on the graph. *Worked when:* no test is marked.
+11. **The internals tests, rewritten**, in one pull request.
+    - Adds: for each test that must stay on Python's engine, because it
+      patches or counts Python's own functions, a test of the same rule on
+      Rust. The Python tests stay marked while Python can still index JS/TS
+      and go with it in step 13, each entry in `removed_tests.toml` naming
+      its counterpart:
+
+      | On Python's engine | On Rust |
+      |---|---|
+      | `test_incremental_js_resolution_config.py`: a config, a base or a manifest unreadable for a moment | the same tests, unmarked: they take the file's permissions while the engine reads |
+      | there: a sync with no config change reads no config | `test_a_sync_with_no_config_change_reparses_no_extra_file` |
+      | there: a manifest read for its name serves its exports | `resolve::tests::a_manifest_read_for_its_name_serves_its_exports_too` |
+      | `test_linear_definition_scans.py` | `js_ts::tests::many_documented_functions_one_list_exports_are_read_in_one_pass` and the `calls::tests` that end in `_once_for_all_its_callers`, `_once_for_all_the_loops_over_it` |
+      | `test_js_ts_program_env_cache.py` | `a_module_s_top_level_is_replayed_once_for_all_its_functions`, `a_store_gives_a_file_read_before_again` |
+      | `test_js_ts_reassigned_cache.py` | `what_a_block_writes_is_read_once_for_all_the_functions_in_it` |
+      | `test_ts_alias_receivers.py`: aliases that name each other | `test_aliases_that_name_each_other_type_no_receiver`, `aliases_that_name_each_other_type_nothing_in_time` |
+
+    - Adds: Rust tests for what the tests that call Python's functions
+      directly check and no Rust test did yet: a package's `exports` and the
+      packages themselves, which config governs a file, what a CommonJS
+      module publishes, the loader a scope declares, a barrel's kept
+      imports, loop variables and constructions as receivers. The Python
+      ones stay as long as the function they call does: a sync, a rename
+      and the analyses still resolve specifiers in Python.
+    - Adds: `not_compared()` in `engine_modes.py`, for a run in which each
+      engine misses reads of its own.
+    - Fixes: three walks of the call pass that grew with the square of a
+      file's functions, found by the new timed tests: the names an enclosing
+      scope hides, the functions a block declares and the type parameters
+      around a caller were each worked out again for every caller.
+    - Worked when: each marked test has its counterpart, and the graphs are
+      unchanged.
 12. **The default moves.**
     - Adds: the family's `INDEX_ENGINE_DEFAULTS` entry turned to `rust`,
       the breaking-change note (what changed, the way back for one release,

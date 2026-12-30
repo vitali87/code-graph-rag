@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -23,11 +24,13 @@ from typing import NamedTuple
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import js_ts_engine
 from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor as ip
 from codebase_rag.parsers.js_ts.module_paths import JsWorkspace
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.test_incremental_deleted_dependents import (
     Snapshot,
     _materialise,
@@ -571,6 +574,19 @@ def _indexed_project(
     return root, updater
 
 
+def _reparsed_by(
+    updater: GraphUpdater, root: Path, edit: tuple[str, str], mode: str
+) -> set[str]:
+    """The files a sync of one edit parses again, as a run or a re-ingest."""
+    rel, text = edit
+    _write_after_cache(root, rel, text)
+    if mode == "run":
+        updater.run(force=False)
+        return set(updater._reparsed_file_keys)
+    report = updater.reingest([rel])
+    return {*report.reparsed, *report.affected}
+
+
 @_ON_PYTHON
 @pytest.mark.parametrize("mode", ["run", "reingest"])
 @pytest.mark.parametrize(
@@ -585,18 +601,24 @@ def test_a_sync_with_no_config_change_reads_no_config_and_reparses_no_extra_file
     assert counted_reads.workspace_walks
     counted_reads.clear()
 
-    rel, text = edit
-    _write_after_cache(root, rel, text)
-    if mode == "run":
-        updater.run(force=False)
-        reparsed = updater._reparsed_file_keys
-    else:
-        report = updater.reingest([rel])
-        reparsed = {*report.reparsed, *report.affected}
+    reparsed = _reparsed_by(updater, root, edit, mode)
 
     assert counted_reads.tsconfig_searches == []
     assert counted_reads.workspace_walks == []
-    assert reparsed == {rel}
+    assert reparsed == {edit[0]}
+
+
+@pytest.mark.parametrize("mode", ["run", "reingest"])
+@pytest.mark.parametrize(
+    "edit", list(_UNRELATED_EDITS.values()), ids=list(_UNRELATED_EDITS)
+)
+def test_a_sync_with_no_config_change_reparses_no_extra_file(
+    temp_repo: Path, edit: tuple[str, str], mode: str
+) -> None:
+    # The engine's half of the test above: what it reads, no wrapper sees.
+    root, updater = _indexed_project(temp_repo)
+
+    assert _reparsed_by(updater, root, edit, mode) == {edit[0]}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -1040,6 +1062,27 @@ def _unreadable(
     return reader
 
 
+def _unreadable_for_the_engine(patch: pytest.MonkeyPatch, target: Path) -> None:
+    # The same for the Rust engine, whose reads no patch of `Path` reaches: the
+    # file loses its permissions while the engine reads. Root reads it all the
+    # same, as Windows does, and there the sync has nothing to recover from.
+    # Each engine misses reads of its own, so that sync is `not_compared`.
+    readable = stat.S_IMODE(target.stat().st_mode)
+
+    def without[**P, R](read: Callable[P, R]) -> Callable[P, R]:
+        def reading(*args: P.args, **kwargs: P.kwargs) -> R:
+            target.chmod(0)
+            try:
+                return read(*args, **kwargs)
+            finally:
+                target.chmod(readable)
+
+        return reading
+
+    for name in ("js_ts_read_ahead", "js_ts_index"):
+        patch.setattr(js_ts_engine, name, without(getattr(js_ts_engine, name)))
+
+
 @pytest.mark.parametrize("updater_kind", ["held", "fresh"])
 def test_a_config_reingest_leaves_a_waiter_it_cannot_read_for_the_next_sync(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str
@@ -1072,7 +1115,6 @@ def test_a_config_reingest_leaves_a_waiter_it_cannot_read_for_the_next_sync(
     assert _snapshot(store) == fresh
 
 
-@_ON_PYTHON
 @pytest.mark.parametrize(
     ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
 )
@@ -1094,10 +1136,11 @@ def test_a_config_unreadable_while_the_rules_are_read_is_read_by_the_next_sync(
     _write_after_cache(root, "web/tsconfig.json", web)
     updater = held if updater_kind == "held" else _updater(store, root)
 
-    with monkeypatch.context() as patch:
+    with monkeypatch.context() as patch, not_compared():
         patch.setattr(
             ip, "_config_bytes", _unreadable(ip._config_bytes, root / "tsconfig.json")
         )
+        _unreadable_for_the_engine(patch, root / "tsconfig.json")
         _sync(lambda: updater, mode, "web/tsconfig.json", deleted=False)
 
     updater.run(force=False)
@@ -1160,7 +1203,6 @@ def test_an_extends_walk_stops_at_its_budget_and_every_json_file_counts(
     assert not import_processor.reads_js_resolution_config("src/app.ts")
 
 
-@_ON_PYTHON
 @pytest.mark.parametrize(
     ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
 )
@@ -1186,8 +1228,9 @@ def test_a_base_outside_the_walk_unreadable_while_the_rules_are_read_is_retried(
     _write_after_cache(root, "web/tsconfig.json", web)
     updater = held if updater_kind == "held" else _updater(store, root)
 
-    with monkeypatch.context() as patch:
+    with monkeypatch.context() as patch, not_compared():
         patch.setattr(ip, "_config_bytes", _unreadable(ip._config_bytes, root / base))
+        _unreadable_for_the_engine(patch, root / base)
         _sync(lambda: updater, mode, "web/tsconfig.json", deleted=False)
 
     updater.run(force=False)
@@ -1282,7 +1325,6 @@ _WORKSPACE_PAIR = {
 }
 
 
-@_ON_PYTHON
 @pytest.mark.parametrize(
     ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
 )
@@ -1303,12 +1345,13 @@ def test_a_package_json_unreadable_while_the_rules_are_read_is_read_by_the_next_
     _write_after_cache(root, "packages/b/package.json", renamed)
     updater = held if updater_kind == "held" else _updater(store, root)
 
-    with monkeypatch.context() as patch:
+    with monkeypatch.context() as patch, not_compared():
         patch.setattr(
             Path,
             "read_text",
             _unreadable(Path.read_text, root / "packages/a/package.json"),
         )
+        _unreadable_for_the_engine(patch, root / "packages/a/package.json")
         _sync(lambda: updater, mode, "packages/b/package.json", deleted=False)
 
     updater.run(force=False)
