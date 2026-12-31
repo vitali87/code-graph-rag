@@ -11,9 +11,7 @@ the config read).
 from __future__ import annotations
 
 import codecs
-import errno
 import json
-import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -22,7 +20,9 @@ from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import import_processor
+from codebase_rag.parsers.js_configs import load_tsconfig_index
+from codebase_rag.tests.conftest import needs_binding_permissions
+from codebase_rag.types_defs import TsAlias, TsconfigRules
 from evals.cgr_graph import _capture
 
 _REPRO = """\
@@ -35,10 +35,6 @@ _REPRO = """\
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx"]
 }
 """
-_REPRO_DATA = {
-    "compilerOptions": {"jsx": "preserve", "paths": {"@/*": ["./*"]}},
-    "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx"],
-}
 _T3_APP = """\
 {
   "compilerOptions": {
@@ -82,14 +78,12 @@ _SLASH_STAR_IN_LINE_COMMENT = """\
   "include": ["**/*.ts"]
 }
 """
-_STRINGS = """\
-{
-  "a": "ends with a backslash \\\\",
-  "b": "an escaped \\" then // and /* inside",
-  "c": "a comma before a bracket ,]",
-  "d": "*/"
-}
-"""
+_STRINGS = [
+    "ends with a backslash \\",
+    'an escaped " then // and /* inside',
+    "a comma before a bracket ,]",
+    "*/",
+]
 
 _BUTTON = """\
 export function Button({ children }: { children?: unknown }) {
@@ -116,41 +110,32 @@ def warnings() -> Iterator[list[str]]:
     logger.remove(sink)
 
 
-def _load(tmp_path: Path, text: str, encoding: str = "utf-8") -> dict | None:
-    cfg = tmp_path / "tsconfig.json"
-    cfg.write_text(text, encoding=encoding)
-    return import_processor._load_jsonc(cfg)
+def _load(tmp_path: Path, text: str) -> TsconfigRules:
+    (tmp_path / "tsconfig.json").write_text(text, encoding="utf-8")
+    return load_tsconfig_index(tmp_path).governing[""]
 
 
 @pytest.mark.parametrize(
-    ("text", "key", "expected"),
+    ("text", "aliases", "base_url"),
     [
-        (_REPRO, "include", ["next-env.d.ts", "**/*.ts", "**/*.tsx"]),
-        (_REPRO, "compilerOptions", {"jsx": "preserve", "paths": {"@/*": ["./*"]}}),
-        (_T3_APP, "compilerOptions", None),
-        (_TANSTACK_START, "include", ["**/*.ts", "**/*.tsx"]),
-        (_SCHEMA, "$schema", "https://json.schemastore.org/tsconfig"),
-        (_SLASH_STAR_IN_LINE_COMMENT, "compilerOptions", {"paths": {"@/*": ["./*"]}}),
+        (_REPRO, (("@/", "./", True),), None),
+        (_T3_APP, (("~/", "./src/", True),), ""),
+        (_TANSTACK_START, (), ""),
+        (_SCHEMA, (("@app/", "src/app/", True),), None),
+        (_SLASH_STAR_IN_LINE_COMMENT, (("@/", "./", True),), None),
     ],
-    ids=[
-        "repro-include",
-        "repro-paths",
-        "t3-app",
-        "tanstack-start",
-        "schema-url",
-        "slash-star-in-line-comment",
-    ],
+    ids=["repro", "t3-app", "tanstack-start", "schema-url", "slash-star-in-line"],
 )
 def test_a_commented_tsconfig_loads_with_its_strings_intact(
-    tmp_path: Path, warnings: list[str], text: str, key: str, expected: object
+    tmp_path: Path,
+    warnings: list[str],
+    text: str,
+    aliases: tuple[TsAlias, ...],
+    base_url: str | None,
 ) -> None:
-    data = _load(tmp_path, text)
-    assert data is not None, text
-    if expected is None:
-        assert data[key]["paths"] == {"~/*": ["./src/*"]}
-        assert data[key]["baseUrl"] == "."
-    else:
-        assert data[key] == expected
+    rules = _load(tmp_path, text)
+    assert rules.aliases == aliases
+    assert rules.base_url == base_url
     assert warnings == []
 
 
@@ -158,9 +143,13 @@ def test_strings_keep_every_comment_and_comma_lookalike(
     tmp_path: Path, warnings: list[str]
 ) -> None:
     # The comment that makes the file JSONC is what used to send it through
-    # the strip; every lookalike inside a string survives it.
-    assert _load(tmp_path, "// x\n" + _STRINGS) == json.loads(_STRINGS)
-    assert _load(tmp_path, '{"x": [1, 2, /* c */ ], // t\n}') == {"x": [1, 2]}
+    # the strip; every lookalike inside a string survives it. The conditions
+    # are the strings a config's rules keep as they are written.
+    options = json.dumps({"compilerOptions": {"customConditions": _STRINGS}})
+    rules = _load(tmp_path, f"// x\n{options}")
+    assert rules.custom_conditions == frozenset(_STRINGS)
+    rules = _load(tmp_path, f"{options[:-1]}, /* c */ // t\n}}")
+    assert rules.custom_conditions == frozenset(_STRINGS)
     assert warnings == []
 
 
@@ -190,25 +179,19 @@ def test_the_alias_import_reaches_the_first_party_module(tmp_path: Path) -> None
 def test_an_unparseable_tsconfig_is_named_once(
     tmp_path: Path, warnings: list[str]
 ) -> None:
-    cfg = tmp_path / "tsconfig.json"
-    cfg.write_text('{"compilerOptions": {"paths": {"@/*": ["./*"]}', encoding="utf-8")
-    assert import_processor._load_jsonc(cfg) is None
-    assert import_processor._load_jsonc(cfg) is None
-    assert len([w for w in warnings if str(cfg) in w]) == 1, warnings
+    text = '{"compilerOptions": {"paths": {"@/*": ["./*"]}'
+    assert _load(tmp_path, text).aliases == ()
+    assert _load(tmp_path, text).aliases == ()
+    named = [w for w in warnings if str(tmp_path / "tsconfig.json") in w]
+    assert len(named) == 1, warnings
 
 
-def _denied(
-    path: str | bytes | os.PathLike[str], *_args: object, **_kwargs: object
-) -> int:
-    raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), os.fsdecode(path))
-
-
-@pytest.mark.parametrize("unreadable", ["not-utf-8", "permission-denied"])
+@pytest.mark.parametrize(
+    "unreadable",
+    ["not-utf-8", pytest.param("permission-denied", marks=needs_binding_permissions)],
+)
 def test_an_unreadable_tsconfig_is_named_once(
-    tmp_path: Path,
-    warnings: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-    unreadable: str,
+    tmp_path: Path, warnings: list[str], unreadable: str
 ) -> None:
     # CodeRabbit, PR #3229: a config that is found but cannot be read or
     # decoded loses its `paths` and `baseUrl` all the same (a Latin-1 file
@@ -216,31 +199,18 @@ def test_an_unreadable_tsconfig_is_named_once(
     cfg = tmp_path / "tsconfig.json"
     if unreadable == "permission-denied":
         cfg.write_text(_REPRO, encoding="utf-8")
-        real_open = os.open
-
-        def deny_cfg(
-            path: str | bytes | os.PathLike[str],
-            flags: int,
-            mode: int = 0o777,
-            *,
-            dir_fd: int | None = None,
-        ) -> int:
-            if Path(os.fsdecode(path)) == cfg:
-                return _denied(path)
-            return real_open(path, flags, mode, dir_fd=dir_fd)
-
-        monkeypatch.setattr(os, "open", deny_cfg)
+        cfg.chmod(0)
     else:
         cfg.write_bytes(_REPRO.replace("preserve", "pr\u00e9serve").encode("latin-1"))
-    assert import_processor._load_jsonc(cfg) is None
-    assert import_processor._load_jsonc(cfg) is None
+    for _ in range(2):
+        assert load_tsconfig_index(tmp_path).governing[""].aliases == ()
     assert len([w for w in warnings if str(cfg) in w]) == 1, warnings
 
 
 def test_a_bom_does_not_lose_the_config(tmp_path: Path, warnings: list[str]) -> None:
     # TypeScript accepts a UTF-8 BOM; the strict parse rejected it.
     bom = codecs.BOM_UTF8.decode("utf-8") + _REPRO
-    assert _load(tmp_path, bom) == _REPRO_DATA
+    assert _load(tmp_path, bom).aliases == (("@/", "./", True),)
     assert warnings == []
 
 
@@ -248,6 +218,6 @@ def test_plain_json_still_loads_quietly(tmp_path: Path, warnings: list[str]) -> 
     # Negatives: strict JSON is read as before, and a config that is not an
     # object is no config, without a warning either way.
     plain = '{"compilerOptions": {"baseUrl": "src"}}'
-    assert _load(tmp_path, plain) == {"compilerOptions": {"baseUrl": "src"}}
-    assert _load(tmp_path, "[1, 2]") is None
+    assert _load(tmp_path, plain).base_url == "src/"
+    assert _load(tmp_path, "[1, 2]").base_url is None
     assert warnings == []

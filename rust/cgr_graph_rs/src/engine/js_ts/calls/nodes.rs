@@ -118,8 +118,23 @@ const PATTERN_CONTAINERS: [&str; 4] = [
     sx::REST_PATTERN,
     sx::FORMAL_PARAMETERS,
 ];
+/// The class members that hold a value.
+pub const FIELDS: [&str; 2] = [sx::PUBLIC_FIELD_DEFINITION, sx::FIELD_DEFINITION];
+/// The functions whose `this` is not their surroundings'
+/// (`_JS_THIS_REBINDING_FUNC_TYPES`).
+pub const REBINDING: [&str; 4] = [
+    sx::FUNCTION_DECLARATION,
+    sx::GENERATOR_FUNCTION_DECLARATION,
+    sx::GENERATOR_FUNCTION,
+    sx::FUNCTION_EXPRESSION,
+];
 /// The type texts that name no member of a union (`cs.TS_NULLISH_TYPE_TEXTS`).
 const NULLISH_TYPES: [&str; 2] = ["null", "undefined"];
+
+/// Whether a type written in a union adds no member to it.
+pub fn is_nullish(node: Node<'_>, source: &[u8]) -> bool {
+    NULLISH_TYPES.contains(&text(node, source).as_str())
+}
 
 /// `safe_decode_text(node.child_by_field_name(field))`.
 pub fn field_text(node: Node<'_>, field: &str, source: &[u8]) -> Option<String> {
@@ -147,7 +162,7 @@ pub fn inner_children(node: Node<'_>) -> Vec<Node<'_>> {
 }
 
 /// The first named child that is no comment.
-fn first_value(node: Node<'_>) -> Option<Node<'_>> {
+pub fn first_value(node: Node<'_>) -> Option<Node<'_>> {
     named_children(node)
         .into_iter()
         .find(|child| child.kind() != sx::COMMENT)
@@ -510,4 +525,15 @@ impl<'t> Iterator for Preorder<'t> {
         self.pending.extend(inner);
         Some(node)
     }
+}
+
+/// The named nodes at and under `root` as Python's walks on a stack meet
+/// them: a node, then what is under its last child, back to its first.
+pub fn from_the_end(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    let mut pending = vec![root];
+    std::iter::from_fn(move || {
+        let node = pending.pop()?;
+        pending.extend(named_children(node));
+        Some(node)
+    })
 }

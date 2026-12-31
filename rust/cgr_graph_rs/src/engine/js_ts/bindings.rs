@@ -562,6 +562,20 @@ impl<'t> MemberWrites<'t> {
         &self.bound[&scope_key]
     }
 
+    /// `is_js_binding_shadowed_at`: whether a parameter or a local or block
+    /// binding below the module holds the name at the byte.
+    pub fn is_shadowed_at(&mut self, at: usize, name: &str, source: &[u8]) -> bool {
+        let root = self.root;
+        let mut scope = root.descendant_for_byte_range(at, at);
+        while let Some(here) = scope.filter(|here| here.id() != root.id()) {
+            if Self::is_scope(here) && self.names_bound_by(here, source).contains(name) {
+                return true;
+            }
+            scope = here.parent();
+        }
+        false
+    }
+
     fn is_scope(node: Node<'_>) -> bool {
         kind_in(node, &FUNCTIONS)
             || kind_in(node, &ISOLATED_VAR_SCOPES)

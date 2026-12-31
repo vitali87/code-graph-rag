@@ -36,7 +36,7 @@ from codebase_rag.graph_updater import (
     _read_planned_bytes,
     _read_regular_bytes,
 )
-from codebase_rag.parsers import import_processor as ip
+from codebase_rag.parsers import js_configs
 from codebase_rag.parsers.js_ts import module_paths as js_mp
 from codebase_rag.types_defs import LanguageQueries
 
@@ -147,10 +147,10 @@ def test_config_ignore_reader_refuses_swapped_outside_link_and_parent_link(
 
 
 @needs_symlinks
-def test_tsconfig_and_vite_config_readers_refuse_swap_between_probe_and_open(
+def test_tsconfig_and_vite_config_readers_refuse_outside_links_and_keep_in_root_links(
     tmp_path: Path,
 ) -> None:
-    """#3983 / #3985: tsconfig extends, vite script_source, and _unread_digest."""
+    """#3983 / #3985: Rust-backed tsconfig extends and vite config readers stay confined."""
     root = tmp_path / "repo"
     (root / "configs").mkdir(parents=True)
     outside = tmp_path / "outside.json"
@@ -164,40 +164,29 @@ def test_tsconfig_and_vite_config_readers_refuse_swap_between_probe_and_open(
         encoding="utf-8",
     )
 
+    # Outside-pointing base config and vite config must never leak aliases.
     base_cfg = root / "configs" / "base.json"
-    base_cfg.write_text('{"compilerOptions":{}}\n', encoding="utf-8")
-    vite_cfg = root / "vite.config.ts"
-    vite_cfg.write_text("export default {};\n", encoding="utf-8")
-    unread_cfg = root / "configs" / "extra.json"
-    unread_cfg.write_text('{"compilerOptions":{}}\n', encoding="utf-8")
-
-    reader = ip._ConfigReader(root)
-    # 1. Probe succeeds while all three are regular files inside the checkout.
-    assert reader._probe(base_cfg) == (True, False)
-    assert reader._probe(vite_cfg) == (True, False)
-    assert reader._probe(unread_cfg) == (True, False)
-
-    # 2. Swap each file for a symlink outside the checkout between probe and open.
     _swap_for_outside_link(base_cfg, outside)
+    tsconfig = root / "tsconfig.json"
+    tsconfig.write_text('{"extends":"./configs/base.json"}\n', encoding="utf-8")
+    vite_cfg = root / "vite.config.ts"
     _swap_for_outside_link(vite_cfg, outside_vite)
-    _swap_for_outside_link(unread_cfg, outside)
 
-    # 3. Every reader refuses the swapped outside link rather than following it.
-    assert reader.load(base_cfg) is None
-    assert reader.script_source(vite_cfg) is None
-    assert ip._unread_digest(reader, unread_cfg) == ""
+    idx = js_configs.load_tsconfig_index(root)
+    all_prefixes = [alias[0] for cfg in idx.configs for alias in cfg.aliases]
+    assert "@leaked/" not in all_prefixes
+    assert "@leaked" not in all_prefixes
 
-    # 4. An in-checkout symlink config remains readable (keeps admitted behavior).
+    # An in-checkout symlink config remains readable (keeps admitted behavior).
     inside_real = root / "configs" / "real.json"
     inside_real.write_text(
         '{"compilerOptions":{"paths":{"@ok/*":["src/*"]}}}\n',
         encoding="utf-8",
     )
-    inside_link = root / "tsconfig.json"
-    _swap_for_outside_link(inside_link, Path("configs/real.json"))
-    loaded = reader.load(inside_link)
-    assert loaded is not None
-    assert "@ok/*" in loaded["compilerOptions"]["paths"]
+    _swap_for_outside_link(tsconfig, Path("configs/real.json"))
+    idx_ok = js_configs.load_tsconfig_index(root)
+    ok_prefixes = [alias[0] for cfg in idx_ok.configs for alias in cfg.aliases]
+    assert "@ok/" in ok_prefixes
 
 
 @needs_symlinks
@@ -349,9 +338,9 @@ def test_relative_checkout_root_reads_root_prefixed_and_bare_paths(
     repo = tmp_path / "repo"
     (repo / "sub").mkdir(parents=True)
     (repo / "repo").mkdir()
-    (repo / "a.py").write_text("top = 1\n", encoding="utf-8")
-    (repo / "sub" / "b.py").write_text("sub = 2\n", encoding="utf-8")
-    (repo / "repo" / "a.py").write_text("nested = 3\n", encoding="utf-8")
+    (repo / "a.py").write_bytes(b"top = 1\n")
+    (repo / "sub" / "b.py").write_bytes(b"sub = 2\n")
+    (repo / "repo" / "a.py").write_bytes(b"nested = 3\n")
 
     monkeypatch.chdir(tmp_path)
     rel_root = Path("repo")
@@ -379,3 +368,94 @@ def test_relative_checkout_root_reads_root_prefixed_and_bare_paths(
     parsed_nested = updater._read_project_source("demo", "repo/a.py")
     assert parsed_nested is not None and parsed_nested.text == "nested = 3\n"
     assert updater._read_project_source("demo", "../outside.py") is None
+
+
+@needs_symlinks
+def test_aliased_parent_root_reads_regular_file_and_keeps_in_root_confinement(
+    tmp_path: Path,
+) -> None:
+    """Paths spelled through an aliased ancestor above root (e.g. /var vs /private/var) still work."""
+    real_parent = tmp_path / "real_parent"
+    repo = real_parent / "repo"
+    pkg_dir = repo / "packages" / "ui"
+    pkg_dir.mkdir(parents=True)
+    manifest = pkg_dir / "package.json"
+    manifest.write_bytes(b'{"name":"@demo/ui"}\n')
+
+    alias_parent = tmp_path / "alias_parent"
+    alias_parent.symlink_to(real_parent)
+
+    resolved_root = repo.resolve()
+    aliased_pkg_dir = alias_parent / "repo" / "packages" / "ui"
+    assert (
+        read_checkout_bytes(
+            resolved_root,
+            aliased_pkg_dir / "package.json",
+            allow_in_root_symlinks=False,
+        )
+        == b'{"name":"@demo/ui"}\n'
+    )
+    assert (
+        js_mp._read_workspace_manifest(aliased_pkg_dir, resolved_root).name
+        == "@demo/ui"
+    )
+
+    # Symlinks below root are still refused when disallowed, even via an aliased parent.
+    in_root_link = repo / "packages" / "link.json"
+    in_root_link.symlink_to(Path("ui/package.json"))
+    aliased_link = alias_parent / "repo" / "packages" / "link.json"
+    with pytest.raises(CheckoutPathRejected) as err:
+        read_checkout_bytes(resolved_root, aliased_link, allow_in_root_symlinks=False)
+    assert err.value.reason == "symlink"
+    assert (
+        read_checkout_bytes(resolved_root, aliased_link, allow_in_root_symlinks=True)
+        == b'{"name":"@demo/ui"}\n'
+    )
+
+    # Outside symlinks reached via an aliased parent are still rejected.
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(b'{"name":"@leaked/pkg"}\n')
+    escape = repo / "packages" / "escape.json"
+    escape.symlink_to(outside)
+    with pytest.raises(CheckoutPathRejected):
+        read_checkout_bytes(
+            resolved_root,
+            alias_parent / "repo" / "packages" / "escape.json",
+            allow_in_root_symlinks=True,
+        )
+
+
+def test_unsupported_platform_without_posix_flags_raises_checkout_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Simulated unsupported platform (e.g. sys.platform='plan9' on Windows) raises CheckoutPathRejected."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    target = root / "a.txt"
+    target.write_bytes(b"ok")
+
+    monkeypatch.setattr(checkout_read.sys, "platform", "plan9")
+    monkeypatch.delattr(os, "O_DIRECTORY", raising=False)
+    with pytest.raises(CheckoutPathRejected) as exc_info:
+        read_checkout_bytes(root, target)
+    assert exc_info.value.reason == "unsupported_platform"
+
+
+@needs_symlinks
+def test_checkout_read_isolated_from_unrelated_os_open_patches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Monkeypatching os.open with a signature lacking dir_fd must not break checkout_read."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    target = root / "ok.txt"
+    target.write_bytes(b"safe")
+
+    def _deny_no_dir_fd(_path: object, _flags: int) -> int:
+        raise AssertionError(
+            "checkout_read should not dispatch through patched os.open"
+        )
+
+    monkeypatch.setattr(checkout_read, "_OPENAT2_STATE", [False])
+    monkeypatch.setattr(os, "open", _deny_no_dir_fd)
+    assert read_checkout_bytes(root, target) == b"safe"

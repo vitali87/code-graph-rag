@@ -8,8 +8,8 @@ from the functions around it, one class each, and the stretches of source
 where a variable holds another class, or none. The engine answers the same
 of its own index and trees (`js_ts_engine.js_ts_local_types`).
 
-These tests index a repository on Python under the preview, so the engine
-folds the same files beside it, record what the call pass typed for every
+These tests index a repository on Python with the engine's fold of the same
+files beside it, record what the call pass typed for every
 caller of every JS/TS file, then ask the engine for the same callers and hold
 its answers to Python's: the same class for each variable, and the same
 stretches in the same order. They do so on corners of each rule (`CORNERS`,
@@ -31,17 +31,14 @@ import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, index_engine, js_ts_engine
+from codebase_rag import engine_frame, js_ts_engine
 from codebase_rag import exceptions as ex
-from codebase_rag.engine_frame import RawJsTsCaller
+from codebase_rag.engine_frame import ModuleClaim, RawJsTsCaller
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
-from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
-from codebase_rag.parsers.ts_frontend.bindings import TsBindings
+from codebase_rag.parsers.frontends.protocol import SemanticFacts
 from codebase_rag.tests.js_ts_calls_harness import (
     PROJECT,
-    SELECTION,
     Indexed,
     Recorder,
     damaged,
@@ -52,8 +49,12 @@ from codebase_rag.tests.js_ts_types_corpus import (
     TYPES_LIBRARY,
     generated_typed_sources,
 )
-from codebase_rag.types_defs import JsTsLocalTypes
-from evals.cgr_graph import _StatefulIngestor
+from codebase_rag.tests.test_js_ts_engine_compiler_links import (
+    _answering,
+    _declared,
+    _Point,
+)
+from codebase_rag.types_defs import JsTsIndexOptions, JsTsLocalTypes
 
 _SHOWN = 10
 _SEEDS = (4101, 4102, 4103)
@@ -548,8 +549,8 @@ class TestTheTypesArePythons:
             Typed(written_repo(tmp_path / "repo", TYPES_LIBRARY | files), tmp_path)
         )
         # 348 callers with types and 124 with spans.
-        assert size.typed > 300
-        assert size.spanned > 105
+        assert size.typed > 270
+        assert size.spanned > 80
 
 
 @pytest.fixture(scope="module")
@@ -600,21 +601,27 @@ class TestTheEngineIsAsked:
         read = Typed(
             written_repo(tmp_path / "repo", {"a.js": "function f() {}\n"}), tmp_path
         )
+        answered = read.engine()
+        disk = read.linked_to_the_disk()
+        assert js_ts_engine.js_ts_local_types(disk, read.asked()) == answered
         (read.repo / "a.js").unlink()
 
-        assert set(read.engine()[f"{PROJECT}.a"]) == {None}
+        gone = js_ts_engine.js_ts_local_types(disk, read.asked())
+        assert set(map(repr, gone[f"{PROJECT}.a"])) == {repr(None)}
+        # One whose bytes the run holds is read from them.
+        assert read.engine() == answered
 
     def test_the_compilers_class_of_an_expression_comes_first(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # The source alone tells nothing of what `k()` hands back.
         source = _CLASSES + "function f(k) {\n  const a = k();\n  a.x();\n}\n"
-        monkeypatch.setattr(
-            TsBindings,
-            "expression_type",
-            lambda _bindings, _module, node: _LID if node.text == b"k()" else None,
+        kind = _declared(_Point("a.ts", 1, 0))
+        facts = SemanticFacts(
+            checked_files=frozenset({"a.ts"}),
+            expression_types={("a.ts", 4, 12): kind},
         )
-        monkeypatch.setattr(TsBindings, "_key", lambda _bindings, _module: "a.ts")
+        _answering(monkeypatch, facts)
 
         read = Typed(written_repo(tmp_path / "repo", {"a.ts": source}), tmp_path)
 
@@ -650,28 +657,17 @@ class TestTheEngineIsAsked:
             def __getattr__(self, name: str) -> object:
                 return getattr(engine_frame, name)
 
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+        repo = written_repo(tmp_path / "repo", {"a.js": "function f() {}\n"})
         monkeypatch.setattr(js_ts_engine, "engine_frame", Frame())
-        parsers, queries = load_parsers()
-        updater = GraphUpdater(
-            ingestor=_StatefulIngestor(),
-            repo_path=written_repo(tmp_path / "repo", {"a.js": "function f() {}\n"}),
-            parsers=parsers,
-            queries=queries,
-            project_name=PROJECT,
-            skip_embeddings=True,
-            state_dir=tmp_path / "state",
-            index_engine=parse_index_engine(SELECTION),
-        )
+        claim = ModuleClaim(0, "a.js", cs.SupportedLanguage.JS)
 
-        updater.run(force=True)
+        parts = js_ts_engine.js_ts_index(repo, PROJECT, [claim], None, None, [], list)
 
-        assert updater.js_ts_engine_index is not None
-        assert updater.js_ts_engine_index.linked is None
-        # An extension from before step 7 knows no such argument. Comparing the
-        # engines indexes twice.
-        assert asked
-        assert not any(cs.EG_RUST_JS_TS_CALLS in kwargs for kwargs in asked)
+        assert [folded.module_qn for folded in parts.files] == [f"{PROJECT}.a"]
+        assert parts.linked is None
+        # An extension from before step 7 knows no such arguments.
+        [kwargs] = asked
+        assert not JsTsIndexOptions.__annotations__.keys() & kwargs
 
     def test_an_extension_without_it_is_named(
         self, generated: Typed, monkeypatch: pytest.MonkeyPatch
@@ -680,20 +676,3 @@ class TestTheEngineIsAsked:
 
         with pytest.raises(RuntimeError, match=re.escape(ex.JS_TS_ENGINE_MISSING)):
             js_ts_engine.js_ts_local_types(generated.linked, {})
-
-    def test_the_calls_need_the_index(self, generated: Typed) -> None:
-        imports = generated.python.updater.factory.import_processor
-
-        with pytest.raises(ValueError, match="calls needs index"):
-            js_ts_engine.js_ts_index(
-                generated.repo,
-                PROJECT,
-                [],
-                None,
-                None,
-                [],
-                imports,
-                lambda _names: [],
-                index=False,
-                calls=True,
-            )

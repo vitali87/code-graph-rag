@@ -50,6 +50,10 @@ JS_TS_ENGINE_MISSING = (
     "cgr-graph-rs holds no JS/TS engine; rebuild the extension from this "
     "checkout."
 )
+JS_TS_HAND_BACK_NEEDS_CALLS = (
+    "The JS/TS fold was not asked for what the run's calls are asked with, "
+    "which the run's tables are filled from."
+)
 
 
 SQLITE_VEC_EXTENSIONS_UNSUPPORTED = (

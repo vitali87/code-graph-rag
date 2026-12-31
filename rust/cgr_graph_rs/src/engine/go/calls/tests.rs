@@ -779,7 +779,7 @@ fn a_factory_bound_after_the_block_of_its_local_keeps_its_call() {
         .files
         .iter()
         .flat_map(|file| &file.flow.factory_calls)
-        .map(|call| (call.scope_qn.as_str(), call.factory_qn.as_str()))
+        .map(|call| (call.scope.1.as_str(), call.factory_qn.as_str()))
         .collect();
     assert!(
         recorded.contains(&("proj.shadow.Alias", "proj.shadow.factory")),

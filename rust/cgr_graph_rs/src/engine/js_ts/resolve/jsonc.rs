@@ -24,12 +24,10 @@ const BLOCK_END: [char; 2] = ['*', '/'];
 /// What a block comment leaves in its place.
 const BLOCK_FILLER: char = ' ';
 
-/// `_load_jsonc` on a file's text: the object it holds, read as JSON, else
-/// with its comments and trailing commas stripped; None for text that is
-/// neither, or JSON that is no object.
-pub fn object(text: &str) -> Option<Node> {
-    let document = parse(text).or_else(|| parse(&strip(text)))?;
-    matches!(document, Node::Object(_)).then_some(document)
+/// What a file's text holds, read as JSON, else with its
+/// comments and trailing commas stripped; None for text that is neither.
+pub fn document(text: &str) -> Option<Node> {
+    parse(text).or_else(|| parse(&strip(text)))
 }
 
 /// `strip_jsonc(text)`.

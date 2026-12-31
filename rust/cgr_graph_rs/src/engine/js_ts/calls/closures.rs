@@ -11,6 +11,7 @@ use std::rc::Rc;
 use tree_sitter::Node;
 
 use super::file::File;
+use super::locals::path_root;
 use super::nodes::{
     field_name, inner_children, name_of, pattern_names, CALLABLES, CLASSES, SELF_NAMED,
 };
@@ -34,6 +35,17 @@ struct Write {
     at: usize,
     value_type: Option<String>,
 }
+
+/// What a scope is to the functions nested at one place in it: the types of
+/// its variables there, and every name it hides from further out.
+#[derive(Default)]
+pub struct Layer {
+    types: Vec<(String, String)>,
+    hides: HashSet<String>,
+}
+
+/// The layers of a file, by scope and the spans around the place.
+pub type Layers = HashMap<(usize, Vec<Span>), Rc<Layer>>;
 
 /// A nested scope and the one around it, by its place in the walk's list.
 struct Nested<'t> {
@@ -308,34 +320,55 @@ impl<'t> Typer<'_, 't> {
         let at = caller.start_byte();
         let mut hidden: HashSet<String> = own_names(self.file, caller).iter().cloned().collect();
         hidden.extend(self.class_names_between(caller, Some(scope)));
+        let mut nearer: Vec<Rc<Layer>> = Vec::new();
         loop {
-            let bindings = self.own_scopes(scope);
-            let mut around: Vec<Span> = bindings
-                .keys()
-                .filter(|(start, end)| *start <= at && at < *end)
-                .copied()
-                .collect();
-            around.sort_by_key(|(start, end)| (Reverse(*start), *end));
-            for span in &around {
-                let held = &bindings[span];
-                for (name, found) in held {
-                    let base = name.split('.').next().unwrap_or(name);
-                    if let Some(found) = found.as_ref().filter(|_| !hidden.contains(base)) {
-                        captured
-                            .entry(name.clone())
-                            .or_insert_with(|| found.clone());
-                    }
+            let layer = self.layer(scope, at);
+            for (name, found) in &layer.types {
+                let base = path_root(name);
+                if !hidden.contains(base) && !nearer.iter().any(|near| near.hides.contains(base)) {
+                    captured
+                        .entry(name.clone())
+                        .or_insert_with(|| found.clone());
                 }
-                hidden.extend(held.keys().cloned());
             }
-            hidden.extend(self.names_hidden_by(scope, &bindings, &around));
-            let outer = self.enclosing_function(scope);
-            hidden.extend(self.class_names_between(scope, outer));
-            match outer {
-                Some(outer) => scope = outer,
-                None => return captured,
-            }
+            let Some(outer) = self.enclosing_function(scope) else {
+                return captured;
+            };
+            hidden.extend(self.class_names_between(scope, Some(outer)));
+            nearer.push(layer);
+            scope = outer;
         }
+    }
+
+    /// What a scope is to a function at a place in it, worked out once for
+    /// all the functions in the same blocks.
+    fn layer(self, scope: Node<'t>, at: usize) -> Rc<Layer> {
+        let bindings = self.own_scopes(scope);
+        let mut around: Vec<Span> = bindings
+            .keys()
+            .filter(|(start, end)| *start <= at && at < *end)
+            .copied()
+            .collect();
+        around.sort_by_key(|(start, end)| (Reverse(*start), *end));
+        let key = (scope.id(), around);
+        if let Some(found) = self.file.layers.borrow().get(&key) {
+            return Rc::clone(found);
+        }
+        let mut layer = Layer::default();
+        for span in &key.1 {
+            let held = &bindings[span];
+            let typed = held
+                .iter()
+                .filter(|(name, _)| !layer.hides.contains(path_root(name)))
+                .filter_map(|(name, found)| Some((name.clone(), found.clone()?)));
+            layer.types.extend(typed);
+            layer.hides.extend(held.keys().cloned());
+        }
+        let own = self.names_hidden_by(scope, &bindings, &key.1);
+        layer.hides.extend(own);
+        let layer = Rc::new(layer);
+        self.file.layers.borrow_mut().insert(key, Rc::clone(&layer));
+        layer
     }
 
     /// `_enclosing_function`: the function whose locals a node closes over.

@@ -112,3 +112,102 @@ fn an_es_module_or_one_publishing_nothing_is_not_commonjs() {
         Some(vec![entry("f", "f", false)])
     );
 }
+
+/// The entries of `(name, binding)` pairs, with whether each is imported.
+fn entries(pairs: &[(&str, &str, bool)]) -> Vec<(String, String, bool)> {
+    pairs
+        .iter()
+        .map(|(name, binding, imported)| entry(name, binding, *imported))
+        .collect()
+}
+
+#[test]
+fn a_module_that_publishes_as_it_loads_is_commonjs() {
+    for (source, is_commonjs) in [
+        ("module.exports = { Svc };\n", true),
+        ("exports.Svc = Svc;\n", true),
+        ("Object.assign(module.exports, { Svc });\n", true),
+        ("(function () { exports.Svc = Svc }).call(this);\n", true),
+        ("export = { Svc };\n", true),
+        (
+            "export type { T } from './t';\nmodule.exports = {};\n",
+            true,
+        ),
+        // Later, on another object, or not at all.
+        ("setTimeout(() => { module.exports = { Svc } });\n", false),
+        ("(function (exports) { exports.Svc = Svc })({});\n", false),
+        ("exports = { Svc };\n", false),
+        ("console.log('module.exports');\n", false),
+        ("export const v = 1;\nmodule.exports = {};\n", false),
+        ("export { type T, U };\nmodule.exports = {};\n", false),
+    ] {
+        let found = read(Grammar::TypeScript, source);
+        assert_eq!(found.is_some(), is_commonjs, "{source}: {found:?}");
+    }
+}
+
+#[test]
+fn each_form_of_publishing_names_the_modules_own_bindings() {
+    let header = "const { A, B, C, a, b, h, p, r, x, y, S } = require('./m');\n";
+    for (source, published) in [
+        (
+            "module.exports = { A, B: x, 'C': y };\n",
+            &[("A", "A"), ("B", "x"), ("C", "y")][..],
+        ),
+        ("exports.X = y;\n", &[("X", "y")]),
+        (
+            "Object.assign(module.exports, { A, B: x }, { C });\n",
+            &[("A", "A"), ("B", "x"), ("C", "C")],
+        ),
+        ("module.exports = require('./x');\n", &[]),
+        (
+            "exports.Hidden = h;\nmodule.exports = { A };\n",
+            &[("A", "A")],
+        ),
+        (
+            "module.exports = {};\nexports = module.exports;\nexports.A = a;\n",
+            &[("A", "a")],
+        ),
+        ("exports = {};\nexports.X = x;\n", &[]),
+        ("(function (S) { exports.P = S })(o);\n", &[]),
+        (
+            "(() => { { const S = 0 } exports.P = S })();\n",
+            &[("P", "S")],
+        ),
+        ("exports.A = a;\nif (ok) { exports.B = b }\n", &[]),
+        ("exports.A = a;\ndelete exports.A;\n", &[]),
+        (
+            "exports.A = a;\nif (require.main === module) { a() }\n",
+            &[("A", "a")],
+        ),
+    ] {
+        let found = read(Grammar::TypeScript, &format!("{header}{source}"));
+        let found: Vec<(&str, &str)> = found
+            .iter()
+            .flatten()
+            .map(|(name, binding, _)| (name.as_str(), binding.as_str()))
+            .collect();
+        assert_eq!(found, published, "{source}");
+    }
+}
+
+#[test]
+fn a_published_name_is_an_import_or_the_modules_own_or_unsure_and_left_out() {
+    for (source, published) in [
+        (
+            "const { K } = require('./k');\nexports.P = K;\n",
+            &[("P", "K", true)][..],
+        ),
+        ("class K {}\nexports.P = K;\n", &[("P", "K", false)]),
+        (
+            "class K {}\nfunction later() { const { K } = require('./o') }\n\
+             module.exports = { P: K };\n",
+            &[],
+        ),
+        ("var K = 1;\nvar K = 2;\nexports.P = K;\n", &[]),
+        ("exports.P = undeclared;\n", &[]),
+    ] {
+        let found = read(Grammar::TypeScript, source);
+        assert_eq!(found.unwrap_or_default(), entries(published), "{source}");
+    }
+}

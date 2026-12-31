@@ -198,6 +198,32 @@ def test_ambiguous_and_parameter_installs_degrade_to_references(tmp_path: Path) 
             )
 
 
+def test_an_install_nobody_knows_reaches_no_other_languages_method(
+    tmp_path: Path,
+) -> None:
+    # Nothing says what `server` holds under the key, so the call refers to
+    # every `ping` its own language family defines: a Python method of that
+    # name is none it can run.
+    use = (
+        "const { kCtrl } = require('./symbols.js')\n"
+        "function use (server) { return server[kCtrl].ping() }\n"
+    )
+    cap = _run(
+        tmp_path,
+        "unknown_install",
+        {
+            "symbols.js": SYMBOLS,
+            "ctrl.js": CTRL,
+            "main.js": use,
+            "net.py": "class Net:\n    def ping(self):\n        return 1\n",
+        },
+    )
+
+    assert {
+        (rel, target) for frm, rel, target in cap.rels if str(frm).endswith(".use")
+    } == {(str(cs.RelationshipType.REFERENCES), "p.ctrl.Ctrl.ping")}
+
+
 def test_prototype_evidence_is_per_member_and_excludes_plain_functions(
     tmp_path: Path,
 ) -> None:

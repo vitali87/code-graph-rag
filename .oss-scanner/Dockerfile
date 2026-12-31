@@ -4,7 +4,8 @@
 # offline, so everything the tests and the language frontends need is fetched
 # here. This mirrors the Linux unit-test job in .github/workflows/ci.yml:
 # Python 3.12, the locked extras and the dev group, and Go for the go/types
-# helper, plus a JDK for the javac frontend and ripgrep for the shell tool.
+# helper, plus a JDK for the javac frontend and ripgrep, which `cgr doctor`
+# looks for.
 # threat_model.md says how to run it.
 #
 # The `semantic` and `milvus` extras are left out: torch alone pulls several GB
@@ -54,7 +55,7 @@ RUN curl -fsSLO "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x
     && rm rustup-init \
     && cargo --version
 
-# The shell tool's allowlist includes `rg`, with its own flag guards.
+# `cgr doctor` reports a machine without `rg` as incomplete.
 RUN cargo install --locked ripgrep@14.1.1 && rg --version
 
 # The uv release the production Dockerfile pins, copied from the same image so
@@ -93,14 +94,20 @@ ENV UV_FROZEN=1 \
     VIRTUAL_ENV=/src/.venv \
     PATH=/src/.venv/bin:$PATH
 
-# The tests for the tools that guard the host (shell allowlist, path and
-# symlink confinement, the read-only Cypher guard, MCP HTTP auth and input
-# bounds) and the Rust extension, so the image is known to work. A failing
-# test must not abort the build; threat_model.md lists the rest of the suite.
+# The tests for what guards the host (path and symlink confinement, credential
+# files, git directories and config, the read-only Cypher guard, MCP HTTP auth
+# and input bounds) and the Rust extension, so the image is known to work. A
+# failing test must not abort the build; threat_model.md lists the rest of the
+# suite. pytest runs nothing at all when one of these files is missing, so
+# test_oss_scanner_paths.py checks that they exist.
 RUN pytest -q -p no:cacheprovider -n 4 -m "not integration" \
-        codebase_rag/tests/test_shell_command.py \
-        codebase_rag/tests/test_shell_confined_reads.py \
-        codebase_rag/tests/test_symlink_containment.py \
+        codebase_rag/tests/test_secure_files.py \
+        codebase_rag/tests/test_file_tool_containment.py \
+        codebase_rag/tests/test_symlink_policy.py \
+        codebase_rag/tests/test_sensitive_reads.py \
+        codebase_rag/tests/test_sensitive_writes.py \
+        codebase_rag/tests/test_git_internal_writes.py \
+        codebase_rag/tests/test_project_git.py \
         codebase_rag/tests/test_file_reader.py \
         codebase_rag/tests/test_file_writer.py \
         codebase_rag/tests/test_file_editor.py \

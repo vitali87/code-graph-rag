@@ -113,7 +113,7 @@ fn united(sets: Vec<Rc<NameSet>>) -> Option<Rc<NameSet>> {
 }
 
 /// `_js_ts_record_reassigned`: what the node itself writes.
-fn own_writes<'t>(node: Node<'t>, scopes: &FileScopes<'_, 't>) -> Vec<Name> {
+pub(super) fn own_writes<'t>(node: Node<'t>, scopes: &FileScopes<'_, 't>) -> Vec<Name> {
     match node.kind() {
         sx::ASSIGNMENT_EXPRESSION | sx::AUGMENTED_ASSIGNMENT_EXPRESSION => {
             scopes.field_pattern(node, sx::FIELD_LEFT)
@@ -140,7 +140,7 @@ fn declares_per_round<'t>(node: Node<'t>, scopes: &FileScopes<'_, 't>) -> bool {
 
 /// `_js_ts_extend_reassigned_shadow`: the names a node declares for what is
 /// under it.
-fn declared_by<'t>(node: Node<'t>, scopes: &FileScopes<'_, 't>) -> Vec<Name> {
+pub(super) fn declared_by<'t>(node: Node<'t>, scopes: &FileScopes<'_, 't>) -> Vec<Name> {
     match node.kind() {
         sx::STATEMENT_BLOCK => scopes.bound(node, true).iter().copied().collect(),
         sx::FOR_IN_STATEMENT if declares_per_round(node, scopes) => scopes.loop_names(node),

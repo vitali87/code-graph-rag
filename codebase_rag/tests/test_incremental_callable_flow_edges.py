@@ -412,6 +412,149 @@ def test_a_receiver_named_outside_a_name_field_brings_in_its_callers(
     assert edge in after, sorted(clean - after)
 
 
+# A JS/TS function can go by the name of what it is stored in, or by its
+# position alone. The graph holds it under that name, and the closure asks for
+# its callers, or for a factory's file, by it.
+_ES_LOG = "import { log } from './util';\n"
+_CJS_LOG = "const { log } = require('./util');\n"
+_TAKES = "{\n  log('running');\n  return fn();\n}"
+_STORED_RECEIVERS = {
+    "const-function": (
+        f"{_ES_LOG}export const run = function (fn) {_TAKES};\n",
+        "import { run } from './registry';\n",
+        "run(onStart)",
+        "run",
+    ),
+    "const-named-function": (
+        f"{_ES_LOG}export const run = function inner(fn) {_TAKES};\n",
+        "import { run } from './registry';\n",
+        "run(onStart)",
+        "run",
+    ),
+    "exported-named-function": (
+        f"{_CJS_LOG}exports.run = function inner(fn) {_TAKES};\n",
+        "const { run } = require('./registry');\n",
+        "run(onStart)",
+        "run",
+    ),
+    "class-field": (
+        f"{_ES_LOG}export class Registry {{\n  run = (fn) => {_TAKES};\n}}\n",
+        "import { Registry } from './registry';\n",
+        "new Registry().run(onStart)",
+        "Registry.run",
+    ),
+    "static-field": (
+        f"{_ES_LOG}export class Registry {{\n  static run = (fn) => {_TAKES};\n}}\n",
+        "import { Registry } from './registry';\n",
+        "Registry.run(onStart)",
+        "Registry.run",
+    ),
+    "default-arrow": (
+        f"{_ES_LOG}export default (fn) => {_TAKES};\n",
+        "import run from './registry';\n",
+        "run(onStart)",
+        "anonymous_1_15",
+    ),
+}
+
+
+@pytest.mark.parametrize("stored", _STORED_RECEIVERS)
+@pytest.mark.parametrize("extension", [cs.EXT_JS, cs.EXT_TS])
+def test_a_receiver_named_by_what_stores_it_brings_in_its_callers(
+    temp_repo: Path, stored: str, extension: str
+) -> None:
+    registry, bring_in, call, name = _STORED_RECEIVERS[stored]
+    root = temp_repo / "proj"
+    _write(
+        root,
+        {
+            f"util{extension}": "export function log(msg) {\n  console.log(msg);\n}\n",
+            f"registry{extension}": registry,
+            f"plugins{extension}": (
+                f"{bring_in}function onStart() {{\n  return 1;\n}}\n"
+                f"export function main() {{\n  return {call};\n}}\n"
+            ),
+        },
+    )
+    store = _StatefulIngestor()
+    _index(store, root, force=True, language=cs.SupportedLanguage.JS)
+    clean = _edges(store)
+    edge = (f"proj.registry.{name}", "CALLS", "proj.plugins.onStart")
+    assert edge in clean, "fixture must produce the callable-argument edge"
+
+    _rewrite(
+        root / f"util{extension}",
+        root,
+        "export function log(msg, level) {\n  console.log(msg);\n}\n",
+    )
+    _index(store, root, force=False, language=cs.SupportedLanguage.JS)
+    after = _edges(store)
+
+    assert after == clean, (sorted(clean - after), sorted(after - clean))
+
+
+_SHOWS = "{\n  return show;\n}"
+_STORED_FACTORIES = {
+    "const-function": (
+        f"export const make = function () {_SHOWS};\n",
+        "import { make } from './factory';\n",
+        "make()",
+    ),
+    "exported-arrow": (
+        f"exports.make = () => {_SHOWS};\n",
+        "const { make } = require('./factory');\n",
+        "make()",
+    ),
+    "exported-function": (
+        f"module.exports.make = function () {_SHOWS};\n",
+        "const factory = require('./factory');\n",
+        "factory.make()",
+    ),
+    "object-key": (
+        f"export const factory = {{\n  make: () => {_SHOWS},\n}};\n",
+        "import { factory } from './factory';\n",
+        "factory.make()",
+    ),
+    "static-field": (
+        f"export class Factory {{\n  static make = () => {_SHOWS};\n}}\n",
+        "import { Factory } from './factory';\n",
+        "Factory.make()",
+    ),
+}
+
+
+@pytest.mark.parametrize("stored", _STORED_FACTORIES)
+@pytest.mark.parametrize("extension", [cs.EXT_JS, cs.EXT_TS])
+def test_a_caller_parsed_again_keeps_what_a_stored_factory_returns(
+    temp_repo: Path, stored: str, extension: str
+) -> None:
+    # What the factory returns is known from the walk of its file alone, so an
+    # updater that has not walked it reads it again with the caller.
+    factory, bring_in, made = _STORED_FACTORIES[stored]
+    root = temp_repo / "proj"
+    user = (
+        f"{bring_in}export function use() {{\n  const shown = {made};\n  shown();\n}}\n"
+    )
+    _write(
+        root,
+        {
+            f"factory{extension}": f"{factory}function show() {{}}\n",
+            f"user{extension}": user,
+        },
+    )
+    store = _StatefulIngestor()
+    _index(store, root, force=True, language=cs.SupportedLanguage.JS)
+    clean = _edges(store)
+    edge = ("proj.user.use", "CALLS", "proj.factory.show")
+    assert edge in clean, "fixture must produce the closure call's edge"
+
+    _append_comment(root / f"user{extension}", root)
+    _index(store, root, force=False, language=cs.SupportedLanguage.JS)
+    after = _edges(store)
+
+    assert after == clean, (sorted(clean - after), sorted(after - clean))
+
+
 # A passer the callable flow brings in can hold a class whose member another
 # file defines out of line: re-parsing plugins.h deletes its subtree, and only
 # plugins.cpp re-creates Plugin::id where a clean index puts it (issue #3271).

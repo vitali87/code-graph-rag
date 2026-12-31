@@ -77,7 +77,7 @@ from .dart.factory_results import factory_bindings as dart_factory_bindings
 from .dart.loop_elements import loop_bindings as dart_loop_bindings
 from .definition_docstring import extract_definition_docstring
 from .dispatch_registry import DispatchRegistryProcessor
-from .engine_io_view import find_caller
+from .engine_io_view import EngineCaller, find_caller
 from .field_nodes import declared_fields
 from .flow_access import FlowProcessor, PriorResourceFlow
 from .import_processor import ImportProcessor, js_declared_value
@@ -1446,16 +1446,22 @@ def _scope_qn_candidates(scope_qn: str) -> list[str]:
     return [scope_qn, natural]
 
 
-def _scoped_candidates(scope_qn: str, names: Iterable[str]) -> set[str]:
+def _scoped_candidates(
+    scope_qn: str, names: Iterable[str], module_member: str | None = None
+) -> list[str]:
     # Every reference path that names a member of the caller's scope must try
     # the variant-stripped scope too; building the candidates in one place
     # keeps a new path from repeating the object-literal gap, where only the
-    # inline-argument path tried it.
-    return {
+    # inline-argument path tried it. In order and once each, `module_member`
+    # last, so that every run writes the edges in the same order.
+    scoped = [
         f"{scope}{cs.SEPARATOR_DOT}{name}"
         for scope in _scope_qn_candidates(scope_qn)
         for name in names
-    }
+    ]
+    if module_member is not None:
+        scoped.append(module_member)
+    return list(dict.fromkeys(scoped))
 
 
 def _names_a_callable(node: Node) -> bool:
@@ -3852,6 +3858,15 @@ class CallProcessor:
         ):
             # JS defaults run when invoked, not when declared (#2688).
             parts.append(parameters)
+            if func_node.has_error:
+                # Broken code can parse with a call between the two, which
+                # the function owns (`_func_body_span`).
+                parts.extend(
+                    child
+                    for child in func_node.children
+                    if child.type == cs.TS_ERROR
+                    and child.start_byte >= parameters.end_byte
+                )
         parts.append(body)
         return parts
 
@@ -4398,28 +4413,29 @@ class CallProcessor:
         file_path: Path,
         root_node: Node,
         module_qn: str,
-        callers: Sequence[GoCaller],
+        language: cs.SupportedLanguage,
+        callers: Sequence[EngineCaller],
     ) -> int:
-        """The I/O group's walks over a Go file whose calls the Rust engine
+        """The I/O group's walks over a file whose calls the Rust engine
         walked (engine_io_view.py): each caller it listed, found in this
         tree by its span, walked as `_ingest_function_calls` walks one, with
-        the engine's local types and parameter slots, and the callee of each
-        call answered from the engine's table for it. A caller whose walk
-        fails costs its own edges, as in the call pass (#3173). Its calls
-        resolve among Go's own definitions, as Go's call pass resolves them
-        (issue #3954). Returns how many callers the tree holds no node for:
-        a tree of other bytes than the engine read, whose edges are missing."""
+        what the engine says of it, the callee of each call among that. A
+        caller whose walk fails costs its own edges, as in the call pass
+        (#3173). Its calls resolve among its language family's own
+        definitions, as the call pass resolves them (issue #3954). Returns
+        how many callers the tree holds no node for: a tree of other bytes
+        than the engine read, whose edges are missing."""
         self._call_file = file_path
         missed = 0
         try:
-            with self._resolver.function_registry.in_language(cs.SupportedLanguage.GO):
+            with self._resolver.function_registry.in_language(language):
                 for caller in callers:
                     node = find_caller(root_node, caller)
                     if node is None:
                         missed += 1
                         continue
                     try:
-                        self._walk_engine_caller(node, caller, module_qn)
+                        self._walk_engine_caller(node, caller, module_qn, language)
                     except Exception as e:
                         self._record_caller_failure(
                             ls.CALLER_CALLS_FAILED, caller.qualified_name, e
@@ -4429,9 +4445,12 @@ class CallProcessor:
         return missed
 
     def _walk_engine_caller(
-        self, caller_node: Node, caller: GoCaller, module_qn: str
+        self,
+        caller_node: Node,
+        caller: EngineCaller,
+        module_qn: str,
+        language: cs.SupportedLanguage,
     ) -> None:
-        language = cs.SupportedLanguage.GO
         caller_spec = (
             cs.NodeLabel(caller.label),
             cs.KEY_QUALIFIED_NAME,
@@ -4447,7 +4466,11 @@ class CallProcessor:
         self._rpc_exposure.process_caller(
             caller_node, module_qn, language, caller_spec, has_own_pass
         )
-        self._resolver.go_engine_callees = caller.callees
+        go = caller if isinstance(caller, GoCaller) else None
+        if isinstance(caller, GoCaller):
+            self._resolver.go_engine_callees = caller.callees
+        else:
+            self._resolver.js_ts_engine_callees = caller.callees
         try:
             self._flow_processor.process_flow_for_caller(
                 caller_node,
@@ -4455,13 +4478,14 @@ class CallProcessor:
                 caller.qualified_name,
                 module_qn,
                 language,
-                caller.class_context,
-                dict(caller.local_types),
+                None if go is None else go.class_context,
+                None if go is None else dict(go.local_types),
                 has_own_pass=has_own_pass,
-                parameter_slots=caller.parameter_slots,
+                parameter_slots=None if go is None else go.parameter_slots,
             )
         finally:
             self._resolver.go_engine_callees = {}
+            self._resolver.js_ts_engine_callees = None
 
     def _process_lean_calls(self, root_node: Node, module_qn: str) -> None:
         """CALLS from each Lean declaration, or from the file for what is
@@ -7706,7 +7730,11 @@ class CallProcessor:
         if language == cs.SupportedLanguage.PYTHON:
             ordered_params = python_parameter_names(caller_node)
         elif language in _JS_TS_LANGUAGES:
-            ordered_params = js_ts_parameter_names(caller_node)
+            # A field's initializer is walked in its constructor's name and
+            # has no parameters: recorded, it would leave the constructor
+            # with none to follow a callback into.
+            if caller_node.type not in _JS_TS_FIELD_NODE_TYPES:
+                ordered_params = js_ts_parameter_names(caller_node)
         elif language in _C_FAMILY_LANGUAGES:
             ordered_params = cpp_parameter_names(caller_node)
         if ordered_params is not None:
@@ -11467,7 +11495,7 @@ class CallProcessor:
             callee_info = None
         elif callee_info is None:
             callee_info = self._resolver.resolve_java_method_call(
-                call_node, ctx.module_qn, call_var_types, ctx.caller_qn
+                call_node, ctx.module_qn, call_var_types
             )
             if callee_info is not None:
                 self._link_java_overload_ties(
@@ -15160,9 +15188,11 @@ class CallProcessor:
         own = safe_decode_text(name_node) if name_node is not None else None
         if own:
             names.append(own)
-        candidates = _scoped_candidates(caller_spec[2], names)
-        if own:
-            candidates.add(f"{module_qn}{cs.SEPARATOR_DOT}{own}")
+        candidates = _scoped_candidates(
+            caller_spec[2],
+            names,
+            f"{module_qn}{cs.SEPARATOR_DOT}{own}" if own else None,
+        )
         self._reference_registered(
             caller_spec, candidates, ensure_rel, cs.RelationshipType.REFERENCES
         )
@@ -15212,9 +15242,11 @@ class CallProcessor:
         name = safe_decode_text(name_node) if name_node is not None else None
         if name:
             names.append(name)
-        candidates = _scoped_candidates(caller_spec[2], names)
-        if name:
-            candidates.add(f"{module_qn}{cs.SEPARATOR_DOT}{name}")
+        candidates = _scoped_candidates(
+            caller_spec[2],
+            names,
+            f"{module_qn}{cs.SEPARATOR_DOT}{name}" if name else None,
+        )
         self._reference_registered(
             caller_spec, candidates, ensure_rel, cs.RelationshipType.REFERENCES
         )
@@ -20871,8 +20903,9 @@ class CallProcessor:
         # never resolvable by NAME, so the generic path (whose trie fallback
         # guesses one same-named method) is suppressed. With typed
         # installations the index provides the targets; without any, the
-        # site degrades to REFERENCES over EVERY method of that name, so
-        # liveness survives while no wrong-class CALLS is fabricated.
+        # site degrades to REFERENCES over EVERY method of that name in the
+        # caller's own language family, so liveness survives while no
+        # wrong-class CALLS is fabricated.
         registry = self._resolver.function_registry
         classes = self.js_symbol_member_types.get(sym_qn)
         if classes:
@@ -20889,7 +20922,9 @@ class CallProcessor:
         fan: list[tuple[str, str]] = [
             (registry[qn], qn)
             for qn in sorted(name_matches)
-            if qn in registry and registry[qn] in (NodeType.FUNCTION, NodeType.METHOD)
+            if qn in registry
+            and registry[qn] in (NodeType.FUNCTION, NodeType.METHOD)
+            and registry.is_nameable(qn)
         ]
         return fan, False
 

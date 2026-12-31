@@ -181,7 +181,7 @@ pub(super) fn string_content(node: Option<Node<'_>>, source: &[u8]) -> Option<St
 }
 
 /// `_pattern_identifiers`: the identifiers a binding pattern binds.
-fn pattern_identifiers(pattern: Option<Node<'_>>) -> Vec<Node<'_>> {
+pub fn pattern_identifiers(pattern: Option<Node<'_>>) -> Vec<Node<'_>> {
     let mut found = Vec::new();
     let mut pending: Vec<Node<'_>> = pattern.into_iter().collect();
     while let Some(node) = pending.pop() {

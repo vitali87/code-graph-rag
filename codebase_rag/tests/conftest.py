@@ -607,8 +607,8 @@ def engine_lists_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """A build whose engine lists no language (`Engine.languages()` empty),
     as every build was before phase 3's step 10 listed Go: for a test of
     what cgr does with a language the Rust engine cannot index, as every
-    language but Go still is. Go itself runs on the engine under it too: it
-    has no Python code to run on."""
+    language but Go and the JavaScript family still is. Go itself runs on the
+    engine under it too: it has no Python code to run on."""
     from codebase_rag import engine_frame
 
     monkeypatch.setattr(engine_frame, "engine_languages", frozenset)

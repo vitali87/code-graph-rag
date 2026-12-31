@@ -359,6 +359,9 @@ EDIT_LOCK_FILENAME = ".cgr-edit-lock"
 # Held by the one writer syncing the checkout (issue #2441), in the
 # checkout's state directory under CGR_HOME like the edit lock (issue #2427).
 SYNC_LOCK_FILENAME = ".cgr-sync-lock"
+# New objects between two runs of Python's garbage collector during an index.
+# Fewer make it slower; more keep more garbage in memory at once.
+GC_NEW_OBJECTS = 10_000
 # How often a scoped reingest re-checks a lock a running sync holds.
 SYNC_LOCK_POLL_SECONDS = 0.2
 # How long, and how often, a sync that is refused rather than queued retries

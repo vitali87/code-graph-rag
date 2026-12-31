@@ -6,7 +6,9 @@ invalid, and resolved to the engine each language runs on. The engine crate
 lists the languages it indexes (`Engine.languages()`): Go
 (docs/reports/PHASE3_GO.md), which Python no longer indexes
 (`RUST_ONLY_LANGUAGES`): a value asking for Go on Python is warned about and
-runs it on Rust. Every other default is still Python.
+runs it on Rust; and JavaScript, TypeScript and TSX
+(docs/reports/PHASE4_JSTS.md), which run there when asked for. Every default
+but Go's is still Python.
 
 A preview (`PREVIEW`, docs/reports/PHASE3_GO.md, section 10) runs a language
 on the Rust engine while its port is under way, before the build lists it:

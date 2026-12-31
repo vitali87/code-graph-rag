@@ -19,6 +19,9 @@
 //! A Symbol constant is a module-level binding or key whose value is
 //! `Symbol(...)` or `Symbol.for(...)` (`_collect_symbol_declarator`,
 //! `_collect_symbol_pair` in `call_processor.py`), outside every function.
+//! A value given to a bare name's key (`{ [kX]: value }`, `o[kX] = value`)
+//! may be installed under one, wherever it stands: the names of a file's
+//! keys tell the call pass which files to read for them.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -271,9 +274,46 @@ fn mints_symbol(value: Option<Node<'_>>, source: &[u8]) -> bool {
     }
 }
 
+/// The key of an object literal's pair or of a class's field.
+fn key_of(node: Node<'_>) -> Option<Node<'_>> {
+    [sx::FIELD_KEY, sx::FIELD_NAME, sx::FIELD_PROPERTY]
+        .iter()
+        .find_map(|field| node.child_by_field_name(field))
+}
+
+/// The bare name a value is installed under and the value: `[key]: value`
+/// (`_collect_computed_symbol_pair`) or `held[key] = value`
+/// (`_collect_symbol_subscript_assignment`).
+pub fn symbol_installation(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    let (key, value) = if kind_in(node, &KEYED) {
+        let key = key_of(node).filter(|key| key.kind() == sx::COMPUTED_PROPERTY_NAME)?;
+        let name = named_children(key)
+            .into_iter()
+            .find(|child| child.kind() != sx::COMMENT);
+        (name, node.child_by_field_name(sx::FIELD_VALUE))
+    } else if node.kind() == sx::ASSIGNMENT_EXPRESSION {
+        let held = node
+            .child_by_field_name(sx::FIELD_LEFT)
+            .filter(|left| left.kind() == sx::SUBSCRIPT_EXPRESSION)?;
+        let key = held.child_by_field_name(sx::FIELD_INDEX);
+        (key, node.child_by_field_name(sx::FIELD_RIGHT))
+    } else {
+        return None;
+    };
+    key.filter(|key| key.kind() == sx::IDENTIFIER).zip(value)
+}
+
+/// What a file says of Symbols: the names of the constants it mints, and
+/// those of the keys it installs values under, sorted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Symbols {
+    pub minted: Vec<String>,
+    pub installed: Vec<String>,
+}
+
 /// The Symbol constant a declarator or a keyed value outside every
 /// function mints, if any.
-fn symbol_constant(node: Node<'_>, source: &[u8]) -> Option<String> {
+fn minted_symbol(node: Node<'_>, source: &[u8]) -> Option<String> {
     if node.kind() == sx::VARIABLE_DECLARATOR {
         let target = node
             .child_by_field_name(sx::FIELD_NAME)
@@ -286,11 +326,7 @@ fn symbol_constant(node: Node<'_>, source: &[u8]) -> Option<String> {
     if !kind_in(node, &KEYED) {
         return None;
     }
-    let key = node
-        .child_by_field_name(sx::FIELD_KEY)
-        .or_else(|| node.child_by_field_name(sx::FIELD_NAME))
-        .or_else(|| node.child_by_field_name(sx::FIELD_PROPERTY))
-        .filter(|key| key.kind() == sx::PROPERTY_IDENTIFIER)?;
+    let key = key_of(node).filter(|key| key.kind() == sx::PROPERTY_IDENTIFIER)?;
     let value = node.child_by_field_name(sx::FIELD_VALUE)?;
     if !mints_symbol(Some(value), source) {
         return None;
@@ -299,15 +335,16 @@ fn symbol_constant(node: Node<'_>, source: &[u8]) -> Option<String> {
 }
 
 /// A file's export statements in the order the imports query captures
-/// them, and the names of the Symbol constants it mints, sorted.
+/// them, and what it says of Symbols.
 ///
 /// Each node is held with whether a function is around it
 /// (`_js_inside_callable`), passed down the walk: asking each mint's
 /// ancestors instead costs a descent from the root per step, which a file
 /// minting many Symbols deep in nested blocks paid in the cube of its depth.
-pub fn read(root: Node<'_>, source: &[u8]) -> (Vec<ExportStatement>, Vec<String>) {
+pub fn read(root: Node<'_>, source: &[u8]) -> (Vec<ExportStatement>, Symbols) {
     let mut statements = Vec::new();
-    let mut symbols = BTreeSet::new();
+    let mut minted = BTreeSet::new();
+    let mut installed = BTreeSet::new();
     let mut pending = vec![(root, false)];
     while let Some((node, in_function)) = pending.pop() {
         if node.is_named() {
@@ -315,15 +352,21 @@ pub fn read(root: Node<'_>, source: &[u8]) -> (Vec<ExportStatement>, Vec<String>
                 statements.push(export_statement(node, source));
             }
             if !in_function {
-                symbols.extend(symbol_constant(node, source));
+                minted.extend(minted_symbol(node, source));
             }
+            let key = symbol_installation(node).map(|(key, _)| key);
+            installed.extend(named(key, source));
         }
         let below = in_function || kind_in(node, &FUNCTIONS);
         let mut found = children(node);
         found.reverse();
         pending.extend(found.into_iter().map(|child| (child, below)));
     }
-    (statements, symbols.into_iter().collect())
+    let symbols = Symbols {
+        minted: minted.into_iter().collect(),
+        installed: installed.into_iter().collect(),
+    };
+    (statements, symbols)
 }
 
 /// What `module.exports` publishes under one name: the module binding it

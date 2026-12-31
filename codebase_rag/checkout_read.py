@@ -29,8 +29,11 @@ from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import BinaryIO, Literal
 
-CheckoutRejectReason = Literal["symlink", "escape", "non_regular", "too_large"]
+CheckoutRejectReason = Literal[
+    "symlink", "escape", "non_regular", "too_large", "unsupported_platform"
+]
 
+_OS_OPEN = os.open
 _MAX_SYMLINK_HOPS = 40
 
 # Linux openat2(2) constants (universal syscall number 437 across Linux arches).
@@ -136,6 +139,30 @@ def _strip_prefix_parts(
     return None
 
 
+def _match_root_alias_parts(candidate: Path, real_root: Path) -> tuple[str, ...] | None:
+    """Strip an aliased ancestor prefix of ``candidate`` that resolves to ``real_root``.
+
+    Handles OS-level path aliases above the checkout root (such as macOS
+    ``/var`` -> ``/private/var`` or Windows 8.3 short paths) by scanning
+    prefixes shallowest-to-deepest and stopping at the first ancestor whose
+    ``os.path.realpath`` matches ``real_root``. Components below the root are
+    returned verbatim without resolving links.
+    """
+    parts = candidate.parts
+    if not parts:
+        return None
+    target_key = os.path.normcase(os.path.normpath(str(real_root)))
+    for end in range(1, len(parts) + 1):
+        ancestor = Path(*parts[:end])
+        try:
+            resolved = os.path.realpath(ancestor)
+        except OSError:
+            continue
+        if os.path.normcase(os.path.normpath(resolved)) == target_key:
+            return parts[end:]
+    return None
+
+
 def _relative_parts(root: Path, real_root: Path, path: Path | str) -> tuple[str, ...]:
     raw_str = os.fspath(path)
     if "\x00" in raw_str:
@@ -167,8 +194,8 @@ def _relative_parts(root: Path, real_root: Path, path: Path | str) -> tuple[str,
     if parts is not None:
         return parts
     # On POSIX/Windows, an absolute path inside the checkout may spell a parent
-    # above `root` through an alias (e.g. `/var` vs `/private/var`), while the
-    # components below `root` must NOT be resolved beforehand.
+    # above `root` through an alias (e.g. `/var` vs `/private/var`, or Windows
+    # 8.3 short paths), while components below `root` must NOT be resolved.
     if sys.platform == "win32":
         norm_cand = PureWindowsPath(os.path.normpath(raw_str))
         for prefix in (root, abs_root, real_root):
@@ -178,6 +205,9 @@ def _relative_parts(root: Path, real_root: Path, path: Path | str) -> tuple[str,
                 for a, b in zip(norm_cand.parts, norm_pref.parts, strict=False)
             ):
                 return norm_cand.parts[len(norm_pref.parts) :]
+    alias_parts = _match_root_alias_parts(candidate, real_root)
+    if alias_parts is not None:
+        return alias_parts
     raise CheckoutPathRejected(
         errno.EXDEV, "path is outside checkout root", raw_str, reason="escape"
     )
@@ -203,6 +233,8 @@ def _expand_symlink_target(
         return False, tuple(p for p in rel if p not in ("", "/"))
     target_path = Path(target)
     parts = _strip_prefix_parts(target_path, (real_root, root, abs_root))
+    if parts is None:
+        parts = _match_root_alias_parts(target_path, real_root)
     if parts is None:
         raise CheckoutPathRejected(
             errno.EXDEV,
@@ -319,11 +351,20 @@ def _open_posix_checkout_fd(
     allow_in_root_symlinks: bool,
     max_bytes: int | None,
 ) -> tuple[int, os.stat_result]:
-    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
-    step_dir_flags = dir_flags | os.O_NOFOLLOW
+    o_directory = getattr(os, "O_DIRECTORY", None)
+    o_nofollow = getattr(os, "O_NOFOLLOW", None)
+    if o_directory is None or o_nofollow is None:
+        raise CheckoutPathRejected(
+            getattr(errno, "ENOTSUP", errno.ENOSYS),
+            "platform lacks O_DIRECTORY/O_NOFOLLOW confinement primitives",
+            path_for_error,
+            reason="unsupported_platform",
+        )
+    dir_flags = os.O_RDONLY | o_directory | getattr(os, "O_CLOEXEC", 0)
+    step_dir_flags = dir_flags | o_nofollow
     leaf_flags = (
         os.O_RDONLY
-        | os.O_NOFOLLOW
+        | o_nofollow
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
     )
@@ -332,7 +373,7 @@ def _open_posix_checkout_fd(
         symlink_errnos.add(errno.EMLINK)
 
     abs_root = Path(os.path.abspath(root))
-    root_fd = os.open(real_root, dir_flags)
+    root_fd = _OS_OPEN(real_root, dir_flags)
     dir_fds: list[int] = [root_fd]
     try:
         fast = _try_linux_openat2(
@@ -370,7 +411,7 @@ def _open_posix_checkout_fd(
 
             if not is_last:
                 try:
-                    child = os.open(comp, step_dir_flags, dir_fd=cur_fd)
+                    child = _OS_OPEN(comp, step_dir_flags, dir_fd=cur_fd)
                 except OSError as exc:
                     if exc.errno not in symlink_errnos and exc.errno != errno.ENOTDIR:
                         raise
@@ -405,7 +446,7 @@ def _open_posix_checkout_fd(
                 continue
 
             try:
-                leaf_fd = os.open(comp, leaf_flags, dir_fd=cur_fd)
+                leaf_fd = _OS_OPEN(comp, leaf_flags, dir_fd=cur_fd)
             except OSError as exc:
                 if exc.errno not in symlink_errnos:
                     if exc.errno == errno.EISDIR:

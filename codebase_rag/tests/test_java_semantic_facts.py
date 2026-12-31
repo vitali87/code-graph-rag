@@ -80,13 +80,9 @@ def test_the_heuristics_alone_pick_the_wrong_overload(
     assert any(t.endswith("Widget.handle(Object)") for t in targets)
 
 
-# An on-demand static import makes the call UNQUALIFIED without naming it, so
-# the heuristic cannot tell that the JDK class declares `valueOf` and its
-# module-wide name scan finds the same-named local static; javac knows it
-# resolved to the JDK.
+# Neither import's class is in the repo, and the file's other class is not
+# around the call: both stay external without the compiler (#2544, #4368).
 _JDK_IMPORT_ON_DEMAND = "import static java.lang.String.*;"
-# A single-static-import names the member, which the heuristic reads too
-# (issue #2544): it stays external without the compiler.
 _JDK_IMPORT_SINGLE = "import static java.lang.String.valueOf;"
 
 
@@ -102,12 +98,22 @@ def _jdk_caller(static_import: str) -> str:
     )
 
 
-def _write_jdk_repo(repo: Path, static_import: str = _JDK_IMPORT_ON_DEMAND) -> None:
+# `size()` is ArrayList's, but the heuristic reads only the source: it finds
+# the outer class's. javac knows the call resolved to the JDK.
+_LIBRARY_CALLER = (
+    "package com.app;\n\n"
+    "import java.util.ArrayList;\n\n"
+    "public class JdkCaller {\n"
+    "    int size() {\n        return -1;\n    }\n\n"
+    "    static class Names extends ArrayList<String> {\n"
+    "        boolean none() {\n            return size() == 0;\n        }\n    }\n}\n"
+)
+
+
+def _write_jdk_repo(repo: Path, source: str) -> None:
     package = repo / "src/main/java/com/app"
     package.mkdir(parents=True)
-    (package / "JdkCaller.java").write_text(
-        _jdk_caller(static_import), encoding="utf-8"
-    )
+    (package / "JdkCaller.java").write_text(source, encoding="utf-8")
 
 
 @pytest.mark.skipif(
@@ -117,29 +123,30 @@ def test_a_proven_external_call_fabricates_no_first_party_edge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = tmp_path / "proj"
-    _write_jdk_repo(repo)
+    _write_jdk_repo(repo, _LIBRARY_CALLER)
     monkeypatch.setattr(settings, "JAVA_FRONTEND", cs.JavaFrontend.JAVAC)
     targets = _call_targets(repo)
-    assert not any(t.endswith("Decoy.valueOf(int)") for t in targets)
+    assert not any(t.endswith("JdkCaller.size()") for t in targets)
 
 
 def test_the_heuristics_alone_fabricate_the_jdk_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The discriminator for the external proof: `String.valueOf` leaves the
-    # repo, but a same-named local static is indistinguishable to a name scan.
+    # The discriminator for the external proof: the inherited `ArrayList.size`
+    # leaves the repo, but what a library class declares is not in the source.
     repo = tmp_path / "proj"
-    _write_jdk_repo(repo)
+    _write_jdk_repo(repo, _LIBRARY_CALLER)
     monkeypatch.setattr(settings, "JAVA_FRONTEND", cs.JavaFrontend.HEURISTIC)
     targets = _call_targets(repo)
-    assert any(t.endswith("Decoy.valueOf(int)") for t in targets)
+    assert any(t.endswith("JdkCaller.size()") for t in targets)
 
 
+@pytest.mark.parametrize("static_import", [_JDK_IMPORT_SINGLE, _JDK_IMPORT_ON_DEMAND])
 def test_the_heuristics_keep_a_single_static_import_external(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, static_import: str
 ) -> None:
     repo = tmp_path / "proj"
-    _write_jdk_repo(repo, _JDK_IMPORT_SINGLE)
+    _write_jdk_repo(repo, _jdk_caller(static_import))
     monkeypatch.setattr(settings, "JAVA_FRONTEND", cs.JavaFrontend.HEURISTIC)
     targets = _call_targets(repo)
     assert not any(t.endswith("Decoy.valueOf(int)") for t in targets)

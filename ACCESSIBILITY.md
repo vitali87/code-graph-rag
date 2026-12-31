@@ -4,7 +4,7 @@ We want Code Graph RAG to work for people who use a screen reader, a screen magn
 
 ## What this covers
 
-- The `cgr` command line, including the interactive session that `cgr start` opens.
+- The `cgr` command line.
 - The MCP server that `cgr mcp-server` runs.
 - The documentation site at [docs.code-graph-rag.com](https://docs.code-graph-rag.com) and the Markdown files in this repository.
 
@@ -25,12 +25,10 @@ WCAG was written for web content and does not map cleanly onto a terminal. For `
 ### In the terminal
 
 - `NO_COLOR=1` turns colour off. Output written to a file or a pipe has no colour or escape sequences, and cgr does not hard-wrap plain messages there, so each message stays on one line.
-- `TERM=dumb` also turns off animation. The interactive session then draws no spinner or status bar, and its input prompt falls back to plain line editing with the same key bindings.
+- `TERM=dumb` also turns off animation.
 - `cgr doctor` marks each check with ✓ or ✗ as well as colouring it. When the terminal's encoding cannot show those characters it prints `PASS` or `FAIL` instead.
 - `cgr --quiet <command>` hides progress output, banners and informational logs.
-- `cgr start --ask-agent "<question>"` asks one question, writes the answer to standard output and exits, so you can get an answer without the interactive session.
-- `cgr dead-code --format json`, `cgr duplicates --format json` and `cgr start --ask-agent "<question>" --output-format json` print JSON in place of a table.
-- The interactive session needs only the keyboard. Shift+Tab switches the permission mode and Ctrl+C ends the session.
+- `cgr dead-code --format json` and `cgr duplicates --format json` print JSON in place of a table.
 
 ### Through the MCP server
 
@@ -49,7 +47,7 @@ The MCP server has no interface of its own. Its tools return text and structured
 
 ## Known limitations
 
-**The interactive session redraws its status line.** While the agent works, `cgr start` shows a spinner and a status bar and redraws them several times a second. A screen reader may announce every redraw, or none of them. Set `TERM=dumb` to stop the redraws, or use `cgr start --ask-agent "<question>"` for single questions.
+**Indexing redraws a progress line.** While `cgr start --update-graph` indexes a repository in a terminal, it shows a spinner and a file count and redraws them several times a second. A screen reader may announce every redraw, or none of them. Set `TERM=dumb` to stop the redraws; `--quiet` does not hide this line.
 
 **Tables and panels use box-drawing characters.** Some screen readers read these out one character at a time. Where a command offers JSON output, listed above, use that. Other commands, `cgr doctor` among them, only print tables and panels for now.
 

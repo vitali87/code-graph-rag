@@ -14,7 +14,8 @@
 //! - **A bare specifier** is read by the config that governs the importer's
 //!   folder, the nearest one above it and no other
 //!   (`_js_governing_config`): as one of its `paths` aliases, the longest
-//!   prefix first, then under its `baseUrl` (`_js_rule_paths`), the first
+//!   prefix first, then under its `baseUrl`, then, for a Svelte component's
+//!   `$lib/`, in the source folder's `lib` (`_js_rule_paths`), the first
 //!   of these on disk winning; then as a
 //!   workspace package, its `exports` read with the importer's
 //!   `customConditions` (`workspace`); else it is external, its name its
@@ -30,7 +31,12 @@
 //! the md5 of its bytes (`files`), and the project index hand-off's
 //! `js_package` and `js_tsconfig` lines are written from them
 //! (`index_lines`).
+//!
+//! What the TypeScript compiler resolved, when the run asked it, stands
+//! before all of these (`Answered`, as `TsBindings.imported_module` hands
+//! it): only whether a relative specifier names a file is still the disk's.
 
+pub mod chains;
 pub mod files;
 pub mod jsonc;
 pub mod paths;
@@ -73,6 +79,12 @@ pub const COMPONENT_EXTENSIONS: [&str; 3] = [".vue", ".svelte", ".astro"];
 pub const EXTERNAL_SCHEMES: [&str; 9] = [
     "blob", "bun", "data", "file", "http", "https", "jsr", "node", "npm",
 ];
+/// `cs.EXT_SVELTE`, `cs.SVELTE_LIB_PREFIX` and `cs.SVELTE_LIB_DIRECTORY`:
+/// what an import of a Svelte project's library folder starts with, and that
+/// folder's name in its source folder.
+pub const EXT_SVELTE: &str = ".svelte";
+pub const SVELTE_LIB_PREFIX: &str = "$lib/";
+pub const SVELTE_LIB_DIRECTORY: &str = "lib/";
 /// `cs.JS_INDEX_STEM`: a folder's entry file.
 pub const INDEX_STEM: &str = "index";
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
@@ -92,14 +104,10 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
             "VITE_CONFIG_FILENAMES",
             vite::VITE_CONFIG_FILENAMES.to_vec(),
         ),
-        ("VITE_DEFINE_CONFIG", vec![vite::VITE_DEFINE_CONFIG]),
-        ("VITE_RESOLVE", vec![vite::VITE_RESOLVE]),
-        ("VITE_ALIAS", vec![vite::VITE_ALIAS]),
-        ("JS_FILE_URL_TO_PATH", vec![vite::JS_FILE_URL_TO_PATH]),
-        ("JS_URL_CONSTRUCTOR", vec![vite::JS_URL_CONSTRUCTOR]),
-        ("JS_IMPORT_META_URL", vec![vite::JS_IMPORT_META_URL]),
-        ("JS_PATH_RESOLVE", vite::JS_PATH_RESOLVE.to_vec()),
         ("JS_EXTERNAL_IMPORT_SCHEMES", EXTERNAL_SCHEMES.to_vec()),
+        ("EXT_SVELTE", vec![EXT_SVELTE]),
+        ("SVELTE_LIB_PREFIX", vec![SVELTE_LIB_PREFIX]),
+        ("SVELTE_LIB_DIRECTORY", vec![SVELTE_LIB_DIRECTORY]),
         ("JS_INDEX_STEM", vec![INDEX_STEM]),
         ("IMPORT_TARGET_UNREACHABLE", vec![own_language::UNREACHABLE]),
         (
@@ -115,10 +123,6 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("TS_PATHS_KEY", vec![tsconfig::TS_PATHS_KEY]),
         ("TS_BASE_URL_KEY", vec![tsconfig::TS_BASE_URL_KEY]),
         ("TS_EXTENDS_KEY", vec![tsconfig::TS_EXTENDS_KEY]),
-        (
-            "TS_CUSTOM_CONDITIONS_KEY",
-            vec![tsconfig::TS_CUSTOM_CONDITIONS_KEY],
-        ),
         ("TSCONFIG_EXTENSION", vec![tsconfig::TSCONFIG_EXTENSION]),
         (
             "DEP_FILE_PACKAGE_JSON",
@@ -146,23 +150,17 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
             workspace::JS_BUILD_OUTPUT_DIRS.to_vec(),
         ),
         ("JS_SOURCE_DIR", vec![workspace::JS_SOURCE_DIR]),
-        (
-            "JS_PACKAGE_TSCONFIG_KEY",
-            vec![workspace::JS_PACKAGE_TSCONFIG_KEY],
-        ),
-        (
-            "TSCONFIG_EXTENDS_CONDITIONS",
-            workspace::TSCONFIG_EXTENDS_CONDITIONS.to_vec(),
-        ),
     ]
 }
 
-/// What a specifier resolves to, and whether, written with an extension,
-/// it names a folder that holds only an `index` (`_js_missing_file_modules`).
+/// What a specifier resolves to, and, for a relative one written with an
+/// extension, whether it names a folder that holds only an `index`: the
+/// module is then marked missing, and its mark else cleared
+/// (`_js_missing_file_modules`). None for any other, which does neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub target: Target,
-    pub missing: bool,
+    pub missing: Option<bool>,
 }
 
 /// The project's module resolution, its rules read from under the root.
@@ -217,16 +215,33 @@ impl Resolver {
     /// the root), names; `require` for a `require`, whose `exports` side is
     /// CommonJS's.
     pub fn resolve(&self, importer: &str, specifier: &str, require: bool) -> Resolved {
-        let folder: Vec<&str> = importer
-            .rsplit_once(SLASH)
-            .map(|(folder, _)| folder.split(SLASH).collect())
-            .unwrap_or_default();
+        let folder = folder_of(importer);
         if specifier.starts_with(CURRENT) {
             return self.relative(&folder, specifier);
         }
         Resolved {
-            target: self.bare(&folder, specifier, require),
-            missing: false,
+            target: self.bare(importer, specifier, require),
+            missing: None,
+        }
+    }
+
+    /// What the compiler's answer for `specifier` makes of it. Whether a
+    /// relative one names a file is the disk's to say all the same
+    /// (`_note_unresolved_js_specifier`).
+    fn compiled(&self, importer: &str, specifier: &str, answer: &(String, bool)) -> Resolved {
+        let (module_qn, is_package) = answer.clone();
+        let unresolved = specifier.starts_with(CURRENT)
+            && self
+                .relative(&folder_of(importer), specifier)
+                .target
+                .unresolved;
+        Resolved {
+            target: Target {
+                module_qn,
+                is_package,
+                unresolved,
+            },
+            missing: None,
         }
     }
 
@@ -250,7 +265,7 @@ impl Resolver {
                     is_package: false,
                     unresolved,
                 },
-                missing: false,
+                missing: None,
             };
         }
         Resolved {
@@ -259,7 +274,7 @@ impl Resolver {
                 is_package: false,
                 unresolved,
             },
-            missing: elsewhere.is_some(),
+            missing: Some(elsewhere.is_some()),
         }
     }
 
@@ -282,10 +297,11 @@ impl Resolver {
     }
 
     /// `_resolve_js_bare_import_target`.
-    fn bare(&self, folder: &[&str], specifier: &str, require: bool) -> Target {
+    fn bare(&self, importer: &str, specifier: &str, require: bool) -> Target {
         static NONE: BTreeSet<String> = BTreeSet::new();
-        let rules = self.nearest(folder);
-        let paths = rules.map_or_else(Vec::new, |rules| rule_paths(rules, specifier));
+        let rules = self.nearest(&folder_of(importer));
+        let mut paths = rules.map_or_else(Vec::new, |rules| rule_paths(rules, specifier));
+        paths.extend(svelte_library_path(importer, specifier));
         let first_party = paths
             .iter()
             .find_map(|path| self.module_rel_on_disk(path))
@@ -371,7 +387,15 @@ impl Resolver {
     }
 }
 
-/// `_js_rule_paths`: every path from the root `rules` map `specifier` to, its
+/// The folders of the file at `importer`, its path from the root.
+fn folder_of(importer: &str) -> Vec<&str> {
+    importer
+        .rsplit_once(SLASH)
+        .map(|(folder, _)| folder.split(SLASH).collect())
+        .unwrap_or_default()
+}
+
+/// `_js_config_paths`: every path from the root `rules` map `specifier` to, its
 /// aliases' normalised targets first, the longest matching prefix before the
 /// rest and the config's order between prefixes of one length, then the one
 /// its `baseUrl` gives.
@@ -396,9 +420,35 @@ fn rule_paths(rules: &Rules, specifier: &str) -> Vec<String> {
         .collect()
 }
 
-/// `_js_base_url_path`.
+/// The path from the root a `$lib/` specifier names: under the library folder
+/// of the source folder `importer` is in, the innermost one, tried after the
+/// config's (`_js_rule_paths`). Only an import written in a Svelte component,
+/// or of one, is Svelte's.
+fn svelte_library_path(importer: &str, specifier: &str) -> Option<String> {
+    let rest = specifier.strip_prefix(SVELTE_LIB_PREFIX)?;
+    if !importer.ends_with(EXT_SVELTE) && !specifier.ends_with(EXT_SVELTE) {
+        return None;
+    }
+    let folder = folder_of(importer);
+    let source = folder
+        .iter()
+        .rposition(|part| *part == workspace::JS_SOURCE_DIR)?;
+    let base: String = folder[..=source]
+        .iter()
+        .map(|part| format!("{part}{SLASH}"))
+        .collect();
+    under_base(&format!("{base}{SVELTE_LIB_DIRECTORY}"), rest)
+}
+
+/// The path from the root a config's `baseUrl` gives `specifier`.
 fn base_url_path(rules: &Rules, specifier: &str) -> Option<String> {
-    let joined = normpath(&format!("{}{specifier}", rules.base_url.as_deref()?));
+    under_base(rules.base_url.as_deref()?, specifier)
+}
+
+/// `_js_base_url_path`: the path from the root `specifier` names under the
+/// folder `base`; None for one outside the project.
+fn under_base(base: &str, specifier: &str) -> Option<String> {
+    let joined = normpath(&format!("{base}{specifier}"));
     let outside = joined == PARENT || joined.starts_with(&format!("{PARENT}{SLASH}"));
     (!outside).then_some(joined)
 }
@@ -449,6 +499,11 @@ pub fn has_aliased_scheme(specifier: &str) -> bool {
     })
 }
 
+/// What the TypeScript compiler resolved the project's imports to: by the
+/// importing file's path from the root and the request, the module or
+/// external name, and whether that is a package.
+pub type Answered = HashMap<(String, Request), (String, bool)>;
+
 /// What resolution gives the fold: each `(module, request)` the read files
 /// make, resolved from the file's own folder, and the modules a specifier
 /// written with its extension named a folder holding only an `index` in,
@@ -460,20 +515,17 @@ pub struct FoldTargets {
 }
 
 /// The modules the import pass leaves marked missing once it resolved each
-/// of `in_order`, `(module, request)` in its order: it marks a module and
-/// clears the mark at each relative specifier written with its extension
-/// that names it, so the last one stands.
+/// of `in_order`, `(module, request)` in its order: it marks a module or
+/// clears its mark at each specifier that names one so (`Resolved`), and
+/// the last one stands.
 fn missing_marks(
     in_order: &[(&str, &Request)],
     resolved: &HashMap<(&str, &Request), Resolved>,
 ) -> HashSet<String> {
     let mut marks: HashMap<&str, bool> = HashMap::new();
-    for key in in_order {
-        let request = key.1;
-        let written_whole = request.specifier.starts_with(CURRENT)
-            && strip_js_extension(&request.specifier) != request.specifier;
-        if let Some(found) = resolved.get(key).filter(|_| written_whole) {
-            marks.insert(found.target.module_qn.as_str(), found.missing);
+    for found in in_order.iter().filter_map(|key| resolved.get(key)) {
+        if let Some(missing) = found.missing {
+            marks.insert(found.target.module_qn.as_str(), missing);
         }
     }
     marks
@@ -493,10 +545,16 @@ fn requests(file: &Read) -> impl Iterator<Item = &Request> {
 }
 
 impl Engine {
-    /// Every request `files` make, resolved by `resolver` on the pool.
+    /// Every request `files` make, resolved by `resolver` on the pool, but
+    /// for what the compiler `answered`.
     /// Keyed by importing file path (not `module_qn`) so colliding module
     /// names still resolve relative specifiers from each file's own directory.
-    pub fn js_ts_fold_targets(&self, resolver: &Resolver, files: &[Read]) -> FoldTargets {
+    pub fn js_ts_fold_targets(
+        &self,
+        resolver: &Resolver,
+        files: &[Read],
+        answered: &Answered,
+    ) -> FoldTargets {
         let mut ordered: Vec<&Read> = files.iter().collect();
         ordered.sort_by_key(|file| file.walk_index);
         let mut asked: Vec<(&str, &Request)> = Vec::new();
@@ -509,7 +567,10 @@ impl Engine {
             }
         }
         let answers = self.map_ordered(&asked, |(path, request)| {
-            resolver.resolve(path, &request.specifier, request.require)
+            match answered.get(&((*path).to_owned(), (*request).clone())) {
+                Some(answer) => resolver.compiled(path, &request.specifier, answer),
+                None => resolver.resolve(path, &request.specifier, request.require),
+            }
         });
         let resolved: HashMap<(&str, &Request), Resolved> =
             asked.iter().copied().zip(answers).collect();

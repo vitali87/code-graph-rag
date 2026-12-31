@@ -18,7 +18,7 @@ use super::loader::LocalBindings;
 use super::parents::ParentRef;
 use super::*;
 use crate::engine::go::extract::{children, named_children};
-use crate::engine::go::props::{Properties, Value, IS_EXPORTED, NAME};
+use crate::engine::go::props::{Properties, Value, DOCSTRING, IS_EXPORTED, NAME};
 use crate::engine::tests::Scratch;
 use crate::trees::tests::rules;
 
@@ -797,6 +797,7 @@ fn a_prototype_link_names_both_constructors_in_the_module() {
         vec![PrototypeLink {
             child: format!("{MODULE_QN}.B"),
             written: "A".to_owned(),
+            site: (3, 28, 3, 29),
             util: None,
         }]
     );
@@ -1087,6 +1088,31 @@ fn many_direct_exports_find_their_rows_in_one_pass() {
     assert!(rows[1..].iter().all(marked));
 }
 
+#[test]
+fn many_documented_functions_one_list_exports_are_read_in_one_pass() {
+    // Each function's doc is found from its siblings, and whether the list
+    // at the end names it from the module's exports: a scan of either per
+    // function takes the square of their number.
+    const FUNCTIONS: usize = 10_000;
+    let names: Vec<String> = (0..FUNCTIONS).map(|k| format!("f{k}")).collect();
+    let functions: String = names
+        .iter()
+        .map(|name| format!("/** Doc of {name}. */\nfunction {name}() {{}}\n"))
+        .collect();
+    let source = format!("{functions}export {{ {} }};\n", names.join(", "));
+
+    let rows = timed(|| read(Grammar::TypeScript, &source));
+
+    assert_eq!(rows.len(), FUNCTIONS + 1);
+    for (row, name) in rows[1..].iter().zip(&names) {
+        assert_eq!(row.qualified_name, format!("{MODULE_QN}.{name}"));
+        let doc = Value::Text(format!("Doc of {name}."));
+        assert!(row.properties.contains(&(DOCSTRING, doc)), "{name}");
+        let exported = (IS_EXPORTED, Value::Bool(true));
+        assert!(row.properties.contains(&exported), "{name}");
+    }
+}
+
 /// Every node of `root`'s tree, the anonymous ones too.
 fn every_node(root: Node<'_>) -> Vec<Node<'_>> {
     let mut found = Vec::new();
@@ -1218,7 +1244,23 @@ fn an_object_of_many_names_is_published_in_one_pass() {
 /// The Symbol constants `source` mints, read as `grammar`.
 fn symbols(grammar: Grammar, source: &str) -> Vec<String> {
     let tree = parse(grammar, source);
-    tables::read(tree.root_node(), source.as_bytes()).1
+    tables::read(tree.root_node(), source.as_bytes()).1.minted
+}
+
+#[test]
+fn a_value_is_installed_under_a_key_that_is_a_bare_name() {
+    let source = concat!(
+        "const held = { [a]: new A(), b: 1, ['c']: 2, [d.e]: 3, [/* why */ f]: 4 };\n",
+        "function g() { held[h] = 1; held['i'] = 2; held[j]; held.k = 3; held[l] += 1; }\n",
+        "class M { [n] = 1; static [a] = 2; o = 3; [p]() {} }\n",
+        "q = 1;\n",
+    );
+    let tree = parse(Grammar::TypeScript, source);
+
+    let (_, symbols) = tables::read(tree.root_node(), source.as_bytes());
+
+    assert_eq!(symbols.installed, ["a", "f", "h", "n"]);
+    assert_eq!(symbols.minted, [""; 0]);
 }
 
 #[test]
@@ -1505,6 +1547,30 @@ fn many_loaders_read_the_modules_declarations_once() {
 
     assert_eq!(bases.len(), many);
     assert!(bases.iter().all(|base| base.as_deref() == Some("..")));
+}
+
+#[test]
+fn a_loader_a_namespace_or_a_static_block_declares_hides_none_outside_it() {
+    let base = |source: &str, specifier: &str| {
+        let tree = parse(Grammar::TypeScript, source);
+        let call = format!("require('{specifier}')");
+        let start = source.find(&call).unwrap();
+        let callee = tree
+            .root_node()
+            .descendant_for_byte_range(start, start + "require".len())
+            .unwrap();
+        LocalBindings::new(tree.root_node(), source.as_bytes()).loader_base(callee)
+    };
+    for source in [
+        "namespace N { var require = customLoader; require('./inner'); }\n\
+         module M { var require = customLoader; }\ndeclare var require: any;\n\
+         require('./outer');\n",
+        "function outer() {\n  class C { static { var require = fake; require('./inner'); } }\n\
+         \x20 require('./outer');\n}\n",
+    ] {
+        assert_eq!(base(source, "./inner"), None, "{source}");
+        assert_eq!(base(source, "./outer").as_deref(), Some("."), "{source}");
+    }
 }
 
 // ------------------------------------------------------------- the imports

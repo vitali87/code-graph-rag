@@ -87,6 +87,45 @@ pub(crate) fn read_checkout_bounded(
     Ok(out)
 }
 
+/// Strip an aliased ancestor prefix of `path` that canonicalizes to
+/// `real_root` (e.g. macOS `/var` -> `/private/var` or Windows 8.3 short
+/// paths), scanning shallowest-to-deepest so components below `root` are
+/// returned verbatim and never canonicalized beforehand.
+fn match_root_alias_parts(path: &Path, real_root: &Path) -> Option<Vec<std::ffi::OsString>> {
+    let mut prefix = std::path::PathBuf::new();
+    let mut iter = path.components();
+    while let Some(component) = iter.next() {
+        prefix.push(component.as_os_str());
+        if let Ok(resolved) = std::fs::canonicalize(&prefix) {
+            let matches = {
+                #[cfg(windows)]
+                {
+                    resolved
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&real_root.to_string_lossy())
+                }
+                #[cfg(not(windows))]
+                {
+                    resolved == real_root
+                }
+            };
+            if matches {
+                let mut rest = Vec::new();
+                for tail in iter {
+                    match tail {
+                        Component::CurDir => {}
+                        Component::ParentDir => rest.push(std::ffi::OsString::from("..")),
+                        Component::Normal(part) => rest.push(part.to_os_string()),
+                        Component::RootDir | Component::Prefix(_) => return None,
+                    }
+                }
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
 /// Relative components of `path` beneath `root`, without resolving any links
 /// below `root`.
 fn relative_parts(root: &Path, real_root: &Path, path: &Path) -> Option<Vec<std::ffi::OsString>> {
@@ -128,16 +167,18 @@ fn relative_parts(root: &Path, real_root: &Path, path: &Path) -> Option<Vec<std:
         return Some(parts);
     }
 
-    let rel = if let Ok(stripped) = path.strip_prefix(root) {
-        stripped
-    } else if let Ok(stripped) = path.strip_prefix(real_root) {
-        stripped
-    } else if let Ok(abs_root) = std::path::absolute(root) {
-        path.strip_prefix(&abs_root).ok()?
-    } else {
-        return None;
-    };
-    to_parts(rel)
+    if let Ok(stripped) = path.strip_prefix(root) {
+        return to_parts(stripped);
+    }
+    if let Ok(stripped) = path.strip_prefix(real_root) {
+        return to_parts(stripped);
+    }
+    if let Ok(abs_root) = std::path::absolute(root) {
+        if let Ok(stripped) = path.strip_prefix(&abs_root) {
+            return to_parts(stripped);
+        }
+    }
+    match_root_alias_parts(path, real_root)
 }
 
 #[cfg(unix)]
@@ -347,7 +388,7 @@ fn open_platform(
             }
             return Ok((false, out));
         }
-        let stripped = target_path
+        if let Ok(stripped) = target_path
             .strip_prefix(&real_root)
             .or_else(|_| target_path.strip_prefix(root))
             .or_else(|_| {
@@ -356,18 +397,22 @@ fn open_platform(
                     .ok_or(())
                     .and_then(|abs| target_path.strip_prefix(abs).map_err(|_| ()))
             })
-            .map_err(|_| CheckoutReadError::Rejected)?;
-        let mut out = Vec::new();
-        for component in stripped.components() {
-            match component {
-                Component::CurDir => {}
-                Component::ParentDir => out.push(OsString::from("..")),
-                Component::Normal(p) => out.push(p.to_os_string()),
-                Component::RootDir | Component::Prefix(_) => {
-                    return Err(CheckoutReadError::Rejected);
+        {
+            let mut out = Vec::new();
+            for component in stripped.components() {
+                match component {
+                    Component::CurDir => {}
+                    Component::ParentDir => out.push(OsString::from("..")),
+                    Component::Normal(p) => out.push(p.to_os_string()),
+                    Component::RootDir | Component::Prefix(_) => {
+                        return Err(CheckoutReadError::Rejected);
+                    }
                 }
             }
+            return Ok((true, out));
         }
+        let out =
+            match_root_alias_parts(target_path, &real_root).ok_or(CheckoutReadError::Rejected)?;
         Ok((true, out))
     };
 
@@ -881,5 +926,41 @@ mod tests {
             read_checkout_bytes(&rel_root, &rel_root.join("../outside.py"), true, usize::MAX),
             Err(CheckoutReadError::Rejected)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aliased_parent_root_reads_regular_file_and_still_refuses_in_root_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new("parent-alias");
+        let real_parent = tmp.0.join("real_parent");
+        let repo = real_parent.join("repo");
+        let pkg = repo.join("packages/ui");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(pkg.join("package.json"), b"{\"name\":\"@demo/ui\"}").unwrap();
+
+        let alias_parent = tmp.0.join("alias_parent");
+        symlink(&real_parent, &alias_parent).unwrap();
+
+        let resolved_root = fs::canonicalize(&repo).unwrap();
+        let aliased_manifest = alias_parent.join("repo/packages/ui/package.json");
+        assert_eq!(
+            read_checkout_bytes(&resolved_root, &aliased_manifest, false, usize::MAX).unwrap(),
+            b"{\"name\":\"@demo/ui\"}"
+        );
+
+        // An in-root symlink reached through the aliased parent is still refused when disallowed.
+        let in_root_link = repo.join("packages/link.json");
+        symlink(Path::new("ui/package.json"), &in_root_link).unwrap();
+        let aliased_link = alias_parent.join("repo/packages/link.json");
+        assert!(matches!(
+            read_checkout_bytes(&resolved_root, &aliased_link, false, usize::MAX),
+            Err(CheckoutReadError::Rejected)
+        ));
+        assert_eq!(
+            read_checkout_bytes(&resolved_root, &aliased_link, true, usize::MAX).unwrap(),
+            b"{\"name\":\"@demo/ui\"}"
+        );
     }
 }
