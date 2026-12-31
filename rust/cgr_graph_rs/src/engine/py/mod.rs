@@ -1,0 +1,148 @@
+//! The Rust engine's Python (docs/reports/PHASE4_PYTHON.md, section 3).
+//!
+//! Phase 4 builds it in steps that nothing a user runs reaches until Python
+//! joins the Rust engine's languages; until then only a preview naming it
+//! (`--engine-preview python`) runs it. This first slice of step 4a is the
+//! read and the extraction: every Python file of a run read once on the
+//! engine's pool, with the md5 of the bytes read, decoded as Python decodes
+//! it (`engine::read`), parsed by a parser of its worker's own (`syntax`
+//! holds the node kinds and field names the engine reads, each checked
+//! against the grammar compiled into the crate), and summarised as pass 2
+//! registers it (`extract`): the Module, its functions and its classes with
+//! their methods, each with the properties pass 2 writes on its node
+//! (`props`, with the export rule `exports` applies and the second names
+//! `aliases` finds), under the names pass 2's registry gives them in that
+//! file, less the overload stubs `overloads` folds.
+//!
+//! Nothing is written from it yet: a run under the preview reads the
+//! summaries beside pass 2 (`codebase_rag/python_engine.py`), and
+//! `codebase_rag/tests/test_python_engine_definition_props.py` holds each to
+//! what Python's pass 2 wrote. The imports, the classes' bases, notebooks,
+//! the fold and the rows are the next slices'.
+//!
+//! Two answers only the interpreter running cgr has, which the read asks it
+//! for (`Interpreter`): the text of a file in an encoding the engine has no
+//! table of, and the character a string literal names by its Unicode name.
+
+pub mod aliases;
+pub mod exports;
+pub mod extract;
+#[cfg(feature = "python")]
+pub mod interpreter;
+pub mod literal;
+pub mod overloads;
+pub mod props;
+pub mod syntax;
+#[cfg(test)]
+mod tests;
+
+use std::borrow::Cow;
+use std::path::Path;
+
+use tree_sitter::{Language, Parser};
+
+use super::go::props::NodeRow;
+use super::read::{joined, python_source, read_head, PythonSource};
+use super::{md5_bytes, Engine};
+use crate::grammars;
+use crate::trees::interface::InterfaceRules;
+use crate::trees::scopes::ScopeRules;
+use crate::trees::Rules;
+
+/// The name cgr's `SupportedLanguage` gives Python, by which the crate's
+/// grammars and the interface walk's rules know it too.
+pub const PYTHON_LANGUAGE: &str = "python";
+
+/// The grammar compiled into the crate, at the release `uv.lock` holds for
+/// its Python package (`grammars`).
+pub fn language() -> Option<Language> {
+    Some(grammars::grammar(PYTHON_LANGUAGE)?.language())
+}
+
+/// A parser for it; None if the runtime refuses the grammar, which its tests
+/// rule out for the one compiled in.
+fn python_parser() -> Option<Parser> {
+    let mut parser = Parser::new();
+    parser.set_language(&language()?).ok()?;
+    Some(parser)
+}
+
+/// What the interpreter that runs cgr is asked while the engine reads.
+pub trait Interpreter: literal::Names + Sync {
+    /// The UTF-8 text of the file at `path` from the root, whose bytes are
+    /// `source`, as Python's own reader decodes it.
+    fn decoded(&self, path: &str, source: &[u8]) -> Option<Vec<u8>>;
+}
+
+/// A Python file a run reads: its path from the root and the module name the
+/// run gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim {
+    pub path: String,
+    pub module_qn: String,
+}
+
+/// The tree walks' rules the extraction reads: the fingerprints' and anchor
+/// hash's, and, for the Module's interface fingerprint, the interface walk's
+/// and its scope rules'. Without the last two the Module carries none.
+pub struct WalkRules<'r> {
+    pub trees: &'r Rules,
+    pub interface: Option<(&'r InterfaceRules, &'r ScopeRules)>,
+}
+
+/// What the engine reads of one Python file: its path from the root, the md5
+/// of the bytes read, and its rows in pass 2's order: the Module's first,
+/// then each definition's (`extract`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonFile {
+    pub path: String,
+    pub digest: String,
+    pub rows: Vec<NodeRow>,
+}
+
+/// What the grammar reads of a file's bytes (`grammar_bytes`). A file with a
+/// UTF-16 or UTF-32 mark is read as it is, as Python itself refuses one.
+fn grammar_source<'s>(
+    path: &str,
+    read: &'s [u8],
+    interpreter: &dyn Interpreter,
+) -> Option<Cow<'s, [u8]>> {
+    match python_source(read) {
+        PythonSource::AsItIs => Some(Cow::Borrowed(read)),
+        PythonSource::Decoded(text) => Some(Cow::Owned(text)),
+        PythonSource::AskPython => interpreter.decoded(path, read).map(Cow::Owned),
+    }
+}
+
+impl Engine {
+    /// Each file of `claims` under `root`, read whole once on the pool and
+    /// summarised (`extract::extract`), in the order of `claims`: None for a
+    /// file that cannot be read or a parse that did not finish, as pass 2
+    /// registers nothing of it.
+    pub fn python_read(
+        &self,
+        root: &Path,
+        claims: &[Claim],
+        rules: &WalkRules<'_>,
+        interpreter: &dyn Interpreter,
+    ) -> Vec<Option<PythonFile>> {
+        self.map_init_ordered(claims, python_parser, |parser, claim| {
+            let read = read_head(&joined(root, &claim.path), usize::MAX)?;
+            let digest = md5_bytes(&read);
+            let source = grammar_source(&claim.path, &read, interpreter)?;
+            let tree = parser.as_mut()?.parse(&source, None)?;
+            let reading = extract::Reading {
+                path: &claim.path,
+                module_qn: &claim.module_qn,
+                rules,
+                names: interpreter,
+            };
+            let rows = extract::extract(tree.root_node(), &source, &reading);
+            Some(PythonFile {
+                path: claim.path.clone(),
+                digest,
+                rows,
+            })
+        })
+    }
+}

@@ -435,6 +435,9 @@ type RawGoLink = tuple[
 ]
 
 
+# `Engine.python_read`: a file's path from the root, the md5 of the bytes read
+# and its rows `(label, qualified name, properties)`.
+type RawPythonFile = tuple[str, str, list[RawGoDefinitionRow]]
 # `Engine.js_ts_read`: for each file it read, its path from the root, the md5
 # of the bytes read, its rows `(label, qualified name, properties)`, the
 # module extras' tables `(direct export, load calls, default export)` and
@@ -902,7 +905,26 @@ class Engine(Protocol):
         project_name: str | None = None,
     ) -> list[RawJsTsFile | None]: ...
 
-    # The same files read before pass 2 (step 4d), from the bytes the run read
+    # Python (phase 4; python_engine.py): each file `(path from the root,
+    # module name)` read under `root` and summarised as pass 2 registers it;
+    # None for one it could not read or parse. `decode` is Python's own
+    # reader, for a source in an encoding the engine has no table of.
+    # `PYTHON_DEFINITION_NAMES` holds the graph's names its rows carry beyond
+    # Go's and JS/TS's and the highlights query its modifiers are read with.
+    PYTHON_DEFINITION_NAMES: tuple[list[tuple[str, str]], str | None]
+    PYTHON_NODE_KINDS: list[str]
+    PYTHON_TOKENS: list[str]
+    PYTHON_FIELDS: list[str]
+
+    def python_read(
+        self,
+        root: Path,
+        claims: Sequence[tuple[str, str]],
+        rules: TreeRules,
+        decode: Callable[[str, bytes], bytes],
+    ) -> list[RawPythonFile | None]: ...
+
+    # The same JS/TS files read before pass 2 (step 4d), from the bytes the run read
     # itself (`sources`, by their path from the root) and else from the disk,
     # held for the fold, and what each file of `rows_paths` registers.
     def js_ts_read_ahead(
