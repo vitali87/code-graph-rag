@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from ... import constants as cs
 from ...types_defs import ASTNode, NodeType
+from ..class_ingest.utils import find_child_by_type
 from ..utils import module_qn_for_entity
 from .utils import (
     extract_superclass,
@@ -138,9 +139,9 @@ class JavaClassHeaders(NamedTuple):
 
     Names are kept as written: resolving one reads the import map and the
     registry, so it happens at lookup time exactly as before. `supertypes`
-    holds each class's superclass and the interfaces it implements, by the
-    class's qualified name below the module: two nested classes of one file
-    can share a simple name. The class's start comes first, as which type of
+    holds each type's superclass and the interfaces its header names, by the
+    type's qualified name below the module: two nested classes of one file
+    can share a simple name. The type's start comes first, as which type of
     a method's block or of a record a name means depends on the position.
     """
 
@@ -172,7 +173,10 @@ def _declared_name(node: ASTNode) -> str | None:
 
 
 def _interface_type_names(class_node: ASTNode) -> tuple[str, ...]:
-    clause = class_node.child_by_field_name(cs.FIELD_INTERFACES)
+    # The grammar gives an interface's `extends` clause no field name.
+    clause = class_node.child_by_field_name(cs.FIELD_INTERFACES) or find_child_by_type(
+        class_node, cs.TS_JAVA_EXTENDS_INTERFACES
+    )
     if clause is None:
         return ()
     return tuple(
@@ -251,7 +255,7 @@ def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
                 )
             if node.type in _JAVA_HEADER_DECL_TYPES:
                 type_names.append(name)
-            if node.type == cs.TS_CLASS_DECLARATION:
+            if node.type in _JAVA_TYPE_DECL_AST_TYPES:
                 supertypes[type_path] = (
                     node.start_byte,
                     extract_superclass(node),
@@ -286,6 +290,7 @@ class JavaTypeResolverMixin:
     class_inheritance: dict[str, list[str]]
     _class_headers: dict[Path, JavaClassHeaders]
     _supertype_walks: dict[str, tuple[str, ...]]
+    _overriding_first: dict[str, tuple[str, ...]]
     # Annotation only, never a def: this mixin precedes JavaMethodResolverMixin
     # in the MRO, so a stub here would shadow the real implementation.
     _java_direct_supertypes: Callable[..., tuple[list[str], bool]]
@@ -754,6 +759,42 @@ class JavaTypeResolverMixin:
         return [
             self._supertype_qn(name, class_qn, module_qn, start) for name in interfaces
         ]
+
+    def _supertypes_overriding_first(self, class_qn: str) -> tuple[str, ...]:
+        """Every supertype of `class_qn`, each ahead of its own supertypes, so
+        an override comes before the method it overrides (JLS 8.4.8, 9.4.1).
+
+        Empty below a library superclass: its methods win over an interface's,
+        and what it declares is not known here."""
+        # Every call whose method no class declares asks, so an answer is kept
+        # until the pass's memos are reset.
+        if (known := self._overriding_first.get(class_qn)) is not None:
+            return known
+        finished: list[str] = []
+        seen: set[str] = set()
+        stack = [(class_qn, False)]
+        while stack:
+            current, supertypes_done = stack.pop()
+            if supertypes_done:
+                finished.append(current)
+                continue
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.append((current, True))
+            superclass = self._get_superclass_name(current)
+            if superclass and superclass not in self.function_registry:
+                finished.clear()
+                break
+            stack.extend(
+                (supertype, False)
+                for supertype in (
+                    *((superclass,) if superclass else ()),
+                    *self._get_implemented_interfaces(current),
+                )
+            )
+        order = self._overriding_first[class_qn] = tuple(reversed(finished))[1:]
+        return order
 
     def _get_current_class_name(self, module_qn: str) -> str | None:
         if cs.SEPARATOR_DOT not in module_qn or not (

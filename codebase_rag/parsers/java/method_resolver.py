@@ -809,6 +809,9 @@ class JavaMethodResolverMixin:
     def _get_implemented_interfaces(self, class_qn: str) -> list[str]: ...
 
     @abstractmethod
+    def _supertypes_overriding_first(self, class_qn: str) -> tuple[str, ...]: ...
+
+    @abstractmethod
     def _get_current_class_name(self, module_qn: str) -> str | None: ...
 
     @abstractmethod
@@ -2039,6 +2042,23 @@ class JavaMethodResolverMixin:
         arg_count: int | None = None,
         arg_types: tuple[str | None, ...] = (),
     ) -> tuple[str, str] | None:
+        candidates = [
+            entry
+            for type_qn in self._supertypes_overriding_first(class_qn)
+            for entry in self._methods_named(type_qn, method_name)
+        ]
+        # Interfaces with no relation to each other compete here, so a known
+        # widening (Circle to Shape) has to count, or one's `load(Object)`
+        # beats the other's `load(Shape)`.
+        if best := _best_overloads(
+            candidates,
+            arg_count,
+            arg_types,
+            self._argument_supertypes(candidates, arg_types, module_qn),
+            self._candidate_lookups,
+        ):
+            return best[0]
+
         for interface_qn in self._get_implemented_interfaces(class_qn):
             if method_result := self._find_method_with_any_signature(
                 interface_qn, method_name, module_qn, arg_count, arg_types
