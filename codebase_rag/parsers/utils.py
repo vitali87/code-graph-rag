@@ -2327,7 +2327,7 @@ def _mark_registered_method(
         function_registry.mark_abstract(method_qn)
 
 
-def _route_decorators(
+def route_decorators(
     decorators: PropertyValue, language: cs.SupportedLanguage
 ) -> PropertyValue:
     if language not in cs.JS_TS_LANGUAGES or not isinstance(decorators, list):
@@ -2510,7 +2510,7 @@ def ingest_method(
         ingestor,
         pending_endpoints,
         method_qn,
-        _route_decorators(method_props.get(cs.KEY_DECORATORS), language),
+        route_decorators(method_props.get(cs.KEY_DECORATORS), language),
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD
@@ -2783,12 +2783,7 @@ def warn_if_name_truncated(
     # as U+FFFD rather than truncating the token. No legitimate identifier
     # contains it, in any language, so this needs no adjacency test.
     if cs.UNICODE_REPLACEMENT_CHAR in name:
-        logger.warning(
-            logs.TRUNCATED_SYMBOL_NAME.format(
-                path=file_path if file_path is not None else "<unknown>",
-                name=name,
-            )
-        )
+        warn_of_truncated_name(name, file_path)
         return
     source = _node_source_bytes(node)
     if source is None:
@@ -2814,13 +2809,19 @@ def warn_if_name_truncated(
         if not probe:
             continue
         if _has_invalid_byte(probe, at_end=at_end):
-            logger.warning(
-                logs.TRUNCATED_SYMBOL_NAME.format(
-                    path=file_path if file_path is not None else "<unknown>",
-                    name=name,
-                )
-            )
+            warn_of_truncated_name(name, file_path)
             return
+
+
+def warn_of_truncated_name(name: str, file_path: Path | None) -> None:
+    """Say that `name` was cut short: found here, or by the Rust engine for a
+    language it reads (`engine::cut_names`)."""
+    logger.warning(
+        logs.TRUNCATED_SYMBOL_NAME.format(
+            path=file_path if file_path is not None else "<unknown>",
+            name=name,
+        )
+    )
 
 
 # A definition's own name is at most a step or two above it (the JS/TS

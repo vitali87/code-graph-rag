@@ -140,15 +140,17 @@ pub enum Step {
         site: Site,
         names: Vec<(String, String)>,
     },
+    /// A statement that is only a `require`, or an `import(...)` wherever it
+    /// stands, with the byte it starts at (`dynamic`).
     SideEffect {
         request: Request,
         site: Site,
+        dynamic: Option<usize>,
     },
+    /// An `import(...)` of no literal specifier, by the byte it starts at.
+    Unnamed { start: usize },
     /// A name destructured from a `require` (`_process_commonjs_import`).
-    Missing {
-        request: Request,
-        name: String,
-    },
+    Missing { request: Request, name: String },
 }
 
 impl Step {
@@ -160,7 +162,7 @@ impl Step {
             | Step::Reexport { request, .. }
             | Step::SideEffect { request, .. }
             | Step::Missing { request, .. } => Some(request),
-            Step::Destructure { .. } => None,
+            Step::Destructure { .. } | Step::Unnamed { .. } => None,
         }
     }
 }
@@ -174,7 +176,7 @@ fn specifier_of(string: Node<'_>, source: &[u8]) -> String {
 
 /// `_js_destructured_names`: the (local, imported) pairs an object pattern
 /// binds.
-fn destructured_names(pattern: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
+pub(super) fn destructured_names(pattern: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for entry in named_children(pattern) {
         let child = if entry.kind() == sx::OBJECT_ASSIGNMENT_PATTERN {
@@ -599,15 +601,18 @@ pub fn read(root: Node<'_>, grammar: Grammar, source: &[u8]) -> Vec<Step> {
     }
     let calls = Captures::of(Pass::CallStatement, grammar, root, source);
     for expression in calls.get(DYNAMIC_IMPORT) {
-        if let Some(specifier) = loaded_specifier(*expression, source) {
-            steps.push(Step::SideEffect {
+        let start = expression.start_byte();
+        steps.push(match loaded_specifier(*expression, source) {
+            Some(specifier) => Step::SideEffect {
                 request: Request {
                     specifier,
                     require: false,
                 },
                 site: site(*expression),
-            });
-        }
+                dynamic: Some(start),
+            },
+            None => Step::Unnamed { start },
+        });
     }
     for statement in calls.get(STATEMENT) {
         let Some((specifier, callee)) = side_effect_require(*statement, source) else {
@@ -623,6 +628,7 @@ pub fn read(root: Node<'_>, grammar: Grammar, source: &[u8]) -> Vec<Step> {
                 require: true,
             },
             site: site(*statement),
+            dynamic: None,
         });
     }
     missing_patterns(root, grammar, source, &mut steps);
@@ -689,6 +695,10 @@ pub struct Imports {
     pub unresolved: Vec<String>,
     /// The IMPORTS edges the missing patterns defer, in order.
     pub missing: Vec<String>,
+    /// `js_dynamic_imports[module]`: each `import(...)` by the byte it
+    /// starts at, with the module it loads, None for one a literal does not
+    /// name or resolution leads nowhere.
+    pub dynamic: Vec<(usize, Option<String>)>,
 }
 
 /// `_has_aliased_scheme`: a scheme outside the external ones.
@@ -716,6 +726,7 @@ struct Tables {
     unbound: Vec<(String, ImportSite)>,
     unresolved: BTreeSet<String>,
     missing: Vec<String>,
+    dynamic: Vec<(usize, Option<String>)>,
 }
 
 impl Tables {
@@ -826,6 +837,7 @@ impl<'m> Builder<'m> {
                 unbound: Vec::new(),
                 unresolved: BTreeSet::new(),
                 missing: Vec::new(),
+                dynamic: Vec::new(),
             },
             deferred: HashSet::new(),
         }
@@ -897,10 +909,17 @@ impl<'m> Builder<'m> {
                     tables.record(local, full, *site, Some(imported), notes);
                 }
             }
-            (Step::SideEffect { site, .. }, Some(target)) if !target.module_qn.is_empty() => {
-                let site = ImportSite::unnamed(*site);
-                tables.unbound.push((target.module_qn.clone(), site));
+            (Step::SideEffect { site, dynamic, .. }, Some(target)) => {
+                let loaded = Some(&target.module_qn).filter(|loaded| !loaded.is_empty());
+                if let Some(start) = dynamic {
+                    tables.dynamic.push((*start, loaded.cloned()));
+                }
+                if let Some(loaded) = loaded {
+                    let site = ImportSite::unnamed(*site);
+                    tables.unbound.push((loaded.clone(), site));
+                }
             }
+            (Step::Unnamed { start }, _) => tables.dynamic.push((*start, None)),
             (Step::Missing { name, .. }, Some(target)) => {
                 let resolved = &target.module_qn;
                 let bound = tables.get(name).is_some_and(|bound| {
@@ -930,6 +949,7 @@ impl<'m> Builder<'m> {
             unbound: tables.unbound,
             unresolved: tables.unresolved.into_iter().collect(),
             missing: tables.missing,
+            dynamic: tables.dynamic,
         }
     }
 }

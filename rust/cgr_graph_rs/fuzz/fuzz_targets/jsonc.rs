@@ -3,8 +3,8 @@
 //! with (`engine::js_ts::resolve::jsonc`) on any bytes.
 //!
 //! The bytes are decoded as `Path.read_text(encoding="utf-8-sig")` decodes
-//! them, then stripped of comments and trailing commas and read as an
-//! object. A panic is a bug, and so is a stripper that changes JSON: text
+//! them, then stripped of comments and trailing commas and read as a
+//! document. A panic is a bug, and so is a stripper that changes JSON: text
 //! Python's `json.loads` reads holds no comment and no trailing comma, so it
 //! is stripped to itself, and read as JSON or as JSONC it is one document.
 //! The input is up to 4,096 bytes, raw or a run of the fragments a JSONC
@@ -12,7 +12,7 @@
 #![no_main]
 
 use cgr_graph_rs::engine::js_ts::resolve::jsonc;
-use cgr_graph_rs::engine::state::json::{document_kept, Node};
+use cgr_graph_rs::engine::state::json::document_kept;
 use cgr_graph_rs_fuzz::{require, Input};
 use libfuzzer_sys::fuzz_target;
 
@@ -78,21 +78,14 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let stripped = jsonc::strip(&text);
-    let object = jsonc::object(&text);
+    let read = jsonc::document(&text);
     if let Ok(document) = document_kept(&text) {
         require!(stripped == text, "the stripper changed JSON: {text:?}");
-        let expected = matches!(document, Node::Object(_)).then_some(document);
         // `Node::Float(NaN)` is not equal to itself, so the two documents
         // are compared as spelled.
         require!(
-            format!("{object:?}") == format!("{expected:?}"),
+            format!("{read:?}") == format!("{:?}", Some(document)),
             "JSON read as JSONC is another document"
-        );
-    }
-    if let Some(found) = &object {
-        require!(
-            matches!(found, Node::Object(_)),
-            "a tsconfig read as no object"
         );
     }
 });

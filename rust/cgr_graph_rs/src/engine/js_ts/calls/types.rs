@@ -17,8 +17,8 @@ use super::nodes::{
     DOT,
 };
 use super::returns;
-use super::scopes::{bound_by_callable, bound_by_scope};
-use super::view::{method_parts, View};
+use super::scopes::{bound_by_callable, bound_by_scope, span_of};
+use super::view::{method_parts, remembered, CallPlace, View};
 use crate::engine::go::extract::{children, named_children, text};
 use crate::engine::js_ts::extract::{class_identity, kind_in, same};
 use crate::engine::js_ts::syntax as sx;
@@ -38,7 +38,7 @@ const ARRAY_GENERICS: [&str; 5] = [
 ];
 /// What a container's type is written as around its element
 /// (`cs.JS_LIST_TYPE_PREFIX`).
-const LIST_OPEN: &str = "list[";
+pub(super) const LIST_OPEN: &str = "list[";
 const LIST_CLOSE: char = ']';
 const PROMISE: &str = "Promise";
 /// Between a duplicate's name and its line (`cs.DUP_QN_MARKER`).
@@ -68,7 +68,7 @@ fn element_marker(element: Option<String>) -> Option<String> {
         .map(|element| format!("{LIST_OPEN}{element}{LIST_CLOSE}"))
 }
 
-fn member_of(holder: &str, name: &str) -> String {
+pub fn member_of(holder: &str, name: &str) -> String {
     format!("{holder}{DOT}{name}")
 }
 
@@ -97,11 +97,6 @@ impl<'c, 't> Files<'c, 't> {
             gave_up: Cell::new(false),
         }
     }
-
-    /// Whether a lookup gave up since this was last asked.
-    pub fn gave_up(&self) -> bool {
-        self.gave_up.take()
-    }
 }
 
 /// The type inference reading one file.
@@ -123,7 +118,7 @@ impl<'c, 't> Typer<'c, 't> {
 
     /// The type inference reading the file of another module; None when the
     /// module is no JS/TS file of the run that can be read.
-    fn in_module(self, module_qn: &str) -> Option<Typer<'c, 't>> {
+    pub fn in_module(self, module_qn: &str) -> Option<Typer<'c, 't>> {
         if module_qn == self.file.module_qn {
             return Some(self);
         }
@@ -146,6 +141,11 @@ impl<'c, 't> Typer<'c, 't> {
             .borrow_mut()
             .insert(module_qn.to_owned(), opened);
         opened.map(|file| Typer { file, ..self })
+    }
+
+    /// Whether a lookup gave up since this was last asked.
+    pub fn gave_up(self) -> bool {
+        self.files.gave_up.take()
     }
 
     pub fn source(&self) -> &'t [u8] {
@@ -417,6 +417,48 @@ impl<'c, 't> Typer<'c, 't> {
         self.view.facts.expression_types.get(&place).cloned()
     }
 
+    /// `TsBindings.call`: the definition the compiler says a call reaches,
+    /// None within for one outside the project; None where it says nothing.
+    pub(super) fn compiler_call(self, call: Node<'t>) -> Option<&'c Option<(Label, String)>> {
+        let calls = &self.view.facts.calls;
+        (!calls.is_empty())
+            .then(|| calls.get(&self.called_at(call)))
+            .flatten()
+    }
+
+    /// `TsBindings.member_functions`: the functions the compiler saw the
+    /// member a call reads hold.
+    pub(super) fn compiler_members(self, call: Node<'t>) -> &'c [(Label, String)] {
+        let members = &self.view.facts.members;
+        let held = (!members.is_empty())
+            .then(|| members.get(&self.called_at(call)))
+            .flatten();
+        held.map_or(&[], Vec::as_slice)
+    }
+
+    /// `_token`: where the name of what a call calls stands, and the name.
+    fn called_at(self, call: Node<'t>) -> CallPlace {
+        let field = match call.kind() {
+            sx::NEW_EXPRESSION => sx::FIELD_CONSTRUCTOR,
+            _ => sx::FIELD_FUNCTION,
+        };
+        let callee = call.child_by_field_name(field).unwrap_or(call);
+        let callee = unparenthesized(Some(callee)).unwrap_or(callee);
+        let named = match callee.kind() {
+            sx::MEMBER_EXPRESSION => callee.child_by_field_name(sx::FIELD_PROPERTY),
+            sx::SUBSCRIPT_EXPRESSION => callee.child_by_field_name(sx::FIELD_INDEX),
+            _ => None,
+        };
+        let name = named.unwrap_or(callee);
+        let start = name.start_position();
+        (
+            self.file.path.clone(),
+            start.row + 1,
+            start.column,
+            text(name, self.source()),
+        )
+    }
+
     /// `_namespace_constructor_type`: `new ns.Box()`'s class, when `ns` is
     /// the whole of a module that exports `Box`.
     fn namespace_class(self, value: Node<'t>) -> Option<String> {
@@ -451,17 +493,53 @@ impl<'c, 't> Typer<'c, 't> {
 
     /// `follow_js_reexports`; None when the lookup gave up, which costs the
     /// caller its types.
-    fn followed(self, qualified_name: &str, member: bool, exported: bool) -> Option<String> {
-        let found = self.view.followed(qualified_name, member, exported);
+    pub fn followed(self, qualified_name: &str, member: bool, exported: bool) -> Option<String> {
+        self.noted(self.view.followed(qualified_name, member, exported))
+    }
+
+    /// What a lookup found, None noted as one that gave up.
+    pub fn noted<T>(self, found: Option<T>) -> Option<T> {
         if found.is_none() {
             self.files.gave_up.set(true);
         }
         found
     }
 
+    /// Whether a lookup has given up since `gave_up` was last asked.
+    pub fn is_giving_up(self) -> bool {
+        self.files.gave_up.get()
+    }
+
+    /// `module_variable_types`: the types of a module's own variables.
+    pub fn module_types(self, module_qn: &str) -> Arc<Types> {
+        remembered(&self.view.module_types, module_qn.to_owned(), || {
+            let types = self.in_module(module_qn).map(|there| {
+                let root = there.file.root;
+                there
+                    .own_scopes(root)
+                    .get(&span_of(root))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(name, held)| Some((name.clone(), held.clone()?)))
+                    .collect()
+            });
+            (!self.is_giving_up()).then(|| Arc::new(types.unwrap_or_default()))
+        })
+        .unwrap_or_default()
+    }
+
+    /// `_find_method_ast_node`: a method's node, and the reading of the file
+    /// that declares its class.
+    pub fn method_node(self, method_qn: &str) -> Option<(Typer<'c, 't>, Node<'t>)> {
+        let (module_qn, class, method) = method_parts(method_qn)?;
+        let there = self.in_module(module_qn)?;
+        let node = nodes::method_of_class(there.file.root, class, method, there.source())?;
+        Some((there, node))
+    }
+
     /// `_infer_js_method_return_type`: what `Class.method()` returns, read
     /// in the file that declares the class.
-    fn method_return_type(self, called: &str) -> Option<String> {
+    pub fn method_return_type(self, called: &str) -> Option<String> {
         let (class, method) = called.split_once(DOT)?;
         if method.contains(DOT) {
             return None;
@@ -471,12 +549,9 @@ impl<'c, 't> Typer<'c, 't> {
         let found = self
             .view
             .method_return(&method_qn, || {
-                let (module_qn, class, method) = method_parts(&method_qn)?;
-                let found = self.in_module(module_qn).and_then(|there| {
-                    let node =
-                        nodes::method_of_class(there.file.root, class, method, there.source())?;
-                    there.returned_type(node, &method_qn)
-                });
+                let found = self
+                    .method_node(&method_qn)
+                    .and_then(|(there, node)| there.returned_type(node, &method_qn));
                 (!self.files.gave_up.get()).then_some(found)
             })
             .filter(|found| !found.is_empty())?;
@@ -821,7 +896,7 @@ impl<'c, 't> Typer<'c, 't> {
 
     /// `_own_return_values`: what each of the callable's own returns hands
     /// back, None for a bare `return;`.
-    fn own_return_values(self, callable: Node<'t>) -> Vec<Option<Node<'t>>> {
+    pub(super) fn own_return_values(self, callable: Node<'t>) -> Vec<Option<Node<'t>>> {
         let Some(body) = callable.child_by_field_name(sx::FIELD_BODY) else {
             return Vec::new();
         };

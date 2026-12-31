@@ -35,10 +35,11 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from ..language_spec import LANGUAGE_SPECS
-from ..types_defs import GoFlowScan, JsonValue, ResultRow
+from ..types_defs import EngineFlowScan, JsonValue, ResultRow
 from .cpp import utils as cpp_utils
 from .go_bindings import binds_locally, extract_receiver_type_name, is_receiver_method
 from .handlers import get_handler
+from .js_ts.utils import registered_function_name
 from .py.constructor_fields import (
     constructor_fields,
     has_init_method,
@@ -172,7 +173,7 @@ class _Handed(NamedTuple):
 class _CallSiteHanded(NamedTuple):
     # Richer handed-argument record for Go/C++ call-site fingerprinting
     # (issue #3835), kept separate from `_Handed` so `FileCalls` stays in
-    # lockstep with the Rust engine's Go flow scan (`go_file_flow`).
+    # lockstep with the Rust engine's flow scans (`engine_file_flow`).
     callee: str
     position: int | None
     keyword: str | None
@@ -265,11 +266,18 @@ def _flow_functions(
             *(spec.class_node_types if spec else ()),
         }
     )
-    # A C++ definition names itself in its declarator and a JS/TS arrow
-    # function through the variable it is bound to.
-    handler = get_handler(language)
+    # A C++ definition names itself in its declarator. A JS/TS function goes
+    # by the name the graph holds it under, which can be that of what it is
+    # stored in (`exports.make = () => {}`) or its position's: its callers and
+    # a closure call's factory are asked for by that name, so a function the
+    # scan did not name took its file's edges with it.
+    name_of = (
+        registered_function_name
+        if language in cs.JS_TS_LANGUAGES
+        else get_handler(language).extract_function_name
+    )
     for func_node in function_nodes:
-        name = handler.extract_function_name(func_node)
+        name = name_of(func_node)
         if not name:
             continue
         parameters = tuple(parameter_names(func_node)) if parameter_names else ()
@@ -349,7 +357,7 @@ class FileFlowFunctions:
         calls: FileCalls,
     ) -> FileFlowFunctions:
         """A file whose functions, classes and calls were read already, as
-        the engine reads a Go file (`go_file_flow`): it holds no tree."""
+        the engine reads a file (`engine_file_flow`): it holds no tree."""
         flow = cls.__new__(cls)
         flow.functions = tuple(functions)
         flow.classes = frozenset(classes)
@@ -466,10 +474,13 @@ class FileFlowFunctions:
 _CtorSpec = tuple[tuple[str, ...], tuple[tuple[str, str], ...]]
 
 
-def go_file_flow(scan: GoFlowScan) -> FileFlowFunctions:
-    """A Go file as the engine read it (`go_engine.go_flow_scans`), as
-    `FileFlowFunctions` reads it from the file's tree. No Go argument is a
-    keyword, and Go returns no call's result the scan reads."""
+def engine_file_flow(
+    scan: EngineFlowScan, language: cs.SupportedLanguage
+) -> FileFlowFunctions:
+    """A Go or JS/TS file as the engine read it (`go_engine.go_flow_scans`,
+    `js_ts_engine.js_ts_flow_scans`), as `FileFlowFunctions` reads it from
+    the file's tree. No argument in these languages is a keyword, and the
+    scan reads no call's result they return."""
     functions, classes, factories, handed, assigned = scan
     # Each forward and handed argument crosses in its tuple's own fields, so
     # it is made as it is: a sync reads tens of thousands of them.
@@ -486,7 +497,7 @@ def go_file_flow(scan: GoFlowScan) -> FileFlowFunctions:
             for name, parameters, invoked, forwards, returned in functions
         ],
         classes,
-        cs.SupportedLanguage.GO,
+        language,
         FileCalls(
             frozenset(factories),
             tuple(map(_Handed._make, handed)),

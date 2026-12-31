@@ -9,7 +9,9 @@ resolver maps that path onto the module that declares it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from bisect import bisect_left
+from collections.abc import Iterator, Mapping
+from functools import lru_cache
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -36,9 +38,15 @@ WRITTEN_CLASS_TYPES = frozenset(
     {cs.TS_PHP_NAME, cs.TS_PHP_QUALIFIED_NAME, cs.TS_PHP_RELATIVE_NAME}
 )
 _USE_TARGET_TYPES = frozenset({cs.TS_PHP_NAME, cs.TS_PHP_QUALIFIED_NAME})
+_DIRECTIVE_TYPES = frozenset(
+    {cs.TS_PHP_NAMESPACE_DEFINITION, cs.TS_PHP_NAMESPACE_USE_DECLARATION}
+)
 # Bodies that open a variable scope of their own (or none, for a class).
 _VARIABLE_SCOPE_TYPES = frozenset(cs.FQN_PHP_FUNCTION_TYPES)
 _SCOPE_BARRIER_TYPES = _VARIABLE_SCOPE_TYPES | frozenset(cs.SPEC_PHP_CLASS_TYPES)
+# The names of one file are asked for together, with a look into another file
+# now and then. Few, as each entry keeps its file's whole tree in memory.
+_SCOPES_KEPT = 8
 
 
 def ascii_fold(name: str) -> str:
@@ -100,12 +108,11 @@ class NameScope(NamedTuple):
     """What a class name written at one place is resolved with."""
 
     namespace: ClassPath
-    imports: dict[str, ClassPath]
+    imports: Mapping[str, ClassPath]
 
 
 def name_scope(node: Node) -> NameScope:
-    namespace, uses = _namespace_scope(node)
-    return NameScope(namespace, _imports(uses))
+    return _directives(_directive_holder(node)).before(node.start_byte)
 
 
 def written_class_path(
@@ -157,7 +164,7 @@ def declared_class_namespaces(root: Node, module_qn: str) -> dict[str, ClassPath
             parts := scoped_name_parts(node, spec, module_qn, None)
         ):
             qn = cs.SEPARATOR_DOT.join([module_qn, *parts])
-            declared[qn] = _namespace_scope(node)[0]
+            declared[qn] = name_scope(node).namespace
         stack.extend(node.named_children)
     return declared
 
@@ -190,36 +197,67 @@ def receiver_class_path(call: Node, scope_cache: ScopeCache) -> ClassPath | None
     return classes.get(name)
 
 
-def _namespace_scope(node: Node) -> tuple[ClassPath, list[Node]]:
-    # The namespace `node` is compiled in and the `use` declarations that
-    # precede it there. A braced `namespace A { ... }` scopes its own body;
-    # a statement `namespace A;` rules the file up to the next one, and its
-    # imports with it.
-    block = node.parent
-    while block is not None and not (
-        block.type == cs.TS_PHP_NAMESPACE_DEFINITION
-        and block.child_by_field_name(cs.FIELD_BODY) is not None
-    ):
-        block = block.parent
-    namespace: ClassPath = ()
-    if block is not None:
-        namespace = _declared_namespace(block)
-        body = block.child_by_field_name(cs.FIELD_BODY)
-        statements = body.named_children if body is not None else []
-    else:
-        root = node
-        while root.parent is not None:
-            root = root.parent
-        statements = root.named_children
-    uses: list[Node] = []
-    for statement in statements:
-        if statement.start_byte >= node.start_byte:
+def _is_braced_namespace(node: Node) -> bool:
+    return (
+        node.type == cs.TS_PHP_NAMESPACE_DEFINITION
+        and node.child_by_field_name(cs.FIELD_BODY) is not None
+    )
+
+
+def _directive_holder(node: Node) -> Node:
+    """What holds the `namespace` and `use` statements in force at `node`: the
+    braced `namespace A { ... }` around it, or the file."""
+    holder = node
+    while (parent := holder.parent) is not None:
+        holder = parent
+        if _is_braced_namespace(holder):
             break
-        if statement.type == cs.TS_PHP_NAMESPACE_DEFINITION:
-            namespace, uses = _declared_namespace(statement), []
-        elif statement.type == cs.TS_PHP_NAMESPACE_USE_DECLARATION:
-            uses.append(statement)
-    return namespace, uses
+    return holder
+
+
+class _Directives:
+    """The `namespace` and `use` statements of a file or a braced block.
+
+    A statement `namespace A;` rules the file up to the next one, and its
+    imports with it, and a `use` reaches only what is written after it. So
+    what is in force depends on how many of them precede a place, and is read
+    once for each such number.
+    """
+
+    __slots__ = ("_namespace", "_statements", "_starts", "_scopes")
+
+    def __init__(self, holder: Node) -> None:
+        self._namespace: ClassPath = ()
+        statements = holder.named_children
+        if _is_braced_namespace(holder):
+            self._namespace = _declared_namespace(holder)
+            body = holder.child_by_field_name(cs.FIELD_BODY)
+            statements = body.named_children if body is not None else []
+        self._statements = [s for s in statements if s.type in _DIRECTIVE_TYPES]
+        self._starts = [s.start_byte for s in self._statements]
+        self._scopes: dict[tuple[int, bool], NameScope] = {}
+
+    def before(self, place: int, *, functions: bool = False) -> NameScope:
+        """What is in force at the byte `place`, with the imports of classes or
+        those of functions."""
+        key = bisect_left(self._starts, place), functions
+        if (scope := self._scopes.get(key)) is None:
+            scope = self._scopes[key] = self._read(*key)
+        return scope
+
+    def _read(self, count: int, functions: bool) -> NameScope:
+        namespace, uses = self._namespace, []
+        for statement in self._statements[:count]:
+            if statement.type == cs.TS_PHP_NAMESPACE_DEFINITION:
+                namespace, uses = _declared_namespace(statement), []
+            else:
+                uses.append(statement)
+        return NameScope(namespace, _imports(uses, functions=functions))
+
+
+@lru_cache(maxsize=_SCOPES_KEPT)
+def _directives(holder: Node) -> _Directives:
+    return _Directives(holder)
 
 
 def _declared_namespace(definition: Node) -> ClassPath:
@@ -252,15 +290,17 @@ def function_paths(call: Node) -> list[ClassPath]:
     name = safe_decode_text(written)
     if not name:
         return []
-    namespace, uses = _namespace_scope(written)
-    imported = _imports(uses, functions=True).get(ascii_fold(name))
+    namespace, imports = _directives(_directive_holder(written)).before(
+        written.start_byte, functions=True
+    )
+    imported = imports.get(ascii_fold(name))
     if imported:
         return [imported]
     return [(*namespace, name), (name,)] if namespace else [(name,)]
 
 
-def _imports(uses: list[Node], *, functions: bool = False) -> dict[str, ClassPath]:
-    # Folded local name -> imported path, for class imports only.
+def _imports(uses: list[Node], *, functions: bool) -> dict[str, ClassPath]:
+    # Folded local name -> imported path, for class imports or function imports.
     imports: dict[str, ClassPath] = {}
     for declaration in uses:
         if _has_keyword(declaration, cs.TS_PHP_CONST):
@@ -332,7 +372,16 @@ def variable_rebound(scope: Node, variable: Node) -> bool:
     name = _variable_identifier(variable)
     if body is None or name is None:
         return False
-    return any(bound == name for bound, _ in _variable_bindings(body))
+    return name in _rebound_names(body)
+
+
+@lru_cache(maxsize=_SCOPES_KEPT)
+def _rebound_names(body: Node) -> frozenset[str]:
+    return frozenset(
+        name
+        for variable in _scope_variables(body)
+        if _is_bound(variable) and (name := _variable_identifier(variable))
+    )
 
 
 class Captured(NamedTuple):

@@ -13,9 +13,9 @@ section 4).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -23,11 +23,15 @@ from typing import NamedTuple
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import js_ts_engine
 from codebase_rag.checkout_state import state_file
-from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.graph_updater import GraphUpdater, _hash_file
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor as ip
+from codebase_rag.parsers.js_configs import TsconfigIndex, load_tsconfig_index
 from codebase_rag.parsers.js_ts.module_paths import JsWorkspace
+from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.test_incremental_deleted_dependents import (
     Snapshot,
     _materialise,
@@ -36,6 +40,10 @@ from codebase_rag.tests.test_incremental_deleted_dependents import (
 from codebase_rag.tests.test_ts_tsconfig_paths import _TO_THE_FILESYSTEM_ROOT, _link
 from codebase_rag.types_defs import JsonValue
 from evals.cgr_graph import _StatefulIngestor
+
+# For a test that watches or fails Python's own readers of the configs, which
+# the Rust engine, whose reads of them are its own, never calls.
+_ON_PYTHON = pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
 
 
 class _ConfigChange(NamedTuple):
@@ -481,35 +489,27 @@ class _Reads:
 def counted_reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     reads = _Reads()
     active: list[ip.ImportProcessor] = []
-    find_tsconfigs = ip._find_tsconfig_files
+    read_configs = ip.load_tsconfig_index
     discover_workspace = ip.discover_js_workspace
     orig_tsconfig_rules = ip.ImportProcessor.tsconfig_rules.fget
-    orig_extended_configs = ip.ImportProcessor._js_extended_configs
     orig_workspace_packages = ip.ImportProcessor.js_workspace_packages.fget
     assert orig_tsconfig_rules is not None
     assert orig_workspace_packages is not None
 
-    def counted_find(repo_path: Path) -> list[Path]:
+    def counted_read(repo_path: Path) -> TsconfigIndex:
         if reads.target is None or (active and active[-1] is reads.target):
             reads.tsconfig_searches.append(repo_path)
-        return find_tsconfigs(repo_path)
+        return read_configs(repo_path)
 
     def counted_discover(repo_path: Path) -> JsWorkspace:
         if reads.target is None or (active and active[-1] is reads.target):
             reads.workspace_walks.append(repo_path)
         return discover_workspace(repo_path)
 
-    def wrapped_tsconfig_rules(self: ip.ImportProcessor) -> ip.TsconfigIndex:
+    def wrapped_tsconfig_rules(self: ip.ImportProcessor) -> TsconfigIndex:
         active.append(self)
         try:
             return orig_tsconfig_rules(self)
-        finally:
-            active.pop()
-
-    def wrapped_extended_configs(self: ip.ImportProcessor) -> ip._ExtendedConfigs:
-        active.append(self)
-        try:
-            return orig_extended_configs(self)
         finally:
             active.pop()
 
@@ -520,13 +520,10 @@ def counted_reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
         finally:
             active.pop()
 
-    monkeypatch.setattr(ip, "_find_tsconfig_files", counted_find)
+    monkeypatch.setattr(ip, "load_tsconfig_index", counted_read)
     monkeypatch.setattr(ip, "discover_js_workspace", counted_discover)
     monkeypatch.setattr(
         ip.ImportProcessor, "tsconfig_rules", property(wrapped_tsconfig_rules)
-    )
-    monkeypatch.setattr(
-        ip.ImportProcessor, "_js_extended_configs", wrapped_extended_configs
     )
     monkeypatch.setattr(
         ip.ImportProcessor,
@@ -567,6 +564,20 @@ def _indexed_project(
     return root, updater
 
 
+def _reparsed_by(
+    updater: GraphUpdater, root: Path, edit: tuple[str, str], mode: str
+) -> set[str]:
+    """The files a sync of one edit parses again, as a run or a re-ingest."""
+    rel, text = edit
+    _write_after_cache(root, rel, text)
+    if mode == "run":
+        updater.run(force=False)
+        return set(updater._reparsed_file_keys)
+    report = updater.reingest([rel])
+    return {*report.reparsed, *report.affected}
+
+
+@_ON_PYTHON
 @pytest.mark.parametrize("mode", ["run", "reingest"])
 @pytest.mark.parametrize(
     "edit", list(_UNRELATED_EDITS.values()), ids=list(_UNRELATED_EDITS)
@@ -580,18 +591,24 @@ def test_a_sync_with_no_config_change_reads_no_config_and_reparses_no_extra_file
     assert counted_reads.workspace_walks
     counted_reads.clear()
 
-    rel, text = edit
-    _write_after_cache(root, rel, text)
-    if mode == "run":
-        updater.run(force=False)
-        reparsed = updater._reparsed_file_keys
-    else:
-        report = updater.reingest([rel])
-        reparsed = {*report.reparsed, *report.affected}
+    reparsed = _reparsed_by(updater, root, edit, mode)
 
     assert counted_reads.tsconfig_searches == []
     assert counted_reads.workspace_walks == []
-    assert reparsed == {rel}
+    assert reparsed == {edit[0]}
+
+
+@pytest.mark.parametrize("mode", ["run", "reingest"])
+@pytest.mark.parametrize(
+    "edit", list(_UNRELATED_EDITS.values()), ids=list(_UNRELATED_EDITS)
+)
+def test_a_sync_with_no_config_change_reparses_no_extra_file(
+    temp_repo: Path, edit: tuple[str, str], mode: str
+) -> None:
+    # The engine's half of the test above: what it reads, no wrapper sees.
+    root, updater = _indexed_project(temp_repo)
+
+    assert _reparsed_by(updater, root, edit, mode) == {edit[0]}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -619,7 +636,7 @@ def test_a_config_reingest_reads_no_importer_that_is_now_a_link_out_of_the_repo(
     assert "src/one/shared.ts" in report.affected
 
 
-def test_classifying_an_unrelated_edit_does_not_load_full_tsconfig_rules(
+def test_classifying_edits_reads_the_configs_once(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = temp_repo / "proj"
@@ -633,18 +650,22 @@ def test_classifying_an_unrelated_edit_does_not_load_full_tsconfig_rules(
     )
     updater = _updater(_StatefulIngestor(), root)
 
-    def fail_full_load(_repo_path: Path) -> object:
-        raise AssertionError(
-            "full tsconfig rules should not load for an unrelated edit"
-        )
+    read_configs = ip.load_tsconfig_index
+    reads: list[Path] = []
 
-    monkeypatch.setattr(ip, "load_tsconfig_index", fail_full_load)
+    def counted(repo_path: Path) -> TsconfigIndex:
+        reads.append(repo_path)
+        return read_configs(repo_path)
 
-    assert not updater.factory.import_processor.reads_js_resolution_config("main.py")
-    assert updater.factory.import_processor.reads_js_resolution_config(
-        "configs/base.json"
-    )
-    assert updater.factory.import_processor._tsconfig_rules is None
+    monkeypatch.setattr(ip, "load_tsconfig_index", counted)
+    import_processor = updater.factory.import_processor
+
+    # A config is known by its name, without a read of what any says.
+    assert import_processor.reads_js_resolution_config("tsconfig.json")
+    assert reads == []
+    assert not import_processor.reads_js_resolution_config("main.py")
+    assert import_processor.reads_js_resolution_config("configs/base.json")
+    assert reads == [root]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -1005,9 +1026,9 @@ def test_cached_jsonc_reader_handles_crlf_and_cr_comments(tmp_path: Path) -> Non
     cfg.write_bytes(
         b'{\r\n  // line comment\r\n  "compilerOptions": {\r    // lone CR\r    "baseUrl": "src"\r\n  }\r\n}\r\n'
     )
-    read = ip._read_jsonc(cfg)
-    assert read.data == {"compilerOptions": {"baseUrl": "src"}}
-    assert read.digest == hashlib.md5(cfg.read_bytes()).hexdigest()
+    index = load_tsconfig_index(tmp_path)
+    assert index.governing[""].base_url == "src/"
+    assert index.observed_digests == {"tsconfig.json": _hash_file(cfg)}
 
 
 def _fresh_snapshot(temp_repo: Path, files: dict[str, str]) -> Snapshot:
@@ -1033,6 +1054,29 @@ def _unreadable(
         return original(self, *args, **kwargs)
 
     return reader
+
+
+def _unreadable_for_the_engine(patch: pytest.MonkeyPatch, target: Path) -> None:
+    # The same for what Rust reads, which no patch of `Path` reaches, the rules
+    # and the engine's sources: the file loses its permissions meanwhile. Root
+    # reads it all the same, as Windows does, and there the sync has nothing to
+    # recover from. Each engine misses reads of its own, so that sync is
+    # `not_compared`.
+    readable = stat.S_IMODE(target.stat().st_mode)
+
+    def without[**P, R](read: Callable[P, R]) -> Callable[P, R]:
+        def reading(*args: P.args, **kwargs: P.kwargs) -> R:
+            target.chmod(0)
+            try:
+                return read(*args, **kwargs)
+            finally:
+                target.chmod(readable)
+
+        return reading
+
+    for name in ("js_ts_read_ahead", "js_ts_index"):
+        patch.setattr(js_ts_engine, name, without(getattr(js_ts_engine, name)))
+    patch.setattr(ip, "load_tsconfig_index", without(ip.load_tsconfig_index))
 
 
 @pytest.mark.parametrize("updater_kind", ["held", "fresh"])
@@ -1088,10 +1132,8 @@ def test_a_config_unreadable_while_the_rules_are_read_is_read_by_the_next_sync(
     _write_after_cache(root, "web/tsconfig.json", web)
     updater = held if updater_kind == "held" else _updater(store, root)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            ip, "_config_bytes", _unreadable(ip._config_bytes, root / "tsconfig.json")
-        )
+    with monkeypatch.context() as patch, not_compared():
+        _unreadable_for_the_engine(patch, root / "tsconfig.json")
         _sync(lambda: updater, mode, "web/tsconfig.json", deleted=False)
 
     updater.run(force=False)
@@ -1132,22 +1174,13 @@ def test_an_extends_walk_stops_at_its_budget_and_every_json_file_counts(
         },
     )
     _link(root, {"a": ".", "b": "."})
-    found = len(ip._find_tsconfig_files(root))
-    reads: list[Path] = []
-    read = ip._read_jsonc
 
-    def counted(path: Path) -> ip._JsoncRead:
-        reads.append(path)
-        return read(path)
+    index = load_tsconfig_index(root)
 
-    monkeypatch.setattr(ip, "_read_jsonc", counted)
-
-    index = ip.load_tsconfig_index(root)
-
-    # Each found config's own rules, and three walks of it: `baseUrl`,
-    # `customConditions` and the keys a sync watches.
-    assert len(reads) <= found * (1 + 3 * budget)
     assert index.extended.cut
+    # Each config read names two spellings of each of its two bases, and the
+    # files they resolve to.
+    assert len(index.extended.keys) <= 8 * (budget + 1)
     assert index.governing[""].base_url == "src/"
     import_processor = _updater(_StatefulIngestor(), root).factory.import_processor
     assert import_processor.reads_js_resolution_config(f"c{depth}.json")
@@ -1179,8 +1212,8 @@ def test_a_base_outside_the_walk_unreadable_while_the_rules_are_read_is_retried(
     _write_after_cache(root, "web/tsconfig.json", web)
     updater = held if updater_kind == "held" else _updater(store, root)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(ip, "_config_bytes", _unreadable(ip._config_bytes, root / base))
+    with monkeypatch.context() as patch, not_compared():
+        _unreadable_for_the_engine(patch, root / base)
         _sync(lambda: updater, mode, "web/tsconfig.json", deleted=False)
 
     updater.run(force=False)
@@ -1295,12 +1328,13 @@ def test_a_package_json_unreadable_while_the_rules_are_read_is_read_by_the_next_
     _write_after_cache(root, "packages/b/package.json", renamed)
     updater = held if updater_kind == "held" else _updater(store, root)
 
-    with monkeypatch.context() as patch:
+    with monkeypatch.context() as patch, not_compared():
         patch.setattr(
             Path,
             "read_text",
             _unreadable(Path.read_text, root / "packages/a/package.json"),
         )
+        _unreadable_for_the_engine(patch, root / "packages/a/package.json")
         _sync(lambda: updater, mode, "packages/b/package.json", deleted=False)
 
     updater.run(force=False)
@@ -1340,6 +1374,7 @@ _EXPORTING_PAIR = {
 }
 
 
+@_ON_PYTHON
 @pytest.mark.parametrize(
     ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
 )
@@ -1371,11 +1406,12 @@ def test_a_package_json_read_for_its_name_is_not_read_again_for_its_exports(
     assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
 
 
+@needs_binding_permissions
 def test_unreadable_extends_directory_marks_extending_config_for_retry(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+    temp_repo: Path,
 ) -> None:
     # Greptile P1, PR #3983: if probing an `extends` target fails with EACCES
-    # (e.g. a temporarily unreadable folder under `node_modules`), `_ConfigReader`
+    # (e.g. a temporarily unreadable folder under `node_modules`), the reading
     # must mark the extending config unread so the next sync retries once
     # access returns.
     root = temp_repo / "proj"
@@ -1387,22 +1423,13 @@ def test_unreadable_extends_directory_marks_extending_config_for_retry(
             "tsconfig.json": _json({"extends": f"./{base_rel}"}),
         },
     )
-    blocked = root / base_rel
-    real_stat = Path.stat
-
-    def deny_base(self: Path, *args: object, **kwargs: object) -> os.stat_result:
-        if self == blocked:
-            raise PermissionError(13, "denied", str(self))
-        return real_stat(self)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "stat", deny_base)
-        index = ip.load_tsconfig_index(root)
+    with entry_denied((root / base_rel).parent):
+        index = load_tsconfig_index(root)
 
     assert "tsconfig.json" in index.unread
     assert index.governing[""].base_url is None
 
-    recovered = ip.load_tsconfig_index(root)
+    recovered = load_tsconfig_index(root)
     assert "tsconfig.json" not in recovered.unread
     assert recovered.governing[""].base_url == "node_modules/shared/src/"
 
@@ -1411,8 +1438,9 @@ def test_shared_extends_chain_caches_reads_and_bounds_total_visits(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Greptile P1/P2, PR #3983: many sibling configs sharing one deep `extends`
-    # chain must read each file at most once per `load_tsconfig_index` and
-    # reuse the cached base subchain without re-charging the visit budget.
+    # chain must reuse the cached base subchain without re-charging the visit
+    # budget: the chain's ten and one for each sibling fit it, ten for each of
+    # them would not.
     root = temp_repo / "proj"
     depth = 10
     files: dict[str, str] = {
@@ -1427,21 +1455,11 @@ def test_shared_extends_chain_caches_reads_and_bounds_total_visits(
         files[f"pkg{idx}/tsconfig.json"] = _json({"extends": "../shared/c0.json"})
     _materialise(root, files)
 
-    reads: list[Path] = []
-    real_read = ip._read_jsonc
-
-    def counted(path: Path) -> ip._JsoncRead:
-        reads.append(path)
-        return real_read(path)
-
-    monkeypatch.setattr(ip, "_read_jsonc", counted)
     monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 40)
 
-    index = ip.load_tsconfig_index(root)
+    index = load_tsconfig_index(root)
 
     assert not index.extended.cut
-    assert len(reads) == len(set(reads))
-    assert len(reads) <= len(files)
     for idx in range(siblings):
         assert index.governing[f"pkg{idx}/"].base_url == "shared/src/"
         assert index.governing[f"pkg{idx}/"].custom_conditions == frozenset({"shared"})
@@ -1475,7 +1493,7 @@ def test_exhausted_extends_budget_keeps_later_configs_own_settings(
 
     monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 5)
 
-    index = ip.load_tsconfig_index(root)
+    index = load_tsconfig_index(root)
 
     assert index.extended.cut
     assert index.governing["zzz/"].base_url == "zzz/src/"
@@ -1518,13 +1536,13 @@ def test_cached_extends_summaries_respect_visit_budget(
     budget = 30
     monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", budget)
 
-    reader = ip._ConfigReader(root)
-    rules = ip._load_tsconfig_rules(reader)
-    _ = ip._tsconfig_extended_keys(reader)
+    index = load_tsconfig_index(root)
 
-    assert reader.cut
-    assert reader._total_visits <= budget
-    governing = {rule.directory: rule for rule in rules if rule.governs}
+    assert index.extended.cut
+    governing = index.governing
+    # The first configs' four heads, each a visit, are read before the budget
+    # is out, and the last ones' are not.
+    assert governing["pkg19/"].base_url is None
     assert governing["pkg00/"].base_url == f"chains/src{chains - 1}/"
     assert governing["zzz/"].base_url == "zzz/own/"
     assert governing["zzz/"].custom_conditions == frozenset({"direct"})

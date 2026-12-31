@@ -279,7 +279,7 @@ async def test_long_run_delivers_heartbeats_and_nonblocking_indexing_status(
     monkeypatch.setattr(MCPProgressReporter, "__init__", _fast_heartbeat_init)
 
     def _slow_run(self: GraphUpdater, force: bool = False) -> None:
-        self._js_ts_rows.reset_counts()
+        self._go_rows.reset_counts()
         self._run_started_at = 0.0
         self._emit_progress(
             IndexingPhase.PARSING_FILES,
@@ -287,8 +287,8 @@ async def test_long_run_delivers_heartbeats_and_nonblocking_indexing_status(
             files_total=4,
             detail="simulating long file parse",
         )
-        self._js_ts_rows.nodes_emitted = 17
-        self._js_ts_rows.relationships_emitted = 29
+        self._go_rows.nodes_emitted = 17
+        self._go_rows.relationships_emitted = 29
         entered.set()
         assert release.wait(HANDOFF_TIMEOUT_S)
         self._emit_progress(

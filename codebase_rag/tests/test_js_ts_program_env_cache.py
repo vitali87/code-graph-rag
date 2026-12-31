@@ -149,6 +149,8 @@ def _processor_and_parser(tmp_path: Path) -> tuple[CallProcessor, Parser]:
     return processor, parsers[cs.SupportedLanguage.TS]
 
 
+# The work of Python's own call pass, which the engine's stands in for.
+@pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
 def test_each_module_replays_its_top_level_once_for_all_its_callers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

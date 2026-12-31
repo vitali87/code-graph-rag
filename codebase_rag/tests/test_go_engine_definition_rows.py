@@ -1215,6 +1215,57 @@ class TestTheGate:
             "HAS_PARAMETER",
         ]
 
+    def test_a_release_ctrl_c_stops_leaves_the_rest_held(self) -> None:
+        # The row it stopped at among it, before what is held since: the
+        # run's way out releases what is left (CodeRabbit on #3994).
+        class Interrupted(_Calls):
+            stop = True
+
+            def ensure_relationship_batch(
+                self,
+                from_spec: tuple[str, str, PropertyValue],
+                rel_type: str,
+                to_spec: tuple[str, str, PropertyValue],
+                *args: PropertyDict | None,
+                **kwargs: PropertyDict | None,
+            ) -> None:
+                if self.stop and to_spec[2] == "m.F":
+                    raise KeyboardInterrupt
+                super().ensure_relationship_batch(
+                    from_spec, rel_type, to_spec, *args, **kwargs
+                )
+
+        inner = Interrupted()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        for name in ("F", "G"):
+            with gate.holding(path=f"{name.lower()}.go"):
+                _go_file_rows(gate, name)
+        with pytest.raises(KeyboardInterrupt):
+            gate.release()
+        assert inner.rows == [("Module", "m"), ("Function", "m.F")]
+        with gate.holding(path="h.go"):
+            _go_file_rows(gate, "H")
+
+        inner.stop = False
+        gate.release()
+
+        assert inner.rows[2:] == [
+            ("DEFINES", "m.F"),
+            ("Parameter", "m.F.0"),
+            ("HAS_PARAMETER", "m.F.0"),
+            *(
+                row
+                for name in ("G", "H")
+                for row in (
+                    ("Module", "m"),
+                    ("Function", f"m.{name}"),
+                    ("DEFINES", f"m.{name}"),
+                    ("Parameter", f"m.{name}.0"),
+                    ("HAS_PARAMETER", f"m.{name}.0"),
+                )
+            ),
+        ]
+
     def test_the_receiver_methods_give_way_to_the_definitions_the_engine_wrote(
         self,
     ) -> None:

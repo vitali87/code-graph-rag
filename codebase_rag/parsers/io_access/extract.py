@@ -7,6 +7,7 @@ from enum import Enum, auto
 from tree_sitter import Node
 
 from ... import constants as cs
+from ...language_spec import decode_node_text
 from ..utils import cpp_declarator_name, python_import_bound_names
 from .constants import DYNAMIC_TARGET, PY_SCOPE_BOUNDARIES, IODirection
 from .descriptor import LanguageDescriptor
@@ -56,7 +57,7 @@ def _binding_identifiers(target: Node) -> set[str]:
     while stack:
         node = stack.pop()
         if node.type == cs.TS_PY_IDENTIFIER and node.text is not None:
-            out.add(node.text.decode(cs.ENCODING_UTF8))
+            out.add(decode_node_text(node.text))
         elif node.type not in (cs.TS_PY_ATTRIBUTE, cs.TS_PY_SUBSCRIPT):
             stack.extend(node.children)
     return out
@@ -89,7 +90,7 @@ def _python_parameter_bindings(param: Node) -> set[str]:
     ):
         name = param.child_by_field_name(cs.TS_FIELD_NAME)
         if name is not None and name.type == cs.TS_PY_IDENTIFIER and name.text:
-            return {name.text.decode(cs.ENCODING_UTF8)}
+            return {decode_node_text(name.text)}
         return set()
     if param.type == cs.TS_PY_TYPED_PARAMETER:
         # Typed parameters have no `name` field; take the direct identifier child
@@ -99,7 +100,7 @@ def _python_parameter_bindings(param: Node) -> set[str]:
             None,
         )
         if name is not None and name.text is not None:
-            return {name.text.decode(cs.ENCODING_UTF8)}
+            return {decode_node_text(name.text)}
         return set()
     return _binding_identifiers(param)
 
@@ -116,7 +117,7 @@ def _global_declared_names(scope_node: Node) -> set[str]:
         if node.type == cs.TS_PY_GLOBAL_STATEMENT:
             for child in node.children:
                 if child.type == cs.TS_PY_IDENTIFIER and child.text is not None:
-                    names.add(child.text.decode(cs.ENCODING_UTF8))
+                    names.add(decode_node_text(child.text))
         stack.extend(node.children)
     return names
 
@@ -159,7 +160,7 @@ def _global_rebind_positions(scope_node: Node, name: str) -> list[int]:
                 target is not None
                 and target.type == cs.TS_PY_IDENTIFIER
                 and target.text is not None
-                and target.text.decode(cs.ENCODING_UTF8) == name
+                and decode_node_text(target.text) == name
             ):
                 positions.append(node.end_byte or 0)
         stack.extend(node.children)
@@ -243,7 +244,7 @@ def python_names_bound_by(node: Node) -> set[str]:
         names = _python_parameter_names(node)
         name = node.child_by_field_name(cs.TS_FIELD_NAME)
         if name is not None and name.text is not None:
-            names.add(name.text.decode(cs.ENCODING_UTF8))
+            names.add(decode_node_text(name.text))
         return names
     if node.type == cs.TS_PY_LAMBDA:
         params = node.child_by_field_name(cs.FIELD_PARAMETERS)
@@ -269,7 +270,7 @@ def _python_import_bindings(node: Node) -> set[str]:
         else:
             bound = None
         if bound is not None and bound.text is not None:
-            names.add(bound.text.decode(cs.ENCODING_UTF8))
+            names.add(decode_node_text(bound.text))
     return names
 
 
@@ -277,7 +278,7 @@ def _declares_name(node: Node, name: str) -> bool:
     return any(
         child.type == cs.TS_PY_IDENTIFIER
         and child.text is not None
-        and child.text.decode(cs.ENCODING_UTF8) == name
+        and decode_node_text(child.text) == name
         for child in node.children
     )
 
@@ -542,7 +543,7 @@ def _rust_unwrap_step(node: Node) -> Node | None:
     if (
         field is not None
         and field.text is not None
-        and field.text.decode(cs.ENCODING_UTF8) in cs.RS_RESULT_UNWRAP_METHODS
+        and decode_node_text(field.text) in cs.RS_RESULT_UNWRAP_METHODS
         and receiver is not None
         and receiver.type == cs.TS_RS_CALL_EXPRESSION
     ):
@@ -618,7 +619,7 @@ def lean_definition_header_nodes(
 def call_name(call_node: Node) -> str | None:
     fn = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
     if fn is not None:
-        return fn.text.decode(cs.ENCODING_UTF8) if fn.text is not None else None
+        return decode_node_text(fn.text) if fn.text is not None else None
     # Java `method_invocation` has no `function` field: it exposes `object` (the
     # receiver, absent for an unqualified/static-imported call) and `name`.
     # Reconstruct the dotted callee (`System.out.println`) so it matches the registry
@@ -626,10 +627,10 @@ def call_name(call_node: Node) -> str | None:
     name = call_node.child_by_field_name(cs.TS_FIELD_NAME)
     if name is None or name.text is None:
         return None
-    method = name.text.decode(cs.ENCODING_UTF8)
+    method = decode_node_text(name.text)
     obj = call_node.child_by_field_name(cs.FIELD_OBJECT)
     if obj is not None and obj.text is not None:
-        return f"{obj.text.decode(cs.ENCODING_UTF8)}{cs.SEPARATOR_DOT}{method}"
+        return f"{decode_node_text(obj.text)}{cs.SEPARATOR_DOT}{method}"
     return method
 
 
@@ -644,7 +645,7 @@ def is_require_alias(declarator: Node, call_type: str) -> bool:
     return (
         fn is not None
         and fn.text is not None
-        and fn.text.decode(cs.ENCODING_UTF8) == cs.JS_REQUIRE_KEYWORD
+        and decode_node_text(fn.text) == cs.JS_REQUIRE_KEYWORD
     )
 
 
@@ -846,7 +847,7 @@ def _template_parts(
             continue
         if child.type in (content_type, cs.TS_ESCAPE_SEQUENCE):
             literal = True
-            parts.append(child.text.decode(cs.ENCODING_UTF8))
+            parts.append(decode_node_text(child.text))
         elif child.type == substitution_type:
             folded = _folded_constant(child, constants)
             if folded is not None:
@@ -854,7 +855,7 @@ def _template_parts(
                 parts.append(folded)
             else:
                 static = False
-                parts.append(placeholder(child.text.decode(cs.ENCODING_UTF8)[2:-1]))
+                parts.append(placeholder(decode_node_text(child.text)[2:-1]))
     return RenderedText("".join(parts), literal, static)
 
 
@@ -869,7 +870,7 @@ def _joined_string_parts(
             continue
         if child.type in (content_type, cs.TS_ESCAPE_SEQUENCE):
             literal = True
-            parts.append(child.text.decode(cs.ENCODING_UTF8))
+            parts.append(decode_node_text(child.text))
         elif child.type == cs.TS_PY_INTERPOLATION:
             folded = _folded_constant(child, constants)
             if folded is not None:
@@ -877,7 +878,7 @@ def _joined_string_parts(
                 parts.append(folded)
                 continue
             static = False
-            text = child.text.decode(cs.ENCODING_UTF8)
+            text = decode_node_text(child.text)
             safe = not any(delim in text for delim in _URL_STRUCTURE_DELIMITERS)
             parts.append(text if safe else OPAQUE_PLACEHOLDER)
     return RenderedText("".join(parts), literal, static)
@@ -922,7 +923,7 @@ def string_parts(
     if arg.type != string_type:
         return None
     if not arg.children and arg.text is not None:
-        text = _childless_string_text(arg.text.decode(cs.ENCODING_UTF8))
+        text = _childless_string_text(decode_node_text(arg.text))
         literal = text != DYNAMIC_TARGET
         return RenderedText(text if literal else "", literal, True)
     # An f-string is a `string` node whose content is split around
@@ -976,7 +977,7 @@ def iter_token_tree_calls(
     expect_sep = False
     for child in token_tree.children:
         if child.type == identifier_type and not expect_sep and child.text:
-            path.append(child.text.decode(cs.ENCODING_UTF8))
+            path.append(decode_node_text(child.text))
             expect_sep = True
         elif child.type == scope_separator and expect_sep:
             expect_sep = False
@@ -1015,10 +1016,10 @@ def lean_binding_targets(
     # yields None so its RHS position is still consumed but no var is bound.
     # Shared by the flow taint walk and the I/O handle walk (issue #714).
     if node.type == descriptor.identifier_type:
-        return [node.text.decode(cs.ENCODING_UTF8) if node.text else None]
+        return [decode_node_text(node.text) if node.text else None]
     if node.type == cs.TS_GO_EXPRESSION_LIST:
         return [
-            c.text.decode(cs.ENCODING_UTF8)
+            decode_node_text(c.text)
             if c.type == descriptor.identifier_type and c.text
             else None
             for c in node.named_children
@@ -1187,7 +1188,7 @@ def keyword_value(args: Node, keyword: str) -> Node | None:
             continue
         name = child.child_by_field_name(cs.TS_FIELD_NAME)
         if name is not None and name.text is not None:
-            if name.text.decode(cs.ENCODING_UTF8) == keyword:
+            if decode_node_text(name.text) == keyword:
                 return child.child_by_field_name(cs.FIELD_VALUE)
     return None
 
@@ -1199,7 +1200,7 @@ def _wrapper_arg_name(node: Node, wrapper_type: str | None) -> str | None:
         return None
     name = node.child_by_field_name(cs.TS_FIELD_NAME)
     if name is not None and name.text is not None:
-        return name.text.decode(cs.ENCODING_UTF8)
+        return decode_node_text(name.text)
     return None
 
 

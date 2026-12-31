@@ -87,7 +87,6 @@ AGGREGATED_JOBS = (
     "Go Frontend",
     "Toolchain Tests",
     "Reference Graphs",
-    "JS/TS Engine Comparison",
     "Sonar Zero Issues Gate",
     "Greptile 5/5 Gate",
 )

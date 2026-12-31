@@ -4,7 +4,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::engine::ignore::string_from_code_points;
+use crate::engine::ignore::holds_stand_in;
 
 /// Between a path's parts in a specifier, a manifest and a module's path
 /// from the root (`cs.SEPARATOR_SLASH`).
@@ -67,6 +67,19 @@ pub fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// `lexical(path)` spelt from `folder`, for a path below it alone. A folder
+/// given as `.` has no name in a normalised path, so neither side is compared
+/// as written.
+pub fn below(path: &Path, folder: &Path) -> Option<PathBuf> {
+    let path = lexical(path);
+    let below = path.strip_prefix(lexical(folder)).ok()?;
+    let mut parts = below.components().peekable();
+    parts.peek()?;
+    parts
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| folder.join(below))
+}
+
 /// A path below the root as `PurePath.as_posix()` spells it from the root:
 /// its parts joined with `/`, empty for the root itself; None for one that
 /// is not below it.
@@ -100,15 +113,11 @@ pub fn joined(head: &str, tail: &str) -> String {
     }
 }
 
-/// Whether `text` holds a lone surrogate, as the JSON reader keeps one
-/// (`ignore::string_from_code_points`, which puts U+D800 to U+DFFF at the
-/// end of the code points): a str `is_utf8_name` refuses, so a path naming
-/// no file the walk keeps (#3722).
+/// Whether `text` holds a lone surrogate, as the JSON reader keeps one: a
+/// str `is_utf8_name` refuses, so a path naming no file the walk keeps
+/// (#3722).
 pub fn holds_surrogate(text: &str) -> bool {
-    let first = string_from_code_points([0xD800])
-        .and_then(|stand_in| stand_in.chars().next())
-        .unwrap_or(char::MAX);
-    text.chars().any(|c| c >= first)
+    holds_stand_in(text)
 }
 
 /// How many code points `text` holds, as `len()` counts a str.

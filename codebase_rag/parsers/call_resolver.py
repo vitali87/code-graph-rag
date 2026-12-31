@@ -510,6 +510,7 @@ class CallResolver:
         "last_bound_member",
         "cpp_typed_member",
         "go_engine_callees",
+        "js_ts_engine_callees",
         "_resolution_labels",
         "_wildcard_cache",
         "_protocol_impl_cache",
@@ -686,6 +687,11 @@ class CallResolver:
         # engine walks Go's calls (engine_io_view.py), so nothing here can
         # answer one.
         self.go_engine_callees: Mapping[CallSiteKey, GoCallee] = {}
+        # Those of the JS/TS caller they are on, by a call's span; None while
+        # they are on none the engine listed.
+        self.js_ts_engine_callees: (
+            Mapping[tuple[int, int], tuple[NodeType, str] | None] | None
+        ) = None
         self._resolution_labels: dict[_ResolutionKey, CallVerdict] = {}
         self._wildcard_cache: dict[int, list[tuple[str, str]]] = {}
         self._protocol_impl_cache: dict[str, str] | None = None
@@ -1387,14 +1393,24 @@ class CallResolver:
         `$this->label()`) may reach a method its class inherits, as a C++
         call with none may. For a chain (`make()->label()`) it says the same
         of the chain's first call. `call_node`: the call itself, by which a
-        Go call is answered from the Rust engine's callees
-        (`go_engine_callees`). A Dart tear-off sets
+        Go call, or one of a JS/TS caller the Rust engine listed, is answered
+        from the engine's callees (`go_engine_callees`,
+        `js_ts_engine_callees`). A Dart tear-off sets
         `require_bound_receiver` to stop before external or untyped guesses."""
         self.last_verdict = cs.EdgeResolution.EXACT
         self.last_bound_member = None
         self.cpp_typed_member = None
         if language == cs.SupportedLanguage.GO:
             return self._go_engine_callee(call_node, module_qn)
+        if self.js_ts_engine_callees is not None:
+            # As with Go, a call the engine does not list binds nothing.
+            return (
+                None
+                if call_node is None
+                else self.js_ts_engine_callees.get(
+                    (call_node.start_byte, call_node.end_byte)
+                )
+            )
         result = self._reject_class_via_value_receiver(
             self._redirect_protocol_method(
                 self._resolve_function_call(
@@ -4954,7 +4970,10 @@ class CallResolver:
         ):
             return None
         engine = self.type_inference.java_type_inference
-        qn = engine.same_package_type_qn(call.call_name, call.module_qn)
+        # Same-package types take precedence over on-demand imports (JLS 6.5.5.1).
+        qn = engine.same_package_type_qn(
+            call.call_name, call.module_qn
+        ) or engine.wildcard_import_type_qn(call.call_name, call.module_qn)
         if qn is None or self.function_registry.get(qn) != NodeType.CLASS:
             return None
         return NodeType.CLASS.value, qn
@@ -5784,7 +5803,9 @@ class CallResolver:
         """`in_view`: a class the call site's receiver is declared as, in view
         for that call as an imported one is (issue #3276)."""
         method_name = call_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        candidates = self._js_member_candidates(method_name, in_view)
+        named = self.function_registry.find_ending_with(method_name)
+        if not named:
+            return None
         # Only candidates VISIBLE to the calling module count: parent module
         # imported here or defined here (express's tryRender imports ./view, so
         # View.render qualifies; an unrelated example's GithubView.render does
@@ -5792,33 +5813,16 @@ class CallResolver:
         # a file with no relation to the sole View.render must drop, not grow a
         # false cross-module edge that hides real dead code. A JS require maps
         # the MODULE (`require('./view')` -> express.lib.view), so a visible
-        # candidate's parent may equal an import or sit anywhere under one.
-        import_map = self.import_processor.import_mapping.get(module_qn) or {}
-        imported = set(import_map.values())
-        # A default import names `<module>.default`; the class the module
-        # default-exports is what it makes visible (issue #3179).
-        imported |= {
-            self.import_processor.follow_js_default_import(
-                value,
-                self.type_inference.module_qn_to_file_path,
-                self.function_registry,
-                member=self.import_processor.is_js_member_import(module_qn, local),
-            )
-            for local, value in import_map.items()
-        }
-        if in_view is not None:
-            imported.add(in_view)
+        # candidate's parent may equal an import or sit anywhere under one:
+        # either way its qn starts with the import's and a dot. A name like
+        # `render` has hundreds of candidates, so visibility, one comparison
+        # with every import at once, is asked first.
+        in_sight = self._js_prefixes_in_sight(module_qn, in_view)
         visible = [
             qn
-            for qn in candidates
-            if qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}")
-            or any(
-                qn.rpartition(cs.SEPARATOR_DOT)[0] == imp
-                or qn.rpartition(cs.SEPARATOR_DOT)[0].startswith(
-                    f"{imp}{cs.SEPARATOR_DOT}"
-                )
-                for imp in imported
-            )
+            for qn in named
+            if qn.startswith(in_sight)
+            and self._is_js_member_candidate(qn, method_name, in_view)
         ]
         # A declaration that never runs (an interface or abstract member, issue
         # #2524) must not make its sole implementation ambiguous: the two share
@@ -5830,25 +5834,43 @@ class CallResolver:
             return self.function_registry[visible[0]], visible[0]
         return None
 
-    def _js_member_candidates(self, method_name: str, in_view: str | None) -> list[str]:
-        candidates: list[str] = []
-        for qn in self.function_registry.find_ending_with(method_name):
-            parent_qn, sep, leaf = qn.rpartition(cs.SEPARATOR_DOT)
-            if not sep or leaf != method_name:
-                continue
-            # Member-like: the parent is itself a registered node (a class, a
-            # prototype constructor Function, an object scope); a free
-            # function's parent is a module, which is never in the registry.
-            if parent_qn not in self.function_registry:
-                continue
-            # Only a receiver declared with this type (or a subtype) can
-            # use a signature. An unrelated object may have the same key.
-            if self._ts_type_signature(qn) and (
-                in_view is None or parent_qn not in self._mro(in_view)
-            ):
-                continue
-            candidates.append(qn)
-        return candidates
+    def _js_prefixes_in_sight(
+        self, module_qn: str, in_view: str | None
+    ) -> tuple[str, ...]:
+        # What the qn of a member the module can see starts with.
+        import_map = self.import_processor.import_mapping.get(module_qn) or {}
+        in_sight = {module_qn, *import_map.values()}
+        # A default import names `<module>.default`; the class the module
+        # default-exports is what it makes visible (issue #3179).
+        in_sight |= {
+            self.import_processor.follow_js_default_import(
+                value,
+                self.type_inference.module_qn_to_file_path,
+                self.function_registry,
+                member=self.import_processor.is_js_member_import(module_qn, local),
+            )
+            for local, value in import_map.items()
+        }
+        if in_view is not None:
+            in_sight.add(in_view)
+        return tuple(f"{qn}{cs.SEPARATOR_DOT}" for qn in in_sight)
+
+    def _is_js_member_candidate(
+        self, qn: str, method_name: str, in_view: str | None
+    ) -> bool:
+        parent_qn, sep, leaf = qn.rpartition(cs.SEPARATOR_DOT)
+        if not sep or leaf != method_name:
+            return False
+        # Member-like: the parent is itself a registered node (a class, a
+        # prototype constructor Function, an object scope); a free
+        # function's parent is a module, which is never in the registry.
+        if parent_qn not in self.function_registry:
+            return False
+        # Only a receiver declared with this type (or a subtype) can
+        # use a signature. An unrelated object may have the same key.
+        return not self._ts_type_signature(qn) or (
+            in_view is not None and parent_qn in self._mro(in_view)
+        )
 
     def _ts_type_signature(self, qn: str) -> bool:
         return (
@@ -8818,11 +8840,7 @@ class CallResolver:
         self, parts: list[str], module_qn: str
     ) -> bool:
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        namespaces = {
-            namespace
-            for module_namespaces in self.import_processor._csharp_module_namespaces.values()
-            for namespace in module_namespaces
-        }
+        namespaces = self.import_processor.csharp_repository_namespaces()
         for cut in range(len(parts), 0, -1):
             prefix = cs.SEPARATOR_DOT.join(parts[:cut])
             local_name, separator, remainder = prefix.partition(cs.SEPARATOR_DOT)
@@ -8863,7 +8881,12 @@ class CallResolver:
         map_id = id(import_map)
         if map_id not in self._wildcard_cache:
             self._wildcard_cache[map_id] = (
-                [(k, v) for k, v in import_map.items() if k[0] == "*"]
+                # A name can be empty: `import { a as , b }` is an edit half made.
+                [
+                    (k, v)
+                    for k, v in import_map.items()
+                    if k.startswith(cs.IMPORTED_NAME_WILDCARD)
+                ]
                 if import_map
                 else []
             )
@@ -13612,20 +13635,23 @@ class CallResolver:
 
         object_expr = call_name[: match.start()]
 
-        object_type = (
-            self.type_inference.python_type_inference._infer_expression_return_type(
+        object_type = None
+        if language not in cs.JS_TS_LANGUAGES:
+            # Python reads `Box(k)` as a construction, which JS/TS, whose
+            # classes nothing calls without `new`, does not.
+            python = self.type_inference.python_type_inference
+            object_type = python._infer_expression_return_type(
                 object_expr, module_qn, local_var_types
             )
-            or self._infer_chained_object_type(
-                object_expr,
-                module_qn,
-                local_var_types,
-                class_context,
-                caller_qn,
-                language,
-                call_point,
-                receiver,
-            )
+        object_type = object_type or self._infer_chained_object_type(
+            object_expr,
+            module_qn,
+            local_var_types,
+            class_context,
+            caller_qn,
+            language,
+            call_point,
+            receiver,
         )
         if object_type and (class_value := _class_value_of(object_type)):
             # The class itself, not an instance: only a static member binds.
@@ -14265,14 +14291,11 @@ class CallResolver:
         call_node: Node,
         module_qn: str,
         local_var_types: dict[str, str] | None,
-        caller_qn: str | None = None,
     ) -> tuple[str, str] | None:
         java_engine = self.type_inference.java_type_inference
 
         result = self._redirect_protocol_method(
-            java_engine.resolve_java_method_call(
-                call_node, local_var_types, module_qn, caller_qn
-            )
+            java_engine.resolve_java_method_call(call_node, local_var_types, module_qn)
         )
 
         if result:

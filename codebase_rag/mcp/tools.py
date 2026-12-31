@@ -1924,7 +1924,7 @@ class MCPToolsRegistry:
                 project_name=project_name,
                 progress_callback=_emit,
             )
-            rows_gate = getattr(updater, "_js_ts_rows", None)
+            rows_gate = getattr(updater, "_go_rows", None)
             if isinstance(rows_gate, FilteringIngestor):
                 tracker.set_live_counts(
                     lambda gate=rows_gate: (

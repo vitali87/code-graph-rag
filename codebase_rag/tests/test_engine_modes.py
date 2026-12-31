@@ -85,12 +85,12 @@ def test_own(own_selection, tmp_path):
 """
 
 # The child's line for `rust` asked through the default, for the languages
-# this build runs on Python: every one but Go, which Rust alone indexes. Go
-# asked by name runs on Rust and is no line.
+# this build runs on Python alone: every one but Go, JavaScript, TypeScript
+# and TSX. Go asked by name runs on Rust and is no line.
 CHILD_RUST_DEFAULT = (
-    "Index engine: this build cannot index python, javascript, typescript, "
-    "tsx, rust, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia, "
-    "lean, systemverilog on Rust, so they index on Python"
+    "Index engine: this build cannot index python, rust, scala, java, c, cpp, "
+    "php, lua, c_sharp, dart, sql, julia, lean, systemverilog on Rust, so they "
+    "index on Python"
 )
 
 # Indexes a small JavaScript repository into an embedded graph, as a test of the
@@ -101,9 +101,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine
+from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.engine_modes import not_compared
 
 JS = (
     "export function helper() { return 1; }\\n\\n"
@@ -122,11 +123,6 @@ def replicas(monkeypatch):
 
     monkeypatch.setattr(GraphUpdater, "replica", counted)
     return made
-
-
-@pytest.fixture
-def js_on_rust(monkeypatch):
-    monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
 
 
 def js_repo(tmp_path):
@@ -150,7 +146,8 @@ COMPARISONS = """
 GO = "package main\\n\\nfunc helper() int { return 1 }\\n\\nfunc main() { helper() }\\n"
 
 
-def test_nothing_moved(replicas, tmp_path):
+def test_kept_on_python(replicas, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "INDEX_ENGINE", "python")
     updater = index(js_repo(tmp_path), tmp_path)
     assert updater.rust_languages == {cs.SupportedLanguage.GO}
     assert replicas == []
@@ -165,14 +162,14 @@ def test_go_on_rust_alone(replicas, tmp_path):
     assert replicas == []
 
 
-def test_js_on_rust(js_on_rust, replicas, tmp_path):
+def test_js_on_rust(replicas, tmp_path):
     updater = index(js_repo(tmp_path), tmp_path)
     assert updater.rust_languages == cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.GO}
     # Once with every language on Python, once with the test's own selection.
     assert [selection is None for selection in replicas] == [False, True]
 
 
-def test_no_file_on_rust(js_on_rust, replicas, tmp_path):
+def test_no_file_on_rust(replicas, tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "m.py").write_text("def f():\\n    return 1\\n", encoding="utf-8")
@@ -180,7 +177,7 @@ def test_no_file_on_rust(js_on_rust, replicas, tmp_path):
     assert replicas == []
 
 
-def test_each_state_once(js_on_rust, replicas, tmp_path):
+def test_each_state_once(replicas, tmp_path):
     repo = js_repo(tmp_path)
     updater = index(repo, tmp_path)
     updater.run()
@@ -190,14 +187,26 @@ def test_each_state_once(js_on_rust, replicas, tmp_path):
     assert len(replicas) == 4
 
 
-def test_single_file(js_on_rust, replicas, tmp_path):
+def test_left_out(replicas, tmp_path):
+    repo = js_repo(tmp_path)
+    updater = index(repo, tmp_path)
+    (repo / "extra.js").write_text("export function extra() {}\\n", encoding="utf-8")
+    with not_compared():
+        updater.run()
+    assert len(replicas) == 2
+    # The two graphs have not had the edit yet, so the next run gives it them.
+    updater.run()
+    assert len(replicas) == 4
+
+
+def test_single_file(replicas, tmp_path):
     repo = js_repo(tmp_path)
     index(repo / "main.js", tmp_path)
     assert replicas == []
 """
 
 NEVER_COMPARED = """
-def test_js_on_rust(js_on_rust, replicas, tmp_path):
+def test_js_on_rust(replicas, tmp_path):
     index(js_repo(tmp_path), tmp_path)
     assert replicas == []
 """
@@ -225,26 +234,36 @@ def planted(monkeypatch):
     monkeypatch.setattr(engine_modes, "scratch_index", plant)
 
 
-def test_planted(js_on_rust, planted, tmp_path):
+def test_planted(planted, tmp_path):
     index(js_repo(tmp_path), tmp_path)
 """
 
-# A pass that raises on every file: each scratch run swallows it as the
-# test's own run does.
+# A pass that raises on a Python file, whose calls both engines leave to it:
+# each scratch run swallows it as the test's own run does.
 SWALLOWED = """
 from codebase_rag.parsers.call_processor import CallProcessor
 
 
 @pytest.fixture
 def broken_calls(monkeypatch):
-    def boom(*_args, **_kwargs):
-        raise RuntimeError("pass exploded")
+    original = CallProcessor._ingest_function_calls
+
+    def boom(self, node, caller, kind, module, language, *args, **kwargs):
+        if language == cs.SupportedLanguage.PYTHON:
+            raise RuntimeError("pass exploded")
+        original(self, node, caller, kind, module, language, *args, **kwargs)
 
     monkeypatch.setattr(CallProcessor, "_ingest_function_calls", boom)
 
 
-def test_swallowed(js_on_rust, broken_calls, tmp_path):
-    index(js_repo(tmp_path), tmp_path)
+def mixed_repo(tmp_path):
+    repo = js_repo(tmp_path)
+    (repo / "tool.py").write_text("def run():\\n    print()\\n", encoding="utf-8")
+    return repo
+
+
+def test_swallowed(broken_calls, tmp_path):
+    index(mixed_repo(tmp_path), tmp_path)
 """
 
 # A Rust side that does not finish.
@@ -264,7 +283,7 @@ def rust_raises(monkeypatch):
     monkeypatch.setattr(engine_modes, "scratch_index", raise_on_rust)
 
 
-def test_raising(js_on_rust, rust_raises, tmp_path):
+def test_raising(rust_raises, tmp_path):
     index(js_repo(tmp_path), tmp_path)
 """
 
@@ -298,7 +317,7 @@ def planted_on_sync(monkeypatch):
     monkeypatch.setattr(engine_modes, "scratch_index", plant)
 
 
-def test_synced(js_on_rust, replicas, planted_on_sync, tmp_path):
+def test_synced(replicas, planted_on_sync, tmp_path):
     repo = js_repo(tmp_path)
     updater = index(repo, tmp_path)
     (repo / "extra.js").write_text(EXTRA, encoding="utf-8")
@@ -308,7 +327,7 @@ def test_synced(js_on_rust, replicas, planted_on_sync, tmp_path):
     assert len(replicas) == 4
 
 
-def test_reingested(js_on_rust, replicas, planted_on_sync, tmp_path):
+def test_reingested(replicas, planted_on_sync, tmp_path):
     repo = js_repo(tmp_path)
     parsers, queries = load_parsers()
     with MemgraphIngestor(
@@ -352,7 +371,7 @@ def handed_off(monkeypatch):
     return written
 
 
-def test_writers_stood_in_for(js_on_rust, handed_off, monkeypatch, tmp_path):
+def test_writers_stood_in_for(handed_off, monkeypatch, tmp_path):
     writers = {name: MagicMock() for name in WRITERS}
     for name, writer in writers.items():
         monkeypatch.setattr(gu, name, writer)
@@ -362,7 +381,7 @@ def test_writers_stood_in_for(js_on_rust, handed_off, monkeypatch, tmp_path):
         assert not writer.called, name
 
 
-def test_no_grammar(js_on_rust, replicas, tmp_path):
+def test_no_grammar(replicas, tmp_path):
     parsers, queries = load_parsers()
     python = cs.SupportedLanguage.PYTHON
     updater = GraphUpdater(
@@ -431,15 +450,15 @@ def two_js_files(tmp_path):
     return repo
 
 
-def test_index(js_on_rust, index_planted, tmp_path):
+def test_index(index_planted, tmp_path):
     index(js_repo(tmp_path), tmp_path)
 
 
-def test_order(js_on_rust, order_planted, tmp_path):
+def test_order(order_planted, tmp_path):
     index(two_js_files(tmp_path), tmp_path)
 
 
-def test_version(js_on_rust, version_planted, tmp_path):
+def test_version(version_planted, tmp_path):
     index(js_repo(tmp_path), tmp_path)
 """
 
@@ -519,7 +538,6 @@ def plant(original):
 def index_js_on_rust(tmp_path, plant_difference):
     made = []
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
         original = GraphUpdater.replica
 
         def counted(self, ingestor, **kwargs):
@@ -744,15 +762,15 @@ def test_an_invalid_marker_value_fails_its_test(
 def test_both_compares_only_what_has_moved(
     pytester: pytest.Pytester, clean_env: None, grammars: None
 ) -> None:
-    # Nothing previewed, Go, which Rust alone indexes, JavaScript on Rust and
+    # Nothing asked for, Go, which Rust alone indexes, JavaScript on Rust and
     # equal to itself, a repository with no file on Rust, one state compared
-    # once and an edited one again, and a single-file target: each of these
-    # passes with no report.
+    # once and an edited one again, a run left out and the next one compared,
+    # and a single-file target: each of these passes with no report.
     pytester.makepyfile(INDEXING + COMPARISONS)
 
     result = _run(pytester, "--engine-mode", "both")
 
-    result.assert_outcomes(passed=6)
+    result.assert_outcomes(passed=7)
     assert not any("engines differ" in line for line in result.outlines)
 
 
@@ -874,19 +892,18 @@ def test_a_failure_a_scratch_run_swallows_is_reported(
 
     result.assert_outcomes(passed=1, errors=1)
     report = _report(result)
-    # Each run swallows the pass's failure for both callers and their file.
+    # Each run swallows the pass's failure for the function and its file.
     swallowed = [
-        "    Failed to process calls in repo.main.helper (main.js)*",
-        "    Failed to process calls in repo.main.main (main.js)*",
-        "    Failed to process calls in *main.js: pass exploded",
+        "    Failed to process calls in repo.tool.run (tool.py)*",
+        "    Failed to process calls in *tool.py: pass exploded",
     ]
     expected = [
         "  files: same",
         "  index: same",
         "  graph: same",
-        "  Python run swallowed 3 pass failures:",
+        "  Python run swallowed 2 pass failures:",
         *swallowed,
-        "  Rust run swallowed 3 pass failures:",
+        "  Rust run swallowed 2 pass failures:",
         *swallowed,
     ]
     assert len(report) == 1 + len(expected), report
@@ -905,13 +922,13 @@ def _fail_on_swallowed_pass_errors():
 
 
 def test_swallowed_alike(
-    js_on_rust, broken_calls, tmp_path, _fail_on_swallowed_pass_errors
+    broken_calls, tmp_path, _fail_on_swallowed_pass_errors
 ):
-    index(js_repo(tmp_path), tmp_path)
+    index(mixed_repo(tmp_path), tmp_path)
 
 
 def test_swallowed_on_one_side(
-    js_on_rust, broken_calls, tmp_path, monkeypatch, _fail_on_swallowed_pass_errors
+    broken_calls, tmp_path, monkeypatch, _fail_on_swallowed_pass_errors
 ):
     from codebase_rag.tests import engine_modes
 
@@ -923,7 +940,7 @@ def test_swallowed_on_one_side(
             failures=[f"only on {engine}"]
         ),
     )
-    index(js_repo(tmp_path), tmp_path)
+    index(mixed_repo(tmp_path), tmp_path)
 """
     pytester.makepyfile(INDEXING + SWALLOWED + gate)
 

@@ -26,10 +26,13 @@ const MANY: usize = 50_000;
 /// far past what it takes.
 const BUDGET: Duration = Duration::from_secs(10);
 const PATH: &str = "m.ts";
+/// The longest value kept, in characters, by the sources' constants.
+const LIMIT: usize = 12;
 const ALL: Groups = Groups {
     parameters: true,
     fields: true,
     variants: true,
+    constants: Some(LIMIT),
 };
 
 /// Everything the extraction reads of `source`, asking for `groups`.
@@ -169,7 +172,11 @@ type Slot<'r> = (
 #[test]
 fn each_parameter_takes_its_slot_and_a_pattern_or_this_takes_none_or_a_bare_one() {
     let source = "function f(this: Window, a, b = 1, {c}, [d], ...e, g: string = \"x\", h?: number) {}\nconst k = x => x;\nfunction n(...[o]: number[]) {}\n";
-    let found = extracted(Grammar::TypeScript, source, ALL);
+    let parameters = Groups {
+        parameters: true,
+        ..Groups::default()
+    };
+    let found = extracted(Grammar::TypeScript, source, parameters);
 
     let slots: Vec<Slot<'_>> = found
         .members
@@ -558,7 +565,7 @@ fn an_enums_members_are_its_variants_in_place_and_a_class_has_none() {
 
 #[test]
 fn the_members_follow_the_groups_and_the_type_facts_do_not() {
-    let source = "export enum E { A }\nexport class C {\n  x: number = 1;\n  m(a: E): E { return a; }\n}\nexport function f(b: C) {}\n";
+    let source = "export enum E { A }\nexport class C {\n  x: number = 1;\n  m(a: E): E { return a; }\n}\nexport function f(b: C) {}\nconst K = 1;\n";
     let all = extracted(Grammar::TypeScript, source, ALL);
     let none = extracted(Grammar::TypeScript, source, Groups::default());
     let only = |groups: Groups| {
@@ -604,6 +611,136 @@ fn the_members_follow_the_groups_and_the_type_facts_do_not() {
         }),
         BTreeSet::from([ENUM_VARIANT])
     );
+    assert_eq!(
+        only(Groups {
+            constants: Some(LIMIT),
+            ..Groups::default()
+        }),
+        BTreeSet::from([CONSTANT])
+    );
+}
+
+type ConstantRow = (
+    String,
+    (usize, usize),
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn constants_of(grammar: Grammar, source: &str) -> Vec<ConstantRow> {
+    first_of(grammar, source, "program", |root| {
+        declared_constants(root, source.as_bytes(), &SiblingIndex::default(), LIMIT)
+            .into_iter()
+            .map(|constant| {
+                (
+                    constant.name,
+                    (constant.line, constant.column),
+                    constant.type_name,
+                    constant.value,
+                    constant.docstring,
+                )
+            })
+            .collect()
+    })
+}
+
+fn constant(
+    name: &str,
+    place: (usize, usize),
+    type_name: Option<&str>,
+    value: Option<&str>,
+    docstring: Option<&str>,
+) -> ConstantRow {
+    (
+        name.to_owned(),
+        place,
+        type_name.map(str::to_owned),
+        value.map(str::to_owned),
+        docstring.map(str::to_owned),
+    )
+}
+
+#[test]
+fn a_const_at_the_modules_own_level_is_a_constant() {
+    let source = "/** The cap. */\nexport const MAX: Limit = 3, MIN = 1;\nlet no = 1;\nvar never = 2;\nif (no) { const inner = 1; }\nfunction f() { const local = 1; }\nnamespace N { export const hidden = 1; }\ndeclare const API: string;\nexport declare const KEY: Box<string>;\nexport default MAX;\nconst add = (a) => a;\n";
+
+    assert_eq!(
+        constants_of(Grammar::TypeScript, source),
+        vec![
+            constant("MAX", (2, 13), Some("Limit"), Some("3"), Some("The cap.")),
+            constant("MIN", (2, 29), None, Some("1"), Some("The cap.")),
+            constant("API", (8, 14), Some("string"), None, None),
+            constant("KEY", (9, 21), Some("Box<string>"), None, None),
+            constant("add", (11, 6), None, Some("(a) => a"), None),
+        ]
+    );
+}
+
+#[test]
+fn a_patterns_names_have_no_value_or_type_and_a_long_value_is_left_out() {
+    let source = "const { a, b: [c = 1, ...d], ...e }: Whole = load();\nconst twelve = 'abcdefghij';\nconst more = 'abcdefghijk';\nconst wide = 'éééééééééé';\n";
+
+    assert_eq!(
+        constants_of(Grammar::TypeScript, source),
+        vec![
+            // A pattern is read from its last name back, as Python reads it.
+            constant("e", (1, 32), None, None, None),
+            constant("d", (1, 25), None, None, None),
+            constant("c", (1, 15), None, None, None),
+            constant("a", (1, 8), None, None, None),
+            constant("twelve", (2, 6), None, Some("'abcdefghij'"), None),
+            constant("more", (3, 6), None, None, None),
+            constant("wide", (4, 6), None, Some("'éééééééééé'"), None),
+        ]
+    );
+}
+
+#[test]
+fn a_name_bound_twice_is_one_constant_as_its_last_binding_has_it() {
+    let source = "const A: T = 1;\nconst B = 2;\nconst A = 3;\nfunction f(x) {}\n";
+    let found = extracted(Grammar::TypeScript, source, ALL);
+
+    let rows: Vec<(&str, &str, Edge, Option<&Value>, Option<&Value>)> = found
+        .members
+        .iter()
+        .map(|member| {
+            (
+                member.owner_label,
+                member.row.qualified_name.as_str(),
+                member.edge,
+                property(member, VALUE),
+                property(member, START_LINE),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "Module",
+                "proj.m.A",
+                Edge::Constant,
+                Some(&Value::Text("3".to_owned())),
+                Some(&Value::Number(3))
+            ),
+            (
+                "Module",
+                "proj.m.B",
+                Edge::Constant,
+                Some(&Value::Text("2".to_owned())),
+                Some(&Value::Number(2))
+            ),
+            (
+                "Function",
+                "proj.m.f.0",
+                Edge::Parameter(0),
+                None,
+                Some(&Value::Number(4))
+            ),
+        ]
+    );
+    assert_eq!(Edge::Constant.relationship(), (DEFINES_CONSTANT, None));
 }
 
 #[test]
@@ -701,4 +838,27 @@ fn each_use_of_one_of_many_type_parameters_is_found_by_its_name() {
     // Every use is blanked: what is left is the colon, brackets and commas.
     assert!(!masked.contains('T'));
     assert_eq!(masked.matches(',').count(), MANY - 1);
+}
+
+#[test]
+fn a_type_parameter_of_a_class_the_parser_gave_up_on_is_no_class() {
+    // The class is an error here: its `type_parameters` are in no field.
+    let source = "class Gen<T> implements (Router<T> { add(p: string, h: T): U {} }\n\
+                  export class Other { run() {} }\n";
+
+    let found = extracted(Grammar::TypeScript, source, Groups::default());
+
+    let facts = &found.pending.type_facts;
+    let add = facts
+        .iter()
+        .find(|fact| fact.qualified_name == "proj.m.add")
+        .unwrap();
+    let spans = add.facts.param_spans.as_ref().unwrap();
+    // The span of `h: T` is blank: `T` names nothing outside.
+    let written: Vec<&str> = spans
+        .iter()
+        .flatten()
+        .map(|span| span.text.trim_matches([':', ' ']))
+        .collect();
+    assert_eq!(written, ["string", ""]);
 }

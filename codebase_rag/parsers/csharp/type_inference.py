@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -87,11 +87,15 @@ from .utils import (
     accessed_value,
     annotate_type_ref,
     array_element_text,
+    binders_past_the_map_at,
     binds_local,
+    block_locals,
     call_shape_lifts,
     collection_element_text,
     declared_namespace,
+    extension_block_methods,
     generic_arity_of_type_text,
+    held_by_type_map,
     inheritable_members_by_type,
     leaf_type_segment,
     lifts_in_scope,
@@ -344,6 +348,10 @@ def _passes_its_element(extension_qn: str) -> bool:
     return not taken or taken[0] in held
 
 
+def _type_leaf(type_qn: str) -> str:
+    return qn_markers.strip_dup_marker(type_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+
+
 def _member_type(member_qn: str) -> str:
     # `proj.M.N.Widget.Put(List<N.Item>)` -> `proj.M.N.Widget`.
     return member_qn.split(cs.CHAR_PAREN_OPEN, 1)[0].rpartition(cs.SEPARATOR_DOT)[0]
@@ -485,20 +493,55 @@ def _takes_any_value(parameter: str) -> bool:
     )
 
 
-def _type_parameter_bounds_at(node: Node) -> dict[str, tuple[str, ...]]:
-    # The type parameters in scope where `node` is written, those of every
-    # type, method and local function around it, the nearest of a name
-    # first, each with the types and kinds its `where` clauses write. They
-    # shadow a type of the same name in the file (Greptile review of PR
-    # 2814).
-    found: dict[str, tuple[str, ...]] = {}
-    current = node.parent
+class _ParametersInScope(NamedTuple):
+    """The type parameters in scope at a place, those of every type, method
+    and local function around it, the nearest of a name first, as its `Scope`
+    holds them. They shadow a type of the same name in the file (Greptile
+    review of PR 2814)."""
+
+    # The types and kinds each one's `where` clauses write.
+    bounds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    lifts: tuple[tuple[str, bool], ...] = ()
+    # Each one's `type_parameter_token`.
+    tokens: tuple[tuple[str, str], ...] = ()
+
+
+# A file's calls are read declaration by declaration, so few are enough, and a
+# node kept here keeps its file's whole tree.
+@lru_cache(maxsize=4)
+def _parameters_within(declaration: Node) -> _ParametersInScope:
+    # What is in scope everywhere in a declaration, so that a method's calls
+    # climb no further than the method.
+    bounds: dict[str, tuple[str, ...]] = {}
+    tokens: dict[str, str] = {}
+    current: Node | None = declaration
     while current is not None:
         if current.type in cs.CSHARP_GENERIC_DECLARATIONS:
-            for name, bounds in _declared_bounds(current).items():
-                found.setdefault(name, bounds)
+            where = _declared_at(current)
+            for name, written in _declared_bounds(current).items():
+                bounds.setdefault(name, written)
+                tokens.setdefault(name, type_parameter_token(name, where))
         current = current.parent
-    return found
+    return _ParametersInScope(
+        tuple(bounds.items()),
+        tuple(lifts_in_scope(declaration).items()),
+        tuple(tokens.items()),
+    )
+
+
+def _parameters_in_scope_at(node: Node) -> _ParametersInScope:
+    # `node` is an expression or a type's body, never itself a declaration,
+    # whose own type parameters would be in scope in part of it.
+    around = node.parent
+    while around is not None and around.type not in cs.CSHARP_GENERIC_DECLARATIONS:
+        around = around.parent
+    return _parameters_within(around) if around is not None else _ParametersInScope()
+
+
+def _type_parameter_bounds_at(node: Node) -> dict[str, tuple[str, ...]]:
+    # The type parameters in scope where `node` is written, each with the
+    # types and kinds its `where` clauses write.
+    return dict(_parameters_in_scope_at(node).bounds)
 
 
 def _declared_bounds(declaration: Node) -> dict[str, tuple[str, ...]]:
@@ -527,21 +570,6 @@ def _predefined_at(written: str, node: Node) -> str | None:
     if core in _type_parameters_at(node):
         return None
     return predefined_keyword(written)
-
-
-def _type_parameter_tokens_at(node: Node) -> dict[str, str]:
-    # The token (`type_parameter_token`) of each type parameter in scope
-    # where `node` is written: the nearest declaration's of a name, as
-    # `_type_parameter_bounds_at` finds it.
-    tokens: dict[str, str] = {}
-    current = node.parent
-    while current is not None:
-        if current.type in cs.CSHARP_GENERIC_DECLARATIONS:
-            where = _declared_at(current)
-            for name in _declared_bounds(current):
-                tokens.setdefault(name, type_parameter_token(name, where))
-        current = current.parent
-    return tokens
 
 
 def _own_type_tokens(node: Node) -> dict[str, str]:
@@ -945,6 +973,16 @@ def _indexer_shape(entry: str) -> tuple[str, CSharpCallShape]:
     )
 
 
+def _is_nameof(value: Node) -> bool:
+    # `nameof(A.B)` parses as a call of a method named `nameof`.
+    function = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    return (
+        value.type == cs.TS_CSHARP_INVOCATION_EXPRESSION
+        and function is not None
+        and safe_decode_text(function) == cs.CSHARP_NAMEOF_OPERATOR
+    )
+
+
 def _reads_as_sum(cast: Node) -> bool:
     # `(x) + 1` and `(x) - y` parse as a cast of a signed operand to a type
     # `x`, but C# reads a parenthesized name before `+` or `-` as a sum
@@ -1169,10 +1207,6 @@ _TYPED_BINDERS = frozenset(
 )
 # Nodes that list whole members or statements, never a modifier of their own.
 _UNMODIFIED_CONTAINERS = frozenset({cs.TS_CSHARP_DECLARATION_LIST, cs.TS_CSHARP_BLOCK})
-# Callables whose calls resolve with the enclosing method's type map.
-_INLINE_CALLABLES = frozenset(
-    {cs.TS_CSHARP_LAMBDA_EXPRESSION, cs.TS_CSHARP_ANONYMOUS_METHOD_EXPRESSION}
-)
 
 
 def _declarator_named(declarator: Node, name: str) -> bool:
@@ -1500,22 +1534,6 @@ class _Ranking(NamedTuple):
     scored: bool
 
 
-def _held_by_map(binder: Node) -> bool:
-    """Whether the method's type map models `binder`: a declared local, or a
-    parameter of the method itself or of a local function, whose calls get
-    their own map. A lambda's parameters are not in the map its calls use."""
-    owner = binder.parent
-    if owner is not None and owner.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
-        return True
-    if owner is not None and owner.type == cs.TS_CSHARP_PARAMETER:
-        owner = owner.parent
-    return (
-        owner is not None
-        and owner.type == cs.TS_CSHARP_PARAMETER_LIST
-        and (owner.parent is None or owner.parent.type not in _INLINE_CALLABLES)
-    )
-
-
 def _local_declarator_type_text(type_node: Node | None, declarator: Node) -> str | None:
     """The declared type of a local's declarator, or for `var` the type its
     initializer constructs (None when neither is read)."""
@@ -1575,6 +1593,7 @@ class CSharpTypeInferenceEngine:
         "_overload_families",
         "_call_picks",
         "_guessed_calls",
+        "_extension_blocks",
         "_typing_initializers",
         "_methods_by_name",
         "_explicit_by_member",
@@ -1643,6 +1662,9 @@ class CSharpTypeInferenceEngine:
         # chose (PR 2814 review).
         self._call_picks: dict[tuple[str, str | None, int, int], dict[str, Scored]] = {}
         self._guessed_calls: set[tuple[str, str | None, int, int]] = set()
+        # module qn -> the methods its `extension` blocks declare, read from
+        # its tree when a call asks; see `_in_extension_block`.
+        self._extension_blocks: dict[str, frozenset[str]] = {}
         # class qn -> method name -> the methods the class itself declares
         # under that name, in registry order; see `_direct_same_name_methods`.
         self._methods_by_name: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -1784,6 +1806,8 @@ class CSharpTypeInferenceEngine:
         types: dict[str, str] = {}
         self._collect_parameters(scope_node, types)
         bound_locals = self._collect_locals(scope_node, types)
+        if scope_node.type == cs.TS_CSHARP_LOCAL_FUNCTION_STATEMENT:
+            self._collect_captures(scope_node, types, bound_locals)
         if (
             not self._is_static_member(scope_node)
             and (body := _enclosing_type_body(scope_node))
@@ -1798,6 +1822,29 @@ class CSharpTypeInferenceEngine:
                 ):
                     types[name] = typ
         return types
+
+    def _collect_captures(
+        self, local_function: Node, types: dict[str, str], bound_locals: set[str]
+    ) -> None:
+        # The parameters and locals in scope where a local function stands
+        # (issue #4394). A name it binds itself hides the outer one even when
+        # its own type is not read. Binders the map does not hold, such as a
+        # `foreach` variable, are typed at each site by `site_types`.
+        for name, binder in value_binders_at(local_function).items():
+            if name in types or name in bound_locals or not held_by_type_map(binder):
+                continue
+            if typ := self._captured_type(binder):
+                types[name] = typ
+
+    def _captured_type(self, binder: Node) -> str | None:
+        owner = binder.parent
+        if owner is None:
+            return None
+        if owner.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
+            declared = self._declared_type_name(owner.parent) if owner.parent else None
+            return declared or self._infer_initializer_type(owner)
+        written = _written_type_text(owner)
+        return annotate_type_ref(written) if written else None
 
     def _collect_parameters(self, scope_node: Node, types: dict[str, str]) -> None:
         param_list = scope_node.child_by_field_name(cs.FIELD_PARAMETERS)
@@ -1858,9 +1905,7 @@ class CSharpTypeInferenceEngine:
         (issue #2938, bot review on PR #2990).
         """
         view = types
-        for name, binder in value_binders_at(site).items():
-            if _held_by_map(binder):
-                continue
+        for name, binder in binders_past_the_map_at(site).items():
             if view is types:
                 view = dict(types)
             if text := self._binder_type_text(binder, caller_qn):
@@ -2146,29 +2191,11 @@ class CSharpTypeInferenceEngine:
                     and safe_decode_text(bound) == name
                 ):
                     return True
-            elif current.type == cs.TS_CSHARP_BLOCK and self._block_declares(
-                current, name
-            ):
+            elif current.type == cs.TS_CSHARP_BLOCK and name in block_locals(current):
+                # C# forbids a use before its declaration, so the local's
+                # position within the block is no signal.
                 return True
             child, current = current, current.parent
-        return False
-
-    def _block_declares(self, block: Node, name: str) -> bool:
-        # A local declared directly in this block; C# forbids a use before
-        # its declaration, so its position within the block is no signal.
-        for statement in block.named_children:
-            for decl in statement.named_children:
-                if decl.type != cs.TS_CSHARP_VARIABLE_DECLARATION:
-                    continue
-                for declarator in decl.named_children:
-                    if (
-                        declarator.type == cs.TS_CSHARP_VARIABLE_DECLARATOR
-                        and safe_decode_text(
-                            declarator.child_by_field_name(cs.FIELD_NAME)
-                        )
-                        == name
-                    ):
-                        return True
         return False
 
     def _declared_type_name(self, decl: Node) -> str | None:
@@ -2324,6 +2351,7 @@ class CSharpTypeInferenceEngine:
         self._overload_families.clear()
         self._call_picks.clear()
         self._guessed_calls.clear()
+        self._extension_blocks.clear()
 
     def csharp_member_overload_family(
         self, call_node: Node, module_qn: str, caller_qn: str | None
@@ -2444,7 +2472,109 @@ class CSharpTypeInferenceEngine:
         ):
             self._guessed_calls.add(key)
             return self._method_or_property_target(self._settle(call, guesses))
-        return None
+        return CSHARP_EXTERNAL_TARGET if self._receiver_lacks_member(call) else None
+
+    def _receiver_lacks_member(self, call: _MemberCall) -> bool:
+        # Whether the receiver's own expression says its type, and no method
+        # of the project can be a member of it. The name trie reads the call
+        # as text: `" a ".Trim()` bound any lone first-party `Trim`, and
+        # `typeof(A.B).GetMethod()` did too once the dot inside its
+        # parentheses hid that they are a call's (issue #4390). A local of
+        # the same type is judged alike (`_externally_targeted`).
+        receiver = self._unwrap_receiver(call.receiver)
+        if receiver is None:
+            return False
+        # A base or part of a project type the index did not join may have the
+        # member or take an extension, so its name still speaks for those.
+        extended = call.method_name in self.csharp_extension_methods
+        if receiver.type in cs.CSHARP_FRAMEWORK_VALUES or _is_nameof(receiver):
+            lacks = not extended
+        elif (written := self._self_typed_name(receiver, call)) is None:
+            return False
+        elif self._may_name_project_type(split_type_ref(written)[0]):
+            lacks = not (extended or self._may_declare(written, call.method_name))
+        else:
+            # The extensions were weighed against every such type but
+            # `default(T)`'s, which `_receiver_type_name` does not read.
+            lacks = not extended or receiver.type != cs.TS_CSHARP_DEFAULT_EXPRESSION
+        return lacks and not self._in_extension_block(call.method_name)
+
+    def _self_typed_name(self, receiver: Node, call: _MemberCall) -> str | None:
+        # The type a receiver's own expression says it has. None when it says
+        # none, or by a name that may stand for another type: `dynamic`, a
+        # type parameter or an alias. Which aliases are `global` is not
+        # recorded, so one that any file declares counts.
+        if receiver.type not in cs.CSHARP_SELF_TYPED_RECEIVERS:
+            return None
+        if receiver.type == cs.TS_CSHARP_DEFAULT_EXPRESSION:
+            written = self._annotated_type_field(receiver)
+        else:
+            written = self._receiver_type_name(
+                receiver, call.local_var_types, call.module_qn, call.caller_qn
+            )
+        if written is None:
+            return None
+        core = split_type_ref(written)[0]
+        head = core.partition(cs.SEPARATOR_DOT)[0]
+        imports = self.import_processor
+        aliased = (
+            usings[head]
+            for usings in (
+                imports.csharp_usings(call.module_qn),
+                *imports.csharp_type_aliases.values(),
+            )
+            if head in usings
+        )
+        if (
+            core == cs.CSHARP_DYNAMIC_KEYWORD
+            or core in _type_parameters_at(receiver)
+            or any(
+                self._may_name_project_type(strip_generic_arguments(path))
+                for path in aliased
+            )
+        ):
+            return None
+        return written
+
+    def _may_declare(self, type_name: str, method_name: str) -> bool:
+        # Whether a type of the written name, or of the name of a base of
+        # one, declares the method. By name at every step, since a partial
+        # type's parts are not always joined: Newtonsoft's `JValue` derives
+        # from the part of `JToken` that does not declare `ToObject`.
+        written, arity = split_type_ref(type_name)
+        names: set[str] = set()
+        pending = arity_spellings(written.rsplit(cs.SEPARATOR_DOT, 1)[-1], arity)
+        while pending:
+            if (name := pending.pop()) in names:
+                continue
+            names.add(name)
+            for qn in self._types_named(name):
+                for base in self.class_inheritance.get(qn, ()):
+                    leaf = _type_leaf(base)
+                    pending += (leaf, qn_markers.strip_arity_marker(leaf))
+        return any(
+            _type_leaf(_member_type(qn)) in names
+            for qn in self.simple_name_lookup.get(method_name, ())
+        )
+
+    def _in_extension_block(self, method_name: str) -> bool:
+        # Whether a C# 14 `extension(string s) { ... }` block declares the
+        # method. The index holds it as a plain method of the block's class,
+        # without its receiver, so only the name can bind a call to it.
+        return any(
+            method_name in self._extension_blocks_of(module_qn)
+            for qn in self.simple_name_lookup.get(method_name, ())
+            if (module_qn := self.csharp_class_owner_module.get(_member_type(qn)))
+        )
+
+    def _extension_blocks_of(self, module_qn: str) -> frozenset[str]:
+        if (known := self._extension_blocks.get(module_qn)) is not None:
+            return known
+        path = self.module_qn_to_file_path.get(module_qn)
+        cached = self.ast_cache.load(path) if path is not None else None
+        names = extension_block_methods(cached[0]) if cached else frozenset()
+        self._extension_blocks[module_qn] = names
+        return names
 
     def _bare_target_in(
         self, bare: _MemberCall, class_qn: str, generic_call: bool
@@ -3457,9 +3587,9 @@ class CSharpTypeInferenceEngine:
         current = name_node.parent
         while current is not None and current.type != cs.TS_CSHARP_DECLARATION_LIST:
             if current.type == cs.TS_CSHARP_BLOCK and (
-                found := self._block_declaration(current, name)
+                found := block_locals(current).get(name)
             ):
-                return _declared_constness(found[0], found[2])
+                return _declared_constness(found.statement, found.declarator)
             if self._parameter_type(current, name):
                 return False, None
             current = current.parent
@@ -4424,13 +4554,12 @@ class CSharpTypeInferenceEngine:
         current = identifier.parent
         while current is not None and current.type != cs.TS_CSHARP_DECLARATION_LIST:
             if current.type == cs.TS_CSHARP_BLOCK and (
-                found := self._block_declaration(current, name)
+                found := block_locals(current).get(name)
             ):
-                _statement, decl, declarator = found
-                implicit = decl.child_by_field_name(cs.FIELD_TYPE)
+                implicit = found.declaration.child_by_field_name(cs.FIELD_TYPE)
                 if implicit is None or implicit.type != cs.TS_CSHARP_IMPLICIT_TYPE:
                     return None
-                return _initializer(declarator)
+                return _initializer(found.declarator)
             if self._parameter_type(current, name):
                 return None
             current = current.parent
@@ -6286,22 +6415,10 @@ class CSharpTypeInferenceEngine:
         return None
 
     def _block_local_type(self, block: Node, name: str) -> str | None:
-        found = self._block_declaration(block, name)
-        return self._declarator_written_type(*found[1:]) if found else None
-
-    def _block_declaration(
-        self, block: Node, name: str
-    ) -> tuple[Node, Node, Node] | None:
-        # (statement, declaration, declarator) of the local `name` a block
-        # declares.
-        for statement in block.named_children:
-            for decl in statement.named_children:
-                if decl.type != cs.TS_CSHARP_VARIABLE_DECLARATION:
-                    continue
-                declarator = self._declarator_named(decl, name)
-                if declarator is not None:
-                    return statement, decl, declarator
-        return None
+        found = block_locals(block).get(name)
+        if found is None:
+            return None
+        return self._declarator_written_type(found.declaration, found.declarator)
 
     @staticmethod
     def _declarator_named(decl: Node, name: str) -> Node | None:
@@ -6650,7 +6767,7 @@ class CSharpTypeInferenceEngine:
             if current.type == cs.TS_CSHARP_DECLARATION_LIST:
                 return None
             if current.type == cs.TS_CSHARP_BLOCK and (
-                found := self._block_declaration(current, name)
+                found := block_locals(current).get(name)
             ):
                 return _const_constant(*found)
             if self._parameter_type(current, name):
@@ -7807,14 +7924,12 @@ class CSharpTypeInferenceEngine:
             in_scope |= self._type_parameters_in_scope(class_qn)
         # The declarations around the call add the `where` clauses, and a
         # local function's own type parameters.
-        bounds = _type_parameter_bounds_at(call.node)
+        found = _parameters_in_scope_at(call.node)
         return Scope(
             partial(self._resolve_in, call.module_qn),
-            in_scope | frozenset(bounds),
+            in_scope | {name for name, _ in found.bounds},
             self._is_reference,
-            tuple(bounds.items()),
-            tuple(lifts_in_scope(call.node).items()),
-            tuple(_type_parameter_tokens_at(call.node).items()),
+            *found,
         )
 
     def _scope_at(self, node: Node, module_qn: str) -> Scope:
@@ -7822,14 +7937,12 @@ class CSharpTypeInferenceEngine:
         # the type parameters around it in scope, which a type of the file
         # of the same name does not stand for, each spelled as its token, and
         # their `where` clauses.
-        bounds = _type_parameter_bounds_at(node)
+        found = _parameters_in_scope_at(node)
         return Scope(
             partial(self._resolve_in, module_qn),
-            frozenset(bounds),
+            frozenset(name for name, _ in found.bounds),
             self._is_reference,
-            tuple(bounds.items()),
-            tuple(lifts_in_scope(node).items()),
-            tuple(_type_parameter_tokens_at(node).items()),
+            *found,
         )
 
     def _resolve_in(self, module_qn: str, name: str, arity: int) -> str | None:

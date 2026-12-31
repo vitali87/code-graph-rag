@@ -34,7 +34,7 @@ from the answers; each is compared with what `parse_imports` and
 `_ingest_missing_import_patterns` left. Each class's bases are held to what
 the class pass named them.
 
-The repository is indexed under the preview, so the engine reads every file
+The repository is indexed on the engine, which reads every file
 through its fold (`js_ts_engine.js_ts_index`), beside pass 2: the module
 names are the frame's claims', each file's definitions are registered in the
 project's registry in walk order, and the bases the imports do not bind are
@@ -57,7 +57,8 @@ parameter's and field's declared type, each IMPORTS entry with its site),
 which the run's gate takes out of its lists, and the Parameter, Field and
 EnumVariant rows it wrote, which the run's sink holds back, are held to what
 the engine read of the file, entry for entry in Python's order and key for
-key (`_facts_differences`).
+key (`_facts_differences`). So are, for step 4d, the Constant rows of the
+`constants` group and the declared types queued for them.
 """
 
 from __future__ import annotations
@@ -70,14 +71,12 @@ import json
 import random
 from collections.abc import (
     Callable,
-    Collection,
     Generator,
     Iterator,
     Mapping,
     Sequence,
 )
 from contextlib import contextmanager
-from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import NamedTuple
@@ -90,7 +89,6 @@ from codebase_rag import (
     engine_frame,
     go_engine,
     handoff,
-    index_engine,
     js_ts_engine,
     parser_loader,
 )
@@ -105,6 +103,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor
 from codebase_rag.parsers.class_ingest import parent_extraction, relationships
 from codebase_rag.parsers.class_ingest.base_targets import base_target_kinds
+from codebase_rag.parsers.constant_nodes import PendingConstantType
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.js_ts import ingest, module_system
@@ -113,14 +112,19 @@ from codebase_rag.parsers.js_ts.reexports import (
     JsMemberExport,
     JsNamespaceExport,
 )
-from codebase_rag.services import IngestorProtocol
+from codebase_rag.tests.js_ts_calls_harness import (
+    MEMBER_LABELS,
+    MEMBER_RELATIONSHIPS,
+    ON_PYTHON,
+    SELECTION,
+    FoldedBeside,
+)
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
     written_snippets,
 )
 from codebase_rag.tests.test_handoff_js_sections import JS_SECTION_FIXTURES
 from codebase_rag.types_defs import (
-    GoFileProps,
     JsTsClaim,
     JsTsClassParents,
     JsTsDefinitionFile,
@@ -139,8 +143,6 @@ L = cs.SupportedLanguage
 _PROJECT = "demo"
 _SHOWN = 20
 _INDEX = "index.txt"
-# Every language of the family on Rust, which the preview allows.
-_SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
 _SEED = 4074
 _GENERATED = 400
 # What a key Python leaves off reads as, so a missing key differs from None.
@@ -182,11 +184,12 @@ _RUN_KEYS = frozenset(
     }
 )
 _JS_TS_SUFFIXES = cs.JS_TS_ALL_EXTENSIONS
-# Every member group on, as `--capture +parameters,+fields,+enum_variants`
-# sets them, so the engine's members are held to Python's too (step 4c).
-MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants"])
-_MEMBER_LABELS = cs.JS_TS_ENGINE_MEMBER_LABELS
-_MEMBER_RELATIONSHIPS = cs.JS_TS_ENGINE_MEMBER_RELATIONSHIPS
+# Every member group on, as `--capture
+# +parameters,+fields,+enum_variants,+constants` sets them, so the engine's
+# members are held to Python's too (steps 4c and 4d).
+MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants", "+constants"])
+_MEMBER_LABELS = MEMBER_LABELS
+_MEMBER_RELATIONSHIPS = MEMBER_RELATIONSHIPS
 
 # The corners of each rule, each a repository of its own.
 CORNERS: dict[str, dict[str, str | bytes]] = {
@@ -302,6 +305,36 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
             "class Widget extends React.Component { render() { return <span />; } }\n"
         ),
     },
+    # Every `const` at a module's own level, whatever wraps it, and the ones
+    # that are none; a name bound twice is one node, as it was bound last.
+    "constants": {
+        "a.ts": (
+            "/** The cap. */\nexport const MAX: Limit = 3, MIN = 1;\n"
+            "let no = 1;\nvar never = 2;\nif (no) { const inner = 1; }\n"
+            "function f() { const local = 1; }\n"
+            "namespace N { export const hidden = 1; }\n"
+            "declare const API: string;\n"
+            "export declare const KEY: Box<string>;\n"
+            "declare namespace D { const deep: number; }\n"
+            "const { a, b: [c = 1, ...d], ...e }: Whole = load();\n"
+            "const add = (x: number) => x;\nexport default MAX;\n"
+            "/** Again. */\nconst MIN: Limit = 2;\n"
+            "export const enum Color { Red }\n// not a doc\nconst z: () => void = f;\n"
+            f"const LONG = '{'x' * cs.CONSTANT_VALUE_MAX_CHARS}';\n"
+            f"const FULL = '{'é' * (cs.CONSTANT_VALUE_MAX_CHARS - 2)}';\n"
+            "const multi = `a\n  b` as const;\nconst;\nconst x: T\n"
+        ),
+        "b.js": (
+            "#!/usr/bin/env node\n/** Both. */\nconst [p, , q = 2] = pair, r = 1;\n"
+            "module.exports = { p };\nexport const { s } = q;\nusing u = v;\n"
+            "for (const i of q) {}\nconst broken = ;\n"
+        ),
+        "c.tsx": "export const View = () => <b>{MAX}</b>;\nconst n = <T,>(v: T) => v;\n",
+        "d.vue": (
+            '<script setup lang="ts">\n/** Shown. */\nconst open: Ref<boolean> = ref(false);\n'
+            "</script>\n<template><b>{{ open }}</b></template>\n"
+        ),
+    },
     # `Object.create`'s second argument holds property descriptors: each
     # argument matches the query, and the child is captured once.
     "prototype_descriptors": {
@@ -345,6 +378,7 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
         "c.ts": (
             "function broken( {\n  const x = ;\n}\nclass { m() {} }\n"
             "function ok() {}\nconst = () => 1;\nclass K extends { q() {} }\n"
+            "class F { a = 1;  = () => 1;  = function () {}; b = () => 2; }\n"
         ),
         "d.js": (
             b"// caf\xc3\xa9\n/** Doc \xff\xfe. */\nfunction f\xc3\xa9() {}\n"
@@ -828,9 +862,7 @@ class _CoveredStore(_StatefulIngestor):
     """The graph store, which also keeps, for each node the covered passes
     write, what they wrote, merged as the store merges it, and the load
     calls and prototype links they write. Each is kept as the passes hand it
-    to the run's sink (`_covering`): under the preview the sink holds a
-    JS/TS file's rows back, and the engine's take their place at stage 6
-    (js_ts_engine.py, step 4b)."""
+    to the run's sink (`_covering`)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -872,17 +904,15 @@ class _CoveredStore(_StatefulIngestor):
 def _recording_at_the_sink(patch: pytest.MonkeyPatch, store: _CoveredStore) -> None:
     """Have `store` keep each row the covered passes hand the run's sink,
     which then writes it on as it would."""
-    real_node = js_ts_engine.JsTsRowsGate.ensure_node_batch
-    real_relationship = js_ts_engine.JsTsRowsGate.ensure_relationship_batch
+    real_node = go_engine.GoRowsGate.ensure_node_batch
+    real_relationship = go_engine.GoRowsGate.ensure_relationship_batch
 
-    def node(
-        gate: js_ts_engine.JsTsRowsGate, label: str, properties: PropertyDict
-    ) -> None:
+    def node(gate: go_engine.GoRowsGate, label: str, properties: PropertyDict) -> None:
         store.cover_node(label, properties)
         real_node(gate, label, properties)
 
     def relationship(
-        gate: js_ts_engine.JsTsRowsGate,
+        gate: go_engine.GoRowsGate,
         from_spec: tuple[str, str, PropertyValue],
         rel_type: str,
         to_spec: tuple[str, str, PropertyValue],
@@ -893,8 +923,8 @@ def _recording_at_the_sink(patch: pytest.MonkeyPatch, store: _CoveredStore) -> N
         store.cover_relationship(from_spec, rel_type, to_spec, properties)
         real_relationship(gate, from_spec, rel_type, to_spec, *args, **kwargs)
 
-    patch.setattr(js_ts_engine.JsTsRowsGate, "ensure_node_batch", node)
-    patch.setattr(js_ts_engine.JsTsRowsGate, "ensure_relationship_batch", relationship)
+    patch.setattr(go_engine.GoRowsGate, "ensure_node_batch", node)
+    patch.setattr(go_engine.GoRowsGate, "ensure_relationship_batch", relationship)
 
 
 class _ClassRecord(NamedTuple):
@@ -1104,35 +1134,8 @@ def _tables_of(processor: ImportProcessor, module_qn: str) -> JsTsImports:
         ],
         sorted(processor.unresolved_specifiers.get(module_qn, ())),
         [],
+        dict(processor.js_dynamic_imports.get(module_qn, {})),
     )
-
-
-class _FoldRecorder:
-    """`updater`'s call of the engine's fold, kept to make again: on another
-    engine, the index must be the same. Its own alone, the one handed its
-    import processor, as `_ImportRecorder` keeps that processor's."""
-
-    def __init__(self, updater: GraphUpdater) -> None:
-        self.updater = updater
-        self.again: Callable[[], JsTsIndexParts] | None = None
-
-    def patch(self, patch: pytest.MonkeyPatch) -> None:
-        patch.setattr(
-            js_ts_engine, "js_ts_index", self.recording(js_ts_engine.js_ts_index)
-        )
-
-    def recording[**P](
-        self, original: Callable[P, JsTsIndexParts]
-    ) -> Callable[P, JsTsIndexParts]:
-        signature = inspect.signature(original)
-
-        def run(*args: P.args, **kwargs: P.kwargs) -> JsTsIndexParts:
-            imports = signature.bind(*args, **kwargs).arguments["imports"]
-            if imports is self.updater.factory.import_processor:
-                self.again = partial(original, *args, **kwargs)
-            return original(*args, **kwargs)
-
-        return run
 
 
 # A member's edge as pass 2 or the engine hands it the sink: `(start label,
@@ -1142,100 +1145,81 @@ type _MemberEdge = tuple[str, str, str, str, str, tuple[tuple[str, PropertyValue
 
 class _FactsRecorder:
     """What `updater`'s pass 2 queued of each JS/TS file for the passes after
-    stage 6, which the run's gate took out of its lists
-    (`go_engine.GoFactsGate`); the Parameter, Field and EnumVariant rows it
-    wrote, which the run's sink held back (`js_ts_engine.JsTsRowsGate`); and
-    the engine's rows of the same file, with what it read of it for after
-    stage 6. Its own gates' and sink's alone, as `_ParentRecorder` keeps its
-    registry's."""
+    stage 6, the constants' types among it, and the Constant, Parameter,
+    Field and EnumVariant rows it wrote of each. Its own run's alone, as
+    `_ParentRecorder` keeps its registry's."""
 
     def __init__(self, updater: GraphUpdater) -> None:
         self.updater = updater
         self.queued: dict[str, go_engine.GoPendingFacts] = {}
+        self.constant_types: list[PendingConstantType] = []
         self.nodes: dict[str, dict[tuple[str, str], PropertyDict]] = {}
         self.edges: dict[str, list[_MemberEdge]] = {}
-        self.engine: dict[str, JsTsDefinitionRows] = {}
+        # The file whose definitions pass 2 reads.
+        self._path: str | None = None
 
     def patch(self, patch: pytest.MonkeyPatch) -> None:
-        holding = go_engine.GoFactsGate.holding
-        release = js_ts_engine.JsTsRowsGate.release
-        write = js_ts_engine.write_definition_rows
+        parse = GraphUpdater._parse_definitions
+        write_node = go_engine.GoRowsGate.ensure_node_batch
+        write_relationship = go_engine.GoRowsGate.ensure_relationship_batch
 
-        @contextmanager
-        def held(
-            gate: go_engine.GoFactsGate,
-            lists: Callable[[], go_engine.GoPendingFacts],
-            path: str | None,
-            active: bool = True,
-        ) -> Generator[go_engine.HeldGoFacts]:
-            with holding(gate, lists, path, active) as batch:
-                yield batch
-            if gate is self.updater._go_facts and active and path is not None:
-                if path.endswith(_JS_TS_SUFFIXES):
-                    self.queued[path] = batch.queued
+        def parsed(
+            asked: GraphUpdater,
+            filepath: Path,
+            language: cs.SupportedLanguage,
+            file_bytes: bytes | None,
+            pre_parsed: tuple[Node, dict[str, list] | None] | None,
+        ) -> bool:
+            if asked is not self.updater or language not in cs.JS_TS_LANGUAGES:
+                return parse(asked, filepath, language, file_bytes, pre_parsed)
+            marks = asked._go_pending().marks()
+            constants = asked.factory.definition_processor.pending_constant_types
+            before = len(constants)
+            self._path = cached_relative_path(filepath, asked.repo_path).as_posix()
+            self.nodes[self._path], self.edges[self._path] = {}, []
+            try:
+                return parse(asked, filepath, language, file_bytes, pre_parsed)
+            finally:
+                self.queued[self._path] = go_engine.GoPendingFacts(
+                    *(
+                        queued[mark:]
+                        for queued, mark in zip(asked._go_pending(), marks, strict=True)
+                    )
+                )
+                self.constant_types += constants[before:]
+                self._path = None
 
-        def released(
-            gate: js_ts_engine.JsTsRowsGate,
-            files: Collection[str] = frozenset(),
-            written: Collection[tuple[str, str]] = frozenset(),
-            members: bool = False,
-            *,
-            retain_replaced_relationships: bool = False,
+        def node(
+            gate: go_engine.GoRowsGate, label: str, properties: PropertyDict
         ) -> None:
-            if gate is self.updater._js_ts_rows:
-                self.keep(gate)
-            release(
-                gate,
-                files,
-                written,
-                members,
-                retain_replaced_relationships=retain_replaced_relationships,
-            )
+            path = self._writing(gate)
+            if path is not None and label in _MEMBER_LABELS:
+                member = (str(label), str(properties[cs.KEY_QUALIFIED_NAME]))
+                self.nodes[path].setdefault(member, {}).update(properties)
+            write_node(gate, label, properties)
 
-        def wrote(
-            found: Sequence[JsTsDefinitionRows],
-            file_props: Mapping[str, GoFileProps],
-            sink: IngestorProtocol,
-            then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
-            after_file_relationships: Callable[[str], None] | None = None,
-        ) -> frozenset[tuple[str, str]]:
-            if sink is self.updater._sink:
-                self.engine.update((rows.path, rows) for rows in found)
-            return write(
-                found,
-                file_props,
-                sink,
-                then,
-                after_file_relationships=after_file_relationships,
-            )
+        def relationship(
+            gate: go_engine.GoRowsGate,
+            from_spec: tuple[str, str, PropertyValue],
+            rel_type: str,
+            to_spec: tuple[str, str, PropertyValue],
+            *args: PropertyDict | None,
+            **kwargs: PropertyDict | None,
+        ) -> None:
+            path = self._writing(gate)
+            if path is not None and rel_type in _MEMBER_RELATIONSHIPS:
+                properties = args[0] if args else kwargs.get("properties")
+                edge = _member_edge(from_spec, rel_type, to_spec, properties)
+                self.edges[path].append(edge)
+            write_relationship(gate, from_spec, rel_type, to_spec, *args, **kwargs)
 
-        patch.setattr(go_engine.GoFactsGate, "holding", held)
-        patch.setattr(js_ts_engine.JsTsRowsGate, "release", released)
-        patch.setattr(js_ts_engine, "write_definition_rows", wrote)
+        patch.setattr(GraphUpdater, "_parse_definitions", parsed)
+        patch.setattr(go_engine.GoRowsGate, "ensure_node_batch", node)
+        patch.setattr(go_engine.GoRowsGate, "ensure_relationship_batch", relationship)
 
-    def keep(self, gate: js_ts_engine.JsTsRowsGate) -> None:
-        """The members each file's held rows write, merged as the store
-        merges a node written twice."""
-        for batch in gate._batches:
-            if batch.path is None:
-                continue
-            nodes = self.nodes.setdefault(batch.path, {})
-            edges = self.edges.setdefault(batch.path, [])
-            for row in batch.rows:
-                if isinstance(row, go_engine._HeldNode):
-                    if row.label in _MEMBER_LABELS:
-                        node = (
-                            str(row.label),
-                            str(row.properties[cs.KEY_QUALIFIED_NAME]),
-                        )
-                        nodes.setdefault(node, {}).update(row.properties)
-                elif row.rel_type in _MEMBER_RELATIONSHIPS:
-                    properties = row.kwargs.get("properties") or (
-                        row.args[0] if row.args else None
-                    )
-                    edges.append(
-                        _member_edge(row.start, row.rel_type, row.end, properties)
-                    )
+    def _writing(self, gate: go_engine.GoRowsGate) -> str | None:
+        """The file a row handed `gate` now is of, None for another's."""
+        return self._path if gate is self.updater._go_rows else None
 
 
 def _member_edge(
@@ -1259,13 +1243,13 @@ def _covering(
     store: _CoveredStore,
     parents: _ParentRecorder,
     imports: _ImportRecorder,
-    fold: _FoldRecorder,
+    fold: FoldedBeside,
     facts: _FactsRecorder,
 ) -> Generator[None]:
     """Mark what the covered passes write, and record what the class pass
-    reads of each class's parents, what the imports pass leaves, how the run
-    called the fold and what pass 2 and the engine hand on of each file for
-    after stage 6, while the block runs."""
+    reads of each class's parents, what the imports pass leaves and what pass
+    2 hands on of each file for after stage 6, and make the engine's fold of
+    the run's files beside it, while the block runs."""
     with pytest.MonkeyPatch.context() as patch:
         for name in _COVERED_PASSES:
             patch.setattr(
@@ -1281,29 +1265,13 @@ def _covering(
         yield
 
 
-def _keeping_pythons_exports(patch: pytest.MonkeyPatch, updater: GraphUpdater) -> None:
-    """Leave `updater`'s export tables as pass 2 recorded them, its own
-    alone: these tests hold the engine's fold to them, and the hand-back
-    (step 6) would put the fold's own in their place, which
-    `test_js_ts_engine_exports.py` holds to Python's run instead."""
-    hand_back = js_ts_engine.hand_back_exports
-
-    def kept(parts: JsTsIndexParts, imports: ImportProcessor) -> int:
-        if imports is updater.factory.import_processor:
-            return 0
-        return hand_back(parts, imports)
-
-    patch.setattr(js_ts_engine, "hand_back_exports", kept)
-
-
 def _is_js_ts(props: Mapping[str, PropertyValue]) -> bool:
     return str(props.get(cs.KEY_PATH, "")).endswith(_JS_TS_SUFFIXES)
 
 
 class Read:
     """A repository Python indexed, with JS/TS on Python and the engine's
-    fold beside it, under the preview and with every member group on, its
-    export tables kept as pass 2 recorded them: what its covered passes
+    fold beside it, with every member group on: what its covered passes
     wrote on each JS/TS node, what the whole run left there, the registries
     and tables it left, the `index.txt` it wrote, what
     its pass 2 queued and wrote of each file for after stage 6, and the
@@ -1312,33 +1280,29 @@ class Read:
 
     def __init__(self, repo: Path, scratch: Path) -> None:
         store = _CoveredStore()
-        with pytest.MonkeyPatch.context() as previewed:
-            previewed.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-            parsers, queries = load_parsers()
-            if not cs.JS_TS_LANGUAGES <= set(parsers):
-                pytest.skip("the JS/TS parsers are not available")
-            updater = GraphUpdater(
-                ingestor=store,
-                repo_path=repo,
-                parsers=parsers,
-                queries=queries,
-                project_name=_PROJECT,
-                skip_embeddings=True,
-                state_dir=scratch / "state",
-                handoff_dir=scratch / "handoffs",
-                index_engine=parse_index_engine(_SELECTION),
-                capture=MEMBERS,
-            )
-            recorder = _ParentRecorder(updater)
-            imported = _ImportRecorder(updater)
-            fold = _FoldRecorder(updater)
-            facts = _FactsRecorder(updater)
-            _keeping_pythons_exports(previewed, updater)
-            with _covering(store, recorder, imported, fold, facts):
-                updater.run(force=True)
-        index = updater.js_ts_engine_index
-        assert index is not None, "the preview did not fold the JS/TS files"
-        assert fold.again is not None
+        parsers, queries = load_parsers()
+        if not cs.JS_TS_LANGUAGES <= set(parsers):
+            pytest.skip("the JS/TS parsers are not available")
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=_PROJECT,
+            skip_embeddings=True,
+            state_dir=scratch / "state",
+            handoff_dir=scratch / "handoffs",
+            index_engine=parse_index_engine(ON_PYTHON),
+            capture=MEMBERS,
+        )
+        recorder = _ParentRecorder(updater)
+        imported = _ImportRecorder(updater)
+        fold = FoldedBeside(updater)
+        facts = _FactsRecorder(updater)
+        with _covering(store, recorder, imported, fold, facts):
+            updater.run(force=True)
+        index = fold.parts
+        assert index is not None, "the run did not reach stage 6"
         self.index = index
         self.fold_again = fold.again
         self.facts = facts
@@ -1828,10 +1792,11 @@ def _facts_differences(read: Read) -> list[str]:
     entry for entry and in order, and the members it wrote, key for key,
     against what the engine read of the file."""
     facts = read.facts
+    engine = {rows.path: rows for rows in read.index.rows}
     differences: list[str] = []
-    for path in sorted(set(facts.queued) | set(facts.engine)):
+    for path in sorted(set(facts.queued) | set(engine)):
         python = facts.queued.get(path)
-        rows = facts.engine.get(path)
+        rows = engine.get(path)
         if python is None or rows is None or rows.pending is None:
             differences.append(f"facts of {path}: - {python!r} + {rows!r}")
             continue
@@ -1849,13 +1814,17 @@ def _facts_differences(read: Read) -> list[str]:
             differences += [f"+ {edge}" for edge in sorted(extra)]
             if not missing and not extra:
                 differences.append(f"member edges of {path}: as often - no")
-    return differences
+    return differences + _list_differences(
+        "constant types",
+        sorted(facts.constant_types),
+        sorted(js_ts_engine.constant_types(read.index.rows)),
+    )
 
 
 def _facts_sizes(read: Read) -> tuple[int, int, int, int, int]:
     """How many type facts, parameter types, field types and IMPORTS entries
     the engine handed on, and how many members it wrote."""
-    pending = [rows.pending for rows in read.facts.engine.values() if rows.pending]
+    pending = [rows.pending for rows in read.index.rows if rows.pending]
     return (
         sum(len(found.type_facts) for found in pending),
         sum(len(found.parameter_types) for found in pending),
@@ -1863,7 +1832,7 @@ def _facts_sizes(read: Read) -> tuple[int, int, int, int, int]:
         sum(len(found.imports) for found in pending),
         sum(
             row.label in _MEMBER_LABELS
-            for rows in read.facts.engine.values()
+            for rows in read.index.rows
             for row in rows.nodes
         ),
     )
@@ -2103,12 +2072,7 @@ class TestTheRecordsAreTheRunsOwn:
         assert alone.class_parents
         assert beside.class_parents == alone.class_parents
         assert beside.imports == alone.imports
-        fold = beside.fold_again
-        assert isinstance(fold, partial)
-        called = inspect.signature(js_ts_engine.js_ts_index).bind(
-            *fold.args, **fold.keywords
-        )
-        assert called.arguments["imports"] is beside.import_processor
+        assert _unlinked(beside.fold_again()) == _unlinked(beside.index)
         _assert_same(beside)
 
 
@@ -2131,7 +2095,13 @@ def _index_on(read: Read, threads: int) -> JsTsIndexParts:
     assert made is not None, "the extension lacks the engine; rebuild the crate"
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(engine_frame, "engine", lambda: made)
-        return read.fold_again()
+        return _unlinked(read.fold_again())
+
+
+def _unlinked(parts: JsTsIndexParts) -> JsTsIndexParts:
+    """The fold without its handle for the call pass, which each fold makes
+    its own of."""
+    return parts._replace(linked=None)
 
 
 class TestTheReadIsTheSameEverywhere:
@@ -2382,12 +2352,8 @@ class TestThePreviewReadsBesidePass2:
         }
         repo = _repo(tmp_path / "repo", files)
         python_run, python_store = _index(repo, tmp_path / "python", L.PYTHON)
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-        selection = ",".join(
-            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
-        )
 
-        preview_run, preview_store = _index(repo, tmp_path / "preview", selection)
+        preview_run, preview_store = _index(repo, tmp_path / "preview", SELECTION)
 
         assert python_run.js_ts_engine_files is None
         read = preview_run.js_ts_engine_files
@@ -2426,12 +2392,8 @@ class TestThePreviewReadsBesidePass2:
         monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", making)
         python_run, python_store = _index(repo, tmp_path / "python", L.PYTHON)
         made.unlink()
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-        selection = ",".join(
-            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
-        )
 
-        preview_run, preview_store = _index(repo, tmp_path / "preview", selection)
+        preview_run, preview_store = _index(repo, tmp_path / "preview", SELECTION)
 
         assert preview_run.js_ts_engine_files is not None
         missing = {f"{_PROJECT}.fmt"}
@@ -2458,11 +2420,7 @@ class TestThePreviewReadsBesidePass2:
                 "c.ts": "export const c = 1;\n",
             },
         )
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-        selection = ",".join(
-            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
-        )
-        updater, _store = _index(repo, tmp_path / "state", selection)
+        updater, _store = _index(repo, tmp_path / "state", SELECTION)
         assert updater.js_ts_engine_files is not None
         assert len(updater.js_ts_engine_files) == 3
         fold = js_ts_engine.js_ts_index
@@ -2505,9 +2463,9 @@ class TestThePreviewReadsBesidePass2:
         assert digests["a.js"] == hashlib.md5(edited, usedforsecurity=False).hexdigest()
 
     def test_a_workspace_miss_the_preview_meets_is_not_kept(
-        self, tmp_path: Path, no_engine_preview: None
+        self, tmp_path: Path
     ) -> None:
-        # The preview reads files after pass 2 did, so it can look up a
+        # The engine can read files after pass 2 did, and look up a
         # workspace specifier pass 2 never met. Its miss must not stay in the
         # import pass's cache: once the file is made, the next run of the
         # same updater binds the name to it (#3990 review).
@@ -2537,7 +2495,6 @@ class TestThePreviewReadsBesidePass2:
     def test_a_batch_of_the_previews_requests_reads_each_manifest_once(
         self,
         tmp_path: Path,
-        no_engine_preview: None,
     ) -> None:
         # A rows-only sync asks the resolver for one workspace package from
         # every importer. Looked up afresh each time, its manifest was read
@@ -2571,15 +2528,11 @@ class TestThePreviewReadsBesidePass2:
         assert [path for path, _ in resolved.reads] == ["packages/pkg/package.json"]
         assert imports._map_js_workspace_import.cache_info().currsize == cached
 
-    def test_a_run_without_it_reads_nothing(
-        self, tmp_path: Path, no_engine_preview: None
-    ) -> None:
+    def test_a_run_without_it_reads_nothing(self, tmp_path: Path) -> None:
+        # With the family on Python, the default.
         repo = _repo(tmp_path / "repo", CORNERS["declarations"])
-        selection = ",".join(
-            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
-        )
 
-        updater, _store = _index(repo, tmp_path / "state", selection)
+        updater, _store = _index(repo, tmp_path / "state", L.PYTHON)
 
         assert updater.js_ts_engine_files is None
 
@@ -2598,10 +2551,6 @@ class TestThePreviewReadsBesidePass2:
                 "a.js": "export function alpha() {}\n",
                 "b.js": "export function beta() {}\n",
             },
-        )
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-        selection = ",".join(
-            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
         )
         store = _StatefulIngestor()
         original = store.ensure_relationship_batch
@@ -2632,7 +2581,7 @@ class TestThePreviewReadsBesidePass2:
             project_name=_PROJECT,
             skip_embeddings=True,
             state_dir=tmp_path / "state",
-            index_engine=parse_index_engine(selection),
+            index_engine=parse_index_engine(SELECTION),
         )
 
         with pytest.raises(RuntimeError, match="transient flush failure"):
@@ -2646,15 +2595,12 @@ class TestThePreviewReadsBesidePass2:
         assert (f"{_PROJECT}.a", f"{_PROJECT}.a.alpha") in defines
         assert (f"{_PROJECT}.b", f"{_PROJECT}.b.beta") in defines
 
-    def test_interrupted_fallback_release_preserves_remaining_batches_for_cleanup(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        no_engine_preview: None,
+    def test_interrupted_rows_are_written_on_the_way_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # CodeRabbit Major on #3994: if fallback replay in `release()` is
-        # interrupted by KeyboardInterrupt, the interrupted row and remaining
-        # batches must stay on the gate so `finally` cleanup replays them.
+        # Ctrl+C while the engine's relationship rows are written: the files
+        # stay due for their rows, so the interrupted row and those after it
+        # are written on the run's way out (CodeRabbit on #3994).
         parsers, queries = load_parsers()
         if not cs.JS_TS_LANGUAGES <= set(parsers):
             pytest.skip("the JS/TS parsers are not available")
@@ -2665,15 +2611,6 @@ class TestThePreviewReadsBesidePass2:
                 "b.js": "export function beta() {}\n",
             },
         )
-        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
-        selection = ",".join(
-            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
-        )
-
-        def fail_fold(*_args: object, **_kwargs: object) -> object:
-            raise RuntimeError("fold failed")
-
-        monkeypatch.setattr(js_ts_engine, "js_ts_index", fail_fold)
         store = _StatefulIngestor()
         original = store.ensure_relationship_batch
         interrupted = False
@@ -2691,7 +2628,7 @@ class TestThePreviewReadsBesidePass2:
                 and to_spec[2] == f"{_PROJECT}.a.alpha"
             ):
                 interrupted = True
-                raise KeyboardInterrupt("stop replay")
+                raise KeyboardInterrupt("stop writing")
             original(from_spec, rel_type, to_spec, properties)
 
         monkeypatch.setattr(store, "ensure_relationship_batch", interrupt_once)
@@ -2703,10 +2640,10 @@ class TestThePreviewReadsBesidePass2:
             project_name=_PROJECT,
             skip_embeddings=True,
             state_dir=tmp_path / "state",
-            index_engine=parse_index_engine(selection),
+            index_engine=parse_index_engine(SELECTION),
         )
 
-        with pytest.raises(KeyboardInterrupt, match="stop replay"):
+        with pytest.raises(KeyboardInterrupt, match="stop writing"):
             updater.run(force=True)
 
         defines = {
