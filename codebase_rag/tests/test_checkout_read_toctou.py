@@ -30,6 +30,7 @@ from codebase_rag.checkout_read import (
     read_checkout_text,
 )
 from codebase_rag.config import load_ignore_patterns
+from codebase_rag.gloss_anchor import ParsedSource, parse_source, text_anchor
 from codebase_rag.graph_updater import (
     GraphUpdater,
     _hash_file_with_bytes,
@@ -459,3 +460,37 @@ def test_checkout_read_isolated_from_unrelated_os_open_patches(
     monkeypatch.setattr(checkout_read, "_OPENAT2_STATE", [False])
     monkeypatch.setattr(os, "open", _deny_no_dir_fd)
     assert read_checkout_bytes(root, target) == b"safe"
+
+
+def test_read_project_source_normalizes_crlf_for_multiline_gloss_anchors(
+    tmp_path: Path,
+) -> None:
+    """CRLF checkouts produce the same text and multiline docstring anchor quote as read_text."""
+    from codebase_rag.parser_loader import load_parsers
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = repo / "mod.py"
+    target.write_bytes(
+        b'def greet():\r\n    """First line.\r\n\r\n    Second line.\r\n    """\r\n    return 1\r\n'
+    )
+
+    parsers, _ = load_parsers()
+    updater = GraphUpdater.__new__(GraphUpdater)
+    updater.repo_path = repo
+    updater.project_name = "demo"
+    updater.parsers = parsers
+
+    from_updater = updater._read_project_source("demo", "mod.py")
+    assert from_updater is not None
+    expected_text = target.read_text(encoding="utf-8", errors="replace")
+    assert "\r" not in from_updater.text
+    assert from_updater.text == expected_text
+
+    from_read_text = ParsedSource(
+        expected_text, parse_source(parsers, target, expected_text)
+    )
+    anchor_updater = text_anchor(from_updater, "greet", 1, 6)
+    anchor_read_text = text_anchor(from_read_text, "greet", 1, 6)
+    assert anchor_updater is not None
+    assert anchor_updater == anchor_read_text

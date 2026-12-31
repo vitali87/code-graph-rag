@@ -18137,9 +18137,12 @@ class GraphUpdater:
             return None
         target = self.repo_path / path
         try:
-            text = read_checkout_bytes(
-                self.repo_path, target, allow_in_root_symlinks=True
-            ).decode(cs.ENCODING_UTF8, errors="replace")
+            text = (
+                read_checkout_bytes(self.repo_path, target, allow_in_root_symlinks=True)
+                .decode(cs.ENCODING_UTF8, errors="replace")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+            )
         except OSError:
             return None
         return ParsedSource(text, parse_source(self.parsers, target, text))
