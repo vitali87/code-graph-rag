@@ -1,0 +1,5 @@
+# cgr handoff index.txt 3
+go_package	demo.g.g	{"clause":"g"}
+module	demo.g.g	{"language":"go","path":"g/g.go"}
+E	CONTAINS_MODULE	Folder	"<root>/g"	Module	"demo.g.g"	{}
+N	Module	"demo.g.g"	{"absolute_path":"<root>/g/g.go","docstring":"Package g.","flow_covered":true,"generated":true,"generator":"tool","go_package":"g","name":"g.go","path":"g/g.go","unresolved_references":[]}

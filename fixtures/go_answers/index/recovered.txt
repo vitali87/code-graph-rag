@@ -1,0 +1,20 @@
+# cgr handoff index.txt 3
+definition	demo.l.l.f	{"label":"Function"}
+definition	demo.l.l.local	{"label":"Class"}
+go_package	demo.l.l	{"clause":"l"}
+go_package	demo.l.noname	{"clause":"l"}
+module	demo.l.l	{"language":"go","path":"l/l.go"}
+module	demo.l.noname	{"language":"go","path":"l/noname.go"}
+simple_name	f	["demo.l.l.f"]
+simple_name	local	["demo.l.l.local"]
+E	CONTAINS_MODULE	Folder	"<root>/l"	Module	"demo.l.l"	{}
+E	CONTAINS_MODULE	Folder	"<root>/l"	Module	"demo.l.noname"	{}
+E	DEFINES	Function	"demo.l.l.f"	Class	"demo.l.l.local"	{}
+E	DEFINES	Module	"demo.l.l"	Function	"demo.l.l.f"	{}
+E	HAS_SMELL	Module	"demo.l.l"	CodeSmell	"demo.l.l.5.1.ignored_error_assign"	{}
+E	INSTANTIATES	Function	"demo.l.l.f"	Class	"demo.l.l.local"	{"col":5,"end_col":12,"end_line":5,"line":5,"resolution":"exact"}
+N	Class	"demo.l.l.local"	{"absolute_path":"<root>/l/l.go","anchor_hash":"ah1:4173bf4ded27653882090f80fbb2e5f877fa292588a765e01a76d8611c0b9000","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"local","path":"l/l.go","start_col":6,"start_line":4}
+N	CodeSmell	"demo.l.l.5.1.ignored_error_assign"	{"end_line":5,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"l/l.go","snippet":"_ = local{}","start_line":5}
+N	Function	"demo.l.l.f"	{"absolute_path":"<root>/l/l.go","anchor_hash":"ah1:08f94067db70f9802a7507ec6f3038775f2fee9af5842fab0bea0e290fa92ca6","ast_branch_fingerprints":["3dd9b9396025feeb","49fef6c6bf14ba4c","570750eabe5768df"],"ast_fingerprint":"73d0b33689a7b799","ast_fingerprint_nodes":15,"decorators":[],"end_line":6,"is_exported":false,"modifiers":["func"],"name":"f","name_start_col":5,"name_start_line":3,"param_types":[],"path":"l/l.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.l.l"	{"absolute_path":"<root>/l/l.go","flow_covered":true,"go_package":"l","name":"l.go","path":"l/l.go","unresolved_references":[]}
+N	Module	"demo.l.noname"	{"absolute_path":"<root>/l/noname.go","flow_covered":true,"go_package":"l","name":"noname.go","path":"l/noname.go","unresolved_references":[]}

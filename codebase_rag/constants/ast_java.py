@@ -5,7 +5,6 @@ from .ast_nodes import (
     TS_ENUM_DECLARATION,
     TS_INTERFACE_DECLARATION,
 )
-from .core import ENTITY_FUNCTION, ENTITY_METHOD
 
 # Tree-sitter Java node types for language_spec
 TS_JAVA_METHOD_INVOCATION = "method_invocation"
@@ -191,15 +190,6 @@ JAVA_KEYWORD_SUPER = "super"
 
 # Java entity type names
 ENTITY_CONSTRUCTOR = "Constructor"
-
-# Java callable entity types for method resolution
-# FUNCTION is included so an unqualified call inside a method-body anonymous class
-# can reach the anon's OWN methods (registered as Function nodes under the enclosing
-# scope, e.g. gson's `delegate()` called by the same anon's `read()`); the module
-# scan is a last-resort fallback after precise class/anon-base/enclosing lookups.
-JAVA_CALLABLE_ENTITY_TYPES = frozenset(
-    {ENTITY_METHOD, ENTITY_CONSTRUCTOR, ENTITY_FUNCTION}
-)
 
 JAVA_TYPE_INT = "int"
 JAVA_TYPE_BOOLEAN = "boolean"

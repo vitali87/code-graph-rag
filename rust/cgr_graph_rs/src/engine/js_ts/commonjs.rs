@@ -40,7 +40,7 @@ const OBJECT_FREEZE: &[u8] = b"Object.freeze";
 const OBJECT_DEFINE_PROPERTY: &[u8] = b"Object.defineProperty";
 /// The methods that call a function on the spot (`cs.JS_METHOD_CALL`,
 /// `cs.JS_METHOD_APPLY`).
-const INVOKE_METHODS: [&str; 2] = ["call", "apply"];
+pub const INVOKE_METHODS: [&str; 2] = ["call", "apply"];
 /// Wrappers that pass their operand's value through unchanged.
 const WRAPPERS: [&str; 4] = [
     sx::AS_EXPRESSION,

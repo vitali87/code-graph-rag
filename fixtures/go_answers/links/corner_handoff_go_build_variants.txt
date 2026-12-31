@@ -1,0 +1,56 @@
+# cgr handoff index.txt 3
+definition	demo.sys.clock.Clock	{"label":"Interface"}
+definition	demo.sys.clock.Clock.Now	{"label":"Method"}
+definition	demo.sys.tuned.tuned	{"label":"Function"}
+definition	demo.sys.wall_linux.wall	{"label":"Class"}
+definition	demo.sys.wall_linux.wall.Now	{"label":"Method"}
+definition	demo.sys.wall_windows.wall	{"label":"Class"}
+definition	demo.sys.wall_windows.wall.Now	{"label":"Method"}
+go_build	sys/tuned.go	{"constraint":"!windows && (amd64 || arm64)"}
+go_build	sys/wall_linux.go	{"constraint":"linux"}
+go_build	sys/wall_windows.go	{"constraint":"windows"}
+go_implements	demo.sys.wall_linux.wall	{"builds":"linux","interface":"demo.sys.clock.Clock","source":"guessed"}
+go_implements	demo.sys.wall_windows.wall	{"builds":"windows","interface":"demo.sys.clock.Clock","source":"guessed"}
+go_interface	demo.sys.clock.Clock	{"embeds":[],"file":"sys/clock.go","package":"sys:sys"}
+go_method	demo.sys.clock.Clock.Now	{"file":"sys/clock.go","package":"sys:sys","params":[],"results":["int"]}
+go_method	demo.sys.wall_linux.wall.Now	{"file":"sys/wall_linux.go","package":"sys:sys","params":[],"results":["int"]}
+go_method	demo.sys.wall_windows.wall.Now	{"file":"sys/wall_windows.go","package":"sys:sys","params":[],"results":["int"]}
+go_package	demo.sys.clock	{"clause":"sys"}
+go_package	demo.sys.tuned	{"clause":"sys"}
+go_package	demo.sys.wall_linux	{"clause":"sys"}
+go_package	demo.sys.wall_windows	{"clause":"sys"}
+go_return_type	demo.sys.tuned.tuned	{"type":"bool"}
+module	demo.sys.clock	{"language":"go","path":"sys/clock.go"}
+module	demo.sys.tuned	{"language":"go","path":"sys/tuned.go"}
+module	demo.sys.wall_linux	{"language":"go","path":"sys/wall_linux.go"}
+module	demo.sys.wall_windows	{"language":"go","path":"sys/wall_windows.go"}
+simple_name	Clock	["demo.sys.clock.Clock"]
+simple_name	Now	["demo.sys.clock.Clock.Now","demo.sys.wall_linux.wall.Now","demo.sys.wall_windows.wall.Now"]
+simple_name	tuned	["demo.sys.tuned.tuned"]
+simple_name	wall	["demo.sys.wall_linux.wall","demo.sys.wall_windows.wall"]
+E	CONTAINS_MODULE	Folder	"<root>/sys"	Module	"demo.sys.clock"	{}
+E	CONTAINS_MODULE	Folder	"<root>/sys"	Module	"demo.sys.tuned"	{}
+E	CONTAINS_MODULE	Folder	"<root>/sys"	Module	"demo.sys.wall_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/sys"	Module	"demo.sys.wall_windows"	{}
+E	DEFINES	Module	"demo.sys.clock"	Interface	"demo.sys.clock.Clock"	{}
+E	DEFINES	Module	"demo.sys.tuned"	Function	"demo.sys.tuned.tuned"	{}
+E	DEFINES	Module	"demo.sys.wall_linux"	Class	"demo.sys.wall_linux.wall"	{}
+E	DEFINES	Module	"demo.sys.wall_windows"	Class	"demo.sys.wall_windows.wall"	{}
+E	DEFINES_METHOD	Class	"demo.sys.wall_linux.wall"	Method	"demo.sys.wall_linux.wall.Now"	{}
+E	DEFINES_METHOD	Class	"demo.sys.wall_windows.wall"	Method	"demo.sys.wall_windows.wall.Now"	{}
+E	DEFINES_METHOD	Interface	"demo.sys.clock.Clock"	Method	"demo.sys.clock.Clock.Now"	{}
+E	IMPLEMENTS	Class	"demo.sys.wall_linux.wall"	Interface	"demo.sys.clock.Clock"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.sys.wall_windows.wall"	Interface	"demo.sys.clock.Clock"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.sys.wall_linux.wall.Now"	Method	"demo.sys.clock.Clock.Now"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.sys.wall_windows.wall.Now"	Method	"demo.sys.clock.Clock.Now"	{"resolution":"heuristic"}
+N	Class	"demo.sys.wall_linux.wall"	{"absolute_path":"<root>/sys/wall_linux.go","anchor_hash":"ah1:d6825371afee4da9a6ab06e17079bed1e1e911a725f814a77fed47d4f504d4a4","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"wall","path":"sys/wall_linux.go","start_col":5,"start_line":3}
+N	Class	"demo.sys.wall_windows.wall"	{"absolute_path":"<root>/sys/wall_windows.go","anchor_hash":"ah1:d6825371afee4da9a6ab06e17079bed1e1e911a725f814a77fed47d4f504d4a4","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"wall","path":"sys/wall_windows.go","start_col":5,"start_line":3}
+N	Function	"demo.sys.tuned.tuned"	{"absolute_path":"<root>/sys/tuned.go","anchor_hash":"ah1:977bd9b69f7ecd6f50f8faa48f3a5d586f808427d5cb04892a66bf4ec6526ebd","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"bool","decorators":[],"end_line":7,"first_return_type":"bool","is_exported":false,"modifiers":["func"],"name":"tuned","name_start_col":5,"name_start_line":5,"param_types":[],"path":"sys/tuned.go","positional_params":[],"return_type":"bool","start_col":0,"start_line":5}
+N	Interface	"demo.sys.clock.Clock"	{"absolute_path":"<root>/sys/clock.go","anchor_hash":"ah1:d975b47da07dfa33deb9a5bad9fa92f8c3d655c1563362639b6e0c68d9be62dc","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Clock","path":"sys/clock.go","start_col":5,"start_line":3}
+N	Method	"demo.sys.clock.Clock.Now"	{"absolute_path":"<root>/sys/clock.go","anchor_hash":"ah1:50efeb20d9c203c5d5af45ccbb9d2dd31b326d4eab119f38481f2af72e3f273f","chain_return_type":"int","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Now","name_start_col":1,"name_start_line":4,"param_types":[],"path":"sys/clock.go","positional_params":[],"return_type":"int","start_col":1,"start_line":4}
+N	Method	"demo.sys.wall_linux.wall.Now"	{"absolute_path":"<root>/sys/wall_linux.go","anchor_hash":"ah1:187cdbfc21d91a41c38efde9336fc3e9bec3f3bc74c20dffa2850f60a45f85c9","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Now","name_start_col":12,"name_start_line":5,"param_types":[],"path":"sys/wall_linux.go","positional_params":[],"return_type":"int","start_col":0,"start_line":5}
+N	Method	"demo.sys.wall_windows.wall.Now"	{"absolute_path":"<root>/sys/wall_windows.go","anchor_hash":"ah1:26429039b616681ba8c55e5d7dd21a9796c348ecb4e661395ddd843466abb1aa","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Now","name_start_col":12,"name_start_line":5,"param_types":[],"path":"sys/wall_windows.go","positional_params":[],"return_type":"int","start_col":0,"start_line":5}
+N	Module	"demo.sys.clock"	{"absolute_path":"<root>/sys/clock.go","flow_covered":true,"go_package":"sys","name":"clock.go","path":"sys/clock.go","unresolved_references":[]}
+N	Module	"demo.sys.tuned"	{"absolute_path":"<root>/sys/tuned.go","flow_covered":true,"go_package":"sys","name":"tuned.go","path":"sys/tuned.go","unresolved_references":[]}
+N	Module	"demo.sys.wall_linux"	{"absolute_path":"<root>/sys/wall_linux.go","flow_covered":true,"go_package":"sys","name":"wall_linux.go","path":"sys/wall_linux.go","unresolved_references":[]}
+N	Module	"demo.sys.wall_windows"	{"absolute_path":"<root>/sys/wall_windows.go","flow_covered":true,"go_package":"sys","name":"wall_windows.go","path":"sys/wall_windows.go","unresolved_references":[]}

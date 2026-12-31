@@ -1,0 +1,54 @@
+# cgr handoff index.txt 3
+definition	demo.box.box.Box	{"label":"Class"}
+definition	demo.box.box.Box.Get	{"label":"Method"}
+definition	demo.box.box.Box.Map	{"label":"Method"}
+definition	demo.box.box.Keys	{"label":"Function"}
+definition	demo.box.box.New	{"label":"Function"}
+definition	demo.box.box.Number	{"label":"Interface"}
+definition	demo.box.box.Pair	{"label":"Class"}
+go_interface	demo.box.box.Number	{"embeds":["~int | ~float64"],"file":"box/box.go","package":"box:box"}
+go_method	demo.box.box.Box.Get	{"file":"box/box.go","package":"box:box","params":[],"results":["T"]}
+go_method	demo.box.box.Box.Map	{"file":"box/box.go","package":"box:box","params":["func(T) T","...T"],"results":["Box[T]","bool"]}
+go_package	demo.box.box	{"clause":"box"}
+go_return_type	demo.box.box.New	{"type":"Box"}
+module	demo.box.box	{"language":"go","path":"box/box.go"}
+simple_name	Box	["demo.box.box.Box"]
+simple_name	Get	["demo.box.box.Box.Get"]
+simple_name	Keys	["demo.box.box.Keys"]
+simple_name	Map	["demo.box.box.Box.Map"]
+simple_name	New	["demo.box.box.New"]
+simple_name	Number	["demo.box.box.Number"]
+simple_name	Pair	["demo.box.box.Pair"]
+E	CONTAINS_MODULE	Folder	"<root>/box"	Module	"demo.box.box"	{}
+E	DEFINES	Module	"demo.box.box"	Class	"demo.box.box.Box"	{}
+E	DEFINES	Module	"demo.box.box"	Class	"demo.box.box.Pair"	{}
+E	DEFINES	Module	"demo.box.box"	Function	"demo.box.box.Keys"	{}
+E	DEFINES	Module	"demo.box.box"	Function	"demo.box.box.New"	{}
+E	DEFINES	Module	"demo.box.box"	Interface	"demo.box.box.Number"	{}
+E	DEFINES_METHOD	Class	"demo.box.box.Box"	Method	"demo.box.box.Box.Get"	{}
+E	DEFINES_METHOD	Class	"demo.box.box.Box"	Method	"demo.box.box.Box.Map"	{}
+E	HAS_FIELD	Class	"demo.box.box.Box"	Field	"demo.box.box.Box.v"	{}
+E	HAS_FIELD	Class	"demo.box.box.Pair"	Field	"demo.box.box.Pair.k"	{}
+E	HAS_FIELD	Class	"demo.box.box.Pair"	Field	"demo.box.box.Pair.v"	{}
+E	HAS_PARAMETER	Function	"demo.box.box.Keys"	Parameter	"demo.box.box.Keys.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.box.box.New"	Parameter	"demo.box.box.New.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.box.box.Box.Map"	Parameter	"demo.box.box.Box.Map.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.box.box.Box.Map"	Parameter	"demo.box.box.Box.Map.1"	{"index":1}
+E	INSTANTIATES	Function	"demo.box.box.New"	Class	"demo.box.box.Box"	{"col":39,"end_col":48,"end_line":9,"line":9,"resolution":"exact"}
+E	RETURNS	Function	"demo.box.box.New"	Class	"demo.box.box.Box"	{"col":22,"end_col":25,"end_line":9,"line":9}
+E	RETURNS	Method	"demo.box.box.Box.Map"	Class	"demo.box.box.Box"	{"col":49,"end_col":52,"end_line":13,"line":13}
+N	Class	"demo.box.box.Box"	{"absolute_path":"<root>/box/box.go","anchor_hash":"ah1:c4fa63867ab80138bf0ddc8faec5fd2ece1142b50460817e050d21cf3d772f0d","decorators":[],"end_line":3,"field_types":["v\tT"],"is_exported":true,"modifiers":[],"name":"Box","path":"box/box.go","start_col":5,"start_line":3}
+N	Class	"demo.box.box.Pair"	{"absolute_path":"<root>/box/box.go","anchor_hash":"ah1:c97ad00609b0226584cb7fc6654ce6fd6089642661e745921a8fddf2168f1763","decorators":[],"end_line":5,"field_types":["k\tK","v\tV"],"is_exported":true,"modifiers":[],"name":"Pair","path":"box/box.go","start_col":5,"start_line":5}
+N	Field	"demo.box.box.Box.v"	{"absolute_path":"<root>/box/box.go","is_static":false,"modifiers":[],"name":"v","path":"box/box.go","start_col":24,"start_line":3,"type_name":"T"}
+N	Field	"demo.box.box.Pair.k"	{"absolute_path":"<root>/box/box.go","is_static":false,"modifiers":[],"name":"k","path":"box/box.go","start_col":41,"start_line":5,"type_name":"K"}
+N	Field	"demo.box.box.Pair.v"	{"absolute_path":"<root>/box/box.go","is_static":false,"modifiers":[],"name":"v","path":"box/box.go","start_col":46,"start_line":5,"type_name":"V"}
+N	Function	"demo.box.box.Keys"	{"absolute_path":"<root>/box/box.go","anchor_hash":"ah1:ee3d42bd692ee19fe4af42b4f58856a67f5278f455c50f4259b77deb04fcf74a","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"decorators":[],"end_line":15,"is_exported":true,"modifiers":["func","map"],"name":"Keys","name_start_col":5,"name_start_line":15,"param_types":["M"],"path":"box/box.go","positional_params":["m"],"return_type":"[]K","start_col":0,"start_line":15}
+N	Function	"demo.box.box.New"	{"absolute_path":"<root>/box/box.go","anchor_hash":"ah1:09393a1fcd44156c2dbe92107b0ce7e2f964303349d7917712d7146c051583f8","ast_branch_fingerprints":["0fc3fc5174a62965","132f70359ce512bc"],"ast_fingerprint":"79c877c43795f875","ast_fingerprint_nodes":8,"chain_return_type":"Box","decorators":[],"end_line":9,"first_return_type":"Box","is_exported":true,"modifiers":["func"],"name":"New","name_start_col":5,"name_start_line":9,"param_types":["T"],"path":"box/box.go","positional_params":["v"],"return_type":"*Box[T]","start_col":0,"start_line":9}
+N	Interface	"demo.box.box.Number"	{"absolute_path":"<root>/box/box.go","anchor_hash":"ah1:b7a87620d754946a1e2bd0c20c133ebcabc4e24b52359be5326e4a3a9a1d2bba","decorators":[],"embeds":["~int | ~float64"],"end_line":7,"implementers_unknown":"embeds","is_exported":true,"modifiers":[],"name":"Number","path":"box/box.go","start_col":5,"start_line":7}
+N	Method	"demo.box.box.Box.Get"	{"absolute_path":"<root>/box/box.go","anchor_hash":"ah1:eb8e7337474a5b370feac49f14b954bc2ecc22eae9cfffbce51a7881ba1e7345","ast_branch_fingerprints":["929f3171dee1e018","c71a01945a23ea65"],"ast_fingerprint":"989da84ad4fe59f7","ast_fingerprint_nodes":8,"decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Get","name_start_col":17,"name_start_line":11,"param_types":[],"path":"box/box.go","positional_params":[],"return_type":"T","start_col":0,"start_line":11}
+N	Method	"demo.box.box.Box.Map"	{"absolute_path":"<root>/box/box.go","anchor_hash":"ah1:c7e7bfd4cabc756c544b6a35083c42f3cf8b4f6182498064c36159b25c92e6fd","ast_branch_fingerprints":[],"ast_fingerprint":"0279fed8d80ce0d9","ast_fingerprint_nodes":4,"decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Map","name_start_col":16,"name_start_line":13,"param_types":["func(T) T","...T"],"path":"box/box.go","positional_params":["f","...rest"],"return_type":"(out Box[T], ok bool)","start_col":0,"start_line":13}
+N	Module	"demo.box.box"	{"absolute_path":"<root>/box/box.go","flow_covered":true,"go_package":"box","name":"box.go","path":"box/box.go","unresolved_references":[]}
+N	Parameter	"demo.box.box.Box.Map.0"	{"absolute_path":"<root>/box/box.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"box/box.go","start_col":20,"start_line":13,"type_name":"func(T) T"}
+N	Parameter	"demo.box.box.Box.Map.1"	{"absolute_path":"<root>/box/box.go","has_default":false,"index":1,"is_variadic":true,"name":"rest","path":"box/box.go","start_col":33,"start_line":13,"type_name":"...T"}
+N	Parameter	"demo.box.box.Keys.0"	{"absolute_path":"<root>/box/box.go","has_default":false,"index":0,"is_variadic":false,"name":"m","path":"box/box.go","start_col":43,"start_line":15,"type_name":"M"}
+N	Parameter	"demo.box.box.New.0"	{"absolute_path":"<root>/box/box.go","has_default":false,"index":0,"is_variadic":false,"name":"v","path":"box/box.go","start_col":16,"start_line":9,"type_name":"T"}

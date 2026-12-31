@@ -11,7 +11,6 @@ go/types frontend off, which is what most installs run.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -19,12 +18,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from filelock import FileLock
 
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
@@ -34,8 +32,6 @@ from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.graph_query import QueryFn
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.go import interfaces as go_ifaces
-from codebase_rag.parsers.go.builds import Expr
 from codebase_rag.parsers.go_frontend import GoCallSite, GoImplements, GoSemanticFacts
 from codebase_rag.tests.conftest import (
     create_and_run_updater,
@@ -48,13 +44,12 @@ from codebase_rag.tests.test_rename_op import _index as _rename_index
 from codebase_rag.utils import qn_markers
 from evals.cgr_graph import _StatefulIngestor
 
-# Every go/types test here shares one helper build per session, one helper
-# run per tree and GOOS (`_one_real_go_run_per_tree`) and one `go vet` per
-# tree and GOOS; every index, the fingerprint's tool and grammar versions.
+# Every go/types test here shares one helper build per session and one
+# `go vet` per tree and GOOS; every index, the fingerprint's tool and grammar
+# versions.
 pytestmark = pytest.mark.usefixtures(
     "one_go_helper_per_session",
     "fingerprint_inputs_once_per_session",
-    "_one_real_go_run_per_tree",
     "_shared_vet_cache",
 )
 
@@ -597,8 +592,6 @@ def _gotypes(
         compared_types=_compared("shapes.go", SHAPES),
     )
     monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
-    monkeypatch.setattr(go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: facts)
-    # The same answer from the engine's driver, which Go on Rust reads.
     monkeypatch.setattr(go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: facts)
 
 
@@ -749,8 +742,6 @@ def _gotypes_facts(monkeypatch: pytest.MonkeyPatch, facts: GoSemanticFacts) -> N
 
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
-    monkeypatch.setattr(go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: facts)
-    # The same answer from the engine's driver, which Go on Rust reads.
     monkeypatch.setattr(go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: facts)
 
 
@@ -1888,16 +1879,6 @@ def _real_gotypes_or_skip(root: Path) -> None:
     _real_gotypes_files_or_skip(root, {"shapes.go"})
 
 
-# Where the real helper's output is kept, by the Go sources it read (paths
-# relative to the module), the GOOS it read them for and the directories it
-# left out, for every xdist worker of the session: one run per tree, where
-# a fixture shared across parametrizations, a precondition check and the
-# index after it, a sync and the clean index it is compared with, and the
-# host's build named twice (`real` and `real-linux` on Linux) each ran the
-# helper again. Its output holds module-relative paths only.
-_REAL_RUNS: list[Path] = []
-
-
 def _real_go_frontend(
     root: Path, ignored_dirs: frozenset[str] = cs.IGNORE_PATTERNS
 ) -> GoSemanticFacts:
@@ -1911,61 +1892,6 @@ def _real_gotypes_files_or_skip(root: Path, checked: set[str]) -> None:
     if facts.analysed_modules != (".",):
         pytest.skip("gotypes frontend could not build in this environment")
     assert facts.checked_files == checked
-
-
-@pytest.fixture
-def _one_real_go_run_per_tree(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> None:
-    from codebase_rag.parsers.go_frontend import frontend
-
-    _REAL_RUNS[:] = [shared_session_dir(tmp_path_factory, "go-helper-runs")]
-    run = frontend._run_tool_once
-
-    def once(
-        binary: Path,
-        module_root: Path,
-        ignored_dirs: frozenset[str],
-        in_repo_modules: Mapping[str, frozenset[Path]] | None = None,
-        overlay: Path | None = None,
-    ) -> GoSemanticFacts | None:
-        key = hashlib.sha256(
-            "\0".join(
-                (
-                    _go_sources_digest(module_root),
-                    _analysed_goos(),
-                    *sorted(ignored_dirs),
-                )
-            ).encode()
-        ).hexdigest()
-        kept = _REAL_RUNS[0] / f"{key}.json"
-        # One worker runs the helper for a tree while the others wait for its
-        # copy. Unserialised, two workers that both missed both published,
-        # and Windows refuses to open a file mid-replace or to replace one
-        # held open: whichever worker came second failed with PermissionError.
-        with FileLock(kept.with_suffix(".lock")):
-            if kept.is_file():
-                stdout, stderr = json.loads(kept.read_text(encoding="utf-8"))
-                return frontend._parse_payload(stdout, stderr, in_repo_modules)
-            captured: list[tuple[str, str]] = []
-            parse = frontend._parse_payload
-
-            def keep(
-                stdout: str, stderr: str, in_repo: Mapping[str, frozenset[Path]] | None
-            ) -> GoSemanticFacts | None:
-                captured.append((stdout, stderr))
-                return parse(stdout, stderr, in_repo)
-
-            with pytest.MonkeyPatch.context() as patch:
-                patch.setattr(frontend, "_parse_payload", keep)
-                facts = run(binary, module_root, ignored_dirs, in_repo_modules, overlay)
-            if facts is not None and captured:
-                partial = kept.with_suffix(f".{os.getpid()}.part")
-                partial.write_text(json.dumps(captured[0]), encoding="utf-8")
-                os.replace(partial, kept)
-            return facts
-
-    monkeypatch.setattr(frontend, "_run_tool_once", once)
 
 
 # The GOOS go/packages reads for the helper, by $GOOS: `go env GOOS` once.
@@ -2200,10 +2126,6 @@ def test_sync_source_swap_and_rehydrated_pairs_match_clean_index(
         current = {"facts": facts["degraded"]}
         patch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
         patch.setattr(go_fe, "go_frontend_available", lambda: True)
-        patch.setattr(
-            go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: current["facts"]
-        )
-        # The same answer from the engine's driver, which Go on Rust reads.
         patch.setattr(
             go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: current["facts"]
         )
@@ -4719,14 +4641,10 @@ def _cascade_files(count: int) -> dict[str, str]:
     }
 
 
-def _cascade_work(
-    root: Path, files: dict[str, str], sync: str, decided: list[int]
-) -> tuple[int, int, float]:
-    # The decisions the interface passes made and the links between
-    # interface methods the index wrote, fresh or in a sync after a
-    # comment-only edit, and how long that run took.
+def _cascade_work(root: Path, files: dict[str, str], sync: str) -> tuple[int, float]:
+    # The links between interface methods the index wrote, fresh or in a
+    # sync after a comment-only edit, and how long that run took.
     store = _StatefulIngestor()
-    decided.clear()
     started = time.monotonic()
     _go_updater(store, root).run(force=True)
     if sync == "incremental":
@@ -4734,7 +4652,6 @@ def _cascade_work(
         path = root / "other" / "other.go"
         path.write_text(files["other/other.go"] + "// synced\n", encoding="utf-8")
         os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-        decided.clear()
         started = time.monotonic()
         _go_updater(store, root).run(force=False)
     elapsed = time.monotonic() - started
@@ -4745,7 +4662,7 @@ def _cascade_work(
         and source.startswith("proj.p.cascade.A")
         and target.startswith("proj.p.cascade.A")
     }
-    return len(decided), len(joins), elapsed
+    return len(joins), elapsed
 
 
 def test_diamond_chain_and_cascade_embeds_scale_linearly(
@@ -4758,16 +4675,8 @@ def test_diamond_chain_and_cascade_embeds_scale_linearly(
 
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
 
-    # 1. Diamond of embeds is walked once per interface (16 and 40 levels).
-    combined: list[int] = []
-    combine = go_ifaces._combined
-
-    def counted_combine(
-        sets: list[go_ifaces.GoBuildSet], options: list[go_ifaces.GoBuildSet]
-    ) -> list[go_ifaces.GoBuildSet]:
-        combined.append(1)
-        return combine(sets, options)
-
+    # 1. Diamond of embeds (16 and 40 levels): walking each path down it in
+    # place of each interface once would take 2^40 steps and never end.
     walked: list[str] = []
     linearized = method_override._linearized_ancestors
 
@@ -4777,15 +4686,12 @@ def test_diamond_chain_and_cascade_embeds_scale_linearly(
         walked.append(class_qn)
         return linearized(class_qn, inheritance)
 
-    monkeypatch.setattr(go_ifaces, "_combined", counted_combine)
     monkeypatch.setattr(method_override, "_linearized_ancestors", counted_linearize)
 
     for levels in (16, 40):
-        combined.clear()
         root = _variant_repo(temp_repo / f"diamond_{levels}" / "proj", _diamond(levels))
         ingestor = MagicMock()
         create_and_run_updater(root, ingestor, skip_if_missing="go")
-        assert len(combined) <= 4 * levels
         top = levels - 1
         implements = _labels(ingestor, cs.RelationshipType.IMPLEMENTS)
         assert ("proj.p.t.T", f"proj.p.d.A{top}") in implements
@@ -4796,7 +4702,6 @@ def test_diamond_chain_and_cascade_embeds_scale_linearly(
     for order in ("forward", "backward"):
         for sync in ("fresh", "incremental"):
             links = 1000 if (order, sync) == ("forward", "fresh") else 600
-            combined.clear()
             walked.clear()
             files = _chain(links, order)
             root = _variant_repo(temp_repo / f"chain_{order}_{sync}" / "proj", files)
@@ -4811,11 +4716,9 @@ def test_diamond_chain_and_cascade_embeds_scale_linearly(
                     files["other/other.go"] + "// synced\n", encoding="utf-8"
                 )
                 os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-                combined.clear()
                 started = time.monotonic()
                 _go_updater(store, root).run(force=False)
             elapsed = time.monotonic() - started
-            assert len(combined) <= links
             assert [qn for qn in walked if qn.startswith("proj.p.chain.")] == []
             assert elapsed < 60, elapsed
             top = "I0" if order == "forward" else f"I{links - 1}"
@@ -4845,24 +4748,15 @@ def test_diamond_chain_and_cascade_embeds_scale_linearly(
     assert "proj.p.t.T.M" in _calls_from(cd_ingestor, "proj.p.call.Call")
 
     # 4. Cascade of gathered declarations indexes in linear work (fresh & incremental).
-    decide = go_ifaces.decide
-    decided: list[int] = []
-
-    def counted_decide(exprs: Iterable[Expr]) -> bool | None:
-        decided.append(1)
-        return decide(exprs)
-
-    monkeypatch.setattr(go_ifaces, "decide", counted_decide)
     for sync in ("fresh", "incremental"):
         work = {}
         for count in (150, 300, 2000) if sync == "fresh" else (150, 300):
             files = _cascade_files(count)
             root = _variant_repo(temp_repo / f"casc_{sync}_{count}" / "proj", files)
-            work[count] = _cascade_work(root, files, sync, decided)
-            assert work[count][1] == count - 1, (count, work[count])
-        assert work[300][0] <= 3 * max(work[150][0], 1), work
+            work[count] = _cascade_work(root, files, sync)
+            assert work[count][0] == count - 1, (count, work[count])
         if sync == "fresh":
-            assert work[2000][2] < 60, work
+            assert work[2000][1] < 60, work
 
     # 5. Rename hierarchy of 50,000 members is collected linearly.
     members = 50_000

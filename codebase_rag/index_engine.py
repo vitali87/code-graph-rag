@@ -3,10 +3,12 @@
 Phase 1 of the Rust rewrite (docs/reports/PHASE1_SEAMS.md, section 1). The
 value is parsed into an `IndexEngineSelection`, refused at start-up when it is
 invalid, and resolved to the engine each language runs on. The engine crate
-lists the languages it indexes (`Engine.languages()`): Go, from phase 3's
-step 10 (docs/reports/PHASE3_GO.md, section 6). Go's default is Rust from
-step 12: `go=python` keeps it on Python for one release, until step 13
-deletes Python's Go analysis. Every other default is still Python.
+lists the languages it indexes (`Engine.languages()`): Go
+(docs/reports/PHASE3_GO.md), which Python no longer indexes
+(`RUST_ONLY_LANGUAGES`): a value asking for Go on Python is warned about and
+runs it on Rust; and JavaScript, TypeScript and TSX
+(docs/reports/PHASE4_JSTS.md), which run there when asked for. Every default
+but Go's is still Python.
 
 A preview (`PREVIEW`, docs/reports/PHASE3_GO.md, section 10) runs a language
 on the Rust engine while its port is under way, before the build lists it:
@@ -14,10 +16,8 @@ a selection asking for it on Rust then gets it there. It is a module flag,
 not a setting, as `engine_frame.ENABLED` is: the test plugin's
 `--engine-preview` and the scripts' `--preview` set it, in their own process
 only, so nothing a user or a gating cell runs ever reaches it. The engine
-holds what its port has moved so far: for Go, its definitions, which a full
-build under the preview takes in place of Python's, and its interfaces, whose
-join and link run there and write their rows (go_engine.py), while Python's
-passes still write the rest of its rows.
+holds what the port of a language has moved so far, and Python's passes still
+write the rest of its rows.
 """
 
 from __future__ import annotations
@@ -182,9 +182,13 @@ def asked_index_engines(
     selection: IndexEngineSelection,
 ) -> dict[cs.SupportedLanguage, cs.IndexEngine]:
     """The engine `selection` asks for each language, `auto` read as this
-    release's default, whether or not this build can run it there."""
+    release's default, whether or not this build can run it there; Rust for
+    one Python no longer indexes."""
     engines: dict[cs.SupportedLanguage, cs.IndexEngine] = {}
     for language in cs.SupportedLanguage:
+        if language in cs.RUST_ONLY_LANGUAGES:
+            engines[language] = cs.IndexEngine.RUST
+            continue
         asked = selection.languages.get(language, selection.default)
         engines[language] = (
             cs.INDEX_ENGINE_DEFAULTS[_UNIT_OF[language]]
@@ -192,6 +196,18 @@ def asked_index_engines(
             else asked
         )
     return engines
+
+
+def _warn_of_python_gone(
+    language: cs.SupportedLanguage, selection: IndexEngineSelection
+) -> None:
+    if (
+        language in cs.RUST_ONLY_LANGUAGES
+        and selection.languages.get(language) == cs.IndexEngine.PYTHON
+        and language not in _warned
+    ):
+        _warned.add(language)
+        logger.warning(ls.INDEX_ENGINE_ONLY_ON_RUST.format(language=language))
 
 
 def resolve_index_engines(
@@ -202,13 +218,16 @@ def resolve_index_engines(
     A language runs on the engine asked for when this build can run it there,
     and on Python otherwise. That never stops cgr from starting: Rust asked
     for by name is warned about once per process, and asked for through a
-    default (`rust`, or `auto` once a default is Rust) is only noted.
+    default (`rust`, or `auto` once a default is Rust) is only noted. One
+    Python no longer indexes runs on Rust, and Python asked for by name is
+    warned about alike: a `.env` that kept Go there goes on working.
     """
-    available = rust_engine_languages()
+    available = rust_engine_languages() | cs.RUST_ONLY_LANGUAGES
     engines: dict[cs.SupportedLanguage, cs.IndexEngine] = {}
     by_default: list[cs.SupportedLanguage] = []
     for language, asked in asked_index_engines(selection).items():
         engines[language] = asked
+        _warn_of_python_gone(language, selection)
         if asked != cs.IndexEngine.RUST or language in available:
             continue
         engines[language] = cs.IndexEngine.PYTHON

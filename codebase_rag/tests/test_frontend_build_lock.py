@@ -1,4 +1,5 @@
-# Issue #1227: the build lock shared by the Go, C# and Java frontends must
+# Issue #1227: the build lock shared by the C# and Java frontends, and by the
+# Go type checker's driver (test_engine_go_types.py), must
 # survive a holder killed at any point. It is an OS-level file lock (flock /
 # msvcrt.locking), so the kernel releases it on process death and no stale
 # lock can exist; these tests prove mutual exclusion against a real second
@@ -33,7 +34,6 @@ from codebase_rag.parsers.build_lock import (
     wait_for_build_lock,
 )
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_fe
-from codebase_rag.parsers.go_frontend import frontend as go_fe
 from codebase_rag.parsers.java_frontend import frontend as java_fe
 from codebase_rag.tests.conftest import needs_binding_permissions
 
@@ -294,14 +294,6 @@ class _Frontend:
 
 _FRONTENDS = (
     _Frontend(
-        "go",
-        go_fe,
-        "go.mod",
-        "module example.com/demo\n",
-        "run_go_frontend",
-        f"out/{go_fe._BINARY_NAME}",
-    ),
-    _Frontend(
         "csharp",
         csharp_fe,
         "Demo.csproj",
@@ -316,7 +308,7 @@ _FRONTENDS = (
 
 
 class _FakeToolchain:
-    """Stands in for go, dotnet and javac."""
+    """Stands in for dotnet and javac."""
 
     def __init__(self) -> None:
         self.time_out = False
@@ -326,9 +318,6 @@ class _FakeToolchain:
     def __call__(
         self, cmd: Sequence[str], **kwargs: object
     ) -> subprocess.CompletedProcess[str]:
-        if list(cmd[1:]) == ["env", "GOVERSION"]:
-            floor = go_fe._dotted(go_fe._required_go_version() or (1,))
-            return subprocess.CompletedProcess(cmd, 0, stdout=f"go{floor}\n")
         self.builds.append(list(cmd))
         if self.time_out:
             raise subprocess.TimeoutExpired(cmd, timeout=1)

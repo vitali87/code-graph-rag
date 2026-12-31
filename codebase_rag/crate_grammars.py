@@ -10,13 +10,13 @@ install, and never from a Python package. PyPI refuses dependencies fetched from
 install could only get the upstream C and C++ grammars, which drop the
 declaration after a `#define` whose value holds a block comment (#555); and
 the Python engine would parse C differently from the Rust engine, which uses
-the compiled forks. Go's compiled copy is the Rust engine's; the Python
-engine keeps loading Go from its package, pinned to the same release, except
-under a preview that indexes Go on the Rust engine (`engine_languages`):
-there Python's trees of Go files, which the I/O group's walks read beside
-the engine's (docs/reports/PHASE3_GO.md, section 5), come from the compiled
-grammar too, so both read the same trees. The package still decides whether
-Go is installed, until phase 5 removes the grammar packages.
+the compiled forks. For a language the Rust engine indexes
+(`rust_engine_languages`: Go, JavaScript, TypeScript and TSX, and one under a
+preview), Python's trees of its
+files, which the I/O group's walks read beside the engine's (docs/reports/
+PHASE3_GO.md, section 5), come from the compiled grammar too, so both read
+the same trees. The package still decides whether the language is installed,
+until phase 5 removes the grammar packages.
 
 `grammar_fingerprint` is the crate's `Grammar.fingerprint` as py-tree-sitter
 reads a grammar, so a compiled grammar can be compared with a Python

@@ -1,0 +1,41 @@
+# cgr handoff index.txt 3
+definition	demo.app.app.Run	{"label":"Function"}
+definition	demo.pkg.InPkg	{"label":"Function"}
+definition	demo.util.go.Helper	{"label":"Function"}
+definition	demo.util.go.Run	{"label":"Class"}
+definition	demo.util.py.Helper	{"label":"Function"}
+definition	demo.util.py.Run	{"label":"Class"}
+go_package	demo.app.app	{"clause":"app"}
+go_package	demo.pkg	{"clause":"m"}
+go_package	demo.util.go	{"clause":"m"}
+imports	demo.app.app	{"m":"demo"}
+module	demo.app.app	{"language":"go","path":"app/app.go"}
+module	demo.pkg	{"language":"go","path":"pkg.go"}
+module	demo.pkg.py	{"language":"python","path":"pkg/__init__.py"}
+module	demo.util.go	{"language":"go","path":"util.go"}
+module	demo.util.py	{"language":"python","path":"util.py"}
+simple_name	Helper	["demo.util.go.Helper","demo.util.py.Helper"]
+simple_name	InPkg	["demo.pkg.InPkg"]
+simple_name	Run	["demo.app.app.Run","demo.util.go.Run","demo.util.py.Run"]
+E	CONTAINS_MODULE	Folder	"<root>/app"	Module	"demo.app.app"	{}
+E	CONTAINS_MODULE	Package	"demo.pkg"	Module	"demo.pkg.py"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.pkg"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util.go"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util.py"	{}
+E	DEFINES	Module	"demo.app.app"	Function	"demo.app.app.Run"	{}
+E	DEFINES	Module	"demo.pkg"	Function	"demo.pkg.InPkg"	{}
+E	DEFINES	Module	"demo.util.go"	Class	"demo.util.go.Run"	{}
+E	DEFINES	Module	"demo.util.go"	Function	"demo.util.go.Helper"	{}
+E	DEFINES	Module	"demo.util.py"	Class	"demo.util.py.Run"	{}
+E	DEFINES	Module	"demo.util.py"	Function	"demo.util.py.Helper"	{}
+N	Class	"demo.util.go.Run"	{"absolute_path":"<root>/util.go","anchor_hash":"ah1:f8a38b7495b84b05149efd5daad3ba2ba9f7c6334653c6101c603c7f766ec001","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Run","path":"util.go","start_col":5,"start_line":5}
+N	Class	"demo.util.py.Run"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:1db887c8cbf9030ea2ce840b4eb7a4c3576b85674a2c9fcedf7208bcb692c271","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Run","path":"util.py","start_col":0,"start_line":4}
+N	Function	"demo.app.app.Run"	{"absolute_path":"<root>/app/app.go","anchor_hash":"ah1:9973e929ae48bdd365104556dd98dc4e74acd5f23ba127a52d3bc244d79b2a1e","ast_branch_fingerprints":["2e44b42e7cef6da2","6b8d81bf044fe85d"],"ast_fingerprint":"4bf09939e7714b4e","ast_fingerprint_nodes":8,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":5,"param_types":[],"path":"app/app.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.pkg.InPkg"	{"absolute_path":"<root>/pkg.go","anchor_hash":"ah1:b05b66639fdb7477a475871075e51d6958ff0dec3df93fe854fe6e5086f20dec","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"InPkg","name_start_col":5,"name_start_line":3,"param_types":[],"path":"pkg.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.util.go.Helper"	{"absolute_path":"<root>/util.go","anchor_hash":"ah1:829344c860b00c98273d57d3df37f077fc0a591f75c9e3d8259a35ae3ef0da84","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Helper","name_start_col":5,"name_start_line":3,"param_types":[],"path":"util.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.util.py.Helper"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:aa7e8ec340bb74e9c1a9d446985f79d3009d53f5cb9340662c769c7c2f3b25f9","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Helper","name_start_col":4,"name_start_line":1,"param_types":[],"path":"util.py","positional_params":[],"start_col":0,"start_line":1}
+N	Module	"demo.app.app"	{"absolute_path":"<root>/app/app.go","flow_covered":true,"go_package":"app","name":"app.go","path":"app/app.go","unresolved_references":["Helper","demo"]}
+N	Module	"demo.pkg"	{"absolute_path":"<root>/pkg.go","flow_covered":true,"go_package":"m","name":"pkg.go","path":"pkg.go","unresolved_references":[]}
+N	Module	"demo.pkg.py"	{"absolute_path":"<root>/pkg/__init__.py","flow_covered":true,"interface_fingerprint":"7728b2b2d31dddba948ef201570a29c690f89b4ef4f9b54561a9f0f72985f26f","name":"__init__.py","path":"pkg/__init__.py","unresolved_references":[]}
+N	Module	"demo.util.go"	{"absolute_path":"<root>/util.go","flow_covered":true,"go_package":"m","name":"util.go","path":"util.go","unresolved_references":[]}
+N	Module	"demo.util.py"	{"absolute_path":"<root>/util.py","flow_covered":true,"interface_fingerprint":"c484a37d19564d542a4b601539ddfbbc7737112c3f771a27026707546312034e","name":"util.py","path":"util.py","unresolved_references":[]}

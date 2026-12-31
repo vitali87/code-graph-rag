@@ -59,13 +59,19 @@ def _helper_floor() -> str:
     raise AssertionError("the helper's go.mod has no go directive")
 
 
+def helper_cache() -> Path:
+    """Where the driver keeps the helper it builds, under this test's
+    CGR_HOME."""
+    home = settings.CGR_HOME.expanduser().absolute()
+    return home / _CACHE_DIR_FMT.format(floor=_helper_floor())
+
+
 def share_go_helper_cache(shared: Path) -> None:
     """Have the Rust driver use `shared` as the helper's cache under this
-    test's CGR_HOME, as Python's driver is patched to, so a session builds
-    the helper once. Where no link can be made the test builds its own."""
-    home = settings.CGR_HOME.expanduser().absolute()
-    home.mkdir(parents=True, exist_ok=True)
-    cache_dir = home / _CACHE_DIR_FMT.format(floor=_helper_floor())
+    test's CGR_HOME, so a session builds the helper once. Where no link can
+    be made the test builds its own."""
+    cache_dir = helper_cache()
+    cache_dir.parent.mkdir(parents=True, exist_ok=True)
     if cache_dir.exists() or cache_dir.is_symlink():
         return
     try:
@@ -81,11 +87,11 @@ _HELPER_NAMES = ("gotypes", "gotypes.exe")
 
 
 class _Probe(NamedTuple):
-    """One run of the Rust driver over a one-file module: whether the
-    helper got built, whether its run analysed the module, and what the run
-    logged."""
+    """One run of the Rust driver over a one-file module: the helper it
+    built, if it could, whether its run analysed the module, and what the
+    run logged."""
 
-    built: bool
+    helper: Path | None
     analysed: bool
     messages: list[str]
 
@@ -111,29 +117,31 @@ def _probe() -> _Probe | None:
         facts, events = engine_go_run(module, cgr_home=home)
     finally:
         os.environ["PATH"] = path
-    cache_dir = home / _CACHE_DIR_FMT.format(floor=_helper_floor())
+    out = home / _CACHE_DIR_FMT.format(floor=_helper_floor()) / _HELPER_OUT
+    built = (out / name for name in _HELPER_NAMES)
     return _Probe(
-        built=any((cache_dir / _HELPER_OUT / name).is_file() for name in _HELPER_NAMES),
+        helper=next((path for path in built if path.is_file()), None),
         analysed=facts.analysed_modules == (".",) and not facts.degraded_modules,
         messages=[text for _level, text in map(go_type_event_text, events)],
     )
 
 
-def needs_go_type_checker() -> None:
-    """Skip unless `go` is on the session's PATH and the Rust engine's
-    driver builds the helper with it; fail where the helper built but its
-    run over a one-file module did not analyse it, which is the driver's
-    fault, not the environment's."""
+def needs_go_type_checker() -> Path:
+    """The helper the Rust engine's driver built. Skip unless `go` is on
+    the session's PATH and the driver builds the helper with it; fail where
+    the helper built but its run over a one-file module did not analyse it,
+    which is the driver's fault, not the environment's."""
     probe = _probe()
     if probe is None:
         pytest.skip("go toolchain not available")
-    if not probe.built:
+    if probe.helper is None:
         pytest.skip("gotypes tool could not build in this environment")
     if not probe.analysed:
         pytest.fail(
             "the go/types helper built but its run over a one-file module "
             f"failed: {probe.messages}"
         )
+    return probe.helper
 
 
 _FAKE_GO = """#!/bin/sh
@@ -151,8 +159,9 @@ if [ -x "$fake/real-go" ]; then exec "$fake/real-go" "$@"; fi
 exit 1
 """
 # The builds the fake runs: the helper written to `-o`'s path, a failure,
-# and a build that never ends.
-BUILD_OK = 'cp "$fake/helper" "$3"; chmod +x "$3"; exit 0\n'
+# and a build that never ends. The helper gets its name once it can run, as a
+# sync that waits for the build lock uses it as soon as it is there.
+BUILD_OK = 'cp "$fake/helper" "$3.new"; chmod +x "$3.new"; mv "$3.new" "$3"; exit 0\n'
 BUILD_FAILS = "echo 'go: go.mod requires go >= 9.0' >&2; exit 1\n"
 BUILD_HANGS = "exec sleep 60\n"
 # A byte that is not UTF-8 in a build's output, which is shown escaped and

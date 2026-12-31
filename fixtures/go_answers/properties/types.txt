@@ -1,0 +1,123 @@
+# cgr handoff index.txt 3
+definition	demo.t.t.Empty	{"label":"Interface"}
+definition	demo.t.t.F	{"label":"Function"}
+definition	demo.t.t.G1	{"label":"Class"}
+definition	demo.t.t.G2	{"label":"Interface"}
+definition	demo.t.t.G2.M	{"label":"Method"}
+definition	demo.t.t.G3	{"label":"Type"}
+definition	demo.t.t.Generic	{"label":"Class"}
+definition	demo.t.t.Local	{"label":"Class"}
+definition	demo.t.t.Number	{"label":"Interface"}
+definition	demo.t.t.Pair	{"label":"Class"}
+definition	demo.t.t.Plain	{"label":"Type"}
+definition	demo.t.t.RW	{"label":"Interface"}
+definition	demo.t.t.RW.Close	{"label":"Method"}
+definition	demo.t.t.RW.Read	{"label":"Method"}
+definition	demo.t.t.S	{"label":"Class"}
+definition	demo.t.t._Under	{"label":"Class"}
+definition	demo.t.t.alias	{"label":"Type"}
+definition	demo.t.t.Éclair	{"label":"Class"}
+definition	demo.t.t.éclair	{"label":"Class"}
+go_interface	demo.t.t.Empty	{"embeds":[],"file":"t/t.go","package":"t:t"}
+go_interface	demo.t.t.G2	{"embeds":[],"file":"t/t.go","package":"t:t"}
+go_interface	demo.t.t.Number	{"embeds":["~int | ~float64"],"file":"t/t.go","package":"t:t"}
+go_interface	demo.t.t.RW	{"embeds":["io.Reader","io.Writer"],"file":"t/t.go","package":"t:t"}
+go_method	demo.t.t.G2.M	{"file":"t/t.go","package":"t:t","params":[],"results":[]}
+go_method	demo.t.t.RW.Close	{"file":"t/t.go","package":"t:t","params":[],"results":["error"]}
+go_method	demo.t.t.RW.Read	{"file":"t/t.go","package":"t:t","params":["[]byte"],"results":["int","error"]}
+go_package	demo.t.t	{"clause":"t"}
+imports	demo.t.t	{"io":"io"}
+module	demo.t.t	{"language":"go","path":"t/t.go"}
+simple_name	Close	["demo.t.t.RW.Close"]
+simple_name	Empty	["demo.t.t.Empty"]
+simple_name	F	["demo.t.t.F"]
+simple_name	G1	["demo.t.t.G1"]
+simple_name	G2	["demo.t.t.G2"]
+simple_name	G3	["demo.t.t.G3"]
+simple_name	Generic	["demo.t.t.Generic"]
+simple_name	Local	["demo.t.t.Local"]
+simple_name	M	["demo.t.t.G2.M"]
+simple_name	Number	["demo.t.t.Number"]
+simple_name	Pair	["demo.t.t.Pair"]
+simple_name	Plain	["demo.t.t.Plain"]
+simple_name	RW	["demo.t.t.RW"]
+simple_name	Read	["demo.t.t.RW.Read"]
+simple_name	S	["demo.t.t.S"]
+simple_name	_Under	["demo.t.t._Under"]
+simple_name	alias	["demo.t.t.alias"]
+simple_name	Éclair	["demo.t.t.Éclair"]
+simple_name	éclair	["demo.t.t.éclair"]
+E	CONTAINS_MODULE	Folder	"<root>/t"	Module	"demo.t.t"	{}
+E	DEFINES	Function	"demo.t.t.F"	Class	"demo.t.t.Local"	{}
+E	DEFINES	Module	"demo.t.t"	Class	"demo.t.t.G1"	{}
+E	DEFINES	Module	"demo.t.t"	Class	"demo.t.t.Generic"	{}
+E	DEFINES	Module	"demo.t.t"	Class	"demo.t.t.Pair"	{}
+E	DEFINES	Module	"demo.t.t"	Class	"demo.t.t.S"	{}
+E	DEFINES	Module	"demo.t.t"	Class	"demo.t.t._Under"	{}
+E	DEFINES	Module	"demo.t.t"	Class	"demo.t.t.Éclair"	{}
+E	DEFINES	Module	"demo.t.t"	Class	"demo.t.t.éclair"	{}
+E	DEFINES	Module	"demo.t.t"	Function	"demo.t.t.F"	{}
+E	DEFINES	Module	"demo.t.t"	Interface	"demo.t.t.Empty"	{}
+E	DEFINES	Module	"demo.t.t"	Interface	"demo.t.t.G2"	{}
+E	DEFINES	Module	"demo.t.t"	Interface	"demo.t.t.Number"	{}
+E	DEFINES	Module	"demo.t.t"	Interface	"demo.t.t.RW"	{}
+E	DEFINES	Module	"demo.t.t"	Type	"demo.t.t.G3"	{}
+E	DEFINES	Module	"demo.t.t"	Type	"demo.t.t.Plain"	{}
+E	DEFINES	Module	"demo.t.t"	Type	"demo.t.t.alias"	{}
+E	DEFINES_METHOD	Interface	"demo.t.t.G2"	Method	"demo.t.t.G2.M"	{}
+E	DEFINES_METHOD	Interface	"demo.t.t.RW"	Method	"demo.t.t.RW.Close"	{}
+E	DEFINES_METHOD	Interface	"demo.t.t.RW"	Method	"demo.t.t.RW.Read"	{}
+E	HAS_FIELD	Class	"demo.t.t.G1"	Field	"demo.t.t.G1.a"	{}
+E	HAS_FIELD	Class	"demo.t.t.Generic"	Field	"demo.t.t.Generic.k"	{}
+E	HAS_FIELD	Class	"demo.t.t.Generic"	Field	"demo.t.t.Generic.v"	{}
+E	HAS_FIELD	Class	"demo.t.t.Local"	Field	"demo.t.t.Local.x"	{}
+E	HAS_FIELD	Class	"demo.t.t.Pair"	Field	"demo.t.t.Pair.k"	{}
+E	HAS_FIELD	Class	"demo.t.t.Pair"	Field	"demo.t.t.Pair.v"	{}
+E	HAS_FIELD	Class	"demo.t.t.S"	Field	"demo.t.t.S.A"	{}
+E	HAS_FIELD	Class	"demo.t.t.S"	Field	"demo.t.t.S.B"	{}
+E	HAS_FIELD	Class	"demo.t.t.S"	Field	"demo.t.t.S.C"	{}
+E	HAS_FIELD	Class	"demo.t.t.S"	Field	"demo.t.t.S.PipeReader"	{}
+E	HAS_FIELD	Class	"demo.t.t.S"	Field	"demo.t.t.S.Writer"	{}
+E	HAS_FIELD	Class	"demo.t.t.S"	Field	"demo.t.t.S.d"	{}
+E	HAS_FIELD	Class	"demo.t.t.S"	Field	"demo.t.t.S.e"	{}
+E	HAS_PARAMETER	Method	"demo.t.t.RW.Read"	Parameter	"demo.t.t.RW.Read.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.t.t"	CodeSmell	"demo.t.t.43.1.ignored_error_assign"	{}
+E	IMPORTS	Module	"demo.t.t"	ExternalModule	"io"	{"alias":"io","col":7,"end_col":11,"end_line":3,"line":3}
+E	INSTANTIATES	Function	"demo.t.t.F"	Class	"demo.t.t.Local"	{"col":5,"end_col":12,"end_line":43,"line":43,"resolution":"exact"}
+E	OF_TYPE	Field	"demo.t.t.S.C"	Type	"demo.t.t.Plain"	{}
+N	Class	"demo.t.t.G1"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:9028ad3b7f90cefd0434b69e4eaa00f6065e43d384a40c5def3f01e22608c365","decorators":[],"end_line":47,"field_types":["a\tint"],"is_exported":true,"modifiers":[],"name":"G1","path":"t/t.go","start_col":1,"start_line":47}
+N	Class	"demo.t.t.Generic"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:e18ce4a1e060418e2818007e3533b03d5b2fc985879824c2281f623eac2f0197","decorators":[],"end_line":19,"field_types":["k\tK","v\tV"],"is_exported":true,"modifiers":[],"name":"Generic","path":"t/t.go","start_col":5,"start_line":19}
+N	Class	"demo.t.t.Local"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:e7db13123020b581a55b9e5cc2eaf4fc79d56697a3078a7621f07bac519fcf82","decorators":[],"end_line":42,"field_types":["x\tint"],"is_exported":true,"modifiers":[],"name":"Local","path":"t/t.go","start_col":6,"start_line":42}
+N	Class	"demo.t.t.Pair"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:c97ad00609b0226584cb7fc6654ce6fd6089642661e745921a8fddf2168f1763","decorators":[],"end_line":21,"field_types":["k\tK","v\tV"],"is_exported":true,"modifiers":[],"name":"Pair","path":"t/t.go","start_col":5,"start_line":21}
+N	Class	"demo.t.t.S"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:ed2c79b8d559f3ec9b303894655863b4d1422283215e1455ce7d59b96e142869","base_types":["io.PipeReader","io.Writer"],"decorators":[],"end_line":17,"field_types":["A\tstring","B\tint","C\tstring","PipeReader\tio.PipeReader","Writer\tio.Writer","d\tint","e\tint"],"is_exported":true,"modifiers":["map","chan"],"name":"S","path":"t/t.go","start_col":5,"start_line":9}
+N	Class	"demo.t.t._Under"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:b53cab2e335c729635936201e69ac172df1e1735f1479f889d5eec855df3609e","decorators":[],"end_line":38,"is_exported":false,"modifiers":[],"name":"_Under","path":"t/t.go","start_col":5,"start_line":38}
+N	Class	"demo.t.t.Éclair"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:2025b94953d3f3daa3771b59e6e6fe581d70901af71e259f40cfe2bb23851b42","decorators":[],"end_line":34,"is_exported":true,"modifiers":[],"name":"Éclair","path":"t/t.go","start_col":5,"start_line":34}
+N	Class	"demo.t.t.éclair"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:2fa2e66101428af39645cd5e8f71bd8ef72889be1ebd607be1ec2f933ebc2513","decorators":[],"end_line":36,"is_exported":false,"modifiers":[],"name":"éclair","path":"t/t.go","start_col":5,"start_line":36}
+N	CodeSmell	"demo.t.t.43.1.ignored_error_assign"	{"end_line":43,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"t/t.go","snippet":"_ = Local{}","start_line":43}
+N	ExternalModule	"io"	{"name":"io","path":"io"}
+N	Field	"demo.t.t.G1.a"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"a","path":"t/t.go","start_col":12,"start_line":47,"type_name":"int"}
+N	Field	"demo.t.t.Generic.k"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"k","path":"t/t.go","start_col":42,"start_line":19,"type_name":"K"}
+N	Field	"demo.t.t.Generic.v"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"v","path":"t/t.go","start_col":47,"start_line":19,"type_name":"V"}
+N	Field	"demo.t.t.Local.x"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"x","path":"t/t.go","start_col":20,"start_line":42,"type_name":"int"}
+N	Field	"demo.t.t.Pair.k"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"k","path":"t/t.go","start_col":41,"start_line":21,"type_name":"K"}
+N	Field	"demo.t.t.Pair.v"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"v","path":"t/t.go","start_col":46,"start_line":21,"type_name":"V"}
+N	Field	"demo.t.t.S.A"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"A","path":"t/t.go","start_col":1,"start_line":14,"type_name":"string"}
+N	Field	"demo.t.t.S.B"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"B","path":"t/t.go","start_col":4,"start_line":10,"type_name":"int"}
+N	Field	"demo.t.t.S.C"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"C","path":"t/t.go","start_col":1,"start_line":13,"type_name":"[]map[string]*Plain"}
+N	Field	"demo.t.t.S.PipeReader"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"PipeReader","path":"t/t.go","start_col":2,"start_line":11,"type_name":"io.PipeReader"}
+N	Field	"demo.t.t.S.Writer"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"Writer","path":"t/t.go","start_col":1,"start_line":12,"type_name":"io.Writer"}
+N	Field	"demo.t.t.S.d"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"d","path":"t/t.go","start_col":1,"start_line":15,"type_name":"chan<- int"}
+N	Field	"demo.t.t.S.e"	{"absolute_path":"<root>/t/t.go","is_static":false,"modifiers":[],"name":"e","path":"t/t.go","start_col":1,"start_line":16,"type_name":"int"}
+N	Function	"demo.t.t.F"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:5259025570879948813a7c2f06e7595bc91dc8047f2ccd7c5580564c71d39109","ast_branch_fingerprints":["49fef6c6bf14ba4c","7b020be3b75067da","a40d2a0dfa129922"],"ast_fingerprint":"69e3fd6cabd13e11","ast_fingerprint_nodes":18,"decorators":[],"end_line":44,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":40,"param_types":[],"path":"t/t.go","positional_params":[],"start_col":0,"start_line":40}
+N	Interface	"demo.t.t.Empty"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:9077a28cc8efe22db0505c95ae168dbc16a80b8073fd0ed6509cec3e6d9b3b42","decorators":[],"embeds":[],"end_line":23,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Empty","path":"t/t.go","start_col":5,"start_line":23}
+N	Interface	"demo.t.t.G2"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:40be4e16575a862b61527807c5c86442aabc741493fb3d27b34cdeb46d78e867","decorators":[],"embeds":[],"end_line":48,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"G2","path":"t/t.go","start_col":1,"start_line":48}
+N	Interface	"demo.t.t.Number"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:b7a87620d754946a1e2bd0c20c133ebcabc4e24b52359be5326e4a3a9a1d2bba","decorators":[],"embeds":["~int | ~float64"],"end_line":25,"implementers_unknown":"embeds","is_exported":true,"modifiers":[],"name":"Number","path":"t/t.go","start_col":5,"start_line":25}
+N	Interface	"demo.t.t.RW"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:009be361ecf37d9ccd73a57a21a8a06eb58c715a78a545bb0a02d5fd63941c84","decorators":[],"embeds":["io.Reader","io.Writer"],"end_line":32,"implementers_unknown":"embeds","is_exported":true,"modifiers":[],"name":"RW","path":"t/t.go","start_col":5,"start_line":27}
+N	Method	"demo.t.t.G2.M"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:efca18a1ee74cea6d3b7f9c4637639d123e575e04d7c14ce53b67b97cc5ab1f4","decorators":[],"end_line":48,"is_exported":true,"modifiers":[],"name":"M","name_start_col":15,"name_start_line":48,"param_types":[],"path":"t/t.go","positional_params":[],"start_col":15,"start_line":48}
+N	Method	"demo.t.t.RW.Close"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:673bd569266ee4689047f9ac9e897ebd0f5fd62550fdbbcdce3e33014b55a878","chain_return_type":"error","decorators":[],"end_line":30,"is_exported":true,"modifiers":[],"name":"Close","name_start_col":1,"name_start_line":30,"param_types":[],"path":"t/t.go","positional_params":[],"return_type":"error","start_col":1,"start_line":30}
+N	Method	"demo.t.t.RW.Read"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:16808a20c81f2536fc24e303aa477d1b77735f2fdcc982320b9ad6670131f7db","decorators":[],"end_line":31,"is_exported":true,"modifiers":[],"name":"Read","name_start_col":1,"name_start_line":31,"param_types":["[]byte"],"path":"t/t.go","positional_params":["p"],"return_type":"(n int, err error)","start_col":1,"start_line":31}
+N	Module	"demo.t.t"	{"absolute_path":"<root>/t/t.go","flow_covered":true,"go_package":"t","name":"t.go","path":"t/t.go","unresolved_references":[]}
+N	Parameter	"demo.t.t.RW.Read.0"	{"absolute_path":"<root>/t/t.go","has_default":false,"index":0,"is_variadic":false,"name":"p","path":"t/t.go","start_col":6,"start_line":31,"type_name":"[]byte"}
+N	Type	"demo.t.t.G3"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:83f7b1f25ad02f17c852c8fb6bfbe3ba1eb59de10d07fc10399ed1d6398a8c86","decorators":[],"end_line":49,"is_exported":true,"modifiers":[],"name":"G3","path":"t/t.go","start_col":1,"start_line":49}
+N	Type	"demo.t.t.Plain"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:9c890abc62d1f39a1ecf8885ad6bfdfba64bb6f323268c68e0c9bd7399c2d14f","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Plain","path":"t/t.go","start_col":5,"start_line":5}
+N	Type	"demo.t.t.alias"	{"absolute_path":"<root>/t/t.go","anchor_hash":"ah1:a09e43859fb241a3fa7447496f173d5f73aa0eb5f0a56eba3ffdeb478cf001ab","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"alias","path":"t/t.go","start_col":5,"start_line":7}

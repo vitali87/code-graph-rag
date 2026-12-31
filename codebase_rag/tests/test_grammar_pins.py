@@ -781,15 +781,22 @@ class TestLoader:
             assert not parser_loader.grammar_installed(cs.SupportedLanguage.C)
 
     @pytest.mark.usefixtures("no_engine_preview", "engine_lists_nothing")
-    def test_go_stays_on_its_python_package(self) -> None:
-        # On a build whose engine lists no language: one that lists Go, as
-        # every build has since phase 3's step 10, or a preview of it, gives
-        # it the compiled grammar (test_go_engine_io_view.py).
-        package = _package_language(cs.SupportedLanguage.GO)
+    def test_a_language_python_indexes_stays_on_its_package(self) -> None:
+        # On a build that compiles JavaScript in, for a port under way, and
+        # does not list it.
+        package = _package_language(cs.SupportedLanguage.JS)
         _, queries = parser_loader.load_parsers()
-        language = queries[cs.SupportedLanguage.GO][cs.QUERY_LANGUAGE]
+        language = queries[cs.SupportedLanguage.JS][cs.QUERY_LANGUAGE]
         assert language == package
-        assert language != _crate(cs.SupportedLanguage.GO)
+        assert language != _crate(cs.SupportedLanguage.JS)
+
+    @pytest.mark.usefixtures("no_engine_preview")
+    @pytest.mark.parametrize("name", sorted(cs.JS_TS_LANGUAGES))
+    def test_a_language_the_engine_lists_takes_the_crates(self, name: str) -> None:
+        # Whichever engine indexes it in this run: the tests of Python's
+        # engine and the edit tools parse as the Rust engine does.
+        _, queries = parser_loader.load_parsers()
+        assert queries[cs.SupportedLanguage(name)][cs.QUERY_LANGUAGE] == _crate(name)
 
     @pytest.mark.parametrize("name", sorted(cs.C_FAMILY_LANGUAGES))
     def test_a_commented_macro_keeps_the_function_after_it(self, name: str) -> None:

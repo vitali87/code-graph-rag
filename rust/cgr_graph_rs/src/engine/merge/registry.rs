@@ -111,7 +111,7 @@ pub struct Registry {
     /// Each variant a file claimed -> that file.
     variant_origins: HashMap<String, String>,
     /// The `@line` names JS/TS's definitions took of each natural name
-    /// (`register_js_ts`), each with where it starts.
+    /// (`register_js_ts`), each with the position it marks.
     js_ts_variants: HashMap<String, Vec<(usize, usize, String)>>,
 }
 
@@ -194,10 +194,14 @@ impl Registry {
             self.unique(&natural, line, column, None)
         };
         if qualified_name != natural {
+            // Where the name says it stands: the first to take a line's
+            // plain `@line` comes before that line's `@line_column` ones.
+            let plain = qualified_name.ends_with(&format!("{LINE_MARKER}{line}"));
+            let at = if plain { 0 } else { column };
             self.js_ts_variants
                 .entry(natural.clone())
                 .or_default()
-                .push((line, column, qualified_name.clone()));
+                .push((line, at, qualified_name.clone()));
         }
         let kept_by_value = self
             .entry(&qualified_name)
@@ -207,12 +211,10 @@ impl Registry {
         }
         let last = last_part(&qualified_name).to_owned();
         for key in [last, name.clone()] {
-            if !key.is_empty() {
-                self.simple_names
-                    .entry(key)
-                    .or_default()
-                    .insert(qualified_name.clone());
-            }
+            self.simple_names
+                .entry(key)
+                .or_default()
+                .insert(qualified_name.clone());
         }
         self.registered.push(Registered {
             qualified_name: qualified_name.clone(),
@@ -257,6 +259,15 @@ impl Registry {
         self.labels.contains_key(qualified_name) || self.held.contains_key(qualified_name)
     }
 
+    /// Every name of the registry, the held ones included, in no order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let held = self
+            .held
+            .keys()
+            .filter(|name| !self.labels.contains_key(*name));
+        self.labels.keys().chain(held).map(String::as_str)
+    }
+
     /// The type twin a value's name holds, if any (`_type_twins`).
     pub fn twin(&self, qualified_name: &str) -> Option<Label> {
         self.twins.get(qualified_name).copied()
@@ -273,7 +284,7 @@ impl Registry {
     }
 
     /// The names JS/TS's definitions took beside the holder of `natural`,
-    /// the first written first.
+    /// in the order Python takes them (`_variant_position`).
     pub fn js_ts_variants(&self, natural: &str) -> Vec<&str> {
         let mut found: Vec<_> = self
             .js_ts_variants

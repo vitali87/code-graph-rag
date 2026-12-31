@@ -24,7 +24,9 @@ use std::path::Path;
 
 use super::link::{Link, Others};
 use super::{joined, md5_bytes, read_head, wide_source, Engine};
+use crate::engine::callable_flow;
 use crate::engine::merge::ProjectIndex;
+use crate::engine::string_calls::StringCalls;
 use view::{SiteFacts, View};
 
 /// The graph's names and the constants the call pass's rows and readings
@@ -94,7 +96,7 @@ pub struct FileRows {
     pub module_qn: String,
     pub rows: Vec<Row>,
     pub unresolved: BTreeSet<String>,
-    pub flow: walk::FileFlow,
+    pub flow: walk::GoFlow,
     /// Its callers, as the I/O group's walks read them, when they run.
     pub callers: Vec<io::IoCaller>,
     /// The md5 of the bytes this walk read, as lowercase hex: what the run
@@ -132,6 +134,9 @@ pub struct CallInputs<'a> {
     pub others: &'a Others,
     pub facts: &'a SiteFacts,
     pub checked_files: &'a BTreeSet<String>,
+    /// The dispatchers the repository declares, whose strings name what
+    /// they call.
+    pub strings: &'a StringCalls,
     /// Whether the I/O group's walks run on the files, so each file's
     /// callers are listed for them.
     pub io: bool,
@@ -186,8 +191,8 @@ impl Engine {
                 Walked::Skipped => {}
             }
         }
-        let flows: Vec<&walk::FileFlow> = files.iter().map(|file| &file.flow).collect();
-        let flow_rows = flow::finalize(&view, &flows);
+        let flows: Vec<&walk::GoFlow> = files.iter().map(|file| &file.flow).collect();
+        let flow_rows = callable_flow::finalize(&view, &flows);
         Calls {
             files,
             flow_rows,

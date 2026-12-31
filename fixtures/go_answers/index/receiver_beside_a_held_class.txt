@@ -1,0 +1,21 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util.T	{"label":"Class"}
+definition	demo.Core.Util.T@3	{"label":"Class"}
+definition	demo.Core.Util.T@3.M	{"label":"Method"}
+go_method	demo.Core.Util.T@3.M	{"file":"Core/Util.go","package":"Core:util","params":[],"results":[]}
+go_package	demo.Core.Util	{"clause":"util"}
+module	demo.Core	{"language":"c_sharp","path":"Core.cs"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+simple_name	M	["demo.Core.Util.T@3.M"]
+simple_name	T	["demo.Core.Util.T","demo.Core.Util.T@3"]
+simple_name	T@3	["demo.Core.Util.T@3"]
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Class	"demo.Core.Util.T"	{}
+E	DEFINES	Module	"demo.Core.Util"	Class	"demo.Core.Util.T@3"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util.T@3"	Method	"demo.Core.Util.T@3.M"	{}
+N	Class	"demo.Core.Util.T"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:c56d48d6db48fc17fa546d551ad86202128420abb44fbb100199a537bedc1fae","decorators":[],"end_line":2,"is_exported":true,"modifiers":["public"],"name":"T","namespace":"Util","path":"Core.cs","start_col":4,"start_line":2}
+N	Class	"demo.Core.Util.T@3"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:854510a70da2db08abb8578ccbcbf5dac3f9c09f75a04cb7ca1bc7f4c2137376","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"T","path":"Core/Util.go","start_col":5,"start_line":3}
+N	Method	"demo.Core.Util.T@3.M"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:58620c05bae4736bfd2bf96dfaf6caaaccb1aa03b694827f377c24b9cb721f5d","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"M","name_start_col":9,"name_start_line":5,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":0,"start_line":5}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.cs","flow_covered":true,"name":"Core.cs","path":"Core.cs","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":[]}

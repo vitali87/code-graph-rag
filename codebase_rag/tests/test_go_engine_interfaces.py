@@ -1,19 +1,18 @@
-"""Go's interfaces on the Rust engine against Python's join and link.
+"""Go's interfaces on the Rust engine.
 
-docs/reports/PHASE3_GO.md, section 10 (step 6). Under a preview that puts Go
-on Rust, a full build keeps the index the engine read for Go until stage 6,
-where the engine joins the pairs the type checker proved and runs the
-interface link; the run writes the link's rows and takes its tables in place
-of Python's (`go_engine.py`). These tests index the same repository with Go
-on Python and on the engine and compare the project index hand-offs and the
-stored graphs line for line: every shape the link meets (value and pointer
-receivers, other packages, imported and predeclared embeds, unknown and
-type-set embeds, unexported methods, build variants, the cap on method sets,
-an undecided constraint, a package's own `error`, the links between
-interface methods, chains and diamonds), the type checker's facts on and
-off, and every Go snippet the Go tests write. The link is the same on one
-thread, two and every core, at another path and under another hash seed;
-without a preview no run asks for it.
+docs/reports/PHASE3_GO.md, section 10 (step 6). The engine keeps the index it
+read for Go until stage 6, where it joins the pairs the type checker proved
+and runs the interface link; the run writes the link's rows and takes its
+tables (`go_engine.py`). `LINK_CORNERS` holds every shape the link meets
+(value and pointer receivers, other packages, imported and predeclared
+embeds, unknown and type-set embeds, unexported methods, build variants, the
+cap on method sets, an undecided constraint, a package's own `error`, the
+links between interface methods, chains and diamonds), and
+`test_go_engine_recorded.py` holds the engine to the index and the graph
+recorded for each, with the type checker's facts on and off. These tests
+check what the shapes decide, that the run takes the engine's link, and that
+the link is the same on one thread, two and every core, at another path and
+under another hash seed.
 """
 
 from __future__ import annotations
@@ -25,19 +24,15 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import NamedTuple
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, go_engine, index_engine
-from codebase_rag.canonical_graph import canonical, difference
+from codebase_rag import engine_frame, go_engine
+from codebase_rag.canonical_graph import canonical
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.go.builds import Expr
-from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_index import (
     CORNERS,
@@ -55,6 +50,44 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 # A deadline for the child process, not a performance assertion.
 _CHILD_TIMEOUT_SECONDS = 300
 _GO_TYPES_MODULE = "module example.com/m\n\ngo 1.22\n"
+# The predeclared interfaces an interface can embed and the methods they add
+# (issue #2483), as (name, parameter types, result types): `any` adds none,
+# `error` adds `Error() string`. Any other embedded name must resolve to a
+# first-party interface for the method set to be known.
+BUILTIN_INTERFACE_METHODS: dict[
+    str, tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]
+] = {
+    "any": (),
+    "error": (("Error", (), ("string",)),),
+}
+# The predeclared types. A name of one is that type wherever the package does
+# not declare the name itself (`type int = string`), so a method spelling
+# another one in the same place has another signature. The aliases among
+# them name the type they stand for.
+PREDECLARED_TYPES = frozenset(
+    {
+        "any",
+        "bool",
+        "complex64",
+        "complex128",
+        "error",
+        "float32",
+        "float64",
+        "int",
+        "int8",
+        "int16",
+        "int32",
+        "int64",
+        "string",
+        "uint",
+        "uint8",
+        "uint16",
+        "uint32",
+        "uint64",
+        "uintptr",
+    }
+)
+PREDECLARED_ALIASES = {"byte": "uint8", "rune": "int32"}
 
 _SHAPES = (
     "package shapes\n\ntype Shape interface {\n\tArea() float64\n}\n\n"
@@ -320,11 +353,19 @@ def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
 
 
+# Each held corner's interfaces and what implements them.
+_HELD_IMPLEMENTERS: dict[str, dict[str, set[str]]] = {
+    "embed": {"demo.Core.io.Reader": {"demo.Core.Util.File"}},
+    "shadow": {},
+    "variant": {"demo.Core.shape_windows.Shape": {"demo.Core.sq.Square"}},
+}
+
+
 class Indexed:
     """A repository indexed afresh: its updater, the `index.txt` its run
     wrote and its stored graph, each as lines."""
 
-    def __init__(self, repo: Path, scratch: Path, spec: str) -> None:
+    def __init__(self, repo: Path, scratch: Path) -> None:
         parsers, queries = load_parsers()
         if L.GO not in parsers:
             pytest.skip("go parser not available")
@@ -338,7 +379,6 @@ class Indexed:
                 skip_embeddings=True,
                 state_dir=scratch / "state",
                 handoff_dir=scratch / "handoffs",
-                index_engine=parse_index_engine(spec),
             )
             self.updater.run(force=True)
             export = json.loads(
@@ -349,30 +389,10 @@ class Indexed:
         self.graph = canonical(export, repo)
 
 
-def _both(repo: Path, scratch: Path) -> tuple[Indexed, Indexed]:
-    return (
-        Indexed(repo, scratch / "python", L.PYTHON),
-        Indexed(repo, scratch / "rust", f"{L.GO}=rust"),
-    )
-
-
-def _assert_same(python: Indexed, rust: Indexed) -> None:
-    for name, expected, found in (
-        ("index.txt", python.index, rust.index),
-        ("graph", python.graph, rust.graph),
-    ):
-        differs = difference(expected, found)
-        assert not differs, (
-            f"{name}: {len(differs)} lines differ, - Python's, + the engine's:\n"
-            + "\n".join(differs[:_SHOWN])
-        )
-
-
 class Links:
     """Each link a test's runs took from the engine, by the run's updater:
-    a run that never asked would compare Python with itself. The `both`
-    engine mode indexes a compared repository twice more, with updaters of
-    its own."""
+    the `both` engine mode indexes a compared repository twice more, with
+    updaters of its own."""
 
     def __init__(self) -> None:
         self.made: list[tuple[set[tuple[str, str]], GoLinkParts]] = []
@@ -399,86 +419,15 @@ def linked(monkeypatch: pytest.MonkeyPatch) -> Links:
     return made
 
 
-class LinkTables(NamedTuple):
-    """The tables the link fills that the index and the graph do not show:
-    the predeclared names each package declares, the interfaces each build
-    declares again, the methods build variants share, each pair's builds
-    and the implementers of each interface."""
-
-    shadows: dict[str, frozenset[str]]
-    declaration_variants: dict[str, tuple[str, ...]]
-    variant_methods: dict[str, dict[str, list[str]]]
-    pair_builds: dict[tuple[str, str], Expr]
-    implementers: dict[str, set[str]]
-
-
-def _tables(indexed: Indexed) -> LinkTables:
-    dp = indexed.updater.factory.definition_processor
-    return LinkTables(
-        shadows=dict(dp.go_builtin_shadows),
-        declaration_variants=dict(dp.go_declaration_variants),
-        variant_methods=dict(dp.go_variant_methods),
-        pair_builds=dict(dp.go_pair_builds),
-        implementers={
-            qn: set(found) for qn, found in dp.interface_implementers.items()
-        },
-    )
-
-
 def _go_kinds(lines: list[str], kind: cs.HandoffKind) -> list[str]:
     return [line for line in lines if line.startswith(f"{kind}\t")]
 
 
-_LINK_BUCKETS: dict[str, tuple[str, ...]] = {
-    "core_shapes": (
-        "shapes",
-        "other_packages",
-        "negatives",
-        "unexported",
-        "own_error",
-        "interface_methods",
-        "promoted",
-        "cycle",
-    ),
-    "builds_and_chains": (
-        "build_variants",
-        "cap_at_64",
-        "past_the_cap",
-        "undecided",
-        "cascade",
-        "diamond",
-        "forward_chain",
-        "backward_chain",
-    ),
-    "pass2_corners": tuple(
-        sorted(f"corner_{name}" for name in CORNERS if not name.startswith("handoff_"))
-    ),
-    "handoff_and_held": (
-        *sorted(f"handoff_{name}" for name in GO_SECTION_FIXTURES),
-        *sorted(f"held_{name}" for name in HELD_CORNERS),
-    ),
-}
-
-
-@pytest.mark.usefixtures("go_previewed")
-class TestTheEnginesLinkIsPythons:
-    @pytest.mark.parametrize("bucket", sorted(_LINK_BUCKETS))
-    def test_on_each_shape_of_the_link(
-        self, bucket: str, tmp_path: Path, linked: Links
-    ) -> None:
-        for corner in _LINK_BUCKETS[bucket]:
-            case_dir = tmp_path / corner
-            repo = _write(case_dir / "repo", LINK_CORNERS[corner])
-
-            python, rust = _both(repo, case_dir)
-
-            assert len(linked.of(rust.updater)) == 1, corner
-            _assert_same(python, rust)
-
+class TestTheEnginesLink:
     def test_the_shapes_hold_what_the_link_decides(
         self, tmp_path: Path, linked: Links
     ) -> None:
-        # The comparison above would pass on two empty links: these do not.
+        # The recorded answers hold each shape; these say what they decide.
         files = {
             f"{name}/{rel}": text
             for name in ("shapes", "past_the_cap", "undecided", "interface_methods")
@@ -486,7 +435,7 @@ class TestTheEnginesLinkIsPythons:
         }
         repo = _write(tmp_path / "repo", files)
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         (link,) = linked.of(rust.updater)
         marks = {
@@ -508,113 +457,33 @@ class TestTheEnginesLinkIsPythons:
         assert _go_kinds(rust.index, cs.HandoffKind.GO_IMPLEMENTS)
         assert _go_kinds(rust.index, cs.HandoffKind.GO_INTERFACE)
 
-    def test_what_another_language_holds_under_a_go_module_counts_as_in_python(
+    def test_what_another_language_holds_under_a_go_module_counts(
         self, tmp_path: Path, linked: Links
     ) -> None:
         for corner in sorted(HELD_CORNERS):
             case_dir = tmp_path / corner
             repo = _write(case_dir / "repo", HELD_CORNERS[corner])
 
-            python, rust = _both(repo, case_dir)
+            rust = Indexed(repo, case_dir / "rust")
 
             assert len(linked.of(rust.updater)) == 1, corner
-            tables = _tables(rust)
-            assert tables == _tables(python), corner
-            # The C# declaration is one of the package's to the link.
-            match corner:
-                case "embed":
-                    assert not tables.implementers.get("demo.Core.Util.ReadCloser")
-                case "shadow":
-                    assert "error" in tables.shadows["Core:util"]
-                case "variant":
-                    (group,) = tables.declaration_variants.values()
-                    assert "demo.Core.Util.Shape" in group
-
-    def test_on_every_go_snippet_the_tests_write(
-        self, tmp_path: Path, linked: Links
-    ) -> None:
-        snippets = _go_snippets()
-        files = {
-            f"s{index:04d}/s.go": source.decode(cs.ENCODING_UTF8, errors="replace")
-            for index, source in enumerate(snippets)
-        }
-        repo = _write(tmp_path / "repo", files)
-
-        python, rust = _both(repo, tmp_path)
-
-        assert len(snippets) > 400
-        (link,) = linked.of(rust.updater)
-        # The corpus must keep exercising the link.
-        assert len(link.guessed) > 100
-        assert len(link.nodes) > 100
-        _assert_same(python, rust)
-
-
-_GO_TYPES_BUCKETS: dict[str, tuple[str, ...]] = {
-    "core": ("shapes", "other_packages", "negatives"),
-    "advanced": ("unexported", "build_variants", "promoted"),
-}
-
-
-@pytest.mark.usefixtures("go_previewed")
-class TestWithTheTypeChecker:
-    @pytest.mark.parametrize("bucket", sorted(_GO_TYPES_BUCKETS))
-    def test_its_proven_pairs_join_as_pythons_do(
-        self,
-        bucket: str,
-        tmp_path: Path,
-        linked: Links,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        needs_go_type_checker()
-        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-        for corner in _GO_TYPES_BUCKETS[bucket]:
-            case_dir = tmp_path / corner
-            repo = _write(
-                case_dir / "repo", {**LINK_CORNERS[corner], "go.mod": _GO_TYPES_MODULE}
+            # The C# declaration is one of the package's to the link: the
+            # embeds of `ReadCloser` and `Fault` name no one interface, and
+            # `Shape` has a declaration in either build.
+            implementers = (
+                rust.updater.factory.definition_processor.interface_implementers
             )
-
-            python, rust = _both(repo, case_dir)
-
-            (link,) = linked.of(rust.updater)
-            if not link.proven:
-                pytest.skip("the go/types helper could not build here")
-            proven = [
-                line
-                for line in _go_kinds(python.index, cs.HandoffKind.GO_IMPLEMENTS)
-                if cs.GoPairSource.PROVEN in line
-            ]
-            assert proven, corner
-            _assert_same(python, rust)
-
-    def test_a_module_it_failed_on_keeps_the_name_match(
-        self, tmp_path: Path, linked: Links, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # A module that does not type-check is degraded: its pairs are
-        # matched by name on both sides.
-        needs_go_type_checker()
-        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-        broken = {
-            **LINK_CORNERS["shapes"],
-            "shapes/broken.go": 'package shapes\n\nvar x int = "no"\n',
-            "go.mod": _GO_TYPES_MODULE,
-        }
-        repo = _write(tmp_path / "repo", broken)
-
-        python, rust = _both(repo, tmp_path)
-
-        (link,) = linked.of(rust.updater)
-        assert link.guessed
-        _assert_same(python, rust)
+            assert {
+                interface: set(found) for interface, found in implementers.items()
+            } == _HELD_IMPLEMENTERS[corner], corner
 
 
-@pytest.mark.usefixtures("go_previewed")
 class TestTheRunTakesTheEnginesLink:
     def test_a_pair_the_engine_leaves_out_leaves_the_graph_and_the_index(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Python's own link never runs: only the engine's rows and pairs
-        # reach the run, so a pair dropped from them is gone.
+        # Only the engine's rows and pairs reach the run, so a pair dropped
+        # from them is gone.
         real = go_engine.hand_back_link
         first: list[set[tuple[str, str]]] = []
 
@@ -636,56 +505,13 @@ class TestTheRunTakesTheEnginesLink:
         monkeypatch.setattr(go_engine, "hand_back_link", without_circle)
         repo = _write(tmp_path / "repo", LINK_CORNERS["shapes"])
 
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust")
 
         implements = _go_kinds(rust.index, cs.HandoffKind.GO_IMPLEMENTS)
         assert [line for line in implements if "Square" in line]
         assert not [line for line in implements if "Circle" in line]
         assert any("Square" in line and "IMPLEMENTS" in line for line in rust.graph)
         assert not any("Circle" in line and "IMPLEMENTS" in line for line in rust.graph)
-
-    def test_pythons_join_and_link_do_not_run(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: Links
-    ) -> None:
-        # Recorded, not refused: the `both` engine mode's all-Python scratch
-        # run, after this test's own, runs Python's link.
-        from codebase_rag.parsers.go.interface_ingest import GoInterfaceMixin
-
-        ran: list[GoInterfaceMixin] = []
-        real = GoInterfaceMixin.link_go_interfaces
-
-        def recorded(
-            processor: GoInterfaceMixin,
-            analysed_roots: frozenset[str],
-            checked_files: frozenset[str],
-            compared: frozenset[str],
-            refuted: frozenset[tuple[str, str]],
-        ) -> int:
-            ran.append(processor)
-            return real(processor, analysed_roots, checked_files, compared, refuted)
-
-        monkeypatch.setattr(GoInterfaceMixin, "link_go_interfaces", recorded)
-        repo = _write(tmp_path / "repo", LINK_CORNERS["negatives"])
-
-        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
-
-        assert len(linked.of(rust.updater)) == 1
-        assert rust.updater.factory.definition_processor not in ran
-        # The engine joined and linked, and nothing of Python's join did.
-        assert rust.updater.factory.definition_processor.go_guessed_pairs
-
-    # On a build that lists no language: Go's own lists it since step 10.
-    @pytest.mark.usefixtures("engine_lists_nothing")
-    def test_without_a_preview_no_run_asks_the_engine(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: Links
-    ) -> None:
-        monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
-        Indexed(
-            _write(tmp_path / "no_preview_repo", LINK_CORNERS["shapes"]),
-            tmp_path / "no_preview",
-            f"{L.GO}=rust",
-        )
-        assert linked.made == []
 
 
 def _engine_link(repo: Path, threads: int) -> GoLinkParts:
@@ -774,9 +600,6 @@ lines += [repr(row) for row in link.nodes]
 lines += [repr(link.proven), repr(link.guessed)]
 lines += [repr(item) for item in sorted(link.parents.items())]
 lines += [repr(item) for item in sorted(link.pair_builds.items())]
-lines += [repr((scope, sorted(names))) for scope, names in sorted(link.shadows.items())]
-lines += [repr(item) for item in sorted(link.variant_methods.items())]
-lines += [repr(item) for item in sorted(link.declaration_variants.items())]
 lines += [repr(item) for item in parts.interfaces.items()]
 out.write_text("\n".join(lines) + "\n", encoding="utf-8")
 """
@@ -806,8 +629,8 @@ class TestTheNames:
         assert dict(type(made).GO_LINK_NAMES) == names
 
         types, aliases, interfaces = type(made).GO_PREDECLARED
-        assert frozenset(types) == cs.GO_PREDECLARED_TYPES
-        assert dict(aliases) == cs.GO_PREDECLARED_ALIASES
+        assert frozenset(types) == PREDECLARED_TYPES
+        assert dict(aliases) == PREDECLARED_ALIASES
         held: defaultdict[str, list[tuple[str, tuple[str, ...], tuple[str, ...]]]] = (
             defaultdict(list)
         )
@@ -817,6 +640,5 @@ class TestTheNames:
                 for method, params, results in methods
             ]
         assert held == {
-            name: list(methods)
-            for name, methods in cs.GO_BUILTIN_INTERFACE_METHODS.items()
+            name: list(methods) for name, methods in BUILTIN_INTERFACE_METHODS.items()
         }

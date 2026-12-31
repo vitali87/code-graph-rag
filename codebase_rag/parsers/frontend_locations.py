@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,7 +26,7 @@ class LocationBindings:
         self.paths = paths
         self.facts: SemanticFacts | None = None
         self._modules: dict[str, str] = {}
-        self._recorded: Callable[[str], str] | None = None
+        self.recorded: Callable[[str], str] | None = None
         self._types: dict[str, dict[tuple[int, int], _Target]] = {}
         self._locations: FunctionLocations | None = None
 
@@ -53,7 +53,7 @@ class LocationBindings:
         # `recorded` names the module of a file this run did not list, as a
         # single-file run lists only its target: the graph holds it still.
         if self.facts:
-            self._recorded = recorded
+            self.recorded = recorded
             self._locations = locations
             self._modules = {
                 cached_relative_path(path, self.repo).as_posix(): module
@@ -63,8 +63,8 @@ class LocationBindings:
 
     def _module(self, file: str) -> str | None:
         module = self._modules.get(file)
-        if module is None and self._recorded:
-            return self._recorded(file)
+        if module is None and self.recorded:
+            return self.recorded(file)
         return module
 
     def _target(self, site: ResolvedCallSite) -> _Target | None:
@@ -99,9 +99,9 @@ class LocationBindings:
             return None
         if not sites:
             return []
-        resolved = [
-            target[1]
-            for site in sites
-            if (target := self._target(site)) and target[1] != entry.child_qn
-        ]
-        return [(name, False) for name in dict.fromkeys(resolved)] or None
+        resolved = [name for name in self._base_names(sites) if name != entry.child_qn]
+        return [(name, False) for name in resolved] or None
+
+    def _base_names(self, sites: Iterable[ResolvedCallSite]) -> list[str]:
+        targets = (self._target(site) for site in sites)
+        return list(dict.fromkeys(target[1] for target in targets if target))

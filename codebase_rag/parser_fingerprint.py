@@ -395,7 +395,7 @@ def _requested_toolchains(repo_path: Path | None, installed: str) -> list[str]:
     """`GO_TOOLCHAIN:module=version` for each module that has Go run a newer
     toolchain than the `installed` one: its `toolchain` line, or its
     workspace's, moves the build tags of files the edit does not touch."""
-    from .parsers.go.module_paths import discover_go_module_paths
+    from .go_sources import discover_go_module_paths
     from .parsers.go_frontend.toolchain import requested_toolchain
 
     if repo_path is None:

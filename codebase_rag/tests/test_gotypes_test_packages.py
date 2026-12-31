@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -28,7 +27,6 @@ from codebase_rag import graph_updater as gu
 from codebase_rag import logs as ls
 from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.parsers.go_frontend import GoCallSite
-from codebase_rag.parsers.go_frontend import frontend as go_frontend
 from codebase_rag.tests.conftest import get_relationships, run_updater
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 
@@ -128,18 +126,6 @@ IMPL_TEST = (
 )
 
 
-def _helper() -> Path:
-    # Probe the build explicitly, as test_go_frontend does: an old or missing
-    # toolchain is an environment skip, never an empty-facts pass.
-    go = shutil.which("go")
-    if go is None:
-        pytest.skip("go toolchain not available")
-    binary = go_frontend._build_tool(go).path
-    if binary is None:
-        pytest.skip("gotypes tool could not build in this environment")
-    return binary
-
-
 def _write(root: Path, files: dict[str, str]) -> Path:
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -158,8 +144,8 @@ def _issue_repo(parent: Path, with_tests: bool = True) -> Path:
 
 
 def _raw_payload(binary: Path, root: Path) -> dict[str, list[dict[str, str | int]]]:
-    # The helper's own output, before the Python side keys it into maps that
-    # would silently collapse a duplicated fact.
+    # The helper's own output, before cgr keys it into maps that would
+    # silently collapse a duplicated fact.
     proc = subprocess.run(
         [str(binary), str(root)],
         capture_output=True,
@@ -167,7 +153,7 @@ def _raw_payload(binary: Path, root: Path) -> dict[str, list[dict[str, str | int
         encoding=cs.ENCODING_UTF8,
         check=True,
         timeout=600,
-        env={**os.environ, **go_frontend._GO_ENV},
+        env={**os.environ, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local"},
     )
     return json.loads(proc.stdout.splitlines()[-1])
 
@@ -267,7 +253,7 @@ def test_test_files_get_compiler_facts(
 def test_each_file_is_answered_once(tmp_path: Path) -> None:
     # Variants never duplicate facts, and a test type implements once alongside
     # production pairs.
-    binary = _helper()
+    binary = needs_go_type_checker()
     impl_root = _write(
         tmp_path / "impl",
         {
@@ -297,7 +283,7 @@ def test_each_file_is_answered_once(tmp_path: Path) -> None:
 
 
 def test_non_test_files_answer_as_they_did_without_tests(tmp_path: Path) -> None:
-    binary = _helper()
+    binary = needs_go_type_checker()
     with_tests = _raw_payload(binary, _issue_repo(tmp_path / "with"))
     without = _raw_payload(binary, _issue_repo(tmp_path / "without", with_tests=False))
 
@@ -362,7 +348,7 @@ def test_non_test_files_answer_as_they_did_without_tests(tmp_path: Path) -> None
 def test_a_broken_test_file_costs_only_the_test_files(tmp_path: Path) -> None:
     # A test variant that does not type-check is skipped whole, as any
     # ill-typed package is; the package's own files still answer.
-    binary = _helper()
+    binary = needs_go_type_checker()
     root = _issue_repo(tmp_path, with_tests=False)
     (root / "gotest" / "broken_test.go").write_text(
         "package gotest\n\nfunc TestBroken() { NewRouter().Missing() }\n",
@@ -444,7 +430,7 @@ def test_cross_variant_pairs_come_out_once_and_production_pairs_stay(
 ) -> None:
     # Cross-variant implements pairs (test->prod, prod->test, external test)
     # come out once and reach the graph as IMPLEMENTS edges.
-    binary = _helper()
+    binary = needs_go_type_checker()
     payload = _raw_payload(binary, _msg_repo(temp_repo / "raw"))
 
     pairs = [

@@ -77,12 +77,9 @@ from .dart.factory_results import factory_bindings as dart_factory_bindings
 from .dart.loop_elements import loop_bindings as dart_loop_bindings
 from .definition_docstring import extract_definition_docstring
 from .dispatch_registry import DispatchRegistryProcessor
-from .engine_io_view import find_caller
+from .engine_io_view import EngineCaller, find_caller
 from .field_nodes import declared_fields
 from .flow_access import FlowProcessor, PriorResourceFlow
-from .go import type_inference as go_ti
-from .go import utils as go_utils
-from .go.link_state import GoLinkState
 from .import_processor import ImportProcessor, js_declared_value
 from .io_access import IOAccessProcessor
 from .java import type_inference as java_ti
@@ -139,9 +136,6 @@ from .utils import (
     enclosing_class_node,
     function_span_key,
     get_function_captures,
-    go_instantiated_callee,
-    go_instantiated_value,
-    go_parameter_names,
     js_ts_parameter_names,
     module_qn_for_entity,
     names_a_value,
@@ -260,22 +254,6 @@ class _RefEmitScope(NamedTuple):
     ensure_rel: Callable[..., None]
     language: cs.SupportedLanguage | None
     caller_node: Node | None = None
-
-
-class _GoValueReceiverCallee(NamedTuple):
-    # What a Go method call on a call result or a composite literal binds to.
-    # `decided` False leaves the call to the name-based resolver; True means
-    # `callee` is the answer, and None there is a known non-edge.
-    decided: bool
-    callee: tuple[str, str] | None
-
-
-class _GoPackageFunctionLookup(NamedTuple):
-    # A Go chain root that calls a package's function: the function's name
-    # and the (package, is the caller's own) pairs to look it up in, in
-    # order. No packages means a call owned here that types nothing.
-    name: str
-    packages: tuple[tuple[str, bool], ...]
 
 
 class _FrontendAnswer(NamedTuple):
@@ -483,7 +461,6 @@ _TYPED_LANGUAGES = frozenset(
         cs.SupportedLanguage.JAVA,
         cs.SupportedLanguage.CSHARP,
         cs.SupportedLanguage.LUA,
-        cs.SupportedLanguage.GO,
         cs.SupportedLanguage.CPP,
         cs.SupportedLanguage.RUST,
         cs.SupportedLanguage.DART,
@@ -1111,19 +1088,6 @@ def _dart_is_owned_function_body(node: Node) -> bool:
     )
 
 
-def _go_literal_element_inner(element: Node) -> Node | None:
-    # {keyed_element(value=literal_element) | literal_element}: the element
-    # wraps the bare value one level down.
-    value = (
-        element.child_by_field_name(cs.FIELD_VALUE)
-        if element.type == cs.TS_GO_KEYED_ELEMENT
-        else element
-    )
-    if value is None or value.type != cs.TS_GO_LITERAL_ELEMENT:
-        return None
-    return value.named_children[0] if value.named_children else None
-
-
 def _dart_declared_names(node: Node) -> list[str]:
     # The name(s) a parameter, local declaration, loop variable, catch
     # parameter, or pattern binding binds; anything else declares nothing.
@@ -1295,13 +1259,12 @@ _CALLABLE_NODE_LABELS = (
     cs.NodeLabel.CLASS,
 )
 # Node types of a call argument that may name a callable: a bare identifier
-# (Python/Go/JS/TS), a Python attribute (self.method), a Go selector (x.Method),
-# or a JS/TS member expression (obj.method).
+# (Python/JS/TS), a Python attribute (self.method), or a JS/TS member
+# expression (obj.method).
 _FLOW_ARG_REF_TYPES = frozenset(
     {
         cs.TS_PY_IDENTIFIER,
         cs.TS_PY_ATTRIBUTE,
-        cs.TS_SELECTOR_EXPRESSION,
         cs.TS_MEMBER_EXPRESSION,
     }
 )
@@ -1343,8 +1306,7 @@ _TS_BINDING_WRAPPER_TYPES = cs.TS_CAST_WRAPPER_TYPES | {cs.TS_PARENTHESIZED_EXPR
 # Assignment node type -> RHS field, per language family: Python `assignment`
 # and JS/TS `assignment_expression` (client.post = fn) carry the RHS in
 # `right`; a JS/TS `variable_declarator` (const cb = handler) carries it in
-# `value`. Go binds a func value the same way; its RHS sits behind an
-# expression_list, unwrapped in the walker.
+# `value`. Lua's RHS sits behind an expression_list, unwrapped in the walker.
 _ASSIGNMENT_RHS_FIELDS = {
     cs.TS_PY_ASSIGNMENT: cs.TS_FIELD_RIGHT,
     cs.TS_ASSIGNMENT_EXPRESSION: cs.TS_FIELD_RIGHT,
@@ -1358,19 +1320,14 @@ _ASSIGNMENT_RHS_FIELDS = {
     cs.TS_JS_FIELD_DEFINITION: cs.FIELD_VALUE,
     cs.TS_PUBLIC_FIELD_DEFINITION: cs.FIELD_VALUE,
     cs.TS_VARIABLE_DECLARATOR: cs.FIELD_VALUE,
-    cs.TS_GO_VAR_SPEC: cs.FIELD_VALUE,
-    cs.TS_GO_SHORT_VAR_DECLARATION: cs.TS_FIELD_RIGHT,
-    cs.TS_GO_ASSIGNMENT_STATEMENT: cs.TS_FIELD_RIGHT,
 }
 # RHS node types that name a callable value: a bare identifier, a Python
-# attribute (mod.fn), a JS/TS member expression (handlers.run), or a Go
-# selector (pkg.Fn).
+# attribute (mod.fn), or a JS/TS member expression (handlers.run).
 _ASSIGNMENT_RHS_REF_TYPES = frozenset(
     {
         cs.TS_PY_IDENTIFIER,
         cs.TS_PY_ATTRIBUTE,
         cs.TS_MEMBER_EXPRESSION,
-        cs.TS_GO_SELECTOR_EXPRESSION,
     }
 )
 # JSX nodes that carry a component name (self-closing and opening; a
@@ -1489,16 +1446,22 @@ def _scope_qn_candidates(scope_qn: str) -> list[str]:
     return [scope_qn, natural]
 
 
-def _scoped_candidates(scope_qn: str, names: Iterable[str]) -> set[str]:
+def _scoped_candidates(
+    scope_qn: str, names: Iterable[str], module_member: str | None = None
+) -> list[str]:
     # Every reference path that names a member of the caller's scope must try
     # the variant-stripped scope too; building the candidates in one place
     # keeps a new path from repeating the object-literal gap, where only the
-    # inline-argument path tried it.
-    return {
+    # inline-argument path tried it. In order and once each, `module_member`
+    # last, so that every run writes the edges in the same order.
+    scoped = [
         f"{scope}{cs.SEPARATOR_DOT}{name}"
         for scope in _scope_qn_candidates(scope_qn)
         for name in names
-    }
+    ]
+    if module_member is not None:
+        scoped.append(module_member)
+    return list(dict.fromkeys(scoped))
 
 
 def _names_a_callable(node: Node) -> bool:
@@ -1566,28 +1529,19 @@ def _csharp_declaring_scope(decl: Node, root: Node) -> tuple[int, int]:
 
 def _callback_reference(
     node: Node, language: cs.SupportedLanguage | None
-) -> tuple[Node | None, str | None]:
-    """The function a callback instantiates in Go (`run(apply[int])`), and
-    the name the callback is found by."""
-    if language == cs.SupportedLanguage.GO and (base := go_instantiated_value(node)):
-        return base, safe_decode_text(base)
+) -> str | None:
+    """The name a callback is found by."""
     name = _callback_arg_name(node, language)
     if name and language == cs.SupportedLanguage.CSHARP:
         # `Callback<int>` passes the method group with explicit type
         # arguments; methods register generic-free, so strip them.
         name = name.split(cs.CHAR_ANGLE_OPEN, 1)[0]
-    return None, name
+    return name
 
 
-def _flow_arg_name(
-    node: Node, language: cs.SupportedLanguage
-) -> tuple[Node | None, str | None]:
-    """The function an argument instantiates in Go (`run(apply[int])`), and
-    the name the argument flows by; no name when it is no reference."""
-    base = go_instantiated_value(node) if language == cs.SupportedLanguage.GO else None
-    if base is None and node.type not in _FLOW_ARG_REF_TYPES:
-        return None, None
-    return base, safe_decode_text(base or node)
+def _flow_arg_name(node: Node) -> str | None:
+    """The name an argument flows by; no name when it is no reference."""
+    return safe_decode_text(node) if node.type in _FLOW_ARG_REF_TYPES else None
 
 
 def _callback_arg_name(node: Node, language: cs.SupportedLanguage | None) -> str | None:
@@ -1809,10 +1763,6 @@ def _in_rust_macro_definition(ident: Node) -> bool:
 
 
 def _find_call_arguments_node(call_node: Node) -> Node | None:
-    if call_node.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION and go_instantiated_callee(
-        call_node
-    ):
-        return call_node
     args_node = call_node.child_by_field_name(cs.FIELD_ARGUMENTS)
     if args_node is not None:
         return args_node
@@ -1904,9 +1854,6 @@ def _add_py_keyword_argument(child: Node, keyword: dict[str, Node]) -> None:
 
 
 def _split_call_arguments(args_node: Node) -> tuple[list[Node], dict[str, Node]]:
-    if args_node.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION:
-        operand = args_node.child_by_field_name(cs.TS_GO_FIELD_OPERAND)
-        return ([operand] if operand else []), {}
     positional: list[Node] = []
     keyword: dict[str, Node] = {}
     for child in args_node.named_children:
@@ -1993,28 +1940,7 @@ def _count_unknown(args_node: Node, positional: list[Node]) -> bool:
     """
     if args_node.type == cs.TS_TEMPLATE_STRING:
         return True
-    return any(
-        argument.type in _SPREAD_ARGUMENTS for argument in positional
-    ) or _passes_every_result(args_node, positional)
-
-
-def _passes_every_result(args_node: Node, positional: list[Node]) -> bool:
-    """Go's `f(pair())`: a lone call argument passes all of `pair`'s results.
-
-    Go is the one grammar with an `argument_list` under a `source_file` root
-    (Rust's list is `arguments`, C's root a `translation_unit`), and only
-    this shape is walked up to its root.
-    """
-    if (
-        args_node.type not in (cs.TS_ARGUMENT_LIST, cs.TS_GO_TYPE_CONVERSION_EXPRESSION)
-        or len(positional) != 1
-        or positional[0].type != cs.TS_GO_CALL_EXPRESSION
-    ):
-        return False
-    root = args_node
-    while root.parent is not None:
-        root = root.parent
-    return root.type == cs.TS_GO_SOURCE_FILE
+    return any(argument.type in _SPREAD_ARGUMENTS for argument in positional)
 
 
 # Arguments passing an unknown number of values. PHP's `argument` wrapper is
@@ -2022,7 +1948,6 @@ def _passes_every_result(args_node: Node, positional: list[Node]) -> bool:
 _SPREAD_ARGUMENTS = frozenset(
     {
         cs.TS_SPREAD_ELEMENT,
-        cs.TS_GO_VARIADIC_ARGUMENT,
         cs.TS_PHP_VARIADIC_UNPACKING,
     }
 )
@@ -2155,120 +2080,8 @@ def _site_scoped[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
     return wrapper
 
 
-_GO_SCOPE_TYPES = frozenset(
-    {
-        cs.TS_GO_FUNCTION_DECLARATION,
-        cs.TS_GO_METHOD_DECLARATION,
-        cs.TS_GO_FUNC_LITERAL,
-    }
-)
-# Each is an implicit block for a declaration inside it: a `case` clause's
-# body is its own scope without braces, so a type declared under `case 0:`
-# is invisible to the `default:` arm (#1747 review).
-_GO_BLOCK_TYPES = frozenset(
-    {
-        cs.TS_GO_BLOCK,
-        cs.TS_GO_EXPRESSION_CASE,
-        cs.TS_GO_TYPE_CASE,
-        cs.TS_GO_COMMUNICATION_CASE,
-        cs.TS_GO_DEFAULT_CASE,
-    }
-)
 _Point = tuple[int, int]
 _Span = tuple[_Point, _Point]
-
-
-def _go_innermost_block_end(node: Node, block_end: _Point | None) -> _Point | None:
-    """The innermost block end in force below `node`: its own end for a
-    function, or for a block-like node already inside one; else inherited."""
-    if node.type in _GO_SCOPE_TYPES or (
-        block_end is not None and node.type in _GO_BLOCK_TYPES
-    ):
-        return (node.end_point[0], node.end_point[1])
-    return block_end
-
-
-def _go_type_declarations_by_name(
-    root: Node,
-) -> dict[str, list[tuple[int, _Span | None]]]:
-    """(1-based line, visible span or None) per `type` declaration, by name.
-
-    One walk answers every name in the file. Each composite literal of a
-    shadowed type used to walk the whole file for its own name, which cost
-    O(literals x file size) per file (issue #2393). Sorted by line, the
-    order the definition pass registered the variants in.
-    """
-    found: dict[str, list[tuple[int, _Span | None]]] = {}
-    # The second item is the end point of the innermost block, or None above
-    # every function.
-    stack: list[tuple[Node, _Point | None]] = [(root, None)]
-    while stack:
-        node, block_end = stack.pop()
-        block_end = _go_innermost_block_end(node, block_end)
-        if node.type == cs.TS_GO_TYPE_SPEC and (
-            name := safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
-        ):
-            start: _Point = (node.start_point[0], node.start_point[1])
-            found.setdefault(name, []).append(
-                (start[0] + 1, None if block_end is None else (start, block_end))
-            )
-        stack.extend((child, block_end) for child in node.children)
-    for declarations in found.values():
-        declarations.sort(key=lambda item: item[0])
-    return found
-
-
-def _go_variant_spans(
-    variants: list[str], declarations: list[tuple[int, _Span | None]]
-) -> list[_Span | None] | None:
-    """One visible span (None for package level) per registry variant.
-
-    The natural qn is the first declaration in document order; a `@line`
-    variant names its declaration by line. None when the two cannot be put
-    in correspondence, which keeps the caller's fan-out.
-    """
-    if len(declarations) != len(variants):
-        return None
-    by_line = dict(declarations)
-    spans: list[_Span | None] = []
-    for index, variant in enumerate(variants):
-        marker = variant.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        # The LAST `@`, not the first: a C# verbatim identifier opens with
-        # one that is part of the name, so `@event@12` names line 12 while
-        # a first-`@` split reads `event@12` and gives up (issue #2017).
-        # The no-marker branch tests the stripped form for the same reason.
-        if qn_markers.strip_dup_marker(marker) == marker:
-            if index != 0:
-                return None
-            spans.append(declarations[0][1])
-            continue
-        line = qn_markers.marker_line(marker)
-        if line is None or line not in by_line:
-            return None
-        spans.append(by_line[line])
-    return spans
-
-
-def _go_composite_type_name(type_node: Node | None) -> str | None:
-    """The type a Go composite literal constructs, as written: `Error`, `pkg.Error`.
-
-    A `generic_type` (`Box[int]{...}`) constructs its base type. Anything
-    else -- a slice, map, array or struct type literal -- is a container or
-    an anonymous type and has no class to instantiate.
-    """
-    if type_node is None:
-        return None
-    if type_node.type == cs.TS_GO_GENERIC_TYPE:
-        return _go_composite_type_name(type_node.child_by_field_name(cs.FIELD_TYPE))
-    if type_node.type == cs.TS_GO_TYPE_IDENTIFIER:
-        return safe_decode_text(type_node)
-    if type_node.type == cs.TS_GO_QUALIFIED_TYPE:
-        package = type_node.child_by_field_name(cs.FIELD_GO_PACKAGE)
-        name = type_node.child_by_field_name(cs.FIELD_NAME)
-        if package is None or name is None:
-            return None
-        return f"{safe_decode_text(package)}{cs.SEPARATOR_DOT}{safe_decode_text(name)}"
-    return None
 
 
 class _JsBareFile(NamedTuple):
@@ -2831,50 +2644,6 @@ def _truthiness_operands(node: Node) -> list[Node | None]:
             # boolean/not operators are handled when the walk reaches them.
             return [node.child_by_field_name(cs.TS_FIELD_CONDITION)]
     return []
-
-
-def _go_written_type(value: Node) -> Node | None:
-    # The type a composite literal (`Box{}`) or a type assertion (`a.(*Dog)`)
-    # writes for its value. An asserted pointer is peeled to its pointee,
-    # whose methods a call on it binds.
-    type_node = value.child_by_field_name(cs.FIELD_TYPE)
-    if value.type != cs.TS_GO_TYPE_ASSERTION_EXPRESSION:
-        return type_node
-    while type_node is not None and type_node.type == cs.TS_GO_POINTER_TYPE:
-        type_node = type_node.named_child(0)
-    return type_node
-
-
-def _go_asserted_receiver_call_name(selector: Node) -> str | None:
-    # `a.(Dog).Fetch()` and `x.(*Cat).Purr()` name the receiver's concrete
-    # type at the call site, so the call is `Dog.Fetch`, which the resolver
-    # binds as it binds a typed receiver (and as it already did once the
-    # assertion was hoisted into a local); the selector's own text was a call
-    # name it could not read (issue #2891).
-    operand = selector.child_by_field_name(cs.FIELD_OPERAND)
-    method = selector.child_by_field_name(cs.FIELD_FIELD)
-    while operand is not None and operand.type == cs.TS_PARENTHESIZED_EXPRESSION:
-        operand = operand.named_child(0)
-    if (
-        operand is None
-        or operand.type != cs.TS_GO_TYPE_ASSERTION_EXPRESSION
-        or method is None
-        or method.text is None
-    ):
-        return None
-    type_node = _go_written_type(operand)
-    if type_node is None:
-        return None
-    # `other.Dog` keeps its package: read as `Dog` alone it named the
-    # caller's own `Dog` (Greptile, PR #2961).
-    type_name = (
-        decode_node_text(type_node.text)
-        if type_node.type == cs.TS_GO_QUALIFIED_TYPE and type_node.text
-        else go_utils.type_identifier_text(type_node)
-    )
-    if not type_name:
-        return None
-    return f"{type_name}{cs.SEPARATOR_DOT}{decode_node_text(method.text)}"
 
 
 def _ts_cast_target(member: Node) -> tuple[Node, str] | None:
@@ -3638,8 +3407,6 @@ class CallProcessor:
         "_path_to_module_qn",
         "_package_index",
         "_package_index_size",
-        "_go_package_names",
-        "_go_file_vars",
         "_sql_sources",
         "cpp_calls",
         "_cpp_sites",
@@ -3649,7 +3416,6 @@ class CallProcessor:
         "_resolver",
         "_string_call_specs",
         "_flow_param_names",
-        "_go_type_declarations",
         "_callable_flow",
         "_flow_bucket",
         "_field_call_names",
@@ -3695,12 +3461,12 @@ class CallProcessor:
         cpp_callable_fields: dict[str, set[str]] | None = None,
         ast_cache: ASTCacheProtocol | None = None,
         go_package_names: Mapping[str, str] | None = None,
+        go_function_return_types: Mapping[str, str] | None = None,
         sql_sources: Mapping[Path, bytes] | None = None,
         rehydrated_definition_paths: dict[str, str] | None = None,
         rust_function_modules: dict[str, str] | None = None,
         declared_module_qns: set[str] | None = None,
         rehydrated_interface_implementers: dict[str, set[str]] | None = None,
-        go_links: GoLinkState | None = None,
     ) -> None:
         self.ingestor = ingestor
         # The tree-sitter node whose span every edge emitted right now records
@@ -3753,10 +3519,6 @@ class CallProcessor:
         # rebuilt lazily whenever the underlying map grows.
         self._package_index: dict[Path, list[str]] = {}
         self._package_index_size = -1
-        self._go_file_vars: dict[str, str] = {}
-        self._go_package_names: Mapping[str, str] = (
-            go_package_names if go_package_names is not None else {}
-        )
         self._sql_sources: Mapping[Path, bytes] = (
             sql_sources if sql_sources is not None else {}
         )
@@ -3811,8 +3573,6 @@ class CallProcessor:
             rust_function_modules=rust_function_modules,
             declared_module_qns=declared_module_qns,
             rehydrated_interface_implementers=rehydrated_interface_implementers,
-            go_package_names=self._go_package_names,
-            go_links=go_links,
             cpp_callable_fields=cpp_callable_fields,
         )
         self._generic_types = generic_receivers.GenericTypes(self._resolver)
@@ -3820,9 +3580,6 @@ class CallProcessor:
         # Inter-procedural callable-parameter flow: ordered params per function and
         # the per-call-site argument bindings, resolved to a fixpoint in finalize.
         self._flow_param_names: dict[str, list[str]] = {}
-        self._go_type_declarations: (
-            tuple[Node, dict[str, list[tuple[int, _Span | None]]]] | None
-        ) = None
         # Return-value / factory tracing rides along: functions each function
         # may return (nested closures), and call sites `x = factory(...); x(cb)`
         # where cb flows into the returned closure's callable parameter.
@@ -3847,7 +3604,7 @@ class CallProcessor:
             selection=selection,
             module_paths=self.module_qn_to_file_path,
             ast_cache=ast_cache,
-            go_package_names=self._go_package_names,
+            go_package_names=go_package_names,
             project_name=project_name,
         )
         self._dispatch_registry = DispatchRegistryProcessor(
@@ -3862,8 +3619,10 @@ class CallProcessor:
             function_registry=function_registry,
             simple_name_lookup=type_inference.simple_name_lookup,
             module_paths=self.module_qn_to_file_path,
-            go_package_names=self._go_package_names,
-            go_function_return_types=type_inference.go_function_return_types,
+            go_package_names=(go_package_names if go_package_names is not None else {}),
+            go_function_return_types=(
+                go_function_return_types if go_function_return_types is not None else {}
+            ),
             ast_cache=ast_cache,
         )
         self._flow_processor = FlowProcessor(
@@ -4099,6 +3858,15 @@ class CallProcessor:
         ):
             # JS defaults run when invoked, not when declared (#2688).
             parts.append(parameters)
+            if func_node.has_error:
+                # Broken code can parse with a call between the two, which
+                # the function owns (`_func_body_span`).
+                parts.extend(
+                    child
+                    for child in func_node.children
+                    if child.type == cs.TS_ERROR
+                    and child.start_byte >= parameters.end_byte
+                )
         parts.append(body)
         return parts
 
@@ -4425,12 +4193,6 @@ class CallProcessor:
         for param, attr in attrs.items():
             self._resolver.record_ctor_param_attr(class_qn, param, attr)
 
-    @property
-    def declares_string_calls(self) -> bool:
-        """Whether the repository declares `[[string_calls]]` dispatchers,
-        whose edges only this pass emits."""
-        return bool(self._string_call_specs)
-
     def reset_resolution_caches(self) -> None:
         self._resolver.reset_resolution_caches()
         self._rpc_exposure.reset()
@@ -4504,20 +4266,6 @@ class CallProcessor:
                 )
                 self._emit_implicit_cpp_calls()
             self._dispatch_registry.process_file(root_node, module_qn, language)
-            if language == cs.SupportedLanguage.GO:
-                inference = self._resolver.type_inference
-                self._go_file_vars = {
-                    name: result
-                    for name, segments in inference.go_type_inference.package_call_bindings(
-                        root_node
-                    )
-                    if (
-                        result := inference._infer_go_call_return_type(
-                            segments, module_qn, {}
-                        )
-                    )
-                }
-
             if language == cs.SupportedLanguage.LEAN:
                 # Lean has no call syntax to capture: a use is a name
                 # written where an expression can be, found by Lean's rule
@@ -4665,28 +4413,29 @@ class CallProcessor:
         file_path: Path,
         root_node: Node,
         module_qn: str,
-        callers: Sequence[GoCaller],
+        language: cs.SupportedLanguage,
+        callers: Sequence[EngineCaller],
     ) -> int:
-        """The I/O group's walks over a Go file whose calls the Rust engine
+        """The I/O group's walks over a file whose calls the Rust engine
         walked (engine_io_view.py): each caller it listed, found in this
         tree by its span, walked as `_ingest_function_calls` walks one, with
-        the engine's local types and parameter slots, and the callee of each
-        call answered from the engine's table for it. A caller whose walk
-        fails costs its own edges, as in the call pass (#3173). Its calls
-        resolve among Go's own definitions, as Go's call pass resolves them
-        (issue #3954). Returns how many callers the tree holds no node for:
-        a tree of other bytes than the engine read, whose edges are missing."""
+        what the engine says of it, the callee of each call among that. A
+        caller whose walk fails costs its own edges, as in the call pass
+        (#3173). Its calls resolve among its language family's own
+        definitions, as the call pass resolves them (issue #3954). Returns
+        how many callers the tree holds no node for: a tree of other bytes
+        than the engine read, whose edges are missing."""
         self._call_file = file_path
         missed = 0
         try:
-            with self._resolver.function_registry.in_language(cs.SupportedLanguage.GO):
+            with self._resolver.function_registry.in_language(language):
                 for caller in callers:
                     node = find_caller(root_node, caller)
                     if node is None:
                         missed += 1
                         continue
                     try:
-                        self._walk_engine_caller(node, caller, module_qn)
+                        self._walk_engine_caller(node, caller, module_qn, language)
                     except Exception as e:
                         self._record_caller_failure(
                             ls.CALLER_CALLS_FAILED, caller.qualified_name, e
@@ -4696,9 +4445,12 @@ class CallProcessor:
         return missed
 
     def _walk_engine_caller(
-        self, caller_node: Node, caller: GoCaller, module_qn: str
+        self,
+        caller_node: Node,
+        caller: EngineCaller,
+        module_qn: str,
+        language: cs.SupportedLanguage,
     ) -> None:
-        language = cs.SupportedLanguage.GO
         caller_spec = (
             cs.NodeLabel(caller.label),
             cs.KEY_QUALIFIED_NAME,
@@ -4714,7 +4466,11 @@ class CallProcessor:
         self._rpc_exposure.process_caller(
             caller_node, module_qn, language, caller_spec, has_own_pass
         )
-        self._resolver.go_engine_callees = caller.callees
+        go = caller if isinstance(caller, GoCaller) else None
+        if isinstance(caller, GoCaller):
+            self._resolver.go_engine_callees = caller.callees
+        else:
+            self._resolver.js_ts_engine_callees = caller.callees
         try:
             self._flow_processor.process_flow_for_caller(
                 caller_node,
@@ -4722,13 +4478,14 @@ class CallProcessor:
                 caller.qualified_name,
                 module_qn,
                 language,
-                caller.class_context,
-                dict(caller.local_types),
+                None if go is None else go.class_context,
+                None if go is None else dict(go.local_types),
                 has_own_pass=has_own_pass,
-                parameter_slots=caller.parameter_slots,
+                parameter_slots=None if go is None else go.parameter_slots,
             )
         finally:
-            self._resolver.go_engine_callees = None
+            self._resolver.go_engine_callees = {}
+            self._resolver.js_ts_engine_callees = None
 
     def _process_lean_calls(self, root_node: Node, module_qn: str) -> None:
         """CALLS from each Lean declaration, or from the file for what is
@@ -4870,8 +4627,6 @@ class CallProcessor:
             self._ingest_py_js_module_references(
                 root_node, module_qn, language, queries
             )
-        if language == cs.SupportedLanguage.GO:
-            self._ingest_go_module_references(root_node, module_qn, language, queries)
         if language in _C_FAMILY_LANGUAGES:
             self._ingest_table_references(module_qn)
             # A file-scope ops table or hook struct (`static hooks_t h = {
@@ -5177,45 +4932,6 @@ class CallProcessor:
             None,
             None,
             assignment_boundaries,
-            language=language,
-        )
-
-    def _ingest_go_module_references(
-        self,
-        root_node: Node,
-        module_qn: str,
-        language: cs.SupportedLanguage,
-        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
-    ) -> None:
-        # A module-scope Go func map/slice (var funcMap = map[...]{...})
-        # keeps its function entries reachable; scan before the no-calls
-        # early return so a file defining only funcs and a table counts.
-        self._ingest_go_composite_function_references(
-            root_node,
-            (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
-            module_qn,
-            None,
-            None,
-            self._flow_scope_boundaries(queries[language][cs.QUERY_CONFIG]),
-            language,
-        )
-        # A module-scope `var e = &Error{}` constructs too (issue #1642).
-        self._ingest_go_composite_literal_instantiations(
-            root_node,
-            (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
-            module_qn,
-            self._flow_scope_boundaries(queries[language][cs.QUERY_CONFIG]),
-        )
-        # A module-scope Go var bound to a bare function value
-        # (var preExecHookFn = preExecHook) references it even in a file
-        # with no calls, so scan before the no-calls early return.
-        self._ingest_assignment_function_references(
-            root_node,
-            (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
-            module_qn,
-            None,
-            None,
-            self._flow_scope_boundaries(queries[language][cs.QUERY_CONFIG]),
             language=language,
         )
 
@@ -5668,8 +5384,6 @@ class CallProcessor:
     ) -> tuple[str, str] | None:
         if language == cs.SupportedLanguage.CPP:
             return self._cpp_out_of_class_method_caller(func_node, func_name, module_qn)
-        if language == cs.SupportedLanguage.GO:
-            return self._go_receiver_method_caller(func_node, func_name, module_qn)
         return None
 
     def _ingest_func_node_calls(
@@ -5726,67 +5440,6 @@ class CallProcessor:
             call_nodes=filtered,
             call_name_cache=call_name_cache,
         )
-
-    def _go_receiver_method_caller(
-        self, func_node: Node, method_name: str, module_qn: str
-    ) -> tuple[str, str] | None:
-        # Resolve a Go receiver method to its (method_qn, container_qn),
-        # mirroring the definition pass's receiver-type binding. The receiver
-        # type resolves to its node qn (same or sibling file in the package),
-        # and the registry check ensures the method node exists before
-        # overriding the default attribution.
-        if not go_utils.is_receiver_method(func_node):
-            return None
-        receiver_type = go_utils.extract_receiver_type_name(func_node)
-        if not receiver_type:
-            return None
-        # The receiver struct is by Go definition in the METHOD'S OWN
-        # package; same-package siblings outrank the global class-name
-        # resolver, whose leaf lookup collides across packages on common
-        # names like `Server` and dangles every edge (issue #930).
-        package_hit = self._go_package_receiver_qn(
-            receiver_type, method_name, module_qn
-        )
-        if package_hit is not None:
-            return package_hit
-        container_qn = self._resolver._resolve_class_name(receiver_type, module_qn) or (
-            f"{module_qn}{cs.SEPARATOR_DOT}{receiver_type}"
-        )
-        caller_qn = f"{container_qn}{cs.SEPARATOR_DOT}{method_name}"
-        if caller_qn in self._resolver.function_registry:
-            return caller_qn, container_qn
-        return None
-
-    def _go_package_receiver_qn(
-        self, receiver_type: str, method_name: str, module_qn: str
-    ) -> tuple[str, str] | None:
-        # A unique registered `<package sibling>.<ReceiverType>.<method>` is
-        # the definition pass's own binding; ambiguity falls back. Go package
-        # membership is (directory, `package` clause), and a `_test.go`
-        # sibling is additionally compiled only under `go test`, so it only
-        # counts for test requesters.
-        requester = self.module_qn_to_file_path.get(module_qn)
-        requester_is_test = requester is not None and requester.stem.endswith(
-            cs.GO_TEST_FILE_SUFFIX
-        )
-        requester_package = self._go_package_names.get(module_qn)
-        hits: list[tuple[str, str]] = []
-        for sibling_qn in self._package_modules(module_qn):
-            sibling_path = self.module_qn_to_file_path[sibling_qn]
-            if not requester_is_test and sibling_path.stem.endswith(
-                cs.GO_TEST_FILE_SUFFIX
-            ):
-                continue
-            if (
-                requester_package is not None
-                and self._go_package_names.get(sibling_qn) != requester_package
-            ):
-                continue
-            container_qn = f"{sibling_qn}{cs.SEPARATOR_DOT}{receiver_type}"
-            caller_qn = f"{container_qn}{cs.SEPARATOR_DOT}{method_name}"
-            if caller_qn in self._resolver.function_registry:
-                hits.append((caller_qn, container_qn))
-        return hits[0] if len(hits) == 1 else None
 
     def _package_modules(self, module_qn: str) -> list[str]:
         # Lazily indexed from module_qn_to_file_path by the file's PARENT
@@ -6694,14 +6347,6 @@ class CallProcessor:
             return type_inference.collect_rust_span_bindings(
                 caller_node, module_qn, class_context
             )
-        if language == cs.SupportedLanguage.GO:
-            # A `for k, v := range xs` variable is the loop's own, so it holds
-            # the element type inside the loop and nowhere else (issue #2483),
-            # and a local declared again in an inner block is another
-            # variable (issue #3332).
-            return type_inference.collect_go_span_bindings(
-                caller_node, module_qn, local_var_types
-            )
         # A `const op` in each `switch` case, `s` in each arm of an
         # `if`/`else`: one name, a variable per block (issue #3332).
         if language in _JS_TS_LANGUAGES:
@@ -6958,10 +6603,6 @@ class CallProcessor:
         # Normalized like the definition, so `TAX(x)` reaches `tax`.
         if language == cs.SupportedLanguage.SQL:
             return sql_object_reference_name(call_node)
-        if language == cs.SupportedLanguage.GO and (
-            base := go_instantiated_callee(call_node)
-        ):
-            return safe_decode_text(base)
         # A Dart call node is a selector/cascade_section holding the
         # argument_part; the target name lives in the PRECEDING sibling
         # chain, not inside the node.
@@ -7036,10 +6677,6 @@ class CallProcessor:
                 language == cs.SupportedLanguage.PHP
             ):
                 return safe_decode_text(func_child)
-            case cs.TS_SELECTOR_EXPRESSION if language == cs.SupportedLanguage.GO and (
-                asserted_call := _go_asserted_receiver_call_name(func_child)
-            ):
-                return asserted_call
             case cs.TS_MEMBER_EXPRESSION if language in _JS_TS_LANGUAGES:
                 return _ts_cast_receiver_call_name(
                     func_child
@@ -7050,7 +6687,6 @@ class CallProcessor:
                 | cs.TS_MEMBER_EXPRESSION
                 | cs.CppNodeType.QUALIFIED_IDENTIFIER
                 | cs.TS_SCOPED_IDENTIFIER
-                | cs.TS_SELECTOR_EXPRESSION
                 | cs.TS_PHP_NAME
             ):
                 if func_child.text is not None:
@@ -7542,8 +7178,6 @@ class CallProcessor:
     ) -> None:
         if language == cs.SupportedLanguage.PYTHON:
             self._record_python_shadowed_imports(caller_node, caller_qn, module_qn)
-        elif language == cs.SupportedLanguage.GO:
-            self._record_go_local_names(caller_node, caller_qn, caller_type)
         elif language == cs.SupportedLanguage.CPP:
             self._record_cpp_local_names(caller_node, caller_qn, caller_type)
         elif language in _JS_TS_LANGUAGES:
@@ -8032,23 +7666,6 @@ class CallProcessor:
         else:
             self._resolver.js_parameter_names.pop(caller_qn, None)
 
-    def _record_go_local_names(
-        self, caller_node: Node, caller_qn: str, caller_type: str
-    ) -> None:
-        # A file's package-level names cannot collide with its functions'
-        # (the compiler rejects it), so only a function or method binds
-        # names a bare call might mean instead of the package's (#2571),
-        # and only where each is in scope (#2616 review).
-        scopes = (
-            {}
-            if caller_type == cs.NodeLabel.MODULE
-            else go_utils.local_binding_scopes(caller_node)
-        )
-        if scopes:
-            self._resolver.go_local_scopes[caller_qn] = scopes
-        else:
-            self._resolver.go_local_scopes.pop(caller_qn, None)
-
     def _record_cpp_local_names(
         self, caller_node: Node, caller_qn: str, caller_type: str
     ) -> None:
@@ -8112,10 +7729,12 @@ class CallProcessor:
         ordered_params: list[str] | None = None
         if language == cs.SupportedLanguage.PYTHON:
             ordered_params = python_parameter_names(caller_node)
-        elif language == cs.SupportedLanguage.GO:
-            ordered_params = go_parameter_names(caller_node)
         elif language in _JS_TS_LANGUAGES:
-            ordered_params = js_ts_parameter_names(caller_node)
+            # A field's initializer is walked in its constructor's name and
+            # has no parameters: recorded, it would leave the constructor
+            # with none to follow a callback into.
+            if caller_node.type not in _JS_TS_FIELD_NODE_TYPES:
+                ordered_params = js_ts_parameter_names(caller_node)
         elif language in _C_FAMILY_LANGUAGES:
             ordered_params = cpp_parameter_names(caller_node)
         if ordered_params is not None:
@@ -8241,7 +7860,6 @@ class CallProcessor:
             )
         if language in _JS_TS_LANGUAGES or language in (
             cs.SupportedLanguage.PYTHON,
-            cs.SupportedLanguage.GO,
             cs.SupportedLanguage.PHP,
             cs.SupportedLanguage.CSHARP,
             cs.SupportedLanguage.RUST,
@@ -8293,8 +7911,7 @@ class CallProcessor:
                 language,
             )
         # A function handed back bare (`return defaultUsageFunc`) is a first-class
-        # value invoked by whoever receives it, never by a visible call; Go leans
-        # on this for factories/getters (cobra's getUsageFunc), Python on returned
+        # value invoked by whoever receives it, never by a visible call: Python's returned
         # bound methods (django GEOSCoordSeq `return self._get_point_2d`). A Lua
         # closure owns its body's calls, so its factory needs the edge too; what
         # a chunk returns is its API, which nothing in the file uses.
@@ -8303,11 +7920,7 @@ class CallProcessor:
         # and self-attributes alike.
         if (
             language in _JS_TS_LANGUAGES
-            or language
-            in (
-                cs.SupportedLanguage.GO,
-                cs.SupportedLanguage.PYTHON,
-            )
+            or language == cs.SupportedLanguage.PYTHON
             or (
                 language == cs.SupportedLanguage.LUA
                 and caller_type != cs.NodeLabel.MODULE
@@ -8362,25 +7975,8 @@ class CallProcessor:
         class_context: str | None,
         local_var_types: dict[str, str] | None,
     ) -> None:
-        # The Go, C, C++ and Dart reference passes: composite-literal and
-        # function-value references, and constructor calls no call expression
-        # spells out.
-        if language == cs.SupportedLanguage.GO and caller_type != cs.NodeLabel.MODULE:
-            self._ingest_go_composite_function_references(
-                caller_node,
-                caller_spec,
-                module_qn,
-                local_var_types,
-                class_context,
-                self._flow_scope_boundaries(queries[language][cs.QUERY_CONFIG]),
-                language,
-            )
-            self._ingest_go_composite_literal_instantiations(
-                caller_node,
-                caller_spec,
-                module_qn,
-                self._flow_scope_boundaries(queries[language][cs.QUERY_CONFIG]),
-            )
+        # The C, C++ and Dart reference passes: function-value references, and
+        # constructor calls no call expression spells out.
         if language in _C_FAMILY_LANGUAGES and caller_type != cs.NodeLabel.MODULE:
             self._ingest_c_function_value_references(
                 caller_node,
@@ -8554,10 +8150,7 @@ class CallProcessor:
         # callback passed to a first-party function whose parameter is invoked
         # (directly or in a nested closure) is traced to the concrete callback.
         is_flow_lang = (
-            is_python
-            or language == cs.SupportedLanguage.GO
-            or language in _JS_TS_LANGUAGES
-            or language in _C_FAMILY_LANGUAGES
+            is_python or language in _JS_TS_LANGUAGES or language in _C_FAMILY_LANGUAGES
         )
         # C# and Dart get the argument-REFERENCE half only (a method group or
         # tear-off passed as an argument keeps its target reachable, Polly's
@@ -9640,8 +9233,6 @@ class CallProcessor:
             return (
                 self._resolver.resolve_python_call_site(node, ctx.module_qn) is not None
             )
-        if ctx.language == cs.SupportedLanguage.GO:
-            return self._resolver.resolve_go_call_site(node, ctx.module_qn) is not None
         return (
             ctx.is_csharp
             and self._resolver.type_inference.csharp_type_inference.semantic_fact_resolved(
@@ -9686,15 +9277,6 @@ class CallProcessor:
             ):
                 return qn
         return self._resolver._chain_class_qn(name, ctx.module_qn)
-
-    def _exact_go_function(self, resolved: tuple[str, str] | None) -> bool:
-        # An index or conversion can also be an instantiation. A bare-name
-        # guess (e.g. a local TypeFor for reflect.TypeFor[T]) is insufficient.
-        return (
-            resolved is not None
-            and resolved[0] == cs.NodeLabel.FUNCTION
-            and self._resolver.last_resolution == cs.EdgeResolution.EXACT
-        )
 
     def _element_callee(
         self,
@@ -9797,16 +9379,6 @@ class CallProcessor:
                 ctx, call_node, call_name, call_var_types
             )
             callee_info = self._fallback_callee(ctx, call_node, call_name, callee_info)
-
-        if (
-            ctx.language == cs.SupportedLanguage.GO
-            and go_instantiated_callee(call_node)
-            and not self._exact_go_function(callee_info)
-        ):
-            # `slices.SortFunc[[]int](xs, compare)`: what it calls is unknown,
-            # what it is given is not.
-            self._ingest_unnamed_callee(ctx, call_node)
-            return
 
         callee_info = self._element_callee(
             ctx, call_node, call_name, call_var_types, callee_info
@@ -10222,13 +9794,6 @@ class CallProcessor:
             and call_node.type == cs.TS_PY_CALL
         ):
             return True, self._resolve_python_callee(
-                ctx, call_node, call_name, call_var_types
-            )
-        if (
-            ctx.language == cs.SupportedLanguage.GO
-            and call_node.type == cs.TS_GO_CALL_EXPRESSION
-        ):
-            return True, self._resolve_go_callee(
                 ctx, call_node, call_name, call_var_types
             )
         return False, None
@@ -11930,7 +11495,7 @@ class CallProcessor:
             callee_info = None
         elif callee_info is None:
             callee_info = self._resolver.resolve_java_method_call(
-                call_node, ctx.module_qn, call_var_types, ctx.caller_qn
+                call_node, ctx.module_qn, call_var_types
             )
             if callee_info is not None:
                 self._link_java_overload_ties(
@@ -12229,335 +11794,6 @@ class CallProcessor:
             ) or self._resolver._member_alias(owner, attr_name):
                 return None
         return None
-
-    def _resolve_go_callee(
-        self,
-        ctx: _CallScanContext,
-        call_node: Node,
-        call_name: str,
-        call_var_types: dict[str, str] | None,
-    ) -> tuple[str, str] | None:
-        # The go/types frontend (issue #1179): a HIT is the compiler's
-        # exact first-party callee (promotion, shadowing) the heuristic
-        # cannot type; the sentinel suppresses name guessing for external
-        # calls and function values. Any miss (incl. the
-        # frontend being off, so both fact maps are empty) falls back to
-        # today's Go resolver with call_point preserved.
-        callee_info = self._resolver.resolve_go_call_site(call_node, ctx.module_qn)
-        if callee_info == go_ti.GO_EXTERNAL_TARGET:
-            callee_info = self._go_held_function(ctx, call_node, call_name)
-        elif (
-            callee_info is None
-            and (
-                chained := self._go_value_receiver_callee(
-                    ctx, call_node, call_var_types
-                )
-            ).decided
-        ):
-            callee_info = chained.callee
-        elif callee_info is None:
-            head, dot, _ = call_name.partition(cs.SEPARATOR_DOT)
-            if (
-                dot
-                and (file_type := self._go_file_vars.get(head))
-                and not go_utils.bound_at(
-                    self._resolver.go_local_scopes.get(ctx.caller_qn, {}),
-                    head,
-                    call_node.start_byte,
-                )
-            ):
-                call_var_types = {**(call_var_types or {}), head: file_type}
-            callee_info = ctx.resolve_func(
-                call_name,
-                ctx.module_qn,
-                call_var_types,
-                ctx.class_context,
-                ctx.caller_qn,
-                ctx.language,
-                call_point=call_node.start_byte,
-            )
-        return callee_info
-
-    def _go_held_function(
-        self, ctx: _CallScanContext, call_node: Node, call_name: str
-    ) -> tuple[str, str] | None:
-        """The function a package variable holds, for a call the compiler says
-        names no function: `ShowHelp()` after `var ShowHelp = DefaultShowHelp`.
-        A local of that name hides the variable."""
-        head = call_name.partition(cs.SEPARATOR_DOT)[0]
-        scopes = self._resolver.go_local_scopes.get(ctx.caller_qn, {})
-        if go_utils.bound_at(scopes, head, call_node.start_byte):
-            return None
-        self._resolver.last_verdict = cs.EdgeResolution.EXACT
-        return self._resolver.go_package_var_call(call_name, ctx.module_qn)
-
-    def _go_value_receiver_callee(
-        self,
-        ctx: _CallScanContext,
-        call_node: Node,
-        call_var_types: dict[str, str] | None,
-    ) -> _GoValueReceiverCallee:
-        """`NewBox().With(1).Bump()`, `(&Box{}).Bump()`: bind through the
-        struct the receiver VALUE has (issue #2467).
-
-        `b := NewBox(); b.Bump()` typed `b` from NewBox's result, but the
-        chained spelling reached the resolver as one string with no local to
-        type, and a literal receiver had no name to type at all. The chain
-        is walked on the tree instead, which also keeps gofmt's line breaks
-        between hops out of the method names: the root value's struct, then
-        each method's single result, each read in the file declaring it.
-
-        Decided when the method is found on that struct. Otherwise the call
-        is left to the name-based resolver, which answered these shapes
-        before, except for two shapes it never typed, which are owned here:
-        a free function's result, whose type name it would now look up
-        project-wide (and find another package's same-named struct), and a
-        literal of an external package's type, whose methods are that
-        package's.
-        """
-        undecided = _GoValueReceiverCallee(False, None)
-        chain = go_utils.call_receiver_chain(call_node)
-        if chain is None:
-            return undecided
-        root, methods = chain
-        if root.type in (
-            cs.TS_GO_COMPOSITE_LITERAL,
-            cs.TS_GO_TYPE_ASSERTION_EXPRESSION,
-        ):
-            # A literal or a type assertion writes the receiver's type, read in
-            # this file's imports: `a.(other.Dog).Fetch()` binds the imported
-            # package's Dog, never this package's (Greptile, PR #2961).
-            class_qn, owned = self._go_literal_receiver_class(
-                _go_written_type(root), ctx.module_qn
-            )
-        else:
-            owned, class_qn = self._go_package_function_root(root, ctx.module_qn)
-            if not owned:
-                called = self._go_resolved_root_class(ctx, root, call_var_types)
-                if called is None:
-                    return undecided
-                owned, class_qn = called
-        *hops, method = methods
-        for hop in hops:
-            if class_qn is None:
-                break
-            class_qn = self._go_result_class(
-                self._resolver._try_resolve_method(class_qn, hop)
-            )
-        callee = (
-            self._resolver._try_resolve_method(class_qn, method) if class_qn else None
-        )
-        return _GoValueReceiverCallee(owned or callee is not None, callee)
-
-    def _go_resolved_root_class(
-        self,
-        ctx: _CallScanContext,
-        root: Node,
-        call_var_types: dict[str, str] | None,
-    ) -> tuple[bool, str | None] | None:
-        # (owned, struct) for a root the resolver binds (`c.Root()`), None when
-        # it binds no function or method. Only an EXACT binding types the
-        # result: a callee matched by its name alone (an untyped receiver)
-        # says nothing about the value it returns. A free function's result
-        # stays owned either way, since the name-based resolver never typed
-        # one before and would now look its type name up project-wide.
-        root_name = self._get_call_target_name(root, ctx.language)
-        if not root_name:
-            return None
-        root_callee = self._resolve_go_callee(ctx, root, root_name, call_var_types)
-        if root_callee is None or root_callee[0] not in (
-            NodeType.FUNCTION,
-            NodeType.METHOD,
-        ):
-            return None
-        owned = root_callee[0] == NodeType.FUNCTION
-        if self._resolver.last_resolution != cs.EdgeResolution.EXACT:
-            return owned, None
-        return owned, self._go_result_class(root_callee)
-
-    def _go_package_function_root(
-        self, root: Node, module_qn: str
-    ) -> tuple[bool, str | None]:
-        """(calls a package's function, the struct it returns) for a root.
-
-        A bare `NewBox()` names a function of the caller's own package (or a
-        dot-imported one) and `box.New()` one of the package the import binds
-        `box` to. Both are looked up there and nowhere else: the name trie
-        answered `bytes.NewBuffer` with the caller's own `NewBuffer` when the
-        standard library's was not indexed, and that guess typed every hop
-        after it. Any other root (a method on a variable) is not one.
-
-        A bare name the function binds itself (`NewBox := func() *Other
-        {...}`, a parameter) is that local, never the package's function, so
-        it types nothing; a local named like an import (`box`) makes
-        `box.New()` a method call on it, left to the resolver.
-        """
-        function = root.child_by_field_name(cs.TS_FIELD_FUNCTION)
-        if function is None:
-            return False, None
-        import_map = self._resolver.import_processor.import_mapping.get(module_qn) or {}
-        if function.type == cs.TS_GO_IDENTIFIER:
-            lookup = self._go_bare_function_lookup(
-                root, function, module_qn, import_map
-            )
-        elif function.type == cs.TS_GO_SELECTOR_EXPRESSION:
-            lookup = self._go_imported_function_lookup(root, function, import_map)
-        else:
-            lookup = None
-        if lookup is None:
-            return False, None
-        return True, self._go_package_function_class(lookup, module_qn)
-
-    def _go_bare_function_lookup(
-        self,
-        root: Node,
-        function: Node,
-        module_qn: str,
-        import_map: dict[str, str],
-    ) -> _GoPackageFunctionLookup | None:
-        # `NewBox()`: the caller's own package, then each dot-imported one.
-        # None when the name is unreadable; a local of that name types nothing.
-        name = safe_decode_text(function)
-        if not name:
-            return None
-        if go_utils.binds_locally(root, name):
-            return _GoPackageFunctionLookup(name, ())
-        # (package, is the caller's own): a dot-import of the caller's own
-        # directory (`package m_test` importing `m`) is still an import.
-        packages = ((module_qn.rpartition(cs.SEPARATOR_DOT)[0], True),) + tuple(
-            (path, False)
-            for key, path in import_map.items()
-            if key.startswith(cs.SEPARATOR_DOT)
-        )
-        return _GoPackageFunctionLookup(name, packages)
-
-    def _go_imported_function_lookup(
-        self, root: Node, function: Node, import_map: dict[str, str]
-    ) -> _GoPackageFunctionLookup | None:
-        # `box.New()`: the package the import binds `box` to. None when `box`
-        # is no import (or a local shadows it); an external package's
-        # function types nothing.
-        operand = function.child_by_field_name(cs.FIELD_OPERAND)
-        field = function.child_by_field_name(cs.FIELD_FIELD)
-        if operand is None or field is None or operand.type != cs.TS_GO_IDENTIFIER:
-            return None
-        alias = safe_decode_text(operand)
-        name = safe_decode_text(field)
-        if not alias or not name or go_utils.binds_locally(root, alias):
-            return None
-        target = import_map.get(alias)
-        if not target:
-            return None
-        if self._go_import_is_external(target):
-            return _GoPackageFunctionLookup(name, ())
-        return _GoPackageFunctionLookup(name, ((target, False),))
-
-    def _go_package_function_class(
-        self, lookup: _GoPackageFunctionLookup, module_qn: str
-    ) -> str | None:
-        # The struct the function returns, from the first package declaring
-        # one `module_qn` can see.
-        for package_qn, own_package in lookup.packages:
-            # Build-variant files may each declare the function; they count as
-            # one when every copy returns the same struct.
-            results = {
-                self._go_result_class((NodeType.FUNCTION, qn))
-                for qn in self._go_package_functions(package_qn, lookup.name)
-                if self._go_function_visible_to(
-                    qn.rpartition(cs.SEPARATOR_DOT)[0], module_qn, own_package
-                )
-            }
-            if results:
-                return results.pop() if len(results) == 1 else None
-        return None
-
-    def _go_function_visible_to(
-        self, declaring_qn: str, module_qn: str, own_package: bool
-    ) -> bool:
-        # Whether a function declared in file `declaring_qn` is one `module_qn`
-        # can call, either in its own package (a bare call) or through an
-        # import. The rules `_go_package_receiver_qn` uses: a `_test.go` file
-        # compiles only under `go test`, so only a test file of the same
-        # package sees it, and in the caller's own package the `package`
-        # clauses must agree (`package m_test` is another package). Through an
-        # import, even of the caller's own directory (`package m_test`
-        # importing `m`), only that package's non-test files count.
-        declaring_path = self.module_qn_to_file_path.get(declaring_qn)
-        if declaring_path is None:
-            return True
-        requester = self.module_qn_to_file_path.get(module_qn)
-        requester_is_test = requester is not None and requester.stem.endswith(
-            cs.GO_TEST_FILE_SUFFIX
-        )
-        if declaring_path.stem.endswith(cs.GO_TEST_FILE_SUFFIX) and not (
-            requester_is_test and own_package
-        ):
-            return False
-        if not own_package:
-            return True
-        requester_package = self._go_package_names.get(module_qn)
-        return (
-            requester_package is None
-            or self._go_package_names.get(declaring_qn) == requester_package
-        )
-
-    def _go_package_functions(self, package_qn: str, name: str) -> list[str]:
-        # The free functions `name` filed directly under a file of
-        # `package_qn`: cgr files a package's functions by FILE, a segment the
-        # source never writes, and anything deeper is a method.
-        registry = self._resolver.function_registry
-        depth = package_qn.count(cs.SEPARATOR_DOT) + 2
-        return [
-            qn
-            for qn in registry.find_with_prefix_and_suffix(package_qn, name)
-            if registry.get(qn) == NodeType.FUNCTION
-            and qn.count(cs.SEPARATOR_DOT) == depth
-        ]
-
-    def _go_import_is_external(self, target: str) -> bool:
-        # Local import paths were rewritten to project qns at import time, so
-        # a target outside the project's qn space is an external package.
-        project = self._resolver.import_processor.project_name
-        return not (
-            target == project or target.startswith(f"{project}{cs.SEPARATOR_DOT}")
-        )
-
-    def _go_literal_receiver_class(
-        self, type_node: Node | None, module_qn: str
-    ) -> tuple[str | None, bool]:
-        # (first-party struct, owned) for a receiver of the written type
-        # `type_node`: a composite literal's, or a type assertion's. A type
-        # of an EXTERNAL package (`bytes.Buffer{}`) is owned with no struct:
-        # its methods are that package's, never a first-party one sharing
-        # the name. Any other miss (a named slice type, an unknown name) is
-        # not owned.
-        type_name = _go_composite_type_name(type_node)
-        if not type_name:
-            return None, False
-        if class_qn := self._go_struct_class(type_name, module_qn):
-            return class_qn, False
-        package_alias = type_name.rpartition(cs.SEPARATOR_DOT)[0]
-        import_map = self._resolver.import_processor.import_mapping.get(module_qn) or {}
-        target = import_map.get(package_alias) if package_alias else None
-        if not target:
-            return None, False
-        return None, self._go_import_is_external(target)
-
-    def _go_result_class(self, callee: tuple[str, str] | None) -> str | None:
-        # The struct a Go function's or method's single result names. The
-        # name is read in the DECLARING file: `New() *Box` in package box
-        # returns box's Box, whatever the calling package calls `Box`. A
-        # method sits under its receiver struct (`file.Box.With`), a
-        # function directly under its file (`file.New`).
-        if callee is None:
-            return None
-        callee_type, callee_qn = callee
-        result = self._resolver.type_inference.method_return_types.get(callee_qn)
-        if not result:
-            return None
-        depth = 2 if callee_type == NodeType.METHOD else 1
-        declaring_module = callee_qn.rsplit(cs.SEPARATOR_DOT, depth)[0]
-        return self._go_struct_class(result, declaring_module)
 
     def _fallback_callee(
         self,
@@ -13857,22 +13093,10 @@ class CallProcessor:
         # The resolver's verdict on this callee, then one edge per
         # same-named candidate when the callee fans out (issue #1526).
         self._resolution = self._resolver.last_verdict
-        exact_in_every_build: dict[str, bool] = {}
-        if ctx.language == cs.SupportedLanguage.GO:
-            targets, exact_in_every_build = self._go_build_targets(
-                ctx, callee_type, callee_qn, targets
-            )
         if len(targets) > 1:
             self._resolution = cs.EdgeResolution.OVERLOAD
-        call_resolution = self._resolution
         for target_qn in targets:
-            self._resolution = (
-                call_resolution
-                if exact_in_every_build.get(target_qn, True)
-                else cs.HeuristicKind.BUILD_VARIANT
-            )
             self._emit_callee_target(ctx, callee_type, target_qn)
-        self._resolution = call_resolution
         return True
 
     def _call_arity(self, ctx: _CallScanContext, call_node: Node) -> int | None:
@@ -13974,28 +13198,6 @@ class CallProcessor:
             (label, cs.KEY_QUALIFIED_NAME, target_qn),
         )
 
-    def _go_build_targets(
-        self,
-        ctx: _CallScanContext,
-        callee_type: str,
-        callee_qn: str,
-        targets: list[str],
-    ) -> tuple[list[str], dict[str, bool]]:
-        # A Go call reaches a declaration exactly only when every build
-        # compiling the caller holds it. A method of an interface each build
-        # declares again is each build's own (`go_variant_callees`); any
-        # other target in a file some of those builds leave out (a method
-        # `t_linux.go` declares again) is one candidate of several.
-        resolver = self._resolver
-        if callee_type == cs.NodeLabel.METHOD and (
-            variants := resolver.go_variant_callees(callee_qn, ctx.module_qn)
-        ):
-            return [qn for qn, _ in variants], dict(variants)
-        return targets, {
-            target: resolver.go_reaches_everywhere(ctx.module_qn, (target,))
-            for target in targets
-        }
-
     def _emit_python_binding_twin(
         self, ctx: _CallScanContext, twin_qn: str, twin_type: NodeType
     ) -> None:
@@ -14032,21 +13234,7 @@ class CallProcessor:
         callee_type: str,
         callee_qn: str,
     ) -> None:
-        if (
-            ctx.language == cs.SupportedLanguage.GO
-            and callee_type == cs.NodeLabel.FUNCTION
-        ):
-            self._emit_go_build_variant_siblings(ctx, callee_qn)
-
-        if (
-            callee_type == cs.NodeLabel.METHOD
-            and ctx.language == cs.SupportedLanguage.GO
-        ):
-            for method_qn, exact in self._resolver.go_variant_callees(
-                callee_qn, ctx.module_qn
-            ) or [(callee_qn, True)]:
-                self._emit_go_interface_dispatch(ctx, method_qn, guessed=not exact)
-        elif callee_type == cs.NodeLabel.METHOD:
+        if callee_type == cs.NodeLabel.METHOD:
             self._emit_interface_sole_impls(ctx, callee_qn)
 
         if (
@@ -14066,35 +13254,6 @@ class CallProcessor:
         ):
             self._emit_conditional_import_twin(ctx, call_name, callee_qn)
 
-    def _emit_go_build_variant_siblings(
-        self, ctx: _CallScanContext, callee_qn: str
-    ) -> None:
-        # A bare Go call resolves to one file's copy of a package-level
-        # function; same-package same-name siblings are mutually-exclusive
-        # build-tag variants (gin's `validate`), so emit an edge to each so
-        # no build variant is reported dead. sorted(): the target label is a
-        # hash-randomized StrEnum, so sort for deterministic output.
-        call_resolution = self._resolution
-        for sibling_type, sibling_qn in sorted(
-            self._resolver.go_package_sibling_targets(callee_qn)
-        ):
-            for variant in self._resolver.function_registry.variants(sibling_qn):
-                # None in a file no build compiles with the caller; exact only
-                # where every build compiling the caller holds it.
-                if self._resolver.go_apart_from_caller(ctx.module_qn, variant):
-                    continue
-                self._resolution = (
-                    call_resolution
-                    if self._resolver.go_reaches_everywhere(ctx.module_qn, (variant,))
-                    else cs.HeuristicKind.BUILD_VARIANT
-                )
-                ctx.ensure_rel(
-                    ctx.caller_spec,
-                    cs.RelationshipType.CALLS,
-                    (sibling_type, cs.KEY_QUALIFIED_NAME, variant),
-                )
-        self._resolution = call_resolution
-
     def _emit_interface_sole_impls(self, ctx: _CallScanContext, callee_qn: str) -> None:
         # A call bound to an interface/trait method (the static callee;
         # removing its declaration breaks the call) with exactly ONE
@@ -14111,96 +13270,6 @@ class CallProcessor:
                     cs.RelationshipType.CALLS,
                     (impl_type, cs.KEY_QUALIFIED_NAME, variant),
                 )
-
-    def _emit_go_interface_dispatch(
-        self, ctx: _CallScanContext, callee_qn: str, guessed: bool = False
-    ) -> None:
-        # The interface method is the static callee and keeps its edge; each
-        # implementation is one candidate of the value's dynamic type. A
-        # callee the name-only fallback merely guessed says nothing about
-        # the receiver, so it is not fanned out (the #2931 rule). One that
-        # only some of the caller's builds hold (`guessed`) is still the
-        # receiver's, in those builds: its implementations are candidates.
-        if resolution_label(self._resolution) == cs.EdgeResolution.HEURISTIC:
-            return
-        edges = self._go_dispatch_edges(callee_qn, ctx.module_qn)
-        prev_resolution = self._resolution
-        proven = cs.EdgeResolution.OVERLOAD if len(edges) > 1 else prev_resolution
-        try:
-            for target_type, target_qn, target_guessed in edges:
-                # A possible implementation on the parent is not evidence
-                # that a call on one of its children recurses.
-                if (
-                    target_qn == ctx.caller_qn
-                    and self._site_node is not None
-                    and indexed_receivers.access(self._site_node, ctx.language)
-                ):
-                    continue
-                self._resolution = (
-                    cs.HeuristicKind.DISPATCH if guessed or target_guessed else proven
-                )
-                ctx.ensure_rel(
-                    ctx.caller_spec,
-                    cs.RelationshipType.CALLS,
-                    (target_type, cs.KEY_QUALIFIED_NAME, target_qn),
-                )
-        finally:
-            self._resolution = prev_resolution
-
-    def _go_dispatch_edges(
-        self, callee_qn: str, module_qn: str
-    ) -> list[tuple[str, str, bool]]:
-        # (label, method, guessed) per implementation. Each declaration a build
-        # makes again is a target of its own. One go/types read for a pair it
-        # proved is the compiler's, whatever the names say; any other is
-        # matched by name, and one whose signature differs for certain runs
-        # in no build where its type is an implementer. One that a build
-        # compiling the caller leaves out, or whose type it does, is a
-        # candidate in some of the caller's builds only.
-        resolver = self._resolver
-        edges: list[tuple[str, str, bool]] = []
-        for (target_type, target_qn), implementers in sorted(
-            resolver.interface_dispatch_targets(callee_qn).items()
-        ):
-            for variant in resolver.function_registry.variants(target_qn):
-                if (
-                    guessed := self._go_dispatch_guess(
-                        callee_qn, module_qn, variant, implementers
-                    )
-                ) is not None:
-                    edges.append((target_type, variant, guessed))
-        return edges
-
-    def _go_dispatch_guess(
-        self,
-        callee_qn: str,
-        module_qn: str,
-        variant: str,
-        implementers: dict[str, bool],
-    ) -> bool | None:
-        # Whether a dispatch edge to `variant` is a guess, or None for none:
-        # it runs only for an implementer a build compiling the caller holds
-        # with it, and a proven one is exact only where every such build
-        # does.
-        resolver = self._resolver
-        interface_qn = callee_qn.rpartition(cs.SEPARATOR_DOT)[0]
-        builds = {
-            implementer: (
-                guessed,
-                *resolver.go_dispatch_builds(
-                    module_qn, interface_qn, implementer, variant
-                ),
-            )
-            for implementer, guessed in implementers.items()
-        }
-        read = resolver.go_declaration_read(variant)
-        reachable = {impl: found for impl, found in builds.items() if found[1]}
-        proven = [impl for impl, found in reachable.items() if not found[0] and read]
-        if not reachable or not (
-            proven or resolver.go_declaration_satisfies(variant, callee_qn)
-        ):
-            return None
-        return not any(reachable[implementer][2] for implementer in proven)
 
     def _emit_ts_runtime_member(
         self, ctx: _CallScanContext, call_node: Node, qn: str
@@ -14624,13 +13693,12 @@ class CallProcessor:
         language: cs.SupportedLanguage | None,
     ) -> None:
         right = node.child_by_field_name(rhs_field)
-        # Go wraps every assignment RHS in an expression_list
-        # (`var f = fn`, `a, b = g, h`); scan each value so the bare
-        # func name(s) underneath are referenced. Other languages
-        # carry a lone RHS node.
+        # `a = g, h` holds its values in an expression_list; scan each so the
+        # bare function names underneath are referenced. Any other RHS is a
+        # lone node.
         values = (
             list(right.named_children)
-            if right is not None and right.type == cs.TS_GO_EXPRESSION_LIST
+            if right is not None and right.type == cs.TS_PY_EXPRESSION_LIST
             else [right]
         )
         for value in values:
@@ -15968,231 +15036,6 @@ class CallProcessor:
         return name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT) or None
 
     @_site_scoped
-    def _ingest_go_composite_literal_instantiations(
-        self,
-        caller_node: Node,
-        caller_spec: tuple[str, str, str],
-        module_qn: str,
-        boundary_types: frozenset[str],
-    ) -> None:
-        # `Error{...}` and `&Error{...}` are how Go constructs a struct: there
-        # is no constructor call, so the call pass never saw a construction
-        # and no Go program produced an INSTANTIATES edge (issue #1642). The
-        # composite literal is the construction site. Only a literal whose
-        # `type` names a type is one: a slice, map or array literal builds a
-        # container, and its element literals carry no type of their own.
-        # Revive-only, like the C++ braced-return pass: nothing is emitted
-        # unless the type resolves to a registered first-party Class.
-        registry = self._resolver.function_registry
-        ensure_rel = self._emit_rel
-        stack: list[Node] = list(caller_node.children)
-        while stack:
-            node = stack.pop()
-            if node.type in boundary_types:
-                continue
-            stack.extend(node.children)
-            if node.type != cs.TS_GO_COMPOSITE_LITERAL:
-                continue
-            type_name = _go_composite_type_name(node.child_by_field_name(cs.FIELD_TYPE))
-            if not type_name:
-                continue
-            class_qn = self._go_struct_class(type_name, module_qn)
-            if class_qn is None:
-                continue
-            self._site_node = node
-            for class_variant in self._go_visible_class_variants(
-                class_qn, module_qn, node
-            ):
-                if registry.get(class_variant) != NodeType.CLASS:
-                    continue
-                ensure_rel(
-                    caller_spec,
-                    cs.RelationshipType.INSTANTIATES,
-                    (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_variant),
-                )
-
-    def _go_struct_class(self, type_name: str, module_qn: str) -> str | None:
-        """The registered Class a Go composite literal's type names, or None.
-
-        Go types are PACKAGE-scoped: a bare `Name` can only be a type declared
-        in the literal's own package (the files beside it), and `pkg.Name` one
-        declared in the package the import map binds `pkg` to. Types are
-        registered under the FILE that declares them (`proj.m.types.Error`),
-        so the lookup crosses the file segment the source never names.
-
-        Deliberately not `_resolve_class_name`: its last step is a repo-wide
-        search by simple name, which bound `Error{}` in package `m` to a
-        same-named struct in package `a`, or to a Python `class Error`, and
-        dead-code then revived the wrong type while reporting the constructed
-        one dead (#1642 review). The one Class named `Name` directly under a
-        file of the right package is the answer; two candidates, or none,
-        resolve to nothing rather than a guess.
-        """
-        package_alias, _, name = type_name.rpartition(cs.SEPARATOR_DOT)
-        import_map = self._resolver.import_processor.import_mapping.get(module_qn) or {}
-        if package_alias:
-            packages = [import_map.get(package_alias)]
-        else:
-            # Own package first; a bare name can also be an exported type of a
-            # DOT-imported package (`import . "proj/m"`), which the import
-            # pass records under a `.`-prefixed key (#1747 review).
-            packages = [module_qn.rpartition(cs.SEPARATOR_DOT)[0]] + [
-                path
-                for key, path in import_map.items()
-                if key.startswith(cs.SEPARATOR_DOT)
-            ]
-        for package_qn in packages:
-            if not package_qn:
-                continue
-            found = self._go_class_in_package(package_qn, name, module_qn)
-            if found is not None:
-                return found
-        return None
-
-    def _go_class_in_package(
-        self, package_qn: str, name: str, module_qn: str
-    ) -> str | None:
-        """The one Class `name` declared directly under a file of `package_qn`.
-
-        Two files of the package declaring the same name is Go's own error;
-        the shape that does occur is a function-local type shadowing a
-        package-level one, which the registry also files directly under the
-        declaring module. The one declared in THIS file wins then, because a
-        local type is what a bare literal in that file names (#1747 review).
-        Anything still ambiguous resolves to nothing rather than a guess.
-        """
-        registry = self._resolver.function_registry
-        depth = package_qn.count(cs.SEPARATOR_DOT) + 2
-        candidates = [
-            qn
-            for qn in registry.find_with_prefix_and_suffix(package_qn, name)
-            if registry.get(qn) == NodeType.CLASS
-            and qn.count(cs.SEPARATOR_DOT) == depth
-            and self._resolver.go_declaration_is_visible(qn, module_qn)
-        ]
-        if len(candidates) > 1:
-            own = [
-                qn
-                for qn in candidates
-                if qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}")
-            ]
-            candidates = own if own else candidates
-        return candidates[0] if len(candidates) == 1 else None
-
-    def _go_visible_class_variants(
-        self, class_qn: str, module_qn: str, literal: Node
-    ) -> list[str]:
-        """The registry variants of `class_qn` that `literal` can name.
-
-        One file declaring `Local` at package level and again inside a
-        function registers both under one qn, the second as a `@line`
-        variant, and a literal fanned out to both. Go scoping says a local
-        type is visible from its declaration to the end of its innermost
-        block and shadows the package-level twin there; a literal before the
-        declaration, or outside the nested block that holds it, names the
-        package type (CodeRabbit and #1747 review). So choose by position
-        against that span. Any shape this cannot settle keeps the fan-out.
-        """
-        variants = self._resolver.function_registry.variants(class_qn)
-        if len(variants) < 2 or not class_qn.startswith(
-            f"{module_qn}{cs.SEPARATOR_DOT}"
-        ):
-            return variants
-        name = class_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        declarations = self._go_type_declaration_scopes(module_qn, name)
-        spans = _go_variant_spans(variants, declarations)
-        if spans is None:
-            return variants
-        # A point, not a row: `x := Local{}; type Local struct{}` on one line
-        # puts the literal BEFORE the declaration, and rows alone attributed
-        # it to the later local type (#1747 review).
-        point: _Point = (literal.start_point[0], literal.start_point[1])
-        local = [
-            variant
-            for variant, span in zip(variants, spans, strict=True)
-            if span is not None and span[0] <= point <= span[1]
-        ]
-        package_level = [
-            variant
-            for variant, span in zip(variants, spans, strict=True)
-            if span is None
-        ]
-        if len(local) == 1:
-            return local
-        if not local and len(package_level) == 1:
-            return package_level
-        return variants
-
-    def _go_type_declaration_scopes(
-        self, module_qn: str, name: str
-    ) -> list[tuple[int, _Span | None]]:
-        """(1-based line, visible span or None) per `type name` declaration.
-
-        The span of a function-local declaration runs from the declaration's
-        own (row, column) to the end of its innermost enclosing block: a bare
-        `{ }` block, a loop or branch body, a `case` clause's implicit body,
-        or the function body itself, which is where Go makes it visible.
-        None marks a package-level declaration, visible everywhere in the
-        file. In document order, which is the order the definition pass
-        registered them in, so the first is the natural qn and the rest are
-        variants named by their line.
-        """
-        type_inference = self._resolver.type_inference
-        file_path = type_inference.module_qn_to_file_path.get(module_qn)
-        if file_path is None or not (entry := type_inference.ast_cache.load(file_path)):
-            return []
-        root_node, _ = entry
-        # Keyed on the root node itself: literals of one file are resolved
-        # together, and a re-parsed file comes back as a new root.
-        cached = self._go_type_declarations
-        if cached is None or cached[0] is not root_node:
-            cached = (root_node, _go_type_declarations_by_name(root_node))
-            self._go_type_declarations = cached
-        return list(cached[1].get(name, ()))
-
-    def _ingest_go_composite_function_references(
-        self,
-        caller_node: Node,
-        caller_spec: tuple[str, str, str],
-        module_qn: str,
-        local_var_types: dict[str, str] | None,
-        class_context: str | None,
-        boundary_types: frozenset[str],
-        language: cs.SupportedLanguage,
-    ) -> None:
-        # A Go function placed as a value in a composite literal, a func map
-        # (`map[string]any{"rpad": rpad}`) or a func slice (`[]Handler{a, b}`), is
-        # a dispatch table invoked later by key, never by a visible call, so its
-        # entries look dead. Reference each from the enclosing scope. Go's literal
-        # shape differs from the JS/Py pair form: composite_literal > literal_value >
-        # {keyed_element(value=literal_element) | literal_element}, and the element
-        # wraps the bare identifier one level down, so unwrap before resolving.
-        resolve_func = self._resolver.resolve_function_call
-        ensure_rel = self._emit_rel
-        stack: list[Node] = list(caller_node.children)
-        while stack:
-            node = self._site_node = stack.pop()
-            if node.type in boundary_types:
-                continue
-            if node.type == cs.TS_GO_LITERAL_VALUE:
-                for element in node.named_children:
-                    self._site_node = element
-                    if (inner := _go_literal_element_inner(element)) is None:
-                        continue
-                    self._emit_value_function_ref(
-                        inner,
-                        caller_spec,
-                        module_qn,
-                        local_var_types,
-                        class_context,
-                        resolve_func,
-                        ensure_rel,
-                        caller_qn=caller_spec[2],
-                        language=language,
-                    )
-            stack.extend(node.children)
-
-    @_site_scoped
     def _emit_value_function_ref(
         self,
         node: Node,
@@ -16345,9 +15188,11 @@ class CallProcessor:
         own = safe_decode_text(name_node) if name_node is not None else None
         if own:
             names.append(own)
-        candidates = _scoped_candidates(caller_spec[2], names)
-        if own:
-            candidates.add(f"{module_qn}{cs.SEPARATOR_DOT}{own}")
+        candidates = _scoped_candidates(
+            caller_spec[2],
+            names,
+            f"{module_qn}{cs.SEPARATOR_DOT}{own}" if own else None,
+        )
         self._reference_registered(
             caller_spec, candidates, ensure_rel, cs.RelationshipType.REFERENCES
         )
@@ -16397,9 +15242,11 @@ class CallProcessor:
         name = safe_decode_text(name_node) if name_node is not None else None
         if name:
             names.append(name)
-        candidates = _scoped_candidates(caller_spec[2], names)
-        if name:
-            candidates.add(f"{module_qn}{cs.SEPARATOR_DOT}{name}")
+        candidates = _scoped_candidates(
+            caller_spec[2],
+            names,
+            f"{module_qn}{cs.SEPARATOR_DOT}{name}" if name else None,
+        )
         self._reference_registered(
             caller_spec, candidates, ensure_rel, cs.RelationshipType.REFERENCES
         )
@@ -16659,7 +15506,7 @@ class CallProcessor:
 
     def _returned_names(self, return_node: Node) -> list[str]:
         # The identifier / attribute names a return statement hands back.
-        # Go and Lua wrap every return value in an `expression_list`; unwrap
+        # Lua wraps every return value in an `expression_list`; unwrap
         # only a single-expression list with no comma (skipping multi-value
         # returns like `return helper, nil` and Python 1-tuples `return f,`).
         names: list[str] = []
@@ -16671,7 +15518,6 @@ class CallProcessor:
             if child.type in (
                 cs.TS_PY_IDENTIFIER,
                 cs.TS_PY_ATTRIBUTE,
-                cs.TS_SELECTOR_EXPRESSION,
                 cs.TS_DOT_INDEX_EXPRESSION,
             ) and (name := safe_decode_text(child)):
                 names.append(name)
@@ -16679,7 +15525,7 @@ class CallProcessor:
 
     @staticmethod
     def _unwrap_single_expression_list(node: Node) -> Node | None:
-        if node.type != cs.TS_GO_EXPRESSION_LIST:
+        if node.type != cs.TS_LUA_EXPRESSION_LIST:
             return node
         if any(c.type == cs.CHAR_COMMA for c in node.children):
             return None
@@ -16856,18 +15702,10 @@ class CallProcessor:
                 language,
                 call_point=call_point,
             )
-            # Go's resolver falls back to HEURISTIC via the name trie when a
-            # parameter or local shadows a package function, so require EXACT
-            # resolution for Go without rejecting Python `from m import *`
-            # wildcard matches (which resolve as HEURISTIC).
             if (
                 resolved is None
                 or resolved[0] not in _CALLABLE_NODE_LABELS
                 or self._unbound_callback_value(language, name, resolved[1], module_qn)
-                or (
-                    language == cs.SupportedLanguage.GO
-                    and self._resolver.last_resolution != cs.EdgeResolution.EXACT
-                )
             ):
                 return
             target_qn = resolved[1]
@@ -16888,7 +15726,7 @@ class CallProcessor:
         # Map a local `x` to the function `factory` in `x = factory(...)`, so a
         # later `x(cb)` can be traced through factory's returned closure. Handles
         # each flow language's binding form (Python assignment, JS/TS
-        # variable_declarator, Go short_var_declaration, C++ init_declarator).
+        # variable_declarator, C++ init_declarator).
         resolve_func = self._resolver.resolve_function_call
         aliases: dict[str, tuple[str, bool]] = {}
         stack: list[Node] = list(caller_node.children)
@@ -16928,8 +15766,6 @@ class CallProcessor:
                 return self._simple_factory_binding(
                     node, cs.TS_FIELD_DECLARATOR, cs.FIELD_VALUE, cs.TS_CALL_EXPRESSION
                 )
-            case cs.TS_GO_SHORT_VAR_DECLARATION:
-                return self._go_factory_bindings(node)
             case _:
                 return []
 
@@ -16953,27 +15789,6 @@ class CallProcessor:
         ):
             return [(var, fn_name)]
         return []
-
-    def _go_factory_bindings(self, node: Node) -> list[tuple[str, str]]:
-        # Go `a, b := f(), g()`: pair each left identifier with the call in the
-        # same position of the right expression list.
-        left = node.child_by_field_name(cs.TS_FIELD_LEFT)
-        right = node.child_by_field_name(cs.TS_FIELD_RIGHT)
-        if left is None or right is None:
-            return []
-        left_items = [c for c in left.named_children if c.type != cs.TS_COMMENT]
-        right_items = [c for c in right.named_children if c.type != cs.TS_COMMENT]
-        bindings: list[tuple[str, str]] = []
-        for name_node, call in zip(left_items, right_items):
-            if (
-                name_node.type == cs.TS_PY_IDENTIFIER
-                and call.type == cs.TS_CALL_EXPRESSION
-                and (var := safe_decode_text(name_node))
-                and (fn := call.child_by_field_name(cs.TS_FIELD_FUNCTION)) is not None
-                and (fn_name := safe_decode_text(fn))
-            ):
-                bindings.append((var, fn_name))
-        return bindings
 
     def _resolve_callback_qn(
         self,
@@ -17206,7 +16021,7 @@ class CallProcessor:
             arg_node, source_spec, module_qn, local_var_types, ensure_rel, language
         ):
             return
-        go_base, arg_text = _callback_reference(arg_node, language)
+        arg_text = _callback_reference(arg_node, language)
         if not arg_text or self._is_c_shadowed_arg(arg_node, module_qn, language):
             return
         if own := self._js_private_callback(arg_node, arg_text, module_qn, language):
@@ -17225,8 +16040,7 @@ class CallProcessor:
             return
         # The caller's language and the value's site, as for a call: without
         # the language the resolver skips that language's own rules for the
-        # name (Go's local, sibling-file and no-method rules for a bare name;
-        # the JS/TS/Dart, C++ and Python rules for a member), and the value
+        # name (the JS/TS/Dart, C++ and Python rules for a member), and the value
         # binds what a call of the same name would not (#3822). Without the
         # site a local's rule counts the value inside every block declaring
         # the name, before or after it (PR #3829 review).
@@ -17244,7 +16058,7 @@ class CallProcessor:
         resolved = self._callback_value_target(
             arg_node, arg_text, module_qn, class_context, language, resolved
         )
-        if resolved is None or (go_base and not self._exact_go_function(resolved)):
+        if resolved is None:
             return
         if self._js_unbound_collection_value(
             arg_node,
@@ -18000,7 +16814,7 @@ class CallProcessor:
             # a pass-through param; peel .bind like the direct-argument path
             # or the propagated flow edge is lost.
             arg_node = self._peel_bound_callable(raw_arg)
-            go_base, arg_text = _flow_arg_name(arg_node, language)
+            arg_text = _flow_arg_name(arg_node)
             if not arg_text:
                 continue
             if scan_ctx is not None and (
@@ -18029,11 +16843,7 @@ class CallProcessor:
                 caller_qn,
                 language,
             )
-            if (
-                resolved is not None
-                and resolved[0] in callable_labels
-                and (not go_base or self._exact_go_function(resolved))
-            ):
+            if resolved is not None and resolved[0] in callable_labels:
                 self._flow_bucket.args.append(
                     _CallableFlowArg(
                         callee_qn,
@@ -20174,27 +18984,31 @@ class CallProcessor:
         return ""
 
     def _js_ts_fn_array_elem_class_type(
-        self, fn_node: Node, callee: str, dctx: _JsTsDeclCtx
+        self, fn_node: Node, callee: str, module_qn: str
     ) -> str:
+        # `module_qn` is the module that declares the function: its names mean
+        # what they mean there, not where the function is called.
         js_ti = self._resolver.type_inference.js_type_inference
         fn_tparams = self._js_ts_enclosing_type_params(fn_node)
         ret_ann = fn_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
         if ret_ann is not None:
             if self._js_ts_annotation_has_shadowed_type(ret_ann, fn_tparams):
                 return ""
-            ret = js_ti._annotation_type(ret_ann, dctx.module_qn)
+            ret = js_ti._annotation_type(ret_ann, module_qn)
             if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
                 elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
                 return self._js_ts_resolve_class_type_name(
-                    elem, dctx.module_qn, fn_tparams, site=fn_node
+                    elem, module_qn, fn_tparams, site=fn_node
                 )
         return self._js_ts_fn_body_elem_class_type(
-            fn_node, callee, fn_tparams, dctx.module_qn
+            fn_node, callee, fn_tparams, module_qn
         )
 
     def _js_ts_member_iterable_method(
         self, func: Node, dctx: _JsTsDeclCtx
-    ) -> tuple[Node, str] | None:
+    ) -> tuple[Node, str, str] | None:
+        """The method `Class.method` a loop walks the result of: its node, its
+        name and the module that declares the class."""
         obj = unparenthesized(func.child_by_field_name(cs.FIELD_OBJECT))
         if obj is None or obj.type != cs.TS_IDENTIFIER:
             return None
@@ -20219,7 +19033,9 @@ class CallProcessor:
         method_node = js_ti._find_method_ast_node(
             f"{cls_qn}{cs.SEPARATOR_DOT}{parts[1]}"
         )
-        return (method_node, parts[1]) if method_node is not None else None
+        if method_node is None:
+            return None
+        return method_node, parts[1], cls_qn.rpartition(cs.SEPARATOR_DOT)[0]
 
     def _js_ts_call_iterable_class_type(
         self, call_node: Node, dctx: _JsTsDeclCtx
@@ -20231,14 +19047,13 @@ class CallProcessor:
             resolved = self._js_ts_member_iterable_method(func, dctx)
             if resolved is None:
                 return ""
-            method_node, method_name = resolved
-            return self._js_ts_fn_array_elem_class_type(method_node, method_name, dctx)
+            return self._js_ts_fn_array_elem_class_type(*resolved)
         if func.type != cs.TS_IDENTIFIER or not (callee := safe_decode_text(func)):
             return ""
         fn_node = self._js_ts_resolve_visible_fn_decl(call_node, callee, dctx)
         if fn_node is None:
             return ""
-        return self._js_ts_fn_array_elem_class_type(fn_node, callee, dctx)
+        return self._js_ts_fn_array_elem_class_type(fn_node, callee, dctx.module_qn)
 
     def _js_ts_for_of_iterable_class_type(
         self,
@@ -22088,8 +20903,9 @@ class CallProcessor:
         # never resolvable by NAME, so the generic path (whose trie fallback
         # guesses one same-named method) is suppressed. With typed
         # installations the index provides the targets; without any, the
-        # site degrades to REFERENCES over EVERY method of that name, so
-        # liveness survives while no wrong-class CALLS is fabricated.
+        # site degrades to REFERENCES over EVERY method of that name in the
+        # caller's own language family, so liveness survives while no
+        # wrong-class CALLS is fabricated.
         registry = self._resolver.function_registry
         classes = self.js_symbol_member_types.get(sym_qn)
         if classes:
@@ -22106,7 +20922,9 @@ class CallProcessor:
         fan: list[tuple[str, str]] = [
             (registry[qn], qn)
             for qn in sorted(name_matches)
-            if qn in registry and registry[qn] in (NodeType.FUNCTION, NodeType.METHOD)
+            if qn in registry
+            and registry[qn] in (NodeType.FUNCTION, NodeType.METHOD)
+            and registry.is_nameable(qn)
         ]
         return fan, False
 

@@ -85,15 +85,15 @@ def test_own(own_selection, tmp_path):
 """
 
 # The child's line for `rust` asked through the default, for the languages
-# this build runs on Python: every one but Go, which the engine has listed
-# since phase 3's step 10. Go asked by name runs on Rust and is no line.
+# this build runs on Python alone: every one but Go, JavaScript, TypeScript
+# and TSX. Go asked by name runs on Rust and is no line.
 CHILD_RUST_DEFAULT = (
-    "Index engine: this build cannot index python, javascript, typescript, "
-    "tsx, rust, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia, "
-    "lean, systemverilog on Rust, so they index on Python"
+    "Index engine: this build cannot index python, rust, scala, java, c, cpp, "
+    "php, lua, c_sharp, dart, sql, julia, lean, systemverilog on Rust, so they "
+    "index on Python"
 )
 
-# Indexes a small Go repository into an embedded graph, as a test of the
+# Indexes a small JavaScript repository into an embedded graph, as a test of the
 # suite does, and counts the scratch indexes `both` makes.
 INDEXING = """
 from unittest.mock import MagicMock
@@ -101,11 +101,15 @@ from unittest.mock import MagicMock
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine
+from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.engine_modes import not_compared
 
-GO = "package main\\n\\nfunc helper() int { return 1 }\\n\\nfunc main() { helper() }\\n"
+JS = (
+    "export function helper() { return 1; }\\n\\n"
+    "export function main() { return helper(); }\\n"
+)
 
 
 @pytest.fixture
@@ -121,23 +125,10 @@ def replicas(monkeypatch):
     return made
 
 
-@pytest.fixture
-def go_on_rust(monkeypatch):
-    monkeypatch.setattr(
-        index_engine, "rust_engine_languages", lambda: frozenset({cs.SupportedLanguage.GO})
-    )
-
-
-@pytest.fixture
-def nothing_listed(monkeypatch):
-    # A build that lists no language, as every build before phase 3's step 10.
-    monkeypatch.setattr(index_engine, "rust_engine_languages", frozenset)
-
-
-def go_repo(tmp_path):
+def js_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "main.go").write_text(GO, encoding="utf-8")
+    (repo / "main.js").write_text(JS, encoding="utf-8")
     return repo
 
 
@@ -152,20 +143,33 @@ def index(target, tmp_path):
 """
 
 COMPARISONS = """
-def test_nothing_moved(nothing_listed, replicas, tmp_path):
-    updater = index(go_repo(tmp_path), tmp_path)
-    assert updater.rust_languages == frozenset()
+GO = "package main\\n\\nfunc helper() int { return 1 }\\n\\nfunc main() { helper() }\\n"
+
+
+def test_kept_on_python(replicas, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "INDEX_ENGINE", "python")
+    updater = index(js_repo(tmp_path), tmp_path)
+    assert updater.rust_languages == {cs.SupportedLanguage.GO}
     assert replicas == []
 
 
-def test_go_on_rust(go_on_rust, replicas, tmp_path):
-    updater = index(go_repo(tmp_path), tmp_path)
-    assert updater.rust_languages == {cs.SupportedLanguage.GO}
+def test_go_on_rust_alone(replicas, tmp_path):
+    # Python no longer indexes Go, so there is nothing to compare it with.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "main.go").write_text(GO, encoding="utf-8")
+    index(repo, tmp_path)
+    assert replicas == []
+
+
+def test_js_on_rust(replicas, tmp_path):
+    updater = index(js_repo(tmp_path), tmp_path)
+    assert updater.rust_languages == cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.GO}
     # Once with every language on Python, once with the test's own selection.
     assert [selection is None for selection in replicas] == [False, True]
 
 
-def test_no_file_on_rust(go_on_rust, replicas, tmp_path):
+def test_no_file_on_rust(replicas, tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "m.py").write_text("def f():\\n    return 1\\n", encoding="utf-8")
@@ -173,25 +177,37 @@ def test_no_file_on_rust(go_on_rust, replicas, tmp_path):
     assert replicas == []
 
 
-def test_each_state_once(go_on_rust, replicas, tmp_path):
-    repo = go_repo(tmp_path)
+def test_each_state_once(replicas, tmp_path):
+    repo = js_repo(tmp_path)
     updater = index(repo, tmp_path)
     updater.run()
     assert len(replicas) == 2
-    (repo / "extra.go").write_text("package main\\n\\nfunc extra() {}\\n", encoding="utf-8")
+    (repo / "extra.js").write_text("export function extra() {}\\n", encoding="utf-8")
     updater.run()
     assert len(replicas) == 4
 
 
-def test_single_file(go_on_rust, replicas, tmp_path):
-    repo = go_repo(tmp_path)
-    index(repo / "main.go", tmp_path)
+def test_left_out(replicas, tmp_path):
+    repo = js_repo(tmp_path)
+    updater = index(repo, tmp_path)
+    (repo / "extra.js").write_text("export function extra() {}\\n", encoding="utf-8")
+    with not_compared():
+        updater.run()
+    assert len(replicas) == 2
+    # The two graphs have not had the edit yet, so the next run gives it them.
+    updater.run()
+    assert len(replicas) == 4
+
+
+def test_single_file(replicas, tmp_path):
+    repo = js_repo(tmp_path)
+    index(repo / "main.js", tmp_path)
     assert replicas == []
 """
 
 NEVER_COMPARED = """
-def test_go_on_rust(go_on_rust, replicas, tmp_path):
-    index(go_repo(tmp_path), tmp_path)
+def test_js_on_rust(replicas, tmp_path):
+    index(js_repo(tmp_path), tmp_path)
     assert replicas == []
 """
 
@@ -212,36 +228,42 @@ def planted(monkeypatch):
             ]
             for node in export["nodes"]:
                 if "File" in node["labels"]:
-                    node["properties"]["extension"] = ".gox"
+                    node["properties"]["extension"] = ".jsx"
         return export
 
     monkeypatch.setattr(engine_modes, "scratch_index", plant)
 
 
-def test_planted(go_on_rust, planted, tmp_path):
-    index(go_repo(tmp_path), tmp_path)
+def test_planted(planted, tmp_path):
+    index(js_repo(tmp_path), tmp_path)
 """
 
-# A pass that raises on every file: each scratch run swallows it as the
-# test's own run does.
+# A pass that raises on a Python file, whose calls both engines leave to it:
+# each scratch run swallows it as the test's own run does.
 SWALLOWED = """
-from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
 
 
 @pytest.fixture
 def broken_calls(monkeypatch):
-    def boom(*_args, **_kwargs):
-        raise RuntimeError("pass exploded")
+    original = CallProcessor._ingest_function_calls
+
+    def boom(self, node, caller, kind, module, language, *args, **kwargs):
+        if language == cs.SupportedLanguage.PYTHON:
+            raise RuntimeError("pass exploded")
+        original(self, node, caller, kind, module, language, *args, **kwargs)
 
     monkeypatch.setattr(CallProcessor, "_ingest_function_calls", boom)
-    # Python's call pass on both sides: with Go on Rust the engine walks
-    # Go's calls, and the pass that swallows the failure never runs there.
-    monkeypatch.setattr(GraphUpdater, "_go_calls_on_the_engine", lambda self: None)
 
 
-def test_swallowed(go_on_rust, broken_calls, tmp_path):
-    index(go_repo(tmp_path), tmp_path)
+def mixed_repo(tmp_path):
+    repo = js_repo(tmp_path)
+    (repo / "tool.py").write_text("def run():\\n    print()\\n", encoding="utf-8")
+    return repo
+
+
+def test_swallowed(broken_calls, tmp_path):
+    index(mixed_repo(tmp_path), tmp_path)
 """
 
 # A Rust side that does not finish.
@@ -261,8 +283,8 @@ def rust_raises(monkeypatch):
     monkeypatch.setattr(engine_modes, "scratch_index", raise_on_rust)
 
 
-def test_raising(go_on_rust, rust_raises, tmp_path):
-    index(go_repo(tmp_path), tmp_path)
+def test_raising(rust_raises, tmp_path):
+    index(js_repo(tmp_path), tmp_path)
 """
 
 # A test that syncs after an edit, and one that re-ingests: the comparison
@@ -273,7 +295,10 @@ from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests import engine_modes
 
-EXTRA = "package main\\n\\nfunc extra() int { return helper() }\\n"
+EXTRA = (
+    "import { helper } from './main.js';\\n\\n"
+    "export function extra() { return helper(); }\\n"
+)
 
 
 @pytest.fixture
@@ -292,18 +317,18 @@ def planted_on_sync(monkeypatch):
     monkeypatch.setattr(engine_modes, "scratch_index", plant)
 
 
-def test_synced(go_on_rust, replicas, planted_on_sync, tmp_path):
-    repo = go_repo(tmp_path)
+def test_synced(replicas, planted_on_sync, tmp_path):
+    repo = js_repo(tmp_path)
     updater = index(repo, tmp_path)
-    (repo / "extra.go").write_text(EXTRA, encoding="utf-8")
+    (repo / "extra.js").write_text(EXTRA, encoding="utf-8")
     updater.run()
     # The same files again leave nothing to do.
     updater.run()
     assert len(replicas) == 4
 
 
-def test_reingested(go_on_rust, replicas, planted_on_sync, tmp_path):
-    repo = go_repo(tmp_path)
+def test_reingested(replicas, planted_on_sync, tmp_path):
+    repo = js_repo(tmp_path)
     parsers, queries = load_parsers()
     with MemgraphIngestor(
         host="unused", port=0, dialect=get_dialect(DIALECT_SQLITE),
@@ -315,8 +340,8 @@ def test_reingested(go_on_rust, replicas, planted_on_sync, tmp_path):
             skip_embeddings=True, state_dir=tmp_path / "state",
         )
         updater.run()
-        (repo / "extra.go").write_text(EXTRA, encoding="utf-8")
-        updater.reingest([repo / "extra.go"])
+        (repo / "extra.js").write_text(EXTRA, encoding="utf-8")
+        updater.reingest([repo / "extra.js"])
     assert len(replicas) == 4
 """
 
@@ -346,26 +371,26 @@ def handed_off(monkeypatch):
     return written
 
 
-def test_writers_stood_in_for(go_on_rust, handed_off, monkeypatch, tmp_path):
+def test_writers_stood_in_for(handed_off, monkeypatch, tmp_path):
     writers = {name: MagicMock() for name in WRITERS}
     for name, writer in writers.items():
         monkeypatch.setattr(gu, name, writer)
-    index(go_repo(tmp_path), tmp_path)
+    index(js_repo(tmp_path), tmp_path)
     assert handed_off == [["files.txt", "index.txt"]] * 2
     for name, writer in writers.items():
         assert not writer.called, name
 
 
-def test_no_grammar(go_on_rust, replicas, tmp_path):
+def test_no_grammar(replicas, tmp_path):
     parsers, queries = load_parsers()
     python = cs.SupportedLanguage.PYTHON
     updater = GraphUpdater(
-        ingestor=MagicMock(), repo_path=go_repo(tmp_path),
+        ingestor=MagicMock(), repo_path=js_repo(tmp_path),
         parsers={python: parsers[python]}, queries={python: queries[python]},
         skip_embeddings=True, state_dir=tmp_path / "state",
     )
     updater.run()
-    assert updater.rust_languages == {cs.SupportedLanguage.GO}
+    assert updater.rust_languages == cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.GO}
     assert replicas == []
 """
 
@@ -419,22 +444,22 @@ order_planted = plant(swap_files)
 version_planted = plant(newer_version)
 
 
-def two_go_files(tmp_path):
-    repo = go_repo(tmp_path)
-    (repo / "zeta.go").write_text("package main\\n\\nfunc zeta() {}\\n", encoding="utf-8")
+def two_js_files(tmp_path):
+    repo = js_repo(tmp_path)
+    (repo / "zeta.js").write_text("export function zeta() {}\\n", encoding="utf-8")
     return repo
 
 
-def test_index(go_on_rust, index_planted, tmp_path):
-    index(go_repo(tmp_path), tmp_path)
+def test_index(index_planted, tmp_path):
+    index(js_repo(tmp_path), tmp_path)
 
 
-def test_order(go_on_rust, order_planted, tmp_path):
-    index(two_go_files(tmp_path), tmp_path)
+def test_order(order_planted, tmp_path):
+    index(two_js_files(tmp_path), tmp_path)
 
 
-def test_version(go_on_rust, version_planted, tmp_path):
-    index(go_repo(tmp_path), tmp_path)
+def test_version(version_planted, tmp_path):
+    index(js_repo(tmp_path), tmp_path)
 """
 
 # What a run sees of its selection in a session-scoped fixture, a
@@ -488,7 +513,7 @@ def test_marked(session_selection, module_selection, tmp_path):
     print(f"\\nPROBE marked-test {selection(tmp_path)}")
 """
 
-# Go on Rust inside a broader-scoped fixture, with the scratch indexes
+# JavaScript on Rust inside a broader-scoped fixture, with the scratch indexes
 # counted and, for `planted`, one edge dropped and one property changed on the
 # Rust side. Two tests use `planted`; one uses neither fixture.
 SCOPED_COMPARISON = """
@@ -504,19 +529,15 @@ def plant(original):
             ]
             for node in export["nodes"]:
                 if "File" in node["labels"]:
-                    node["properties"]["extension"] = ".gox"
+                    node["properties"]["extension"] = ".jsx"
         return export
 
     return planted
 
 
-def index_go_on_rust(tmp_path, plant_difference):
+def index_js_on_rust(tmp_path, plant_difference):
     made = []
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(
-            index_engine, "rust_engine_languages",
-            lambda: frozenset({cs.SupportedLanguage.GO}),
-        )
         original = GraphUpdater.replica
 
         def counted(self, ingestor, **kwargs):
@@ -526,18 +547,18 @@ def index_go_on_rust(tmp_path, plant_difference):
         mp.setattr(GraphUpdater, "replica", counted)
         if plant_difference:
             mp.setattr(engine_modes, "scratch_index", plant(engine_modes.scratch_index))
-        index(go_repo(tmp_path), tmp_path)
+        index(js_repo(tmp_path), tmp_path)
     return made
 
 
 @pytest.fixture(scope="{scope}")
 def equal(tmp_path_factory):
-    return index_go_on_rust(tmp_path_factory.mktemp("equal"), False)
+    return index_js_on_rust(tmp_path_factory.mktemp("equal"), False)
 
 
 @pytest.fixture(scope="{scope}")
 def planted(tmp_path_factory):
-    return index_go_on_rust(tmp_path_factory.mktemp("planted"), True)
+    return index_js_on_rust(tmp_path_factory.mktemp("planted"), True)
 
 
 def test_equal(equal):
@@ -562,16 +583,16 @@ PLANTED_EDGE = (
     '- E\tCALLS\tFunction\t"repo.main.main"\tFunction\t"repo.main.helper"\t{*}'
 )
 PLANTED_NODE = (
-    '- N\tFile\t"<root>/main.go"\t{"extension":".go","name":"main.go","path":"main.go"}',
-    '+ N\tFile\t"<root>/main.go"\t{"extension":".gox","name":"main.go","path":"main.go"}',
+    '- N\tFile\t"<root>/main.js"\t{"extension":".js","name":"main.js","path":"main.js"}',
+    '+ N\tFile\t"<root>/main.js"\t{"extension":".jsx","name":"main.js","path":"main.js"}',
 )
 
 
 @pytest.fixture
 def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # This session's own mode sets CGR_INDEX_ENGINE; the session under test
-    # starts from none, as CI's does. Go stays on tree-sitter so no index
-    # builds the go/types helper.
+    # starts from none, as CI's does. Go and TypeScript stay on tree-sitter,
+    # so no index runs their type checkers.
     for name in (
         engine_modes.INDEX_ENGINE_ENV,
         engine_modes.PARITY_DIFF_DIR_ENV,
@@ -580,15 +601,17 @@ def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CGR_HOME", str(tmp_path / "cgr-home"))
     monkeypatch.setenv("GO_FRONTEND", cs.GoFrontend.TREESITTER.value)
+    monkeypatch.setenv("TS_FRONTEND", cs.TsFrontend.TREESITTER.value)
 
 
 @pytest.fixture
-def go_grammar() -> None:
+def grammars() -> None:
     from codebase_rag.parser_loader import load_parsers
 
     parsers, _queries = load_parsers()
-    if cs.SupportedLanguage.GO not in parsers:
-        pytest.skip("go parser not available")
+    for language in (cs.SupportedLanguage.GO, cs.SupportedLanguage.JS):
+        if language not in parsers:
+            pytest.skip(f"{language} parser not available")
 
 
 def _run(pytester: pytest.Pytester, *args: str) -> pytest.RunResult:
@@ -737,22 +760,23 @@ def test_an_invalid_marker_value_fails_its_test(
 
 
 def test_both_compares_only_what_has_moved(
-    pytester: pytest.Pytester, clean_env: None, go_grammar: None
+    pytester: pytest.Pytester, clean_env: None, grammars: None
 ) -> None:
-    # Nothing on Rust, Go on Rust and equal to itself, a repository with no
-    # file on Rust, one state compared once and an edited one again, and a
-    # single-file target: each of these passes with no report.
+    # Nothing asked for, Go, which Rust alone indexes, JavaScript on Rust and
+    # equal to itself, a repository with no file on Rust, one state compared
+    # once and an edited one again, a run left out and the next one compared,
+    # and a single-file target: each of these passes with no report.
     pytester.makepyfile(INDEXING + COMPARISONS)
 
     result = _run(pytester, "--engine-mode", "both")
 
-    result.assert_outcomes(passed=5)
+    result.assert_outcomes(passed=7)
     assert not any("engines differ" in line for line in result.outlines)
 
 
 @pytest.mark.parametrize("mode", ["python", "rust"])
 def test_python_and_rust_modes_never_compare(
-    pytester: pytest.Pytester, clean_env: None, go_grammar: None, mode: str
+    pytester: pytest.Pytester, clean_env: None, grammars: None, mode: str
 ) -> None:
     pytester.makepyfile(INDEXING + NEVER_COMPARED)
 
@@ -764,7 +788,7 @@ def test_python_and_rust_modes_never_compare(
 def test_a_planted_difference_is_reported_as_exactly_its_lines(
     pytester: pytest.Pytester,
     clean_env: None,
-    go_grammar: None,
+    grammars: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     diff_dir = pytester.path / "parity"
@@ -778,7 +802,7 @@ def test_a_planted_difference_is_reported_as_exactly_its_lines(
     report = _report(result)
     heading, files, index, graph, *diff = report
     assert fnmatch.fnmatch(
-        heading, "Python and Rust engines differ on *repo (go on Rust)"
+        heading, "Python and Rust engines differ on *repo (javascript on Rust)"
     )
     # The hand-offs, in pipeline order before the graph, agree.
     assert [files, index] == ["  files: same", "  index: same"]
@@ -822,7 +846,7 @@ def test_a_planted_difference_is_reported_as_exactly_its_lines(
 
 
 def test_both_reports_the_hand_offs_before_the_graph_marking_the_first_difference(
-    pytester: pytest.Pytester, clean_env: None, go_grammar: None
+    pytester: pytest.Pytester, clean_env: None, grammars: None
 ) -> None:
     pytester.makepyfile(INDEXING + PLANTED_HANDOFFS)
 
@@ -846,8 +870,8 @@ def test_both_reports_the_hand_offs_before_the_graph_marking_the_first_differenc
     assert order[0] == (
         "  files: 1 lines only on Python, 1 only on Rust  <- first difference"
     )
-    assert fnmatch.fnmatch(order[1], '    + file\tzeta.go\t{"language":"go",*}')
-    assert fnmatch.fnmatch(order[2], '    - file\tzeta.go\t{"language":"go",*}')
+    assert fnmatch.fnmatch(order[1], '    + file\tzeta.js\t{"language":"javascript",*}')
+    assert fnmatch.fnmatch(order[2], '    - file\tzeta.js\t{"language":"javascript",*}')
     assert order[3:] == ["  index: same", "  graph: same"]
     # Another format version: its lines are not compared, its header names it.
     assert reports["test_version"][1:] == [
@@ -860,7 +884,7 @@ def test_both_reports_the_hand_offs_before_the_graph_marking_the_first_differenc
 
 
 def test_a_failure_a_scratch_run_swallows_is_reported(
-    pytester: pytest.Pytester, clean_env: None, go_grammar: None
+    pytester: pytest.Pytester, clean_env: None, grammars: None
 ) -> None:
     pytester.makepyfile(INDEXING + SWALLOWED)
 
@@ -868,19 +892,18 @@ def test_a_failure_a_scratch_run_swallows_is_reported(
 
     result.assert_outcomes(passed=1, errors=1)
     report = _report(result)
-    # Each run swallows the pass's failure for both callers and their file.
+    # Each run swallows the pass's failure for the function and its file.
     swallowed = [
-        "    Failed to process calls in repo.main.helper (main.go)*",
-        "    Failed to process calls in repo.main.main (main.go)*",
-        "    Failed to process calls in *main.go: pass exploded",
+        "    Failed to process calls in repo.tool.run (tool.py)*",
+        "    Failed to process calls in *tool.py: pass exploded",
     ]
     expected = [
         "  files: same",
         "  index: same",
         "  graph: same",
-        "  Python run swallowed 3 pass failures:",
+        "  Python run swallowed 2 pass failures:",
         *swallowed,
-        "  Rust run swallowed 3 pass failures:",
+        "  Rust run swallowed 2 pass failures:",
         *swallowed,
     ]
     assert len(report) == 1 + len(expected), report
@@ -888,7 +911,7 @@ def test_a_failure_a_scratch_run_swallows_is_reported(
 
 
 def test_a_failure_the_test_judges_is_no_difference(
-    pytester: pytest.Pytester, clean_env: None, go_grammar: None
+    pytester: pytest.Pytester, clean_env: None, grammars: None
 ) -> None:
     # The gate stands in for conftest's, which a nested run does not load.
     gate = """
@@ -899,13 +922,13 @@ def _fail_on_swallowed_pass_errors():
 
 
 def test_swallowed_alike(
-    go_on_rust, broken_calls, tmp_path, _fail_on_swallowed_pass_errors
+    broken_calls, tmp_path, _fail_on_swallowed_pass_errors
 ):
-    index(go_repo(tmp_path), tmp_path)
+    index(mixed_repo(tmp_path), tmp_path)
 
 
 def test_swallowed_on_one_side(
-    go_on_rust, broken_calls, tmp_path, monkeypatch, _fail_on_swallowed_pass_errors
+    broken_calls, tmp_path, monkeypatch, _fail_on_swallowed_pass_errors
 ):
     from codebase_rag.tests import engine_modes
 
@@ -917,7 +940,7 @@ def test_swallowed_on_one_side(
             failures=[f"only on {engine}"]
         ),
     )
-    index(go_repo(tmp_path), tmp_path)
+    index(mixed_repo(tmp_path), tmp_path)
 """
     pytester.makepyfile(INDEXING + SWALLOWED + gate)
 
@@ -936,7 +959,7 @@ def test_swallowed_on_one_side(
 
 
 def test_a_scratch_run_that_raises_is_reported_not_compared(
-    pytester: pytest.Pytester, clean_env: None, go_grammar: None
+    pytester: pytest.Pytester, clean_env: None, grammars: None
 ) -> None:
     pytester.makepyfile(INDEXING + RAISING)
 
@@ -958,7 +981,7 @@ def test_a_scratch_run_that_raises_is_reported_not_compared(
 def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
     pytester: pytest.Pytester,
     clean_env: None,
-    go_grammar: None,
+    grammars: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     diff_dir = pytester.path / "parity"
@@ -973,7 +996,8 @@ def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
     reports = _reports(result)
     synced, reingested = reports["test_synced"], reports["test_reingested"]
     assert fnmatch.fnmatch(
-        synced[0], "Python and Rust engines differ on *repo (go on Rust) after a sync"
+        synced[0],
+        "Python and Rust engines differ on *repo (javascript on Rust) after a sync",
     )
     # A sync's plan is compared, its project index is not: Python's then
     # holds what it read back from the graph, the engine's a fresh index's.
@@ -984,7 +1008,7 @@ def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
     ]
     assert fnmatch.fnmatch(
         reingested[0],
-        "Python and Rust engines differ on *repo (go on Rust) after a re-ingest",
+        "Python and Rust engines differ on *repo (javascript on Rust) after a re-ingest",
     )
     assert reingested[1:4] == [
         "  files: not compared",
@@ -992,7 +1016,7 @@ def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
         "  graph: 2 lines only on Python, 0 only on Rust  <- first difference",
     ]
     # The sync was applied to the graphs the first run left: its plan
-    # re-parses the new file and, by Go's same-folder rule, the one beside.
+    # re-parses the new file alone.
     plan = (
         diff_dir
         / "test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs.py__test_synced"
@@ -1001,13 +1025,12 @@ def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
         / "files.txt"
     ).read_text(encoding="utf-8")
     assert [line for line in plan.splitlines() if line.startswith("reparse")] == [
-        'reparse\textra.go\t{"reason":"new"}',
-        'reparse\tmain.go\t{"reason":"dependent"}',
+        'reparse\textra.js\t{"reason":"new"}',
     ]
 
 
 def test_the_comparison_leaves_hand_off_stand_ins_and_grammarless_runs_alone(
-    pytester: pytest.Pytester, clean_env: None, go_grammar: None
+    pytester: pytest.Pytester, clean_env: None, grammars: None
 ) -> None:
     pytester.makepyfile(INDEXING + UNDISTURBED)
 
@@ -1055,7 +1078,7 @@ def test_python_mode_leaves_broader_scoped_fixtures_alone(
 
 @pytest.mark.parametrize("scope", ["module", "session"])
 def test_both_compares_a_broader_scoped_fixtures_run_and_reports_on_its_tests(
-    pytester: pytest.Pytester, clean_env: None, go_grammar: None, scope: str
+    pytester: pytest.Pytester, clean_env: None, grammars: None, scope: str
 ) -> None:
     pytester.makepyfile(INDEXING + SCOPED_COMPARISON.replace("{scope}", scope))
 
@@ -1081,7 +1104,7 @@ def test_both_compares_a_broader_scoped_fixtures_run_and_reports_on_its_tests(
     report = _report(result)
     heading, files, index, graph, *diff = report
     assert fnmatch.fnmatch(
-        heading, "Python and Rust engines differ on *repo (go on Rust)"
+        heading, "Python and Rust engines differ on *repo (javascript on Rust)"
     )
     assert [files, index] == ["  files: same", "  index: same"]
     assert graph == (

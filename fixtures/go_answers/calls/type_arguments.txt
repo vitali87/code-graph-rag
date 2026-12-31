@@ -1,0 +1,137 @@
+# cgr handoff index.txt 3
+definition	demo.main.List	{"label":"Type"}
+definition	demo.main.TypeFor	{"label":"Function"}
+definition	demo.main.accept	{"label":"Function"}
+definition	demo.main.conversions	{"label":"Function"}
+definition	demo.main.local	{"label":"Function"}
+definition	demo.main.main	{"label":"Function"}
+definition	demo.main.shadow	{"label":"Function"}
+definition	demo.main.subject	{"label":"Function"}
+definition	demo.main.use	{"label":"Function"}
+definition	demo.util.util.Convert	{"label":"Function"}
+definition	demo.util.util.Identity	{"label":"Function"}
+definition	demo.util.util.List	{"label":"Type"}
+definition	demo.util.util.Max	{"label":"Function"}
+definition	demo.util.util.Zero	{"label":"Function"}
+go_package	demo.main	{"clause":"main"}
+go_package	demo.util.util	{"clause":"util"}
+go_return_type	demo.main.TypeFor	{"type":"int"}
+go_return_type	demo.main.accept	{"type":"T"}
+go_return_type	demo.main.local	{"type":"T"}
+go_return_type	demo.main.use	{"type":"int"}
+go_return_type	demo.util.util.Convert	{"type":"U"}
+go_return_type	demo.util.util.Identity	{"type":"T"}
+go_return_type	demo.util.util.Max	{"type":"T"}
+go_return_type	demo.util.util.Zero	{"type":"T"}
+imports	demo.main	{"reflect":"reflect","util":"demo.util"}
+module	demo.main	{"language":"go","path":"main.go"}
+module	demo.util.util	{"language":"go","path":"util/util.go"}
+simple_name	Convert	["demo.util.util.Convert"]
+simple_name	Identity	["demo.util.util.Identity"]
+simple_name	List	["demo.main.List","demo.util.util.List"]
+simple_name	Max	["demo.util.util.Max"]
+simple_name	TypeFor	["demo.main.TypeFor"]
+simple_name	Zero	["demo.util.util.Zero"]
+simple_name	accept	["demo.main.accept"]
+simple_name	conversions	["demo.main.conversions"]
+simple_name	local	["demo.main.local"]
+simple_name	main	["demo.main.main"]
+simple_name	shadow	["demo.main.shadow"]
+simple_name	subject	["demo.main.subject"]
+simple_name	use	["demo.main.use"]
+E	CALLS	Function	"demo.main.main"	Function	"demo.main.conversions"	{"arg_count":1,"col":24,"end_col":40,"end_line":33,"kwarg_names":[],"line":33,"resolution":"exact"}
+E	CALLS	Function	"demo.main.main"	Function	"demo.main.shadow"	{"arg_count":0,"col":42,"end_col":50,"end_line":33,"kwarg_names":[],"line":33,"resolution":"exact"}
+E	CALLS	Function	"demo.main.main"	Function	"demo.main.subject"	{"arg_count":0,"col":13,"end_col":22,"end_line":33,"kwarg_names":[],"line":33,"resolution":"exact"}
+E	CALLS	Function	"demo.main.subject"	Function	"demo.main.accept"	{"arg_count":1,"col":8,"end_col":41,"end_line":17,"kwarg_names":[],"line":17,"resolution":"exact"}
+E	CALLS	Function	"demo.main.subject"	Function	"demo.main.local"	{"arg_count":1,"col":8,"end_col":16,"end_line":14,"kwarg_names":[],"line":14,"resolution":"exact"}
+E	CALLS	Function	"demo.main.subject"	Function	"demo.main.local"	{"arg_count":1,"col":8,"end_col":21,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.main.subject"	Function	"demo.main.use"	{"arg_count":1,"col":8,"end_col":26,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
+E	CALLS	Function	"demo.main.subject"	Function	"demo.util.util.Convert"	{"arg_count":2,"col":13,"end_col":62,"end_line":15,"kwarg_names":[],"line":15,"resolution":"exact"}
+E	CALLS	Function	"demo.main.subject"	Function	"demo.util.util.Identity"	{"arg_count":1,"col":13,"end_col":29,"end_line":13,"kwarg_names":[],"line":13,"resolution":"exact"}
+E	CALLS	Function	"demo.main.subject"	Function	"demo.util.util.Identity"	{"arg_count":1,"col":13,"end_col":38,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact"}
+E	CALLS	Function	"demo.main.subject"	Function	"demo.util.util.Max"	{"arg_count":2,"col":13,"end_col":26,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CALLS	Function	"demo.main.subject"	Function	"demo.util.util.Zero"	{"arg_count":0,"col":13,"end_col":24,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CALLS	Function	"demo.main.use"	Function	"demo.util.util.Max"	{"col":44,"end_col":51,"end_line":7,"line":7,"resolution":"exact","via_param":"f"}
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.util"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.TypeFor"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.accept"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.conversions"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.local"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.main"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.shadow"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.subject"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.use"	{}
+E	DEFINES	Module	"demo.main"	Type	"demo.main.List"	{}
+E	DEFINES	Module	"demo.util.util"	Function	"demo.util.util.Convert"	{}
+E	DEFINES	Module	"demo.util.util"	Function	"demo.util.util.Identity"	{}
+E	DEFINES	Module	"demo.util.util"	Function	"demo.util.util.Max"	{}
+E	DEFINES	Module	"demo.util.util"	Function	"demo.util.util.Zero"	{}
+E	DEFINES	Module	"demo.util.util"	Type	"demo.util.util.List"	{}
+E	HAS_PARAMETER	Function	"demo.main.accept"	Parameter	"demo.main.accept.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.main.conversions"	Parameter	"demo.main.conversions.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.main.local"	Parameter	"demo.main.local.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.main.use"	Parameter	"demo.main.use.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.util.util.Convert"	Parameter	"demo.util.util.Convert.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.util.util.Convert"	Parameter	"demo.util.util.Convert.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.util.util.Identity"	Parameter	"demo.util.util.Identity.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.util.util.Max"	Parameter	"demo.util.util.Max.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.util.util.Max"	Parameter	"demo.util.util.Max.1"	{"index":1}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.10.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.11.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.12.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.13.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.14.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.15.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.16.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.17.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.18.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.19.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.24.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.25.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.26.4.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.31.4.ignored_error_assign"	{}
+E	IMPORTS	Module	"demo.main"	ExternalModule	"reflect"	{"alias":"reflect","col":4,"end_col":13,"end_line":3,"line":3}
+E	IMPORTS	Module	"demo.main"	Module	"demo.util.util"	{"alias":"util","col":4,"end_col":24,"end_line":4,"line":4}
+E	REFERENCES	Function	"demo.main.subject"	Function	"demo.main.local"	{"col":30,"end_col":40,"end_line":17,"line":17,"resolution":"exact"}
+E	REFERENCES	Function	"demo.main.subject"	Function	"demo.util.util.Max"	{"col":12,"end_col":25,"end_line":16,"line":16,"resolution":"exact"}
+N	CodeSmell	"demo.main.10.4.ignored_error_assign"	{"end_line":10,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = local[int](3)","start_line":10}
+N	CodeSmell	"demo.main.11.4.ignored_error_assign"	{"end_line":11,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = util.Zero[int]()","start_line":11}
+N	CodeSmell	"demo.main.12.4.ignored_error_assign"	{"end_line":12,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = util.Max[int](1,2)","start_line":12}
+N	CodeSmell	"demo.main.13.4.ignored_error_assign"	{"end_line":13,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = util.Identity[int](4)","start_line":13}
+N	CodeSmell	"demo.main.14.4.ignored_error_assign"	{"end_line":14,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = local(5)","start_line":14}
+N	CodeSmell	"demo.main.15.4.ignored_error_assign"	{"end_line":15,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = util.Convert[int,int](1, func(i int) int { return i })","start_line":15}
+N	CodeSmell	"demo.main.16.4.ignored_error_assign"	{"end_line":16,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = use(util.Max[int])","start_line":16}
+N	CodeSmell	"demo.main.17.4.ignored_error_assign"	{"end_line":17,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = accept[func(int) int](local[int])","start_line":17}
+N	CodeSmell	"demo.main.18.4.ignored_error_assign"	{"end_line":18,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = util.Identity[[]int]([]int{1})","start_line":18}
+N	CodeSmell	"demo.main.19.4.ignored_error_assign"	{"end_line":19,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = reflect.TypeFor[int]()","start_line":19}
+N	CodeSmell	"demo.main.24.4.ignored_error_assign"	{"end_line":24,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = List[int](xs)","start_line":24}
+N	CodeSmell	"demo.main.25.4.ignored_error_assign"	{"end_line":25,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = util.List[int](xs)","start_line":25}
+N	CodeSmell	"demo.main.26.4.ignored_error_assign"	{"end_line":26,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = []int(xs)","start_line":26}
+N	CodeSmell	"demo.main.31.4.ignored_error_assign"	{"end_line":31,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = local[i](8)","start_line":31}
+N	ExternalModule	"reflect"	{"name":"reflect","path":"reflect"}
+N	Function	"demo.main.TypeFor"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:cedca27686fea8afe0302ab72510d3f34cf2e264ac2300b92b389baa29a8198a","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":22,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"TypeFor","name_start_col":5,"name_start_line":22,"param_types":[],"path":"main.go","positional_params":[],"return_type":"int","start_col":0,"start_line":22}
+N	Function	"demo.main.accept"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:ee7cef2425aa8f89f4038651f39de529de9bce77c74e78dd2ff62f4b046fe543","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"decorators":[],"end_line":8,"first_return_type":"T","is_exported":false,"modifiers":["func"],"name":"accept","name_start_col":5,"name_start_line":8,"param_types":["T"],"path":"main.go","positional_params":["x"],"return_type":"T","start_col":0,"start_line":8}
+N	Function	"demo.main.conversions"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:54565bc9d556bf5795759d20f8b42191add5110bdee3ef15e11156dba38b6844","ast_branch_fingerprints":["6e9071a2195d3a5b","6f89159d2427cdba","72b4c1ed0e8701de","ac6c041e43ddfcec"],"ast_fingerprint":"da3da771438a2dfb","ast_fingerprint_nodes":37,"decorators":[],"end_line":27,"is_exported":false,"modifiers":["func"],"name":"conversions","name_start_col":5,"name_start_line":23,"param_types":["[]int"],"path":"main.go","positional_params":["xs"],"start_col":0,"start_line":23}
+N	Function	"demo.main.local"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:7d2b33ab6d663ddbbeb7b3728bcf2359037dcac2bc2f860e6cea86e322c28a45","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"decorators":[],"end_line":6,"first_return_type":"T","is_exported":false,"modifiers":["func"],"name":"local","name_start_col":5,"name_start_line":6,"param_types":["T"],"path":"main.go","positional_params":["x"],"return_type":"T","start_col":0,"start_line":6}
+N	Function	"demo.main.main"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:5580143149be60f92566b5765c6f64a96046373f07acfd36f10f3d2feddf5e48","ast_branch_fingerprints":["1f92b772de35d165","d973ad6e447bc280"],"ast_fingerprint":"119a4d1b3d3361c3","ast_fingerprint_nodes":15,"decorators":[],"end_line":33,"is_exported":false,"modifiers":["func"],"name":"main","name_start_col":5,"name_start_line":33,"param_types":[],"path":"main.go","positional_params":[],"start_col":0,"start_line":33}
+N	Function	"demo.main.shadow"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:fd48c057df0e10347ab0777cc81633b1bf3d30d558c2a193914fcd6a90d98fb7","ast_branch_fingerprints":["40bcae01280f8d39","674d3756a91474c9","bd13d152493e847f"],"ast_fingerprint":"df3a5700f6ab153c","ast_fingerprint_nodes":26,"decorators":[],"end_line":32,"is_exported":false,"modifiers":["func"],"name":"shadow","name_start_col":5,"name_start_line":28,"param_types":[],"path":"main.go","positional_params":[],"start_col":0,"start_line":28}
+N	Function	"demo.main.subject"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:484552f231bae55dfd1d722439762c2e7fa8bcb77ddfdf5a62785bde33eaab3a","ast_branch_fingerprints":["0d078213734fe66c","16d00386301f6617","3b952522bf20e914","45078993f7040c9b","5c7b60762bab5937","63c626fdc20028b0","82e0189b0e47a7b2","84b6dd29e32e06f6","bd13d152493e847f","ef688ef6630d82e5"],"ast_fingerprint":"32b14451fa28bbe0","ast_fingerprint_nodes":139,"decorators":[],"end_line":20,"is_exported":false,"modifiers":["func"],"name":"subject","name_start_col":5,"name_start_line":9,"param_types":[],"path":"main.go","positional_params":[],"start_col":0,"start_line":9}
+N	Function	"demo.main.use"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:cbb4a2e63225977b576b7a3bc65dbb3a3d4ad27e37da3bff5ad4bb5a7cec97c9","ast_branch_fingerprints":["236add7c3d817ce4","a9d71101fa60054b"],"ast_fingerprint":"34eb90ed7ed2b3c1","ast_fingerprint_nodes":10,"chain_return_type":"int","decorators":[],"end_line":7,"first_return_type":"int","is_exported":false,"modifiers":["func"],"name":"use","name_start_col":5,"name_start_line":7,"param_types":["func(int, int) int"],"path":"main.go","positional_params":["f"],"return_type":"int","start_col":0,"start_line":7}
+N	Function	"demo.util.util.Convert"	{"absolute_path":"<root>/util/util.go","anchor_hash":"ah1:b9b95d2ea939fa6f793536bae70c7eca8f70b18c884d8d14bb164c608f002803","ast_branch_fingerprints":["3955ad2fab831b0e","9cdda470f44e1bbf"],"ast_fingerprint":"8c699124ad3d6a0f","ast_fingerprint_nodes":9,"decorators":[],"end_line":5,"first_return_type":"U","is_exported":true,"modifiers":["func"],"name":"Convert","name_start_col":5,"name_start_line":5,"param_types":["T","func(T)U"],"path":"util/util.go","positional_params":["x","f"],"return_type":"U","start_col":0,"start_line":5}
+N	Function	"demo.util.util.Identity"	{"absolute_path":"<root>/util/util.go","anchor_hash":"ah1:7d6be79d245f4f7de54a1ad813457047f4308a6ab4e850a34c8ceb81e9eb2789","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"decorators":[],"end_line":4,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"Identity","name_start_col":5,"name_start_line":4,"param_types":["T"],"path":"util/util.go","positional_params":["x"],"return_type":"T","start_col":0,"start_line":4}
+N	Function	"demo.util.util.Max"	{"absolute_path":"<root>/util/util.go","anchor_hash":"ah1:82a96b218cd0640cddd590afa0f71fec39ad1642b076f2f0fe6f07dbed6159d7","ast_branch_fingerprints":["55c84c8e78c8f119","88ffb1c14678e9c8","b061bf5ee1d853df"],"ast_fingerprint":"da5b02263c4c3ffe","ast_fingerprint_nodes":18,"decorators":[],"end_line":3,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"Max","name_start_col":5,"name_start_line":3,"param_types":["T","T"],"path":"util/util.go","positional_params":["a","b"],"return_type":"T","start_col":0,"start_line":3}
+N	Function	"demo.util.util.Zero"	{"absolute_path":"<root>/util/util.go","anchor_hash":"ah1:5f4f6688e878d0bb3223a84eb8c5487b2794a266b9185e3990759f936bd7853a","ast_branch_fingerprints":["35a09fab427dfcd7","935891080aad67a2"],"ast_fingerprint":"34e8e7f276eeabd9","ast_fingerprint_nodes":11,"decorators":[],"end_line":2,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"Zero","name_start_col":5,"name_start_line":2,"param_types":[],"path":"util/util.go","positional_params":[],"return_type":"T","start_col":0,"start_line":2}
+N	Module	"demo.main"	{"absolute_path":"<root>/main.go","flow_covered":true,"go_package":"main","name":"main.go","path":"main.go","unresolved_references":["f"]}
+N	Module	"demo.util.util"	{"absolute_path":"<root>/util/util.go","flow_covered":true,"go_package":"util","name":"util.go","path":"util/util.go","unresolved_references":["f"]}
+N	Parameter	"demo.main.accept.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"main.go","start_col":19,"start_line":8,"type_name":"T"}
+N	Parameter	"demo.main.conversions.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"main.go","start_col":17,"start_line":23,"type_name":"[]int"}
+N	Parameter	"demo.main.local.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"main.go","start_col":18,"start_line":6,"type_name":"T"}
+N	Parameter	"demo.main.use.0"	{"absolute_path":"<root>/main.go","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"main.go","start_col":9,"start_line":7,"type_name":"func(int, int) int"}
+N	Parameter	"demo.util.util.Convert.0"	{"absolute_path":"<root>/util/util.go","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"util/util.go","start_col":22,"start_line":5,"type_name":"T"}
+N	Parameter	"demo.util.util.Convert.1"	{"absolute_path":"<root>/util/util.go","has_default":false,"index":1,"is_variadic":false,"name":"f","path":"util/util.go","start_col":27,"start_line":5,"type_name":"func(T)U"}
+N	Parameter	"demo.util.util.Identity.0"	{"absolute_path":"<root>/util/util.go","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"util/util.go","start_col":21,"start_line":4,"type_name":"T"}
+N	Parameter	"demo.util.util.Max.0"	{"absolute_path":"<root>/util/util.go","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"util/util.go","start_col":26,"start_line":3,"type_name":"T"}
+N	Parameter	"demo.util.util.Max.1"	{"absolute_path":"<root>/util/util.go","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"util/util.go","start_col":28,"start_line":3,"type_name":"T"}
+N	Type	"demo.main.List"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:769365c65931eacfb7811a5a1abf9e6809d93d77875efe95f135083a2d54d5f2","decorators":[],"end_line":21,"is_exported":true,"modifiers":[],"name":"List","path":"main.go","start_col":5,"start_line":21}
+N	Type	"demo.util.util.List"	{"absolute_path":"<root>/util/util.go","anchor_hash":"ah1:769365c65931eacfb7811a5a1abf9e6809d93d77875efe95f135083a2d54d5f2","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"List","path":"util/util.go","start_col":5,"start_line":6}

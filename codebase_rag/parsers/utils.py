@@ -2202,13 +2202,11 @@ def _register_method_qn(
         return cpp_member.qualified_name, cpp_member
     # TypeScript keeps a type and a same-named value as two nodes (#2520).
     kind = NodeType.METHOD if language in cs.JS_TS_LANGUAGES else None
-    # A Go method's natural qn is its receiver type's, which each build file
-    # declaring the method again shares (#3360 review). A Rust one's is the
-    # type its impl block names, wherever the block is written (#3170).
+    # A Rust method's natural qn is the type its impl block names, wherever
+    # the block is written (#3170).
     origin = (
         str(file_path)
-        if language in (cs.SupportedLanguage.GO, cs.SupportedLanguage.RUST)
-        and file_path is not None
+        if language == cs.SupportedLanguage.RUST and file_path is not None
         else None
     )
     registered = function_registry.register_unique_qn(
@@ -2244,18 +2242,6 @@ def _record_member_aliases(
         function_registry.add_member_alias(
             f"{container_qn}{cs.SEPARATOR_DOT}{alias}", method_qn
         )
-
-
-def _go_chain_return_props(method_node: ASTNode) -> PropertyDict:
-    # A Go method's chained-call return type, stored so an incremental run
-    # restores it for a file it does not re-parse (issue #3272); only that
-    # name, the first-result map is free functions'.
-    # Local import, like type_facts': the Go helpers import this module.
-    from .go.utils import extract_return_type_name
-
-    if chain := extract_return_type_name(method_node):
-        return {cs.KEY_CHAIN_RETURN_TYPE: chain}
-    return {}
 
 
 def dart_chain_return_props(node: ASTNode) -> PropertyDict:
@@ -2309,8 +2295,6 @@ def _language_method_props(
 
         if java_utils.is_main_declaration(method_node):
             return {cs.KEY_IS_PROGRAM_MAIN: True}
-    if language == cs.SupportedLanguage.GO:
-        return _go_chain_return_props(method_node)
     if language == cs.SupportedLanguage.DART:
         return dart_chain_return_props(method_node)
     return {}
@@ -2343,7 +2327,7 @@ def _mark_registered_method(
         function_registry.mark_abstract(method_qn)
 
 
-def _route_decorators(
+def route_decorators(
     decorators: PropertyValue, language: cs.SupportedLanguage
 ) -> PropertyValue:
     if language not in cs.JS_TS_LANGUAGES or not isinstance(decorators, list):
@@ -2526,7 +2510,7 @@ def ingest_method(
         ingestor,
         pending_endpoints,
         method_qn,
-        _route_decorators(method_props.get(cs.KEY_DECORATORS), language),
+        route_decorators(method_props.get(cs.KEY_DECORATORS), language),
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD
@@ -2799,12 +2783,7 @@ def warn_if_name_truncated(
     # as U+FFFD rather than truncating the token. No legitimate identifier
     # contains it, in any language, so this needs no adjacency test.
     if cs.UNICODE_REPLACEMENT_CHAR in name:
-        logger.warning(
-            logs.TRUNCATED_SYMBOL_NAME.format(
-                path=file_path if file_path is not None else "<unknown>",
-                name=name,
-            )
-        )
+        warn_of_truncated_name(name, file_path)
         return
     source = _node_source_bytes(node)
     if source is None:
@@ -2830,13 +2809,19 @@ def warn_if_name_truncated(
         if not probe:
             continue
         if _has_invalid_byte(probe, at_end=at_end):
-            logger.warning(
-                logs.TRUNCATED_SYMBOL_NAME.format(
-                    path=file_path if file_path is not None else "<unknown>",
-                    name=name,
-                )
-            )
+            warn_of_truncated_name(name, file_path)
             return
+
+
+def warn_of_truncated_name(name: str, file_path: Path | None) -> None:
+    """Say that `name` was cut short: found here, or by the Rust engine for a
+    language it reads (`engine::cut_names`)."""
+    logger.warning(
+        logs.TRUNCATED_SYMBOL_NAME.format(
+            path=file_path if file_path is not None else "<unknown>",
+            name=name,
+        )
+    )
 
 
 # A definition's own name is at most a step or two above it (the JS/TS

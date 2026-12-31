@@ -13,11 +13,37 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::chains::is_absent;
 use super::paths::from_root;
 use crate::engine::md5_bytes;
+use crate::engine::state::UNREADABLE;
 
 /// One folder's names, as `Path.iterdir()` lists them.
 pub type Names = Arc<HashSet<String>>;
+
+/// What a read of a file came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Read {
+    /// Its bytes, by their md5, the digest the hash cache records of them.
+    Held(String),
+    /// Nothing is there.
+    Absent,
+    /// It is there and its bytes cannot be read: an answer about this moment,
+    /// not about what the file says.
+    Unreadable,
+}
+
+impl Read {
+    /// The bytes' md5, empty for no file, `UNREADABLE` for one there but
+    /// unreadable.
+    pub fn digest(&self) -> &str {
+        match self {
+            Read::Held(digest) => digest,
+            Read::Absent => "",
+            Read::Unreadable => UNREADABLE,
+        }
+    }
+}
 
 pub struct Files {
     root: PathBuf,
@@ -25,7 +51,7 @@ pub struct Files {
     regular: Mutex<HashMap<PathBuf, bool>>,
     folders: Mutex<HashMap<PathBuf, bool>>,
     listings: Mutex<HashMap<PathBuf, Option<Names>>>,
-    texts: Mutex<HashMap<PathBuf, Option<String>>>,
+    texts: Mutex<HashMap<PathBuf, (Read, Option<String>)>>,
     reads: Mutex<BTreeMap<String, Option<String>>>,
 }
 
@@ -107,6 +133,11 @@ impl Files {
     /// the resolved in-repository path (matching the walk's identity) without
     /// overwriting an earlier digest; None where Python's read raises.
     pub fn read_text(&self, path: &Path) -> Option<String> {
+        self.read_config(path).1
+    }
+
+    /// `read_text`, with what the read came to.
+    pub fn read_config(&self, path: &Path) -> (Read, Option<String>) {
         let canonical = fs::canonicalize(path).ok();
         let cache_key = canonical.as_deref().unwrap_or(path);
         if let Some(found) = self
@@ -117,21 +148,32 @@ impl Files {
         {
             return found.clone();
         }
-        let bytes = self.read_recorded(path, canonical.as_deref());
+        let (read, bytes) = self.read_recorded(path, canonical.as_deref());
         let text = bytes.and_then(|raw| super::jsonc::read_text(&raw));
         let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
-        texts.entry(cache_key.to_path_buf()).or_insert(text).clone()
+        texts
+            .entry(cache_key.to_path_buf())
+            .or_insert((read, text))
+            .clone()
     }
 
     /// The bytes of the file at `path`, recorded as `read_text` records what
     /// it reads: a config that is a script, not JSON.
     pub fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
         self.read_recorded(path, fs::canonicalize(path).ok().as_deref())
+            .1
     }
 
-    fn read_recorded(&self, path: &Path, canonical: Option<&Path>) -> Option<Vec<u8>> {
-        let bytes = fs::read(path).ok();
-        let digest = bytes.as_deref().map(md5_bytes);
+    fn read_recorded(&self, path: &Path, canonical: Option<&Path>) -> (Read, Option<Vec<u8>>) {
+        let (read, bytes) = match fs::read(path) {
+            Ok(bytes) => (Read::Held(md5_bytes(&bytes)), Some(bytes)),
+            Err(error) if is_absent(&error) => (Read::Absent, None),
+            Err(_) => (Read::Unreadable, None),
+        };
+        let digest = match &read {
+            Read::Held(digest) => Some(digest.clone()),
+            _ => None,
+        };
         let record_key = canonical
             .and_then(|resolved| from_root(resolved, &self.real_root))
             .filter(|key| key != ".")
@@ -143,7 +185,7 @@ impl Files {
                 .entry(key)
                 .or_insert(digest);
         }
-        bytes
+        (read, bytes)
     }
 
     /// Each manifest and config read, by its resolved in-repository path

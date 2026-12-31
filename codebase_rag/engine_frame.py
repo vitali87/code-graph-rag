@@ -55,11 +55,17 @@ from .embedded_graph.extension import rust_extension
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .types_defs import (
     DescribedNode,
+    EngineFlowScan,
     GoCallRow,
-    GoFlowScan,
     GoLinkNode,
     GoLinkRelationship,
+    JsTsAccessorCaller,
+    JsTsCallsQuery,
+    JsTsCompilerCalls,
+    JsTsCompilerLinks,
+    JsTsNameQuery,
     NodeIdentifier,
+    PropertyDict,
     PropertyValue,
     TreeRules,
 )
@@ -441,8 +447,8 @@ type RawJsTsClass = tuple[str, str, bool, list[RawJsTsParent], list[RawJsTsParen
 # A module's import tables: the map, each binding's site `(local, site,
 # alias, imported)`, the bare and package imports, the locals destructured
 # from a module's object, the imports that bind no local name `(target, site,
-# alias, imported)`, the unresolved specifiers and the missing patterns'
-# edges.
+# alias, imported)`, the unresolved specifiers, the missing patterns' edges
+# and each `import(...)` by the byte it starts at, with the module it loads.
 type RawJsTsImports = tuple[
     list[tuple[str, str]],
     list[tuple[str, RawSite, str | None, str | None]],
@@ -452,6 +458,7 @@ type RawJsTsImports = tuple[
     list[tuple[str, RawSite, str | None, str | None]],
     list[str],
     list[str],
+    list[tuple[int, str | None]],
 ]
 type RawJsTsFile = tuple[
     str,
@@ -463,8 +470,9 @@ type RawJsTsFile = tuple[
 ]
 # `Engine.js_ts_index`: each JS/TS file the fold registered `(module, file
 # as js_ts_read gives it, [(extends, implements)], [(name, binding, kind)],
-# [Symbol constant], folded overload starts or None, read again)`; each
-# registration `(qn, natural, label, name, line, column, entry's label)`,
+# [Symbol constant], folded overload starts or None, read again, its
+# prototype links' [(constructor, base, place among the parents or None,
+# site)], how many definitions it registered, its language)`; each registration `(qn, natural, label, name, line, column, entry's label)`,
 # the label None for a name another language holds; a name another language
 # holds under a JS/TS module's `(name, natural, line, column, origin,
 # label)`; another language's definition a base may name
@@ -477,6 +485,9 @@ type RawJsTsFolded = tuple[
     list[str],
     list[int] | None,
     bool,
+    list[tuple[str, str, int | None, RawSite]],
+    int,
+    str,
 ]
 type RawJsTsDefinition = tuple[str, str, str, str, int, int, str | None]
 type RawJsTsHeldName = tuple[str, str, int, int, str | None, str | None]
@@ -516,6 +527,78 @@ type RawJsTsIndex = tuple[
     list[str],
     list[RawJsTsDefinitionRows] | None,
     list[tuple[str, str | None]],
+]
+# The same with the handle a run's calls are asked with (`calls`).
+type RawJsTsLinkedIndex = tuple[*RawJsTsIndex, JsTsLinkedHandle]
+# Where a JS/TS function or method starts and what is registered there:
+# `(line, column, label, qualified name, class or None, named)`.
+type RawJsTsLocation = tuple[int, int, str, str, str | None, bool]
+# `Engine.js_ts_read_ahead`: a file read before pass 2, `(path, md5 of the
+# bytes read, module, [(natural name, qualified name, name, label, typed,
+# line, column)], locations, names an invalid byte cut short)`.
+type RawJsTsSlot = tuple[str, str, str, str, bool, int, int]
+type RawJsTsSlots = tuple[
+    str, str, str, list[RawJsTsSlot], list[RawJsTsLocation], list[str]
+]
+# `JsTsLinked.js_ts_tables`: each module's locations, each mark's
+# definitions, the object literals' members `(member, binding, key)`, the
+# definitions their modules do not export, each two names of one function,
+# and each function's invoked parameters.
+type RawJsTsTables = tuple[
+    list[tuple[str, list[RawJsTsLocation]]],
+    list[tuple[str, list[str]]],
+    list[tuple[str, str, str]],
+    list[str],
+    list[tuple[str, str]],
+    list[tuple[str, list[tuple[str, int]]]],
+]
+# `Engine.js_ts_local_types`: a caller of a JS/TS file by its node's start
+# byte, end byte and kind; and its variables' types, with where they hold
+# another, `(start byte, end byte, variable, type)`.
+type RawJsTsCaller = tuple[int, int, str]
+type RawJsTsLocalTypes = tuple[dict[str, str], list[tuple[int, int, str, str]]]
+# `Engine.js_ts_accessor_uses`: an access that runs an accessor, `(start byte,
+# end byte, label, qualified name, is one of several)`.
+type RawJsTsAccessorUse = tuple[int, int, str, str, bool]
+# `Engine.js_ts_resolved_names`: what a call's name resolves to,
+# `JsTsResolvedName`'s fields.
+type RawJsTsResolvedName = tuple[
+    tuple[str, str] | None, str, tuple[str, int] | None, str | None
+]
+# `Engine.js_ts_callees`: what a call calls, `JsTsCallee`'s fields.
+type RawJsTsCallee = tuple[
+    str | None, tuple[str, str] | None, str, tuple[str, int] | None, str | None
+]
+# `Engine.js_ts_call_edges`: what a call writes, `JsTsCallEdges`' fields, an
+# edge as `JsTsCallEdge`'s.
+type RawJsTsCallEdges = tuple[list[tuple[str, str, str, PropertyDict]], list[str]]
+# One JS/TS caller as the I/O group's walks read it, as
+# `Engine.js_ts_file_edges` hands it back: `JsTsCaller`'s fields, its callees
+# as `((start byte, end byte), (label, qn) or None)`.
+type RawJsTsIoCaller = tuple[
+    str, int, int, str, str, list[tuple[tuple[int, int], tuple[str, str] | None]]
+]
+# `Engine.js_ts_file_edges`: what each file writes, `JsTsFileEdges`' fields,
+# its callers raw; and with that of each file, the rows that take all of them.
+type RawJsTsFileEdges = tuple[
+    list[GoCallRow], list[str], list[RawJsTsIoCaller], str | None
+]
+type RawJsTsRunEdges = tuple[list[RawJsTsFileEdges], list[GoCallRow], JsTsFlowsHandle]
+# A config's rules, as `types_defs.TsconfigRules` holds them.
+type RawJsTsConfigRules = tuple[
+    str, str, list[tuple[str, str, bool]], bool, str | None, list[str]
+]
+# What `Engine.js_ts_configs` answers: each config's rules, the digest of each
+# file the `extends` chains name and of each config read, the configs there but
+# unreadable, whether part of a chain is unknown, and the warnings, `(which,
+# path, digest)`.
+type RawJsTsConfigs = tuple[
+    list[RawJsTsConfigRules],
+    dict[str, str],
+    dict[str, str],
+    list[str],
+    bool,
+    list[tuple[str, Path, str]],
 ]
 # `Engine.js_ts_resolve`: each request's `(module or external name, is a
 # package, names no file, names a folder holding only an index)`, the
@@ -567,6 +650,27 @@ class GoIndexHandle(Protocol):
     def go_records(self) -> RawGoRecords: ...
 
 
+class JsTsFlowsHandle(Protocol):
+    """What the walks of a project's JS/TS files read of the functions one
+    hands to another, held for the next run's `Engine.js_ts_file_edges`."""
+
+
+class JsTsLinkedHandle(Protocol):
+    """What the JS/TS fold leaves for the run's call pass, held for
+    `Engine.js_ts_local_types`: the project index as stage 6 left it and the
+    import processor's tables."""
+
+    def missing_modules(self) -> set[str]: ...
+
+    def js_ts_tables(self) -> RawJsTsTables: ...
+
+
+class JsTsReadHandle(Protocol):
+    """A run's JS/TS files `Engine.js_ts_read_ahead` read before pass 2, with
+    the bytes the run read itself, held for `Engine.js_ts_index` to fold at
+    stage 6."""
+
+
 class GoReadHandle(Protocol):
     """A run's Go files `Engine.go_read` read before pass 2, held for
     `Engine.go_index` to fold at stage 6. Meanwhile it hands back what pass
@@ -579,6 +683,9 @@ class GoReadHandle(Protocol):
     def go_definitions(
         self, paths: Sequence[str]
     ) -> list[list[RawGoSlotDefinition] | None]: ...
+
+    # The names of each file that an invalid byte cut short (issue #1810).
+    def go_cut_names(self, paths: Sequence[str]) -> list[list[str]]: ...
 
     # The md5 of the bytes the read read of each file, None for one it could
     # not read or does not hold.
@@ -698,11 +805,11 @@ class Engine(Protocol):
         case_table: Sequence[tuple[str, str]] | None = None,
     ) -> list[str]: ...
 
-    # The Go engine's skeleton (docs/reports/PHASE3_GO.md, section 10, step
-    # 3), which nothing a user runs calls yet: each file parsed and
-    # described, `GoBuilds(root).constraint`, whether each group of files
-    # builds together (True), apart (False) or neither (None), and
-    # `read_package_clause`, each in its input's order.
+    # What Python asks of single Go files (go_sources.py; docs/reports/
+    # PHASE3_GO.md, section 10, step 3), each in its input's order: each file
+    # parsed and described, the build constraint it is under, whether each
+    # group of files builds together (True), apart (False) or neither
+    # (None), and its package clause.
     def go_parse(self, paths: Sequence[Path]) -> list[list[DescribedNode] | None]: ...
 
     def go_build_constraints(
@@ -716,14 +823,20 @@ class Engine(Protocol):
     def go_package_clauses(self, paths: Sequence[Path]) -> list[str | None]: ...
 
     # What the callable-flow closure of a sync reads of each Go file's bytes
-    # (go_engine.py), which only a run with Go on the engine asks for.
-    def go_flow_scans(self, sources: Sequence[bytes]) -> list[GoFlowScan | None]: ...
+    # (go_engine.py), and of each JS/TS file's, given as its path, its
+    # language and its bytes (js_ts_engine.py).
+    def go_flow_scans(
+        self, sources: Sequence[bytes]
+    ) -> list[EngineFlowScan | None]: ...
 
-    # Go's definitions (phase 3, step 4; go_engine.py), which only a run
-    # under the preview asks for: the project index of a run's files with
-    # Go's part filled, read on the pool and folded in walk order, the Go
-    # files it could not read, and the handle that holds it for the
-    # interface link. With the tree walks' `rules`, each Go file is also
+    def js_ts_flow_scans(
+        self, sources: Sequence[tuple[str, str, bytes]]
+    ) -> list[EngineFlowScan | None]: ...
+
+    # Go's definitions (phase 3, step 4; go_engine.py): the project index of
+    # a run's files with Go's part filled, read on the pool and folded in
+    # walk order, the Go files it could not read, and the handle that holds
+    # it for the interface link. With the tree walks' `rules`, each Go file is also
     # read for its node rows, which the handle hands back; the graph's names
     # those rows carry, by their names in `constants`, and the keywords that
     # are never a modifier are `GO_DEFINITION_NAMES`, and those the
@@ -789,6 +902,27 @@ class Engine(Protocol):
         project_name: str | None = None,
     ) -> list[RawJsTsFile | None]: ...
 
+    # The same files read before pass 2 (step 4d), from the bytes the run read
+    # itself (`sources`, by their path from the root) and else from the disk,
+    # held for the fold, and what each file of `rows_paths` registers.
+    def js_ts_read_ahead(
+        self,  # NOSONAR
+        root: Path,
+        project_name: str,
+        naming: ModuleNaming,
+        claims: Sequence[ModuleClaim],
+        dot_suffix: bool,
+        exclude: Iterable[str] | None,
+        unignore: Iterable[str] | None,
+        rules: TreeRules,
+        sources: Mapping[str, bytes],
+        rows_paths: Sequence[str],
+        parameters: bool = False,
+        fields: bool = False,
+        variants: bool = False,
+        constant_limit: int | None = None,
+    ) -> tuple[JsTsReadHandle, list[RawJsTsSlots]]: ...
+
     # The fold (js_ts_engine.py): every file of a run `(walk index, path,
     # language)` named as `module_plan` names it, each JS/TS one read, its
     # specifiers resolved by the engine's module resolution, registered in
@@ -796,9 +930,12 @@ class Engine(Protocol):
     # and the project index hand-off's JS/TS sections; with `rows_paths`,
     # those files' definition rows, their Modules contained by the
     # structure map `elements`, their members those of the capture groups
-    # `parameters`, `fields` and `variants` name, and what their pass 2
-    # queues for after stage 6; without `index`, stage 6 names no deferred
-    # base, and no parents or index text come back.
+    # `parameters`, `fields` and `variants` name, with `constant_limit` each
+    # module's constants, and what their pass 2 queues for after stage 6;
+    # with `index`, the simple names, the parents and the index text come back
+    # too, which no run reads; with `calls`, the handle
+    # the run's calls are asked with comes last; with `read`, the files
+    # `js_ts_read_ahead` read, folded as it read them.
     # Protocol stub mirroring Engine::js_ts_index in rust/cgr_graph_rs (python:S107 accepted).
     def js_ts_index(
         self,  # NOSONAR
@@ -818,8 +955,80 @@ class Engine(Protocol):
         parameters: bool = False,
         fields: bool = False,
         variants: bool = False,
-        index: bool = True,
-    ) -> RawJsTsIndex: ...
+        index: bool = False,
+        calls: bool = False,
+        compiler: JsTsCompilerLinks | None = None,
+        constant_limit: int | None = None,
+        read: JsTsReadHandle | None = None,
+    ) -> RawJsTsIndex | RawJsTsLinkedIndex: ...
+
+    # The types of the variables of JS/TS callers (phase 4, step 7), each
+    # module's in the order asked, None for a caller its file does not hold;
+    # `expression_types` is the TypeScript compiler's class of each
+    # expression by `(path from the root, line, byte column)`.
+    def js_ts_local_types(
+        self,
+        linked: JsTsLinkedHandle,
+        expression_types: Mapping[tuple[str, int, int], str],
+        callers: Sequence[tuple[str, Sequence[RawJsTsCaller]]],
+    ) -> list[list[RawJsTsLocalTypes | None]]: ...
+
+    # The getters and setters JS/TS callers run, each module's callers in the
+    # order asked (`JsTsAccessorCaller`), None as above.
+    def js_ts_accessor_uses(
+        self,
+        linked: JsTsLinkedHandle,
+        expression_types: Mapping[tuple[str, int, int], str],
+        callers: Sequence[tuple[str, Sequence[JsTsAccessorCaller]]],
+    ) -> list[list[list[RawJsTsAccessorUse] | None]]: ...
+
+    # What the names of JS/TS calls resolve to, each module's in the order
+    # asked, which is the order its calls are resolved in (`JsTsNameQuery`);
+    # None as above, or for a name whose lookup gave up.
+    def js_ts_resolved_names(
+        self,
+        linked: JsTsLinkedHandle,
+        expression_types: Mapping[tuple[str, int, int], str],
+        asked: Sequence[tuple[str, Sequence[JsTsNameQuery]]],
+    ) -> list[list[RawJsTsResolvedName | None]]: ...
+
+    # What JS/TS callers call, each module's callers in the order asked, which
+    # is the order their calls are resolved in (`JsTsCallsQuery`), and each
+    # call in its caller's: None as above.
+    def js_ts_callees(
+        self,
+        linked: JsTsLinkedHandle,
+        expression_types: Mapping[tuple[str, int, int], str],
+        asked: Sequence[tuple[str, Sequence[JsTsCallsQuery]]],
+    ) -> list[list[list[RawJsTsCallee | None] | None]]: ...
+
+    # The edges the calls of JS/TS callers write, asked for and answered as
+    # above.
+    def js_ts_call_edges(
+        self,
+        linked: JsTsLinkedHandle,
+        compiler: JsTsCompilerCalls,
+        asked: Sequence[tuple[str, Sequence[JsTsCallsQuery]]],
+    ) -> list[list[list[RawJsTsCallEdges | None] | None]]: ...
+
+    # What JS/TS files write of their calls and of what they refer to, by
+    # their modules, in the order asked, and the rows that take all of them.
+    # `strings` is what `go_calls` takes; `before` what the last call left of
+    # the files `modules` leaves out. With `io`, each file lists its callers
+    # for the I/O group's walks.
+    def js_ts_file_edges(
+        self,
+        linked: JsTsLinkedHandle,
+        compiler: JsTsCompilerCalls,
+        modules: Sequence[str],
+        strings: tuple[
+            Sequence[tuple[str, int]],
+            Sequence[tuple[str, Sequence[tuple[str, bool]]]],
+        ]
+        | None,
+        before: JsTsFlowsHandle | None,
+        io: bool,
+    ) -> RawJsTsRunEdges: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
     # specifier, require)` resolved against the manifests and tsconfigs
@@ -830,6 +1039,15 @@ class Engine(Protocol):
         project_name: str,
         requests: Sequence[tuple[str, str, bool]],
     ) -> RawJsTsResolution: ...
+
+    # The tsconfig, jsconfig and Vite configs under `root`
+    # (parsers/js_configs.py), and every config TypeScript reads for some,
+    # following `budget` `extends` entries at most.
+    def js_ts_configs(self, root: Path, budget: int) -> RawJsTsConfigs: ...
+
+    def js_ts_config_inputs(
+        self, root: Path, budget: int, configs: Sequence[Path]
+    ) -> list[Path]: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,
@@ -862,6 +1080,13 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
+        # The declared dispatchers and what each simple name finds
+        # (`go_engine.StringCallNames`).
+        strings: tuple[
+            Sequence[tuple[str, int]],
+            Sequence[tuple[str, Sequence[tuple[str, bool]]]],
+        ]
+        | None = None,
     ) -> tuple[list[RawGoFileCalls], Sequence[GoCallRow], list[str], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
@@ -875,11 +1100,11 @@ class Engine(Protocol):
         walked: Sequence[str],
     ) -> list[str]: ...
 
-    # The Go type checker's driver (phase 3, step 5; go_type_checker.py),
-    # which nothing a user runs calls yet: `run_go_frontend` once `go` is
-    # found, and `_parse_payload` on one run's raw output, each with the
-    # events Python logs. `GO_TYPES_LIMITS` holds the bounds `limits`
-    # overrides, `GO_TYPES_EVENTS` every template an event names.
+    # The Go type checker's driver (phase 3, step 5; go_type_checker.py):
+    # the facts of a repository once `go` is found, and those of one run's
+    # raw output, each with the events Python logs. `GO_TYPES_LIMITS` holds
+    # the bounds `limits` overrides, `GO_TYPES_EVENTS` every template an
+    # event names.
     GO_TYPES_LIMITS: dict[str, float | int]
     GO_TYPES_EVENTS: list[str]
 

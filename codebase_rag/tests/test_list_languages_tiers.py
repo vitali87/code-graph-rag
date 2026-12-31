@@ -16,6 +16,7 @@ from codebase_rag.language_spec import LANGUAGE_SPECS, LanguageSpec
 from codebase_rag.parser_loader import _get_language_library, grammar_installed
 from codebase_rag.parsers.ast_grep_tier import load_pattern_configs
 from codebase_rag.parsers.document_tier import DOCUMENT_EXTENSIONS
+from codebase_rag.parsers.legacy import fortran
 from codebase_rag.tools.language import list_languages
 
 _TOP_EDGES = ("┏", "┌")
@@ -365,6 +366,9 @@ def test_grammar_installed_and_submodule_non_execution_safety(
     with (
         patch.dict(sys.modules),
         patch("codebase_rag.parser_loader._import_pip_grammar", return_value=None),
+        # The first answer is kept for the whole process. Asked through the
+        # patched loader, it would switch Fortran off for the tests after this.
+        patch.object(fortran, "language", return_value=None),
     ):
         sys.modules.pop("tree_sitter_rust", None)
         rows = _by_name(_table(_invoke().output, _LANGUAGE_HEADERS), "Language")

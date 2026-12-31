@@ -151,16 +151,13 @@ def load_string_call_specs(repo_root: Path) -> tuple[StringCallSpec, ...]:
     return tuple(specs)
 
 
-def _string_literal_value(node: Node) -> str | None:
+def _string_literal_value(written: str) -> str | None:
     """The text of a string literal, or None when the argument is not one.
 
     A non-literal argument (a variable, a template with substitutions) names a
     target only at runtime; guessing there would invent edges.
     """
-    text_bytes = node.text
-    if not text_bytes:
-        return None
-    text = text_bytes.decode("utf-8", "replace").strip()
+    text = written.strip()
     if len(text) < 2 or text[0] not in _QUOTES or text[-1] != text[0]:
         return None
     value = text[1:-1].strip()
@@ -178,6 +175,20 @@ def _string_literal_value(node: Node) -> str | None:
             # nothing knowable.
             return None
     return value
+
+
+def literal_target(written: str) -> str | None:
+    """The routine an argument written `written` names, or None for one that
+    is no string literal, or names nothing. The Rust engine reads it alike
+    (`engine/string_calls.rs`)."""
+    value = _string_literal_value(written)
+    if not value:
+        return None
+    # The SAME normalizer as the definition side: PostgreSQL folds an
+    # unquoted identifier to lowercase, so callSp('MyFunc') must look up
+    # myfunc — quoting inside the string ('"MyFunc"') preserves case,
+    # exactly as it would in SQL.
+    return normalize_sql_reference(_unwrap_jdbc_call(value)) or None
 
 
 def string_call_target(
@@ -207,14 +218,8 @@ def string_call_target(
         args = _call_argument_nodes(call_node)
         if args is None or spec.arg_index >= len(args):
             return None
-        value = _string_literal_value(args[spec.arg_index])
-        if not value:
-            return None
-        # The SAME normalizer as the definition side: PostgreSQL folds an
-        # unquoted identifier to lowercase, so callSp('MyFunc') must look up
-        # myfunc — quoting inside the string ('"MyFunc"') preserves case,
-        # exactly as it would in SQL.
-        return normalize_sql_reference(_unwrap_jdbc_call(value)) or None
+        text = args[spec.arg_index].text
+        return None if text is None else literal_target(text.decode("utf-8", "replace"))
     return None
 
 

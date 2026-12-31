@@ -1,6 +1,6 @@
 """The Go (go/packages) `LanguageFrontend` adapter (issue #1179). A thin
-projection of the `run_go_frontend` fact bundle onto the generic `SemanticFacts`
-contract -- zero behaviour change; the gotypes tool contract is untouched."""
+projection of the facts the Rust engine's driver of the type checker gives
+(go_type_checker.py) onto the generic `SemanticFacts` contract."""
 
 from __future__ import annotations
 
@@ -10,12 +10,7 @@ from pathlib import Path
 from ...constants.languages import SupportedLanguage
 from ...go_type_checker import engine_go_facts
 from ...utils.path_utils import frontend_ignored_dirs
-from ..go_frontend import (
-    GoSemanticFacts,
-    find_go_module,
-    go_frontend_available,
-    run_go_frontend,
-)
+from ..go_frontend import GoSemanticFacts, find_go_module, go_frontend_available
 from .protocol import ImplementsPair, ResolvedCallSite, SemanticFacts
 from .registry import register_frontend
 
@@ -62,18 +57,6 @@ class GoFrontend:
         # The frontend loads the whole project in one run: a narrowed file
         # list cannot bind calls whose targets live in the files it omits.
         del files
-        return _adapt_go_semantic_facts(
-            run_go_frontend(
-                repo_path, ignored_dirs=frontend_ignored_dirs(rescued_files)
-            )
-        )
-
-    def run_on_engine(
-        self, repo_path: Path, rescued_files: frozenset[str] = frozenset()
-    ) -> SemanticFacts:
-        """`run` with the Rust engine's driver of the type checker
-        (`go_type_checker.py`), which a run that puts Go on Rust reads its
-        facts from (docs/reports/PHASE3_GO.md, section 2)."""
         return _adapt_go_semantic_facts(
             engine_go_facts(repo_path, frontend_ignored_dirs(rescued_files))
         )

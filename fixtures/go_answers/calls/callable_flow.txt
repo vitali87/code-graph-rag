@@ -1,0 +1,40 @@
+# cgr handoff index.txt 3
+definition	demo.f.f.Main	{"label":"Function"}
+definition	demo.f.f.greet	{"label":"Function"}
+definition	demo.f.f.pass	{"label":"Function"}
+definition	demo.f.f.run	{"label":"Function"}
+definition	demo.f.f.wrap	{"label":"Function"}
+go_package	demo.f.f	{"clause":"f"}
+module	demo.f.f	{"language":"go","path":"f/f.go"}
+simple_name	Main	["demo.f.f.Main"]
+simple_name	greet	["demo.f.f.greet"]
+simple_name	pass	["demo.f.f.pass"]
+simple_name	run	["demo.f.f.run"]
+simple_name	wrap	["demo.f.f.wrap"]
+E	CALLS	Function	"demo.f.f.Main"	Function	"demo.f.f.pass"	{"arg_count":1,"col":1,"end_col":12,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact"}
+E	CALLS	Function	"demo.f.f.Main"	Function	"demo.f.f.run"	{"arg_count":1,"col":1,"end_col":11,"end_line":17,"kwarg_names":[],"line":17,"resolution":"exact"}
+E	CALLS	Function	"demo.f.f.Main"	Function	"demo.f.f.run"	{"resolution":"exact"}
+E	CALLS	Function	"demo.f.f.Main"	Function	"demo.f.f.wrap"	{"arg_count":0,"col":6,"end_col":12,"end_line":19,"kwarg_names":[],"line":19,"resolution":"exact"}
+E	CALLS	Function	"demo.f.f.pass"	Function	"demo.f.f.run"	{"arg_count":1,"col":1,"end_col":8,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CALLS	Function	"demo.f.f.run"	Function	"demo.f.f.greet"	{"col":1,"end_col":5,"end_line":6,"line":6,"resolution":"exact","via_param":"fn"}
+E	CALLS	Function	"demo.f.f.run"	Function	"demo.f.f.greet"	{"col":13,"end_col":17,"end_line":7,"line":7,"resolution":"exact","via_param":"fn"}
+E	CONTAINS_MODULE	Folder	"<root>/f"	Module	"demo.f.f"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.Main"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.greet"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.pass"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.run"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.wrap"	{}
+E	HAS_PARAMETER	Function	"demo.f.f.pass"	Parameter	"demo.f.f.pass.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.f.f.run"	Parameter	"demo.f.f.run.0"	{"index":0}
+E	REFERENCES	Function	"demo.f.f.Main"	Function	"demo.f.f.greet"	{"col":3,"end_col":8,"end_line":20,"line":20,"resolution":"exact"}
+E	REFERENCES	Function	"demo.f.f.Main"	Function	"demo.f.f.greet"	{"col":5,"end_col":10,"end_line":17,"line":17,"resolution":"exact"}
+E	REFERENCES	Function	"demo.f.f.Main"	Function	"demo.f.f.greet"	{"col":6,"end_col":11,"end_line":18,"line":18,"resolution":"exact"}
+E	REFERENCES	Function	"demo.f.f.wrap"	Function	"demo.f.f.run"	{"col":34,"end_col":37,"end_line":14,"line":14,"resolution":"exact"}
+N	Function	"demo.f.f.Main"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:7c4d6cdab6217f2755e535446fb03f8b7e247f0a26b553bc0c228861a18a82a0","ast_branch_fingerprints":["07dc652cdf459317","da8b89508d4e2fe5","ee7c6e17231ec498"],"ast_fingerprint":"60417a3524b6e724","ast_fingerprint_nodes":25,"decorators":[],"end_line":21,"is_exported":true,"modifiers":["func"],"name":"Main","name_start_col":5,"name_start_line":16,"param_types":[],"path":"f/f.go","positional_params":[],"start_col":0,"start_line":16}
+N	Function	"demo.f.f.greet"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:30a81cf7781ea804a1ecfdae590969a5243c727d3f12da9e243189754dacac83","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":false,"modifiers":["func"],"name":"greet","name_start_col":5,"name_start_line":3,"param_types":[],"path":"f/f.go","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.f.f.pass"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:e55ae8a914e08729ef12fbe69951225c09420eb5f491b740e1f81d06b2467dc8","ast_branch_fingerprints":["839af091392653ff","da8b89508d4e2fe5"],"ast_fingerprint":"6a2d94812d1bf7ed","ast_fingerprint_nodes":7,"decorators":[],"end_line":12,"is_exported":false,"modifiers":["func"],"name":"pass","name_start_col":5,"name_start_line":10,"param_types":["func()"],"path":"f/f.go","positional_params":["fn"],"start_col":0,"start_line":10}
+N	Function	"demo.f.f.run"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:0462e88d780e46771e8bedc009a53f2dbf9185a63ca3108270fda4d34af415b0","ast_branch_fingerprints":["a12197599bbc0134","d4e5e2d54dfa552e"],"ast_fingerprint":"983e822fdcfbf8e8","ast_fingerprint_nodes":11,"decorators":[],"end_line":8,"is_exported":false,"modifiers":["func"],"name":"run","name_start_col":5,"name_start_line":5,"param_types":["func()"],"path":"f/f.go","positional_params":["fn"],"start_col":0,"start_line":5}
+N	Function	"demo.f.f.wrap"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:dcc7231971abe4f8758b39345a68df6fb23bc9dbb5f40859b4530a93e6b83476","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"decorators":[],"end_line":14,"is_exported":false,"modifiers":["func"],"name":"wrap","name_start_col":5,"name_start_line":14,"param_types":[],"path":"f/f.go","positional_params":[],"return_type":"func(func())","start_col":0,"start_line":14}
+N	Module	"demo.f.f"	{"absolute_path":"<root>/f/f.go","flow_covered":true,"go_package":"f","name":"f.go","path":"f/f.go","unresolved_references":["fn","w"]}
+N	Parameter	"demo.f.f.pass.0"	{"absolute_path":"<root>/f/f.go","has_default":false,"index":0,"is_variadic":false,"name":"fn","path":"f/f.go","start_col":10,"start_line":10,"type_name":"func()"}
+N	Parameter	"demo.f.f.run.0"	{"absolute_path":"<root>/f/f.go","has_default":false,"index":0,"is_variadic":false,"name":"fn","path":"f/f.go","start_col":9,"start_line":5,"type_name":"func()"}

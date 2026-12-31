@@ -1374,32 +1374,29 @@ export function run() {
 def test_go_shadowed_initializer_chain_has_constant_stack_depth(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    _write(
+    # Each block's `x` is typed by the `x` around it, 401 blocks deep, so a
+    # recursion over the initializers would run out of stack.
+    depth = 401
+    edges = _index(
         temp_repo,
         {
-            "a.go": """package main
+            "go.mod": "module example.com/shadow\n\ngo 1.22\n",
+            "types.go": """package main
 type A struct{}
 type B struct{}
 func (A) Next() B { return B{} }
 func (B) Next() A { return A{} }
-"""
+""",
+            "run.go": "package main\nfunc Run() { x := A{}\n"
+            + "{ x := x.Next()\n" * depth
+            + "}\n" * (depth + 1),
         },
+        mock_ingestor,
     )
-    updater = create_and_run_updater(temp_repo, mock_ingestor)
-    depth = 401
-    source = (
-        "package main\nfunc Run() { x := A{}\n"
-        + "{ x := x.Next()\n" * depth
-        + "}\n" * (depth + 1)
-    )
-    parsers, _ = load_parsers()
-    tree = parsers[cs.SupportedLanguage.GO].parse(source.encode())
-    function = tree.root_node.named_children[-1]
-    spans = updater.factory.type_inference.collect_go_span_bindings(
-        function, f"{updater.project_name}.a", {}
-    )
-    assert len(spans) == depth + 1
-    assert [span[-1].rsplit(".", 1)[-1] for span in sorted(spans)] == ["A", "B"] * 201
+    assert edges == {
+        line: _exact("B.Next" if line % 2 == 0 else "A.Next")
+        for line in range(3, depth + 3)
+    }
 
 
 def test_loop_initializers_do_not_recurse_through_caller_names(

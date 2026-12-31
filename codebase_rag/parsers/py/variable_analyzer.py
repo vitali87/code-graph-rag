@@ -1238,35 +1238,48 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 continue
             if right_node is None:
                 continue
-            # Read without its body's type map (a whole module's self-assignments,
-            # or `__init__`'s for another method), so the assignment goes along:
-            # `self.client = pkg.Client()` under a parameter `pkg` is not the
-            # imported package's class.
-            assigned_type = self._infer_type_from_expression(
-                right_node, module_qn, assignment
+            assigned_type = self._assigned_attribute_type(
+                attr_name, right_node, assignment, local_var_types, module_qn, rebound
             )
-            if not assigned_type and right_node.type == cs.TS_PY_IDENTIFIER:
-                # self.x = param: a bare identifier carries the type of the matching
-                # (already-seeded) parameter or local, so flow it onto the attribute.
-                ident = safe_decode_text(right_node)
-                assigned_type = local_var_types.get(ident) if ident else None
-            if not assigned_type and (rebound is None or attr_name not in rebound):
-                # `self.cache = {}`: the builtin, so `self.cache.get(k)` is
-                # `dict.get` (issue #2859). An annotated assignment never gets
-                # here: its annotation decided the type above. As for a local, a
-                # literal types the attribute only when every assignment to it
-                # is one: the map is flat, so `self.cache = Bag()`, a call, then
-                # `self.cache = {}` must not let the literal decide that call
-                # (Greptile, PR #2912).
-                assigned_type = self._literal_type(right_node, module_qn)
-            if not assigned_type:
-                continue
-            local_var_types[attr_name] = assigned_type
-            logger.debug(
-                "Inferred instance variable: {attr} -> {type}",
-                attr=attr_name,
-                type=assigned_type,
-            )
+            if assigned_type:
+                local_var_types[attr_name] = assigned_type
+                logger.debug(
+                    "Inferred instance variable: {attr} -> {type}",
+                    attr=attr_name,
+                    type=assigned_type,
+                )
+
+    def _assigned_attribute_type(
+        self,
+        attr_name: str,
+        value: ASTNode,
+        assignment: ASTNode,
+        local_var_types: dict[str, str],
+        module_qn: str,
+        rebound: set[str] | None,
+    ) -> str | None:
+        """The type `value` gives the attribute `assignment` writes it to,
+        without an annotation; `rebound` as in `_process_self_assignment`."""
+        # Read without its body's type map (a whole module's self-assignments,
+        # or `__init__`'s for another method), so the assignment goes along:
+        # `self.client = pkg.Client()` under a parameter `pkg` is not the
+        # imported package's class.
+        assigned_type = self._infer_type_from_expression(value, module_qn, assignment)
+        if not assigned_type and value.type == cs.TS_PY_IDENTIFIER:
+            # self.x = param: a bare identifier carries the type of the matching
+            # (already-seeded) parameter or local, so flow it onto the attribute.
+            ident = safe_decode_text(value)
+            assigned_type = local_var_types.get(ident) if ident else None
+        if not assigned_type and (rebound is None or attr_name not in rebound):
+            # `self.cache = {}`: the builtin, so `self.cache.get(k)` is
+            # `dict.get` (issue #2859). An annotated assignment never gets
+            # here: its annotation decided the type already. As for a local, a
+            # literal types the attribute only when every assignment to it
+            # is one: the map is flat, so `self.cache = Bag()`, a call, then
+            # `self.cache = {}` must not let the literal decide that call
+            # (Greptile, PR #2912).
+            assigned_type = self._literal_type(value, module_qn)
+        return assigned_type
 
     def _annotated_attribute_type(
         self, annotation_node: ASTNode, module_qn: str

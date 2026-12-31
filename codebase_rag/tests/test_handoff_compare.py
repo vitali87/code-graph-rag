@@ -1,10 +1,8 @@
-"""`scripts/handoff.py compare`: engine comparison, Go type-checker enforcement, and CLI."""
+"""`scripts/handoff.py compare`: engine comparison and CLI."""
 
 from __future__ import annotations
 
-import json
 import subprocess
-import sys
 from pathlib import Path
 from typing import NamedTuple
 
@@ -12,7 +10,6 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.canonical_graph import read_graph, write_graph
-from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.types_defs import ReferenceRepo
 from scripts import handoff, reference_graphs
 from scripts.reference_graphs import load_manifest
@@ -21,26 +18,12 @@ L = cs.SupportedLanguage
 REPO = ReferenceRepo(
     name="demo", language="python", repository="example/demo", commit="0" * 40
 )
-GO_REPO = ReferenceRepo(
-    name="demo-go", language="go", repository="example/demo-go", commit="1" * 40
-)
 FILES = {
     "main.py": "from pkg.util import upper\n\n\ndef helper():\n    return upper('x')\n\n\ndef main():\n    return helper()\n",
     "pkg/__init__.py": "",
     "pkg/util.py": "def upper(text):\n    return text.upper()\n",
 }
-GO_FILES = {
-    "go.mod": "module example.com/demo\n\ngo 1.22\n",
-    "main.go": (
-        "package main\n\ntype Shape interface {\n\tArea() int\n}\n\n"
-        "type Square struct{}\n\nfunc (Square) Area() int {\n\treturn 1\n}\n\n"
-        "func main() {\n\tvar s Shape = Square{}\n\t_ = s.Area()\n}\n"
-    ),
-}
 HELPER = 'definition\tdemo.main.helper\t{"label":"Function"}'
-UNAVAILABLE = (
-    "Go frontend enabled but the go toolchain is unavailable; using tree-sitter"
-)
 SEED = cs.REFERENCE_SEED_ENV
 ENGINE = cs.INDEX_ENGINE_ENV
 FIRST, SECOND = "python", "rust"
@@ -93,7 +76,7 @@ def test_compare_agreement_planted_diffs_and_preview(
     assert [c.env[ENGINE] for c in started] == [FIRST, SECOND]
     for c in started:
         assert SEED not in c.env
-        assert c.env[cs.SETTING_GO_FRONTEND] == cs.GoFrontend.GOTYPES
+        assert c.env[cs.SETTING_GO_FRONTEND] == cs.GoFrontend.TREESITTER
         assert handoff.GRAPH_FLAG in c.command
         assert (
             Path(c.command[c.command.index(handoff.INDEX_COMMAND) + 1])
@@ -177,114 +160,28 @@ def test_compare_agreement_planted_diffs_and_preview(
         assert out[1].endswith("<- first difference")
 
 
-@pytest.mark.usefixtures("fingerprint_inputs_once_per_session")
-def test_compare_go_type_checker_enforcement(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Missing `go` on PATH fails before fetching.
-    uuid = next(r for r in load_manifest() if r["language"] == L.GO)
-    with monkeypatch.context() as mp:
-        mp.setattr(handoff.shutil, "which", lambda _p: None)
-        mp.setattr(
-            handoff,
-            "fetch",
-            lambda *_: (_ for _ in ()).throw(AssertionError("fetched")),
-        )
-        with pytest.raises(SystemExit, match="there is no `go` on PATH"):
-            handoff.compare([uuid], tmp_path / "cache", ("python", "go=rust"))
-
-    # Unit checks for `_type_checked`: missing file, partial module analysis, empty go.mod, and full success.
-    with pytest.raises(SystemExit, match="wrote no gotypes.json"):
-        handoff._type_checked(GO_REPO, "python", tmp_path / "empty")
-
-    for idx, (rec, expected) in enumerate(
-        [
-            (
-                handoff.GoTypesRun(
-                    modules=[".", "tools"],
-                    analysed=["."],
-                    warnings=["Go frontend tool failed for module anchor tools"],
-                ),
-                "did not analyse tools",
-            ),
-            (handoff.GoTypesRun(modules=[], analysed=[], warnings=[]), "no go.mod"),
-        ]
-    ):
-        d = tmp_path / f"rec_{idx}"
-        d.mkdir()
-        (d / handoff.GO_TYPES_FILE).write_text(json.dumps(rec), encoding="utf-8")
-        with pytest.raises(SystemExit, match=expected):
-            handoff._type_checked(GO_REPO, "go=rust", d)
-
-    ok_d = tmp_path / "rec_ok"
-    ok_d.mkdir()
-    (ok_d / handoff.GO_TYPES_FILE).write_text(
-        json.dumps(
-            handoff.GoTypesRun(
-                modules=[".", "tools"], analysed=[".", "tools"], warnings=[]
-            )
-        ),
-        encoding="utf-8",
-    )
-    handoff._type_checked(GO_REPO, "python", ok_d)
-
-    # Child fallback to tree-sitter fails comparison with warning surfaced.
-    _setup_checkout(tmp_path, monkeypatch, GO_REPO, GO_FILES)
-    with monkeypatch.context() as mp:
-        mp.setattr(handoff.shutil, "which", lambda _p: "go")
-        mp.setitem(
-            reference_graphs._CALLER_ENV, "PATH", str(Path(sys.executable).parent)
-        )
-        with pytest.raises(SystemExit) as exited:
-            handoff.compare([GO_REPO], tmp_path / "cache", ("python", "go=rust"))
-        assert UNAVAILABLE in str(exited.value)
-
-    # Real Go toolchain check when available.
-    needs_go_type_checker()
-    written: list[handoff.GoTypesRun] = []
-    orig = handoff.index_run
-
-    def _capture(
-        repo: ReferenceRepo,
-        source: Path,
-        seed: int | None,
-        out: Path,
-        options: handoff.IndexOptions,
-    ) -> None:
-        orig(repo, source, seed, out, options)
-        written.append(
-            json.loads(
-                (out / handoff.GO_TYPES_FILE).read_text(encoding=cs.ENCODING_UTF8)
-            )
-        )
-
-    with monkeypatch.context() as mp:
-        mp.setattr(handoff, "index_run", _capture)
-        assert (
-            handoff.compare([GO_REPO], tmp_path / "cache", ("python", "go=rust")) == 0
-        )
-    assert [(r["modules"], r["analysed"]) for r in written] == [
-        (["."], ["."]),
-        (["."], ["."]),
-    ]
-
-
 def test_compare_parted_languages_and_cli_validation(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # Every selection puts Go on Rust, so no two part on it.
+    family = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
     for first, second, expected in [
-        ("python", "go=rust", {L.GO}),
-        ("go=python", "go=rust", {L.GO}),
-        ("python", "rust", set(L)),
-        ("auto", "python", {L.GO}),
+        ("python", "java=rust", {L.JAVA}),
+        ("java=python", "java=rust", {L.JAVA}),
+        ("python", "rust", set(L) - {L.GO}),
+        ("python", family, set(cs.JS_TS_LANGUAGES)),
+        ("auto", "python", set()),
         ("auto", "go=rust", set()),
-        ("python", "python;go=python", set()),
+        ("go=python", "go=rust", set()),
+        ("python", "python;java=python", set()),
     ]:
         assert handoff.parted_languages(first, second) == expected
 
-    compared = handoff.compared_repos(load_manifest(), "python", "go=rust")
-    assert all(r["language"] == L.GO for r in compared)
-    assert "uuid" in [r["name"] for r in compared]
+    compared = handoff.compared_repos(load_manifest(), "python", "java=rust")
+    assert all(r["language"] == L.JAVA for r in compared)
+    java_repos = [r["name"] for r in load_manifest() if r["language"] == L.JAVA]
+    assert [r["name"] for r in compared] == java_repos
+    assert "javapoet" in java_repos
 
     calls: list[tuple[list[str], tuple[str, str], str | None]] = []
     monkeypatch.setattr(
@@ -294,33 +191,39 @@ def test_compare_parted_languages_and_cli_validation(
             calls.append(([r["name"] for r in repos], engines, preview)) or 0
         ),
     )
-    go_repos = [r["name"] for r in load_manifest() if r["language"] == L.GO]
-    assert handoff.main(["compare", "--engines", "python,go=rust"]) == 0
+    assert handoff.main(["compare", "--engines", "python,java=rust"]) == 0
     assert (
         handoff.main(
-            ["compare", "uuid", "--engines", "go=python,go=rust", "--preview", "go"]
+            [
+                "compare",
+                "javapoet",
+                "--engines",
+                "java=python,java=rust",
+                "--preview",
+                "java",
+            ]
         )
         == 0
     )
     assert calls == [
-        (go_repos, ("python", "go=rust"), None),
-        (["uuid"], ("go=python", "go=rust"), "go"),
+        (java_repos, ("python", "java=rust"), None),
+        (["javapoet"], ("java=python", "java=rust"), "java"),
     ]
 
     for argv, refusal in [
         (["compare"], "--engines"),
         (["compare", "--engines", "python"], "give two CGR_INDEX_ENGINE values"),
         (
-            ["compare", "--engines", "python,go=rust,rust"],
+            ["compare", "--engines", "python,java=rust,rust"],
             "give two CGR_INDEX_ENGINE values",
         ),
         (["compare", "--engines", "python,"], "give two CGR_INDEX_ENGINE values"),
         (
-            ["compare", "--engines", "python,go=fortran"],
+            ["compare", "--engines", "python,java=fortran"],
             "'fortran' is not an engine; use one of auto, python, rust.",
         ),
         (
-            ["compare", "--engines", "python,go=rust", "--preview", "fortran"],
+            ["compare", "--engines", "python,java=rust", "--preview", "fortran"],
             "'fortran' is not a language",
         ),
         (
@@ -328,7 +231,7 @@ def test_compare_parted_languages_and_cli_validation(
             "no repository chosen holds a language",
         ),
         (
-            ["compare", "itsdangerous", "--engines", "python,go=rust"],
+            ["compare", "itsdangerous", "--engines", "python,java=rust"],
             "no repository chosen holds a language",
         ),
         (["compare", "no-such-repo", "--engines", "python,rust"], "unknown"),

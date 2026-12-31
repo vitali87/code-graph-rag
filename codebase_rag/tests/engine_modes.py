@@ -3,20 +3,20 @@
 The `--engine-mode` option (docs/reports/PHASE1_SEAMS.md, section 2):
 
 - `python`, the default: the suite on the default selection, `auto`, as
-  users run it, which puts Go on Rust since phase 3's step 12 and every other
-  language on Python, with the engine's frame on, beside Python's walk,
-  warning of a difference and going on with Python's answers
-  (engine_frame.py).
+  users run it, which puts Go on Rust, the one engine that indexes it since
+  phase 3's step 13, and every other language on Python, with the engine's
+  frame on, beside Python's walk, warning of a difference and going on with
+  Python's answers (engine_frame.py).
 - `rust`: the session runs with `CGR_INDEX_ENGINE=rust`, in its own process
   (the setting) and in any `cgr` a test starts (the variable), so every
   language the build can index on Rust is indexed there and the rest on
   Python. It is set when the session is configured, so the runs of session-
   and module-scoped fixtures are on it too.
 - `both`: as `rust`, and each time `GraphUpdater.run` returns on a repository
-  holding a language the run's selection puts on Rust, the repository is
-  indexed twice more, once with every language on Python and once with that
-  selection, each into a scratch graph of its own and writing its hand-off
-  files. The two runs' file plans, project indexes and graphs are compared
+  holding a language the run's selection puts on Rust and Python can index
+  too, the repository is indexed twice more, once with every such language on
+  Python and once with that selection, each into a scratch graph of its own
+  and writing its hand-off files. The two runs' file plans, project indexes and graphs are compared
   in that order, the order of the pipeline, so the first that differs names
   the stage at which the engines part. When any differs, the test fails at
   teardown; for a run in a shared fixture, every test that uses it does.
@@ -40,20 +40,20 @@ that patches the built-in names or endings the frame holds copies of, what
 Python's walk or module naming decides with, or how a file is parsed into the
 map is not compared, and keeps Python's naming.
 
-The build lists Go among the languages it indexes on Rust since phase 3's
-step 10 (`rust_engine_languages()`), so `rust` indexes Go there and `both`
-compares every repository holding Go; an updater with no language on Rust
-is skipped before its repository is read. The Rust side holds what the
-port has moved: for Go its definitions, its interfaces, its calls and what
-the I/O group's walks read of its callers (go_engine.py), and Python's
-passes for the rest.
+The languages the build indexes on Rust (`rust_engine_languages()`) are Go
+and JavaScript, TypeScript and TSX. Python no longer indexes Go
+(`RUST_ONLY_LANGUAGES`), so there is nothing to compare it with, and `both`
+compares the other three and a language under preview; an updater with none is
+skipped before its repository is read. What Python's Go code answered before
+it was deleted is recorded, and `test_go_engine_recorded.py` holds the engine
+to it. The Rust side holds what the port has moved and Python's passes the
+rest.
 
 The `--engine-preview` option (docs/reports/PHASE3_GO.md, section 10) names
 languages whose port is under way: for the session it sets
 `index_engine.PREVIEW`, so `rust` and `both` put them on Rust too, and `both`
 compares every repository holding one. A module flag of this process: a
-`cgr` a test starts runs without it. Go needs it no longer, as the build
-lists it.
+`cgr` a test starts runs without it.
 
 What the comparison's runs do stays out of what a test measures where it
 can: they write and clear their hand-off files with the writers it reads,
@@ -62,8 +62,12 @@ while the run has no grammar for any of its languages on Rust, as then
 neither engine parses those files. A test that counts what Python's passes
 do still sees the comparison's Python run beside its own.
 
-`@pytest.mark.index_engine("go=python")` sets one test's selection over the
-mode's, for an internals test that must stay on Python until it is
+A run made inside `not_compared()` is not compared: a test whose files are
+unreadable for a moment has each engine miss a read of its own. The next run
+outside it is, as a sync from the last one compared.
+
+`@pytest.mark.index_engine("javascript=python")` sets one test's selection
+over the mode's, for an internals test that must stay on Python until it is
 rewritten. The test still runs in every mode.
 
 Loaded as a plugin from pyproject's `addopts` (`-p`), as `suite_shards` is:
@@ -124,7 +128,7 @@ INDEX_ENGINE_SETTING = "INDEX_ENGINE"
 FAILURE_GATE = "_fail_on_swallowed_pass_errors"
 MARKER_USAGE = (
     "@pytest.mark.index_engine takes one CGR_INDEX_ENGINE value, such as "
-    "'go=python'; got {args!r}"
+    "'python'; got {args!r}"
 )
 MARKER_INVALID = "@pytest.mark.index_engine({spec!r}): {error}"
 # When set, each difference is also written out in full, under the test's id:
@@ -391,6 +395,9 @@ class EngineSession:
     for that test: their patches are applied over this one and undone after.
     """
 
+    # Set by `not_compared`, for the runs inside it.
+    paused = False
+
     def __init__(self, mode: EngineMode) -> None:
         from codebase_rag.config import settings
 
@@ -459,7 +466,7 @@ class EngineSession:
     def _compare(
         self, updater: GraphUpdater, run: Run, apply: Apply, how: Applied
     ) -> None:
-        if not updater.rust_languages:
+        if self.paused or not _comparable(updater):
             return
         label = self._label()
         report = compare_engines(
@@ -560,6 +567,15 @@ class EngineSession:
         for following in self._following.values():
             following.close()
         self._patch.undo()
+
+
+@contextmanager
+def not_compared() -> Generator[None]:
+    """The runs made inside are the test's alone: `both` does not index their
+    repository on the two engines."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(EngineSession, "paused", True)
+        yield
 
 
 def frame_holds_python_constants() -> bool:
@@ -753,11 +769,18 @@ def _engine_mode(
     monkeypatch.setenv(INDEX_ENGINE_ENV, from_marker)
 
 
+def _comparable(updater: GraphUpdater) -> frozenset[cs.SupportedLanguage]:
+    """The languages the run puts on Rust that Python can index too."""
+    from codebase_rag import constants as cs
+
+    return updater.rust_languages - cs.RUST_ONLY_LANGUAGES
+
+
 def _languages_on_rust(
     updater: GraphUpdater, files: list[tuple[str, str, str]]
 ) -> frozenset[cs.SupportedLanguage]:
-    """The languages of the repository's files the run puts on Rust and has a
-    grammar for: a file whose grammar the run lacks keeps its File node alone
+    """The languages of the repository's files the comparison can part on and
+    the run has a grammar for: a file whose grammar the run lacks keeps its File node alone
     on either engine (`GraphUpdater._route`), so the two would index it
     alike."""
     from codebase_rag.language_spec import get_language_for_extension
@@ -769,7 +792,7 @@ def _languages_on_rust(
     }
     return frozenset(
         language
-        for language in held & updater.rust_languages
+        for language in held & _comparable(updater)
         if language in updater.parsers
     )
 
@@ -838,7 +861,7 @@ def compare_engines(
     do not or need no comparing.
 
     Compared only when the two selections part on a language the repository
-    holds: never for an updater with no language on Rust (known without
+    holds: never for an updater with no such language on Rust (known without
     reading the repository), nor for a single-file target. The first run a
     test or shared fixture makes on a repository indexes it afresh on each
     side (`run`, forced), into a scratch graph `following` then keeps; each
@@ -851,7 +874,7 @@ def compare_engines(
     """
     from codebase_rag.utils.path_utils import walk_eligible_files
 
-    if not updater.rust_languages or updater._single_file is not None:
+    if not _comparable(updater) or updater._single_file is not None:
         return None
     files = list(
         walk_eligible_files(
@@ -936,8 +959,8 @@ def scratch_index(
     embedded graph of `updater`'s repository, and that graph exported as
     `cgr start -o` writes it, as JSON.
 
-    On `engine`'s side: every language on Python, or the test's own
-    selection for Rust. The replica keeps its sync state in `scratch` and
+    On `engine`'s side: every language it can index on Python, or the test's
+    own selection for Rust. The replica keeps its sync state in `scratch` and
     makes no embeddings, so neither changes the test's graph nor reads its
     sync state; the next replica made for the same scratch syncs what this
     one wrote. Its run writes its hand-off files to `scratch /

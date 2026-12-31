@@ -655,3 +655,36 @@ def test_factory_chained_getter_and_static_method_disambiguation(
             (f"{PROJECT}.mixed.run", inst_get, 10, exact),
         ]
     )
+
+
+def test_a_loop_over_another_files_method_reads_its_types_in_that_file(
+    tmp_path: Path,
+) -> None:
+    # `Shop.all()` hands back boxes by the name its own file gives the class:
+    # the caller's file imports no such name, and the other `Box` is no box of
+    # the shop's.
+    _root, refs = _index_stateful(
+        tmp_path,
+        {
+            "another.ts": "export class Box { get size() { return 1; } }\n",
+            "shapes.ts": "export class Box { get size() { return 2; } }\n",
+            "shop.ts": (
+                "import { Box } from './shapes';\n"
+                "import { Box as Crate } from './shapes';\n"
+                "export class Shop {\n"
+                "  static all(): Box[] { return []; }\n"
+                "  static crates(): Crate[] { return []; }\n"
+                "}\n"
+            ),
+            "use.ts": (
+                "import { Shop } from './shop';\n"
+                "export function boxes() { for (const b of Shop.all()) { b.size; } }\n"
+                "export function crates() { for (const c of Shop.crates()) { c.size; } }\n"
+            ),
+        },
+    )
+
+    assert sorted((caller, target) for caller, target, *_rest in refs) == [
+        (f"{PROJECT}.use.boxes", f"{PROJECT}.shapes.Box.size"),
+        (f"{PROJECT}.use.crates", f"{PROJECT}.shapes.Box.size"),
+    ]

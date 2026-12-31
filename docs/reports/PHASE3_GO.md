@@ -119,7 +119,7 @@ table per language, and they move together in phase 5.
 | Python today | Phase 3 | Until |
 |---|---|---|
 | `parsers/go/` | Ported, then deleted | |
-| `parsers/go_frontend/frontend.py`, `frontends/go.py` | Ported, then deleted | |
+| `parsers/go_frontend/frontend.py`, `frontends/go.py` | The build, the runs and the reading of the helper ported, then deleted. What is left asks the engine for the facts (`go_type_checker.py`) and answers which frontend `GO_FRONTEND` means on this machine | Phase 9, with the settings |
 | `parsers/go_frontend/gotypes/` (the helper's Go source) | Kept, unchanged, as package data; Rust builds it from there | Phase 9 embeds it in the program |
 | Go's functions in the shared processors and the updater | Ported, then deleted | |
 | The shared code Go files run (function ingest, call resolution, imports, docstrings) | Ported for Go; Python's stays for the other languages | Each language's move in phase 4 |
@@ -130,7 +130,11 @@ table per language, and they move together in phase 5.
 | `go.mod` as a dependency manifest (the `manifest` route) | Unchanged | Phase 5, with the other manifests |
 
 So every module under `parsers/go/` goes, and no Go analysis is left in
-Python once phase 3 ends.
+Python once phase 3 ends. What the shell, the I/O group and the edit tools
+still ask of single Go files (a package clause, whether files build
+together, a repository's module paths) is `go_sources.py`, a thin caller of
+the engine, and what the I/O group reads of a Go tree is
+`parsers/go_bindings.py`.
 
 ## 2. The Go type checker
 
@@ -424,14 +428,8 @@ its annotations' spans (RETURNS, ACCEPTS), each parameter's and field's type
 engine reads them while it extracts the file, and the run puts them in its
 lists where Python queued its own (`go_engine.GoFactsGate`), so the shared
 resolution, which stays Python's, reads the same entries in the same order.
-Where Python's call pass walks Go (a `[[string_calls]]` dispatcher), the run
-keeps Python's own of these. There pass 2 still reads Go, and when the
-engine could not read one of those files, or read other bytes than pass 2
-parsed, edited in between, every Go file keeps pass 2's rows and facts
-instead, since a file's declarations place what other files hang off them,
-and the next run reads them again. Everywhere else pass 2 reads no Go file:
-the engine reads the run's Go files on its pool before pass 2
-(`go_engine.go_read`), each Go file's place in pass 2 registers its module
+Pass 2 reads no Go file: the engine reads the run's Go files on its pool
+before pass 2 (`go_engine.go_read`), each Go file's place in pass 2 registers its module
 and its definitions from that read as pass 2 would, so a file of another
 language walked after it takes the names it takes with Go on Python, and
 the fold at stage 6 takes the same read. That one read is where Go's rows,
@@ -527,6 +525,20 @@ Python, with "each language's dependents" moving with it.
   plan's names and fail the test. A sync compares the names of the files
   it re-parses, so a difference there is the incremental-against-fresh bug
   of section 12. A single-file run and a re-ingest keep Python's naming.
+- **A single file's run** (`cgr index path/to/file.go`) walks its target
+  alone, while what the target's calls and types name is in the files the
+  graph holds. The engine reads those Go files beside the target
+  (`GraphUpdater._go_engine_walk`), and no other of the disk's, for whose
+  definitions no node stands yet, and the run writes the target's rows. A
+  target that is no Go file reads none. A file beside it that has changed
+  since the graph took it is told from the committed hashes, as on a sync:
+  the target is written and marked, and the next sync reads both again.
+- **`[[string_calls]]` dispatchers** (`.cgr.toml`) name the routine they
+  call in a string, of any language. The run hands the engine's call pass
+  the declared dispatchers and what each simple name of the registry finds
+  (`go_engine.string_call_names`), and the engine reads the string as
+  `parsers/string_call.py` does (`engine/string_calls.rs`) and emits the
+  CALLS edge at the call's place in the stream.
 
 ## 5. What the I/O group reads from Go until phase 5
 
@@ -623,9 +635,24 @@ two cells become three shards, as PHASE1_SEAMS.md decided.
 | Tests that count ingestor calls where Rust's stream differs | The same assertion on the stored graph | Both engines |
 | Tests that read the shared registries after indexing Go | Unchanged | The hand-back fills the registries |
 
+The tests that index a repository on both engines and compare them would
+compare the engine with itself once Python's Go code is gone. Before it
+goes, what Python answers on their repositories is recorded in
+`fixtures/go_answers` (`codebase_rag/tests/go_recorded.py`): the project
+index and the graph with every capture group on, for each corner of
+`test_go_engine_*.py`, for 12 of them with the type checker, and for one
+repository of 1,161 Go sources, with what `builds.py` and
+`read_package_clause` answer on `test_engine_go.py`'s corpus. The pull
+request that records them holds both engines to them; the deletion then
+drops Python's side alone.
+
 Each removed test gets its entry in `removed_tests.toml` naming its
 replacements. No entry uses `obsolete`: every behaviour those tests
-checked still exists, in Rust.
+checked still exists, in Rust. The deletion's own entries use it for the
+few tests of what goes with Python's code: that a build whose engine lists
+no language indexes Go on Python, that `compare` held a Go repository to a
+run of the type checker on both engines, and the read-back of Go's type
+locations from the graph.
 
 ### The gates for moving the default
 
@@ -679,6 +706,22 @@ After the deletion the build can no longer run Go on Python: `go=python`
 warns once and runs Go on Rust, as `go=rust` falls back to Python on a
 build without it (PHASE1_SEAMS.md, section 1), so a `.env` that worked
 keeps working.
+
+What compared the two engines on Go then has one side, so each check
+changes what it compares with:
+
+- **The `both` cells** compare the languages Python still indexes and no
+  longer index a Go repository a second time. The Go tests hold the engine
+  to the answers recorded from Python (`fixtures/go_answers`), a sync to a
+  fresh index of the same files, and the type checker's driver to what
+  `frontend.py` answered.
+- **`scripts/handoff.py compare`** compares JavaScript's and TypeScript's
+  repositories, whose port is under way (PHASE4_JSTS.md), on every pull
+  request. The reference graphs and answers of the pinned Go repositories
+  are what they were on Python.
+- **The Go evaluations** no longer run twice: the job fails unless every
+  score against `go/ast` is 1.0 and `go/types` finds nothing wrong in any
+  build, which both engines reached.
 
 ## 7. What the port reaches
 
@@ -831,8 +874,8 @@ except the rewritten internals tests of step 11, each with its entry in
 `removed_tests.toml`. Until step 10 nothing a user or a gating cell runs
 indexes Go on Rust: the engine runs only when a preview set,
 `index_engine.PREVIEW`, names Go. Like `engine_frame.ENABLED`, it is a
-module flag, not a setting: the plugin's `--engine-preview go` and the
-scripts' `--preview go` set it.
+module flag, not a setting: the plugin's `--engine-preview` and the
+scripts' `--preview` set it.
 
 Every step that changes `rust/cgr_graph_rs/` bumps the crate's version
 (`rust/cgr_graph_rs/pyproject.toml` and `Cargo.toml`) and the

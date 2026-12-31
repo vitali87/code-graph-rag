@@ -1,0 +1,56 @@
+# cgr handoff index.txt 3
+definition	demo.r.m.Missing.Orphan	{"label":"Method"}
+definition	demo.r.t.T	{"label":"Class"}
+definition	demo.r.t.T.Get	{"label":"Method"}
+definition	demo.r.t.T.P	{"label":"Method"}
+definition	demo.r.t.T.P@3	{"label":"Method"}
+go_build	r/m_linux.go	{"constraint":"linux"}
+go_build	r/m_windows.go	{"constraint":"windows"}
+go_method	demo.r.m.Missing.Orphan	{"file":"r/m.go","package":"r:r","params":["...string"],"results":[]}
+go_method	demo.r.t.T.Get	{"file":"r/m.go","package":"r:r","params":["int"],"results":["int","error"]}
+go_method	demo.r.t.T.P	{"file":"r/m_linux.go","package":"r:r","params":["int"],"results":["T"]}
+go_method	demo.r.t.T.P@3	{"file":"r/m_windows.go","package":"r:r","params":["string"],"results":["*T"]}
+go_package	demo.r.m	{"clause":"r"}
+go_package	demo.r.m_linux	{"clause":"r"}
+go_package	demo.r.m_windows	{"clause":"r"}
+go_package	demo.r.t	{"clause":"r"}
+module	demo.r.m	{"language":"go","path":"r/m.go"}
+module	demo.r.m_linux	{"language":"go","path":"r/m_linux.go"}
+module	demo.r.m_windows	{"language":"go","path":"r/m_windows.go"}
+module	demo.r.t	{"language":"go","path":"r/t.go"}
+simple_name	Get	["demo.r.t.T.Get"]
+simple_name	Orphan	["demo.r.m.Missing.Orphan"]
+simple_name	P	["demo.r.t.T.P","demo.r.t.T.P@3"]
+simple_name	P@3	["demo.r.t.T.P@3"]
+simple_name	T	["demo.r.t.T"]
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.m"	{}
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.m_linux"	{}
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.m_windows"	{}
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.t"	{}
+E	DEFINES	Module	"demo.r.m"	Method	"demo.r.m.Missing.Orphan"	{}
+E	DEFINES	Module	"demo.r.t"	Class	"demo.r.t.T"	{}
+E	DEFINES_METHOD	Class	"demo.r.t.T"	Method	"demo.r.t.T.Get"	{}
+E	DEFINES_METHOD	Class	"demo.r.t.T"	Method	"demo.r.t.T.P"	{}
+E	DEFINES_METHOD	Class	"demo.r.t.T"	Method	"demo.r.t.T.P@3"	{}
+E	HAS_FIELD	Class	"demo.r.t.T"	Field	"demo.r.t.T.n"	{}
+E	HAS_PARAMETER	Method	"demo.r.m.Missing.Orphan"	Parameter	"demo.r.m.Missing.Orphan.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.r.t.T.Get"	Parameter	"demo.r.t.T.Get.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.r.t.T.P"	Parameter	"demo.r.t.T.P.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.r.t.T.P@3"	Parameter	"demo.r.t.T.P@3.0"	{"index":0}
+E	INSTANTIATES	Method	"demo.r.t.T.P"	Class	"demo.r.t.T"	{"col":29,"end_col":32,"end_line":3,"line":3,"resolution":"exact"}
+E	RETURNS	Method	"demo.r.t.T.P"	Class	"demo.r.t.T"	{"col":18,"end_col":19,"end_line":3,"line":3}
+E	RETURNS	Method	"demo.r.t.T.P@3"	Class	"demo.r.t.T"	{"col":22,"end_col":23,"end_line":3,"line":3}
+N	Class	"demo.r.t.T"	{"absolute_path":"<root>/r/t.go","anchor_hash":"ah1:c49cf37d7391b446c1ac5e3cdf1f1d18c54ca821ca4c797753a77383fc90caf8","decorators":[],"end_line":3,"field_types":["n\tint"],"is_exported":true,"modifiers":[],"name":"T","path":"r/t.go","start_col":5,"start_line":3}
+N	Field	"demo.r.t.T.n"	{"absolute_path":"<root>/r/t.go","is_static":false,"modifiers":[],"name":"n","path":"r/t.go","start_col":15,"start_line":3,"type_name":"int"}
+N	Method	"demo.r.m.Missing.Orphan"	{"absolute_path":"<root>/r/m.go","anchor_hash":"ah1:ba6b0997b41b41c5c3a1e16ae375e8ec8ccf37ac9b6ce2f2090142551354dc53","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Orphan","name_start_col":15,"name_start_line":5,"param_types":["...string"],"path":"r/m.go","positional_params":["...x"],"start_col":0,"start_line":5}
+N	Method	"demo.r.t.T.Get"	{"absolute_path":"<root>/r/m.go","anchor_hash":"ah1:0fcf140b29cfc1d38a4083b408e26b956a4bc56ed051f264da1c727c1a8b25a8","ast_branch_fingerprints":["81733ea6077d445d","c05c385d04e5d28c"],"ast_fingerprint":"9e8b8c31bfb1741f","ast_fingerprint_nodes":9,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Get","name_start_col":12,"name_start_line":3,"param_types":["int"],"path":"r/m.go","positional_params":["k"],"return_type":"(int, error)","start_col":0,"start_line":3}
+N	Method	"demo.r.t.T.P"	{"absolute_path":"<root>/r/m_linux.go","anchor_hash":"ah1:a45fbf44634aaae8cd6127fcdc3409c0c984d7779c9018de80a44058fcf615d3","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"P","name_start_col":9,"name_start_line":3,"param_types":["int"],"path":"r/m_linux.go","positional_params":["a"],"return_type":"T","start_col":0,"start_line":3}
+N	Method	"demo.r.t.T.P@3"	{"absolute_path":"<root>/r/m_windows.go","anchor_hash":"ah1:0b8185aa678748e599d61c1fc2e30b49bae1d8c90d2ffd9155137f28361b4445","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"T","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"P","name_start_col":9,"name_start_line":3,"param_types":["string"],"path":"r/m_windows.go","positional_params":["b"],"return_type":"*T","start_col":0,"start_line":3}
+N	Module	"demo.r.m"	{"absolute_path":"<root>/r/m.go","flow_covered":true,"go_package":"r","name":"m.go","path":"r/m.go","unresolved_references":[]}
+N	Module	"demo.r.m_linux"	{"absolute_path":"<root>/r/m_linux.go","flow_covered":true,"go_package":"r","name":"m_linux.go","path":"r/m_linux.go","unresolved_references":[]}
+N	Module	"demo.r.m_windows"	{"absolute_path":"<root>/r/m_windows.go","flow_covered":true,"go_package":"r","name":"m_windows.go","path":"r/m_windows.go","unresolved_references":[]}
+N	Module	"demo.r.t"	{"absolute_path":"<root>/r/t.go","flow_covered":true,"go_package":"r","name":"t.go","path":"r/t.go","unresolved_references":[]}
+N	Parameter	"demo.r.m.Missing.Orphan.0"	{"absolute_path":"<root>/r/m.go","has_default":false,"index":0,"is_variadic":true,"name":"x","path":"r/m.go","start_col":22,"start_line":5,"type_name":"...string"}
+N	Parameter	"demo.r.t.T.Get.0"	{"absolute_path":"<root>/r/m.go","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"r/m.go","start_col":16,"start_line":3,"type_name":"int"}
+N	Parameter	"demo.r.t.T.P.0"	{"absolute_path":"<root>/r/m_linux.go","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"r/m_linux.go","start_col":11,"start_line":3,"type_name":"int"}
+N	Parameter	"demo.r.t.T.P@3.0"	{"absolute_path":"<root>/r/m_windows.go","has_default":false,"index":0,"is_variadic":false,"name":"b","path":"r/m_windows.go","start_col":11,"start_line":3,"type_name":"string"}

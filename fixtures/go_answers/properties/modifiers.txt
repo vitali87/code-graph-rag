@@ -1,0 +1,66 @@
+# cgr handoff index.txt 3
+definition	demo.k.k.A	{"label":"Type"}
+definition	demo.k.k.F	{"label":"Function"}
+definition	demo.k.k.Fn	{"label":"Type"}
+definition	demo.k.k.G	{"label":"Function"}
+definition	demo.k.k.H	{"label":"Function"}
+definition	demo.k.k.I	{"label":"Interface"}
+definition	demo.k.k.I.M	{"label":"Method"}
+definition	demo.k.k.R	{"label":"Class"}
+definition	demo.k.k.R.M	{"label":"Method"}
+go_interface	demo.k.k.I	{"embeds":[],"file":"k/k.go","package":"k:k"}
+go_method	demo.k.k.I.M	{"file":"k/k.go","package":"k:k","params":["chan int"],"results":["map[int]int"]}
+go_method	demo.k.k.R.M	{"file":"k/k.go","package":"k:k","params":["map[int]int"],"results":[]}
+go_package	demo.k.k	{"clause":"k"}
+module	demo.k.k	{"language":"go","path":"k/k.go"}
+simple_name	A	["demo.k.k.A"]
+simple_name	F	["demo.k.k.F"]
+simple_name	Fn	["demo.k.k.Fn"]
+simple_name	G	["demo.k.k.G"]
+simple_name	H	["demo.k.k.H"]
+simple_name	I	["demo.k.k.I"]
+simple_name	M	["demo.k.k.I.M","demo.k.k.R.M"]
+simple_name	R	["demo.k.k.R"]
+E	CALLS	Method	"demo.k.k.R.M"	Method	"demo.k.k.R.M"	{"arg_count":1,"col":55,"end_col":59,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/k"	Module	"demo.k.k"	{}
+E	DEFINES	Module	"demo.k.k"	Class	"demo.k.k.R"	{}
+E	DEFINES	Module	"demo.k.k"	Function	"demo.k.k.F"	{}
+E	DEFINES	Module	"demo.k.k"	Function	"demo.k.k.G"	{}
+E	DEFINES	Module	"demo.k.k"	Function	"demo.k.k.H"	{}
+E	DEFINES	Module	"demo.k.k"	Interface	"demo.k.k.I"	{}
+E	DEFINES	Module	"demo.k.k"	Type	"demo.k.k.A"	{}
+E	DEFINES	Module	"demo.k.k"	Type	"demo.k.k.Fn"	{}
+E	DEFINES_METHOD	Class	"demo.k.k.R"	Method	"demo.k.k.R.M"	{}
+E	DEFINES_METHOD	Interface	"demo.k.k.I"	Method	"demo.k.k.I.M"	{}
+E	HAS_FIELD	Class	"demo.k.k.R"	Field	"demo.k.k.R.c"	{}
+E	HAS_FIELD	Class	"demo.k.k.R"	Field	"demo.k.k.R.f"	{}
+E	HAS_FIELD	Class	"demo.k.k.R"	Field	"demo.k.k.R.i"	{}
+E	HAS_FIELD	Class	"demo.k.k.R"	Field	"demo.k.k.R.m"	{}
+E	HAS_PARAMETER	Function	"demo.k.k.F"	Parameter	"demo.k.k.F.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.k.k.F"	Parameter	"demo.k.k.F.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.k.k.F"	Parameter	"demo.k.k.F.2"	{"index":2}
+E	HAS_PARAMETER	Function	"demo.k.k.F"	Parameter	"demo.k.k.F.3"	{"index":3}
+E	HAS_PARAMETER	Function	"demo.k.k.H"	Parameter	"demo.k.k.H.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.k.k.I.M"	Parameter	"demo.k.k.I.M.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.k.k.R.M"	Parameter	"demo.k.k.R.M.0"	{"index":0}
+N	Class	"demo.k.k.R"	{"absolute_path":"<root>/k/k.go","anchor_hash":"ah1:e137d92cf78c7b3af59d01d6589ad067cd60dd778e12e347abdc7dc74f1ede54","decorators":[],"end_line":14,"field_types":["c\tint","f\tfunc()","m\tstring"],"is_exported":true,"modifiers":["chan","map","func"],"name":"R","path":"k/k.go","start_col":5,"start_line":9}
+N	Field	"demo.k.k.R.c"	{"absolute_path":"<root>/k/k.go","is_static":false,"modifiers":[],"name":"c","path":"k/k.go","start_col":1,"start_line":10,"type_name":"chan int"}
+N	Field	"demo.k.k.R.f"	{"absolute_path":"<root>/k/k.go","is_static":false,"modifiers":[],"name":"f","path":"k/k.go","start_col":1,"start_line":12,"type_name":"func()"}
+N	Field	"demo.k.k.R.i"	{"absolute_path":"<root>/k/k.go","is_static":false,"modifiers":[],"name":"i","path":"k/k.go","start_col":1,"start_line":13,"type_name":"interface{ M() }"}
+N	Field	"demo.k.k.R.m"	{"absolute_path":"<root>/k/k.go","is_static":false,"modifiers":[],"name":"m","path":"k/k.go","start_col":1,"start_line":11,"type_name":"map[string]int"}
+N	Function	"demo.k.k.F"	{"absolute_path":"<root>/k/k.go","anchor_hash":"ah1:fccc12a6f97854ce35b349b476c0774406fa45206823ea436932e9d3679f0224","ast_branch_fingerprints":["4b72d9dad9863839","74750e5dd4911560"],"ast_fingerprint":"775e6cfc402123c8","ast_fingerprint_nodes":12,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func","chan","map"],"name":"F","name_start_col":5,"name_start_line":3,"param_types":["chan int","map[string]func() error","func(int) (int, error)","interface{}"],"path":"k/k.go","positional_params":["c","m","f","i"],"return_type":"<-chan struct{}","start_col":0,"start_line":3}
+N	Function	"demo.k.k.G"	{"absolute_path":"<root>/k/k.go","anchor_hash":"ah1:a65dc76065f70c1d37c352dd81fbc02820fab5d4afa920e4efe47992c1333a21","decorators":[],"end_line":5,"is_exported":true,"modifiers":["func"],"name":"G","name_start_col":5,"name_start_line":5,"param_types":[],"path":"k/k.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.k.k.H"	{"absolute_path":"<root>/k/k.go","anchor_hash":"ah1:c8985629dca67f3a7c514970fb0d437e6dd2ebdd58e2507026897c82368c2cb3","ast_branch_fingerprints":[],"ast_fingerprint":"0279fed8d80ce0d9","ast_fingerprint_nodes":4,"decorators":[],"end_line":24,"is_exported":true,"modifiers":["func"],"name":"H","name_start_col":5,"name_start_line":24,"param_types":["struct{ x int }"],"path":"k/k.go","positional_params":["s"],"return_type":"(r struct{})","start_col":0,"start_line":24}
+N	Interface	"demo.k.k.I"	{"absolute_path":"<root>/k/k.go","anchor_hash":"ah1:4d50fc3005f176619256ba811c7964b08a02c429484f21adb48570ea75bc4153","decorators":[],"embeds":[],"end_line":18,"implementers_unknown":"","is_exported":true,"modifiers":["chan","map"],"name":"I","path":"k/k.go","start_col":5,"start_line":16}
+N	Method	"demo.k.k.I.M"	{"absolute_path":"<root>/k/k.go","anchor_hash":"ah1:dd707fedeed45ebfa39853c837a2eddc6c6a060451f81bbc77142feb8a124273","decorators":[],"end_line":17,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":17,"param_types":["chan int"],"path":"k/k.go","positional_params":["c"],"return_type":"map[int]int","start_col":1,"start_line":17}
+N	Method	"demo.k.k.R.M"	{"absolute_path":"<root>/k/k.go","anchor_hash":"ah1:82ff317c70bc97fad3dcffa1c6068b4817efdb5c61a843f0bf43f2dd7b25e529","ast_branch_fingerprints":["2aab960e5ec55c99","d4e5e2d54dfa552e","e12778c8803d9064"],"ast_fingerprint":"0f98112d1d2b1998","ast_fingerprint_nodes":15,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"M","name_start_col":12,"name_start_line":7,"param_types":["map[int]int"],"path":"k/k.go","positional_params":["x"],"start_col":0,"start_line":7}
+N	Module	"demo.k.k"	{"absolute_path":"<root>/k/k.go","flow_covered":true,"go_package":"k","name":"k.go","path":"k/k.go","unresolved_references":[]}
+N	Parameter	"demo.k.k.F.0"	{"absolute_path":"<root>/k/k.go","has_default":false,"index":0,"is_variadic":false,"name":"c","path":"k/k.go","start_col":7,"start_line":3,"type_name":"chan int"}
+N	Parameter	"demo.k.k.F.1"	{"absolute_path":"<root>/k/k.go","has_default":false,"index":1,"is_variadic":false,"name":"m","path":"k/k.go","start_col":19,"start_line":3,"type_name":"map[string]func() error"}
+N	Parameter	"demo.k.k.F.2"	{"absolute_path":"<root>/k/k.go","has_default":false,"index":2,"is_variadic":false,"name":"f","path":"k/k.go","start_col":46,"start_line":3,"type_name":"func(int) (int, error)"}
+N	Parameter	"demo.k.k.F.3"	{"absolute_path":"<root>/k/k.go","has_default":false,"index":3,"is_variadic":false,"name":"i","path":"k/k.go","start_col":72,"start_line":3,"type_name":"interface{}"}
+N	Parameter	"demo.k.k.H.0"	{"absolute_path":"<root>/k/k.go","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"k/k.go","start_col":7,"start_line":24,"type_name":"struct{ x int }"}
+N	Parameter	"demo.k.k.I.M.0"	{"absolute_path":"<root>/k/k.go","has_default":false,"index":0,"is_variadic":false,"name":"c","path":"k/k.go","start_col":3,"start_line":17,"type_name":"chan int"}
+N	Parameter	"demo.k.k.R.M.0"	{"absolute_path":"<root>/k/k.go","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"k/k.go","start_col":14,"start_line":7,"type_name":"map[int]int"}
+N	Type	"demo.k.k.A"	{"absolute_path":"<root>/k/k.go","anchor_hash":"ah1:9d30aba04fcc79a0d007af029e823477206325023fba8fba148bb43de9773cad","decorators":[],"end_line":22,"is_exported":true,"modifiers":["map","chan"],"name":"A","path":"k/k.go","start_col":5,"start_line":22}
+N	Type	"demo.k.k.Fn"	{"absolute_path":"<root>/k/k.go","anchor_hash":"ah1:0481cf998319a8484de3c4b018c5be925881d6b68bc4e91de39d8eec31ebff45","decorators":[],"end_line":20,"is_exported":true,"modifiers":["func","chan"],"name":"Fn","path":"k/k.go","start_col":5,"start_line":20}

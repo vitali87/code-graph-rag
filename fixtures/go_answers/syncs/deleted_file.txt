@@ -1,0 +1,73 @@
+# cgr handoff index.txt 3
+definition	demo.p.i.I	{"label":"Interface"}
+definition	demo.p.i.I.M	{"label":"Method"}
+definition	demo.p.i.Use	{"label":"Function"}
+definition	demo.p.t.New	{"label":"Function"}
+definition	demo.p.t.T	{"label":"Class"}
+definition	demo.p.t.T.M	{"label":"Method"}
+definition	demo.p.t.T.N	{"label":"Method"}
+definition	demo.q.q.Q	{"label":"Function"}
+go_implements	demo.p.t.T	{"builds":"<always>","interface":"demo.p.i.I","source":"guessed"}
+go_interface	demo.p.i.I	{"embeds":[],"file":"p/i.go","package":"p:p"}
+go_method	demo.p.i.I.M	{"file":"p/i.go","package":"p:p","params":[],"results":["int"]}
+go_method	demo.p.t.T.M	{"file":"p/m.go","package":"p:p","params":[],"results":["int"]}
+go_method	demo.p.t.T.N	{"file":"p/m.go","package":"p:p","params":[],"results":["int"]}
+go_package	demo.p.i	{"clause":"p"}
+go_package	demo.p.m	{"clause":"p"}
+go_package	demo.p.t	{"clause":"p"}
+go_package	demo.q.q	{"clause":"q"}
+go_return_type	demo.p.i.Use	{"type":"int"}
+go_return_type	demo.p.t.New	{"type":"T"}
+go_return_type	demo.q.q.Q	{"type":"int"}
+imports	demo.q.q	{"p":"demo.p"}
+module	demo.p.i	{"language":"go","path":"p/i.go"}
+module	demo.p.m	{"language":"go","path":"p/m.go"}
+module	demo.p.t	{"language":"go","path":"p/t.go"}
+module	demo.q.q	{"language":"go","path":"q/q.go"}
+simple_name	I	["demo.p.i.I"]
+simple_name	M	["demo.p.i.I.M","demo.p.t.T.M"]
+simple_name	N	["demo.p.t.T.N"]
+simple_name	New	["demo.p.t.New"]
+simple_name	Q	["demo.q.q.Q"]
+simple_name	T	["demo.p.t.T"]
+simple_name	Use	["demo.p.i.Use"]
+E	ACCEPTS	Function	"demo.p.i.Use"	Interface	"demo.p.i.I"	{"col":11,"end_col":12,"end_line":7,"line":7}
+E	CALLS	Function	"demo.p.i.Use"	Method	"demo.p.i.I.M"	{"arg_count":0,"col":29,"end_col":32,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.p.i.Use"	Method	"demo.p.t.T.M"	{"arg_count":0,"col":29,"end_col":32,"end_line":7,"heuristic_kind":"dispatch","kwarg_names":[],"line":7,"resolution":"heuristic"}
+E	CALLS	Function	"demo.q.q.Q"	Function	"demo.p.i.Use"	{"arg_count":1,"col":18,"end_col":24,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.q.q.Q"	Function	"demo.p.t.New"	{"arg_count":0,"col":8,"end_col":13,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.q.q.Q"	Method	"demo.p.t.T.N"	{"arg_count":0,"col":10,"end_col":13,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Method	"demo.p.t.T.N"	Method	"demo.p.t.T.M"	{"arg_count":0,"col":31,"end_col":34,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.i"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.m"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.t"	{}
+E	CONTAINS_MODULE	Folder	"<root>/q"	Module	"demo.q.q"	{}
+E	DEFINES	Module	"demo.p.i"	Function	"demo.p.i.Use"	{}
+E	DEFINES	Module	"demo.p.i"	Interface	"demo.p.i.I"	{}
+E	DEFINES	Module	"demo.p.t"	Class	"demo.p.t.T"	{}
+E	DEFINES	Module	"demo.p.t"	Function	"demo.p.t.New"	{}
+E	DEFINES	Module	"demo.q.q"	Function	"demo.q.q.Q"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.M"	{}
+E	DEFINES_METHOD	Class	"demo.p.t.T"	Method	"demo.p.t.T.N"	{}
+E	DEFINES_METHOD	Interface	"demo.p.i.I"	Method	"demo.p.i.I.M"	{}
+E	HAS_FIELD	Class	"demo.p.t.T"	Field	"demo.p.t.T.n"	{}
+E	HAS_PARAMETER	Function	"demo.p.i.Use"	Parameter	"demo.p.i.Use.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.p.t.T"	Interface	"demo.p.i.I"	{"resolution":"heuristic"}
+E	INSTANTIATES	Function	"demo.p.t.New"	Class	"demo.p.t.T"	{"col":24,"end_col":27,"end_line":5,"line":5,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.p.i.Use.0"	Interface	"demo.p.i.I"	{}
+E	OVERRIDES	Method	"demo.p.t.T.M"	Method	"demo.p.i.I.M"	{"resolution":"heuristic"}
+E	RETURNS	Function	"demo.p.t.New"	Class	"demo.p.t.T"	{"col":12,"end_col":13,"end_line":5,"line":5}
+N	Class	"demo.p.t.T"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:c49cf37d7391b446c1ac5e3cdf1f1d18c54ca821ca4c797753a77383fc90caf8","decorators":[],"end_line":3,"field_types":["n\tint"],"is_exported":true,"modifiers":[],"name":"T","path":"p/t.go","start_col":5,"start_line":3}
+N	Field	"demo.p.t.T.n"	{"absolute_path":"<root>/p/t.go","is_static":false,"modifiers":[],"name":"n","path":"p/t.go","start_col":15,"start_line":3,"type_name":"int"}
+N	Function	"demo.p.i.Use"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:2e506f1f84a5ff507738bc195198eae18b81f7887dd415ad1cafbf7e87bbf711","ast_branch_fingerprints":["449df1c165f11671","cf6762190646c271"],"ast_fingerprint":"bd8f7550dddb3765","ast_fingerprint_nodes":10,"chain_return_type":"int","decorators":[],"end_line":7,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Use","name_start_col":5,"name_start_line":7,"param_types":["I"],"path":"p/i.go","positional_params":["i"],"return_type":"int","start_col":0,"start_line":7}
+N	Function	"demo.p.t.New"	{"absolute_path":"<root>/p/t.go","anchor_hash":"ah1:9cfd8f954b461ca9550173a7ccf5d33260ab37b2a0c1a16cdd95bf39e74901d1","ast_branch_fingerprints":["0fc3fc5174a62965","132f70359ce512bc"],"ast_fingerprint":"79c877c43795f875","ast_fingerprint_nodes":8,"chain_return_type":"T","decorators":[],"end_line":5,"first_return_type":"T","is_exported":true,"modifiers":["func"],"name":"New","name_start_col":5,"name_start_line":5,"param_types":[],"path":"p/t.go","positional_params":[],"return_type":"*T","start_col":0,"start_line":5}
+N	Function	"demo.q.q.Q"	{"absolute_path":"<root>/q/q.go","anchor_hash":"ah1:ae1d60d5b8e37fc385cdf089e7c426acb4a566be310144b42c8e9bbf849159fc","ast_branch_fingerprints":["3683b8e37bb2cadc","49c15ff72cf93c0e","9b7dbf4edc441a01"],"ast_fingerprint":"e9320cafdd71abad","ast_fingerprint_nodes":28,"chain_return_type":"int","decorators":[],"end_line":8,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Q","name_start_col":5,"name_start_line":5,"param_types":[],"path":"q/q.go","positional_params":[],"return_type":"int","start_col":0,"start_line":5}
+N	Interface	"demo.p.i.I"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:29c6b8eba04afbfd0f491e2f21f3fe455cc5d628c32b081b07dd2beb8b8ebed8","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"I","path":"p/i.go","start_col":5,"start_line":3}
+N	Method	"demo.p.i.I.M"	{"absolute_path":"<root>/p/i.go","anchor_hash":"ah1:8ec73499b1fe7099ad47135d72939e96b0c731db4cc26f035f77013718ff6534","chain_return_type":"int","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"M","name_start_col":1,"name_start_line":4,"param_types":[],"path":"p/i.go","positional_params":[],"return_type":"int","start_col":1,"start_line":4}
+N	Method	"demo.p.t.T.M"	{"absolute_path":"<root>/p/m.go","anchor_hash":"ah1:6115f2e40b39a56bfce94e2bffed3a83a96c4eb232245cd9ed5817c541f7b5f2","ast_branch_fingerprints":["929f3171dee1e018","c71a01945a23ea65"],"ast_fingerprint":"989da84ad4fe59f7","ast_fingerprint_nodes":8,"chain_return_type":"int","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"M","name_start_col":12,"name_start_line":3,"param_types":[],"path":"p/m.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Method	"demo.p.t.T.N"	{"absolute_path":"<root>/p/m.go","anchor_hash":"ah1:000445ea7e9f16cc5c7e3dc47601f3132bc6863d532016f912fc840d35786387","ast_branch_fingerprints":["449df1c165f11671","cf6762190646c271"],"ast_fingerprint":"bd8f7550dddb3765","ast_fingerprint_nodes":10,"chain_return_type":"int","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"N","name_start_col":12,"name_start_line":5,"param_types":[],"path":"p/m.go","positional_params":[],"return_type":"int","start_col":0,"start_line":5}
+N	Module	"demo.p.i"	{"absolute_path":"<root>/p/i.go","flow_covered":true,"go_package":"p","name":"i.go","path":"p/i.go","unresolved_references":[]}
+N	Module	"demo.p.m"	{"absolute_path":"<root>/p/m.go","flow_covered":true,"go_package":"p","name":"m.go","path":"p/m.go","unresolved_references":[]}
+N	Module	"demo.p.t"	{"absolute_path":"<root>/p/t.go","flow_covered":true,"go_package":"p","name":"t.go","path":"p/t.go","unresolved_references":[]}
+N	Module	"demo.q.q"	{"absolute_path":"<root>/q/q.go","flow_covered":true,"go_package":"q","name":"q.go","path":"q/q.go","unresolved_references":["demo.p"]}
+N	Parameter	"demo.p.i.Use.0"	{"absolute_path":"<root>/p/i.go","has_default":false,"index":0,"is_variadic":false,"name":"i","path":"p/i.go","start_col":9,"start_line":7,"type_name":"I"}

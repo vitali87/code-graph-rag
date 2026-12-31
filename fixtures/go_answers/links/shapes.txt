@@ -1,0 +1,62 @@
+# cgr handoff index.txt 3
+definition	demo.shapes.shapes.Circle	{"label":"Class"}
+definition	demo.shapes.shapes.Circle.Area	{"label":"Method"}
+definition	demo.shapes.shapes.NotAShape	{"label":"Class"}
+definition	demo.shapes.shapes.NotAShape.Perimeter	{"label":"Method"}
+definition	demo.shapes.shapes.Shape	{"label":"Interface"}
+definition	demo.shapes.shapes.Shape.Area	{"label":"Method"}
+definition	demo.shapes.shapes.Square	{"label":"Class"}
+definition	demo.shapes.shapes.Square.Area	{"label":"Method"}
+definition	demo.shapes.shapes.Total	{"label":"Function"}
+go_implements	demo.shapes.shapes.Circle	{"builds":"<always>","interface":"demo.shapes.shapes.Shape","source":"guessed"}
+go_implements	demo.shapes.shapes.Square	{"builds":"<always>","interface":"demo.shapes.shapes.Shape","source":"guessed"}
+go_interface	demo.shapes.shapes.Shape	{"embeds":[],"file":"shapes/shapes.go","package":"shapes:shapes"}
+go_method	demo.shapes.shapes.Circle.Area	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["float64"]}
+go_method	demo.shapes.shapes.NotAShape.Perimeter	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["float64"]}
+go_method	demo.shapes.shapes.Shape.Area	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["float64"]}
+go_method	demo.shapes.shapes.Square.Area	{"file":"shapes/shapes.go","package":"shapes:shapes","params":[],"results":["float64"]}
+go_package	demo.shapes.shapes	{"clause":"shapes"}
+go_return_type	demo.shapes.shapes.Total	{"type":"float64"}
+module	demo.shapes.shapes	{"language":"go","path":"shapes/shapes.go"}
+simple_name	Area	["demo.shapes.shapes.Circle.Area","demo.shapes.shapes.Shape.Area","demo.shapes.shapes.Square.Area"]
+simple_name	Circle	["demo.shapes.shapes.Circle"]
+simple_name	NotAShape	["demo.shapes.shapes.NotAShape"]
+simple_name	Perimeter	["demo.shapes.shapes.NotAShape.Perimeter"]
+simple_name	Shape	["demo.shapes.shapes.Shape"]
+simple_name	Square	["demo.shapes.shapes.Square"]
+simple_name	Total	["demo.shapes.shapes.Total"]
+E	ACCEPTS	Function	"demo.shapes.shapes.Total"	Interface	"demo.shapes.shapes.Shape"	{"col":16,"end_col":21,"end_line":19,"line":19}
+E	CALLS	Function	"demo.shapes.shapes.Total"	Method	"demo.shapes.shapes.Circle.Area"	{"arg_count":0,"col":9,"end_col":15,"end_line":22,"heuristic_kind":"dispatch","kwarg_names":[],"line":22,"resolution":"heuristic"}
+E	CALLS	Function	"demo.shapes.shapes.Total"	Method	"demo.shapes.shapes.Shape.Area"	{"arg_count":0,"col":9,"end_col":15,"end_line":22,"kwarg_names":[],"line":22,"resolution":"exact"}
+E	CALLS	Function	"demo.shapes.shapes.Total"	Method	"demo.shapes.shapes.Square.Area"	{"arg_count":0,"col":9,"end_col":15,"end_line":22,"heuristic_kind":"dispatch","kwarg_names":[],"line":22,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Folder	"<root>/shapes"	Module	"demo.shapes.shapes"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Class	"demo.shapes.shapes.Circle"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Class	"demo.shapes.shapes.NotAShape"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Class	"demo.shapes.shapes.Square"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Function	"demo.shapes.shapes.Total"	{}
+E	DEFINES	Module	"demo.shapes.shapes"	Interface	"demo.shapes.shapes.Shape"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Circle"	Method	"demo.shapes.shapes.Circle.Area"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.NotAShape"	Method	"demo.shapes.shapes.NotAShape.Perimeter"	{}
+E	DEFINES_METHOD	Class	"demo.shapes.shapes.Square"	Method	"demo.shapes.shapes.Square.Area"	{}
+E	DEFINES_METHOD	Interface	"demo.shapes.shapes.Shape"	Method	"demo.shapes.shapes.Shape.Area"	{}
+E	HAS_FIELD	Class	"demo.shapes.shapes.Circle"	Field	"demo.shapes.shapes.Circle.R"	{}
+E	HAS_FIELD	Class	"demo.shapes.shapes.Square"	Field	"demo.shapes.shapes.Square.S"	{}
+E	HAS_PARAMETER	Function	"demo.shapes.shapes.Total"	Parameter	"demo.shapes.shapes.Total.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.shapes.shapes.Circle"	Interface	"demo.shapes.shapes.Shape"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.shapes.shapes.Square"	Interface	"demo.shapes.shapes.Shape"	{"resolution":"heuristic"}
+E	OF_TYPE	Parameter	"demo.shapes.shapes.Total.0"	Interface	"demo.shapes.shapes.Shape"	{}
+E	OVERRIDES	Method	"demo.shapes.shapes.Circle.Area"	Method	"demo.shapes.shapes.Shape.Area"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.shapes.shapes.Square.Area"	Method	"demo.shapes.shapes.Shape.Area"	{"resolution":"heuristic"}
+N	Class	"demo.shapes.shapes.Circle"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:7efa1b33970021709c90a8a56ee5779433200275df130261abfde83d3168203f","decorators":[],"end_line":11,"field_types":["R\tfloat64"],"is_exported":true,"modifiers":[],"name":"Circle","path":"shapes/shapes.go","start_col":5,"start_line":11}
+N	Class	"demo.shapes.shapes.NotAShape"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:596d40c4a32c595570d4ce77a01b6fb4d4fc93718c3d2fac476ce562e8d887f4","decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"NotAShape","path":"shapes/shapes.go","start_col":5,"start_line":15}
+N	Class	"demo.shapes.shapes.Square"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:81b9d1f8d0667563df03b0c2d3a67e34234777bb5e626850ce259513ca3104ea","decorators":[],"end_line":7,"field_types":["S\tfloat64"],"is_exported":true,"modifiers":[],"name":"Square","path":"shapes/shapes.go","start_col":5,"start_line":7}
+N	Field	"demo.shapes.shapes.Circle.R"	{"absolute_path":"<root>/shapes/shapes.go","is_static":false,"modifiers":[],"name":"R","path":"shapes/shapes.go","start_col":20,"start_line":11,"type_name":"float64"}
+N	Field	"demo.shapes.shapes.Square.S"	{"absolute_path":"<root>/shapes/shapes.go","is_static":false,"modifiers":[],"name":"S","path":"shapes/shapes.go","start_col":20,"start_line":7,"type_name":"float64"}
+N	Function	"demo.shapes.shapes.Total"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:492c18956b2e85402a52c83c0ffab0cda3128c1ad7025ebd8f0b021a766b9c0d","ast_branch_fingerprints":["33bc203de1bb3263","61fb8c6a5766885a","674d3756a91474c9","932762debe1f27dc","c1e5619f6481b7aa"],"ast_fingerprint":"bc0fa0ecb428ed05","ast_fingerprint_nodes":33,"chain_return_type":"float64","decorators":[],"end_line":25,"first_return_type":"float64","is_exported":true,"modifiers":["func"],"name":"Total","name_start_col":5,"name_start_line":19,"param_types":["[]Shape"],"path":"shapes/shapes.go","positional_params":["xs"],"return_type":"float64","start_col":0,"start_line":19}
+N	Interface	"demo.shapes.shapes.Shape"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:90ee1e91239823a125b2ee4e92521f2b818c1782d5bd3ff350e06d32c78570d8","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"Shape","path":"shapes/shapes.go","start_col":5,"start_line":3}
+N	Method	"demo.shapes.shapes.Circle.Area"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:2d52938d722eb70b0bded4fd6208b843e7dd04a79c3541f12cc66b22aea0f3e2","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":17,"name_start_line":13,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":13}
+N	Method	"demo.shapes.shapes.NotAShape.Perimeter"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:52620f123a70a64aee48b82a56bba15649387e9d11e03190d880ef5bcd3a837e","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":17,"is_exported":true,"modifiers":[],"name":"Perimeter","name_start_col":19,"name_start_line":17,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":17}
+N	Method	"demo.shapes.shapes.Shape.Area"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:898de22a3ce456a601bd63fb7dd524500fde2005de345eb026c6e2eeba6cfd34","chain_return_type":"float64","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":1,"name_start_line":4,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"float64","start_col":1,"start_line":4}
+N	Method	"demo.shapes.shapes.Square.Area"	{"absolute_path":"<root>/shapes/shapes.go","anchor_hash":"ah1:e214102dd0202fd427eaea4d94463bbf1f48c7db4ee72fd518cbfe0e8f3a9a57","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"float64","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Area","name_start_col":16,"name_start_line":9,"param_types":[],"path":"shapes/shapes.go","positional_params":[],"return_type":"float64","start_col":0,"start_line":9}
+N	Module	"demo.shapes.shapes"	{"absolute_path":"<root>/shapes/shapes.go","flow_covered":true,"go_package":"shapes","name":"shapes.go","path":"shapes/shapes.go","unresolved_references":[]}
+N	Parameter	"demo.shapes.shapes.Total.0"	{"absolute_path":"<root>/shapes/shapes.go","has_default":false,"index":0,"is_variadic":false,"name":"xs","path":"shapes/shapes.go","start_col":11,"start_line":19,"type_name":"[]Shape"}

@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from tree_sitter import Node
 
 from ... import constants as cs
+from ...types_defs import (
+    JsTsCompilerBases,
+    JsTsCompilerCalls,
+    JsTsCompilerImport,
+    JsTsCompilerLinks,
+)
 from ...utils.path_utils import base_module_qn
 from ..frontend_locations import LocationBindings
 from ..utils import safe_decode_text, unparenthesized
+
+if TYPE_CHECKING:
+    from ..frontends.protocol import CallSiteKey, ResolvedCallSite
 
 type _Target = tuple[str, str]
 
@@ -49,12 +58,71 @@ class TsBindings(LocationBindings):
         key = file, specifier, require
         if key not in self.facts.module_resolutions:
             return None
-        path = self.facts.module_resolutions[key]
+        return self._import_target(specifier, self.facts.module_resolutions[key])
+
+    def _import_target(
+        self, specifier: str, path: str | None
+    ) -> tuple[str, bool] | None:
+        """The module an import of `specifier` names, and whether it is a
+        package's, by the file the compiler resolved it to; None to resolve
+        it from the source, as for a relative one that names no file of the
+        project."""
         if path is None:
             if specifier.startswith(cs.PATH_CURRENT_DIR):
                 return None
             return specifier.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT), True
-        return self._module(path) or base_module_qn(Path(path), self.project), False
+        # Never the name a module took beside another of its stem
+        # (`_module`): pass 2 reads imports before every module is named, so
+        # only a process that ran before would know it, and a sync would name
+        # the import otherwise than a clean index.
+        return base_module_qn(Path(path), self.project), False
+
+    def links(self) -> JsTsCompilerLinks | None:
+        """What the compiler says every import and every base names, as
+        `imported_module` and `bases` answer them, for the Rust engine's
+        fold; None when it was not asked. A base it saw in the project that
+        the graph does not hold is left out, as `bases` leaves it to the
+        source."""
+        if not self.facts:
+            return None
+        imports = [
+            JsTsCompilerImport(file, specifier, require, *target)
+            for (file, specifier, require), path in (
+                self.facts.module_resolutions.items()
+            )
+            if (target := self._import_target(specifier, path))
+        ]
+        bases = [
+            JsTsCompilerBases(file, line, col, names)
+            for (file, line, col), sites in self.facts.base_targets.items()
+            if (names := self._base_names(sites)) or not sites
+        ]
+        return JsTsCompilerLinks(imports, bases)
+
+    def calls(self) -> JsTsCompilerCalls | None:
+        """What the compiler says of the run's calls, as `expression_type`,
+        `call` and `member_functions` answer it, for the Rust engine's call
+        pass; None when it was not asked."""
+        if not self.facts:
+            return None
+        types = {
+            place: target[1]
+            for place, site in self.facts.expression_types.items()
+            if (target := self._target(site))
+        }
+        calls: dict[CallSiteKey, _Target | None] = {
+            key: target
+            for key, site in self.facts.resolved_call_sites.items()
+            if (target := self._target(site))
+        }
+        for key in self.facts.external_sites | self.facts.ambiguous_sites:
+            calls[key] = None
+        members = {
+            key: targets
+            for key, sites in self.facts.member_sites.items()
+            if (targets := self._targets(sites))
+        }
+        return JsTsCompilerCalls(types, calls, members)
 
     def call(self, module: str, node: Node) -> TsCall | None:
         if not self.facts or not (file := self._key(module)):
@@ -77,5 +145,8 @@ class TsBindings(LocationBindings):
         name = _token(node)
         row, col = name.start_point
         key = file, row + 1, col, safe_decode_text(name) or ""
-        found = (self._target(s) for s in self.facts.member_sites.get(key, ()))
+        return self._targets(self.facts.member_sites.get(key, ()))
+
+    def _targets(self, sites: Iterable[ResolvedCallSite]) -> list[_Target]:
+        found = map(self._target, sites)
         return [target for target in dict.fromkeys(found) if target]

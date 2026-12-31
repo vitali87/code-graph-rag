@@ -4,9 +4,12 @@
 //! Phase 4 builds it in steps that nothing a user runs reaches until the
 //! family joins the Rust engine's languages (step 10); until then only a
 //! preview naming the family (`--engine-preview javascript,typescript,tsx`)
-//! runs it. Step 4a is the read and the extraction: every JS/TS file of a
-//! run read once on the engine's pool, with the md5 of the bytes read,
-//! parsed by a parser of its worker's own for its grammar (`syntax` holds
+//! runs it. A run's JS/TS files are read once, before Python's pass 2, which
+//! parses none of them (steps 4d and 8c): `js_ts_prepare` reads those the run
+//! re-parses from the bytes it holds of them (`Sources`), and every later
+//! pass here reads the same. Step 4a is the read and the extraction: every
+//! JS/TS file of a run read on the engine's pool, with the md5 of the bytes
+//! read, parsed by a parser of its worker's own for its grammar (`syntax` holds
 //! the node kinds and field names the engine reads, each checked against
 //! the three grammars compiled into the crate), and summarised as pass 2
 //! registers it (`extract`): the Module, every function the function pass
@@ -40,20 +43,24 @@
 //! hands on besides (`facts`): each definition's parameters, fields and
 //! enum variants where the capture groups ask for them, and what the file's
 //! pass 2 queues for after stage 6, its type facts, its members' types and
-//! its IMPORTS entries. Pass 2 still reads every JS/TS file for the tables
-//! Python keeps; `codebase_rag/tests/test_js_ts_engine_definition_props.py`
-//! holds each row, name, table, fact and member to what it wrote, and
+//! its IMPORTS entries; step 4d the constants a module declares.
+//! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds each row,
+//! name, table, fact and member to what Python's pass 2 writes, and
 //! `codebase_rag/tests/test_js_ts_engine_definition_rows.py` and
 //! `test_js_ts_engine_definition_facts.py` the rows, the run's lists and
 //! the graph.
 //!
-//! Step 6 hands the fold's export tables back: each module's exported names
-//! (`tables`, with what a CommonJS module publishes, `commonjs`), its ESM
-//! default export and its direct `module.exports` export (`extras`) replace
-//! what pass 2 recorded in Python's import processor, which stage 6's
-//! deferred bases, the call pass's re-export walk (`reexports`, the
-//! engine's own for its deferred bases) and the project index hand-off
-//! read (`codebase_rag/tests/test_js_ts_engine_exports.py`).
+//! The tables Python's later passes read are filled from the fold
+//! (`codebase_rag/js_ts_hand_back.py`,
+//! `codebase_rag/tests/test_js_ts_engine_hand_back.py`): each module's
+//! imports, its exported names (`tables`, with what a CommonJS module
+//! publishes, `commonjs`), its ESM default export and its direct
+//! `module.exports` export (`extras`), and the definitions with their marks
+//! (`calls::view`).
+//!
+//! Steps 7 and 8 move the call pass (`calls`), a sync's and a re-ingest's
+//! too, and the scan of what each function hands on that decides which files
+//! a sync reads again (`flow_scan`).
 //!
 //! The reading is Go's (`go::read_head`, `go::wide_source`), called rather
 //! than moved: step 3 moves the shared parts out of Go's engine.
@@ -61,6 +68,8 @@
 pub mod ancestry;
 pub mod bases;
 pub mod bindings;
+pub mod callables;
+pub mod calls;
 pub mod commonjs;
 pub mod component;
 pub mod docs;
@@ -68,6 +77,7 @@ pub mod exports;
 pub mod extract;
 pub mod extras;
 pub mod facts;
+pub mod flow_scan;
 pub mod fold;
 pub mod imports;
 pub mod index_lines;
@@ -88,6 +98,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use tree_sitter::{Language, Parser, Tree};
 
@@ -360,11 +371,22 @@ impl Drop for Held<'_> {
     }
 }
 
-/// A file's bytes read from the disk, with their md5, decoded as pass 2
-/// decodes them, a component's markup and styles blanked
-/// (`grammar_bytes`); None when it cannot be read.
-fn read_source(root: &Path, path: &str) -> Option<(Vec<u8>, String)> {
-    let read = read_head(&joined(root, path), usize::MAX)?;
+/// The bytes a run itself read of the files it re-parses, by their path from
+/// the root: the engine reads these in the disk's place, so what it finds in
+/// a file is what the run hashed, however soon the file is edited again.
+pub type Sources = HashMap<String, HeldBytes>;
+
+/// Bytes another owner holds, Python's own among them.
+pub type HeldBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// A file's bytes, the run's own (`sources`) or else the disk's, with their
+/// md5, decoded as pass 2 decodes them, a component's markup and styles
+/// blanked (`grammar_bytes`); None when it cannot be read.
+fn read_source(root: &Path, path: &str, sources: &Sources) -> Option<(Vec<u8>, String)> {
+    let read = match sources.get(path) {
+        Some(held) => held.as_ref().as_ref().to_vec(),
+        None => read_head(&joined(root, path), usize::MAX)?,
+    };
     let digest = md5_bytes(&read);
     let source = wide_source(&read).unwrap_or(read);
     Some((component::viewed(source, path), digest))
@@ -379,29 +401,25 @@ struct Claimed<'c> {
     grammar: Grammar,
 }
 
-/// What the fold reads of one file: the md5 of the bytes read and what was
-/// made from their tree, which is dropped, with the bytes, once these are
-/// made.
-struct ReadParts {
-    digest: String,
-    steps: Vec<imports::Step>,
-    exports: Vec<tables::ExportStatement>,
-    commonjs: Option<Vec<tables::Published>>,
-    symbols: Vec<String>,
-    extracted: extract::Extracted,
+/// Where a run's files are read from: its root, but for the bytes the run
+/// read itself.
+#[derive(Clone, Copy)]
+pub struct Disk<'d> {
+    pub root: &'d Path,
+    pub sources: &'d Sources,
 }
 
 /// A file read, parsed and read for the fold under its module's name; None
 /// for a file that cannot be read or a parse that did not finish.
 fn read_parts(
     parsers: &mut Parsers,
-    root: &Path,
+    disk: Disk<'_>,
     file: &Claimed<'_>,
     module_qn: &str,
     rules: &WalkRules<'_>,
     live: &Live,
-) -> Option<ReadParts> {
-    let (source, digest) = read_source(root, file.path)?;
+) -> Option<fold::Read> {
+    let (source, digest) = read_source(disk.root, file.path, disk.sources)?;
     let held = live.hold(source);
     let source = held.source.as_slice();
     let parsed = live.parse(parsers.of(file.grammar)?, source)?;
@@ -418,7 +436,12 @@ fn read_parts(
         rules,
         extract::Names::default(),
     );
-    Some(ReadParts {
+    Some(fold::Read {
+        walk_index: file.walk_index,
+        path: file.path.to_owned(),
+        language: file.language.to_owned(),
+        grammar: file.grammar,
+        module_qn: module_qn.to_owned(),
         digest,
         steps,
         exports,
@@ -431,6 +454,7 @@ fn read_parts(
 /// A run's files read for the fold: the modules every claim names, each
 /// JS/TS file read and extracted under its module's name, in walk order,
 /// and the JS/TS files that could not be read.
+#[derive(Default)]
 pub struct Prepared {
     pub index: ProjectIndex,
     pub files: Vec<fold::Read>,
@@ -441,9 +465,15 @@ impl Engine {
     /// Stage 4 for a run's JS/TS files, up to the fold: each of `claims`,
     /// `(walk index, path from the root, language)` for every file the run
     /// parses, named as the frame names modules (`merge`), each JS/TS one
-    /// read whole on the pool, parsed and extracted under its module's
-    /// name, its tree and its bytes dropped once it is read. A JS/TS file
-    /// that cannot be read or parsed claims no module, as pass 2 registers
+    /// read whole on the pool, from `sources` where the run read it itself,
+    /// parsed and extracted under its module's name, its tree and its bytes
+    /// dropped once it is read. A JS/TS file that cannot be read or parsed
+    /// claims no module, as pass 2 registers nothing of it.
+    ///
+    /// With `ahead`, what the same files read before pass 2 (`Prepared`),
+    /// a file is read again only where the claims now give its module
+    /// another name, as a notebook that pass 2 read as Python takes one; and
+    /// a file that could not be read then is not read now, as pass 2 met
     /// nothing of it. An error where Python raises on a pattern pathspec
     /// refuses.
     pub fn js_ts_prepare(
@@ -451,8 +481,10 @@ impl Engine {
         claims: Vec<(usize, String, String)>,
         inputs: &NamingInputs<'_>,
         rules: &WalkRules<'_>,
+        sources: &Sources,
+        ahead: Option<Prepared>,
     ) -> Result<Prepared, PatternError> {
-        self.js_ts_prepare_counted(claims, inputs, rules, &Live::default())
+        self.js_ts_prepare_counted(claims, inputs, rules, sources, ahead, &Live::default())
     }
 
     fn js_ts_prepare_counted(
@@ -460,9 +492,14 @@ impl Engine {
         claims: Vec<(usize, String, String)>,
         inputs: &NamingInputs<'_>,
         rules: &WalkRules<'_>,
+        sources: &Sources,
+        ahead: Option<Prepared>,
         live: &Live,
     ) -> Result<Prepared, PatternError> {
-        let root = inputs.root;
+        let disk = Disk {
+            root: inputs.root,
+            sources,
+        };
         let family: Vec<Claimed<'_>> = claims
             .iter()
             .filter_map(|(walk_index, path, language)| {
@@ -474,11 +511,22 @@ impl Engine {
                 })
             })
             .collect();
+        let (files, unread) = ahead.map_or_else(Default::default, |ahead| {
+            (ahead.files, ahead.unreadable.into_iter().collect())
+        });
+        let unread: HashSet<String> = unread;
+        let mut read: HashMap<String, fold::Read> = files
+            .into_iter()
+            .map(|file| (file.path.clone(), file))
+            .collect();
         // A file that cannot be opened claims no module from the first
         // naming on. Found out only once named, each would be named again
         // with every other file read again, once per name such files share.
         let opens: Vec<bool> = self.map_ordered(&family, |file| {
-            open_as_file(&joined(root, file.path)).is_some()
+            read.contains_key(file.path)
+                || !unread.contains(file.path)
+                    && (sources.contains_key(file.path)
+                        || open_as_file(&joined(disk.root, file.path)).is_some())
         });
         let mut failed: HashSet<&str> = family
             .iter()
@@ -506,18 +554,38 @@ impl Engine {
                 .iter()
                 .filter_map(|file| Some((file, *module_of.get(file.path)?)))
                 .collect();
-            let parts: Vec<Option<ReadParts>> =
-                self.map_init_ordered(&named, Parsers::default, |parsers, (file, module_qn)| {
-                    read_parts(parsers, root, file, module_qn, rules, live)
-                });
-            let unread: Vec<&str> = named
+            let wanted: Vec<(&Claimed<'_>, &str)> = named
                 .iter()
-                .zip(&parts)
-                .filter(|(_, parts)| parts.is_none())
-                .map(|((file, _), _)| file.path)
+                .copied()
+                .filter(|(file, module_qn)| {
+                    read.get(file.path)
+                        .is_none_or(|held| held.module_qn != *module_qn)
+                })
                 .collect();
-            if unread.is_empty() {
-                let files = assembled(&named, parts);
+            let found: Vec<Option<fold::Read>> =
+                self.map_init_ordered(&wanted, Parsers::default, |parsers, (file, module_qn)| {
+                    read_parts(parsers, disk, file, module_qn, rules, live)
+                });
+            let before = failed.len();
+            for ((file, _), found) in wanted.iter().zip(found) {
+                match found {
+                    Some(found) => {
+                        read.insert(file.path.to_owned(), found);
+                    }
+                    None => {
+                        failed.insert(file.path);
+                    }
+                }
+            }
+            if failed.len() == before {
+                let files = named
+                    .iter()
+                    .filter_map(|(file, _)| {
+                        let mut held = read.remove(file.path)?;
+                        held.walk_index = file.walk_index;
+                        Some(held)
+                    })
+                    .collect();
                 let unreadable = family
                     .iter()
                     .filter(|file| failed.contains(file.path) || !module_of.contains_key(file.path))
@@ -531,39 +599,7 @@ impl Engine {
             }
             // A file whose read failed after it opened, or whose parse did
             // not finish, claims no module: the modules are named again
-            // without it, and the files read again under their names.
-            failed.extend(unread);
+            // without it, and each file whose name that moves is read again.
         }
     }
-}
-
-/// Each named file with what was read of it, in walk order.
-fn assembled(named: &[(&Claimed<'_>, &str)], parts: Vec<Option<ReadParts>>) -> Vec<fold::Read> {
-    named
-        .iter()
-        .zip(parts)
-        .filter_map(|((file, module_qn), parts)| {
-            let ReadParts {
-                digest,
-                steps,
-                exports,
-                commonjs,
-                symbols,
-                extracted,
-            } = parts?;
-            Some(fold::Read {
-                walk_index: file.walk_index,
-                path: file.path.to_owned(),
-                language: file.language.to_owned(),
-                grammar: file.grammar,
-                module_qn: (*module_qn).to_owned(),
-                digest,
-                steps,
-                exports,
-                commonjs,
-                symbols,
-                extracted,
-            })
-        })
-        .collect()
 }

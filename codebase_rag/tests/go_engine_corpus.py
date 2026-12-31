@@ -1,24 +1,30 @@
 """The Go engine's differential corpus: file names and file heads.
 
 `test_engine_go.py` writes these heads to files under these names and asks
-`parsers/go/builds.py` and `read_package_clause`, and the Rust engine, for
-each file's constraint, for whether files build together, and for each
-file's package clause. The hand-written cases aim at the corners of the
-reader `builds.py` ports from `go/build`: where a constraint may stand, the
-two forms, block comments, Python's spaces and line breaks, bytes that are
-not UTF-8; the generated ones mix the same pieces at random. The limits are
+the Rust engine for each file's constraint, for whether files build
+together, and for each file's package clause. The hand-written cases aim at
+the corners of the reader, a port of `go/build`'s: where a constraint may
+stand, the two forms, block comments, Python's spaces and line breaks, bytes
+that are not UTF-8; the generated ones mix the same pieces at random. The limits are
 the test's own, written beside the answers they must change.
 
 `test_go_engine_definition_props.py` adds whole sources, declarations
 generated from the pieces each definition's node properties are read from
-(`generated_definition_sources`), and holds the Rust engine's properties to
-the ones Python's pass 2 writes for them.
+(`generated_definition_sources`), which the recorded answers hold
+(`go_recorded.py`).
 """
 
 from __future__ import annotations
 
+import os
 import random
 import sys
+from pathlib import Path
+
+# What Python's Go code answered (`go_recorded.py`), and whether this run
+# records it again.
+ANSWERS = Path(__file__).parents[2] / "fixtures" / "go_answers"
+RECORDING = bool(os.environ.get("CGR_RECORD_GO_ANSWERS"))
 
 # Tags of every kind `decide` tells apart: GOOS (an implied one among them),
 # GOARCH, `unix`, tags of a project's own, and near misses of the first two.

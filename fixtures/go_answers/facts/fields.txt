@@ -1,0 +1,74 @@
+# cgr handoff index.txt 3
+definition	demo.f.f.Alias	{"label":"Class"}
+definition	demo.f.f.Base	{"label":"Class"}
+definition	demo.f.f.Empty	{"label":"Class"}
+definition	demo.f.f.F	{"label":"Function"}
+definition	demo.f.f.G	{"label":"Class"}
+definition	demo.f.f.Local	{"label":"Class"}
+definition	demo.f.f.P	{"label":"Class"}
+definition	demo.f.f.S	{"label":"Class"}
+go_package	demo.f.f	{"clause":"f"}
+imports	demo.f.f	{"io":"io"}
+module	demo.f.f	{"language":"go","path":"f/f.go"}
+simple_name	Alias	["demo.f.f.Alias"]
+simple_name	Base	["demo.f.f.Base"]
+simple_name	Empty	["demo.f.f.Empty"]
+simple_name	F	["demo.f.f.F"]
+simple_name	G	["demo.f.f.G"]
+simple_name	Local	["demo.f.f.Local"]
+simple_name	P	["demo.f.f.P"]
+simple_name	S	["demo.f.f.S"]
+E	CONTAINS_MODULE	Folder	"<root>/f"	Module	"demo.f.f"	{}
+E	DEFINES	Function	"demo.f.f.F"	Class	"demo.f.f.Local"	{}
+E	DEFINES	Module	"demo.f.f"	Class	"demo.f.f.Alias"	{}
+E	DEFINES	Module	"demo.f.f"	Class	"demo.f.f.Base"	{}
+E	DEFINES	Module	"demo.f.f"	Class	"demo.f.f.Empty"	{}
+E	DEFINES	Module	"demo.f.f"	Class	"demo.f.f.G"	{}
+E	DEFINES	Module	"demo.f.f"	Class	"demo.f.f.P"	{}
+E	DEFINES	Module	"demo.f.f"	Class	"demo.f.f.S"	{}
+E	DEFINES	Module	"demo.f.f"	Function	"demo.f.f.F"	{}
+E	HAS_FIELD	Class	"demo.f.f.Alias"	Field	"demo.f.f.Alias.X"	{}
+E	HAS_FIELD	Class	"demo.f.f.Alias"	Field	"demo.f.f.Alias.Y"	{}
+E	HAS_FIELD	Class	"demo.f.f.G"	Field	"demo.f.f.G.v"	{}
+E	HAS_FIELD	Class	"demo.f.f.Local"	Field	"demo.f.f.Local.L"	{}
+E	HAS_FIELD	Class	"demo.f.f.P"	Field	"demo.f.f.P.Q"	{}
+E	HAS_FIELD	Class	"demo.f.f.S"	Field	"demo.f.f.S.A"	{}
+E	HAS_FIELD	Class	"demo.f.f.S"	Field	"demo.f.f.S.B"	{}
+E	HAS_FIELD	Class	"demo.f.f.S"	Field	"demo.f.f.S.Base"	{}
+E	HAS_FIELD	Class	"demo.f.f.S"	Field	"demo.f.f.S.C"	{}
+E	HAS_FIELD	Class	"demo.f.f.S"	Field	"demo.f.f.S.D"	{}
+E	HAS_FIELD	Class	"demo.f.f.S"	Field	"demo.f.f.S.G[int]"	{}
+E	HAS_FIELD	Class	"demo.f.f.S"	Field	"demo.f.f.S.Reader"	{}
+E	HAS_FIELD	Class	"demo.f.f.S"	Field	"demo.f.f.S.Writer"	{}
+E	HAS_FIELD	Class	"demo.f.f.S"	Field	"demo.f.f.S._"	{}
+E	HAS_SMELL	Module	"demo.f.f"	CodeSmell	"demo.f.f.35.1.ignored_error_assign"	{}
+E	IMPORTS	Module	"demo.f.f"	ExternalModule	"io"	{"alias":"io","col":7,"end_col":11,"end_line":3,"line":3}
+E	INSTANTIATES	Function	"demo.f.f.F"	Class	"demo.f.f.Local"	{"col":5,"end_col":12,"end_line":35,"line":35,"resolution":"exact"}
+E	OF_TYPE	Field	"demo.f.f.S.Base"	Class	"demo.f.f.Base"	{}
+E	OF_TYPE	Field	"demo.f.f.S.D"	Class	"demo.f.f.Base"	{}
+E	OF_TYPE	Field	"demo.f.f.S.G[int]"	Class	"demo.f.f.G"	{}
+N	Class	"demo.f.f.Alias"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:643ba27a5d85d0180ad279f85b067c23efc36aab64907ba62c8eb3f88ca8401d","decorators":[],"end_line":24,"field_types":["X\tint","Y\tint"],"is_exported":true,"modifiers":[],"name":"Alias","path":"f/f.go","start_col":5,"start_line":24}
+N	Class	"demo.f.f.Base"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:2e0b0e8f2cb4d993bd11ad2db50fb8565a935d88beb734def1c5c2d99b5b49f9","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Base","path":"f/f.go","start_col":5,"start_line":5}
+N	Class	"demo.f.f.Empty"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:fe320b4d768614c54234c3a128e43332cce27a8a3051e87ea7bff7d52d0a1e11","decorators":[],"end_line":31,"is_exported":true,"modifiers":[],"name":"Empty","path":"f/f.go","start_col":5,"start_line":31}
+N	Class	"demo.f.f.G"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:8786a285985094eaffd32ca5a7d99ec694113374c3805e783706a7a1f4c8de20","decorators":[],"end_line":7,"field_types":["v\tT"],"is_exported":true,"modifiers":[],"name":"G","path":"f/f.go","start_col":5,"start_line":7}
+N	Class	"demo.f.f.Local"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:e40ae40efcbd4fac8c470977291fc1e9e03b211b7571491d9765b6dfc3fc8600","decorators":[],"end_line":34,"field_types":["L\tint"],"is_exported":true,"modifiers":[],"name":"Local","path":"f/f.go","start_col":6,"start_line":34}
+N	Class	"demo.f.f.P"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:71b426a47bdc036526b1769b72f52752aa1f1179b40503dd87dc445e2b786353","decorators":[],"end_line":28,"field_types":["Q\tint"],"is_exported":true,"modifiers":[],"name":"P","path":"f/f.go","start_col":1,"start_line":28}
+N	Class	"demo.f.f.S"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:fb1beefd7934ab47e0e41f11f09be8ffe406acf44a7ff627ef14ac8cf34e18ba","base_types":["Base","io.Reader","io.Writer","G"],"decorators":[],"docstring":"S is documented.","end_line":22,"field_types":["A\tstring","B\tstring","Base\tBase","C\tstring","D\tstring","G\tG","Reader\tio.Reader","Writer\tio.Writer","_\tint"],"is_exported":true,"modifiers":["map"],"name":"S","path":"f/f.go","start_col":5,"start_line":10}
+N	CodeSmell	"demo.f.f.35.1.ignored_error_assign"	{"end_line":35,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"f/f.go","snippet":"_ = Local{}","start_line":35}
+N	ExternalModule	"io"	{"name":"io","path":"io"}
+N	Field	"demo.f.f.Alias.X"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"X","path":"f/f.go","start_col":21,"start_line":24,"type_name":"int"}
+N	Field	"demo.f.f.Alias.Y"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"Y","path":"f/f.go","start_col":24,"start_line":24,"type_name":"int"}
+N	Field	"demo.f.f.G.v"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"v","path":"f/f.go","start_col":22,"start_line":7,"type_name":"T"}
+N	Field	"demo.f.f.Local.L"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"L","path":"f/f.go","start_col":20,"start_line":34,"type_name":"int"}
+N	Field	"demo.f.f.P.Q"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"Q","path":"f/f.go","start_col":11,"start_line":28,"type_name":"int"}
+N	Field	"demo.f.f.S.A"	{"absolute_path":"<root>/f/f.go","docstring":"A is documented.","is_static":false,"modifiers":[],"name":"A","path":"f/f.go","start_col":1,"start_line":20,"type_name":"string"}
+N	Field	"demo.f.f.S.B"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"B","path":"f/f.go","start_col":1,"start_line":13,"type_name":"string"}
+N	Field	"demo.f.f.S.Base"	{"absolute_path":"<root>/f/f.go","docstring":"Base is embedded.","is_static":false,"modifiers":[],"name":"Base","path":"f/f.go","start_col":1,"start_line":15,"type_name":"Base"}
+N	Field	"demo.f.f.S.C"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"C","path":"f/f.go","start_col":4,"start_line":13,"type_name":"string"}
+N	Field	"demo.f.f.S.D"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"D","path":"f/f.go","start_col":1,"start_line":19,"type_name":"[]map[string]*Base"}
+N	Field	"demo.f.f.S.G[int]"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"G[int]","path":"f/f.go","start_col":1,"start_line":18,"type_name":"G[int]"}
+N	Field	"demo.f.f.S.Reader"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"Reader","path":"f/f.go","start_col":2,"start_line":16,"type_name":"io.Reader"}
+N	Field	"demo.f.f.S.Writer"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"Writer","path":"f/f.go","start_col":1,"start_line":17,"type_name":"io.Writer"}
+N	Field	"demo.f.f.S._"	{"absolute_path":"<root>/f/f.go","is_static":false,"modifiers":[],"name":"_","path":"f/f.go","start_col":1,"start_line":21,"type_name":"int"}
+N	Function	"demo.f.f.F"	{"absolute_path":"<root>/f/f.go","anchor_hash":"ah1:1d250c95eb7cd0b5f9fe40b3492195ee25b9354b0f96b5cd5d0203fcab3932f6","ast_branch_fingerprints":["49fef6c6bf14ba4c","7b020be3b75067da","a40d2a0dfa129922"],"ast_fingerprint":"69e3fd6cabd13e11","ast_fingerprint_nodes":18,"decorators":[],"end_line":36,"is_exported":true,"modifiers":["func"],"name":"F","name_start_col":5,"name_start_line":33,"param_types":[],"path":"f/f.go","positional_params":[],"start_col":0,"start_line":33}
+N	Module	"demo.f.f"	{"absolute_path":"<root>/f/f.go","flow_covered":true,"go_package":"f","name":"f.go","path":"f/f.go","unresolved_references":[]}

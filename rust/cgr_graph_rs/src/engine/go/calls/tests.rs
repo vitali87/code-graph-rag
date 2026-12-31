@@ -18,6 +18,7 @@ use crate::engine::go::link::{link, Facts, Others};
 use crate::engine::go::GO_LANGUAGE;
 use crate::engine::ignore::IgnoreRules;
 use crate::engine::merge::{Held, NamingInputs, NamingRules};
+use crate::engine::string_calls::StringCalls;
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
 
@@ -152,6 +153,7 @@ fn calls_with(
         others: &others,
         facts,
         checked_files: &checked,
+        strings: &StringCalls::default(),
         io,
     };
     let mut paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
@@ -777,7 +779,7 @@ fn a_factory_bound_after_the_block_of_its_local_keeps_its_call() {
         .files
         .iter()
         .flat_map(|file| &file.flow.factory_calls)
-        .map(|call| (call.scope_qn.as_str(), call.factory_qn.as_str()))
+        .map(|call| (call.scope.1.as_str(), call.factory_qn.as_str()))
         .collect();
     assert!(
         recorded.contains(&("proj.shadow.Alias", "proj.shadow.factory")),

@@ -1,0 +1,70 @@
+# cgr handoff index.txt 3
+definition	demo.r.r.Named	{"label":"Function"}
+definition	demo.r.r.Pair	{"label":"Function"}
+definition	demo.r.r.Selected	{"label":"Function"}
+definition	demo.r.r.Shadowed	{"label":"Function"}
+definition	demo.r.r.helper	{"label":"Function"}
+definition	demo.r.r.named	{"label":"Function"}
+definition	demo.r.r.other	{"label":"Function"}
+definition	demo.r.r.pair	{"label":"Function"}
+definition	demo.r.r.selected	{"label":"Function"}
+definition	demo.r.r.shadowed	{"label":"Function"}
+definition	demo.util.u.Helper	{"label":"Function"}
+go_package	demo.r.r	{"clause":"r"}
+go_package	demo.util.u	{"clause":"util"}
+imports	demo.r.r	{"util":"demo.util"}
+module	demo.r.r	{"language":"go","path":"r/r.go"}
+module	demo.util.u	{"language":"go","path":"util/u.go"}
+simple_name	Helper	["demo.util.u.Helper"]
+simple_name	Named	["demo.r.r.Named"]
+simple_name	Pair	["demo.r.r.Pair"]
+simple_name	Selected	["demo.r.r.Selected"]
+simple_name	Shadowed	["demo.r.r.Shadowed"]
+simple_name	helper	["demo.r.r.helper"]
+simple_name	named	["demo.r.r.named"]
+simple_name	other	["demo.r.r.other"]
+simple_name	pair	["demo.r.r.pair"]
+simple_name	selected	["demo.r.r.selected"]
+simple_name	shadowed	["demo.r.r.shadowed"]
+E	CALLS	Function	"demo.r.r.Named"	Function	"demo.r.r.helper"	{"resolution":"exact"}
+E	CALLS	Function	"demo.r.r.Named"	Function	"demo.r.r.named"	{"arg_count":0,"col":6,"end_col":13,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact"}
+E	CALLS	Function	"demo.r.r.Pair"	Function	"demo.r.r.pair"	{"arg_count":0,"col":9,"end_col":15,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
+E	CALLS	Function	"demo.r.r.Selected"	Function	"demo.r.r.selected"	{"arg_count":0,"col":12,"end_col":22,"end_line":23,"kwarg_names":[],"line":23,"resolution":"exact"}
+E	CALLS	Function	"demo.r.r.Selected"	Function	"demo.util.u.Helper"	{"resolution":"exact"}
+E	CALLS	Function	"demo.r.r.Shadowed"	Function	"demo.r.r.shadowed"	{"arg_count":1,"col":6,"end_col":21,"end_line":34,"kwarg_names":[],"line":34,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/r"	Module	"demo.r.r"	{}
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.u"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.Named"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.Pair"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.Selected"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.Shadowed"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.helper"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.named"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.other"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.pair"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.selected"	{}
+E	DEFINES	Module	"demo.r.r"	Function	"demo.r.r.shadowed"	{}
+E	DEFINES	Module	"demo.util.u"	Function	"demo.util.u.Helper"	{}
+E	HAS_PARAMETER	Function	"demo.r.r.shadowed"	Parameter	"demo.r.r.shadowed.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.r.r"	CodeSmell	"demo.r.r.24.1.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.r.r"	CodeSmell	"demo.r.r.29.1.ignored_error_shortvar"	{}
+E	REFERENCES	Function	"demo.r.r.Shadowed"	Function	"demo.r.r.other"	{"col":15,"end_col":20,"end_line":34,"line":34,"resolution":"exact"}
+E	REFERENCES	Function	"demo.r.r.named"	Function	"demo.r.r.helper"	{"col":29,"end_col":35,"end_line":9,"line":9,"resolution":"exact"}
+E	REFERENCES	Function	"demo.r.r.pair"	Function	"demo.r.r.helper"	{"col":37,"end_col":43,"end_line":13,"line":13,"resolution":"exact"}
+E	REFERENCES	Function	"demo.r.r.selected"	Function	"demo.util.u.Helper"	{"col":32,"end_col":43,"end_line":11,"line":11,"resolution":"exact"}
+N	CodeSmell	"demo.r.r.24.1.ignored_error_assign"	{"end_line":24,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"r/r.go","snippet":"_ = n","start_line":24}
+N	CodeSmell	"demo.r.r.29.1.ignored_error_shortvar"	{"end_line":29,"message":"Return value discarded with blank identifier in := declaration","name":"ignored_error_shortvar","path":"r/r.go","snippet":"f, _ := pair()","start_line":29}
+N	Function	"demo.r.r.Named"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:86b98f9a1e521380311bc9dc821bf14a57773dc14f3460e3ba84e1a693f50400","ast_branch_fingerprints":["07dc652cdf459317","253873458263b4c7"],"ast_fingerprint":"222a5a05216e357b","ast_fingerprint_nodes":14,"decorators":[],"end_line":20,"is_exported":true,"modifiers":["func"],"name":"Named","name_start_col":5,"name_start_line":17,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":17}
+N	Function	"demo.r.r.Pair"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:2af2c67429c63cdcf998b3836d5328d8267e0a18434a4bbce5080816a67d0698","ast_branch_fingerprints":["4712b6f4268d25e2","eaf975f4f86f957c"],"ast_fingerprint":"cc2def2a2b42034c","ast_fingerprint_nodes":15,"decorators":[],"end_line":31,"is_exported":true,"modifiers":["func"],"name":"Pair","name_start_col":5,"name_start_line":28,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":28}
+N	Function	"demo.r.r.Selected"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:281cdda0192c3dcf4ca56d824fbcceaea8b57b881d3251402050f9bcaebaf383","ast_branch_fingerprints":["7c840a7ebb366953","987db360f6fce5f9","fd2a8614b3d5d7a9"],"ast_fingerprint":"d9282d14be64f3e1","ast_fingerprint_nodes":22,"decorators":[],"end_line":26,"is_exported":true,"modifiers":["func"],"name":"Selected","name_start_col":5,"name_start_line":22,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":22}
+N	Function	"demo.r.r.Shadowed"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:d721b0469bfa15e632e6df24964e886861723e9022d896f247b51c69fa525bf6","ast_branch_fingerprints":["858b80d711abc80d","fae0d636f9c8417a"],"ast_fingerprint":"959a2aa3463675d3","ast_fingerprint_nodes":15,"decorators":[],"end_line":36,"is_exported":true,"modifiers":["func"],"name":"Shadowed","name_start_col":5,"name_start_line":33,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":33}
+N	Function	"demo.r.r.helper"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:0f152e4939e2d69549e4e575ff1c336e57b846d5f65d61a84a7d0237a0318e10","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":["func"],"name":"helper","name_start_col":5,"name_start_line":5,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.r.r.named"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:4bd7272e0441338d8a8f3d80742c97ddc824c4a18a09bb364071210cffd86602","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"decorators":[],"end_line":9,"is_exported":false,"modifiers":["func"],"name":"named","name_start_col":5,"name_start_line":9,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"func()","start_col":0,"start_line":9}
+N	Function	"demo.r.r.other"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:3e9b069de1b000cc02f2f9af29fcf1c477e1ae0fd7a976820964b1e154f57ee1","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":["func"],"name":"other","name_start_col":5,"name_start_line":7,"param_types":[],"path":"r/r.go","positional_params":[],"start_col":0,"start_line":7}
+N	Function	"demo.r.r.pair"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:59e3bafa3d5145f760fae29dce8587348e8c407965415a273beb79a24324608b","ast_branch_fingerprints":["14c056da558f2aac","4db063654b4e0623"],"ast_fingerprint":"538d6c172d4cb83f","ast_fingerprint_nodes":7,"decorators":[],"end_line":13,"is_exported":false,"modifiers":["func"],"name":"pair","name_start_col":5,"name_start_line":13,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"(func(), error)","start_col":0,"start_line":13}
+N	Function	"demo.r.r.selected"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:3fc3835de7e026b7a8d4f3c030aa397d3050ad16a9006ac3d2f84d2e0d6e5a8f","ast_branch_fingerprints":["929f3171dee1e018","c71a01945a23ea65"],"ast_fingerprint":"989da84ad4fe59f7","ast_fingerprint_nodes":8,"decorators":[],"end_line":11,"is_exported":false,"modifiers":["func"],"name":"selected","name_start_col":5,"name_start_line":11,"param_types":[],"path":"r/r.go","positional_params":[],"return_type":"func()","start_col":0,"start_line":11}
+N	Function	"demo.r.r.shadowed"	{"absolute_path":"<root>/r/r.go","anchor_hash":"ah1:9fcb9006f1e4065d2103df032c41d586d4165af7303c34b6b2475128cd6a5d38","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"decorators":[],"end_line":15,"is_exported":false,"modifiers":["func"],"name":"shadowed","name_start_col":5,"name_start_line":15,"param_types":["func()"],"path":"r/r.go","positional_params":["helper"],"return_type":"func()","start_col":0,"start_line":15}
+N	Function	"demo.util.u.Helper"	{"absolute_path":"<root>/util/u.go","anchor_hash":"ah1:829344c860b00c98273d57d3df37f077fc0a591f75c9e3d8259a35ae3ef0da84","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Helper","name_start_col":5,"name_start_line":3,"param_types":[],"path":"util/u.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.r.r"	{"absolute_path":"<root>/r/r.go","flow_covered":true,"go_package":"r","name":"r.go","path":"r/r.go","unresolved_references":["demo.util","f"]}
+N	Module	"demo.util.u"	{"absolute_path":"<root>/util/u.go","flow_covered":true,"go_package":"util","name":"u.go","path":"util/u.go","unresolved_references":[]}
+N	Parameter	"demo.r.r.shadowed.0"	{"absolute_path":"<root>/r/r.go","has_default":false,"index":0,"is_variadic":false,"name":"helper","path":"r/r.go","start_col":14,"start_line":15,"type_name":"func()"}

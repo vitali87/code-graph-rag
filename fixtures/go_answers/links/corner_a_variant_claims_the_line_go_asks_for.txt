@@ -1,0 +1,24 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util	{"label":"Class"}
+definition	demo.Core.Util.Helper	{"label":"Method"}
+definition	demo.Core.Util.Helper@4	{"label":"Method"}
+definition	demo.Core.Util.Helper@4_0	{"label":"Function"}
+go_package	demo.Core.Util	{"clause":"util"}
+module	demo.Core	{"language":"python","path":"Core.py"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+simple_name	Helper	["demo.Core.Util.Helper","demo.Core.Util.Helper@4","demo.Core.Util.Helper@4_0"]
+simple_name	Helper@4	["demo.Core.Util.Helper@4"]
+simple_name	Helper@4_0	["demo.Core.Util.Helper@4_0"]
+simple_name	Util	["demo.Core.Util"]
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Class	"demo.Core.Util"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Helper@4_0"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util"	Method	"demo.Core.Util.Helper"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util"	Method	"demo.Core.Util.Helper@4"	{}
+N	Class	"demo.Core.Util"	{"absolute_path":"<root>/Core.py","anchor_hash":"ah1:1b5388102b62278cf6d9a8a9b020dfc2c72307c4ac1bd4430d2f9e3615820565","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Util","path":"Core.py","start_col":0,"start_line":1}
+N	Function	"demo.Core.Util.Helper@4_0"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:829344c860b00c98273d57d3df37f077fc0a591f75c9e3d8259a35ae3ef0da84","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"docstring":"x","end_line":4,"is_exported":true,"modifiers":["func"],"name":"Helper","name_start_col":5,"name_start_line":4,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":0,"start_line":4}
+N	Method	"demo.Core.Util.Helper"	{"absolute_path":"<root>/Core.py","anchor_hash":"ah1:71fd50a0ffb563b96108faba06656a402eaa420aeb36faaebc94edd2ad8acd69","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Helper","name_start_col":8,"name_start_line":2,"param_types":[""],"path":"Core.py","positional_params":["self"],"start_col":4,"start_line":2}
+N	Method	"demo.Core.Util.Helper@4"	{"absolute_path":"<root>/Core.py","anchor_hash":"ah1:71fd50a0ffb563b96108faba06656a402eaa420aeb36faaebc94edd2ad8acd69","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Helper","name_start_col":8,"name_start_line":4,"param_types":[""],"path":"Core.py","positional_params":["self"],"start_col":4,"start_line":4}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.py","flow_covered":true,"interface_fingerprint":"5477df20063d7d517653ab81f1f129deac790178451decd49629a2d84f0dbac1","name":"Core.py","path":"Core.py","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":[]}

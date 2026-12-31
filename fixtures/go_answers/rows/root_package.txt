@@ -1,0 +1,19 @@
+# cgr handoff index.txt 3
+definition	demo.root.Root	{"label":"Function"}
+go_package	demo.root	{"clause":"m"}
+go_package	demo.sub.s	{"clause":"sub"}
+module	demo	{"language":"python","path":"__init__.py"}
+module	demo.root	{"language":"go","path":"root.go"}
+module	demo.sub	{"language":"python","path":"sub/__init__.py"}
+module	demo.sub.s	{"language":"go","path":"sub/s.go"}
+simple_name	Root	["demo.root.Root"]
+E	CONTAINS_MODULE	Package	"demo"	Module	"demo"	{}
+E	CONTAINS_MODULE	Package	"demo"	Module	"demo.root"	{}
+E	CONTAINS_MODULE	Package	"demo.sub"	Module	"demo.sub"	{}
+E	CONTAINS_MODULE	Package	"demo.sub"	Module	"demo.sub.s"	{}
+E	DEFINES	Module	"demo.root"	Function	"demo.root.Root"	{}
+N	Function	"demo.root.Root"	{"absolute_path":"<root>/root.go","anchor_hash":"ah1:bc68af247e9a2c07163b5ccdd0f40e1807e0e6690b000852013b1b0894b15a35","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Root","name_start_col":5,"name_start_line":3,"param_types":[],"path":"root.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo"	{"absolute_path":"<root>/__init__.py","flow_covered":true,"interface_fingerprint":"7728b2b2d31dddba948ef201570a29c690f89b4ef4f9b54561a9f0f72985f26f","name":"__init__.py","path":"__init__.py","unresolved_references":[]}
+N	Module	"demo.root"	{"absolute_path":"<root>/root.go","flow_covered":true,"go_package":"m","name":"root.go","path":"root.go","unresolved_references":[]}
+N	Module	"demo.sub"	{"absolute_path":"<root>/sub/__init__.py","flow_covered":true,"interface_fingerprint":"7728b2b2d31dddba948ef201570a29c690f89b4ef4f9b54561a9f0f72985f26f","name":"__init__.py","path":"sub/__init__.py","unresolved_references":[]}
+N	Module	"demo.sub.s"	{"absolute_path":"<root>/sub/s.go","flow_covered":true,"go_package":"sub","name":"s.go","path":"sub/s.go","unresolved_references":[]}

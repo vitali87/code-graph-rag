@@ -359,3 +359,57 @@ def test_a_changed_topic_keeps_the_payload_path_of_an_unchanged_handler(
         (root / "main.py").write_text(main.format("audit"))
         updater.reingest([root / "main.py"])
         assert hops() == {"resource::TOPIC::nats::audit": before}
+
+
+# The same program in languages whose calls the Rust engine can walk.
+_NATS_SENDS = {
+    "main.go": """package main
+
+import (
+	"os"
+
+	"github.com/nats-io/nats.go"
+)
+
+func post(nc *nats.Conn) {
+	value := os.Getenv("USER_INPUT")
+	nc.Publish("audit", []byte(value))
+}
+
+func emit(nc *nats.Conn, payload []byte) {
+	nc.Publish("receipt", payload)
+}
+""",
+    "main.js": """const { connect } = require("nats");
+async function post(nc) {
+  const value = process.env.USER_INPUT;
+  nc.publish("audit", value);
+}
+async function emit(nc, payload) {
+  nc.publish("receipt", payload);
+}
+""",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_NATS_SENDS))
+def test_a_payload_flows_to_its_topic(name: str, tmp_path: Path) -> None:
+    # The Python file is walked before and after: what it sends is not taken
+    # for what a call at the same place in another file sends.
+    files = {
+        name: _NATS_SENDS[name],
+        "a.py": "import nats\nasync def go(nc, held):\n    await nc.publish('a', held)\n",
+        "z.py": "import nats\nasync def go(nc, held):\n    await nc.publish('z', held)\n",
+    }
+    with _db(tmp_path) as db:
+        _build(tmp_path / "billing", db, "billing", "+io", files)
+
+        links = {(row["src"], row["dst"]) for row in db.fetch_all(_FLOWS)}
+
+    topic = "resource::TOPIC::nats::"
+    assert {link for link in links if topic in link[1]} == {
+        (_SOURCE, f"{topic}audit"),
+        ("billing.main.emit", f"{topic}receipt"),
+        ("billing.a.go", f"{topic}a"),
+        ("billing.z.go", f"{topic}z"),
+    }

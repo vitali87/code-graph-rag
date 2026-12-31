@@ -21,6 +21,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from .. import constants as cs
+from ..language_spec import decode_node_text
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -116,7 +117,7 @@ class _RawMount:
 def _decode(node: Node | None) -> str | None:
     if node is None or node.text is None:
         return None
-    return node.text.decode(cs.ENCODING_UTF8)
+    return decode_node_text(node.text)
 
 
 def _string_value(node: Node | None) -> str | None:

@@ -1,0 +1,26 @@
+# cgr handoff index.txt 3
+definition	demo.u.u.Ñandú	{"label":"Function"}
+definition	demo.u.u.Δ	{"label":"Class"}
+definition	demo.u.u.Δ.Μ	{"label":"Method"}
+go_method	demo.u.u.Δ.Μ	{"file":"u/u.go","package":"u:u","params":[],"results":["Δ"]}
+go_package	demo.u.u	{"clause":"u"}
+go_return_type	demo.u.u.Ñandú	{"type":"string"}
+module	demo.u.u	{"language":"go","path":"u/u.go"}
+simple_name	Ñandú	["demo.u.u.Ñandú"]
+simple_name	Δ	["demo.u.u.Δ"]
+simple_name	Μ	["demo.u.u.Δ.Μ"]
+E	CONTAINS_MODULE	Folder	"<root>/u"	Module	"demo.u.u"	{}
+E	DEFINES	Module	"demo.u.u"	Class	"demo.u.u.Δ"	{}
+E	DEFINES	Module	"demo.u.u"	Function	"demo.u.u.Ñandú"	{}
+E	DEFINES_METHOD	Class	"demo.u.u.Δ"	Method	"demo.u.u.Δ.Μ"	{}
+E	HAS_FIELD	Class	"demo.u.u.Δ"	Field	"demo.u.u.Δ.ε"	{}
+E	HAS_PARAMETER	Function	"demo.u.u.Ñandú"	Parameter	"demo.u.u.Ñandú.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.u.u.Ñandú"	Parameter	"demo.u.u.Ñandú.1"	{"index":1}
+E	RETURNS	Method	"demo.u.u.Δ.Μ"	Class	"demo.u.u.Δ"	{"col":17,"end_col":19,"end_line":9,"line":9}
+N	Class	"demo.u.u.Δ"	{"absolute_path":"<root>/u/u.go","anchor_hash":"ah1:7b5e93270ada2c29a7c9bf0ff36add424ed4ef13f6d34f4eb6b51943d22499b4","decorators":[],"end_line":7,"field_types":["ε\tint"],"is_exported":true,"modifiers":[],"name":"Δ","path":"u/u.go","start_col":5,"start_line":7}
+N	Field	"demo.u.u.Δ.ε"	{"absolute_path":"<root>/u/u.go","is_static":false,"modifiers":[],"name":"ε","path":"u/u.go","start_col":16,"start_line":7,"type_name":"int"}
+N	Function	"demo.u.u.Ñandú"	{"absolute_path":"<root>/u/u.go","anchor_hash":"ah1:58eccb62a960838a25541bd33f2c70f97a61f79e3bdcdcbed0cfef170bb5c32a","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"decorators":[],"docstring":"Ñandú corre.","end_line":5,"first_return_type":"string","is_exported":true,"modifiers":["func"],"name":"Ñandú","name_start_col":5,"name_start_line":5,"param_types":["int","string"],"path":"u/u.go","positional_params":["año","名前"],"return_type":"(結果 string)","start_col":0,"start_line":5}
+N	Method	"demo.u.u.Δ.Μ"	{"absolute_path":"<root>/u/u.go","anchor_hash":"ah1:a3e0d3f8523b1f9b03349547417be9d1bc6c46992df28835db6adf26d19df9d5","ast_branch_fingerprints":["b061bf5ee1d853df"],"ast_fingerprint":"43d938b175eae516","ast_fingerprint_nodes":6,"chain_return_type":"Δ","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Μ","name_start_col":12,"name_start_line":9,"param_types":[],"path":"u/u.go","positional_params":[],"return_type":"Δ","start_col":0,"start_line":9}
+N	Module	"demo.u.u"	{"absolute_path":"<root>/u/u.go","docstring":"Paquete ü.","flow_covered":true,"go_package":"u","name":"u.go","path":"u/u.go","unresolved_references":[]}
+N	Parameter	"demo.u.u.Ñandú.0"	{"absolute_path":"<root>/u/u.go","has_default":false,"index":0,"is_variadic":false,"name":"año","path":"u/u.go","start_col":13,"start_line":5,"type_name":"int"}
+N	Parameter	"demo.u.u.Ñandú.1"	{"absolute_path":"<root>/u/u.go","has_default":false,"index":1,"is_variadic":false,"name":"名前","path":"u/u.go","start_col":23,"start_line":5,"type_name":"string"}

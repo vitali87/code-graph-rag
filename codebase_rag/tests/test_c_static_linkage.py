@@ -175,6 +175,33 @@ def test_another_files_static_gets_no_cross_file_callers(
     assert ("src.aof.aof", "src.quicklist.mstime") not in redis, redis
 
 
+def test_the_cache_keeps_answers_with_and_without_a_language_apart(
+    tmp_path: Path,
+) -> None:
+    # A resolve that names no language skips C's rules and guesses another
+    # file's `static`; the same name resolved for a C caller afterwards must
+    # not get that guess back from the cache (#3822).
+    _write(
+        tmp_path,
+        {
+            "a.c": "int run(void) { return 1; }\n",
+            "b.c": "static int handler(void) { return 1; }\n",
+        },
+    )
+    updater = create_and_run_updater(tmp_path, MagicMock(), skip_if_missing="c")
+    resolver = updater.factory.call_processor._resolver
+    resolver.reset_resolution_caches()
+    module = f"{updater.project_name}.a"
+    bare = resolver.resolve_function_call("handler", module)
+    assert bare is not None
+    assert bare[1] == f"{updater.project_name}.b.handler"
+    assert resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+    named = resolver.resolve_function_call(
+        "handler", module, language=cs.SupportedLanguage.C
+    )
+    assert named is None
+
+
 def test_a_cpp_file_scope_static_stays_in_its_file(cpp: _Calls) -> None:
     assert ("l.other", "k.hidden") not in cpp, cpp
 

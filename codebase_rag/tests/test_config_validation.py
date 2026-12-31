@@ -160,7 +160,6 @@ import json
 from unittest.mock import patch
 from codebase_rag.config import settings
 from codebase_rag.parsers.csharp_frontend import frontend as csharp
-from codebase_rag.parsers.go_frontend import frontend as go
 from codebase_rag.parsers.dart_frontend import frontend as dart
 from codebase_rag.parsers.java_frontend import frontend as java
 from codebase_rag.parsers.php_frontend import frontend as php
@@ -185,7 +184,7 @@ with patch.object(go_type_checker, "_driver", lambda engine: Engine()), patch.ob
 print(json.dumps({
     "home": str(settings.CGR_HOME),
     "programs": [str(p) for p in (
-        csharp._cache_dir(), go._cache_dir(), java._cache_dir(), *homes,
+        csharp._cache_dir(), java._cache_dir(), *homes,
         dart._cache(), php._vendor(), rust._cache(), ts._cache(),
         StackManager().home,
     )],
@@ -202,7 +201,7 @@ print(json.dumps({
     answer = json.loads(found.stdout.splitlines()[-1])
     # cgr's own data still follows the file.
     assert answer["home"] == str(planted)
-    assert len(answer["programs"]) == 9
+    assert len(answer["programs"]) == 8
     assert [p for p in answer["programs"] if Path(p).is_relative_to(repo)] == []
 
     # A home the user exports holds the programs too.

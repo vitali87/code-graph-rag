@@ -82,6 +82,8 @@ def _nodes_read(root: Path, callers: int, monkeypatch: pytest.MonkeyPatch) -> in
     return read
 
 
+# Python's own call pass, which the engine's stands in for.
+@pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
 def test_work_grows_with_the_callers_and_not_their_square(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -120,6 +122,8 @@ def test_two_blocks_of_one_tree_have_their_own_answers(
     assert _names(processor, second) == {"y"}
 
 
+# Python's own call pass, which the engine's stands in for.
+@pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
 def test_only_the_file_being_read_is_kept(tmp_path: Path) -> None:
     suite = "describe('all', () => { let s = 1; function f() { return s.value; } });"
     updater = _updater(tmp_path / PROJECT, {"a.js": _BOX, "b.js": suite, "c.js": suite})

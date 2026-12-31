@@ -354,7 +354,10 @@ def literal_then_int():
     assert ("main.literal_call", "main.LoopContext.index") not in calls
 
 
-_SHADOWED = """class Reader:
+_SHADOWED = """from collections.abc import Callable
+
+
+class Reader:
     def close(self):
         return "reader"
 
@@ -364,8 +367,31 @@ class Writer:
         return "writer"
 
 
+def make() -> Reader:
+    return Reader()
+
+
 def bare(Reader):
     r, w = Reader(), Writer()
+    return r.close()
+
+
+def annotated(Reader: Callable[[], Writer]):
+    r, w = Reader(), make()
+    return r.close()
+
+
+def rebound():
+    Reader = Writer
+    r, w = Reader(), Writer()
+    return r.close()
+
+
+def own_factory():
+    def make():
+        return Writer()
+
+    r, w = make(), Writer()
     return r.close()
 
 
@@ -376,18 +402,37 @@ def own_class():
 
     r, w = Reader(), Writer()
     return r.close()
+
+
+def closure():
+    class Reader:
+        def close(self):
+            return "inner"
+
+    def go():
+        r, w = Reader(), Writer()
+        return r.close()
+
+    return go
 """
 
 
-def test_callee_bound_by_the_function_is_not_the_module_class(
+def test_value_called_by_a_name_the_function_binds_is_not_the_modules(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    """`def bare(Reader): r, w = Reader(), Writer()` calls the parameter,
-    not the module's `Reader`; only a class the function defines itself
-    types its target (CodeRabbit, PR #4374)."""
-    calls = _calls(temp_repo, mock_ingestor, _SHADOWED)
-    assert not [c for c in calls if c[0] == "main.bare"]
-    assert ("main.own_class", "main.own_class.Reader.close") in calls
+    """`def bare(Reader): r, w = Reader(), Writer()` calls whatever the caller
+    passes, not the module's class `Reader` (Codex P2, PR #4415). A class the
+    function defines itself is still what its name says."""
+    closes = {
+        (caller, callee)
+        for caller, callee in _calls(temp_repo, mock_ingestor, _SHADOWED)
+        if callee.endswith(".close")
+    }
+    assert closes == {
+        ("main.annotated", "main.Writer.close"),
+        ("main.own_class", "main.own_class.Reader.close"),
+        ("main.closure.go", "main.closure.Reader.close"),
+    }
 
 
 _IDENTIFIER = """class Reader:

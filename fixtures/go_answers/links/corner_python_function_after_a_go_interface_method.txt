@@ -1,0 +1,22 @@
+# cgr handoff index.txt 3
+definition	demo.a.b	{"label":"Interface"}
+definition	demo.a.b.X	{"label":"Method"}
+definition	demo.a.b.X@1	{"label":"Function"}
+go_interface	demo.a.b	{"embeds":[],"file":"a.go","package":".:a"}
+go_method	demo.a.b.X	{"file":"a.go","package":".:a","params":[],"results":[]}
+go_package	demo.a	{"clause":"a"}
+module	demo.a	{"language":"go","path":"a.go"}
+module	demo.a.b	{"language":"python","path":"a/b.py"}
+simple_name	X	["demo.a.b.X","demo.a.b.X@1"]
+simple_name	X@1	["demo.a.b.X@1"]
+simple_name	b	["demo.a.b"]
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.b"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Interface	"demo.a.b"	{}
+E	DEFINES	Module	"demo.a.b"	Function	"demo.a.b.X@1"	{}
+E	DEFINES_METHOD	Interface	"demo.a.b"	Method	"demo.a.b.X"	{}
+N	Function	"demo.a.b.X@1"	{"absolute_path":"<root>/a/b.py","anchor_hash":"ah1:232fd019e1ce12a08bb2cce4c2c73b42ab6b46adad40bceb6bc31fad17d45377","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"X","name_start_col":4,"name_start_line":1,"param_types":[],"path":"a/b.py","positional_params":[],"start_col":0,"start_line":1}
+N	Interface	"demo.a.b"	{"absolute_path":"<root>/a.go","anchor_hash":"ah1:5393d629299dcda50a1067cd5396dd6a1d3e15ca047d6af6e5d7417fe8fce1d5","decorators":[],"embeds":[],"end_line":5,"implementers_unknown":"","is_exported":false,"modifiers":[],"name":"b","path":"a.go","start_col":5,"start_line":3}
+N	Method	"demo.a.b.X"	{"absolute_path":"<root>/a.go","anchor_hash":"ah1:caec03c1a5b28f7e52957ad8331e939d14a340ef67d5e5fe7e46a8730b429a5f","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"X","name_start_col":1,"name_start_line":4,"param_types":[],"path":"a.go","positional_params":[],"start_col":1,"start_line":4}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.go","flow_covered":true,"go_package":"a","name":"a.go","path":"a.go","unresolved_references":[]}
+N	Module	"demo.a.b"	{"absolute_path":"<root>/a/b.py","flow_covered":true,"interface_fingerprint":"a89aed2e69a1f1cabde4bf08329ff931117a20a7a5f66021f0e06923b048bc11","name":"b.py","path":"a/b.py","unresolved_references":[]}

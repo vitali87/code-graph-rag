@@ -1,0 +1,109 @@
+# cgr handoff index.txt 3
+definition	demo.gen.userv1connect.user.connect.NewUserServiceClient	{"label":"Function"}
+definition	demo.gen.userv1connect.user.connect.NewUserServiceHandler	{"label":"Function"}
+definition	demo.gen.userv1connect.user.connect.UserServiceClient	{"label":"Interface"}
+definition	demo.gen.userv1connect.user.connect.UserServiceClient.GetUser	{"label":"Method"}
+definition	demo.gen.userv1connect.user.connect.UserServiceHandler	{"label":"Interface"}
+definition	demo.gen.userv1connect.user.connect.UserServiceHandler.GetUser	{"label":"Method"}
+definition	demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser	{"label":"Method"}
+definition	demo.main.main	{"label":"Function"}
+definition	demo.svc.server.New	{"label":"Function"}
+definition	demo.svc.server.Server	{"label":"Class"}
+definition	demo.svc.server.Server.GetUser	{"label":"Method"}
+definition	demo.svc.server.Server.PutUser	{"label":"Method"}
+go_implements	demo.svc.server.Server	{"builds":"<always>","interface":"demo.gen.userv1connect.user.connect.UserServiceClient","source":"guessed"}
+go_implements	demo.svc.server.Server	{"builds":"<always>","interface":"demo.gen.userv1connect.user.connect.UserServiceHandler","source":"guessed"}
+go_interface	demo.gen.userv1connect.user.connect.UserServiceClient	{"embeds":[],"file":"gen/userv1connect/user.connect.go","package":"gen/userv1connect:userv1connect"}
+go_interface	demo.gen.userv1connect.user.connect.UserServiceHandler	{"embeds":[],"file":"gen/userv1connect/user.connect.go","package":"gen/userv1connect:userv1connect"}
+go_method	demo.gen.userv1connect.user.connect.UserServiceClient.GetUser	{"file":"gen/userv1connect/user.connect.go","package":"gen/userv1connect:userv1connect","params":["string"],"results":["error"]}
+go_method	demo.gen.userv1connect.user.connect.UserServiceHandler.GetUser	{"file":"gen/userv1connect/user.connect.go","package":"gen/userv1connect:userv1connect","params":["string"],"results":["error"]}
+go_method	demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser	{"file":"gen/userv1connect/user.connect.go","package":"gen/userv1connect:userv1connect","params":["string"],"results":["error"]}
+go_method	demo.svc.server.Server.GetUser	{"file":"svc/server.go","package":"svc:server","params":["string"],"results":["error"]}
+go_method	demo.svc.server.Server.PutUser	{"file":"svc/server.go","package":"svc:server","params":["string"],"results":["error"]}
+go_package	demo.gen.userv1connect.user.connect	{"clause":"userv1connect"}
+go_package	demo.main	{"clause":"main"}
+go_package	demo.svc.server	{"clause":"server"}
+go_return_type	demo.gen.userv1connect.user.connect.NewUserServiceClient	{"type":"UserServiceClient"}
+go_return_type	demo.gen.userv1connect.user.connect.NewUserServiceHandler	{"type":"string"}
+go_return_type	demo.svc.server.New	{"type":"Server"}
+imports	demo.main	{"svc":"demo.svc","userv1":"demo.gen.userv1connect"}
+module	demo.gen.userv1connect.user.connect	{"language":"go","path":"gen/userv1connect/user.connect.go"}
+module	demo.main	{"language":"go","path":"main.go"}
+module	demo.svc.server	{"language":"go","path":"svc/server.go"}
+simple_name	GetUser	["demo.gen.userv1connect.user.connect.UserServiceClient.GetUser","demo.gen.userv1connect.user.connect.UserServiceHandler.GetUser","demo.svc.server.Server.GetUser"]
+simple_name	New	["demo.svc.server.New"]
+simple_name	NewUserServiceClient	["demo.gen.userv1connect.user.connect.NewUserServiceClient"]
+simple_name	NewUserServiceHandler	["demo.gen.userv1connect.user.connect.NewUserServiceHandler"]
+simple_name	PutUser	["demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser","demo.svc.server.Server.PutUser"]
+simple_name	Server	["demo.svc.server.Server"]
+simple_name	UserServiceClient	["demo.gen.userv1connect.user.connect.UserServiceClient"]
+simple_name	UserServiceHandler	["demo.gen.userv1connect.user.connect.UserServiceHandler"]
+simple_name	main	["demo.main.main"]
+E	ACCEPTS	Function	"demo.gen.userv1connect.user.connect.NewUserServiceHandler"	Interface	"demo.gen.userv1connect.user.connect.UserServiceHandler"	{"col":31,"end_col":49,"end_line":12,"line":12}
+E	CALLS	Function	"demo.main.main"	Method	"demo.gen.userv1connect.user.connect.UserServiceClient.GetUser"	{"arg_count":1,"col":8,"end_col":20,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CALLS	Function	"demo.main.main"	Method	"demo.svc.server.Server.GetUser"	{"arg_count":1,"col":8,"end_col":20,"end_line":12,"heuristic_kind":"dispatch","kwarg_names":[],"line":12,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Folder	"<root>/gen/userv1connect"	Module	"demo.gen.userv1connect.user.connect"	{}
+E	CONTAINS_MODULE	Folder	"<root>/svc"	Module	"demo.svc.server"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main"	{}
+E	DEFINES	Module	"demo.gen.userv1connect.user.connect"	Function	"demo.gen.userv1connect.user.connect.NewUserServiceClient"	{}
+E	DEFINES	Module	"demo.gen.userv1connect.user.connect"	Function	"demo.gen.userv1connect.user.connect.NewUserServiceHandler"	{}
+E	DEFINES	Module	"demo.gen.userv1connect.user.connect"	Interface	"demo.gen.userv1connect.user.connect.UserServiceClient"	{}
+E	DEFINES	Module	"demo.gen.userv1connect.user.connect"	Interface	"demo.gen.userv1connect.user.connect.UserServiceHandler"	{}
+E	DEFINES	Module	"demo.main"	Function	"demo.main.main"	{}
+E	DEFINES	Module	"demo.svc.server"	Class	"demo.svc.server.Server"	{}
+E	DEFINES	Module	"demo.svc.server"	Function	"demo.svc.server.New"	{}
+E	DEFINES_METHOD	Class	"demo.svc.server.Server"	Method	"demo.svc.server.Server.GetUser"	{}
+E	DEFINES_METHOD	Class	"demo.svc.server.Server"	Method	"demo.svc.server.Server.PutUser"	{}
+E	DEFINES_METHOD	Interface	"demo.gen.userv1connect.user.connect.UserServiceClient"	Method	"demo.gen.userv1connect.user.connect.UserServiceClient.GetUser"	{}
+E	DEFINES_METHOD	Interface	"demo.gen.userv1connect.user.connect.UserServiceHandler"	Method	"demo.gen.userv1connect.user.connect.UserServiceHandler.GetUser"	{}
+E	DEFINES_METHOD	Interface	"demo.gen.userv1connect.user.connect.UserServiceHandler"	Method	"demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser"	{}
+E	EXPOSES	Method	"demo.svc.server.Server.GetUser"	Resource	"resource::RPC::UserService.GetUser"	{}
+E	EXPOSES	Method	"demo.svc.server.Server.PutUser"	Resource	"resource::RPC::UserService.PutUser"	{}
+E	HAS_PARAMETER	Function	"demo.gen.userv1connect.user.connect.NewUserServiceClient"	Parameter	"demo.gen.userv1connect.user.connect.NewUserServiceClient.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.gen.userv1connect.user.connect.NewUserServiceClient"	Parameter	"demo.gen.userv1connect.user.connect.NewUserServiceClient.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.gen.userv1connect.user.connect.NewUserServiceHandler"	Parameter	"demo.gen.userv1connect.user.connect.NewUserServiceHandler.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.gen.userv1connect.user.connect.UserServiceClient.GetUser"	Parameter	"demo.gen.userv1connect.user.connect.UserServiceClient.GetUser.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.gen.userv1connect.user.connect.UserServiceHandler.GetUser"	Parameter	"demo.gen.userv1connect.user.connect.UserServiceHandler.GetUser.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser"	Parameter	"demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.svc.server.Server.GetUser"	Parameter	"demo.svc.server.Server.GetUser.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.svc.server.Server.PutUser"	Parameter	"demo.svc.server.Server.PutUser.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.10.1.ignored_error_assign"	{}
+E	HAS_SMELL	Module	"demo.main"	CodeSmell	"demo.main.9.1.ignored_error_assign"	{}
+E	IMPLEMENTS	Class	"demo.svc.server.Server"	Interface	"demo.gen.userv1connect.user.connect.UserServiceClient"	{"resolution":"heuristic"}
+E	IMPLEMENTS	Class	"demo.svc.server.Server"	Interface	"demo.gen.userv1connect.user.connect.UserServiceHandler"	{"resolution":"heuristic"}
+E	INSTANTIATES	Function	"demo.svc.server.New"	Class	"demo.svc.server.Server"	{"col":9,"end_col":17,"end_line":6,"line":6,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.gen.userv1connect.user.connect.NewUserServiceHandler.0"	Interface	"demo.gen.userv1connect.user.connect.UserServiceHandler"	{}
+E	OVERRIDES	Method	"demo.svc.server.Server.GetUser"	Method	"demo.gen.userv1connect.user.connect.UserServiceClient.GetUser"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.svc.server.Server.GetUser"	Method	"demo.gen.userv1connect.user.connect.UserServiceHandler.GetUser"	{"resolution":"heuristic"}
+E	OVERRIDES	Method	"demo.svc.server.Server.PutUser"	Method	"demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser"	{"resolution":"heuristic"}
+E	READS_FROM	Function	"demo.main.main"	Resource	"resource::RPC::UserService.GetUser"	{}
+E	RETURNS	Function	"demo.gen.userv1connect.user.connect.NewUserServiceClient"	Interface	"demo.gen.userv1connect.user.connect.UserServiceClient"	{"col":45,"end_col":62,"end_line":16,"line":16}
+E	RETURNS	Function	"demo.svc.server.New"	Class	"demo.svc.server.Server"	{"col":12,"end_col":18,"end_line":5,"line":5}
+E	WRITES_TO	Function	"demo.main.main"	Resource	"resource::RPC::UserService.GetUser"	{}
+N	Class	"demo.svc.server.Server"	{"absolute_path":"<root>/svc/server.go","anchor_hash":"ah1:d3c3f523102bb8eccb9e81e33289990d75afda9f153488d8249bf610ef43165b","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Server","path":"svc/server.go","start_col":5,"start_line":3}
+N	CodeSmell	"demo.main.10.1.ignored_error_assign"	{"end_line":10,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = handler","start_line":10}
+N	CodeSmell	"demo.main.9.1.ignored_error_assign"	{"end_line":9,"message":"Return value discarded with blank identifier in = assignment","name":"ignored_error_assign","path":"main.go","snippet":"_ = path","start_line":9}
+N	Function	"demo.gen.userv1connect.user.connect.NewUserServiceClient"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","anchor_hash":"ah1:fe637304d007be170c8258fee6252bb4c0d7873c20e660f85a04a678fcb027bf","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"UserServiceClient","decorators":[],"end_line":18,"first_return_type":"UserServiceClient","is_exported":true,"modifiers":["func"],"name":"NewUserServiceClient","name_start_col":5,"name_start_line":16,"param_types":["any","string"],"path":"gen/userv1connect/user.connect.go","positional_params":["c","url"],"return_type":"UserServiceClient","start_col":0,"start_line":16}
+N	Function	"demo.gen.userv1connect.user.connect.NewUserServiceHandler"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","anchor_hash":"ah1:712d9d3fccf19ccac3db1fed44d83ec22d91b7c0a8d4a86192997fa6d5ed9863","ast_branch_fingerprints":["4cdc5b02f53dbe96","9e9ab02e3618d7ce"],"ast_fingerprint":"552469ee2f868083","ast_fingerprint_nodes":7,"decorators":[],"end_line":14,"first_return_type":"string","is_exported":true,"modifiers":["func"],"name":"NewUserServiceHandler","name_start_col":5,"name_start_line":12,"param_types":["UserServiceHandler"],"path":"gen/userv1connect/user.connect.go","positional_params":["svc"],"return_type":"(string, int)","start_col":0,"start_line":12}
+N	Function	"demo.main.main"	{"absolute_path":"<root>/main.go","anchor_hash":"ah1:f7442be58357b78b470f6cb00e283f5f8df3713a270e6fb5900a52f7e1ac0a96","ast_branch_fingerprints":["32b187dc8ca9134e","49c15ff72cf93c0e","6263f35165bd5b02","7c840a7ebb366953","c62babc8e18851cb","f5750af641d8c1d1"],"ast_fingerprint":"a32f5aed15172e8e","ast_fingerprint_nodes":55,"decorators":[],"end_line":13,"is_exported":false,"modifiers":["func"],"name":"main","name_start_col":5,"name_start_line":6,"param_types":[],"path":"main.go","positional_params":[],"start_col":0,"start_line":6}
+N	Function	"demo.svc.server.New"	{"absolute_path":"<root>/svc/server.go","anchor_hash":"ah1:53319c1fdecc5d5eac337c9d8b5609bcf143fca3f684d76791c41ec24ee19b1a","ast_branch_fingerprints":["0fc3fc5174a62965","132f70359ce512bc"],"ast_fingerprint":"79c877c43795f875","ast_fingerprint_nodes":8,"chain_return_type":"Server","decorators":[],"end_line":7,"first_return_type":"Server","is_exported":true,"modifiers":["func"],"name":"New","name_start_col":5,"name_start_line":5,"param_types":[],"path":"svc/server.go","positional_params":[],"return_type":"*Server","start_col":0,"start_line":5}
+N	Interface	"demo.gen.userv1connect.user.connect.UserServiceClient"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","anchor_hash":"ah1:4148170bfadbaa97a166f4f08758222efe6104aa9b12870f86ba456e71581165","decorators":[],"embeds":[],"end_line":10,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"UserServiceClient","path":"gen/userv1connect/user.connect.go","start_col":5,"start_line":8}
+N	Interface	"demo.gen.userv1connect.user.connect.UserServiceHandler"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","anchor_hash":"ah1:15fc1852a7353a539074695c3fdecd399c609e5f39f399003c54d62137bedd40","decorators":[],"embeds":[],"end_line":6,"implementers_unknown":"","is_exported":true,"modifiers":[],"name":"UserServiceHandler","path":"gen/userv1connect/user.connect.go","start_col":5,"start_line":3}
+N	Method	"demo.gen.userv1connect.user.connect.UserServiceClient.GetUser"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","anchor_hash":"ah1:44f7d656129d836bb471f7974c0378fdf1960c1d2b89aa3395648d605a871b8d","chain_return_type":"error","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"GetUser","name_start_col":1,"name_start_line":9,"param_types":["string"],"path":"gen/userv1connect/user.connect.go","positional_params":["id"],"return_type":"error","start_col":1,"start_line":9}
+N	Method	"demo.gen.userv1connect.user.connect.UserServiceHandler.GetUser"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","anchor_hash":"ah1:44f7d656129d836bb471f7974c0378fdf1960c1d2b89aa3395648d605a871b8d","chain_return_type":"error","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"GetUser","name_start_col":1,"name_start_line":4,"param_types":["string"],"path":"gen/userv1connect/user.connect.go","positional_params":["id"],"return_type":"error","start_col":1,"start_line":4}
+N	Method	"demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","anchor_hash":"ah1:d986d6816d446b29006d0fb4169ed15bb6686424a1fd862d49af510562c262b6","chain_return_type":"error","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"PutUser","name_start_col":1,"name_start_line":5,"param_types":["string"],"path":"gen/userv1connect/user.connect.go","positional_params":["id"],"return_type":"error","start_col":1,"start_line":5}
+N	Method	"demo.svc.server.Server.GetUser"	{"absolute_path":"<root>/svc/server.go","anchor_hash":"ah1:06c6fb656d75e3232e7352fe139d862ca203e2b13f1ace8dba1107720cba8395","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"error","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"GetUser","name_start_col":17,"name_start_line":9,"param_types":["string"],"path":"svc/server.go","positional_params":["id"],"return_type":"error","start_col":0,"start_line":9}
+N	Method	"demo.svc.server.Server.PutUser"	{"absolute_path":"<root>/svc/server.go","anchor_hash":"ah1:fa809d814350c87e793eaa85d9e385c513a419df7969a5a619dd4670995b5b01","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"error","decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"PutUser","name_start_col":17,"name_start_line":13,"param_types":["string"],"path":"svc/server.go","positional_params":["id"],"return_type":"error","start_col":0,"start_line":13}
+N	Module	"demo.gen.userv1connect.user.connect"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","flow_covered":true,"go_package":"userv1connect","name":"user.connect.go","path":"gen/userv1connect/user.connect.go","unresolved_references":[]}
+N	Module	"demo.main"	{"absolute_path":"<root>/main.go","flow_covered":true,"go_package":"main","name":"main.go","path":"main.go","unresolved_references":["New","NewUserServiceClient","NewUserServiceHandler","demo.gen.userv1connect","demo.svc"]}
+N	Module	"demo.svc.server"	{"absolute_path":"<root>/svc/server.go","flow_covered":true,"go_package":"server","name":"server.go","path":"svc/server.go","unresolved_references":[]}
+N	Parameter	"demo.gen.userv1connect.user.connect.NewUserServiceClient.0"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","has_default":false,"index":0,"is_variadic":false,"name":"c","path":"gen/userv1connect/user.connect.go","start_col":26,"start_line":16,"type_name":"any"}
+N	Parameter	"demo.gen.userv1connect.user.connect.NewUserServiceClient.1"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","has_default":false,"index":1,"is_variadic":false,"name":"url","path":"gen/userv1connect/user.connect.go","start_col":33,"start_line":16,"type_name":"string"}
+N	Parameter	"demo.gen.userv1connect.user.connect.NewUserServiceHandler.0"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","has_default":false,"index":0,"is_variadic":false,"name":"svc","path":"gen/userv1connect/user.connect.go","start_col":27,"start_line":12,"type_name":"UserServiceHandler"}
+N	Parameter	"demo.gen.userv1connect.user.connect.UserServiceClient.GetUser.0"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","has_default":false,"index":0,"is_variadic":false,"name":"id","path":"gen/userv1connect/user.connect.go","start_col":9,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.gen.userv1connect.user.connect.UserServiceHandler.GetUser.0"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","has_default":false,"index":0,"is_variadic":false,"name":"id","path":"gen/userv1connect/user.connect.go","start_col":9,"start_line":4,"type_name":"string"}
+N	Parameter	"demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser.0"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","has_default":false,"index":0,"is_variadic":false,"name":"id","path":"gen/userv1connect/user.connect.go","start_col":9,"start_line":5,"type_name":"string"}
+N	Parameter	"demo.svc.server.Server.GetUser.0"	{"absolute_path":"<root>/svc/server.go","has_default":false,"index":0,"is_variadic":false,"name":"id","path":"svc/server.go","start_col":25,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.svc.server.Server.PutUser.0"	{"absolute_path":"<root>/svc/server.go","has_default":false,"index":0,"is_variadic":false,"name":"id","path":"svc/server.go","start_col":25,"start_line":13,"type_name":"string"}
+N	Resource	"resource::RPC::UserService.GetUser"	{"kind":"RPC","name":"UserService.GetUser"}
+N	Resource	"resource::RPC::UserService.PutUser"	{"kind":"RPC","name":"UserService.PutUser"}

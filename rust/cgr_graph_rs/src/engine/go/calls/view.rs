@@ -18,6 +18,7 @@ use crate::engine::go::interfaces::Signature as LinkSignature;
 use crate::engine::go::link::strip_dup_marker;
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
+use crate::engine::string_calls::StringCalls;
 
 use super::resolve::{
     file_package, free_functions, one_declaration, protocol_impls, FreeFunctions,
@@ -56,6 +57,7 @@ pub struct View<'a> {
     pub imports: &'a HashMap<String, HashMap<String, String>>,
     pub facts: &'a SiteFacts,
     pub checked_files: &'a BTreeSet<String>,
+    pub strings: &'a StringCalls,
     /// Each module's path from the root, and back.
     pub path_to_module: HashMap<String, String>,
     /// The modules of each folder (`_package_modules`).
@@ -143,6 +145,7 @@ impl<'a> View<'a> {
             others,
             facts,
             checked_files,
+            strings,
             io: _,
         } = *inputs;
         let mut path_to_module = HashMap::new();
@@ -200,6 +203,7 @@ impl<'a> View<'a> {
             imports,
             facts,
             checked_files,
+            strings,
             path_to_module,
             folder_modules,
             variants,

@@ -49,6 +49,7 @@ use super::syntax::{
     SOURCE_FILE, STRUCT_TYPE, TYPE_ALIAS, TYPE_ELEM, TYPE_IDENTIFIER, TYPE_PARAMETER_DECLARATION,
     TYPE_SPEC, VARIADIC_PARAMETER_DECLARATION, VAR_DECLARATION, VAR_SPEC,
 };
+use crate::engine::cut_names::CutNames;
 use crate::engine::ignore::python_str::strip;
 use crate::engine::merge::{Definition, Label, Parents, TypeLocation};
 use crate::trees::Rules;
@@ -143,6 +144,9 @@ pub struct GoFile {
     pub interfaces: Vec<(usize, Vec<String>)>,
     pub receivers: Vec<Receiver>,
     pub constraint: Expr,
+    /// The names of functions, types and methods an invalid byte cut short
+    /// (`cut_names`), which the run warns of.
+    pub cut_names: Vec<String>,
     /// Each free function's name token, by the definition's place.
     pub name_positions: Vec<(usize, (usize, usize))>,
     /// Each interface method spec's name token, with its place and its
@@ -220,6 +224,7 @@ pub fn extract_members(
             interfaces: Vec::new(),
             receivers: Vec::new(),
             constraint,
+            cut_names: found.cut_names(root, source),
             name_positions: Vec::new(),
             interface_method_names: Vec::new(),
             chain_returns: Vec::new(),
@@ -327,6 +332,32 @@ impl<'t> Found<'t> {
             nodes.sort_by_key(|node| (node.start_byte(), node.end_byte()));
         }
         found
+    }
+}
+
+impl Found<'_> {
+    /// The names of the file's declarations, and of the methods of its
+    /// interfaces, that an invalid byte cut short.
+    fn cut_names(&self, root: Node<'_>, source: &[u8]) -> Vec<String> {
+        let Some(cuts) = CutNames::of(root, source) else {
+            return Vec::new();
+        };
+        let types = self.types.iter().flat_map(|node| {
+            let interface = node
+                .child_by_field_name(FIELD_TYPE)
+                .filter(|node| node.kind() == INTERFACE_TYPE);
+            let methods = interface.map(named_children).into_iter().flatten();
+            std::iter::once(*node).chain(methods.filter(|node| node.kind() == METHOD_ELEM))
+        });
+        self.functions
+            .iter()
+            .copied()
+            .chain(types)
+            .filter_map(|node| node.child_by_field_name(FIELD_NAME))
+            .map(|name| (text(name, source), name))
+            .filter(|(written, name)| cuts.cut(written, Some(*name)))
+            .map(|(written, _)| written)
+            .collect()
     }
 }
 

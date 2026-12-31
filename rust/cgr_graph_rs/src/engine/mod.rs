@@ -21,11 +21,16 @@
 //! the files' summaries into the project's index in walk order, and so
 //! plans which file claims each module's name. `lstat` reads an entry's own
 //! type as Python reads it, which is what each of them calls a link.
+//! `string_calls` reads the routine a declared dispatcher's string names, and
+//! `callable_flow` follows the functions a run's code hands on to where they
+//! are called.
 //!
 //! `go` is phase 3's Go engine (docs/reports/PHASE3_GO.md), built in steps
 //! that nothing a user runs reaches until Go joins the Rust engine's
 //! languages.
 
+pub mod callable_flow;
+pub mod cut_names;
 pub mod discover;
 pub mod go;
 pub mod ignore;
@@ -36,6 +41,7 @@ pub mod merge;
 pub mod python;
 pub mod rows;
 pub mod state;
+pub mod string_calls;
 pub mod structure;
 #[cfg(test)]
 mod tests;

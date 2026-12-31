@@ -1,0 +1,76 @@
+# cgr handoff index.txt 3
+definition	demo.p.ext_test.S.Ext	{"label":"Method"}
+definition	demo.p.fixture_test.Fixture	{"label":"Class"}
+definition	demo.p.fixture_test.Fixture.Check	{"label":"Method"}
+definition	demo.p.methods.Missing.Y	{"label":"Method"}
+definition	demo.p.methods.Other.X	{"label":"Method"}
+definition	demo.p.types.S	{"label":"Class"}
+definition	demo.p.types.S.Ptr	{"label":"Method"}
+definition	demo.p.types.S.Val	{"label":"Method"}
+definition	demo.p.uses.Fixture.Use	{"label":"Method"}
+definition	demo.q.other.Other	{"label":"Class"}
+go_method	demo.p.ext_test.S.Ext	{"file":"p/ext_test.go","package":"p:p_test","params":[],"results":[]}
+go_method	demo.p.fixture_test.Fixture.Check	{"file":"p/uses_test.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.methods.Missing.Y	{"file":"p/methods.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.methods.Other.X	{"file":"p/methods.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.types.S.Ptr	{"file":"p/methods.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.types.S.Val	{"file":"p/methods.go","package":"p:p","params":[],"results":[]}
+go_method	demo.p.uses.Fixture.Use	{"file":"p/uses.go","package":"p:p","params":[],"results":[]}
+go_package	demo.p.ext_test	{"clause":"p_test"}
+go_package	demo.p.fixture_test	{"clause":"p"}
+go_package	demo.p.methods	{"clause":"p"}
+go_package	demo.p.types	{"clause":"p"}
+go_package	demo.p.uses	{"clause":"p"}
+go_package	demo.p.uses_test	{"clause":"p"}
+go_package	demo.q.other	{"clause":"q"}
+module	demo.p.ext_test	{"language":"go","path":"p/ext_test.go"}
+module	demo.p.fixture_test	{"language":"go","path":"p/fixture_test.go"}
+module	demo.p.methods	{"language":"go","path":"p/methods.go"}
+module	demo.p.types	{"language":"go","path":"p/types.go"}
+module	demo.p.uses	{"language":"go","path":"p/uses.go"}
+module	demo.p.uses_test	{"language":"go","path":"p/uses_test.go"}
+module	demo.q.other	{"language":"go","path":"q/other.go"}
+simple_name	Check	["demo.p.fixture_test.Fixture.Check"]
+simple_name	Ext	["demo.p.ext_test.S.Ext"]
+simple_name	Fixture	["demo.p.fixture_test.Fixture"]
+simple_name	Other	["demo.q.other.Other"]
+simple_name	Ptr	["demo.p.types.S.Ptr"]
+simple_name	S	["demo.p.types.S"]
+simple_name	Use	["demo.p.uses.Fixture.Use"]
+simple_name	Val	["demo.p.types.S.Val"]
+simple_name	X	["demo.p.methods.Other.X"]
+simple_name	Y	["demo.p.methods.Missing.Y"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.ext_test"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.fixture_test"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.methods"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.types"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.uses"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.uses_test"	{}
+E	CONTAINS_MODULE	Folder	"<root>/q"	Module	"demo.q.other"	{}
+E	DEFINES	Module	"demo.p.ext_test"	Method	"demo.p.ext_test.S.Ext"	{}
+E	DEFINES	Module	"demo.p.fixture_test"	Class	"demo.p.fixture_test.Fixture"	{}
+E	DEFINES	Module	"demo.p.methods"	Method	"demo.p.methods.Missing.Y"	{}
+E	DEFINES	Module	"demo.p.methods"	Method	"demo.p.methods.Other.X"	{}
+E	DEFINES	Module	"demo.p.types"	Class	"demo.p.types.S"	{}
+E	DEFINES	Module	"demo.p.uses"	Method	"demo.p.uses.Fixture.Use"	{}
+E	DEFINES	Module	"demo.q.other"	Class	"demo.q.other.Other"	{}
+E	DEFINES_METHOD	Class	"demo.p.fixture_test.Fixture"	Method	"demo.p.fixture_test.Fixture.Check"	{}
+E	DEFINES_METHOD	Class	"demo.p.types.S"	Method	"demo.p.types.S.Ptr"	{}
+E	DEFINES_METHOD	Class	"demo.p.types.S"	Method	"demo.p.types.S.Val"	{}
+N	Class	"demo.p.fixture_test.Fixture"	{"absolute_path":"<root>/p/fixture_test.go","anchor_hash":"ah1:5c19b4e6166809162bca9546d5fd59b93f50381943d4a332ceea1aaf22c67f7e","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Fixture","path":"p/fixture_test.go","start_col":5,"start_line":3}
+N	Class	"demo.p.types.S"	{"absolute_path":"<root>/p/types.go","anchor_hash":"ah1:8a651319a01ffb9faf04335b6e187b7575ebc6c324bc1a739de4b20737a7df65","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"S","path":"p/types.go","start_col":5,"start_line":3}
+N	Class	"demo.q.other.Other"	{"absolute_path":"<root>/q/other.go","anchor_hash":"ah1:6503e9b0640522cc178804d423049c9f5aac9b9213054bf847dac100fef55b12","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Other","path":"q/other.go","start_col":5,"start_line":3}
+N	Method	"demo.p.ext_test.S.Ext"	{"absolute_path":"<root>/p/ext_test.go","anchor_hash":"ah1:8f421ff72c2de30f8952fb8da4d15593f3641e4424dcd7e8b37c1bbf6f9ed53c","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Ext","name_start_col":11,"name_start_line":3,"param_types":[],"path":"p/ext_test.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.p.fixture_test.Fixture.Check"	{"absolute_path":"<root>/p/uses_test.go","anchor_hash":"ah1:624f47e906bd5b9a2d81bad40dbfbbcaa9e9e5e7317045c7551896b1504f9820","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Check","name_start_col":17,"name_start_line":3,"param_types":[],"path":"p/uses_test.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.p.methods.Missing.Y"	{"absolute_path":"<root>/p/methods.go","anchor_hash":"ah1:1c788a53c69baf4ab18416a0c01c713abedfe34ad334935b365c7a8444442e54","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"Y","name_start_col":15,"name_start_line":9,"param_types":[],"path":"p/methods.go","positional_params":[],"start_col":0,"start_line":9}
+N	Method	"demo.p.methods.Other.X"	{"absolute_path":"<root>/p/methods.go","anchor_hash":"ah1:61982e16a4acb9ea06ca2ef9026b0f189484e038346cfdf8f34850bc74b41c36","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"X","name_start_col":15,"name_start_line":7,"param_types":[],"path":"p/methods.go","positional_params":[],"start_col":0,"start_line":7}
+N	Method	"demo.p.types.S.Ptr"	{"absolute_path":"<root>/p/methods.go","anchor_hash":"ah1:c50b3e2a6ba8a94faaa77074db43a65dced838a6f126c8119a3bbb9e50d4bee8","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Ptr","name_start_col":12,"name_start_line":3,"param_types":[],"path":"p/methods.go","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.p.types.S.Val"	{"absolute_path":"<root>/p/methods.go","anchor_hash":"ah1:ec312593e853ecf797e1c3ebd2ccd675baf8142b88509746f57621311e2314aa","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Val","name_start_col":11,"name_start_line":5,"param_types":[],"path":"p/methods.go","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.p.uses.Fixture.Use"	{"absolute_path":"<root>/p/uses.go","anchor_hash":"ah1:2d33e3f5e41455941177b20b2488dcd081de51265a9afdd12002486a12d6f84b","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Use","name_start_col":17,"name_start_line":3,"param_types":[],"path":"p/uses.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.p.ext_test"	{"absolute_path":"<root>/p/ext_test.go","flow_covered":true,"go_package":"p_test","name":"ext_test.go","path":"p/ext_test.go","unresolved_references":[]}
+N	Module	"demo.p.fixture_test"	{"absolute_path":"<root>/p/fixture_test.go","flow_covered":true,"go_package":"p","name":"fixture_test.go","path":"p/fixture_test.go","unresolved_references":[]}
+N	Module	"demo.p.methods"	{"absolute_path":"<root>/p/methods.go","flow_covered":true,"go_package":"p","name":"methods.go","path":"p/methods.go","unresolved_references":[]}
+N	Module	"demo.p.types"	{"absolute_path":"<root>/p/types.go","flow_covered":true,"go_package":"p","name":"types.go","path":"p/types.go","unresolved_references":[]}
+N	Module	"demo.p.uses"	{"absolute_path":"<root>/p/uses.go","flow_covered":true,"go_package":"p","name":"uses.go","path":"p/uses.go","unresolved_references":[]}
+N	Module	"demo.p.uses_test"	{"absolute_path":"<root>/p/uses_test.go","flow_covered":true,"go_package":"p","name":"uses_test.go","path":"p/uses_test.go","unresolved_references":[]}
+N	Module	"demo.q.other"	{"absolute_path":"<root>/q/other.go","flow_covered":true,"go_package":"q","name":"other.go","path":"q/other.go","unresolved_references":[]}

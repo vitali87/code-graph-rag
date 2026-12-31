@@ -57,11 +57,13 @@ def warnings_sink() -> Iterator[list[str]]:
 
 
 @pytest.fixture
-def go_on_rust(monkeypatch: pytest.MonkeyPatch) -> None:
+def java_on_rust(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A build that lists Java too, as Go's Python code is gone and it has one
+    # engine to run on.
     monkeypatch.setattr(
         index_engine,
         "rust_engine_languages",
-        lambda: frozenset({cs.SupportedLanguage.GO}),
+        lambda: frozenset({cs.SupportedLanguage.GO, cs.SupportedLanguage.JAVA}),
     )
 
 
@@ -252,18 +254,23 @@ def test_capture_engine_and_rust_extension_are_parser_identity(
     assert compute_parser_fingerprint() != t_fp
 
     # Equivalent resolved index engines share a fingerprint: this build lists
-    # Go alone, so asking for Java on Rust is asking for nothing, and `rust`
-    # is `go=rust`, which `auto` is since step 12.
-    for alike in (
-        ("python", "python,java=rust", "auto,go=python"),
-        ("auto", "rust", "go=rust"),
+    # Go, which has no other engine, and the JavaScript family, so only a
+    # selection that moves the family has one of its own.
+    family_on_rust = "javascript=rust,typescript=rust,tsx=rust"
+    by_family = []
+    for specs in (
+        ("auto", "go=rust", "python", "python,java=rust", "auto,go=python"),
+        ("rust", family_on_rust, "rust,java=python"),
     ):
         fps = set()
-        for spec in alike:
+        for spec in specs:
             monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
             fps.add(compute_parser_fingerprint())
             fps.add(compute_parser_fingerprint(engines=_engines(spec)))
-        assert len(fps) == 1, (alike, fps)
+        assert len(fps) == 1, specs
+        by_family.append(fps)
+    assert by_family[0] != by_family[1]
+    monkeypatch.setattr(config.settings, "INDEX_ENGINE", "auto")
 
     # Rust extension version is an input and changes the fingerprint.
     installed_ver = metadata.version(cs.RUST_EXTENSION_DIST)
@@ -299,18 +306,18 @@ def test_index_engine_identity_and_switch_reparses_once(
     mock_ingestor: MagicMock,
     warnings_sink: list[str],
     monkeypatch: pytest.MonkeyPatch,
-    go_on_rust: None,
+    java_on_rust: None,
 ) -> None:
     # Different resolved engine changes digest; mapping order does not; setting fallback matches explicit.
-    on_rust = compute_parser_fingerprint(engines=_engines("go=rust"))
+    on_rust = compute_parser_fingerprint(engines=_engines("java=rust"))
     assert on_rust != compute_parser_fingerprint(engines=_engines("python"))
-    eng = _engines("go=rust")
+    eng = _engines("java=rust")
     assert on_rust == compute_parser_fingerprint(
         engines=dict(reversed(list(eng.items())))
     )
     monkeypatch.setattr(config.settings, "INDEX_ENGINE", "python")
     fp_py = compute_parser_fingerprint()
-    monkeypatch.setattr(config.settings, "INDEX_ENGINE", "go=rust")
+    monkeypatch.setattr(config.settings, "INDEX_ENGINE", "java=rust")
     assert compute_parser_fingerprint() == on_rust
     assert on_rust != fp_py
 
@@ -318,13 +325,13 @@ def test_index_engine_identity_and_switch_reparses_once(
     (py_project / "module_b.py").write_text("def func_b():\n    pass\n")
     _make_updater(py_project, mock_ingestor, engine=parse_index_engine("python")).run()
     moved = _make_updater(
-        py_project, mock_ingestor, engine=parse_index_engine("go=rust")
+        py_project, mock_ingestor, engine=parse_index_engine("java=rust")
     )
     moved.run()
     assert moved._reparsed_file_keys == {"module_a.py", "module_b.py"}
     assert any(ls.PARSER_FINGERPRINT_MISMATCH in m for m in warnings_sink)
     settled = _make_updater(
-        py_project, mock_ingestor, engine=parse_index_engine("go=rust")
+        py_project, mock_ingestor, engine=parse_index_engine("java=rust")
     )
     settled.run()
     assert settled._reparsed_file_keys == set()
@@ -521,9 +528,9 @@ def test_staleness_warnings_and_equivalent_engine_selections(
     py_project: Path, mock_ingestor: MagicMock, warnings_sink: list[str]
 ) -> None:
     # Fresh and matching syncs stay quiet; equivalent engine selections reparse nothing.
-    # `auto` puts Go on Rust since step 12, so the control starts from python.
+    # Go is on Rust under all of them, and nothing else is.
     _make_updater(py_project, mock_ingestor, engine=parse_index_engine("python")).run()
-    for spec in ("python,java=rust", "python,go=python", "auto,go=python"):
+    for spec in ("python,java=rust", "python,go=python", "auto,go=python", "go=rust"):
         u = _make_updater(py_project, mock_ingestor, engine=parse_index_engine(spec))
         u.run()
         assert u._reparsed_file_keys == set(), spec

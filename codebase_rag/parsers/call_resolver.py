@@ -6,7 +6,7 @@ import re
 import sys
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from pathlib import Path, PurePath
+from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
@@ -56,12 +56,6 @@ from .csharp.overloads import (
 from .dart.utils import dart_binding_spans
 from .engine_io_view import site_key as engine_site_key
 from .frontends.protocol import CallSiteKey
-from .go import interfaces as go_ifaces
-from .go import utils as go_utils
-from .go.builds import ALWAYS, Expr, all_of, holds_wherever, possible
-from .go.interfaces import GoMethodSpec
-from .go.link_state import GoLinkState
-from .go.package_vars import package_functions
 from .import_processor import ImportProcessor
 from .js_ts import prototypes
 from .js_ts import utils as js_ts_utils
@@ -167,20 +161,15 @@ _RS_TYPE_NODE_TYPES = frozenset(
 _CONSTRUCTIBLE_NODE_TYPES = frozenset(
     {NodeType.CLASS, NodeType.ENUM, NodeType.TYPE, NodeType.INTERFACE}
 )
-# An unqualified Go call names a package-level function: a method needs its
-# receiver.
 # The Java declarations a Scala file can name as a type or select a static
 # member of.
 _SCALA_NAMEABLE_JAVA_TYPES = frozenset(
     {NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM}
 )
-_GO_PACKAGE_FUNCTION_TYPES = frozenset({NodeType.FUNCTION})
 # Languages whose bare name never reaches a method through the caller's scope
 # chain, so the walk from a method into its type answers nothing there: Rust
-# (issue #1011) and Go (issue #3783).
-_BARE_NAME_NEVER_METHOD_LANGUAGES = frozenset(
-    {cs.SupportedLanguage.RUST, cs.SupportedLanguage.GO}
-)
+# (issue #1011).
+_BARE_NAME_NEVER_METHOD_LANGUAGES = frozenset({cs.SupportedLanguage.RUST})
 # A definition nested inside one of these is scoped to that body, so the
 # simple-name fallback prefers candidates that are not (issue #945).
 _SCOPING_PARENT_TYPES = frozenset({NodeType.FUNCTION, NodeType.METHOD})
@@ -497,7 +486,6 @@ class CallResolver:
         "_py_rel_to_module",
         "python_name_typed_params",
         "python_shadowed_imports",
-        "go_local_scopes",
         "cpp_local_scopes",
         "js_bare_bindings",
         "js_local_scopes",
@@ -515,14 +503,6 @@ class CallResolver:
         "type_aliases",
         "interface_implementers",
         "rehydrated_interface_implementers",
-        "guessed_implementations",
-        "go_methods",
-        "go_checked_files",
-        "go_builtin_shadows",
-        "go_variant_methods",
-        "go_declaration_variants",
-        "go_pair_builds",
-        "go_builds",
         "_interface_impl_cache",
         "_rust_traits_by_type",
         "_simple_resolution_cache",
@@ -530,6 +510,7 @@ class CallResolver:
         "last_bound_member",
         "cpp_typed_member",
         "go_engine_callees",
+        "js_ts_engine_callees",
         "_resolution_labels",
         "_wildcard_cache",
         "_protocol_impl_cache",
@@ -553,7 +534,6 @@ class CallResolver:
         "rust_function_modules",
         "declared_module_qns",
         "cpp_callable_fields",
-        "go_package_names",
         "_php_class_namespaces",
         "_php_composition_memo",
         "_py_class_orders",
@@ -574,8 +554,6 @@ class CallResolver:
         "_py_module_ast_cache",
         "_py_module_line_starts_cache",
         "_py_module_names",
-        "_go_files_by_package",
-        "_go_package_functions",
         "_py_reexport_cache",
         "_py_may_bind_cache",
         "_py_module_cycle_cache",
@@ -596,8 +574,6 @@ class CallResolver:
         rust_function_modules: dict[str, str] | None = None,
         declared_module_qns: set[str] | None = None,
         rehydrated_interface_implementers: dict[str, set[str]] | None = None,
-        go_package_names: Mapping[str, str] | None = None,
-        go_links: GoLinkState | None = None,
         cpp_callable_fields: dict[str, set[str]] | None = None,
     ) -> None:
         self.function_registry = function_registry
@@ -623,10 +599,6 @@ class CallResolver:
         self._py_local_import_names_cache: dict[str, frozenset[str]] = {}
         # {module qn: what its module-level names hold}
         self._py_module_names: dict[str, dict[str, ModuleName]] = {}
-        # {Go package qn: its files' modules}, and the functions its
-        # variables hold; the engine answers for Go unless it is off.
-        self._go_files_by_package: dict[str, list[str]] | None = None
-        self._go_package_functions: dict[str, dict[str, tuple[str, str]]] = {}
         self._py_possible_targets_cache: dict[str, tuple[frozenset[str], bool]] = {}
         # caller qn -> untyped parameters typed only by their name (#2608);
         # filled alongside python_shadowed_imports.
@@ -634,14 +606,10 @@ class CallResolver:
         # caller qn -> import-map names that caller binds as locals (#1907);
         # filled by the call processor before the caller's calls resolve.
         self.python_shadowed_imports: dict[str, frozenset[str]] = {}
-        # Go caller qn -> the names it binds for itself (params, locals,
-        # closures) and the byte spans each is in scope over, filled by the
-        # call processor before the caller's calls resolve: a bare call to
-        # one of them inside its span calls that value (#2571).
-        self.go_local_scopes: dict[str, go_utils.GoLocalScopes] = {}
         # C++ member qn -> its parameters and locals and the byte spans each
-        # is in scope over, filled the same way: a bare call to one of them
-        # there calls that value, not a base's member it hides (PR #2948).
+        # is in scope over, filled by the call processor before the caller's
+        # calls resolve: a bare call to one of them there calls that value,
+        # not a base's member it hides (PR #2948).
         self.cpp_local_scopes: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
         # JS/TS caller qn -> the names it and each function around it
         # introduce, filled by the call processor before the caller's calls
@@ -700,26 +668,6 @@ class CallResolver:
             if rehydrated_interface_implementers is not None
             else {}
         )
-        # What the Go interface link shares, each container by reference
-        # (#2483): the pairs above it matched by name, so what dispatch
-        # through them reaches is a guess; each method's signature; the
-        # files go/types type-checked; the predeclared names each package
-        # declares; the declarations a type's build variants hold for it; each
-        # interface's build variants; the builds holding each pair; and each
-        # file's build constraint.
-        links = go_links if go_links is not None else GoLinkState()
-        self.guessed_implementations = links.guessed_implementations
-        self.go_methods: Mapping[str, GoMethodSpec] = links.methods
-        self.go_checked_files = links.checked_files
-        self.go_builtin_shadows: Mapping[str, frozenset[str]] = links.builtin_shadows
-        self.go_variant_methods: Mapping[str, Mapping[str, list[str]]] = (
-            links.variant_methods
-        )
-        self.go_declaration_variants: Mapping[str, tuple[str, ...]] = (
-            links.declaration_variants
-        )
-        self.go_pair_builds: Mapping[tuple[str, str], Expr] = links.pair_builds
-        self.go_builds = links.builds
         self._rust_traits_by_type: dict[str, set[str]] | None = None
         self._interface_impl_cache: dict[str, str] | None = None
         # C++ typedef/using alias -> underlying bare type, consulted when a
@@ -735,10 +683,15 @@ class CallResolver:
         self.last_bound_member: str | None = None
         # The C++ member the last call reached through its receiver's type.
         self.cpp_typed_member: str | None = None
-        # The callees of the Go caller the I/O group's walks are on, while
-        # the Rust engine walks Go's calls (engine_io_view.py): a Go call is
-        # answered from them, not from Go's analysis here.
-        self.go_engine_callees: Mapping[CallSiteKey, GoCallee] | None = None
+        # The callees of the Go caller the I/O group's walks are on: the Rust
+        # engine walks Go's calls (engine_io_view.py), so nothing here can
+        # answer one.
+        self.go_engine_callees: Mapping[CallSiteKey, GoCallee] = {}
+        # Those of the JS/TS caller they are on, by a call's span; None while
+        # they are on none the engine listed.
+        self.js_ts_engine_callees: (
+            Mapping[tuple[int, int], tuple[NodeType, str] | None] | None
+        ) = None
         self._resolution_labels: dict[_ResolutionKey, CallVerdict] = {}
         self._wildcard_cache: dict[int, list[tuple[str, str]]] = {}
         self._protocol_impl_cache: dict[str, str] | None = None
@@ -810,12 +763,6 @@ class CallResolver:
         # written inside it climbs (issue #1086).
         self.rust_function_modules = (
             rust_function_modules if rust_function_modules is not None else {}
-        )
-        # {Go module qn: its `package` clause} (shared ref). A directory is not
-        # a package: `package p_test` and `//go:build ignore` generators sit
-        # beside `package p`, so package scope is (directory, clause).
-        self.go_package_names: Mapping[str, str] = (
-            go_package_names if go_package_names is not None else {}
         )
 
     def record_ctor_params(self, class_qn: str, params: tuple[str, ...]) -> None:
@@ -1348,7 +1295,6 @@ class CallResolver:
         # must retire the sole-implementer companion edge, exactly as a
         # fresh full run would.
         self._simple_resolution_cache.clear()
-        self.type_inference.reset_resolution_caches()
         self._resolution_labels.clear()
         self._wildcard_cache.clear()
         self._rust_traits_by_type = None
@@ -1411,8 +1357,6 @@ class CallResolver:
         self._py_module_direct_deps_cache.clear()
         self._py_local_import_names_cache.clear()
         self._py_module_names.clear()
-        self._go_files_by_package = None
-        self._go_package_functions.clear()
         self._py_possible_targets_cache.clear()
         # The C# chained-receiver memo (issue #1800) is a resolution cache
         # like the rest and expires with them: it is keyed by byte span, and a
@@ -1449,17 +1393,24 @@ class CallResolver:
         `$this->label()`) may reach a method its class inherits, as a C++
         call with none may. For a chain (`make()->label()`) it says the same
         of the chain's first call. `call_node`: the call itself, by which a
-        Go call is answered from the Rust engine's callees while they are
-        held (`go_engine_callees`). A Dart tear-off sets
+        Go call, or one of a JS/TS caller the Rust engine listed, is answered
+        from the engine's callees (`go_engine_callees`,
+        `js_ts_engine_callees`). A Dart tear-off sets
         `require_bound_receiver` to stop before external or untyped guesses."""
         self.last_verdict = cs.EdgeResolution.EXACT
         self.last_bound_member = None
         self.cpp_typed_member = None
-        if (
-            language == cs.SupportedLanguage.GO
-            and (held := self.go_engine_callees) is not None
-        ):
-            return self._go_engine_callee(held, call_node, module_qn)
+        if language == cs.SupportedLanguage.GO:
+            return self._go_engine_callee(call_node, module_qn)
+        if self.js_ts_engine_callees is not None:
+            # As with Go, a call the engine does not list binds nothing.
+            return (
+                None
+                if call_node is None
+                else self.js_ts_engine_callees.get(
+                    (call_node.start_byte, call_node.end_byte)
+                )
+            )
         result = self._reject_class_via_value_receiver(
             self._redirect_protocol_method(
                 self._resolve_function_call(
@@ -1504,10 +1455,7 @@ class CallResolver:
         return result
 
     def _go_engine_callee(
-        self,
-        held: Mapping[CallSiteKey, GoCallee],
-        call_node: Node | None,
-        module_qn: str,
+        self, call_node: Node | None, module_qn: str
     ) -> tuple[str, str] | None:
         # The engine lists a callee for every call the flow walk can reach;
         # one it does not list binds nothing.
@@ -1519,7 +1467,7 @@ class CallResolver:
                 call_node, module_qn, ti.module_qn_to_file_path, ti.repo_path
             )
         )
-        found = None if key is None else held.get(key)
+        found = None if key is None else self.go_engine_callees.get(key)
         if found is None:
             return None
         callee, self.last_verdict = found
@@ -1797,9 +1745,7 @@ class CallResolver:
 
         So `err.Error()` on a stdlib error became "constructs the first-party
         `Error` struct", and `buf.String()` on a `bytes.Buffer` became
-        "constructs `render.text.String`". Go is worst hit because `Error()` and
-        `String()` are its two most idiomatic interface methods, but Python
-        reproduces it identically (issue #1641).
+        "constructs `render.text.String`" (issue #1641).
 
         The receiver decides. `Outer.Inner()` IS a genuine instantiation whose
         receiver is a class, and `pkg.Thing()` one whose receiver is a module,
@@ -2243,11 +2189,9 @@ class CallResolver:
     ) -> bool:
         # A bare Rust path NEVER names a method: inherent methods are
         # reachable only via self./Self::/Type:: (rustc-verified; the bare
-        # spelling calls the module item, issue #1011). Nor does a Go call
-        # with no selector: it names a local value or a package-level
-        # function, and a method needs `u.f()` (issue #3783). Other
-        # languages keep their scope-chain semantics, except that no bare
-        # name reaches a JS/TS object literal's function value (#2435).
+        # spelling calls the module item, issue #1011). Other languages keep
+        # their scope-chain semantics, except that no bare name reaches a
+        # JS/TS object literal's function value (#2435).
         if self._only_object_members(qn):
             return False
         return (
@@ -2467,255 +2411,6 @@ class CallResolver:
             if label in (cs.NodeLabel.FUNCTION, cs.NodeLabel.METHOD):
                 twins.add((str(label), qn))
         return twins
-
-    def go_package_sibling_targets(self, callee_qn: str) -> set[tuple[str, str]]:
-        # Go package-level functions are package-scoped, but cgr keys each file as
-        # its own module (`pkgdir.file.name`). Two same-package functions with the
-        # same name can ONLY be mutually-exclusive build-tag variants (gin's
-        # `validate` under `//go:build !nomsgpack` vs `nomsgpack`); the compiler
-        # rejects duplicate top-level identifiers in a package otherwise. A bare call
-        # resolves to just one file's copy, orphaning the other build's copy; return
-        # every same-package same-name package-level sibling so no build variant is
-        # reported dead. Revive-only and precise: a same-name function in a DIFFERENT
-        # package (different directory) is a distinct function, never a variant, so
-        # the package-dir equality guard excludes it.
-        file_module_qn, sep, name = callee_qn.rpartition(cs.SEPARATOR_DOT)
-        if not sep:
-            return set()
-        pkg_dir, dsep, _file = file_module_qn.rpartition(cs.SEPARATOR_DOT)
-        if not dsep:
-            return set()
-        clause = self.go_package_names.get(file_module_qn)
-        targets: set[tuple[str, str]] = set()
-        for qn in self.function_registry.find_ending_with(name):
-            label = self.function_registry.get(qn)
-            if qn == callee_qn or label != cs.NodeLabel.FUNCTION:
-                continue
-            other_module, d, other_name = qn.rpartition(cs.SEPARATOR_DOT)
-            if not d or other_name != name or other_module == file_module_qn:
-                continue
-            other_pkg, d2, other_file = other_module.rpartition(cs.SEPARATOR_DOT)
-            # Same directory is necessary but not sufficient for same-package: Go
-            # permits an external test package (`package p_test`) in a `_test.go` file
-            # sharing the directory. Production code can never call a function defined
-            # in a `_test.go` file, so exclude such siblings; else a genuinely
-            # test-only dead function would be masked as live. A file under
-            # another `package` clause (a `//go:build ignore` generator's
-            # `package main`) is another package too, never a build variant,
-            # and its edge would carry the callee's `exact` label (#2571).
-            # A module qn drops its file's extension, so a `gen.py` or
-            # `preview.js` beside the package's `.go` files looked like another
-            # build variant and `main` called their `render` too (#3026). Only
-            # Go code is in a Go package.
-            other_clause = self.go_package_names.get(other_module)
-            if (
-                d2
-                and other_pkg == pkg_dir
-                and not other_file.endswith(cs.GO_TEST_FILE_SUFFIX)
-                and (clause is None or other_clause in (None, clause))
-                and self._definition_language(qn, other_module)
-                == cs.SupportedLanguage.GO
-            ):
-                targets.add((label, qn))
-        return targets
-
-    def _go_declaring_path(self, declaration_qn: str) -> PurePath | None:
-        # The file declaring Go `declaration_qn`, which cgr files directly
-        # under that file's module (`pkg.file.Name`). An incremental run
-        # parses changed files only, so an unchanged file is known by the
-        # repo-relative path its definition was rehydrated with.
-        modules = self.type_inference.module_qn_to_file_path
-        declaring_qn = declaration_qn.rpartition(cs.SEPARATOR_DOT)[0]
-        if (path := modules.get(declaring_qn)) is not None:
-            return path
-        if rehydrated := self.rehydrated_definition_paths.get(declaration_qn):
-            return self.type_inference.repo_path / rehydrated
-        return None
-
-    def _go_declaring_dir(self, declaration_qn: str) -> PurePath | None:
-        path = self._go_declaring_path(declaration_qn)
-        return path.parent if path is not None else None
-
-    def go_declaration_is_visible(self, declaration_qn: str, module_qn: str) -> bool:
-        """Whether Go `declaration_qn` is in scope for `module_qn`.
-
-        A directory is not a package: `package m_test` files sit beside
-        `package m` files and are a DIFFERENT package, and any `_test.go` is
-        compiled only under `go test`. Without this filter a production
-        `Error{}` in a third file of the package saw both `types.Error` and a
-        same-named `Error` from `m_test.go`, and the ambiguity rule emitted
-        nothing (CodeRabbit, #1747). A test file is visible only to a test
-        requester of the same package, and within the requester's own
-        directory the `package` clauses must agree. A lookup through an
-        import is into ANOTHER package, whose clause the requester does not
-        share, so only the test rule applies there.
-
-        An incremental run parses changed files only, so an unchanged
-        declaring file is known by the path its definition was rehydrated
-        with; its clause is unknown then and does not exclude it.
-        """
-        declaring_path = self._go_declaring_path(declaration_qn)
-        if declaring_path is None:
-            return True
-        declaring_qn = declaration_qn.rpartition(cs.SEPARATOR_DOT)[0]
-        requester = self.type_inference.module_qn_to_file_path.get(module_qn)
-        requester_is_test = requester is not None and requester.stem.endswith(
-            cs.GO_TEST_FILE_SUFFIX
-        )
-        # The package is the directory, whatever dots the file stems hold
-        # (#2616 review); path-less registrations (mock harnesses) group by qn.
-        own_package = (
-            declaring_path.parent == requester.parent
-            if requester is not None
-            else declaring_qn.rpartition(cs.SEPARATOR_DOT)[0]
-            == module_qn.rpartition(cs.SEPARATOR_DOT)[0]
-        )
-        if declaring_path.stem.endswith(cs.GO_TEST_FILE_SUFFIX) and not (
-            requester_is_test and own_package
-        ):
-            return False
-        if not own_package:
-            return True
-        requester_package = self.go_package_names.get(module_qn)
-        declaring_package = self.go_package_names.get(declaring_qn)
-        return (
-            requester_package is None
-            or declaring_package is None
-            or declaring_package == requester_package
-        )
-
-    def _go_package_scope(
-        self, name: str, module_qn: str, labels: frozenset[NodeType]
-    ) -> list[str]:
-        # The `labels` definitions an unqualified `name` in Go file `module_qn`
-        # can bind through its package block: declared in any file of the same
-        # directory and `package` clause, `_test.go` files for test callers
-        # only. Every parsed Go file has its clause recorded, so a caller
-        # without one is another language and gets no answer here.
-        if module_qn not in self.go_package_names:
-            return []
-        requester = self.type_inference.module_qn_to_file_path.get(module_qn)
-        if requester is None:
-            return []
-        package_dir = requester.parent
-        prefix = self._go_package_prefix(module_qn, package_dir)
-        return [
-            qn
-            for qn in go_utils.package_level_definitions(
-                self.function_registry,
-                name,
-                labels,
-                lambda qn: (
-                    qn.startswith(prefix) and self._go_declaring_dir(qn) == package_dir
-                ),
-            )
-            # The directory alone would let `pkg/helper.py`'s `helper` pass
-            # for a Go function of `pkg`.
-            if self._definition_language(qn, self._parent_qn(qn))
-            == cs.SupportedLanguage.GO
-            and self.go_declaration_is_visible(qn, module_qn)
-        ]
-
-    def _go_package_prefix(self, module_qn: str, package_dir: PurePath) -> str:
-        # `project.dir.`, the qn prefix `base_module_qn` gives every file of
-        # `package_dir`: a string test that drops the other packages' same
-        # names before any path lookup. Empty, dropping nothing, when the
-        # caller's own qn does not carry it.
-        parts = go_utils.directory_parts(package_dir, self.type_inference.repo_path)
-        if parts is None:
-            return ""
-        project = self.import_processor.project_name
-        prefix = cs.SEPARATOR_DOT.join((project, *parts, ""))
-        return prefix if module_qn.startswith(prefix) else ""
-
-    def _try_resolve_go_same_package(
-        self, call_name: str, module_qn: str
-    ) -> tuple[str, str] | None:
-        # `helper()` in `a.go` naming `func helper()` in `b.go` of the same
-        # package is as certain as a same-file call: Go shares one namespace
-        # across the package's files and rejects a duplicate (#2571). Two
-        # candidates are build variants (`h_linux.go`, `h_windows.go`) only
-        # when no build compiles them together: the caller then binds the
-        # first its builds may hold, labelled by the builds it reaches
-        # (`_go_build_targets`), and its sibling fan-out reaches the rest.
-        # The name-only fallback took another package's same-named function
-        # there, `p_test`'s even, and no variant (#3360 review).
-        candidates = self._go_build_variant_candidates(
-            self._go_package_scope(call_name, module_qn, _GO_PACKAGE_FUNCTION_TYPES),
-            module_qn,
-        )
-        if not candidates:
-            return None
-        qn = candidates[0]
-        logger.debug(
-            "Go same-package resolution: {call_name} -> {qn}",
-            call_name=call_name,
-            qn=qn,
-        )
-        return self.function_registry[qn], qn
-
-    def _go_build_variant_candidates(
-        self, candidates: list[str], module_qn: str
-    ) -> list[str]:
-        # The one candidate, or, of several, those a build compiling the
-        # caller may hold when no build compiles two of them together; []
-        # for any other several.
-        if len(candidates) <= 1 or self.go_builds is None:
-            return candidates
-        caller = self.go_caller_rel(module_qn)
-        files = {qn: self.go_declaring_rel(qn) for qn in candidates}
-        reachable = sorted(
-            qn for qn in candidates if not self.go_builds.apart((caller, files[qn]))
-        )
-        apart = all(
-            self.go_builds.apart((files[first], files[second]))
-            for index, first in enumerate(reachable)
-            for second in reachable[index + 1 :]
-        )
-        return reachable if apart else []
-
-    def _go_package_type(self, name: str, module_qn: str) -> str | None:
-        # A bare Go type name (`var m Mux`, `q *Mux`, the `*Mux` a same-package
-        # `NewRouter()` returns) is the caller's package's type. The repo-wide
-        # search by simple name behind this took whichever same-named type
-        # sorted first, often another package's, and labelled the method call
-        # on it exact (#2571).
-        if cs.SEPARATOR_DOT in name:
-            return None
-        candidates = self._go_package_scope(
-            name, module_qn, go_utils.TYPE_DECLARATION_TYPES
-        )
-        if len(candidates) > 1:
-            # A function-local type is filed directly under its module too,
-            # and shadows the package-level one in its own file. Directly:
-            # a sibling's stem can extend this file's (`helper.gen.go` beside
-            # `helper.go`), so a qn prefix is not enough.
-            own = [
-                qn
-                for qn in candidates
-                if qn.rpartition(cs.SEPARATOR_DOT)[0] == module_qn
-            ]
-            candidates = own if own else candidates
-        # An interface each build declares again is the first of its
-        # variants; a call through it binds per build at emission.
-        found = go_utils.one_declaration(candidates, self.go_declaration_variants)
-        # The Go type walker reduces a declared `*aaa.Mux` to `Mux` as well,
-        # so a name that a package this file imports also declares may be
-        # that one; it keeps the lookup it had before.
-        if found is None or self._go_imports_declare_type(name, module_qn):
-            return None
-        return found
-
-    def _go_imports_declare_type(self, name: str, module_qn: str) -> bool:
-        imported = set(
-            (self.import_processor.import_mapping.get(module_qn) or {}).values()
-        )
-        return any(
-            self.function_registry.get(qn) in go_utils.TYPE_DECLARATION_TYPES
-            and qn.rpartition(cs.SEPARATOR_DOT)[0].rpartition(cs.SEPARATOR_DOT)[0]
-            in imported
-            for qn in self.function_registry.find_ending_with(name)
-        )
 
     def java_constructor_targets(self, class_qn: str) -> set[tuple[str, str]]:
         # A Java constructor is registered as a method directly under its class whose
@@ -3425,154 +3120,6 @@ class CallResolver:
         # shape is not known, which leaves them unmatched by position.
         shape = self.type_inference.csharp_call_shapes.get(method_qn)
         return shape.type_parameters if shape is not None else None
-
-    def interface_dispatch_targets(
-        self, callee_qn: str
-    ) -> dict[tuple[str, str], dict[str, bool]]:
-        # A Go call through an interface runs whichever implementation the
-        # value holds, and the types implement it implicitly, so a sole
-        # implementer is no likelier than one of many: every implementer's
-        # method is a target (issue #2483). Each maps to the implementers it
-        # runs for, each with whether only a guess ties it to the interface
-        # (a pair matched by name and arity), which its edge then says rather
-        # than borrowing the call's own label.
-        class_qn, sep, method_name = callee_qn.rpartition(cs.SEPARATOR_DOT)
-        if not sep or self.function_registry.get(class_qn) != NodeType.INTERFACE:
-            return {}
-        targets: dict[tuple[str, str], dict[str, bool]] = {}
-        for implementer in self.interface_implementers.get(class_qn, ()):
-            guessed = (class_qn, implementer) in self.guessed_implementations
-            found = [
-                (cs.NodeLabel.METHOD.value, qn)
-                for qn in self.go_variant_methods.get(implementer, {}).get(
-                    method_name, ()
-                )
-            ]
-            if result := self._try_resolve_method(implementer, method_name):
-                found.append(result)
-            for target in found:
-                targets.setdefault(target, {})[implementer] = guessed
-        return targets
-
-    def go_declaration_satisfies(
-        self, method_qn: str, interface_method_qn: str
-    ) -> bool:
-        # A build that declares the method again declares its own copy
-        # (`T.M@5`), and one whose signature cannot be the interface
-        # method's never runs for a call through the interface: in that
-        # build the type is no implementer.
-        have = self.go_methods.get(method_qn)
-        want = self.go_methods.get(interface_method_qn)
-        return (
-            have is None
-            or want is None
-            or go_ifaces.compatible(
-                go_ifaces.in_package(have, self.go_builtin_shadows),
-                go_ifaces.in_package(want, self.go_builtin_shadows),
-            )
-        )
-
-    def go_declaration_read(self, method_qn: str) -> bool:
-        spec = self.go_methods.get(method_qn)
-        return spec is None or spec.file in self.go_checked_files
-
-    def _with_go_variants(self, bases: Iterable[str]) -> list[str]:
-        # A Go interface embedding a name each build declares again embeds
-        # the one its build holds, so a method only one build's declares is
-        # still reached through it (#3360 review).
-        found: list[str] = []
-        for base in bases:
-            found.append(base)
-            found.extend(
-                variant
-                for variant in self.go_declaration_variants.get(base, ())
-                if variant != base
-            )
-        return found
-
-    def go_variant_callees(
-        self, callee_qn: str, module_qn: str
-    ) -> list[tuple[str, bool]] | None:
-        """For a Go call bound to `callee_qn`, a method of an interface each
-        build declares again, the method of every declaration a build
-        compiling the caller's file may hold, each with whether every such
-        build holds it. None when the interface has no build variants.
-
-        `J` embedding `p.I` reached `i_linux.go`'s `M` for a caller every
-        build compiles: an exact edge true on Linux alone, and Windows'
-        `M` never reached (#3360 review)."""
-        owner, dot, name = callee_qn.rpartition(cs.SEPARATOR_DOT)
-        group = self.go_declaration_variants.get(owner)
-        if not dot or not group or self.go_builds is None:
-            return None
-        caller = self.go_caller_rel(module_qn)
-        reached = [
-            (method_qn, file)
-            for variant in group
-            if (method_qn := f"{variant}{cs.SEPARATOR_DOT}{name}")
-            in self.function_registry
-            and self.go_builds.together(
-                (caller, file := self.go_declaring_rel(variant))
-            )
-        ]
-        exact = len(reached) == 1 and self.go_builds.covered(caller, [reached[0][1]])
-        return [(method_qn, exact) for method_qn, _ in reached]
-
-    def go_reaches_everywhere(
-        self, module_qn: str, declarations: Iterable[str]
-    ) -> bool:
-        """Whether every build compiling Go file `module_qn` compiles every
-        one of `declarations`: an edge to one only some of them hold is no
-        exact edge."""
-        if self.go_builds is None:
-            return True
-        return self.go_builds.everywhere(
-            self.go_caller_rel(module_qn),
-            [self.go_declaring_rel(qn) for qn in declarations],
-        )
-
-    def go_dispatch_builds(
-        self,
-        module_qn: str,
-        interface_qn: str,
-        implementer: str,
-        declaration: str,
-    ) -> tuple[bool, bool]:
-        """Whether `declaration` runs for `implementer` through a call through
-        `interface_qn` from Go file `module_qn` in some build compiling the
-        caller, and whether in every one."""
-        if self.go_builds is None:
-            return True, True
-        caller = self.go_builds.constraint(self.go_caller_rel(module_qn))
-        runs = all_of(
-            (
-                self.go_pair_builds.get((interface_qn, implementer), ALWAYS),
-                self.go_builds.constraint(self.go_declaring_rel(declaration)),
-            )
-        )
-        return possible((caller, runs)), holds_wherever(caller, runs)
-
-    def go_apart_from_caller(self, module_qn: str, declaration: str) -> bool:
-        """Whether no build compiles Go file `module_qn` with `declaration`:
-        its call never reaches that one."""
-        return self.go_builds is not None and self.go_builds.apart(
-            (self.go_caller_rel(module_qn), self.go_declaring_rel(declaration))
-        )
-
-    def go_caller_rel(self, module_qn: str) -> str:
-        return go_utils.rel_file(
-            self.type_inference.module_qn_to_file_path.get(module_qn),
-            self.type_inference.repo_path,
-        )
-
-    def go_declaring_rel(self, qn: str) -> str:
-        # The repo-relative file declaring Go method or package-level `qn`.
-        if (spec := self.go_methods.get(qn)) is not None:
-            return spec.file
-        path = self._go_declaring_path(qn)
-        return (
-            go_utils.rel_file(Path(path), self.type_inference.repo_path) if path else ""
-        )
 
     def _redirect_protocol_method(
         self, result: tuple[str, str] | None
@@ -4288,12 +3835,6 @@ class CallResolver:
         ):
             return True, result
 
-        # A value can shadow a package function or an embedded method.
-        # Neither the package nor the name trie can answer that call (#3141).
-        if call.language == cs.SupportedLanguage.GO and (
-            self._go_local_in_scope(call) or self._go_calls_field(call)
-        ):
-            return True, None
         return False, None
 
     def _resolve_inherited_bare_call(
@@ -4520,13 +4061,6 @@ class CallResolver:
         )
         self._dart_mixin_memo[class_qn] = is_mixin
         return is_mixin
-
-    def _go_local_in_scope(self, call: _CallSite) -> bool:
-        # Only where the local is in scope: a `helper()` before an inner
-        # block's `helper := ...`, or after that block closes, is the
-        # package's function (#2616 review). A call with no position falls
-        # back to the whole function.
-        return self._local_in_scope(call, self.go_local_scopes)
 
     @staticmethod
     def _local_in_scope(
@@ -5318,11 +4852,6 @@ class CallResolver:
     def _try_resolve_package_or_table_member(
         self, call: _CallSite
     ) -> tuple[str, str] | None:
-        if (
-            call.language == cs.SupportedLanguage.GO
-            and cs.SEPARATOR_DOT not in call.call_name
-        ):
-            return self._try_resolve_go_same_package(call.call_name, call.module_qn)
         # The same probe for a Lua table member spelled with the other
         # separator than its definition (`Account.deposit` for
         # `function Account:deposit`), in a file the import probe skipped.
@@ -5335,8 +4864,6 @@ class CallResolver:
     def _held_by_module_variable(self, call: _CallSite) -> tuple[str, str] | None:
         if call.language == cs.SupportedLanguage.PYTHON:
             return self._python_module_var_call(call)
-        if call.language == cs.SupportedLanguage.GO:
-            return self.go_package_var_call(call.call_name, call.module_qn)
         return None
 
     def _python_module_var_call(self, call: _CallSite) -> tuple[str, str] | None:
@@ -5426,71 +4953,6 @@ class CallResolver:
             return self._python_held_callable(name, owner_qn, seen)
         return (kind, target) if kind in _PY_HELD_TYPES else None
 
-    def _go_functions_of(self, package_qn: str) -> dict[str, tuple[str, str]]:
-        """The functions the package's variables hold (`package_functions`)."""
-        if self._go_files_by_package is None:
-            files: dict[str, list[str]] = {}
-            for module_qn in self.go_package_names:
-                files.setdefault(
-                    self.type_inference._go_file_package(module_qn), []
-                ).append(module_qn)
-            self._go_files_by_package = files
-        held = self._go_package_functions.get(package_qn)
-        if held is None:
-            held = package_functions(
-                (module_qn, root)
-                for module_qn in self._go_files_by_package.get(package_qn, ())
-                if (root := self._cached_module_root(module_qn)) is not None
-            )
-            self._go_package_functions[package_qn] = held
-        return held
-
-    def go_package_var_call(
-        self, call_name: str, module_qn: str
-    ) -> tuple[str, str] | None:
-        """The function a call through a package variable runs, followed from
-        variable to variable (`package_var_call` in the Rust engine)."""
-        name, module = call_name, module_qn
-        seen: set[tuple[str, str]] = set()
-        while True:
-            package, name = self._go_member_package(name, module)
-            held = self._go_functions_of(package).get(name) if package else None
-            if held is None or (package, name) in seen:
-                return None
-            seen.add((package, name))
-            module, name = held
-            if cs.SEPARATOR_DOT in name:
-                found = self._go_imported_function(name, module)
-            else:
-                found = self._try_resolve_same_module(
-                    name, module
-                ) or self._try_resolve_go_same_package(name, module)
-            if found is not None:
-                return found if found[0] == NodeType.FUNCTION else None
-
-    def _go_member_package(self, written: str, module_qn: str) -> tuple[str, str]:
-        """The package a name is looked up in, and its name there; no package
-        for a longer path or a prefix no import binds."""
-        prefix, dot, member = written.partition(cs.SEPARATOR_DOT)
-        if not dot:
-            return self.type_inference._go_file_package(module_qn), written
-        if cs.SEPARATOR_DOT in member:
-            return "", member
-        imports = self.import_processor.import_mapping.get(module_qn, {})
-        return imports.get(prefix, ""), member
-
-    def _go_imported_function(
-        self, written: str, module_qn: str
-    ) -> tuple[str, str] | None:
-        package, name = self._go_member_package(written, module_qn)
-        if self._go_files_by_package is None or not package:
-            return None
-        for module in self._go_files_by_package.get(package, ()):
-            candidate = f"{module}{cs.SEPARATOR_DOT}{name}"
-            if self.function_registry.get(candidate) == NodeType.FUNCTION:
-                return NodeType.FUNCTION, candidate
-        return None
-
     def _try_resolve_java_same_package_type(
         self, call: _CallSite
     ) -> tuple[str, str] | None:
@@ -5508,7 +4970,10 @@ class CallResolver:
         ):
             return None
         engine = self.type_inference.java_type_inference
-        qn = engine.same_package_type_qn(call.call_name, call.module_qn)
+        # Same-package types take precedence over on-demand imports (JLS 6.5.5.1).
+        qn = engine.same_package_type_qn(
+            call.call_name, call.module_qn
+        ) or engine.wildcard_import_type_qn(call.call_name, call.module_qn)
         if qn is None or self.function_registry.get(qn) != NodeType.CLASS:
             return None
         return NodeType.CLASS.value, qn
@@ -5540,10 +5005,10 @@ class CallResolver:
 
         # A dotted call on an import whose target still holds a raw
         # slash-separated module path (github.com/x/y) is a call into an
-        # EXTERNAL module: local Go paths were rewritten to project qns at
-        # import time, so a surviving slash path is definitionally outside
-        # the repo. The symbol is unindexed; do not let the last-segment trie
-        # fallback rebind it to an unrelated first-party function.
+        # EXTERNAL module: a first-party path was rewritten to a project qn at
+        # import time, so a surviving slash path is outside the repo. The
+        # symbol is unindexed; do not let the last-segment trie fallback
+        # rebind it to an unrelated first-party function.
         if self._is_external_path_import(call_name, module_qn):
             self._remember_cacheable(cache_key, None)
             return True, None
@@ -6338,7 +5803,9 @@ class CallResolver:
         """`in_view`: a class the call site's receiver is declared as, in view
         for that call as an imported one is (issue #3276)."""
         method_name = call_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        candidates = self._js_member_candidates(method_name, in_view)
+        named = self.function_registry.find_ending_with(method_name)
+        if not named:
+            return None
         # Only candidates VISIBLE to the calling module count: parent module
         # imported here or defined here (express's tryRender imports ./view, so
         # View.render qualifies; an unrelated example's GithubView.render does
@@ -6346,33 +5813,16 @@ class CallResolver:
         # a file with no relation to the sole View.render must drop, not grow a
         # false cross-module edge that hides real dead code. A JS require maps
         # the MODULE (`require('./view')` -> express.lib.view), so a visible
-        # candidate's parent may equal an import or sit anywhere under one.
-        import_map = self.import_processor.import_mapping.get(module_qn) or {}
-        imported = set(import_map.values())
-        # A default import names `<module>.default`; the class the module
-        # default-exports is what it makes visible (issue #3179).
-        imported |= {
-            self.import_processor.follow_js_default_import(
-                value,
-                self.type_inference.module_qn_to_file_path,
-                self.function_registry,
-                member=self.import_processor.is_js_member_import(module_qn, local),
-            )
-            for local, value in import_map.items()
-        }
-        if in_view is not None:
-            imported.add(in_view)
+        # candidate's parent may equal an import or sit anywhere under one:
+        # either way its qn starts with the import's and a dot. A name like
+        # `render` has hundreds of candidates, so visibility, one comparison
+        # with every import at once, is asked first.
+        in_sight = self._js_prefixes_in_sight(module_qn, in_view)
         visible = [
             qn
-            for qn in candidates
-            if qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}")
-            or any(
-                qn.rpartition(cs.SEPARATOR_DOT)[0] == imp
-                or qn.rpartition(cs.SEPARATOR_DOT)[0].startswith(
-                    f"{imp}{cs.SEPARATOR_DOT}"
-                )
-                for imp in imported
-            )
+            for qn in named
+            if qn.startswith(in_sight)
+            and self._is_js_member_candidate(qn, method_name, in_view)
         ]
         # A declaration that never runs (an interface or abstract member, issue
         # #2524) must not make its sole implementation ambiguous: the two share
@@ -6384,25 +5834,43 @@ class CallResolver:
             return self.function_registry[visible[0]], visible[0]
         return None
 
-    def _js_member_candidates(self, method_name: str, in_view: str | None) -> list[str]:
-        candidates: list[str] = []
-        for qn in self.function_registry.find_ending_with(method_name):
-            parent_qn, sep, leaf = qn.rpartition(cs.SEPARATOR_DOT)
-            if not sep or leaf != method_name:
-                continue
-            # Member-like: the parent is itself a registered node (a class, a
-            # prototype constructor Function, an object scope); a free
-            # function's parent is a module, which is never in the registry.
-            if parent_qn not in self.function_registry:
-                continue
-            # Only a receiver declared with this type (or a subtype) can
-            # use a signature. An unrelated object may have the same key.
-            if self._ts_type_signature(qn) and (
-                in_view is None or parent_qn not in self._mro(in_view)
-            ):
-                continue
-            candidates.append(qn)
-        return candidates
+    def _js_prefixes_in_sight(
+        self, module_qn: str, in_view: str | None
+    ) -> tuple[str, ...]:
+        # What the qn of a member the module can see starts with.
+        import_map = self.import_processor.import_mapping.get(module_qn) or {}
+        in_sight = {module_qn, *import_map.values()}
+        # A default import names `<module>.default`; the class the module
+        # default-exports is what it makes visible (issue #3179).
+        in_sight |= {
+            self.import_processor.follow_js_default_import(
+                value,
+                self.type_inference.module_qn_to_file_path,
+                self.function_registry,
+                member=self.import_processor.is_js_member_import(module_qn, local),
+            )
+            for local, value in import_map.items()
+        }
+        if in_view is not None:
+            in_sight.add(in_view)
+        return tuple(f"{qn}{cs.SEPARATOR_DOT}" for qn in in_sight)
+
+    def _is_js_member_candidate(
+        self, qn: str, method_name: str, in_view: str | None
+    ) -> bool:
+        parent_qn, sep, leaf = qn.rpartition(cs.SEPARATOR_DOT)
+        if not sep or leaf != method_name:
+            return False
+        # Member-like: the parent is itself a registered node (a class, a
+        # prototype constructor Function, an object scope); a free
+        # function's parent is a module, which is never in the registry.
+        if parent_qn not in self.function_registry:
+            return False
+        # Only a receiver declared with this type (or a subtype) can
+        # use a signature. An unrelated object may have the same key.
+        return not self._ts_type_signature(qn) or (
+            in_view is not None and parent_qn in self._mro(in_view)
+        )
 
     def _ts_type_signature(self, qn: str) -> bool:
         return (
@@ -6425,9 +5893,9 @@ class CallResolver:
 
     def _is_external_path_import(self, call_name: str, module_qn: str) -> bool:
         # True when the dotted call's object segment is imported from a target
-        # that is still a slash-separated module path; for Go, every local
-        # path was rewritten to a project qn at import time, so a surviving
-        # slash means external. JS/TS non-standard-scheme imports
+        # that is still a slash-separated module path: every first-party path
+        # was rewritten to a project qn at import time, so a surviving slash
+        # means external. JS/TS non-standard-scheme imports
         # (ext:deno_node/y) alias first-party code and keep their trie
         # fallback, mirroring _is_external_import.
         if cs.SEPARATOR_DOT not in call_name:
@@ -6562,8 +6030,7 @@ class CallResolver:
         # that resolves to no indexed class stays out: unknown, not absent.
         #
         # Python only. Elsewhere a type's method set is not readable from its
-        # class qn: Go selects promoted methods by embedding depth,
-        # and Rust registers `impl` methods under the
+        # class qn: Rust registers `impl` methods under the
         # impl's module and trait defaults under the trait. There the fallback
         # stays as it was (found by the local review and CI on this change).
         if language != cs.SupportedLanguage.PYTHON:
@@ -9373,11 +8840,7 @@ class CallResolver:
         self, parts: list[str], module_qn: str
     ) -> bool:
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        namespaces = {
-            namespace
-            for module_namespaces in self.import_processor._csharp_module_namespaces.values()
-            for namespace in module_namespaces
-        }
+        namespaces = self.import_processor.csharp_repository_namespaces()
         for cut in range(len(parts), 0, -1):
             prefix = cs.SEPARATOR_DOT.join(parts[:cut])
             local_name, separator, remainder = prefix.partition(cs.SEPARATOR_DOT)
@@ -9418,7 +8881,12 @@ class CallResolver:
         map_id = id(import_map)
         if map_id not in self._wildcard_cache:
             self._wildcard_cache[map_id] = (
-                [(k, v) for k, v in import_map.items() if k[0] == "*"]
+                # A name can be empty: `import { a as , b }` is an edit half made.
+                [
+                    (k, v)
+                    for k, v in import_map.items()
+                    if k.startswith(cs.IMPORTED_NAME_WILDCARD)
+                ]
                 if import_map
                 else []
             )
@@ -10572,22 +10040,6 @@ class CallResolver:
                 return None
         return None
 
-    def _definition_language(
-        self, definition_qn: str, module_qn: str
-    ) -> cs.SupportedLanguage | None:
-        # The language of the file declaring `definition_qn`, a definition at
-        # the top of `module_qn`. _module_language probes the definition's own
-        # qn first, which can name another module: `gen.py`'s `render` is
-        # `pkg.gen.render`, the module qn of `gen/render.go` too.
-        if (
-            rehydrated := self.rehydrated_definition_paths.get(definition_qn)
-        ) is not None:
-            return indexed_path_language(self.type_inference.repo_path, rehydrated)
-        modules = self.type_inference.module_qn_to_file_path
-        if (path := modules.get(module_qn)) is not None:
-            return get_indexed_language(parser_extension(path))
-        return self._module_language(module_qn)
-
     def _module_language(self, qualified_name: str) -> cs.SupportedLanguage | None:
         # The language of the module a qn lives in, found by walking off its
         # trailing segments until one names an ingested module (a caller's own
@@ -10625,42 +10077,6 @@ class CallResolver:
             call_point,
         )
 
-    def _go_visible_methods(
-        self,
-        possible_matches: list[str],
-        call_name: str,
-        module_qn: str,
-        local_var_types: dict[str, str] | None,
-    ) -> list[str]:
-        """The methods a Go selector may be guessed to call."""
-        imports = self.import_processor.import_mapping.get(module_qn, {})
-        # A known receiver's method set has already answered, including an
-        # ambiguous promotion: a namesake must not answer in its place.
-        owner = (
-            self._field_receiver_qn(
-                call_name.split(cs.SEPARATOR_DOT),
-                imports,
-                module_qn,
-                local_var_types,
-                cs.SupportedLanguage.GO,
-            )
-            if local_var_types
-            else None
-        )
-        if owner and self.function_registry.get(owner) == NodeType.CLASS:
-            return []
-        # A package this file does not import cannot supply the method.
-        package = self.type_inference._go_file_package
-        visible = {package(module_qn), *imports.values()}
-        modules = self.type_inference.module_qn_to_file_path
-        return [
-            qn
-            for qn in possible_matches
-            if self.function_registry.get(qn) == NodeType.METHOD
-            and (declaring := module_qn_for_entity(qn, modules))
-            and package(declaring) in visible
-        ]
-
     def _callable_matches(
         self,
         possible_matches: list[str],
@@ -10672,10 +10088,6 @@ class CallResolver:
     ) -> list[str]:
         """The candidates that the way the call is written can reach."""
         search_name = _trie_search_name(call_name)
-        if language == cs.SupportedLanguage.GO and cs.SEPARATOR_DOT in call_name:
-            possible_matches = self._go_visible_methods(
-                possible_matches, call_name, module_qn, local_var_types
-            )
         if search_name == call_name:
             # A bare name never reaches an object literal's function value;
             # a member call (`opts.retry.delay()`) still does (issue #2435).
@@ -11125,7 +10537,6 @@ class CallResolver:
     ) -> tuple[str, str] | None:
         object_name, method_name = parts
         call_name = f"{object_name}{separator}{method_name}"
-        import_map = _imports_beside(object_name, import_map, local_var_types, language)
         # `Type::f()` with `Type` imported from an external crate calls that
         # crate's function; the import probe below would resolve the raw
         # path by its last segment to a same-named first-party type, and the
@@ -11245,12 +10656,10 @@ class CallResolver:
             and object_name not in cs.JS_MODULE_RECEIVERS
         ):
             return False
-        # A Go selector calls a method or a function in the package
-        # checked above, never a free function of the caller's file.
         # Rust has no such receiver: `Type::f()` names an associated item of
         # Type and `recv.f()` a method, never the caller module's free `f`
         # (`String::new()` bound the file's own `fn new`, issue #2543).
-        if language in (cs.SupportedLanguage.RUST, cs.SupportedLanguage.GO):
+        if language == cs.SupportedLanguage.RUST:
             return False
         # Neither has C++: `obj.f()` / `p->f()` calls a member, never the
         # file's namespace-level `f` (`h->swap(x)` bound `swap`, #3176),
@@ -11347,12 +10756,10 @@ class CallResolver:
         language: cs.SupportedLanguage | None,
     ) -> tuple[str, str] | None:
         """A method the class has without declaring it: a Rust trait's
-        default, a Go build copy's, a Dart extension's."""
+        default, a Dart extension's."""
         match language:
             case cs.SupportedLanguage.RUST:
                 return self._rust_trait_default(class_qn, method_name)
-            case cs.SupportedLanguage.GO:
-                return self._go_build_copy_method(class_qn, method_name, module_qn)
             case cs.SupportedLanguage.DART:
                 return self._dart_extension_member(class_qn, method_name, module_qn)
         return None
@@ -11867,13 +11274,12 @@ class CallResolver:
         member_name: str,
         language: cs.SupportedLanguage | None = None,
     ) -> tuple[str, str] | None:
-        # A Go package spans multiple files and cgr qualifies its members by
-        # FILE (pkg.file.Func), so an import-mapped package qn plus member name
-        # misses the registry by one segment. Search the package's file modules
-        # for the member; Go names are unique per package, so at most one
-        # function matches (min() keeps a same-named type-method collision
-        # deterministic). The module ROOT package maps to the bare project name
-        # (no dot), so accept it alongside project-dot-prefixed package qns.
+        # A package's members are qualified by FILE (pkg.file.func), so an
+        # import-mapped package qn plus member name misses the registry by one
+        # segment. Search the package's file modules for the member (min()
+        # keeps several deterministic). The module ROOT package maps to the
+        # bare project name (no dot), so accept it alongside
+        # project-dot-prefixed package qns.
         project_name = self.import_processor.project_name
         if package_qn != project_name and not package_qn.startswith(
             f"{project_name}{cs.SEPARATOR_DOT}"
@@ -12155,14 +11561,12 @@ class CallResolver:
         local_var_types: dict[str, str] | None,
         language: cs.SupportedLanguage | None,
     ) -> tuple[str, str] | None:
-        # A paren-free field-hop receiver called inline (gin's `c.writermem.reset`):
+        # A paren-free field-hop receiver called inline (`c.writer.reset()`):
         # `c` is a typed local (Context), each middle segment is a struct FIELD whose
-        # recorded type advances the receiver (writermem -> responseWriter), and the
+        # recorded type advances the receiver (writer -> ResponseWriter), and the
         # final segment is a method on the last field's type. Resolves ONLY when every
         # middle segment is a known field and the method exists (never a name-only
-        # fallback), so it can revive a dropped edge but never mis-bind. Distinct
-        # from the stored-local field-hop (`root := e.field.get(); root.m()`) which is
-        # already typed via _enrich_go_call_locals; this is the no-local direct form.
+        # fallback), so it can revive a dropped edge but never mis-bind.
         if len(parts) < 3 or not local_var_types:
             return None
         class_qn = self._field_receiver_qn(
@@ -12182,22 +11586,6 @@ class CallResolver:
             )
             return self.function_registry[method_qn], method_qn
         return self._resolve_inherited_method(class_qn, method_name)
-
-    def _go_calls_field(self, call: _CallSite) -> bool:
-        if not call.local_var_types or cs.SEPARATOR_DOT not in call.call_name:
-            return False
-        parts = call.call_name.split(cs.SEPARATOR_DOT)
-        class_qn = self._field_receiver_qn(
-            parts,
-            self.import_processor.import_mapping.get(call.module_qn) or {},
-            call.module_qn,
-            call.local_var_types,
-            call.language,
-        )
-        return bool(
-            class_qn
-            and parts[-1] in self.type_inference.class_field_types.get(class_qn, {})
-        )
 
     def _field_receiver_qn(
         self,
@@ -13799,8 +13187,6 @@ class CallResolver:
     def _field_type_class_qn(
         self, field_type: str, owner_qn: str, caller_module_qn: str
     ) -> str:
-        if field_type in self.type_inference.go_struct_embeds.get(owner_qn, ()):
-            return self.type_inference.go_embedded_type(owner_qn, field_type) or ""
         # A field's type is written in the file declaring its class, so it
         # names what THAT file imports: `car.rs`'s `use crate::motor::Engine`
         # types `Car.engine` whatever the caller imports (issue #3286). The
@@ -14249,20 +13635,23 @@ class CallResolver:
 
         object_expr = call_name[: match.start()]
 
-        object_type = (
-            self.type_inference.python_type_inference._infer_expression_return_type(
+        object_type = None
+        if language not in cs.JS_TS_LANGUAGES:
+            # Python reads `Box(k)` as a construction, which JS/TS, whose
+            # classes nothing calls without `new`, does not.
+            python = self.type_inference.python_type_inference
+            object_type = python._infer_expression_return_type(
                 object_expr, module_qn, local_var_types
             )
-            or self._infer_chained_object_type(
-                object_expr,
-                module_qn,
-                local_var_types,
-                class_context,
-                caller_qn,
-                language,
-                call_point,
-                receiver,
-            )
+        object_type = object_type or self._infer_chained_object_type(
+            object_expr,
+            module_qn,
+            local_var_types,
+            class_context,
+            caller_qn,
+            language,
+            call_point,
+            receiver,
         )
         if object_type and (class_value := _class_value_of(object_type)):
             # The class itself, not an instance: only a static member binds.
@@ -14285,7 +13674,7 @@ class CallResolver:
         # edge that used to land. When the type WAS inferred but lacks the method, we
         # must NOT rebind to an unrelated same-named method; drop instead. C shares
         # the field_expression call shape but has no method dispatch, so it always
-        # lands here = its exact prior behaviour. Go/Rust deliberately drop.
+        # lands here = its exact prior behaviour. Rust deliberately drops.
         if not object_type and language in (
             cs.SupportedLanguage.CPP,
             cs.SupportedLanguage.C,
@@ -14747,11 +14136,6 @@ class CallResolver:
                 return alias
             if self.function_registry.binds_non_method(class_qn, method_name):
                 return None
-        if found := self._go_variant_method(class_qn, method_name):
-            return found
-        if class_qn in self.type_inference.go_struct_embeds:
-            method = self.type_inference.go_promoted_method(class_qn, method_name)
-            return (NodeType.METHOD, method) if method else None
         if class_qn not in self.class_inheritance:
             return None
         # Which class binds the name first decides whether a value hides
@@ -14761,88 +14145,6 @@ class CallResolver:
         if (order := self._binding_aware_mro(class_qn, method_name)) is not None:
             return self._resolve_inherited_along_mro(order, method_name)
         return self._resolve_inherited_breadth_first(class_qn, method_name)
-
-    def _go_build_copy_method(
-        self, type_qn: str, method_name: str, module_qn: str
-    ) -> tuple[str, str] | None:
-        # A Go type each build declares again (`Iovec` in `ztypes_linux.go`
-        # and in `ztypes_darwin.go`) is one type, but a receiver resolves to
-        # one of its copies and each method sits on the copy its own file
-        # builds with. A copy without the method left the call to the
-        # name-only fallback, which bound `var v Iovec; v.SetLen()` to
-        # `Cmsghdr.SetLen` (#3148). Another copy's method counts only where
-        # some build compiles the caller with that copy and that method, so
-        # a Linux caller never lands on a Windows-only method; the copies go
-        # by qn, so the answer does not depend on registration order. An
-        # interface's copies were searched already (`_go_variant_method`).
-        builds = self.go_builds
-        if builds is None or type_qn in self.go_declaration_variants:
-            return None
-        caller = self.go_caller_rel(module_qn)
-        for copy_qn in self._go_build_copies(type_qn):
-            method_qn = f"{copy_qn}{cs.SEPARATOR_DOT}{method_name}"
-            found = (
-                (self.function_registry[method_qn], method_qn)
-                if method_qn in self.function_registry
-                else self._resolve_inherited_breadth_first(copy_qn, method_name)
-            )
-            if found is not None and builds.together(
-                (
-                    caller,
-                    self.go_declaring_rel(copy_qn),
-                    self.go_declaring_rel(found[1]),
-                )
-            ):
-                return found
-        return None
-
-    def _go_build_copies(self, type_qn: str) -> list[str]:
-        # The other declarations of Go type `type_qn`'s name in its package
-        # that no build compiles with it, by qn.
-        builds = self.go_builds
-        if (
-            builds is None
-            or self.function_registry.get(type_qn)
-            not in go_utils.TYPE_DECLARATION_TYPES
-        ):
-            return []
-        module_qn, _, name = type_qn.rpartition(cs.SEPARATOR_DOT)
-        package_dir = self._go_declaring_dir(type_qn)
-        if (
-            package_dir is None
-            or self._definition_language(type_qn, module_qn) != cs.SupportedLanguage.GO
-        ):
-            return []
-        own_file = self.go_declaring_rel(type_qn)
-        return [
-            qn
-            for qn in go_utils.package_level_definitions(
-                self.function_registry,
-                name,
-                go_utils.TYPE_DECLARATION_TYPES,
-                lambda qn: qn != type_qn and self._go_declaring_dir(qn) == package_dir,
-            )
-            if self._definition_language(qn, self._parent_qn(qn))
-            == cs.SupportedLanguage.GO
-            and self.go_declaration_is_visible(qn, module_qn)
-            and builds.apart((own_file, self.go_declaring_rel(qn)))
-        ]
-
-    def _go_variant_method(
-        self, class_qn: str, method_name: str
-    ) -> tuple[str, str] | None:
-        # A Go interface each build declares again has the methods of every
-        # build's declaration, its own and embedded; the call binds to the
-        # caller's builds at emission (`go_variant_callees`).
-        for variant in self.go_declaration_variants.get(class_qn, ()):
-            if variant == class_qn:
-                continue
-            variant_qn = f"{variant}{cs.SEPARATOR_DOT}{method_name}"
-            if variant_qn in self.function_registry:
-                return self.function_registry[variant_qn], variant_qn
-            if found := self._resolve_inherited_breadth_first(variant, method_name):
-                return found
-        return None
 
     def _resolve_inherited_along_mro(
         self, order: list[str], method_name: str
@@ -14860,9 +14162,7 @@ class CallResolver:
     def _resolve_inherited_breadth_first(
         self, class_qn: str, method_name: str
     ) -> tuple[str, str] | None:
-        bfs_queue = deque(
-            self._with_go_variants(self.class_inheritance.get(class_qn, []))
-        )
+        bfs_queue = deque(self.class_inheritance.get(class_qn, []))
         visited = set(bfs_queue)
 
         while bfs_queue:
@@ -14882,9 +14182,7 @@ class CallResolver:
                 )
 
             if parent_class_qn in self.class_inheritance:
-                for grandparent_qn in self._with_go_variants(
-                    self.class_inheritance[parent_class_qn]
-                ):
+                for grandparent_qn in self.class_inheritance[parent_class_qn]:
                     if grandparent_qn not in visited:
                         visited.add(grandparent_qn)
                         bfs_queue.append(grandparent_qn)
@@ -14942,8 +14240,6 @@ class CallResolver:
         # class qn missing from the registry can never be a real node;
         # require registration so an import-map module entry (a C++ header
         # stem shadowing its class name) cannot mask the real class.
-        if (package_type := self._go_package_type(class_name, module_qn)) is not None:
-            return package_type
         if self._module_language(module_qn) == cs.SupportedLanguage.RUST:
             return self._rust_written_type(
                 class_name, module_qn
@@ -14995,14 +14291,11 @@ class CallResolver:
         call_node: Node,
         module_qn: str,
         local_var_types: dict[str, str] | None,
-        caller_qn: str | None = None,
     ) -> tuple[str, str] | None:
         java_engine = self.type_inference.java_type_inference
 
         result = self._redirect_protocol_method(
-            java_engine.resolve_java_method_call(
-                call_node, local_var_types, module_qn, caller_qn
-            )
+            java_engine.resolve_java_method_call(call_node, local_var_types, module_qn)
         )
 
         if result:
@@ -15030,15 +14323,6 @@ class CallResolver:
             call_node, local_var_types, module_qn, caller_qn
         )
 
-    def resolve_go_call_site(
-        self,
-        call_node: Node,
-        module_qn: str,
-    ) -> tuple[str, str] | None:
-        return self.type_inference.go_type_inference.resolve_go_call_site(
-            call_node, module_qn
-        )
-
     def resolve_java_call_site(
         self,
         call_node: Node,
@@ -15053,10 +14337,9 @@ class CallResolver:
         call_node: Node,
         module_qn: str,
     ) -> tuple[str, str] | None:
-        # The Jedi semantic path (issue #1183), mirroring the Go shape: an
-        # exact first-party callee through re-exports/decorators, or the
-        # external sentinel proving the call leaves the repo. Any miss falls
-        # back to the heuristics.
+        # The Jedi semantic path (issue #1183): an exact first-party callee
+        # through re-exports/decorators, or the external sentinel proving the
+        # call leaves the repo. Any miss falls back to the heuristics.
         ti = self.type_inference
         if not (ti.python_call_sites or ti.python_external_sites):
             return None
@@ -15858,23 +15141,6 @@ def _py_import_bound_names(stmt: ast.Import | ast.ImportFrom) -> set[str]:
     if isinstance(stmt, ast.Import):
         return {a.asname or a.name.split(cs.SEPARATOR_DOT)[0] for a in stmt.names}
     return {a.asname or a.name for a in stmt.names if a.name != cs.GLOB_ALL}
-
-
-def _imports_beside(
-    receiver: str,
-    import_map: dict[str, str],
-    local_var_types: dict[str, str] | None,
-    language: cs.SupportedLanguage | None,
-) -> dict[str, str]:
-    """A file's imports without the package a Go local named `receiver`
-    hides."""
-    if (
-        language != cs.SupportedLanguage.GO
-        or receiver not in (local_var_types or {})
-        or receiver not in import_map
-    ):
-        return import_map
-    return {key: value for key, value in import_map.items() if key != receiver}
 
 
 def _py_arg_names(args: ast.arguments) -> set[str]:

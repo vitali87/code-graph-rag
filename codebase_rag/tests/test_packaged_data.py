@@ -23,10 +23,10 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag import parser_loader
 from codebase_rag.analyzers import ast_grep_analyzer
+from codebase_rag.go_type_checker import HELPER_SOURCES
 from codebase_rag.parsers import ast_grep_tier
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_frontend
 from codebase_rag.parsers.dart_frontend import frontend as dart_frontend
-from codebase_rag.parsers.go_frontend import frontend as go_frontend
 from codebase_rag.parsers.java_frontend import frontend as java_frontend
 from codebase_rag.parsers.php_frontend import frontend as php_frontend
 from codebase_rag.parsers.ts_frontend import frontend as ts_frontend
@@ -93,7 +93,7 @@ def _runtime_data_files() -> list[Path]:
         *(php_frontend._TOOL_SRC / name for name in php_frontend._TOOL_SOURCES),
         *(dart_frontend._TOOL_SRC / name for name in dart_frontend._TOOL_SOURCES),
         *(ts_frontend._TOOL_SRC / name for name in ts_frontend._TOOL_SOURCES),
-        *(go_frontend._TOOL_SRC / name for name in go_frontend._TOOL_SOURCES),
+        *(HELPER_SOURCES / name for name in ("main.go", "go.mod", "go.sum")),
         *(csharp_frontend._TOOL_SRC / name for name in csharp_frontend._TOOL_SOURCES),
         *ast_grep_tier._PATTERNS_DIR.glob("*.yaml"),
         *ast_grep_analyzer._RULES_DIR.glob("*/*.yaml"),

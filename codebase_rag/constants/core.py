@@ -359,6 +359,9 @@ EDIT_LOCK_FILENAME = ".cgr-edit-lock"
 # Held by the one writer syncing the checkout (issue #2441), in the
 # checkout's state directory under CGR_HOME like the edit lock (issue #2427).
 SYNC_LOCK_FILENAME = ".cgr-sync-lock"
+# New objects between two runs of Python's garbage collector during an index.
+# Fewer make it slower; more keep more garbage in memory at once.
+GC_NEW_OBJECTS = 10_000
 # How often a scoped reingest re-checks a lock a running sync holds.
 SYNC_LOCK_POLL_SECONDS = 0.2
 # How long, and how often, a sync that is refused rather than queued retries
@@ -508,6 +511,8 @@ PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     "ast_cache.py",
     "language_spec.py",
     "parser_loader.py",
+    # A Go module's folders, which name the packages an import path reaches.
+    "go_sources.py",
     # `base_module_qn` lives here, and the whole graph keys on the names it
     # derives: change the rule and every module node should be re-keyed. It
     # was absent, so a change touching ONLY this file left existing indexes on

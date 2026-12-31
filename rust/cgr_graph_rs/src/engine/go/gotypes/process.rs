@@ -104,9 +104,40 @@ fn retry_sleep(deadline: Option<Instant>) -> Option<Duration> {
     }
 }
 
+/// How a file the macOS kernel runs begins: a script's `#!`, or a program's
+/// magic number, for one architecture (32 and 64 bits) or for several.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+const PROGRAM_HEADS: [&[u8]; 5] = [
+    b"#!",
+    &[0xce, 0xfa, 0xed, 0xfe],
+    &[0xcf, 0xfa, 0xed, 0xfe],
+    &[0xca, 0xfe, 0xba, 0xbe],
+    &[0xca, 0xfe, 0xba, 0xbf],
+];
+#[cfg(any(target_os = "macos", all(unix, test)))]
+const LONGEST_HEAD: u64 = 4;
+
+/// The error `execve` gives for a file that is no program. `Command` starts
+/// a child with `posix_spawnp`, and the one of macOS hands such a file to
+/// `/bin/sh` instead, where a broken `go` would look like a failed build and
+/// be remembered as one. `subprocess` gives the error on every system
+/// (#3792). A file that cannot be read is left to the kernel.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+pub(super) fn refuse_no_program(program: &Path) -> io::Result<()> {
+    let mut head = Vec::new();
+    let read = std::fs::File::open(program)
+        .and_then(|file| file.take(LONGEST_HEAD).read_to_end(&mut head));
+    if read.is_err() || PROGRAM_HEADS.iter().any(|known| head.starts_with(known)) {
+        return Ok(());
+    }
+    Err(io::Error::from_raw_os_error(libc::ENOEXEC))
+}
+
 /// Spawns `command`, retrying transient Unix `ETXTBSY` errors until a sibling
 /// thread's forked child closes the inherited writable descriptor on `exec`.
 fn spawn_command(command: &mut Command, deadline: Option<Instant>) -> io::Result<Child> {
+    #[cfg(target_os = "macos")]
+    refuse_no_program(Path::new(command.get_program()))?;
     #[cfg(unix)]
     {
         for _ in 0..ETXTBSY_RETRIES {

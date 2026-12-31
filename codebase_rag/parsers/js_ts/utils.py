@@ -3,10 +3,10 @@ from collections.abc import Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
-from tree_sitter import Language, Node, QueryCursor
+from tree_sitter import Language, Node
 
 from ... import constants as cs
-from ..utils import get_cached_query, safe_decode_text, sorted_captures
+from ..utils import safe_decode_text
 from .commonjs_exports import LocalBindings
 
 if TYPE_CHECKING:
@@ -432,21 +432,10 @@ def _class_declaration_named(root_node: Node, class_name: str) -> Node | None:
     return None
 
 
-_JS_RETURN_QUERY = "(return_statement) @return_stmt"
-
-
-def find_return_statements(
-    node: Node, return_nodes: list[Node], language_obj=None
-) -> None:
-    if language_obj is not None:
-        try:
-            q = get_cached_query(language_obj, _JS_RETURN_QUERY)
-            cursor = QueryCursor(q)
-            captures = sorted_captures(cursor, node)
-            return_nodes.extend(captures.get("return_stmt", []))
-            return
-        except Exception:  # noqa: S110 - a failed query falls back to the walk below
-            pass
+def find_return_statements(node: Node, return_nodes: list[Node]) -> None:
+    """Every `return` under `node`, in source order. A walk, not a query: a
+    query holds one grammar's node ids, and `node` may be of any of the
+    three."""
     stack: list[Node] = [node]
     while stack:
         current = stack.pop()
@@ -512,6 +501,9 @@ def construction_at(root: Node, start: int, text: str) -> Node | None:
 
 
 _BINDING_WRAPPER_TYPES = cs.TS_CAST_WRAPPER_TYPES | {cs.TS_PARENTHESIZED_EXPRESSION}
+# The targets an assigned function takes its name from: `run = ...` and
+# `exports.run = ...`, not `exports['run'] = ...`.
+_NAMED_TARGET_TYPES = frozenset({cs.TS_IDENTIFIER, cs.TS_MEMBER_EXPRESSION})
 
 
 def arrow_binding_name(func_node: Node) -> str | None:
@@ -584,7 +576,7 @@ def named_expression_binding(node: Node) -> str | None:
         if prop is not None and holder.child_by_field_name(cs.FIELD_VALUE) == value:
             return safe_decode_text(prop)
     if target := _assignment_target(holder, value):
-        if target.type not in (cs.TS_IDENTIFIER, cs.TS_MEMBER_EXPRESSION):
+        if target.type not in _NAMED_TARGET_TYPES:
             return None
         # Constructor-parented prototype members have a dedicated pass.
         if cs.SEPARATOR_PROTOTYPE in (safe_decode_text(target) or ""):
@@ -655,6 +647,27 @@ def _stored_under_name(holder: Node, value: Node) -> str | None:
             target = target.child_by_field_name(cs.FIELD_PROPERTY)
         return safe_decode_text(target) if target is not None else None
     return _value_binding_name(value)
+
+
+def registered_function_name(func_node: Node) -> str:
+    """The simple name the definition passes register a function under: its
+    own, that of what it is stored in (`const run = function () {}`, a class
+    field, an object's key, `exports.run = () => {}`), or its position's. A
+    default export and a whole module's (`module.exports = () => {}`) have
+    no name but their own."""
+    if name := named_expression_binding(func_node):
+        return name
+    own = func_node.child_by_field_name(cs.FIELD_NAME)
+    if own is not None and (name := safe_decode_text(own)):
+        return name
+    value, holder = _held_value(func_node)
+    if holder is not None and not _holds_module_export(holder, value):
+        target = _assignment_target(holder, value)
+        is_named = target is None or target.type in _NAMED_TARGET_TYPES
+        if is_named and (name := _stored_under_name(holder, value)):
+            return name
+    row, column = func_node.start_point
+    return f"{cs.PREFIX_ANONYMOUS}{row}_{column}"
 
 
 def class_binding_name(class_node: Node) -> str | None:

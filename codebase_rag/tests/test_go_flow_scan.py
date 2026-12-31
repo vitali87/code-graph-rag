@@ -29,10 +29,10 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import callable_flow_scope as scope
 from codebase_rag.parsers.callable_flow_scope import (
     FileFlowFunctions,
-    go_file_flow,
+    engine_file_flow,
 )
 from codebase_rag.parsers.utils import sorted_captures
-from codebase_rag.types_defs import GoFlowScan
+from codebase_rag.types_defs import EngineFlowScan
 from codebase_rag.utils.source_encoding import grammar_bytes
 from evals.cgr_graph import _StatefulIngestor
 
@@ -146,7 +146,7 @@ def test_the_engine_reads_a_go_file_as_py_tree_sitter_does(name: str) -> None:
     (read,) = go_engine.go_flow_scans([source])
 
     assert read is not None
-    assert _fields(go_file_flow(read)) == _fields(_python(source))
+    assert _fields(engine_file_flow(read, _GO)) == _fields(_python(source))
 
 
 def test_a_wide_source_is_read_as_the_grammar_is_handed_it() -> None:
@@ -157,7 +157,7 @@ def test_a_wide_source_is_read_as_the_grammar_is_handed_it() -> None:
     (read,) = go_engine.go_flow_scans([source])
 
     assert read is not None
-    flow = go_file_flow(read)
+    flow = engine_file_flow(read, _GO)
     assert _fields(flow) == _fields(_python(source))
     assert [fn.name for fn in flow.functions] == ["run"]
 
@@ -167,9 +167,9 @@ def test_a_batch_keeps_its_order() -> None:
 
     read = go_engine.go_flow_scans(sources)
 
-    assert [_fields(go_file_flow(each)) for each in read if each is not None] == [
-        _fields(_python(source)) for source in sources
-    ]
+    assert [
+        _fields(engine_file_flow(each, _GO)) for each in read if each is not None
+    ] == [_fields(_python(source)) for source in sources]
 
 
 def test_the_go_grammar_has_none_of_the_other_languages_forms() -> None:
@@ -278,7 +278,7 @@ def test_a_sync_reads_its_go_files_on_the_engine_and_plans_as_python_does(
         batches: list[int] = []
         read = go_engine.go_flow_scans
 
-        def counted(sources: Sequence[bytes]) -> list[GoFlowScan | None]:
+        def counted(sources: Sequence[bytes]) -> list[EngineFlowScan | None]:
             batches.append(len(sources))
             return read(sources)
 

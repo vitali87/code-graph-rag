@@ -1,0 +1,16 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util.Helper	{"label":"Class"}
+definition	demo.Core.Util.Helper@3	{"label":"Function"}
+go_package	demo.Core.Util	{"clause":"util"}
+module	demo.Core	{"language":"c_sharp","path":"Core.cs"}
+module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+simple_name	Helper	["demo.Core.Util.Helper","demo.Core.Util.Helper@3"]
+simple_name	Helper@3	["demo.Core.Util.Helper@3"]
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Class	"demo.Core.Util.Helper"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Helper@3"	{}
+N	Class	"demo.Core.Util.Helper"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:5c71209cf1a3f85454a9a746d6c44f63300dfb80393fb456b38ddddccdcf3faf","decorators":[],"end_line":2,"is_exported":true,"modifiers":["public"],"name":"Helper","namespace":"Util","path":"Core.cs","start_col":4,"start_line":2}
+N	Function	"demo.Core.Util.Helper@3"	{"absolute_path":"<root>/Core/Util.go","anchor_hash":"ah1:829344c860b00c98273d57d3df37f077fc0a591f75c9e3d8259a35ae3ef0da84","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["func"],"name":"Helper","name_start_col":5,"name_start_line":3,"param_types":[],"path":"Core/Util.go","positional_params":[],"start_col":0,"start_line":3}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.cs","flow_covered":true,"name":"Core.cs","path":"Core.cs","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.go","flow_covered":true,"go_package":"util","name":"Util.go","path":"Core/Util.go","unresolved_references":[]}
