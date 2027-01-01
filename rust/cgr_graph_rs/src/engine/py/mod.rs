@@ -15,19 +15,22 @@
 //! file, less the overload stubs `overloads` folds. Beside them stand the
 //! names the module's `__all__` lists (`dunder_all`) and its import statements
 //! as written, each with whether it runs when the module is imported
-//! (`imports`, by the `TYPE_CHECKING` tests `guards` reads).
+//! (`imports`, by the `TYPE_CHECKING` tests `guards` reads), and what those
+//! bind: each name's target, as the written name and the project's folders
+//! say it (`resolve`), and the IMPORTS edges (`bindings`).
 //!
 //! Nothing is written from it yet: a run under the preview reads the
 //! summaries beside pass 2 (`codebase_rag/python_engine.py`), and
 //! `codebase_rag/tests/test_python_engine_definition_props.py` holds each to
-//! what Python's pass 2 wrote. What the imports mean, the classes' bases,
-//! notebooks, the fold and the rows are the next slices'.
+//! what Python's pass 2 wrote. What a module holds once it has run, the
+//! classes' bases, notebooks, the fold and the rows are the next slices'.
 //!
 //! Two answers only the interpreter running cgr has, which the read asks it
 //! for (`Interpreter`): the text of a file in an encoding the engine has no
 //! table of, and the character a string literal names by its Unicode name.
 
 pub mod aliases;
+pub mod bindings;
 pub mod dunder_all;
 pub mod exports;
 pub mod extract;
@@ -38,6 +41,7 @@ pub mod interpreter;
 pub mod literal;
 pub mod overloads;
 pub mod props;
+pub mod resolve;
 pub mod scopes;
 pub mod syntax;
 #[cfg(test)]
@@ -45,7 +49,6 @@ mod tests;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use tree_sitter::{Language, Parser};
 
@@ -56,6 +59,7 @@ use crate::grammars;
 use crate::trees::interface::InterfaceRules;
 use crate::trees::scopes::ScopeRules;
 use crate::trees::Rules;
+use resolve::Project;
 
 /// The name cgr's `SupportedLanguage` gives Python, by which the crate's
 /// grammars and the interface walk's rules know it too.
@@ -101,8 +105,8 @@ pub struct WalkRules<'r> {
 /// What the engine reads of one Python file: its path from the root, the md5
 /// of the bytes read, its rows in pass 2's order: the Module's first, then
 /// each definition's (`extract`), the names its `__all__` lists (`dunder_all`;
-/// None where it sets none or does not spell it out) and its import
-/// statements (`imports`).
+/// None where it sets none or does not spell it out), its import statements
+/// (`imports`) and what they bind (`bindings`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonFile {
     pub path: String,
@@ -110,6 +114,7 @@ pub struct PythonFile {
     pub rows: Vec<NodeRow>,
     pub exported: Option<BTreeSet<String>>,
     pub imports: Vec<imports::ImportStatement>,
+    pub bindings: bindings::ImportTables,
 }
 
 /// What the grammar reads of a file's bytes (`grammar_bytes`). A file with a
@@ -127,19 +132,19 @@ fn grammar_source<'s>(
 }
 
 impl Engine {
-    /// Each file of `claims` under `root`, read whole once on the pool and
-    /// summarised (`extract::extract`), in the order of `claims`: None for a
+    /// Each file of `claims` under the project's root, read whole once on the
+    /// pool and summarised, in the order of `claims`: None for a
     /// file that cannot be read or a parse that did not finish, as pass 2
     /// registers nothing of it.
     pub fn python_read(
         &self,
-        root: &Path,
+        project: &Project<'_>,
         claims: &[Claim],
         rules: &WalkRules<'_>,
         interpreter: &dyn Interpreter,
     ) -> Vec<Option<PythonFile>> {
         self.map_init_ordered(claims, python_parser, |parser, claim| {
-            let read = read_head(&joined(root, &claim.path), usize::MAX)?;
+            let read = read_head(&joined(project.files.root(), &claim.path), usize::MAX)?;
             let digest = md5_bytes(&read);
             let source = grammar_source(&claim.path, &read, interpreter)?;
             let tree = parser.as_mut()?.parse(&source, None)?;
@@ -150,12 +155,14 @@ impl Engine {
                 names: interpreter,
             };
             let root = tree.root_node();
+            let imports = imports::imports(root, &source);
             Some(PythonFile {
                 path: claim.path.clone(),
                 digest,
                 rows: extract::extract(root, &source, &reading),
                 exported: dunder_all::listed(root, &source),
-                imports: imports::imports(root, &source),
+                bindings: bindings::bind(&imports, &claim.module_qn, project),
+                imports,
             })
         })
     }

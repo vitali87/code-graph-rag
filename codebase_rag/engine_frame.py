@@ -449,9 +449,34 @@ type RawPythonImport = tuple[
     list[tuple[str, str | None]],
     bool,
 ]
-type RawPythonFile = tuple[
-    str, str, list[RawGoDefinitionRow], set[str] | None, list[RawPythonImport]
+# What the imports bind: each name and its target, the names in the order they
+# were bound last where that is another one, why a name's last import does not
+# run with the module, every target of a name bound to two, the names bound
+# under an `if` or a `try`, and the IMPORTS edges: what each leads to with its
+# site, `(place, alias, name taken, why it does not run with the module)`.
+type RawPythonEdgeSite = tuple[
+    tuple[int, int, int, int], str | None, str | None, str | None
 ]
+type RawPythonBindings = tuple[
+    list[tuple[str, str]],
+    list[str] | None,
+    list[tuple[str, str]],
+    list[tuple[str, set[str]]],
+    set[str],
+    list[tuple[str, RawPythonEdgeSite]],
+]
+type RawPythonFile = tuple[
+    str,
+    str,
+    list[RawGoDefinitionRow],
+    set[str] | None,
+    list[RawPythonImport],
+    RawPythonBindings,
+]
+# Where a repository keeps its Python packages (`PythonLayout`): whether the
+# root is one, whether it holds a folder of the project's name, and the source
+# roots by the first part of the names they answer for.
+type RawPythonLayout = tuple[bool, bool, dict[str, list[tuple[str, str]]]]
 # `Engine.js_ts_read`: for each file it read, its path from the root, the md5
 # of the bytes read, its rows `(label, qualified name, properties)`, the
 # module extras' tables `(direct export, load calls, default export)` and
@@ -922,7 +947,8 @@ class Engine(Protocol):
     # Python (phase 4; python_engine.py): each file `(path from the root,
     # module name)` read under `root` and summarised as pass 2 registers it;
     # None for one it could not read or parse. `decode` is Python's own
-    # reader, for a source in an encoding the engine has no table of.
+    # reader, for a source in an encoding the engine has no table of;
+    # `project` the project's name and its layout.
     # `PYTHON_DEFINITION_NAMES` holds the graph's names its rows carry beyond
     # Go's and JS/TS's and the highlights query its modifiers are read with.
     PYTHON_DEFINITION_NAMES: tuple[list[tuple[str, str]], str | None]
@@ -936,6 +962,7 @@ class Engine(Protocol):
         claims: Sequence[tuple[str, str]],
         rules: TreeRules,
         decode: Callable[[str, bytes], bytes],
+        project: tuple[str, RawPythonLayout],
     ) -> list[RawPythonFile | None]: ...
 
     # The same JS/TS files read before pass 2 (step 4d), from the bytes the run read

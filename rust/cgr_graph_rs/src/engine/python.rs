@@ -925,12 +925,14 @@ impl PyEngine {
     /// the tree walks' rules as `native_trees.rules()` gives them, and
     /// `decode`, `(path from the root, bytes) -> bytes`, Python's own reader
     /// of a source, called for one in an encoding the engine has no table of.
-    /// In the order of `claims`: for each file it read, its path, the md5 of
-    /// the bytes read, its rows, each `(label, qualified name, properties)`,
-    /// the Module's first, the names its `__all__` lists, None where it sets
-    /// none or does not spell them out, and its imports as written
-    /// (`PythonImportTuple`); None for a file it could not read or parse. The
-    /// interpreter lock is released meanwhile.
+    /// `project` is the project's name and where it keeps its packages
+    /// (`PythonLayoutTuple`). In the order of `claims`: for each file it read,
+    /// its path, the md5 of the bytes read, its rows, each `(label, qualified
+    /// name, properties)`, the Module's first, the names its `__all__` lists,
+    /// None where it sets none or does not spell them out, its imports as
+    /// written (`PythonImportTuple`) and what they bind
+    /// (`PythonBindingsTuple`); None for a file it could not read or parse.
+    /// The interpreter lock is released meanwhile.
     fn python_read<'py>(
         &self,
         py: Python<'py>,
@@ -938,7 +940,14 @@ impl PyEngine {
         claims: Vec<(String, String)>,
         rules: &Bound<'py, PyDict>,
         decode: Py<PyAny>,
+        project: (String, PythonLayoutTuple),
     ) -> PyResult<Vec<Option<PythonFileTuple<'py>>>> {
+        let (name, (package, named, roots)) = project;
+        let layout = python_engine::resolve::Layout {
+            package,
+            named,
+            roots,
+        };
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
         let claims: Vec<python_engine::Claim> = claims
@@ -951,8 +960,13 @@ impl PyEngine {
         };
         let interpreter = Running::new(decode);
         let read = py.detach(|| {
+            let project = python_engine::resolve::Project {
+                name: &name,
+                layout: &layout,
+                files: &js_ts_resolve::files::Files::new(&root),
+            };
             self.engine
-                .python_read(&root, &claims, &walk_rules, &interpreter)
+                .python_read(&project, &claims, &walk_rules, &interpreter)
         });
         interpreter.raised()?;
         read.into_iter()
@@ -965,6 +979,7 @@ impl PyEngine {
                         rows.collect::<PyResult<_>>()?,
                         file.exported,
                         file.imports.into_iter().map(python_import).collect(),
+                        python_bindings(file.bindings),
                     ))
                 })
                 .transpose()
@@ -3145,14 +3160,60 @@ type JsTsFileTuple<'py> = (
 
 /// One Python file the engine read, as it crosses to Python (see
 /// `python_read`): its path, the md5 of the bytes read, its rows, the names
-/// its `__all__` lists and its imports.
+/// its `__all__` lists, its imports and what they bind.
 type PythonFileTuple<'py> = (
     String,
     String,
     Vec<NodeRowTuple<'py>>,
     Option<BTreeSet<String>>,
     Vec<PythonImportTuple>,
+    PythonBindingsTuple,
 );
+
+/// Where a repository keeps its Python packages (see `py::resolve::Layout`):
+/// whether the root is one, whether it holds a folder of the project's name,
+/// and the source roots, `(import prefix, dotted folder)`, by the first part
+/// of the names they answer for.
+type PythonLayoutTuple = (bool, bool, HashMap<String, Vec<(String, String)>>);
+
+/// What a Python module's imports bind (see `py::bindings::ImportTables`):
+/// each name and its target, the names in the order they were bound last
+/// where that is another one, why a name's last import does not run with the
+/// module, every target of a name bound to two, the names bound under an `if`
+/// or a `try`, and the IMPORTS edges, each what it leads to with its site:
+/// where it stands, the alias, the name it takes and why it does not run with
+/// the module.
+type PythonBindingsTuple = (
+    Vec<(String, String)>,
+    Option<Vec<String>>,
+    Vec<(String, &'static str)>,
+    Vec<(String, BTreeSet<String>)>,
+    BTreeSet<String>,
+    Vec<(String, PythonEdgeSiteTuple)>,
+);
+
+type PythonEdgeSiteTuple = (
+    SiteTuple,
+    Option<String>,
+    Option<String>,
+    Option<&'static str>,
+);
+
+fn python_bindings(tables: python_engine::bindings::ImportTables) -> PythonBindingsTuple {
+    let scopes = tables.scopes.into_iter();
+    let edges = tables.edges.into_iter().map(|(target, site)| {
+        let scope = site.scope.map(|scope| scope.value());
+        (target, (site.at, site.alias, site.imported, scope))
+    });
+    (
+        tables.mapping,
+        tables.order,
+        scopes.map(|(name, scope)| (name, scope.value())).collect(),
+        tables.rebinds,
+        tables.conditional,
+        edges.collect(),
+    )
+}
 
 /// One import statement of a Python file (see `py::imports`): where it
 /// stands, why it does not run when the module is imported, whether an `if`

@@ -8,7 +8,7 @@ and whether an `if` or a `try` decides if it does (`python_engine.python_read`).
 These tests read the same sources with the functions of Python's import pass
 and hold the two equal: on the corners of each rule, on every source the tests
 write that imports or exports something, on generated ones and on damaged ones.
-What a written module means is the next slice's.
+What the imports bind is `test_python_engine_import_tables.py`'s.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor as ip
 from codebase_rag.tests.python_engine_corpus import (
     generated_import_sources,
+    python_project,
     written_import_snippets,
     written_snippets,
 )
@@ -140,7 +141,7 @@ def _engines(root: Path, sources: Iterable[bytes]) -> list[Facts | None]:
         claims.append(PythonClaim(path, f"demo.m{number}"))
     return [
         None if file is None else (file.exported, file.imports)
-        for file in python_engine.python_read(root, claims)
+        for file in python_engine.python_read(root, claims, python_project(root))
     ]
 
 

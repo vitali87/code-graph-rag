@@ -10,8 +10,10 @@ use tree_sitter::{Node, Tree};
 
 use super::extract::{extract, Definitions, Reading};
 use super::literal::Names;
+use super::resolve::Layout;
 use super::*;
 use crate::engine::go::props::{Value, DOCSTRING, IS_EXPORTED, NAME};
+use crate::engine::js_ts::resolve::files::Files;
 use crate::engine::tests::Scratch;
 use crate::trees::tests::rules;
 use crate::trees::Preorder;
@@ -256,10 +258,17 @@ fn the_read_keeps_the_order_and_leaves_out_what_it_cannot_read() {
         interface: None,
     };
 
+    let (files, layout) = (Files::new(&scratch.0), Layout::default());
+    let project = Project {
+        name: "proj",
+        layout: &layout,
+        files: &files,
+    };
+
     let read = |threads| {
         Engine::new(threads)
             .unwrap()
-            .python_read(&scratch.0, &claims, &walk, &Stub)
+            .python_read(&project, &claims, &walk, &Stub)
     };
 
     let one = read(1);

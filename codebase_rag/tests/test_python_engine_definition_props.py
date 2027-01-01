@@ -43,6 +43,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.tests.python_engine_corpus import (
     generated_definition_sources,
+    python_project,
     written_snippets,
 )
 from codebase_rag.types_defs import (
@@ -417,7 +418,8 @@ class Read:
         self.repo = repo
 
     def files(self) -> list[PythonDefinitionFile | None]:
-        return python_engine.python_read(self.repo, self.claims)
+        project = python_project(self.repo, _PROJECT)
+        return python_engine.python_read(self.repo, self.claims, project)
 
     def engine(self) -> dict[tuple[str, str], PropertyDict]:
         return {
@@ -545,7 +547,7 @@ class TestTheReadIsTheSameEverywhere:
             PythonClaim("gone.py", f"{_PROJECT}.gone"),
         ]
 
-        found = python_engine.python_read(repo, claims)
+        found = python_engine.python_read(repo, claims, python_project(repo, _PROJECT))
 
         assert [file is None for file in found] == [False, True]
 
@@ -665,7 +667,7 @@ class TestThePreviewReadsBesidePass2:
         monkeypatch.setattr(engine_frame, "engine", lambda: None)
 
         with pytest.raises(RuntimeError, match="holds no Python engine") as raised:
-            python_engine.python_read(tmp_path, [])
+            python_engine.python_read(tmp_path, [], python_project(tmp_path))
 
         assert str(raised.value) == ex.PYTHON_ENGINE_MISSING
 

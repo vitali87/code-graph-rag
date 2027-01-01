@@ -1234,6 +1234,32 @@ class PythonImport(NamedTuple):
     star: bool
 
 
+class PythonImportEdge(NamedTuple):
+    """An IMPORTS edge of a Python module before its target is settled: the
+    name the import means and its site, as `DeferredImportEdge` holds them."""
+
+    full_name: str
+    site: PropertyDict
+
+
+class PythonImportTables(NamedTuple):
+    """What a Python module's imports bind, as the import processor keeps
+    it."""
+
+    # Each name and its target, a star import as `*module`.
+    mapping: dict[str, str]
+    # The names by the statement that bound each last; None where that is the
+    # order of `mapping`.
+    binding_order: tuple[str, ...] | None
+    # The names whose last import does not run with the module.
+    import_scopes: dict[str, ImportScope]
+    # Every target of a name that two imports bind apart.
+    rebinds: dict[str, set[str]]
+    # The names first bound under an `if` or a `try`.
+    conditional: set[str]
+    edges: list[PythonImportEdge]
+
+
 class PythonDefinitionFile(NamedTuple):
     """What the Rust engine reads of a Python file: its path from the root,
     the md5 of the bytes it read, as lowercase hex, and its node rows in
@@ -1248,6 +1274,7 @@ class PythonDefinitionFile(NamedTuple):
     exported: frozenset[str] | None
     # The `import`s, then the `from` imports, each in source order.
     imports: list[PythonImport]
+    bindings: PythonImportTables
 
 
 class JsTsExtras(NamedTuple):

@@ -4217,7 +4217,13 @@ class GraphUpdater:
             and path in modules
             and not is_notebook_path(path)
         ]
-        self.python_engine_files = python_engine.python_read(self.repo_path, claims)
+        self.python_engine_files = python_engine.python_read(
+            self.repo_path,
+            claims,
+            python_engine.PythonProject(
+                self.project_name, self.factory.import_processor.python_layout
+            ),
+        )
 
     def _hand_back_go_index(self) -> None:
         """Take the Rust engine's Go index in place of what each Go file's

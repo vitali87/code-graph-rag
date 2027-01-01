@@ -1,8 +1,9 @@
 """The Python engine's corpus: every Python source the tests write
 (`written_snippets`, `written_import_snippets`), and sources built from the
 pieces each definition's name and node properties are read from
-(`generated_definition_sources`), and from those a module's `__all__` and
-import statements are (`generated_import_sources`).
+(`generated_definition_sources`), from those a module's `__all__` and import
+statements are (`generated_import_sources`), and whole projects whose files
+import each other (`generated_project`).
 
 `test_python_engine_definition_props.py` writes these sources to files and
 holds what the Rust engine extracts from each (docs/reports/PHASE4_PYTHON.md,
@@ -21,6 +22,9 @@ import ast
 import random
 from functools import cache
 from pathlib import Path
+
+from codebase_rag.parsers.python_layout import read_python_layout
+from codebase_rag.python_engine import PythonProject
 
 TESTS = Path(__file__).parent
 # What a string literal of a test holds when it is a Python source that
@@ -477,3 +481,133 @@ def generated_import_sources(rng: random.Random, count: int) -> list[str]:
             pieces.insert(rng.randrange(len(pieces) + 1), _pick(rng, DAMAGE))
         sources.append("".join(pieces))
     return sources
+
+
+def python_project(repo: Path, name: str = "demo") -> PythonProject:
+    """The project `repo` holds under `name`, as a run hands it over."""
+    return PythonProject(name, read_python_layout(repo, name))
+
+
+# What a generated project may hold: packages at the root and in source
+# folders, several under one name, stubs, a folder of the project's own name,
+# and folders that are no packages.
+PROJECT_FILES = (
+    "__init__.py",
+    "top.py",
+    "top.pyi",
+    "core.py",
+    "acme/__init__.py",
+    "acme/work.py",
+    "acme/work/__init__.py",
+    "acme/sub/deep.py",
+    "acme/sub/__init__.pyi",
+    "demo/__init__.py",
+    "demo/core.py",
+    "demo/demo/core.py",
+    "python/demo/__init__.py",
+    "python/demo/core.py",
+    "python/demo/work.py",
+    "src/acme/__init__.py",
+    "src/acme/work.py",
+    "src/lone.py",
+    "src/space/inner.py",
+    "src/space/core/__init__.py",
+    "libs/a/src/acme/__init__.py",
+    "libs/a/src/acme/extra.py",
+    "libs/b/src/acme/__init__.py",
+    "libs/b/src/acme/work.py",
+    "lib/widgets/__init__.py",
+    "lib/widgets/button.py",
+    "lib/single.py",
+    "stub/__init__.pyi",
+    "stub/more.pyi",
+    "docs/conf.py",
+    "src/a.b.py",
+)
+PACKAGE_DIRS = (
+    '"" = "lib"',
+    '"" = "src"',
+    '"acme.widgets" = "lib/widgets"',
+    'widgets = "lib/widgets"',
+    'demo = "python/demo"',
+    'here = "."',
+    'gone = "nowhere"',
+)
+IMPORT_PARTS = (
+    "acme",
+    "acme",
+    "work",
+    "sub",
+    "deep",
+    "extra",
+    "demo",
+    "demo",
+    "core",
+    "lone",
+    "space",
+    "inner",
+    "widgets",
+    "button",
+    "single",
+    "stub",
+    "more",
+    "top",
+    "here",
+    "gone",
+    "src",
+    "libs",
+    "os",
+    "typing",
+)
+BOUND = ("a", "b", "acme", "core", "work", "os")
+IMPORT_HOLDERS = (
+    "try:\n{s}except ImportError:\n{t}",
+    "if x:\n{s}else:\n{t}",
+    "if TYPE_CHECKING:\n{s}",
+    "def f():\n{s}",
+    "class C:\n{s}",
+)
+
+
+def _dotted(rng: random.Random) -> str:
+    return ".".join(
+        _pick(rng, IMPORT_PARTS) for _ in range(rng.choice((1, 1, 2, 2, 3)))
+    )
+
+
+def _named(rng: random.Random, name: str) -> str:
+    return f"{name} as {_pick(rng, BOUND)}" if rng.random() < 0.4 else name
+
+
+def _project_import(rng: random.Random, depth: int) -> str:
+    drawn = rng.random()
+    if depth < 2 and drawn < 0.25:
+        held = (_indented(_project_import(rng, depth + 1)) for _ in range(2))
+        first, second = held
+        return _pick(rng, IMPORT_HOLDERS).format(s=first, t=second)
+    if drawn < 0.55:
+        names = (_named(rng, _dotted(rng)) for _ in range(rng.choice((1, 1, 2, 3))))
+        return f"import {', '.join(names)}\n"
+    dots = "." * rng.choice((0, 0, 1, 1, 2, 3, 5))
+    module = _dotted(rng) if not dots or rng.random() < 0.7 else ""
+    if rng.random() < 0.2:
+        return f"from {dots}{module} import *\n"
+    drawn_names = (_pick(rng, IMPORT_PARTS) for _ in range(rng.choice((1, 1, 2, 3))))
+    names = ", ".join(_named(rng, name) for name in drawn_names)
+    return f"from {dots}{module} import {names}\n"
+
+
+def generated_project(rng: random.Random) -> dict[str, str]:
+    """A repository of Python files that import each other and what is not
+    there, by their paths, with the manifests that move a package."""
+    paths = rng.sample(PROJECT_FILES, rng.randrange(4, len(PROJECT_FILES)))
+    files = {
+        path: "".join(_project_import(rng, 0) for _ in range(rng.randrange(1, 9)))
+        for path in paths
+    }
+    for folder in ("", "libs/a/"):
+        if rng.random() < 0.4:
+            entries = "\n".join(rng.sample(PACKAGE_DIRS, rng.randrange(1, 4)))
+            manifest = f"[tool.setuptools.package-dir]\n{entries}\n"
+            files[f"{folder}pyproject.toml"] = manifest
+    return files

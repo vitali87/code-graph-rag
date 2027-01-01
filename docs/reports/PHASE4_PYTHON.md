@@ -746,7 +746,7 @@ built on shared parts rather than beside another language's:
 | The definition properties: docstrings' shared rules, modifiers from a highlights query, positional parameters, the fingerprint walks | Go (#3971), JS/TS (#3989) | With Python's rules; the fingerprint, scope and alias walks already exist for Python |
 | The definition rows and their containment (`go::rows::Containers`, moved there for JS/TS by #3994), the rows gate (`GoRowsGate`; JS/TS needs none, as its pass 2 writes no row), the facts gate | Go (#3972, #3974), JS/TS (#3994, #4003) | The facts gate as it is; a rows gate only while pass 2 still writes Python's rows |
 | The digest check of files read outside the source set | JS/TS (#4012, in review) | For `pyproject.toml`, package initialisers and stubs |
-| Bridge, then port, for module resolution | JS/TS (step 4a's bridge, #3990; step 5's port, #4012) | Step 4a bridges to Python's import processor; step 5 ports it with a differential corpus |
+| Bridge, then port, for module resolution | JS/TS (step 4a's bridge, #3990; step 5's port, #4012) | No bridge: step 4a ports what the folders say of a name, and takes the source roots from Python until step 5 finds them |
 | The call pass's skeleton: workers, per-worker caches, the site recorder, edge properties, the fan-out over one language's definitions, `last_resolution` | Go; JS/TS's step 3 makes it shared | Unchanged; Python adds its resolution |
 | The callable flow's finalize and the sync's flow scan | Go (`calls/flow.rs`; the scan in #3977, in review), JS/TS's step 8 | For Python files |
 | The I/O group's view (`engine_io_view.py`) | Go (#3965); JS/TS's step 9 keys it by language | Python's call-site key and caller facts (section 6) |
@@ -823,9 +823,10 @@ As for Go and JS/TS:
 
 Python's import resolution reads the disk beside the source set:
 `pyproject.toml`, package initialisers, stubs. It also reads the
-interpreter's environment, which step 0 removes (section 2). It moves whole
-in step 5, held to Python's answers by a differential test, after step 4a
-has bridged it.
+interpreter's environment, which step 0 removes (section 2). It moves whole,
+held to Python's answers by a differential test: step 4a ports what a name
+and the project's folders say, and step 5 the walk that finds the source
+roots and everything asked once all files are read.
 
 - **Absolute imports** (`_resolve_import_full_name`), first match wins:
   - a name under the project's own name;
@@ -1530,10 +1531,12 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      - Rust's `index.txt`, and the `python_extract` and `python_notebook`
        fuzz targets.
 
-     Nothing is written from it yet. Until step 5 ports section 4, an
-     import's target comes from a bridge: the engine extracts each import's
-     dots, written name, items and site, and Python's import processor
-     resolves them, as JS/TS's step 4a did.
+     Nothing is written from it yet. A bridge was planned for what an
+     import means, with Python's import processor resolving each one as in
+     JS/TS's step 4a. None was needed: a name and the project's folders
+     answer it, so the engine does. It asks Python only where the source
+     roots are (`PythonLayout`), which a run finds once, until step 5 ports
+     that walk.
 
      *Tests:* a property test like #3989's
      `test_js_ts_engine_definition_props.py` holds every value to Python's,
@@ -1557,13 +1560,23 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      difference from the functions of Python's import pass, and neither does
      a comparison on 5,900 files of the standard library and installed
      packages, on as many damaged at random and on 110,000 generated ones.
-     Only what the tree alone answers is read; the import tables wait for
-     the bridge.
+     Only what the tree alone answers is read.
 
-     Still Python's: what an import means, the import tables and the runtime
-     exports, bases, `overrides_external`, the notebook reader, the fold and
-     `index.txt`, and `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the
-     rows of step 4b must follow.
+     The third is what each import means and what a file's imports bind:
+     the target of each name, the order the names were bound in, the names
+     bound apart or under an `if` or a `try` alone, and the IMPORTS edges
+     with their sites. `test_python_engine_import_tables.py` finds no
+     difference from the import processor's tables on projects with source
+     roots, moved packages, namesakes of the project and relative imports
+     past the root, and neither does a comparison on 58,000 generated files
+     and on 18,000 real ones, read as the repositories they are in: django,
+     pandas, Superset's Python, this repository, the standard library and
+     an environment's installed packages.
+
+     Still Python's: where the source roots are, the runtime exports, bases,
+     `overrides_external`, the notebook reader, the fold and `index.txt`,
+     and `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step
+     4b must follow.
    - 4b, the definition rows written at stage 6 from the engine's
      properties, Python's held and dropped (`PythonRowsGate`), as #3994
      does for JS/TS. *Tests:* the stored graph unchanged on every Python
@@ -1580,9 +1593,10 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      engine's read is read again; django's fresh index is timed against
      Python's.
 5. **Module resolution.**
-   - Adds: section 4, the digest of every manifest and initialiser asked
-     about, and the `python_module_resolution` fuzz target. Step 4a's
-     bridge goes.
+   - Adds: what step 4a left of section 4, which is the source roots' walk
+     and what is asked once every file is read, the digest of every manifest
+     and initialiser asked about, and the `python_module_resolution` fuzz
+     target. Python's layout is no longer handed over.
    - Tests: the differential corpus against Python's resolver; Python's
      resolution tests through the preview; django's, attrs's and
      `codebase_rag`'s resolutions equal, by hand, with the times in the

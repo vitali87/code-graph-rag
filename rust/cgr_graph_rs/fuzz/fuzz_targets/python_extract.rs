@@ -19,7 +19,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use cgr_graph_rs::engine::js_ts::resolve::files::Files;
 use cgr_graph_rs::engine::py::literal::Names;
+use cgr_graph_rs::engine::py::resolve::{Layout, Project};
 use cgr_graph_rs::engine::py::{Claim, Interpreter, PythonFile, WalkRules};
 use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs::trees::{NodeTypes, Rules};
@@ -212,7 +214,12 @@ fn run(root: &Path, claims: &[Claim], rules: &Rules, engine: &Engine) -> Vec<Opt
         trees: rules,
         interface: None,
     };
-    engine.python_read(root, claims, &walk, &Stub)
+    let project = Project {
+        name: "proj",
+        layout: &Layout::default(),
+        files: &Files::new(root),
+    };
+    engine.python_read(&project, claims, &walk, &Stub)
 }
 
 /// Whether a file's rows open with its Module and name each definition once.
