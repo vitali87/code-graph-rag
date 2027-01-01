@@ -1517,6 +1517,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      `codecs`; the multi-byte codecs on a corpus;
      `test_python_declared_encoding_readers.py` and
      `test_python_stubs_and_encodings.py` through the engine's decoding.
+   - Done in #4441.
 4. **Reading, definitions and the merge**, in four pull requests, each
    under the preview, as JS/TS's step 4:
    - 4a, the read and the fold:
