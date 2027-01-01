@@ -1221,7 +1221,7 @@ class PythonImport(NamedTuple):
     # Its start line from 1 and column, and its end's.
     site: tuple[int, int, int, int]
     # Why it does not run when the module is imported; None when it does.
-    scope: cs.ImportScope | None
+    scope: ImportScope | None
     # Under an `if` or a `try`, so another statement may bind its names.
     conditional: bool
     # The dots before a `from` import's module and the module's name, "" for

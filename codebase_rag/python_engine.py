@@ -68,8 +68,15 @@ def python_read(
             ],
             None if file[3] is None else frozenset(file[3]),
             [
-                PythonImport(site, scope and cs.ImportScope(scope), *written)
-                for site, scope, *written in file[4]
+                PythonImport(
+                    site,
+                    None if scope is None else cs.ImportScope(scope),
+                    conditional,
+                    module,
+                    names,
+                    star,
+                )
+                for site, scope, conditional, module, names, star in file[4]
             ],
         )
         for file in read

@@ -21,7 +21,7 @@ import pytest
 from tree_sitter import Node, QueryCursor
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, python_engine
+from codebase_rag import python_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor as ip
 from codebase_rag.tests.python_engine_corpus import (
