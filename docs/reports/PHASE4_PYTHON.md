@@ -1586,14 +1586,14 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      `for`s in each other, in 486 bytes, and twice as long with each more,
      the engine under 0.01.
 
-     The fifth is the fold of the names: each file's module is named from
-     the claims of the run's whole walk, and the definitions of every file
-     are registered in one registry in that order, around the names another
-     language or a notebook holds. So a second file of one module name, a
-     class kept its name beside a `def`, and a definition that shares its
-     name with one of another file are told apart as pass 2 tells them
-     apart. A file that cannot be read claims no module, and the ones that
-     move up for it are read again under their new names.
+     The fifth (#4450) is the fold of the names: each file's module is named
+     from the claims of the run's whole walk, and the definitions of every
+     file are registered in one registry in that order, around the names
+     another language or a notebook holds. So a second file of one module
+     name, a class kept its name beside a `def`, and a definition that
+     shares its name with one of another file are told apart as pass 2 tells
+     them apart. A file that cannot be read claims no module, and the ones
+     that move up for it are read again under their new names.
      `test_python_engine_fold.py` finds no difference from the run's own
      registry on repositories crowded with such names.
 
