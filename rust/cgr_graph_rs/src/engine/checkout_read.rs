@@ -323,9 +323,10 @@ fn open_platform(
             return None;
         }
         SUPPORTED.store(1, Ordering::Relaxed);
-        if err == libc::EXDEV && allow_in_root_symlinks {
-            // An absolute symlink inside the checkout triggers EXDEV under RESOLVE_BENEATH;
-            // fall back to the confined O_NOFOLLOW stepper to decide safely.
+        if err == libc::EAGAIN || (err == libc::EXDEV && allow_in_root_symlinks) {
+            // EAGAIN: a rename anywhere on the system while the kernel resolved a ".." of an
+            // in-checkout link. EXDEV: RESOLVE_BENEATH refuses an absolute link, also one that
+            // stays inside. The confined O_NOFOLLOW stepper decides both safely.
             return None;
         }
         Some(Err(map_errno(err)))

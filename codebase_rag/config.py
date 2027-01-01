@@ -689,24 +689,10 @@ def _nonblock_opener(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
-def _is_inside_repo_root(path: Path, repo_root: Path, read_error_template: str) -> bool:
-    try:
-        resolved_path = path.resolve()
-        resolved_root = repo_root.resolve()
-    except OSError as e:
-        logger.warning(read_error_template.format(path=path, error=e))
-        return False
-    if not resolved_path.is_relative_to(resolved_root):
-        logger.warning(f"Skipping {path}: resolves outside repository root")
-        return False
-    return True
-
-
 def _validate_bounded_regular_path(
     path: Path,
     *,
     max_bytes: int,
-    repo_root: Path | None,
     reject_symlinks: bool,
     read_error_template: str,
 ) -> bool:
@@ -723,10 +709,6 @@ def _validate_bounded_regular_path(
     if not stat.S_ISREG(st.st_mode):
         if not stat.S_ISDIR(st.st_mode):
             logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
-        return False
-    if repo_root is not None and not _is_inside_repo_root(
-        path, repo_root, read_error_template
-    ):
         return False
     if st.st_size > max_bytes:
         logger.warning(
@@ -767,6 +749,41 @@ def _read_open_bounded_bytes(
     return raw
 
 
+def _read_confined_bytes(
+    path: Path,
+    *,
+    max_bytes: int,
+    repo_root: Path,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> bytes | None:
+    """`path`'s bytes read beneath `repo_root`, or None, saying why but for a
+    file that is not there."""
+    try:
+        return read_checkout_bytes(
+            repo_root,
+            path,
+            allow_in_root_symlinks=not reject_symlinks,
+            max_bytes=max_bytes,
+        )
+    except FileNotFoundError:
+        return None
+    except CheckoutFileTooLarge:
+        logger.warning(
+            logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+        )
+    except CheckoutPathRejected as e:
+        if e.reason == "symlink":
+            logger.warning(logs.CGR_FILE_SKIPPED_SYMLINK.format(path=path))
+        elif e.reason == "escape":
+            logger.warning(f"Skipping {path}: resolves outside repository root")
+        elif e.errno != errno.EISDIR:
+            logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+    return None
+
+
 def _read_bounded_regular_text(
     path: Path,
     *,
@@ -778,48 +795,29 @@ def _read_bounded_regular_text(
 ) -> str | None:
     """Read a regular UTF-8 file up to ``max_bytes`` with optional symlink/root confinement."""
     if repo_root is not None:
-        try:
-            raw = read_checkout_bytes(
-                repo_root,
-                path,
-                allow_in_root_symlinks=not reject_symlinks,
-                max_bytes=max_bytes,
-            )
-        except FileNotFoundError:
-            return None
-        except CheckoutFileTooLarge:
-            logger.warning(
-                logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
-            )
-            return None
-        except CheckoutPathRejected as e:
-            if e.reason == "symlink":
-                logger.warning(logs.CGR_FILE_SKIPPED_SYMLINK.format(path=path))
-            elif e.reason == "escape":
-                logger.warning(f"Skipping {path}: resolves outside repository root")
-            elif e.errno != errno.EISDIR:
-                logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
-            return None
-        except OSError as e:
-            logger.warning(read_error_template.format(path=path, error=e))
-            return None
-    else:
-        if not _validate_bounded_regular_path(
+        raw = _read_confined_bytes(
             path,
             max_bytes=max_bytes,
-            repo_root=None,
+            repo_root=repo_root,
             reject_symlinks=reject_symlinks,
             read_error_template=read_error_template,
-        ):
-            return None
+        )
+    elif _validate_bounded_regular_path(
+        path,
+        max_bytes=max_bytes,
+        reject_symlinks=reject_symlinks,
+        read_error_template=read_error_template,
+    ):
         raw = _read_open_bounded_bytes(
             path,
             max_bytes=max_bytes,
             reject_symlinks=reject_symlinks,
             read_error_template=read_error_template,
         )
-        if raw is None:
-            return None
+    else:
+        raw = None
+    if raw is None:
+        return None
     try:
         return raw.decode(encoding)
     except ValueError as e:

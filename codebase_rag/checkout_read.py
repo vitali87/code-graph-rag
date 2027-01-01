@@ -85,6 +85,30 @@ class CheckoutFileTooLarge(CheckoutPathRejected):
         )
 
 
+def _directory_refused(path: str) -> CheckoutPathRejected:
+    return CheckoutPathRejected(
+        errno.EISDIR, "path is a directory", path, reason="non_regular"
+    )
+
+
+def _not_regular(path: str) -> CheckoutPathRejected:
+    return CheckoutPathRejected(
+        errno.EINVAL, "path is not a regular file", path, reason="non_regular"
+    )
+
+
+def _escape_refused(path: str) -> CheckoutPathRejected:
+    return CheckoutPathRejected(
+        errno.EXDEV, "path escapes checkout root", path, reason="escape"
+    )
+
+
+def _link_refused(path: str) -> CheckoutPathRejected:
+    return CheckoutPathRejected(
+        errno.ELOOP, "symlink refused below checkout root", path, reason="symlink"
+    )
+
+
 class _OpenHow(ctypes.Structure):
     _fields_ = [
         ("flags", ctypes.c_uint64),
@@ -163,62 +187,53 @@ def _match_root_alias_parts(candidate: Path, real_root: Path) -> tuple[str, ...]
     return None
 
 
+def _strip_windows_prefix_parts(
+    raw: str, prefixes: tuple[Path, ...]
+) -> tuple[str, ...] | None:
+    """As `_strip_prefix_parts`, whatever the letter case, as Windows compares paths."""
+    parts = PureWindowsPath(os.path.normpath(raw)).parts
+    folded = [part.casefold() for part in parts]
+    for prefix in prefixes:
+        head = PureWindowsPath(os.path.normpath(str(prefix))).parts
+        if head and folded[: len(head)] == [part.casefold() for part in head]:
+            return parts[len(head) :]
+    return None
+
+
+def _parts_below(raw: str, prefixes: tuple[Path, ...]) -> tuple[str, ...] | None:
+    parts = _strip_prefix_parts(Path(raw), prefixes)
+    if parts is None and sys.platform == "win32":
+        return _strip_windows_prefix_parts(raw, prefixes)
+    return parts
+
+
 def _relative_parts(root: Path, real_root: Path, path: Path | str) -> tuple[str, ...]:
-    raw_str = os.fspath(path)
-    if "\x00" in raw_str:
+    raw = os.fspath(path)
+    if "\x00" in raw:
         raise CheckoutPathRejected(
-            errno.EINVAL, "path contains NUL byte", raw_str, reason="escape"
+            errno.EINVAL, "path contains NUL byte", raw, reason="escape"
         )
-    candidate = Path(raw_str)
+    candidate = Path(raw)
     if not candidate.is_absolute():
-        if not root.is_absolute() and root.parts:
-            parts = _strip_prefix_parts(candidate, (root,))
-            if parts is not None:
-                return parts
-            if sys.platform == "win32":
-                norm_cand = PureWindowsPath(os.path.normpath(raw_str))
-                norm_root = PureWindowsPath(os.path.normpath(str(root)))
-                if (
-                    norm_root.parts
-                    and norm_root.parts != (".",)
-                    and len(norm_cand.parts) >= len(norm_root.parts)
-                    and all(
-                        a.casefold() == b.casefold()
-                        for a, b in zip(norm_cand.parts, norm_root.parts, strict=False)
-                    )
-                ):
-                    return norm_cand.parts[len(norm_root.parts) :]
-        return candidate.parts
-    abs_root = Path(os.path.abspath(root))
-    parts = _strip_prefix_parts(candidate, (root, abs_root, real_root))
-    if parts is not None:
-        return parts
-    # On POSIX/Windows, an absolute path inside the checkout may spell a parent
-    # above `root` through an alias (e.g. `/var` vs `/private/var`, or Windows
-    # 8.3 short paths), while components below `root` must NOT be resolved.
-    if sys.platform == "win32":
-        norm_cand = PureWindowsPath(os.path.normpath(raw_str))
-        for prefix in (root, abs_root, real_root):
-            norm_pref = PureWindowsPath(os.path.normpath(str(prefix)))
-            if len(norm_cand.parts) >= len(norm_pref.parts) and all(
-                a.casefold() == b.casefold()
-                for a, b in zip(norm_cand.parts, norm_pref.parts, strict=False)
-            ):
-                return norm_cand.parts[len(norm_pref.parts) :]
-    alias_parts = _match_root_alias_parts(candidate, real_root)
-    if alias_parts is not None:
-        return alias_parts
-    raise CheckoutPathRejected(
-        errno.EXDEV, "path is outside checkout root", raw_str, reason="escape"
-    )
+        below = (
+            None if root.is_absolute() or not root.parts else _parts_below(raw, (root,))
+        )
+        return candidate.parts if below is None else below
+    parts = _parts_below(raw, (root, Path(os.path.abspath(root)), real_root))
+    if parts is None:
+        # On POSIX/Windows, an absolute path inside the checkout may spell a parent
+        # above `root` through an alias (e.g. `/var` vs `/private/var`, or Windows
+        # 8.3 short paths), while components below `root` must NOT be resolved.
+        parts = _match_root_alias_parts(candidate, real_root)
+    if parts is None:
+        raise CheckoutPathRejected(
+            errno.EXDEV, "path is outside checkout root", raw, reason="escape"
+        )
+    return parts
 
 
 def _expand_symlink_target(
-    target: str,
-    root: Path,
-    abs_root: Path,
-    real_root: Path,
-    path_for_error: str,
+    target: str, root: Path, real_root: Path, path_for_error: str
 ) -> tuple[bool, tuple[str, ...]]:
     """Return ``(reset_to_root, parts)`` for a POSIX symlink target."""
     if "\x00" in target:
@@ -229,10 +244,11 @@ def _expand_symlink_target(
             reason="escape",
         )
     if not target.startswith("/"):
-        rel = PurePosixPath(target).parts
-        return False, tuple(p for p in rel if p not in ("", "/"))
+        return False, PurePosixPath(target).parts
     target_path = Path(target)
-    parts = _strip_prefix_parts(target_path, (real_root, root, abs_root))
+    parts = _strip_prefix_parts(
+        target_path, (real_root, root, Path(os.path.abspath(root)))
+    )
     if parts is None:
         parts = _match_root_alias_parts(target_path, real_root)
     if parts is None:
@@ -250,19 +266,22 @@ def _validate_open_fd(
 ) -> os.stat_result:
     fst = os.fstat(fd)
     if stat.S_ISDIR(fst.st_mode):
-        raise CheckoutPathRejected(
-            errno.EISDIR, "path is a directory", path_for_error, reason="non_regular"
-        )
+        raise _directory_refused(path_for_error)
     if not stat.S_ISREG(fst.st_mode):
-        raise CheckoutPathRejected(
-            errno.EINVAL,
-            "path is not a regular file",
-            path_for_error,
-            reason="non_regular",
-        )
+        raise _not_regular(path_for_error)
     if max_bytes is not None and fst.st_size > max_bytes:
         raise CheckoutFileTooLarge(path_for_error)
     return fst
+
+
+def _regular_or_closed(
+    fd: int, path_for_error: str, max_bytes: int | None
+) -> tuple[int, os.stat_result]:
+    try:
+        return fd, _validate_open_fd(fd, path_for_error, max_bytes)
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _try_linux_openat2(
@@ -277,12 +296,7 @@ def _try_linux_openat2(
     if not sys.platform.startswith("linux") or _OPENAT2_STATE[0] is False:
         return None
     if not rel_parts:
-        raise CheckoutPathRejected(
-            errno.EISDIR,
-            "path is the checkout root",
-            path_for_error,
-            reason="non_regular",
-        )
+        raise _directory_refused(path_for_error)
     libc = _get_libc()
     if libc is None:
         _OPENAT2_STATE[0] = False
@@ -305,41 +319,148 @@ def _try_linux_openat2(
     )
     if fd >= 0:
         _OPENAT2_STATE[0] = True
-        try:
-            fst = _validate_open_fd(fd, path_for_error, max_bytes)
-        except BaseException:
-            os.close(fd)
-            raise
-        return fd, fst
+        return _regular_or_closed(fd, path_for_error, max_bytes)
 
     err = ctypes.get_errno()
     if err in (errno.ENOSYS, errno.EPERM, errno.EINVAL):
         _OPENAT2_STATE[0] = False
         return None
     _OPENAT2_STATE[0] = True
+    if err == errno.EAGAIN:
+        # A rename anywhere on the system while the kernel resolved a ".." of
+        # an in-checkout link: it cannot tell, the stepper can.
+        return None
     if err == errno.EXDEV:
         if allow_in_root_symlinks:
             # An in-checkout absolute symlink triggers EXDEV under RESOLVE_BENEATH;
             # let the confined O_NOFOLLOW stepper decide whether it stays inside root.
             return None
-        raise CheckoutPathRejected(
-            errno.EXDEV,
-            "path escapes checkout root",
-            path_for_error,
-            reason="escape",
-        )
+        raise _escape_refused(path_for_error)
     if err == errno.ELOOP:
-        raise CheckoutPathRejected(
-            errno.ELOOP,
-            "symlink refused below checkout root",
-            path_for_error,
-            reason="symlink",
-        )
+        raise _link_refused(path_for_error)
     if err == errno.EISDIR:
-        raise CheckoutPathRejected(
-            errno.EISDIR, "path is a directory", path_for_error, reason="non_regular"
-        )
+        raise _directory_refused(path_for_error)
     raise OSError(err, os.strerror(err), path_for_error)
+
+
+# What `open` answers for a link under O_NOFOLLOW: EMLINK on FreeBSD.
+_LINK_ERRNOS = frozenset((errno.ELOOP, errno.EMLINK))
+_SAME_FOLDER = frozenset(("", "."))
+
+
+class _Descent:
+    """A walk down from a checkout root's descriptor, one component at a time.
+
+    Every folder on the way stays open, so ``..`` steps back to the one the
+    walk came from, and no link is followed but by reading it and walking its
+    target from there."""
+
+    def __init__(
+        self,
+        root: Path,
+        real_root: Path,
+        rel_parts: tuple[str, ...],
+        path_for_error: str,
+        *,
+        allow_in_root_symlinks: bool,
+    ) -> None:
+        o_directory = getattr(os, "O_DIRECTORY", None)
+        o_nofollow = getattr(os, "O_NOFOLLOW", None)
+        if o_directory is None or o_nofollow is None:
+            raise CheckoutPathRejected(
+                getattr(errno, "ENOTSUP", errno.ENOSYS),
+                "platform lacks O_DIRECTORY/O_NOFOLLOW confinement primitives",
+                path_for_error,
+                reason="unsupported_platform",
+            )
+        common = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        self._folder_flags = common | o_directory | o_nofollow
+        self._file_flags = common | o_nofollow | getattr(os, "O_NONBLOCK", 0)
+        self._root = root
+        self._real_root = real_root
+        self._path = path_for_error
+        self._links_allowed = allow_in_root_symlinks
+        self._links_followed = 0
+        self._ahead: deque[str] = deque()
+        self._walk_next(rel_parts)
+        self._fds = [_OS_OPEN(real_root, common | o_directory)]
+
+    @property
+    def root_fd(self) -> int:
+        return self._fds[0]
+
+    def close(self) -> None:
+        for fd in reversed(self._fds):
+            with suppress(OSError):
+                os.close(fd)
+
+    def open_file(self) -> int:
+        while self._ahead:
+            name = self._ahead.popleft()
+            if name == "..":
+                self._step_back()
+            elif self._ahead:
+                self._enter(name)
+            elif (fd := self._open_last(name)) is not None:
+                return fd
+        raise _directory_refused(self._path)
+
+    def _walk_next(self, parts: tuple[str, ...]) -> None:
+        self._ahead.extendleft(
+            part for part in reversed(parts) if part not in _SAME_FOLDER
+        )
+
+    def _step_back(self) -> None:
+        if len(self._fds) == 1:
+            raise _escape_refused(self._path)
+        os.close(self._fds.pop())
+
+    def _enter(self, name: str) -> None:
+        try:
+            self._fds.append(_OS_OPEN(name, self._folder_flags, dir_fd=self._fds[-1]))
+        except OSError as exc:
+            if exc.errno not in _LINK_ERRNOS and exc.errno != errno.ENOTDIR:
+                raise
+            try:
+                target = os.readlink(name, dir_fd=self._fds[-1])
+            except OSError:
+                raise exc from None
+            self._admit_link(exc)
+            self._follow(target)
+
+    def _open_last(self, name: str) -> int | None:
+        """The file's descriptor, or None when `name` is a link, now ahead."""
+        try:
+            return _OS_OPEN(name, self._file_flags, dir_fd=self._fds[-1])
+        except OSError as exc:
+            if exc.errno == errno.EISDIR:
+                raise _directory_refused(self._path) from exc
+            if exc.errno not in _LINK_ERRNOS:
+                raise
+            self._admit_link(exc)
+        self._follow(os.readlink(name, dir_fd=self._fds[-1]))
+        return None
+
+    def _admit_link(self, cause: OSError) -> None:
+        if not self._links_allowed:
+            raise _link_refused(self._path) from cause
+        self._links_followed += 1
+        if self._links_followed > _MAX_SYMLINK_HOPS:
+            raise CheckoutPathRejected(
+                errno.ELOOP,
+                "too many levels of symbolic links",
+                self._path,
+                reason="symlink",
+            ) from cause
+
+    def _follow(self, target: str) -> None:
+        from_root, parts = _expand_symlink_target(
+            target, self._root, self._real_root, self._path
+        )
+        if from_root:
+            while len(self._fds) > 1:
+                os.close(self._fds.pop())
+        self._walk_next(parts)
 
 
 def _open_posix_checkout_fd(
@@ -351,154 +472,29 @@ def _open_posix_checkout_fd(
     allow_in_root_symlinks: bool,
     max_bytes: int | None,
 ) -> tuple[int, os.stat_result]:
-    o_directory = getattr(os, "O_DIRECTORY", None)
-    o_nofollow = getattr(os, "O_NOFOLLOW", None)
-    if o_directory is None or o_nofollow is None:
-        raise CheckoutPathRejected(
-            getattr(errno, "ENOTSUP", errno.ENOSYS),
-            "platform lacks O_DIRECTORY/O_NOFOLLOW confinement primitives",
-            path_for_error,
-            reason="unsupported_platform",
-        )
-    dir_flags = os.O_RDONLY | o_directory | getattr(os, "O_CLOEXEC", 0)
-    step_dir_flags = dir_flags | o_nofollow
-    leaf_flags = (
-        os.O_RDONLY
-        | o_nofollow
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_CLOEXEC", 0)
+    descent = _Descent(
+        root,
+        real_root,
+        rel_parts,
+        path_for_error,
+        allow_in_root_symlinks=allow_in_root_symlinks,
     )
-    symlink_errnos = {errno.ELOOP}
-    if hasattr(errno, "EMLINK"):
-        symlink_errnos.add(errno.EMLINK)
-
-    abs_root = Path(os.path.abspath(root))
-    root_fd = _OS_OPEN(real_root, dir_flags)
-    dir_fds: list[int] = [root_fd]
     try:
-        fast = _try_linux_openat2(
-            root_fd,
+        opened = _try_linux_openat2(
+            descent.root_fd,
             rel_parts,
             path_for_error,
             allow_in_root_symlinks=allow_in_root_symlinks,
             max_bytes=max_bytes,
         )
-        if fast is not None:
-            return fast
-
-        pending: deque[str] = deque(rel_parts)
-        hops = 0
-        while pending:
-            comp = pending.popleft()
-            if not comp or comp == ".":
-                continue
-            if comp == "..":
-                if len(dir_fds) == 1:
-                    raise CheckoutPathRejected(
-                        errno.EXDEV,
-                        "path escapes checkout root",
-                        path_for_error,
-                        reason="escape",
-                    )
-                os.close(dir_fds.pop())
-                continue
-
-            # Ignore trailing `.` segments so `a/b/.` knows whether `b` is last.
-            while pending and pending[0] in ("", "."):
-                pending.popleft()
-            is_last = not pending
-            cur_fd = dir_fds[-1]
-
-            if not is_last:
-                try:
-                    child = _OS_OPEN(comp, step_dir_flags, dir_fd=cur_fd)
-                except OSError as exc:
-                    if exc.errno not in symlink_errnos and exc.errno != errno.ENOTDIR:
-                        raise
-                    try:
-                        target = os.readlink(comp, dir_fd=cur_fd)
-                    except OSError:
-                        raise exc from None
-                    if not allow_in_root_symlinks:
-                        raise CheckoutPathRejected(
-                            errno.ELOOP,
-                            "symlink refused below checkout root",
-                            path_for_error,
-                            reason="symlink",
-                        ) from exc
-                    hops += 1
-                    if hops > _MAX_SYMLINK_HOPS:
-                        raise CheckoutPathRejected(
-                            errno.ELOOP,
-                            "too many levels of symbolic links",
-                            path_for_error,
-                            reason="symlink",
-                        ) from exc
-                    reset, extra = _expand_symlink_target(
-                        target, root, abs_root, real_root, path_for_error
-                    )
-                    if reset:
-                        while len(dir_fds) > 1:
-                            os.close(dir_fds.pop())
-                    pending.extendleft(reversed(extra))
-                    continue
-                dir_fds.append(child)
-                continue
-
-            try:
-                leaf_fd = _OS_OPEN(comp, leaf_flags, dir_fd=cur_fd)
-            except OSError as exc:
-                if exc.errno not in symlink_errnos:
-                    if exc.errno == errno.EISDIR:
-                        raise CheckoutPathRejected(
-                            errno.EISDIR,
-                            "path is a directory",
-                            path_for_error,
-                            reason="non_regular",
-                        ) from exc
-                    raise
-                if not allow_in_root_symlinks:
-                    raise CheckoutPathRejected(
-                        errno.ELOOP,
-                        "symlink refused below checkout root",
-                        path_for_error,
-                        reason="symlink",
-                    ) from exc
-                hops += 1
-                if hops > _MAX_SYMLINK_HOPS:
-                    raise CheckoutPathRejected(
-                        errno.ELOOP,
-                        "too many levels of symbolic links",
-                        path_for_error,
-                        reason="symlink",
-                    ) from exc
-                target = os.readlink(comp, dir_fd=cur_fd)
-                reset, extra = _expand_symlink_target(
-                    target, root, abs_root, real_root, path_for_error
-                )
-                if reset:
-                    while len(dir_fds) > 1:
-                        os.close(dir_fds.pop())
-                pending.extendleft(reversed(extra))
-                continue
-
-            try:
-                fst = _validate_open_fd(leaf_fd, path_for_error, max_bytes)
-            except BaseException:
-                os.close(leaf_fd)
-                raise
-            return leaf_fd, fst
-
-        raise CheckoutPathRejected(
-            errno.EISDIR, "path is a directory", path_for_error, reason="non_regular"
-        )
+        if opened is not None:
+            return opened
+        return _regular_or_closed(descent.open_file(), path_for_error, max_bytes)
     finally:
-        for fd in reversed(dir_fds):
-            with suppress(OSError):
-                os.close(fd)
+        descent.close()
 
 
-def _raise_win_error(path_for_error: str) -> OSError:
+def _raise_win_error(path_for_error: str) -> OSError:  # pragma: no cover - platform
     get_last_error = getattr(ctypes, "get_last_error", None)
     win_err = getattr(ctypes, "WinError", None)
     if get_last_error is not None and win_err is not None:
@@ -506,7 +502,9 @@ def _raise_win_error(path_for_error: str) -> OSError:
     return OSError(errno.EIO, "Windows file API failed", path_for_error)
 
 
-def _win_final_path(kernel32: ctypes.CDLL, handle: int, path_for_error: str) -> str:
+def _win_final_path(
+    kernel32: ctypes.CDLL, handle: int, path_for_error: str
+) -> str:  # pragma: no cover - platform
     size = 260
     while True:
         buf = ctypes.create_unicode_buffer(size)
@@ -533,17 +531,7 @@ def _win_path_is_within(child_final: str, root_final: str) -> bool:
     return child_cf.startswith(root_cf + "\\")
 
 
-def _open_windows_checkout_fd(
-    root: Path,
-    real_root: Path,
-    rel_parts: tuple[str, ...],
-    path_for_error: str,
-    *,
-    allow_in_root_symlinks: bool,
-    max_bytes: int | None,
-) -> tuple[int, os.stat_result]:
-    import msvcrt
-
+def _load_kernel32() -> ctypes.CDLL:  # pragma: no cover - platform
     win_dll = getattr(ctypes, "WinDLL")
     kernel32 = win_dll("kernel32", use_last_error=True)
     kernel32.CreateFileW.restype = ctypes.c_void_p
@@ -568,124 +556,122 @@ def _open_windows_checkout_fd(
         ctypes.c_uint32,
         ctypes.c_uint32,
     ]
+    return kernel32
 
-    # Normalize lexical `..` without touching the filesystem to refuse climbs above root.
+
+def _lexical_parts(rel_parts: tuple[str, ...], path_for_error: str) -> list[str]:
+    """`rel_parts` with each ``..`` taken, without touching the filesystem."""
     stack: list[str] = []
-    for comp in rel_parts:
-        if not comp or comp == ".":
+    for part in rel_parts:
+        if part in _SAME_FOLDER:
             continue
-        if comp == "..":
-            if not stack:
-                raise CheckoutPathRejected(
-                    errno.EXDEV,
-                    "path escapes checkout root",
-                    path_for_error,
-                    reason="escape",
-                )
+        if part != "..":
+            stack.append(part)
+        elif stack:
             stack.pop()
-            continue
-        stack.append(comp)
+        else:
+            raise _escape_refused(path_for_error)
     if not stack:
-        raise CheckoutPathRejected(
-            errno.EISDIR, "path is a directory", path_for_error, reason="non_regular"
-        )
+        raise _directory_refused(path_for_error)
+    return stack
 
-    root_handle = int(
+
+def _win_open(
+    kernel32: ctypes.CDLL, path: Path, access: int, flags: int, path_for_error: str
+) -> int:  # pragma: no cover - platform
+    handle = int(
         kernel32.CreateFileW(
-            str(real_root),
-            _FILE_READ_ATTRIBUTES,
-            _FILE_SHARE_ALL,
-            None,
-            _OPEN_EXISTING,
-            _FILE_FLAG_BACKUP_SEMANTICS,
-            None,
+            str(path), access, _FILE_SHARE_ALL, None, _OPEN_EXISTING, flags, None
         )
     )
-    if root_handle == _INVALID_HANDLE_VALUE:
-        raise _raise_win_error(str(root))
-    try:
-        root_final = _win_final_path(kernel32, root_handle, str(root))
-    finally:
-        kernel32.CloseHandle(ctypes.c_void_p(root_handle))
-
-    target_path = real_root.joinpath(*stack)
-    open_flags = 0 if allow_in_root_symlinks else _FILE_FLAG_OPEN_REPARSE_POINT
-    file_handle = int(
-        kernel32.CreateFileW(
-            str(target_path),
-            _GENERIC_READ,
-            _FILE_SHARE_ALL,
-            None,
-            _OPEN_EXISTING,
-            open_flags,
-            None,
-        )
-    )
-    if file_handle == _INVALID_HANDLE_VALUE:
+    if handle == _INVALID_HANDLE_VALUE:
         raise _raise_win_error(path_for_error)
+    return handle
 
-    transferred = False
+
+def _win_root_final_path(
+    kernel32: ctypes.CDLL, root: Path, real_root: Path
+) -> str:  # pragma: no cover - platform
+    handle = _win_open(
+        kernel32,
+        real_root,
+        _FILE_READ_ATTRIBUTES,
+        _FILE_FLAG_BACKUP_SEMANTICS,
+        str(root),
+    )
     try:
-        if int(kernel32.GetFileType(ctypes.c_void_p(file_handle))) != _FILE_TYPE_DISK:
-            raise CheckoutPathRejected(
-                errno.EINVAL,
-                "path is not a regular file",
-                path_for_error,
-                reason="non_regular",
-            )
-        info = _ByHandleFileInformation()
-        if not kernel32.GetFileInformationByHandle(
-            ctypes.c_void_p(file_handle), ctypes.byref(info)
-        ):
-            raise _raise_win_error(path_for_error)
+        return _win_final_path(kernel32, handle, str(root))
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def _refuse_win_attributes(
+    kernel32: ctypes.CDLL,
+    handle: int,
+    path_for_error: str,
+    *,
+    allow_in_root_symlinks: bool,
+) -> None:  # pragma: no cover - platform
+    if int(kernel32.GetFileType(ctypes.c_void_p(handle))) != _FILE_TYPE_DISK:
+        raise _not_regular(path_for_error)
+    info = _ByHandleFileInformation()
+    if not kernel32.GetFileInformationByHandle(
+        ctypes.c_void_p(handle), ctypes.byref(info)
+    ):
+        raise _raise_win_error(path_for_error)
+    if (
+        not allow_in_root_symlinks
+        and info.dwFileAttributes & _FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise _link_refused(path_for_error)
+    if info.dwFileAttributes & _FILE_ATTRIBUTE_DIRECTORY:
+        raise _directory_refused(path_for_error)
+
+
+def _open_windows_checkout_fd(
+    root: Path,
+    real_root: Path,
+    rel_parts: tuple[str, ...],
+    path_for_error: str,
+    *,
+    allow_in_root_symlinks: bool,
+    max_bytes: int | None,
+) -> tuple[int, os.stat_result]:  # pragma: no cover - platform
+    import msvcrt
+
+    kernel32 = _load_kernel32()
+    parts = _lexical_parts(rel_parts, path_for_error)
+    root_final = _win_root_final_path(kernel32, root, real_root)
+    handle = _win_open(
+        kernel32,
+        real_root.joinpath(*parts),
+        _GENERIC_READ,
+        0 if allow_in_root_symlinks else _FILE_FLAG_OPEN_REPARSE_POINT,
+        path_for_error,
+    )
+    try:
+        _refuse_win_attributes(
+            kernel32,
+            handle,
+            path_for_error,
+            allow_in_root_symlinks=allow_in_root_symlinks,
+        )
+        file_final = _win_final_path(kernel32, handle, path_for_error)
+        if not _win_path_is_within(file_final, root_final):
+            raise _escape_refused(path_for_error)
+        unlinked = "\\".join((root_final.rstrip("\\"), *parts))
         if (
             not allow_in_root_symlinks
-            and info.dwFileAttributes & _FILE_ATTRIBUTE_REPARSE_POINT
+            and file_final.rstrip("\\").casefold() != unlinked.casefold()
         ):
-            raise CheckoutPathRejected(
-                errno.ELOOP,
-                "symlink refused below checkout root",
-                path_for_error,
-                reason="symlink",
-            )
-        if info.dwFileAttributes & _FILE_ATTRIBUTE_DIRECTORY:
-            raise CheckoutPathRejected(
-                errno.EISDIR,
-                "path is a directory",
-                path_for_error,
-                reason="non_regular",
-            )
-        file_final = _win_final_path(kernel32, file_handle, path_for_error)
-        if not _win_path_is_within(file_final, root_final):
-            raise CheckoutPathRejected(
-                errno.EXDEV,
-                "path escapes checkout root",
-                path_for_error,
-                reason="escape",
-            )
-        if not allow_in_root_symlinks:
-            expected_final = root_final.rstrip("\\") + "\\" + "\\".join(stack)
-            if file_final.rstrip("\\").casefold() != expected_final.casefold():
-                raise CheckoutPathRejected(
-                    errno.ELOOP,
-                    "symlink refused below checkout root",
-                    path_for_error,
-                    reason="symlink",
-                )
+            raise _link_refused(path_for_error)
         open_osfhandle = getattr(msvcrt, "open_osfhandle")
-        fd = int(open_osfhandle(file_handle, os.O_RDONLY | getattr(os, "O_BINARY", 0)))
-        transferred = True
+        fd = int(open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0)))
     except BaseException:
-        if not transferred:
-            kernel32.CloseHandle(ctypes.c_void_p(file_handle))
+        # `open_osfhandle` comes last: until it answers, the handle is ours.
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
         raise
-
-    try:
-        fst = _validate_open_fd(fd, path_for_error, max_bytes)
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd, fst
+    return _regular_or_closed(fd, path_for_error, max_bytes)
 
 
 @contextmanager

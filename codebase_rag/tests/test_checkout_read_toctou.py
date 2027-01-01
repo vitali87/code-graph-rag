@@ -10,13 +10,15 @@ checkout between the initial check/probe/walk and the actual open, verifying:
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import os
 import stat
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -25,11 +27,11 @@ from codebase_rag import constants as cs
 from codebase_rag.checkout_read import (
     CheckoutFileTooLarge,
     CheckoutPathRejected,
-    open_checkout_file,
     read_checkout_bytes,
     read_checkout_text,
 )
 from codebase_rag.config import load_ignore_patterns
+from codebase_rag.engine_frame import require_engine
 from codebase_rag.gloss_anchor import ParsedSource, parse_source, text_anchor
 from codebase_rag.graph_updater import (
     GraphUpdater,
@@ -51,6 +53,36 @@ def _swap_for_outside_link(target: Path, outside_file: Path) -> None:
     if target.exists() or target.is_symlink():
         target.unlink()
     target.symlink_to(outside_file)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="openat2 is Linux's alone"
+)
+def test_a_link_up_the_tree_is_read_while_files_are_renamed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The kernel answers EAGAIN for a link with ".." in it when anything on
+    # the system is renamed meanwhile; the file was then left out of the graph.
+    root = tmp_path / "repo"
+    (root / "sub").mkdir(parents=True)
+    (root / "real.txt").write_bytes(b"hello")
+    (root / "sub" / "link.txt").symlink_to("../real.txt")
+    outside = tmp_path / "secret.txt"
+    outside.write_bytes(b"secret")
+    (root / "sub" / "out.txt").symlink_to("../../secret.txt")
+
+    class Renaming:
+        def syscall(self, *_args: object) -> int:
+            ctypes.set_errno(errno.EAGAIN)
+            return -1
+
+    monkeypatch.setattr(checkout_read, "_OPENAT2_STATE", [None])
+    monkeypatch.setattr(checkout_read, "_get_libc", Renaming)
+
+    link = root / "sub" / "link.txt"
+    assert read_checkout_bytes(root, link, allow_in_root_symlinks=True) == b"hello"
+    with pytest.raises(CheckoutPathRejected):
+        read_checkout_bytes(root, root / "sub" / "out.txt", allow_in_root_symlinks=True)
 
 
 @needs_symlinks
@@ -125,8 +157,7 @@ def test_checkout_read_core_symlinks_parent_links_and_bounds(
         if not fifo.exists():
             os.mkfifo(fifo)
         with pytest.raises(CheckoutPathRejected) as fifo_err:
-            with open_checkout_file(root, fifo, allow_in_root_symlinks=True):
-                pass
+            read_checkout_bytes(root, fifo, allow_in_root_symlinks=True)
         assert fifo_err.value.reason == "non_regular"
 
 
@@ -230,10 +261,10 @@ def test_graph_updater_readers_refuse_swapped_outside_links(tmp_path: Path) -> N
         encoding="utf-8",
     )
 
-    js_parser = MagicMock()
+    dart_parser = MagicMock()
     julia_parser = MagicMock()
     queries = {
-        cs.SupportedLanguage.JS: {cs.KEY_PARSER: js_parser},
+        cs.SupportedLanguage.DART: {cs.KEY_PARSER: dart_parser},
         cs.SupportedLanguage.JULIA: {cs.KEY_PARSER: julia_parser},
     }
     updater = GraphUpdater(
@@ -257,15 +288,24 @@ def test_graph_updater_readers_refuse_swapped_outside_links(tmp_path: Path) -> N
     _swap_for_outside_link(c_file, outside)
     assert updater._read_regular_c_source(c_file, cs.SupportedLanguage.C) is None
 
-    # 3. _holds_module_instance (swap between check and open)
+    # 3. _is_dart_instance_holder and the engine's js_ts_instance_holders
+    # (swap between check and open)
+    dart_file = root / "src" / "holder.dart"
+    dart_file.write_text("final s = Store();\n", encoding="utf-8")
+    _swap_for_outside_link(dart_file, outside)
+    with patch.object(updater, "_member_file_on_disk", return_value=dart_file):
+        assert updater._is_dart_instance_holder("src/holder.dart") is False
+    dart_parser.parse.assert_not_called()
+    holder = "const s = new Store();\n"
     js_file = root / "src" / "holder.js"
-    js_file.write_text(
-        "import { Store } from './s'; const s = Store.create();\n", encoding="utf-8"
-    )
-    assert updater._member_file_on_disk("src/holder.js") == js_file
-    _swap_for_outside_link(js_file, outside)
-    assert updater._holds_module_instance("src/holder.js", {"Store"}) is False
-    js_parser.parse.assert_not_called()
+    js_file.write_text(holder, encoding="utf-8")
+    outside_holder = tmp_path / "outside_holder.js"
+    outside_holder.write_text(holder, encoding="utf-8")
+    engine = require_engine()
+    asked = [("src/holder.js", cs.SupportedLanguage.JS, {"Store"})]
+    assert engine.js_ts_instance_holders(root, asked) == [True]
+    _swap_for_outside_link(js_file, outside_holder)
+    assert engine.js_ts_instance_holders(root, asked) == [False]
 
     # 4. _go_sources_beside
     go_file = root / "src" / "a.go"
@@ -365,9 +405,11 @@ def test_relative_checkout_root_reads_root_prefixed_and_bare_paths(
     updater.project_name = "demo"
     updater.parsers = parsers
     parsed_top = updater._read_project_source("demo", "a.py")
-    assert parsed_top is not None and parsed_top.text == "top = 1\n"
+    assert parsed_top is not None
+    assert parsed_top.text == "top = 1\n"
     parsed_nested = updater._read_project_source("demo", "repo/a.py")
-    assert parsed_nested is not None and parsed_nested.text == "nested = 3\n"
+    assert parsed_nested is not None
+    assert parsed_nested.text == "nested = 3\n"
     assert updater._read_project_source("demo", "../outside.py") is None
 
 
@@ -494,3 +536,30 @@ def test_read_project_source_normalizes_crlf_for_multiline_gloss_anchors(
     anchor_read_text = text_anchor(from_read_text, "greet", 1, 6)
     assert anchor_updater is not None
     assert anchor_updater == anchor_read_text
+
+
+def test_windows_paths_are_compared_without_their_letter_case() -> None:
+    strip = checkout_read._strip_windows_prefix_parts
+    root = Path("C:\\Work\\Repo")
+
+    assert strip("c:\\work\\REPO\\Src\\a.py", (root,)) == ("Src", "a.py")
+    assert strip("c:\\work\\repo2\\a.py", (root,)) is None
+    assert strip("c:\\work", (root,)) is None
+    assert checkout_read._win_path_is_within("C:\\work\\repo\\a.py", "c:\\Work\\Repo\\")
+    assert not checkout_read._win_path_is_within(
+        "C:\\work\\repo2\\a.py", "C:\\work\\repo"
+    )
+    assert not checkout_read._win_path_is_within("C:\\work\\repo", "C:\\work\\repo")
+
+
+def test_a_windows_path_never_climbs_above_the_root() -> None:
+    assert checkout_read._lexical_parts(("a", ".", "..", "b", "c.py"), "p") == [
+        "b",
+        "c.py",
+    ]
+    with pytest.raises(CheckoutPathRejected) as above:
+        checkout_read._lexical_parts(("a", "..", "..", "b"), "p")
+    assert above.value.reason == "escape"
+    with pytest.raises(CheckoutPathRejected) as root_itself:
+        checkout_read._lexical_parts(("a", ".."), "p")
+    assert root_itself.value.reason == "non_regular"

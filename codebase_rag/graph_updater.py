@@ -598,12 +598,8 @@ def _vanished(filepath: Path) -> bool:
     return False
 
 
-def _hash_file(filepath: Path, *, root: Path | None = None) -> str:
-    data = (
-        read_checkout_bytes(root, filepath, allow_in_root_symlinks=True)
-        if root is not None
-        else filepath.read_bytes()
-    )
+def _hash_file(filepath: Path) -> str:
+    data = filepath.read_bytes()
     return hashlib.md5(data, usedforsecurity=False).hexdigest()
 
 
@@ -635,17 +631,6 @@ def _hash_file_with_bytes(
         )
         return None
     return hashlib.md5(data, usedforsecurity=False).hexdigest(), data
-
-
-_ORIG_HASH_FILE_WITH_BYTES = _hash_file_with_bytes
-
-
-def _hash_checkout_file_with_bytes(
-    filepath: Path, root: Path
-) -> tuple[str, bytes] | None:
-    if _hash_file_with_bytes is _ORIG_HASH_FILE_WITH_BYTES:
-        return _hash_file_with_bytes(filepath, root=root)
-    return _hash_file_with_bytes(filepath)
 
 
 def _unconfirmed(hashes: FileHashCache) -> FileHashCache:
@@ -13351,7 +13336,7 @@ class GraphUpdater:
             path = paths.get(key, self.repo_path / key)
             data = self._delombok_overlay.get(key)
             if data is None:
-                hashed = _hash_checkout_file_with_bytes(path, self.repo_path)
+                hashed = _hash_file_with_bytes(path, root=self.repo_path)
                 if hashed is None:
                     self._record_unreadable_change(scan, path, key)
                     continue
@@ -16410,7 +16395,7 @@ class GraphUpdater:
     ) -> None:
         """Queue the Go file at `path` as changed, or, out of reach, mark it
         as the hash pass marks a file it cannot read."""
-        hashed = _hash_checkout_file_with_bytes(path, self.repo_path)
+        hashed = _hash_file_with_bytes(path, root=self.repo_path)
         if hashed is None:
             self._record_unreadable_change(scan, path, key)
             return
