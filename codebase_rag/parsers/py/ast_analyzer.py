@@ -78,11 +78,14 @@ def _unpacked_value_for(left: Node, right: Node, name: str) -> Node | None:
             return None
     elif len(stars) > 1 or len(values) < len(targets) - 1:
         return None
-    for index, target in enumerate(targets):
+    # Python assigns targets left-to-right; a later nested or starred
+    # target can also overwrite the name without pairing one value.
+    for index in range(len(targets) - 1, -1, -1):
+        target = targets[index]
+        if not any(safe_decode_text(node) == name for node in pattern_names(target)):
+            continue
         if target.type != cs.TS_PY_IDENTIFIER:
-            continue
-        if safe_decode_text(target) != name:
-            continue
+            return None
         if stars:
             star = stars[0]
             if index == star:
@@ -2945,6 +2948,13 @@ class PythonAstAnalyzerMixin(_AstBase):
             if from_values
             else []
         )
+        # RHS types are read before the assignment. Only the last write to
+        # any name survives, even if the final value's type is unknown.
+        last_target = {
+            safe_decode_text(node): index
+            for index, target in enumerate(targets)
+            for node in pattern_names(target)
+        }
         for index, (target, (element, _homogeneous)) in enumerate(
             zip(targets, elements, strict=True)
         ):
@@ -2952,7 +2962,11 @@ class PythonAstAnalyzerMixin(_AstBase):
             name = (
                 safe_decode_text(target) if target.type == cs.TS_PY_IDENTIFIER else None
             )
-            if not name or (nested and name not in declared):
+            if (
+                not name
+                or last_target.get(name) != index
+                or (nested and name not in declared)
+            ):
                 continue
             if (
                 not element

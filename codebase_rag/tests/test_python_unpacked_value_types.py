@@ -635,3 +635,49 @@ def test_cls_unpacking_matches_plain_cls_assignment(
         "main.fetch_unpacked",
     ):
         assert (caller, "main.Writer.close") in calls, caller
+
+
+def test_repeated_unpacking_targets_use_last_write(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class Reader:
+    def close(self):
+        return "reader"
+
+class Writer:
+    def close(self):
+        return "writer"
+
+def repeated():
+    r, r = Reader(), Writer()
+    return r.close()
+
+def reversed_repeat():
+    r, r = Writer(), Reader()
+    return r.close()
+
+def chained():
+    r, r = Reader(), Writer()
+    x, y = r, Reader()
+    return x.close(), y.close()
+
+def unknown_last(value):
+    r, r = Reader(), value
+    return r.close()
+
+def overwritten_nested():
+    r, (r, s) = Reader(), (Writer(), Writer())
+    return r.close()
+"""
+    calls = _calls(temp_repo, mock_ingestor, source)
+    assert ("main.repeated", "main.Writer.close") in calls
+    assert ("main.repeated", "main.Reader.close") not in calls
+    assert ("main.reversed_repeat", "main.Reader.close") in calls
+    assert ("main.reversed_repeat", "main.Writer.close") not in calls
+    assert ("main.chained", "main.Writer.close") in calls
+    assert ("main.chained", "main.Reader.close") in calls
+    assert ("main.unknown_last", "main.Reader.close") not in calls
+    assert ("main.unknown_last", "main.Writer.close") not in calls
+    assert ("main.overwritten_nested", "main.Reader.close") not in calls
+    # A nested final write pairs no value, so the type is unknown: no edge
+    assert ("main.overwritten_nested", "main.Writer.close") not in calls
