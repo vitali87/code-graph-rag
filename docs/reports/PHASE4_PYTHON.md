@@ -1553,10 +1553,10 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      installed packages, on 900 of them damaged at random and on 2,000
      generated ones.
 
-     The second is the names `__all__` lists and each import statement as
-     written: where it stands, its dots, module, names and aliases, whether
-     it runs when the module is imported and whether an `if` or a `try`
-     decides if it does. `test_python_engine_import_facts.py` finds no
+     The second (#4444) is the names `__all__` lists and each import
+     statement as written: where it stands, its dots, module, names and
+     aliases, whether it runs when the module is imported and whether an
+     `if` or a `try` decides if it does. `test_python_engine_import_facts.py` finds no
      difference from the functions of Python's import pass, and neither does
      a comparison on 5,900 files of the standard library and installed
      packages, on as many damaged at random and on 110,000 generated ones.
