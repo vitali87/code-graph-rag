@@ -12,10 +12,18 @@ only ASCII, as it does in expat). Left out: EBCDIC codecs, whose XML
 declaration expat could not have read, and codecs whose single bytes decode
 to more or fewer than 256 characters, which pyexpat refuses.
 
+The indexing engine decodes a Python source by the same tables (PEP 263,
+rust/cgr_graph_rs/src/engine/read.rs), but a whole file at once, so a name's
+table must be all its codec does. ASK_PYTHON lists the names it is not for:
+codecs that read a byte by those around it (UTF-8, ISO-2022, the escapes), and
+names some supported Python lacks or reads otherwise.
+
 Run it (stdlib only) with the newest Python cgr supports, so the tables carry
 its corrections: Python 3.13 mapped palmos 0x9B to U+203A, which 3.12 left
-as U+009B. codebase_rag/tests/test_safe_xml.py checks the result against the
-Python running the suite, allowing only that known older mapping.
+as U+009B. Then format the file with rustfmt.
+codebase_rag/tests/test_safe_xml.py checks the result against the Python
+running the suite, allowing only that known older mapping;
+codebase_rag/tests/test_python_source_decoding.py allows none.
 """
 
 from __future__ import annotations
@@ -36,6 +44,21 @@ OUTPUT = (
     / "charsets.rs"
 )
 NOT_A_CHARACTER = "�"
+# Python 3.13 and 3.14 added the aliases; palmos is the corrected mapping above.
+NOT_THE_SAME_IN_EVERY_PYTHON = frozenset(
+    {
+        "874",
+        "cp00858",
+        "csibm00858",
+        "ibm00858",
+        "iso_8859_8_e",
+        "iso_8859_8_i",
+        "ms874",
+        "palmos",
+        "pc_multilingual_850_euro",
+        "windows_874",
+    }
+)
 
 
 def single_byte_table(codec: str) -> tuple[int, ...] | None:
@@ -52,23 +75,49 @@ def single_byte_table(codec: str) -> tuple[int, ...] | None:
     return tuple(0 if c == NOT_A_CHARACTER else ord(c) for c in text[128:])
 
 
+def _decoded(source: bytes, codec: str) -> str | None:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            return source.decode(codec)
+    except UnicodeError:
+        return None
+
+
+def reads_byte_by_byte(codec: str) -> bool:
+    """Whether the codec reads every pair of bytes as it reads each alone: one
+    with characters of several bytes, or escapes, reads some pair otherwise."""
+    alone = [_decoded(bytes([byte]), codec) for byte in range(256)]
+    for first, left in enumerate(alone):
+        for second, right in enumerate(alone):
+            both = None if left is None or right is None else left + right
+            if _decoded(bytes([first, second]), codec) != both:
+                return False
+    return True
+
+
 def main() -> None:
     modules = sorted(
         {m.name for m in pkgutil.iter_modules(encodings.__path__)} - {"aliases"}
     )
     tables: dict[tuple[int, ...], int] = {}
     names: dict[str, int] = {}
+    ask_python = set(NOT_THE_SAME_IN_EVERY_PYTHON)
     for module in modules:
         table = single_byte_table(module)
         if table is None or max(table) > 0xFFFF:
             continue
         index = tables.setdefault(table, len(tables))
-        names[module] = index
-        for alias, target in encodings.aliases.aliases.items():
-            # A few aliases are spelled with capitals Python's own lookup
-            # never produces, so no declaration reaches them.
-            if target == module and alias == alias.lower():
-                names[alias] = index
+        # A few aliases are spelled with capitals Python's own lookup never
+        # produces, so no declaration reaches them.
+        spelled = {module} | {
+            alias
+            for alias, target in encodings.aliases.aliases.items()
+            if target == module and alias == alias.lower()
+        }
+        names.update(dict.fromkeys(spelled, index))
+        if not reads_byte_by_byte(module):
+            ask_python |= spelled
 
     lines = [
         "//! Single-byte tables for the encodings expat reads through Python's",
@@ -80,6 +129,14 @@ def main() -> None:
         "pub const NAMES: &[(&str, usize)] = &[",
     ]
     lines += [f'    ("{name}", {index}),' for name, index in sorted(names.items())]
+    lines += [
+        "];",
+        "",
+        "/// The names above, sorted, whose table is not all their codec does, or",
+        "/// not in every Python cgr supports.",
+        "pub const ASK_PYTHON: &[&str] = &[",
+    ]
+    lines += [f'    "{name}",' for name in sorted(ask_python)]
     lines += ["];", "", "pub const TABLES: &[[u16; 128]] = &["]
     for table in sorted(tables, key=tables.__getitem__):
         lines.append("    [")

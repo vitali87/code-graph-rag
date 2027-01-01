@@ -22,8 +22,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use super::{joined, read_head};
 use crate::engine::ignore::python_str::{is_space, rstrip, split, splitlines, strip};
+use crate::engine::read::{joined, read_head};
 
 #[cfg(test)]
 mod tests;

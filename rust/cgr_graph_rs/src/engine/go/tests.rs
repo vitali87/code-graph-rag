@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use super::builds::{self, Expr};
 use super::package::{read_package_clause, root_package_clause, PACKAGE_CLAUSE_SCAN_BYTES};
-use super::{language, read_head, syntax, Engine};
+use super::{language, syntax, Engine};
+use crate::engine::read::read_head;
 use crate::engine::tests::Scratch;
 use crate::grammars::{grammar, parse_described};
 use crate::trees::{describe, Described};

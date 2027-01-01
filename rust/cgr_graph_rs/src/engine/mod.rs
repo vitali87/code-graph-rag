@@ -25,6 +25,9 @@
 //! `callable_flow` follows the functions a run's code hands on to where they
 //! are called.
 //!
+//! `read` is how every language's sources are read: from the disk, and to
+//! the UTF-8 the grammars read.
+//!
 //! `go` is phase 3's Go engine (docs/reports/PHASE3_GO.md), built in steps
 //! that nothing a user runs reaches until Go joins the Rust engine's
 //! languages.
@@ -39,6 +42,7 @@ mod lstat;
 pub mod merge;
 #[cfg(feature = "python")]
 pub mod python;
+pub mod read;
 pub mod rows;
 pub mod state;
 pub mod string_calls;

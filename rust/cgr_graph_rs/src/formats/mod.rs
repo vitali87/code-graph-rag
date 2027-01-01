@@ -14,7 +14,8 @@
 //! mutated documents; `test_toml_writer.py` holds the writer to tomli-w's
 //! text.
 
-mod charsets;
+pub(crate) mod charsets;
+pub(crate) mod codecs;
 #[cfg(feature = "python")]
 pub mod python;
 pub mod toml;

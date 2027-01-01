@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use super::{normalized, read_head};
 use crate::engine::ignore::python_str::{split, splitlines};
+use crate::engine::read::{normalized, read_head};
 
 /// A package clause follows only comments and build constraints, so a
 /// file's head holds it; a generated file can run to megabytes.

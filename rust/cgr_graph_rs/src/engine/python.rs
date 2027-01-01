@@ -73,6 +73,7 @@ use super::js_ts::{
     tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs};
+use super::read::{self, PythonSource};
 use super::rows::{self, ContainedRow, NodeId};
 use super::state::{self, json, Entries};
 use super::string_calls::{self, Callable, StringCalls};
@@ -4177,6 +4178,18 @@ fn value_error(error: PatternError) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
+/// The UTF-8 the grammar reads of a Python `source`: `source` itself where it
+/// declares no other encoding, its text where the engine has the codec, and
+/// None where Python's reader decides (`read::python_source`).
+#[pyfunction]
+fn python_source<'py>(source: &Bound<'py, PyBytes>) -> Option<Bound<'py, PyBytes>> {
+    match read::python_source(source.as_bytes()) {
+        PythonSource::AsItIs => Some(source.clone()),
+        PythonSource::Decoded(text) => Some(PyBytes::new(source.py(), &text)),
+        PythonSource::AskPython => None,
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEngine>()?;
     m.add_class::<PyIgnoreRules>()?;
@@ -4187,5 +4200,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyJsTsRead>()?;
     m.add_class::<PyJsTsFlows>()?;
     m.add_class::<PyGoRead>()?;
-    m.add_class::<PyGoRows>()
+    m.add_class::<PyGoRows>()?;
+    m.add_function(wrap_pyfunction!(python_source, m)?)
 }

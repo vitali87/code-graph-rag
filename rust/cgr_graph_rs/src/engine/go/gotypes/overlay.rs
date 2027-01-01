@@ -29,9 +29,9 @@ use super::process::{self, Env, Finished};
 use super::pypath::{abspath, dirname, is_within, islink, join, lexists, normpath, parts_below};
 use super::pytext::{code_points, lossy_text, os_text, shlex_join, spawn_error_text, timeout_text};
 use super::Limits;
-use crate::engine::go::read_head;
 use crate::engine::ignore::python_str::strip;
 use crate::engine::lstat::{is_junction_left_out, lstat_kind, Kind, WalkRoot};
+use crate::engine::read::read_head;
 use crate::engine::state::json::{document, Node, Text};
 use crate::json_text::push_string;
 
