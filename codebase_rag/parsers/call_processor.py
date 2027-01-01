@@ -11495,7 +11495,7 @@ class CallProcessor:
             callee_info = None
         elif callee_info is None:
             callee_info = self._resolver.resolve_java_method_call(
-                call_node, ctx.module_qn, call_var_types, ctx.caller_qn
+                call_node, ctx.module_qn, call_var_types
             )
             if callee_info is not None:
                 self._link_java_overload_ties(

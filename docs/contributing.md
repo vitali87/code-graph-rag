@@ -190,7 +190,6 @@ A green check list does not by itself mean a PR was verified: a review bot's *sk
 | `ruff` | Code linting and formatting |
 | `ty` | Static type checking (from Astral) |
 | `pytest` | Testing framework |
-| `ripgrep` (`rg`) | Shell command text searching |
 
 ## Comment Policy
 

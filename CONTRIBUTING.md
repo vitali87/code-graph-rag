@@ -214,7 +214,6 @@ Integrations with external services (search APIs, model hosts, data providers) a
 - **ruff**: Code linting and formatting (replaces flake8, black, isort)
 - **ty**: Static type checking (from Astral)
 - **pytest**: Testing framework
-- **ripgrep** (`rg`): Required for shell command text searching (install via `brew install ripgrep` on macOS or `apt install ripgrep` on Linux)
 
 ### Pre-commit Hooks
 

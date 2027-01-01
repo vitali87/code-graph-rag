@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import os
 import subprocess
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -242,53 +241,6 @@ class HealthChecker:
             ),
         )
 
-    def check_external_tool(
-        self, tool_name: str, command: str | None = None
-    ) -> HealthCheckResult:
-        cmd = command or tool_name
-        check_cmd = [
-            "where" if os.name == "nt" else "which",
-            cmd,
-        ]
-
-        try:
-            result = subprocess.run(
-                check_cmd,
-                capture_output=True,
-                text=True,
-                encoding=cs.ENCODING_UTF8,
-                timeout=4,
-                check=False,
-            )
-            if result.returncode == 0:
-                path = result.stdout.strip().splitlines()[0]
-                return HealthCheckResult(
-                    name=f"{tool_name} is installed",
-                    passed=True,
-                    message=f"Installed ({path})",
-                )
-            else:
-                return HealthCheckResult(
-                    name=cs.HEALTH_CHECK_TOOL_NOT_INSTALLED.format(tool_name=tool_name),
-                    passed=False,
-                    message=cs.HEALTH_CHECK_TOOL_NOT_IN_PATH_MSG.format(cmd=cmd),
-                    error=cs.HEALTH_CHECK_TOOL_NOT_IN_PATH_MSG.format(cmd=cmd),
-                )
-        except subprocess.TimeoutExpired:
-            return HealthCheckResult(
-                name=cs.HEALTH_CHECK_TOOL_NOT_INSTALLED.format(tool_name=tool_name),
-                passed=False,
-                message="Check timed out",
-                error=f"The command to find '{cmd}' took more than 4 seconds to respond.",
-            )
-        except Exception as e:
-            return HealthCheckResult(
-                name=cs.HEALTH_CHECK_TOOL_NOT_INSTALLED.format(tool_name=tool_name),
-                passed=False,
-                message="Check failed",
-                error=str(e),
-            )
-
     def check_graph_integrity(self) -> list[HealthCheckResult]:
         """Structural audit of the live graph (issue #646).
 
@@ -387,8 +339,6 @@ class HealthChecker:
         self.results.append(self.check_memgraph_connection())
         self.results.extend(self.check_graph_integrity())
         self.results.append(self.check_tree_sitter_grammars())
-        for tool_name, cmd in cs.HEALTH_CHECK_EXTERNAL_TOOLS:
-            self.results.append(self.check_external_tool(tool_name, cmd))
         return self.results
 
     def get_summary(self) -> tuple[int, int]:
