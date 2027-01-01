@@ -1562,16 +1562,16 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      packages, on as many damaged at random and on 110,000 generated ones.
      Only what the tree alone answers is read.
 
-     The third is what each import means and what a file's imports bind:
-     the target of each name, the order the names were bound in, the names
-     bound apart or under an `if` or a `try` alone, and the IMPORTS edges
-     with their sites. `test_python_engine_import_tables.py` finds no
+     The third (#4445) is what each import means and what a file's imports
+     bind: the target of each name, the order the names were bound in, the
+     names bound apart or under an `if` or a `try` alone, and the IMPORTS
+     edges with their sites. `test_python_engine_import_tables.py` finds no
      difference from the import processor's tables on projects with source
      roots, moved packages, namesakes of the project and relative imports
      past the root, and neither does a comparison on 58,000 generated files
      and on 18,000 real ones, read as the repositories they are in: django,
-     pandas, Superset's Python, this repository, the standard library and
-     an environment's installed packages.
+     pandas, Superset's Python, this repository, the standard library and an
+     environment's installed packages.
 
      Still Python's: where the source roots are, the runtime exports, bases,
      `overrides_external`, the notebook reader, the fold and `index.txt`,
