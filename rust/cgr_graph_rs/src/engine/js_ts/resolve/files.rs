@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::chains::is_absent;
 use super::paths::from_root;
+use crate::engine::checkout_read::{read_checkout_bytes, CheckoutReadError};
 use crate::engine::md5_bytes;
 use crate::engine::state::UNREADABLE;
 
@@ -165,10 +166,11 @@ impl Files {
     }
 
     fn read_recorded(&self, path: &Path, canonical: Option<&Path>) -> (Read, Option<Vec<u8>>) {
-        let (read, bytes) = match fs::read(path) {
+        let (read, bytes) = match read_checkout_bytes(&self.root, path, true, usize::MAX) {
             Ok(bytes) => (Read::Held(md5_bytes(&bytes)), Some(bytes)),
-            Err(error) if is_absent(&error) => (Read::Absent, None),
-            Err(_) => (Read::Unreadable, None),
+            Err(CheckoutReadError::NotFound | CheckoutReadError::Rejected) => (Read::Absent, None),
+            Err(CheckoutReadError::Io(error)) if is_absent(&error) => (Read::Absent, None),
+            Err(CheckoutReadError::Io(_) | CheckoutReadError::TooLarge) => (Read::Unreadable, None),
         };
         let digest = match &read {
             Read::Held(digest) => Some(digest.clone()),

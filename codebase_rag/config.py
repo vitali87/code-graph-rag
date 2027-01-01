@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import stat
@@ -21,6 +22,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from . import constants as cs
 from . import exceptions as ex
 from . import logs
+from .checkout_read import (
+    CheckoutFileTooLarge,
+    CheckoutPathRejected,
+    read_checkout_bytes,
+)
 from .graph_dialects import DIALECT_SQLITE, available_dialects
 from .index_engine import parse_index_engine
 from .project_git import project_git
@@ -771,22 +777,49 @@ def _read_bounded_regular_text(
     read_error_template: str,
 ) -> str | None:
     """Read a regular UTF-8 file up to ``max_bytes`` with optional symlink/root confinement."""
-    if not _validate_bounded_regular_path(
-        path,
-        max_bytes=max_bytes,
-        repo_root=repo_root,
-        reject_symlinks=reject_symlinks,
-        read_error_template=read_error_template,
-    ):
-        return None
-    raw = _read_open_bounded_bytes(
-        path,
-        max_bytes=max_bytes,
-        reject_symlinks=reject_symlinks,
-        read_error_template=read_error_template,
-    )
-    if raw is None:
-        return None
+    if repo_root is not None:
+        try:
+            raw = read_checkout_bytes(
+                repo_root,
+                path,
+                allow_in_root_symlinks=not reject_symlinks,
+                max_bytes=max_bytes,
+            )
+        except FileNotFoundError:
+            return None
+        except CheckoutFileTooLarge:
+            logger.warning(
+                logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+            )
+            return None
+        except CheckoutPathRejected as e:
+            if e.reason == "symlink":
+                logger.warning(logs.CGR_FILE_SKIPPED_SYMLINK.format(path=path))
+            elif e.reason == "escape":
+                logger.warning(f"Skipping {path}: resolves outside repository root")
+            elif e.errno != errno.EISDIR:
+                logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
+            return None
+        except OSError as e:
+            logger.warning(read_error_template.format(path=path, error=e))
+            return None
+    else:
+        if not _validate_bounded_regular_path(
+            path,
+            max_bytes=max_bytes,
+            repo_root=None,
+            reject_symlinks=reject_symlinks,
+            read_error_template=read_error_template,
+        ):
+            return None
+        raw = _read_open_bounded_bytes(
+            path,
+            max_bytes=max_bytes,
+            reject_symlinks=reject_symlinks,
+            read_error_template=read_error_template,
+        )
+        if raw is None:
+            return None
     try:
         return raw.decode(encoding)
     except ValueError as e:

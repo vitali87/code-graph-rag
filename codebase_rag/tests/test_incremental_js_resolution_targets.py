@@ -538,14 +538,16 @@ def test_workspace_manifest_lstat_permission_error_is_marked_unreadable(
     manifest = pkg_dir / cs.DEP_FILE_PACKAGE_JSON
     manifest.write_text('{"name": "@acme/a"}', encoding="utf-8")
 
-    real_lstat = os.lstat
+    real_read = module_paths.read_checkout_bytes
 
-    def deny_manifest(path: str | os.PathLike[str], *args: object, **kwargs: object):
+    def deny_manifest(
+        read_root: Path, path: Path | str, *args: object, **kwargs: object
+    ) -> bytes:
         if Path(path) == manifest:
             raise PermissionError(13, "Permission denied", str(path))
-        return real_lstat(path, *args, **kwargs)
+        return real_read(read_root, path, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(module_paths.os, "lstat", deny_manifest)
+    monkeypatch.setattr(module_paths, "read_checkout_bytes", deny_manifest)
     workspace = module_paths.discover_js_workspace(tmp_path)
     assert workspace.packages == []
     assert workspace.unread == [manifest]

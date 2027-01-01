@@ -18,6 +18,7 @@ from tree_sitter import Language, Node, Parser
 
 from .. import constants as cs
 from .. import logs as ls
+from ..checkout_read import read_checkout_bytes
 from ..go_sources import discover_go_module_paths
 from ..language_spec import (
     LANGUAGE_SPECS,
@@ -4394,7 +4395,9 @@ class ImportProcessor:
         parser = parsers[cs.SupportedLanguage.CSHARP]
         for module_qn, path in pending:
             try:
-                source = Path(path).read_bytes()
+                source = read_checkout_bytes(
+                    self.repo_path, Path(path), allow_in_root_symlinks=True
+                )
             except OSError:
                 self._csharp_module_namespaces[module_qn] = {}
                 self._csharp_module_identifiers[module_qn] = frozenset()
@@ -5702,7 +5705,9 @@ class ImportProcessor:
         parser = parsers.get(cs.SupportedLanguage.SCALA)
         for qn, path in pending.items():
             try:
-                source = path.read_bytes()
+                source = read_checkout_bytes(
+                    self.repo_path, path, allow_in_root_symlinks=True
+                )
             except OSError:
                 self._scala_scans[qn] = _EMPTY_SCALA_SCAN
                 continue
@@ -6469,14 +6474,11 @@ class ImportProcessor:
     def _rust_read_manifest(self, directory: Path) -> dict:
         manifest = directory / cs.PKG_CARGO_TOML
         # Every manifest is looked up by name, not found by the indexer's
-        # walk, so one that is a pipe, or links to one, reaches here; the
-        # read below would block on it for good (#3721). It reads as absent.
-        if not is_regular_file(manifest):
-            return {}
         try:
-            return tomllib.loads(
-                manifest.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
-            )
+            text = read_checkout_bytes(
+                self.repo_path, manifest, allow_in_root_symlinks=True
+            ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
+            return tomllib.loads(text)
         except (OSError, tomllib.TOMLDecodeError):
             return {}
 
@@ -7197,13 +7199,10 @@ class ImportProcessor:
             if stem in decls:
                 continue
             path = self.repo_path.joinpath(*dir_parts, entry)
-            # The entry is found by this directory's own listing, not the
-            # walk, so it can be a pipe, which the read would block on for
-            # good (#3721); it is left unfilled like an unreadable entry.
-            if not is_regular_file(path):
-                continue
             try:
-                source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
+                source = read_checkout_bytes(
+                    self.repo_path, path, allow_in_root_symlinks=True
+                ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
             except OSError:
                 # The listing says the entry exists but the read failed: a
                 # storm's transient absence. Leave the stem unfilled so the
@@ -7264,12 +7263,10 @@ class ImportProcessor:
         else:
             self._rust_module_mod_decls[key] = None
             return None
-        # Found by a listing of its own, so it can be a pipe, which the read
-        # would block on for good (#3721); it is passed over as unreadable.
-        if not is_regular_file(path):
-            return None
         try:
-            source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
+            source = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=True
+            ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
         except OSError:
             # Uncached, so the next access retries: a storm's transient
             # absence must not bake in "this module declares nothing".
@@ -7354,7 +7351,9 @@ class ImportProcessor:
         the one `super::` inside it counts from.
         """
         try:
-            source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
+            source = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=True
+            ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
         except OSError:
             return []
         if _RS_PATH_ATTRIBUTE_PATTERN.search(source) is None:
@@ -9470,9 +9469,9 @@ class ImportProcessor:
             [*dir_parts, file_path.name]
         ):
             try:
-                source = file_path.read_text(
-                    encoding=cs.RS_ENCODING_UTF8, errors="ignore"
-                )
+                source = read_checkout_bytes(
+                    self.repo_path, file_path, allow_in_root_symlinks=True
+                ).decode(cs.RS_ENCODING_UTF8, errors="ignore")
             except OSError:
                 pass
             else:
@@ -10944,10 +10943,12 @@ class ImportProcessor:
         if parser is not None:
             try:
                 for path in sorted(rglob_files(self.repo_path, "*" + cs.EXT_JL)):
-                    if not path.is_file():
-                        continue
                     try:
-                        tree = parser.parse(path.read_bytes())
+                        tree = parser.parse(
+                            read_checkout_bytes(
+                                self.repo_path, path, allow_in_root_symlinks=True
+                            )
+                        )
                     except OSError:
                         continue
                     rel = path.relative_to(self.repo_path).as_posix()
@@ -10980,13 +10981,15 @@ class ImportProcessor:
         if parser is not None:
             try:
                 for path in sorted(rglob_files(self.repo_path, "*" + cs.EXT_JL)):
-                    if not path.is_file():
-                        continue
                     rel = path.relative_to(self.repo_path).as_posix()
                     if self._julia_candidate_excluded(rel):
                         continue
                     try:
-                        tree = parser.parse(path.read_bytes())
+                        tree = parser.parse(
+                            read_checkout_bytes(
+                                self.repo_path, path, allow_in_root_symlinks=True
+                            )
+                        )
                     except OSError:
                         continue
                     stack: list[tuple[Node, list[str]]] = [(tree.root_node, [])]

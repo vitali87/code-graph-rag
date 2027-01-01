@@ -81,6 +81,7 @@ use std::path::{Path, PathBuf};
 
 use tree_sitter::{Language, Parser, Tree};
 
+use super::checkout_read::read_checkout_head;
 use super::ignore::PatternError;
 use super::merge::{Definition, FileSummary, Held, Import, NamingInputs, ProjectIndex};
 use super::{md5_bytes, Engine};
@@ -502,7 +503,7 @@ impl Engine {
         let anchor = anchored(root);
         let from = anchor.as_deref().unwrap_or(root);
         let read = self.map_init_ordered(rel_paths, go_parser, |parser, rel_path| {
-            let read = read_whole(&joined(from, rel_path))?;
+            let read = read_checkout_head(from, &joined(from, rel_path), true, usize::MAX)?;
             #[cfg(test)]
             after_reading(rel_path);
             let rows_rules = rules.filter(|_| only.is_none_or(|only| only.contains(rel_path)));
