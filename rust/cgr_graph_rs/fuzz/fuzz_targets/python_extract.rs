@@ -183,6 +183,10 @@ impl Interpreter for Stub {
     fn decoded(&self, _path: &str, source: &[u8]) -> Option<Vec<u8>> {
         Some(String::from_utf8_lossy(source).into_owned().into_bytes())
     }
+
+    fn is_word(&self, character: char) -> bool {
+        character.is_alphanumeric()
+    }
 }
 
 fn source(input: &mut Input<'_>) -> Vec<u8> {
@@ -323,6 +327,7 @@ fuzz_target!(|data: &[u8]| {
             Claim {
                 path: (*path).to_owned(),
                 module_qn: "proj.a".to_owned(),
+                notebook: false,
             }
         })
         .collect();

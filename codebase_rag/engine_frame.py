@@ -976,7 +976,7 @@ class Engine(Protocol):
     ) -> list[RawJsTsFile | None]: ...
 
     # Python (phase 4; python_engine.py): each file `(path from the root,
-    # module name)` read under `root` and summarised as pass 2 registers it;
+    # module name, whether it is a notebook)` read under `root` and summarised as pass 2 registers it;
     # None for one it could not read or parse. `decode` is Python's own
     # reader, for a source in an encoding the engine has no table of;
     # `project` the project's name and its layout.
@@ -990,7 +990,7 @@ class Engine(Protocol):
     def python_read(
         self,
         root: Path,
-        claims: Sequence[tuple[str, str]],
+        claims: Sequence[tuple[str, str, bool]],
         rules: TreeRules,
         decode: Callable[[str, bytes], bytes],
         project: tuple[str, RawPythonLayout],

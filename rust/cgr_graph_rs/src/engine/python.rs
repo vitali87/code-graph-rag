@@ -73,7 +73,7 @@ use super::js_ts::{
     tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs, Registry};
-use super::py::interpreter::Running;
+use super::py::interpreter::{is_word, Running};
 use super::py::{self as python_engine, props as python_props, syntax as python_syntax};
 use super::read::{self, PythonSource};
 use super::rows::{self, ContainedRow, NodeId};
@@ -919,28 +919,28 @@ impl PyEngine {
         )
     }
 
-    /// Stage 4 for the Python files of a run (`engine::py`): each of
-    /// `claims`, `(path from the root, module name)`, read whole under `root`
-    /// once on the pool and summarised as pass 2 registers it. `rules` are
-    /// the tree walks' rules as `native_trees.rules()` gives them, and
-    /// `decode`, `(path from the root, bytes) -> bytes`, Python's own reader
-    /// of a source, called for one in an encoding the engine has no table of.
-    /// `project` is the project's name and where it keeps its packages
-    /// (`PythonLayoutTuple`). In the order of `claims`: for each file it read,
-    /// its path, its module's name, the md5 of the bytes read, its rows, each
-    /// `(label, qualified name, properties)`, the Module's first, its
-    /// definitions named among its own alone, the names its `__all__` lists,
-    /// None where it sets none or does not spell them out, its imports as
-    /// written (`PythonImportTuple`) and what they bind
+    /// Stage 4 for the Python files of a run (`engine::py`): each of `claims`,
+    /// `(path from the root, module name, whether it is a notebook)`, read
+    /// whole under `root` once on the pool and summarised as pass 2 registers
+    /// it. `rules` are the tree walks' rules as `native_trees.rules()` gives
+    /// them, and `decode`, `(path from the root, bytes) -> bytes`, Python's
+    /// own reader of a source, called for one in an encoding the engine has no
+    /// table of. `project` is the project's name and where it keeps its
+    /// packages (`PythonLayoutTuple`). In the order of `claims`: for each file
+    /// it read, its path, its module's name, the md5 of the bytes read, its
+    /// rows, each `(label, qualified name, properties)`, the Module's first,
+    /// its definitions named among its own alone, the names its `__all__`
+    /// lists, None where it sets none or does not spell them out, its imports
+    /// as written (`PythonImportTuple`) and what they bind
     /// (`PythonBindingsTuple`), and what its names hold once it has run
     /// (`PythonRuntimeTuple`; None where its statements nest too deep); None
-    /// for a file it could not read or parse. The interpreter lock is
-    /// released meanwhile.
+    /// for a file it could not read or parse. The interpreter lock is released
+    /// meanwhile.
     fn python_read<'py>(
         &self,
         py: Python<'py>,
         root: PathBuf,
-        claims: Vec<(String, String)>,
+        claims: Vec<(String, String, bool)>,
         rules: &Bound<'py, PyDict>,
         decode: Py<PyAny>,
         project: (String, PythonLayoutTuple),
@@ -955,7 +955,11 @@ impl PyEngine {
         let (interface, scopes) = interface_rules_of(rules)?;
         let claims: Vec<python_engine::Claim> = claims
             .into_iter()
-            .map(|(path, module_qn)| python_engine::Claim { path, module_qn })
+            .map(|(path, module_qn, notebook)| python_engine::Claim {
+                path,
+                module_qn,
+                notebook,
+            })
             .collect();
         let walk_rules = python_engine::WalkRules {
             trees: &trees,
@@ -983,7 +987,7 @@ impl PyEngine {
     /// `python_read` reads one, under the module name `naming`, `dot_suffix`,
     /// `exclude` and `unignore` give it, and its definitions registered in the
     /// walk's order around the names `held`, `(qualified name, natural name,
-    /// line, column, origin)`, which are not Python's or are a notebook's.
+    /// line, column, origin)`, which are not Python's.
     /// `rules`, `decode` and `layout` are as there. Returns each module and
     /// its file; each Python file read, in the walk's order, as `python_read`
     /// returns one but with its imports pointed at the modules Python loads;
@@ -4571,6 +4575,14 @@ fn python_source<'py>(source: &Bound<'py, PyBytes>) -> Option<Bound<'py, PyBytes
     }
 }
 
+/// The Python source of the notebook `data` (`read_notebook`), None where it
+/// has none.
+#[pyfunction]
+fn python_notebook<'py>(data: &Bound<'py, PyBytes>) -> Option<Bound<'py, PyBytes>> {
+    let source = python_engine::notebook::read(data.as_bytes(), &is_word);
+    source.ok().map(|source| PyBytes::new(data.py(), &source))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEngine>()?;
     m.add_class::<PyIgnoreRules>()?;
@@ -4583,5 +4595,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyJsTsFlows>()?;
     m.add_class::<PyGoRead>()?;
     m.add_class::<PyGoRows>()?;
+    m.add_function(wrap_pyfunction!(python_notebook, m)?)?;
     m.add_function(wrap_pyfunction!(python_source, m)?)
 }

@@ -206,13 +206,17 @@ fn a_file_that_cannot_be_read_leaves_its_module_s_name_to_the_next() {
 }
 
 #[test]
-fn a_file_of_another_language_and_a_notebook_claim_modules_and_are_not_read() {
+fn a_file_of_another_language_claims_a_module_and_a_notebook_is_read_as_one() {
+    let notebook = r#"{"cells": [
+        {"cell_type": "code", "source": "%time\ndef g(): pass"}
+    ], "nbformat": 4}"#;
     let index = folded(
         "others",
         &[
             ("a.cs", C_SHARP, Some("class A {}")),
             python("a.py", "def f(): pass\n"),
-            python("n.ipynb", "{}"),
+            python("n.ipynb", notebook),
+            python("refused.ipynb", "{}"),
             python("n/ipynb.py", "def f(): pass\n"),
         ],
         Vec::new(),
@@ -237,10 +241,11 @@ fn a_file_of_another_language_and_a_notebook_claim_modules_and_are_not_read() {
         names(&index),
         [
             ("a.py", vec!["p.a.py", "p.a.py.f"]),
+            ("n.ipynb", vec!["p.n.ipynb", "p.n.ipynb.g"]),
             ("n/ipynb.py", vec!["p.n.ipynb.py", "p.n.ipynb.py.f"]),
         ]
     );
-    assert!(index.unreadable.is_empty());
+    assert_eq!(index.unreadable, ["refused.ipynb"]);
 }
 
 #[test]

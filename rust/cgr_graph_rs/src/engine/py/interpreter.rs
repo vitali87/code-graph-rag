@@ -5,7 +5,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyString};
 
 use super::literal::Names;
 use super::Interpreter;
@@ -49,6 +49,20 @@ impl Interpreter for Running {
         })
         .ok()
     }
+
+    fn is_word(&self, character: char) -> bool {
+        is_word(character)
+    }
+}
+
+/// Whether `\w` matches `character`, which is not ASCII, in a Python str: what
+/// `str.isalnum` says, by the Unicode version of the interpreter.
+pub fn is_word(character: char) -> bool {
+    Python::attach(|py| {
+        let text = PyString::new(py, character.encode_utf8(&mut [0; 4]));
+        let answer = text.call_method0("isalnum");
+        answer.is_ok_and(|answer| answer.is_truthy().unwrap_or_default())
+    })
 }
 
 impl Names for Running {

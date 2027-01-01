@@ -4,8 +4,8 @@ against Python's.
 docs/reports/PHASE4_PYTHON.md, step 4a: pass 2 registers every file's
 definitions in one registry, in walk order, so a file's names depend on the
 files before it: a module two files would claim goes to the first, a second
-definition of a name takes `@line`, and another language's definition or a
-notebook's holds its name as a Python one does. These tests index repositories
+definition of a name takes `@line`, and another language's definition holds
+its name as a Python one does. These tests index repositories
 with Python under the preview and hold the engine's fold
 (`GraphUpdater.python_engine_index`) to the run's own registry: each
 definition, its label, the names it is found by and its namesakes, and the
@@ -14,7 +14,6 @@ name of each file's module.
 
 from __future__ import annotations
 
-import json
 import random
 import shutil
 from collections import defaultdict
@@ -32,6 +31,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.python_engine_corpus import (
     generated_definition_sources,
+    notebook,
     python_project,
 )
 from codebase_rag.types_defs import HeldName, NodeType, PythonIndexParts
@@ -42,18 +42,6 @@ PYTHON = cs.SupportedLanguage.PYTHON
 _PROJECT = "proj"
 _SEED = 4201
 _GENERATED = 60
-
-
-def _notebook(*sources: str) -> str:
-    cells = [{"cell_type": "code", "source": [source]} for source in sources]
-    return json.dumps(
-        {
-            "cells": cells,
-            "metadata": {"language_info": {"name": "python"}},
-            "nbformat": 4,
-            "nbformat_minor": 5,
-        }
-    )
 
 
 CORNERS: dict[str, dict[str, str | bytes]] = {
@@ -104,9 +92,14 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
         "Dyn.py": "class A:\n    class B: pass\n    def B(self): pass\n",
     },
     "a notebook's names": {
-        "a.ipynb": _notebook("def f(): pass\n", "class C:\n    def m(self): pass\n"),
+        "a.ipynb": notebook("def f(): pass\n", "class C:\n    def m(self): pass\n"),
         "a/ipynb.py": "def f(): pass\nclass C:\n    def m(self): pass\n",
         "a.py": "def ipynb(): pass\n",
+        "b.ipynb": notebook("%%time\ndef f(): pass\n", "!ls\ndef f(): pass\n"),
+        "r.ipynb": '{"metadata": {"kernelspec": {"language": "R"}}, "nbformat": 4}',
+        "r/ipynb.py": "def f(): pass\n",
+        "torn.ipynb": '{"cells": [',
+        "torn/ipynb.py": "def f(): pass\n",
     },
     "a script": {
         "tool": "#!/usr/bin/env python3\ndef f(): pass\n",
@@ -175,18 +168,12 @@ def _files_apart(updater: GraphUpdater, index: PythonIndexParts) -> list[str]:
 
 
 def _python_names(run: _Run) -> dict[str, NodeType]:
-    """What the run's registry holds of the Python files but the notebooks."""
+    """What the run's registry holds of the Python files."""
     registry = run.updater.function_registry
-    notebooks = {
-        str(row.get(cs.KEY_QUALIFIED_NAME))
-        for (label, _), row in run.store.nodes.items()
-        if label != cs.NodeLabel.MODULE
-        and str(row.get(cs.KEY_PATH)).endswith(cs.EXT_IPYNB)
-    }
     return {
         qn: label
         for qn, label in registry.items()
-        if registry.language_of(qn) == PYTHON and qn not in notebooks
+        if registry.language_of(qn) == PYTHON
     }
 
 
@@ -270,7 +257,7 @@ def _crowded_repository(rng: random.Random) -> dict[str, str | bytes]:
                 files[f"{folder}{name}.py"] = _crowded_python(rng)
             elif drawn < 0.75:
                 cells = _crowded_python(rng), _crowded_python(rng)
-                files[f"{folder}{name}.ipynb"] = _notebook(*cells)
+                files[f"{folder}{name}.ipynb"] = notebook(*cells)
             elif drawn < 0.85:
                 files[f"{folder}{name}.cs"] = _crowded_csharp(rng)
             elif drawn < 0.95:

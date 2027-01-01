@@ -28,12 +28,15 @@
 //! `codebase_rag/tests/test_python_engine_definition_props.py` holds each file
 //! to what Python's pass 2 wrote, `test_python_engine_fold.py` the names to
 //! its registry, `test_python_engine_reexports.py` where each name leads to
-//! what Python's passes follow it to. The classes' bases, notebooks and the rows are the next
-//! slices'.
+//! what Python's passes follow it to. The classes' bases and the rows are the
+//! next slices'.
 //!
-//! Two answers only the interpreter running cgr has, which the read asks it
+//! A notebook is read as the module its code cells make (`notebook`).
+//!
+//! Three answers only the interpreter running cgr has, which the read asks it
 //! for (`Interpreter`): the text of a file in an encoding the engine has no
-//! table of, and the character a string literal names by its Unicode name.
+//! table of, the character a string literal names by its Unicode name, and
+//! whether a character that is not ASCII is one of a word.
 
 pub mod aliases;
 pub mod bindings;
@@ -46,6 +49,7 @@ pub mod imports;
 #[cfg(feature = "python")]
 pub mod interpreter;
 pub mod literal;
+pub mod notebook;
 pub mod overloads;
 pub mod props;
 pub mod reexports;
@@ -95,14 +99,18 @@ pub trait Interpreter: literal::Names + Sync {
     /// The UTF-8 text of the file at `path` from the root, whose bytes are
     /// `source`, as Python's own reader decodes it.
     fn decoded(&self, path: &str, source: &[u8]) -> Option<Vec<u8>>;
+
+    /// Whether `\w` matches `character` in a Python str.
+    fn is_word(&self, character: char) -> bool;
 }
 
-/// A Python file a run reads: its path from the root and the module name the
-/// run gave it.
+/// A Python file a run reads: its path from the root, the module name the run
+/// gave it, and whether it is a notebook.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
     pub path: String,
     pub module_qn: String,
+    pub notebook: bool,
 }
 
 /// The tree walks' rules the extraction reads: the fingerprints' and anchor
@@ -132,13 +140,18 @@ pub struct PythonFile {
     pub runtime: Option<runtime::RuntimeExports>,
 }
 
-/// What the grammar reads of a file's bytes (`grammar_bytes`). A file with a
-/// UTF-16 or UTF-32 mark is read as it is, as Python itself refuses one.
+/// What the grammar reads of a file's bytes (`grammar_bytes`): a notebook's
+/// code cells, None for one that has no Python (`notebook::read`). A file with
+/// a UTF-16 or UTF-32 mark is read as it is, as Python itself refuses one.
 fn grammar_source<'s>(
-    path: &str,
+    Claim { path, notebook, .. }: &Claim,
     read: &'s [u8],
     interpreter: &dyn Interpreter,
 ) -> Option<Cow<'s, [u8]>> {
+    if *notebook {
+        let cells = notebook::read(read, &|character| interpreter.is_word(character));
+        return cells.ok().map(Cow::Owned);
+    }
     match python_source(read) {
         PythonSource::AsItIs => Some(Cow::Borrowed(read)),
         PythonSource::Decoded(text) => Some(Cow::Owned(text)),
@@ -175,7 +188,7 @@ impl Engine {
         self.map_init_ordered(claims, python_parser, |parser, claim| {
             let read = read_head(&joined(project.files.root(), &claim.path), usize::MAX)?;
             let digest = md5_bytes(&read);
-            let source = grammar_source(&claim.path, &read, interpreter)?;
+            let source = grammar_source(claim, &read, interpreter)?;
             let tree = parser.as_mut()?.parse(&source, None)?;
             let reading = extract::Reading {
                 path: &claim.path,

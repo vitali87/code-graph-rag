@@ -27,6 +27,7 @@ from codebase_rag import index_engine
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.utils import PythonStarRules, follow_reexports
+from codebase_rag.tests.python_engine_corpus import notebook
 from codebase_rag.types_defs import PythonIndexParts
 from evals.cgr_graph import _StatefulIngestor
 
@@ -111,7 +112,7 @@ def _module(rng: random.Random, package: str) -> str:
 
 def generated_package(rng: random.Random, folder: str) -> Files:
     """A package of modules that import from one another, another language's
-    files beside some."""
+    files and notebooks beside some."""
     files: Files = {}
     for name in ("__init__", *_MODULES, *(f"sub/{name}" for name in ("__init__", "a"))):
         drawn = rng.random()
@@ -119,6 +120,9 @@ def generated_package(rng: random.Random, folder: str) -> Files:
             files[f"{folder}/{name}.py"] = _module(rng, folder)
         if drawn > 0.8:
             files[f"{folder}/{name}.js"] = "export function run() {}\n"
+        if drawn < 0.15:
+            cells = _module(rng, folder), _module(rng, folder)
+            files[f"{folder}/{name}.ipynb"] = notebook(*cells)
     if rng.random() < 0.2:
         files[f"{folder}/b/__init__.py"] = _module(rng, folder)
     return files
@@ -223,6 +227,18 @@ CORNERS: dict[str, Files] = {
         + f"{' ' * 99}from c import run\n",
         "b.py": "def run(): pass\ndef Box(): pass\n",
         "c.py": "from a import run\n",
+    },
+    "a notebook among the modules": {
+        "pkg/__init__.py": "from .plot import *\nfrom .core import run\n",
+        "pkg/plot.ipynb": notebook(
+            "%matplotlib inline\nfrom .core import *\nfrom pkg import core as c\n",
+            "!pip install pkg\ndef Box(): pass\n",
+        ),
+        "pkg/core.py": "def run(): pass\ndef make(): pass\n",
+        "pkg/core.js": "export function run() {}\n",
+        "pkg/plot.py": "from .core import make\n",
+        "only.ipynb": notebook("from pkg import run\ndef make(): pass\n"),
+        "app.py": "from only import run, make\nfrom pkg.plot import Box, run\n",
     },
     "no import at all": {"a.py": "def run(): pass\n", "b.py": ""},
 }

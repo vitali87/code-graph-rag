@@ -34,6 +34,10 @@ impl Interpreter for Stub {
     fn decoded(&self, path: &str, _source: &[u8]) -> Option<Vec<u8>> {
         (path == "asked.py").then(|| b"def told(): pass\n".to_vec())
     }
+
+    fn is_word(&self, character: char) -> bool {
+        character.is_alphanumeric()
+    }
 }
 
 pub(super) fn parse(source: &str) -> Tree {
@@ -262,6 +266,7 @@ fn the_read_keeps_the_order_and_leaves_out_what_it_cannot_read() {
         .map(|name| Claim {
             path: format!("{name}.py"),
             module_qn: format!("proj.{name}"),
+            notebook: false,
         })
         .collect();
     let trees = rules();

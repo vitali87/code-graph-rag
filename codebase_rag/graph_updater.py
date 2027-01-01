@@ -4214,7 +4214,7 @@ class GraphUpdater:
 
     def _fold_python_on_the_engine(self) -> None:
         """Under a preview that puts Python on Rust, have the engine read
-        every Python file of the run's walk but a notebook, name its module
+        every Python file of the run's walk, notebooks too, name its module
         from the walk's claims and register its definitions as pass 2 does,
         around the names the run's registry holds that are not its
         (`python_engine_index`); nothing is written from it yet
@@ -4231,7 +4231,6 @@ class GraphUpdater:
             for claim in claims
             if claim.language == cs.SupportedLanguage.PYTHON
         }
-        definitions = self.factory.definition_processor
         self.python_engine_index = python_engine.python_index(
             self.repo_path,
             python_engine.PythonProject(
@@ -4243,10 +4242,7 @@ class GraphUpdater:
             python_engine.held_names(
                 read,
                 self.function_registry,
-                definitions.module_qn_to_file_path,
-                definitions.function_locations,
-                definitions.class_owner_module,
-                definitions.rehydrated_definition_paths,
+                self.factory.definition_processor.module_qn_to_file_path,
             ),
         )
 

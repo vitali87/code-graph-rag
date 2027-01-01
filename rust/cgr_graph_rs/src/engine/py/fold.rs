@@ -7,9 +7,9 @@
 //!   file of the walk, whatever its language. A Python file that cannot be
 //!   read claims none, as pass 2 registers nothing of it.
 //! - **Held names.** What another language's file holds under a Python
-//!   module's name, and what a notebook does, is held before any registration
-//!   (`Registry::hold`), so a definition asking for one takes the `@line` it
-//!   takes in Python's registry.
+//!   module's name is held before any registration (`Registry::hold`), so a
+//!   definition asking for one takes the `@line` it takes in Python's
+//!   registry.
 //! - **The names of a file** never depend on another's but by what the
 //!   registry hands out: a function's and a class's natural name spells the
 //!   names around it as they are written, and a method's its class's as
@@ -163,8 +163,8 @@ pub struct PythonIndex {
 impl Engine {
     /// The Python files among `claims`, `(place in the walk, path from the
     /// root, language)` of every file of the run that names a module, read on
-    /// the pool and folded around the names `held`. A notebook is not read
-    /// yet. An error where Python raises on a pattern pathspec refuses.
+    /// the pool and folded around the names `held`. A notebook among
+    /// them is one the run read as Python. An error where Python raises on a pattern pathspec refuses.
     pub fn python_index(
         &self,
         claims: &[(usize, String, String)],
@@ -176,7 +176,7 @@ impl Engine {
     ) -> Result<PythonIndex, PatternError> {
         let mut family: Vec<(usize, &str)> = claims
             .iter()
-            .filter(|(_, path, language)| language == PYTHON_LANGUAGE && !naming.is_notebook(path))
+            .filter(|(_, _, language)| language == PYTHON_LANGUAGE)
             .map(|(place, path, _)| (*place, path.as_str()))
             .collect();
         family.sort_unstable();
@@ -221,6 +221,7 @@ impl Engine {
                 .map(|path| Claim {
                     path: (*path).to_owned(),
                     module_qn: module_of[path].clone(),
+                    notebook: naming.is_notebook(path),
                 })
                 .collect();
             let found = self.python_unnamed(project, &named, rules, interpreter);
