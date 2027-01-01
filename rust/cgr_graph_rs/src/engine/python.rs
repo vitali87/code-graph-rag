@@ -73,6 +73,8 @@ use super::js_ts::{
     tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs};
+use super::py::interpreter::Running;
+use super::py::{self as python_engine, props as python_props, syntax as python_syntax};
 use super::read::{self, PythonSource};
 use super::rows::{self, ContainedRow, NodeId};
 use super::state::{self, json, Entries};
@@ -878,6 +880,84 @@ impl PyEngine {
                         js_ts_parents::resolve(&mut file.classes, &imports.mapping);
                     }
                     js_ts_file_tuple(py, file, imports)
+                })
+                .transpose()
+            })
+            .collect()
+    }
+
+    /// The Python grammar's node kinds, tokens and field names the Python
+    /// engine reads (`engine::py::syntax`), each checked against the grammar.
+    #[classattr]
+    #[pyo3(name = "PYTHON_NODE_KINDS")]
+    fn python_node_kinds() -> Vec<&'static str> {
+        python_syntax::NODE_KINDS.to_vec()
+    }
+
+    #[classattr]
+    #[pyo3(name = "PYTHON_TOKENS")]
+    fn python_tokens() -> Vec<&'static str> {
+        python_syntax::TOKENS.to_vec()
+    }
+
+    #[classattr]
+    #[pyo3(name = "PYTHON_FIELDS")]
+    fn python_fields() -> Vec<&'static str> {
+        python_syntax::FIELDS.to_vec()
+    }
+
+    /// The graph's names the Python rows carry beyond Go's and JS/TS's, each
+    /// as `(name in codebase_rag/constants, value)`
+    /// (`engine::py::props::NAMES`), and the highlights query their modifiers
+    /// are read with.
+    #[classattr]
+    #[pyo3(name = "PYTHON_DEFINITION_NAMES")]
+    fn python_definition_names() -> (Vec<(&'static str, &'static str)>, Option<String>) {
+        (
+            python_props::NAMES.to_vec(),
+            python_props::highlights_text(),
+        )
+    }
+
+    /// Stage 4 for the Python files of a run (`engine::py`): each of
+    /// `claims`, `(path from the root, module name)`, read whole under `root`
+    /// once on the pool and summarised as pass 2 registers it. `rules` are
+    /// the tree walks' rules as `native_trees.rules()` gives them, and
+    /// `decode`, `(path from the root, bytes) -> bytes`, Python's own reader
+    /// of a source, called for one in an encoding the engine has no table of.
+    /// In the order of `claims`: for each file it read, its path, the md5 of
+    /// the bytes read and its rows, each `(label, qualified name,
+    /// properties)`, the Module's first; None for a file it could not read or
+    /// parse. The interpreter lock is released meanwhile.
+    fn python_read<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        claims: Vec<(String, String)>,
+        rules: &Bound<'py, PyDict>,
+        decode: Py<PyAny>,
+    ) -> PyResult<Vec<Option<PythonFileTuple<'py>>>> {
+        let trees = rules_from(rules)?;
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let claims: Vec<python_engine::Claim> = claims
+            .into_iter()
+            .map(|(path, module_qn)| python_engine::Claim { path, module_qn })
+            .collect();
+        let walk_rules = python_engine::WalkRules {
+            trees: &trees,
+            interface: Some((&interface, &scopes)),
+        };
+        let interpreter = Running::new(decode);
+        let read = py.detach(|| {
+            self.engine
+                .python_read(&root, &claims, &walk_rules, &interpreter)
+        });
+        interpreter.raised()?;
+        read.into_iter()
+            .map(|file| {
+                file.map(|file| {
+                    let rows = file.rows.iter().map(|row| node_row(py, row));
+                    Ok((file.path, file.digest, rows.collect::<PyResult<_>>()?))
                 })
                 .transpose()
             })
@@ -3054,6 +3134,10 @@ type JsTsFileTuple<'py> = (
     Vec<JsTsClassTuple>,
     Option<JsTsImportsTuple>,
 );
+
+/// One Python file the engine read, as it crosses to Python (see
+/// `python_read`): its path, the md5 of the bytes read and its rows.
+type PythonFileTuple<'py> = (String, String, Vec<NodeRowTuple<'py>>);
 
 /// Where a node is written: start line, column, end line, column.
 type SiteTuple = (usize, usize, usize, usize);

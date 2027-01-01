@@ -42,6 +42,7 @@ from . import (
     go_sources,
     js_ts_engine,
     js_ts_hand_back,
+    python_engine,
 )
 from . import constants as cs
 from . import cypher_queries as cq
@@ -305,6 +306,8 @@ from .types_defs import (
     PropertyParams,
     PyModuleTables,
     PyProjectIndex,
+    PythonClaim,
+    PythonDefinitionFile,
     ReingestReport,
     ResultRow,
     ResultValue,
@@ -2756,6 +2759,12 @@ class GraphUpdater:
         # from (js_ts_hand_back.py). None on a run that did not fold them.
         self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
         self.js_ts_engine_index: JsTsIndexParts | None = None
+        # What the Rust engine read of the run's Python files at stage 6,
+        # under a preview that puts Python on Rust (python_engine.py, step 4a
+        # of docs/reports/PHASE4_PYTHON.md): kept beside pass 2's own
+        # registrations, which it writes nothing in place of yet. None on any
+        # other run.
+        self.python_engine_files: list[PythonDefinitionFile | None] | None = None
         # The same index, held for JS/TS's call pass, which the engine runs
         # where it holds one (`_run_js_ts_calls_on_the_engine`).
         self._js_ts_engine_calls: engine_frame.JsTsLinkedHandle | None = None
@@ -3975,6 +3984,9 @@ class GraphUpdater:
         # a re-export.
         self._hand_back_js_ts_index()
         self._write_js_ts_definition_rows()
+        # Beside pass 2's own Python registrations, which it replaces nothing
+        # of yet.
+        self._read_python_on_the_engine()
         # Before any stage that writes an edge into a Go definition, the
         # link's first.
         self._write_go_definition_rows()
@@ -4179,6 +4191,33 @@ class GraphUpdater:
                         )
                     )
         return claims
+
+    def _read_python_on_the_engine(self) -> None:
+        """Under a preview that puts Python on Rust, have the engine read
+        every Python file pass 2 parsed this run but a notebook, under the
+        module names pass 2 gave them, and keep what it extracted
+        (`python_engine_files`); nothing is written from it yet
+        (python_engine.py). On any other run, and on a single file's, whose
+        walk holds its target alone, nothing."""
+        if (
+            cs.SupportedLanguage.PYTHON not in self.rust_languages
+            or self._single_file is not None
+        ):
+            return
+        modules = {
+            path: module_qn
+            for module_qn, path in self.factory.definition_processor.module_qn_to_file_path.items()
+        }
+        claims = [
+            PythonClaim(
+                cached_relative_path(path, self.repo_path).as_posix(), modules[path]
+            )
+            for path, language in self._parsed_files
+            if language == cs.SupportedLanguage.PYTHON
+            and path in modules
+            and not is_notebook_path(path)
+        ]
+        self.python_engine_files = python_engine.python_read(self.repo_path, claims)
 
     def _hand_back_go_index(self) -> None:
         """Take the Rust engine's Go index in place of what each Go file's
@@ -5554,6 +5593,7 @@ class GraphUpdater:
         self._js_ts_walk_hashes = None
         self.js_ts_engine_files = None
         self.js_ts_engine_index = None
+        self.python_engine_files = None
         self._js_resolution_rules_refreshed = False
         self._pending_js_config_hashes = None
         self._pending_python_layout = None

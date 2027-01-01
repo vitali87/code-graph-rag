@@ -1521,8 +1521,8 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
 4. **Reading, definitions and the merge**, in four pull requests, each
    under the preview, as JS/TS's step 4:
    - 4a, the read and the fold:
-     - `src/engine/python/` with reading on the pool and the digest, and
-       the notebook reader;
+     - `src/engine/py/` (`engine/python.rs` is the crate's Python API) with
+       reading on the pool and the digest, and the notebook reader;
      - Python's constants checked against the compiled grammar;
      - the extraction with every property computed, the Python sections of
        the fold, and the class-first reservation;
@@ -1542,6 +1542,16 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and a generated corpus that includes lesson 3's shapes. The preview
      count for `definition`, `simple_name`, `module`, `imports`, `inherits`
      and the `py_*` sections falls to zero.
+
+     It lands in slices. The first (#4443) is the read, the Module, the
+     functions and the classes with their methods, each with its properties
+     and its name: `test_python_engine_definition_props.py` finds no
+     difference, and neither does a comparison on 900 files of the standard library and
+     installed packages, on 900 of them damaged at random and on 2,000
+     generated ones. Still Python's: imports, bases, `overrides_external`,
+     the notebook reader, the fold and `index.txt`, and
+     `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step 4b
+     must follow.
    - 4b, the definition rows written at stage 6 from the engine's
      properties, Python's held and dropped (`PythonRowsGate`), as #3994
      does for JS/TS. *Tests:* the stored graph unchanged on every Python

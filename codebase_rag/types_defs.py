@@ -1206,6 +1206,26 @@ class JsTsClaim(NamedTuple):
     module_qn: str
 
 
+class PythonClaim(NamedTuple):
+    """A Python file the Rust engine reads (docs/reports/PHASE4_PYTHON.md,
+    section 3): its path from the root and the module name the run gave
+    it."""
+
+    path: str
+    module_qn: str
+
+
+class PythonDefinitionFile(NamedTuple):
+    """What the Rust engine reads of a Python file: its path from the root,
+    the md5 of the bytes it read, as lowercase hex, and its node rows in
+    pass 2's order, the Module's first, each as `GoDefinitionRow` holds a Go
+    node's."""
+
+    path: str
+    digest: str
+    rows: Sequence[GoDefinitionRow]
+
+
 class JsTsExtras(NamedTuple):
     """The tables pass 2's module extras fill for one JS/TS file: the
     definition a direct `module.exports = function ...` exports, the label

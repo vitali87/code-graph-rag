@@ -509,6 +509,8 @@ EG_RUST_GO_RECORDS = "go_records"
 # The JS/TS engine's read and extraction (js_ts_engine.py), which an
 # extension from before phase 4's step 4a lacks.
 EG_RUST_JS_TS_READ = "js_ts_read"
+# The Python engine's, which an extension from before Python's lacks.
+EG_RUST_PYTHON_READ = "python_read"
 # The fold of what it reads into the project index, in walk order.
 EG_RUST_JS_TS_INDEX = "js_ts_index"
 # The same files read before pass 2, held for the fold, which an extension
