@@ -217,6 +217,7 @@ from .parsers.notebook import (
     NotebookSkipped,
     NotebookSource,
     is_notebook_path,
+    notebook_source_text,
     read_notebook,
 )
 from .parsers.parameter_nodes import PendingParameterType
@@ -9382,12 +9383,18 @@ class GraphUpdater:
         if path is None:
             return False
         try:
-            text = _read_bytes(path).decode(cs.ENCODING_UTF8, errors="replace")
+            data = _read_bytes(path)
         except OSError:
             # Re-parsed, or marked for the next sync when it still cannot be
             # read then.
             return True
-        return imports_any_of(text, names)
+        # A notebook's JSON may hold a whole cell on one line.
+        text = (
+            notebook_source_text(data)
+            if is_notebook_path(path)
+            else data.decode(cs.ENCODING_UTF8, errors="replace")
+        )
+        return text is not None and imports_any_of(text, names)
 
     def _may_move_python_layout(self, came_or_went: Iterable[str]) -> bool:
         """Whether files that came or went can move a Python import: Python
