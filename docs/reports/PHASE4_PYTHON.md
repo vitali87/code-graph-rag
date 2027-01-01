@@ -1543,10 +1543,10 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      count for `definition`, `simple_name`, `module`, `imports`, `inherits`
      and the `py_*` sections falls to zero.
 
-     It lands in slices. The first is the read, the Module, the functions
-     and the classes with their methods, each with its properties and its
-     name: `test_python_engine_definition_props.py` finds no difference, and
-     neither does a comparison on 900 files of the standard library and
+     It lands in slices. The first (#4443) is the read, the Module, the
+     functions and the classes with their methods, each with its properties
+     and its name: `test_python_engine_definition_props.py` finds no
+     difference, and neither does a comparison on 900 files of the standard library and
      installed packages, on 900 of them damaged at random and on 2,000
      generated ones. Still Python's: imports, bases, `overrides_external`,
      the notebook reader, the fold and `index.txt`, and
