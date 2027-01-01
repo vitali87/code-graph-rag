@@ -242,6 +242,8 @@ LIST_USES = (
     "call({n}={m})\n",
     "{n}()\n",
 )
+_IN_FUNCTION = "def f():\n"
+_IN_CLASS = "class C:\n"
 LIST_HOLDERS = (
     "if x:\n",
     "if False:\n",
@@ -252,16 +254,16 @@ LIST_HOLDERS = (
     "for {n} in x:\n",
     "for {n}[0] in x:\n",
     "with f({n}) as {m}:\n",
-    "def f():\n",
-    "def f():\n",
+    _IN_FUNCTION,
+    _IN_FUNCTION,
     "def f({n}):\n",
     "def f(x={n}.append('d')):\n",
     "def f(x=(({n}.extend(['d'])))):\n",
     "@{n}.append\ndef f(x={n}.append('d')):\n",
     "def {n}():\n",
     "async def g(x=lambda y={n}: y):\n",
-    "class C:\n",
-    "class C:\n",
+    _IN_CLASS,
+    _IN_CLASS,
     "class C({n}):\n",
     "class {n}:\n",
     "class C:\n    {n} = {v}\n    def m(self):\n    ",
@@ -315,8 +317,8 @@ GUARDS = (
     "try:\n",
     "try:\n    pass\nexcept E:\n",
     "for x in y:\n",
-    "def f():\n",
-    "class C:\n",
+    _IN_FUNCTION,
+    _IN_CLASS,
     "with a as b:\n",
 )
 
