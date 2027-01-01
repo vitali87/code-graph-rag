@@ -32,6 +32,7 @@
 //! that nothing a user runs reaches until Go joins the Rust engine's
 //! languages.
 
+pub mod base_search;
 pub mod callable_flow;
 pub mod cut_names;
 pub mod discover;

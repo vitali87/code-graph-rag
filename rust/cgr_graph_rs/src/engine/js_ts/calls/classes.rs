@@ -105,10 +105,7 @@ impl<'a> View<'a> {
     {
         let registry = &self.index.registry;
         let own = registry.label(natural).map(|_| natural);
-        let mut found: Vec<&str> = own
-            .into_iter()
-            .chain(registry.js_ts_variants(natural))
-            .collect();
+        let mut found: Vec<&str> = own.into_iter().chain(registry.variants(natural)).collect();
         if found.is_empty() {
             found.push(natural);
         }

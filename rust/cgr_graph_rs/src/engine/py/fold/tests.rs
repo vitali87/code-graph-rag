@@ -49,7 +49,12 @@ pub fn python<'f>(path: &'f str, text: &'f str) -> File<'f> {
 }
 
 /// The fold of `files`, in their order, around the names `held`.
-fn folded_by(name: &str, files: &[File<'_>], held: Vec<Held>, engine: &Engine) -> PythonIndex {
+fn folded_by(
+    name: &str,
+    files: &[File<'_>],
+    held: Vec<(Held, bool)>,
+    engine: &Engine,
+) -> PythonIndex {
     let scratch = Scratch::new(&format!("py-fold-{name}"));
     for (path, _, text) in files {
         let path = scratch.0.join(path);
@@ -89,7 +94,7 @@ fn folded_by(name: &str, files: &[File<'_>], held: Vec<Held>, engine: &Engine) -
         .unwrap()
 }
 
-pub fn folded(name: &str, files: &[File<'_>], held: Vec<Held>) -> PythonIndex {
+pub fn folded(name: &str, files: &[File<'_>], held: Vec<(Held, bool)>) -> PythonIndex {
     folded_by(name, files, held, &Engine::new(1).unwrap())
 }
 
@@ -161,7 +166,9 @@ fn a_held_name_sends_a_definition_to_its_line() {
             "a.py",
             "class C:\n def m(self): pass\n def n(self): pass\n",
         )],
-        vec![held("p.a.C"), held("p.a.C@1.n"), held("p.a.other")],
+        ["p.a.C", "p.a.C@1.n", "p.a.other"]
+            .map(|name| (held(name), false))
+            .into(),
     );
 
     assert_eq!(

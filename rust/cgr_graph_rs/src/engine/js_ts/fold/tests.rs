@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{fold, CompilerBases, Filled, Folded, Inputs, Read};
+use crate::engine::base_search::{Other, Others};
 use crate::engine::ignore::IgnoreRules;
-use crate::engine::js_ts::bases::{Other, Others};
 use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::imports::{Request, Target};
 use crate::engine::js_ts::resolve::{Answered, FoldTargets, Resolver};

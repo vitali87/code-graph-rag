@@ -291,6 +291,8 @@ type RawGoDefinition = tuple[str, str, str, str, int, int, str | None]
 # A name another language holds, as `go_index` takes it: `HeldName`'s fields
 # in order, `(qn, natural, line, column, origin)`.
 type RawHeldName = tuple[str, str, int, int, str | None]
+# The same, and whether the definition is a type.
+type RawPythonHeldName = tuple[str, str, int, int, str | None, bool]
 type RawGoMethod = tuple[str, list[str], list[str], str, str]
 type RawGoIndex = tuple[
     list[tuple[str, str]],
@@ -483,14 +485,21 @@ type RawPythonFile = tuple[
     RawPythonBindings,
     RawPythonRuntime | None,
 ]
+# A class's base: the class, the base's place among its bases, the name pass 2
+# gives it, what stage 6 names it and whether that is outside the project, None
+# for a base with no edge, and where it is written.
+type RawPythonBase = tuple[
+    str, int, str, tuple[str, bool] | None, tuple[int, int, int, int]
+]
 # A run's Python files as the engine folds them: each module and its file, the
 # files, each definition `(qualified name, natural name, label, name, line,
-# column)` in the order registered, the files it could not read, and what says
-# where a name leads.
+# column)` in the order registered, the classes' bases in that order, the files
+# it could not read, and what says where a name leads.
 type RawPythonIndex = tuple[
     list[tuple[str, str]],
     list[RawPythonFile],
     list[tuple[str, str, str, str, int, int]],
+    list[RawPythonBase],
     list[str],
     PythonLinkedHandle,
 ]
@@ -1008,7 +1017,7 @@ class Engine(Protocol):
         dot_suffix: bool,
         exclude: Iterable[str] | None,
         unignore: Iterable[str] | None,
-        held: Sequence[RawHeldName],
+        held: Sequence[RawPythonHeldName],
         rules: TreeRules,
         decode: Callable[[str, bytes], bytes],
         layout: RawPythonLayout,

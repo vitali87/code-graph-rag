@@ -27,6 +27,7 @@ use std::ops::Range;
 use tree_sitter::Node;
 
 use super::aliases::{self, ClassBody};
+use super::bases::{self, Written};
 use super::exports::{Exports, Place};
 use super::literal::Names;
 use super::props::{self, Reader, Subject};
@@ -276,6 +277,8 @@ pub struct Registration {
     /// Its line from 1 and its column.
     pub start: (usize, usize),
     pub properties: Properties,
+    /// A class's bases as it writes them.
+    pub bases: Vec<Written>,
 }
 
 /// A file's rows before its definitions are named.
@@ -328,6 +331,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
             below: definitions.natural_name(function),
             start: function.start(),
             properties: props::callable(subject_of(function, &name), &reader),
+            bases: Vec::new(),
             name,
         });
     }
@@ -346,6 +350,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
             name: name.to_owned(),
             start: class.start(),
             properties: props::class(subject_of(class, name), &binds, &reader),
+            bases: bases::written(class.node, source),
         });
         let within = body.map_or(0..0, |body| body.byte_range());
         for method in members.remove(&place).unwrap_or_default() {
@@ -364,6 +369,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
                 name: name.clone(),
                 start: method.start(),
                 properties: props::method(subject_of(method, name), &binds, &reader),
+                bases: Vec::new(),
             });
         }
     }

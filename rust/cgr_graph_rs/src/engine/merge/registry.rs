@@ -110,9 +110,9 @@ pub struct Registry {
     variant_columns: HashMap<String, usize>,
     /// Each variant a file claimed -> that file.
     variant_origins: HashMap<String, String>,
-    /// The `@line` names JS/TS's definitions took of each natural name
-    /// (`register_js_ts`), each with the position it marks.
-    js_ts_variants: HashMap<String, Vec<(usize, usize, String)>>,
+    /// The `@line` names registered of each natural name, each with the
+    /// position it marks (`_variant_position`).
+    variants: HashMap<String, Vec<(usize, usize, String)>>,
     /// The plain names the file being registered keeps for a definition
     /// (`reserve`), each with the line and column that one starts at.
     reserved: HashMap<String, (usize, usize)>,
@@ -138,6 +138,7 @@ impl Registry {
         origin: Option<&str>,
     ) -> String {
         let qualified_name = self.unique(&natural, line, column, origin);
+        self.keep_variant(&qualified_name, &natural, (line, column));
         self.labels.insert(qualified_name.clone(), label);
         let last = last_part(&qualified_name).to_owned();
         for key in [last, name.clone()] {
@@ -203,16 +204,7 @@ impl Registry {
         } else {
             self.unique(&natural, line, column, None)
         };
-        if qualified_name != natural {
-            // Where the name says it stands: the first to take a line's
-            // plain `@line` comes before that line's `@line_column` ones.
-            let plain = qualified_name.ends_with(&format!("{LINE_MARKER}{line}"));
-            let at = if plain { 0 } else { column };
-            self.js_ts_variants
-                .entry(natural.clone())
-                .or_default()
-                .push((line, at, qualified_name.clone()));
-        }
+        self.keep_variant(&qualified_name, &natural, (line, column));
         let kept_by_value = self
             .entry(&qualified_name)
             .is_some_and(|held| held != label && self.twins.get(&qualified_name) == Some(&label));
@@ -293,15 +285,27 @@ impl Registry {
         self.held.contains_key(qualified_name)
     }
 
-    /// The names JS/TS's definitions took beside the holder of `natural`,
-    /// in the order Python takes them (`_variant_position`).
-    pub fn js_ts_variants(&self, natural: &str) -> Vec<&str> {
-        let mut found: Vec<_> = self
-            .js_ts_variants
-            .get(natural)
-            .into_iter()
-            .flatten()
-            .collect();
+    /// Keep the name a definition took where it is not the one it asked for.
+    fn keep_variant(&mut self, qualified_name: &str, natural: &str, at: (usize, usize)) {
+        if qualified_name == natural {
+            return;
+        }
+        // Where the name says it stands: the first to take a line's plain
+        // `@line` comes before that line's `@line_column` ones.
+        let (line, column) = at;
+        let plain = qualified_name.ends_with(&format!("{LINE_MARKER}{line}"));
+        let column = if plain { 0 } else { column };
+        self.variants.entry(natural.to_owned()).or_default().push((
+            line,
+            column,
+            qualified_name.to_owned(),
+        ));
+    }
+
+    /// The names registered beside the holder of `natural`, in the order
+    /// Python takes them (`_variant_position`).
+    pub fn variants(&self, natural: &str) -> Vec<&str> {
+        let mut found: Vec<_> = self.variants.get(natural).into_iter().flatten().collect();
         found.sort();
         found.iter().map(|(_, _, name)| name.as_str()).collect()
     }

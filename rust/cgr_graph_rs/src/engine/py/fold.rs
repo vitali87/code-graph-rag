@@ -19,12 +19,17 @@
 //!   pointed at a module Python can load (`point_imports`), as stage 6 does
 //!   first, and a name is followed through the modules that re-export it
 //!   (`reexports`).
+//! - **The classes' bases** are named as the files register, and again, as
+//!   stage 6 does, once every definition is there (`bases`).
 
 use std::collections::{HashMap, HashSet};
 
+use super::bases::{Deferred, InFile, Parent, Stage};
 use super::extract::{Extracted, Registration};
+use super::reexports::Tables;
 use super::runtime::{RuntimeExports, Value};
 use super::{Claim, Interpreter, PythonFile, WalkRules, PYTHON_LANGUAGE};
+use crate::engine::base_search::Others;
 use crate::engine::go::interfaces::Ordered;
 use crate::engine::go::props::{NodeRow, MODULE};
 use crate::engine::merge::{FileSummary, Held, NamingInputs, ProjectIndex, Registry};
@@ -50,8 +55,9 @@ pub struct Unnamed {
 
 impl Unnamed {
     /// The file with its rows, its Module's first, under the names `registry`
-    /// gives its definitions.
-    pub fn named(self, registry: &mut Registry) -> PythonFile {
+    /// gives its definitions, and its classes' bases by what is registered so
+    /// far; `is_module` as `InFile::new` takes it.
+    pub fn named(self, registry: &mut Registry, is_module: bool) -> (PythonFile, Vec<Deferred>) {
         let Unnamed {
             mut file,
             extracted,
@@ -65,6 +71,8 @@ impl Unnamed {
                 .collect(),
         );
         let mut rows = vec![NodeRow::new(MODULE, module_qn, extracted.module)];
+        let in_file = InFile::new(module_qn, &file.bindings.mapping, is_module);
+        let mut bases = Vec::new();
         for registration in extracted.registrations {
             let Registration {
                 label,
@@ -73,16 +81,18 @@ impl Unnamed {
                 name,
                 start,
                 properties,
+                bases: written,
             } = registration;
             // The Module's row stands before the first registration's.
             let owner = class.map_or(module_qn, |class| &rows[class + 1].qualified_name);
             let natural = under(owner, &below);
             let qualified_name = registry.register(natural, name, label, start, None);
             rows.push(NodeRow::new(label.name(), &qualified_name, properties));
+            bases.extend(in_file.named(registry, &qualified_name, written));
         }
         registry.reserve(HashMap::new());
         file.rows = rows;
-        file
+        (file, bases)
     }
 }
 
@@ -149,27 +159,38 @@ fn point_runtime(runtime: &mut RuntimeExports, own: &OwnLanguage<'_>) {
     }
 }
 
+/// A class's base: as pass 2 names it, and what stage 6 names it, None where
+/// it writes no edge and the first name stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Base {
+    pub deferred: Deferred,
+    pub parent: Option<Parent>,
+}
+
 /// What the fold makes of a run's Python files: the project's index, whose
 /// modules are those of every claim and whose registry holds Python's
 /// definitions; each file it read, in walk order, what it imports pointed at
-/// the modules Python loads; and the files it could not read, by their path
-/// from the root.
+/// the modules Python loads; what their names are followed by; the bases of
+/// their classes, in the order the classes register; and the files it could
+/// not read, by their path from the root.
 pub struct PythonIndex {
     pub index: ProjectIndex,
     pub files: Vec<PythonFile>,
+    pub tables: Tables,
+    pub bases: Vec<Base>,
     pub unreadable: Vec<String>,
 }
 
 impl Engine {
     /// The Python files among `claims`, `(place in the walk, path from the
     /// root, language)` of every file of the run that names a module, read on
-    /// the pool and folded around the names `held`. A notebook among
-    /// them is one the run read as Python. An error where Python raises on a pattern pathspec refuses.
+    /// the pool and folded around the names `held`, each with whether it is a
+    /// type. An error where Python raises on a pattern pathspec refuses.
     pub fn python_index(
         &self,
         claims: &[(usize, String, String)],
         naming: &NamingInputs<'_>,
-        held: Vec<Held>,
+        held: Vec<(Held, bool)>,
         project: &Project<'_>,
         rules: &WalkRules<'_>,
         interpreter: &dyn Interpreter,
@@ -241,20 +262,50 @@ impl Engine {
                 break index;
             }
         };
-        held.into_iter().for_each(|held| index.registry.hold(held));
+        let mut foreign_types = HashSet::new();
+        for (held, is_type) in held {
+            if is_type {
+                foreign_types.insert(held.qualified_name.clone());
+            }
+            index.registry.hold(held);
+        }
+        let is_module = |path: &str| naming.language_of(path) == Some(PYTHON_LANGUAGE);
         let mut files = Vec::with_capacity(read.len());
+        // Each base and its class's file, by its place among `files`.
+        let mut deferred: Vec<(usize, Deferred)> = Vec::new();
         let mut unreadable = Vec::new();
         for (_, path) in family {
             if let Some(file) = read.remove(path) {
-                files.push(file.named(&mut index.registry));
+                let (file, bases) = file.named(&mut index.registry, is_module(path));
+                deferred.extend(bases.into_iter().map(|base| (files.len(), base)));
+                files.push(file);
             } else if failed.contains(path) {
                 unreadable.push(path.to_owned());
             }
         }
         point_imports(&mut files, &index, naming);
+        let tables = Tables::new(&files, is_module);
+        let others = Others::default();
+        let stage = Stage::new(
+            &index.registry,
+            &others,
+            &tables,
+            &foreign_types,
+            naming.project_name,
+        );
+        let parents = self.map_ordered(&deferred, |(file, base)| {
+            stage.resolve(&files[*file].module_qn, base)
+        });
+        let bases = deferred
+            .into_iter()
+            .zip(parents)
+            .map(|((_, deferred), parent)| Base { deferred, parent })
+            .collect();
         Ok(PythonIndex {
             index,
             files,
+            tables,
+            bases,
             unreadable,
         })
     }

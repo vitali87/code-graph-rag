@@ -551,7 +551,13 @@ class ClassIngestMixin:
         kinds = bt.base_target_kinds(cs.SupportedLanguage.PYTHON)
         if scope_qn is not None:
             nested = f"{scope_qn}{cs.SEPARATOR_DOT}{name}"
-            if self.function_registry.get(nested) in kinds:
+            # A folder beside the module can hold another language's class of
+            # that name (`mod/Outer.js` beside `mod.py`).
+            if self.function_registry.get(
+                nested
+            ) in kinds and self.function_registry.is_nameable_in(
+                nested, cs.SupportedLanguage.PYTHON
+            ):
                 return nested
         import_map = self.import_processor.import_mapping.get(module_qn)
         if import_map and name in import_map:

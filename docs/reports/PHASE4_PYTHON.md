@@ -1624,7 +1624,22 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      was read differently. The `python_notebook` fuzz target holds each line
      of code to the line it is written on.
 
-     Still Python's: where the source roots are, bases, `overrides_external`,
+     The eighth (#NNNN) is the classes' bases (`py::bases`), named twice as
+     Python names them: by what is registered so far, as pass 2 does
+     (`_resolve_python_base_head`), and again once every file is read, as stage
+     6 does (`resolve_deferred_inherits`), which gives the INHERITS edges. The
+     search of the registry is one for JS/TS and Python
+     (`engine::base_search`). `test_python_engine_bases.py` holds both names,
+     the order, the edges and their sites to Python's on generated packages
+     with star imports, source folders, notebooks and other languages' files.
+     24,000 bases of django, pandas, Superset, the standard library and this
+     repository, the files of django and Superset damaged at random too, and
+     112,000 generated ones had no difference. Only a full index is compared by
+     the first name: a sync's pass 2 parses the changed files alone and finds
+     more registered while it does, and which name a base keeps without an edge
+     can differ then.
+
+     Still Python's: where the source roots are, `overrides_external`,
      `index.txt`, and `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the
      rows of step 4b must follow.
    - 4b, the definition rows written at stage 6 from the engine's

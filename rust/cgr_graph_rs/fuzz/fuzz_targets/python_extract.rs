@@ -16,20 +16,22 @@
 //! ask for each other's names: each file the walk names must keep its
 //! definitions, and the first its own names. Last, each name a module imports
 //! is followed through the others to where it leads, which one that is defined
-//! never leaves by the imports alone. The input is up to 4,096 bytes of
+//! never leaves by the imports alone, and each base of a class is another
+//! class of the project or outside it. The input is up to 4,096 bytes of
 //! source, raw or a run of the fragments Python's definitions are made of.
 #![no_main]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use cgr_graph_rs::engine::ignore::IgnoreRules;
 use cgr_graph_rs::engine::js_ts::resolve::files::Files;
-use cgr_graph_rs::engine::merge::{NamingInputs, NamingRules};
+use cgr_graph_rs::engine::merge::{Label, NamingInputs, NamingRules};
+use cgr_graph_rs::engine::py::bases::Deferred;
 use cgr_graph_rs::engine::py::fold::PythonIndex;
 use cgr_graph_rs::engine::py::literal::Names;
-use cgr_graph_rs::engine::py::reexports::{Rules as Follow, Tables};
+use cgr_graph_rs::engine::py::reexports::Rules as Follow;
 use cgr_graph_rs::engine::py::resolve::{Layout, Project};
 use cgr_graph_rs::engine::py::{Claim, Interpreter, PythonFile, WalkRules};
 use cgr_graph_rs::engine::Engine;
@@ -108,6 +110,7 @@ const FRAGMENTS: &[&str] = &[
     "from typing import overload\n",
     "from typing import *\n",
     "import typing\n",
+    "class C(f.C, _g[int], metaclass=f): pass\n",
     "import a.b as c\n",
     "from . import f\n",
     "from ..a import (b, c as d)\n",
@@ -290,7 +293,7 @@ fn run(
 /// Whether every name the fold's modules import, and that name under the
 /// module, leads somewhere, a definition to itself by the imports.
 fn leads_somewhere(fold: &PythonIndex) -> bool {
-    let tables = Tables::new(&fold.files);
+    let tables = &fold.tables;
     let registry = &fold.index.registry;
     fold.files.iter().all(|file| {
         file.bindings.mapping.iter().all(|(key, target)| {
@@ -303,6 +306,22 @@ fn leads_somewhere(fold: &PythonIndex) -> bool {
                 stays && lead.is_empty() == name.is_empty() && ran.is_empty() == name.is_empty()
             })
         })
+    })
+}
+
+/// Whether each class's bases are counted from 0, and each one the project
+/// has is another class of it.
+fn bases_are_classes(fold: &PythonIndex) -> bool {
+    let is_class = |name: &str| fold.index.registry.label(name) == Some(Label::Class);
+    let mut counted: HashMap<&str, usize> = HashMap::new();
+    fold.bases.iter().all(|base| {
+        let Deferred { child, index, .. } = &base.deferred;
+        let place = counted.entry(child).or_default();
+        let in_order = *index == *place;
+        *place += 1;
+        let parent = base.parent.as_ref().filter(|parent| !parent.external);
+        let named = parent.is_none_or(|parent| parent.name != *child && is_class(&parent.name));
+        in_order && is_class(child) && named
     })
 }
 
@@ -362,6 +381,10 @@ fuzz_target!(|data: &[u8]| {
     require!(
         one.iter().flatten().all(well_named),
         "a file without its Module, or two definitions under one name"
+    );
+    require!(
+        index.bases == pooled_index.bases && bases_are_classes(&index),
+        "a base is no class of the project, or another one on four threads"
     );
     require!(
         leads_somewhere(&index),

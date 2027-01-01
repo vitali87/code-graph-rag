@@ -1286,16 +1286,32 @@ class PythonDefinitionFile(NamedTuple):
     runtime: PythonRuntimeExports | None
 
 
+class PythonBase(NamedTuple):
+    """A base of a Python class: the class, the base's place among its bases,
+    the name pass 2 gives it, what stage 6 names it, None for a base with no
+    edge, which keeps the first name, whether that is outside the project, and
+    the site its INHERITS edge says."""
+
+    child: str
+    base_index: int
+    deferred: str
+    parent: str | None
+    external: bool
+    site: PropertyDict
+
+
 class PythonIndexParts(NamedTuple):
     """The Rust engine's fold of a run's Python files: every module of the run
     and its file's path from the root, each Python file it read and each
-    definition they register, both in pass 2's order, the paths of the files
-    it could not read, and what says where a name leads. What the files import
-    is pointed at the modules Python loads, as stage 6 points it."""
+    definition they register, both in pass 2's order, the classes' bases, the
+    paths of the files it could not read, and what says where a name leads.
+    What the files import is pointed at the modules Python loads, as stage 6
+    points it."""
 
     modules: dict[str, str]
     files: list[PythonDefinitionFile]
     definitions: list[EngineDefinition]
+    bases: list[PythonBase]
     unreadable: tuple[str, ...]
     linked: PythonLinkedHandle
 

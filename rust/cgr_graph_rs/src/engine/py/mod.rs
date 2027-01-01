@@ -15,21 +15,22 @@
 //! files are folded into one index (`fold`), which names their modules and
 //! registers their definitions as pass 2 does, and points their imports at
 //! the modules Python loads, from where a name is followed through those that
-//! re-export it (`reexports`). Beside the rows stand the names the module's
-//! `__all__` lists (`dunder_all`) and its import statements as written, each
-//! with whether it runs when the module is imported (`imports`, by the
-//! `TYPE_CHECKING` tests `guards` reads), and what those bind: each name's
-//! target, as the written name and the project's folders say it (`resolve`),
-//! and the IMPORTS edges (`bindings`). Last, what the module's names hold once
-//! it has run (`runtime`).
+//! re-export it (`reexports`) and the classes' bases are named (`bases`).
+//! Beside the rows stand the names the module's `__all__` lists (`dunder_all`)
+//! and its import statements as written, each with whether it runs when the
+//! module is imported (`imports`, by the `TYPE_CHECKING` tests `guards`
+//! reads), and what those bind: each name's target, as the written name and
+//! the project's folders say it (`resolve`), and the IMPORTS edges
+//! (`bindings`). Last, what the module's names hold once it has run
+//! (`runtime`).
 //!
 //! Nothing is written from it yet: a run under the preview reads and folds
 //! its files beside pass 2 (`codebase_rag/python_engine.py`), and
 //! `codebase_rag/tests/test_python_engine_definition_props.py` holds each file
 //! to what Python's pass 2 wrote, `test_python_engine_fold.py` the names to
 //! its registry, `test_python_engine_reexports.py` where each name leads to
-//! what Python's passes follow it to. The classes' bases and the rows are the
-//! next slices'.
+//! what Python's passes follow it to, and `test_python_engine_bases.py` the
+//! classes' bases to what stage 6 names them. The rows are the next slices'.
 //!
 //! A notebook is read as the module its code cells make (`notebook`).
 //!
@@ -39,6 +40,7 @@
 //! whether a character that is not ASCII is one of a word.
 
 pub mod aliases;
+pub mod bases;
 pub mod bindings;
 pub mod dunder_all;
 pub mod exports;
@@ -173,7 +175,7 @@ impl Engine {
     ) -> Vec<Option<PythonFile>> {
         self.python_unnamed(project, claims, rules, interpreter)
             .into_iter()
-            .map(|file| file.map(|file| file.named(&mut Registry::default())))
+            .map(|file| file.map(|file| file.named(&mut Registry::default(), false).0))
             .collect()
     }
 

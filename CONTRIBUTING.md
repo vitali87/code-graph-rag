@@ -340,7 +340,7 @@ drives and checks:
 | `jsonc` | the JSONC reader of a tsconfig (`engine::js_ts::resolve::jsonc`) on any bytes: no panic, and JSON stripped to itself and read as the same document |
 | `python_source_decode` | the reading of a Python source that declares its encoding (`engine::read`) on any bytes: no panic, the declaration Python finds, and a decoded text with one character for each byte |
 | `python_notebook` | the reader of a Jupyter notebook (`engine::py::notebook`) on any bytes: no panic, and each line of a notebook's code on the line it is written on |
-| `python_extract` | the Python engine's read and extraction (`engine::py`) on any bytes as a `.py` file: no panic, a Module first, each definition under a name of its own, and the same summaries on one thread and on four, each file read by itself and all folded into one index, and each imported name followed to where it leads |
+| `python_extract` | the Python engine's read and extraction (`engine::py`) on any bytes as a `.py` file: no panic, a Module first, each definition under a name of its own, and the same summaries on one thread and on four, each file read by itself and all folded into one index, each imported name followed to where it leads, and each base of a class another class or outside the project |
 
 To run one locally, with a nightly toolchain and `cargo install cargo-fuzz`:
 

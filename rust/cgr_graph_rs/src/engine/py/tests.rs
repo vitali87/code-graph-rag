@@ -67,7 +67,8 @@ fn read(source: &str) -> Vec<NodeRow> {
         runtime: None,
     };
     Unnamed { file, extracted }
-        .named(&mut Registry::default())
+        .named(&mut Registry::default(), true)
+        .0
         .rows
 }
 
