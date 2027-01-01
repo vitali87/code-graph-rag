@@ -173,16 +173,22 @@ def test_sync_aborts_before_delete_when_flow_peer_is_unreadable(
     before = sync._snapshot(store)
     sync._edit_after_cache(root, {"pkg/defaults.py": files["pkg/defaults.py"] + _ADDED})
 
-    blocked = (root / "pkg/store.py").resolve()
-    real_read_bytes = Path.read_bytes
+    from codebase_rag import graph_updater as gu
 
-    def fail_peer(self: Path) -> bytes:
-        if self.resolve() == blocked:
+    blocked = (root / "pkg/store.py").resolve()
+    real_read_bytes = gu.read_checkout_bytes
+
+    def fail_peer(
+        read_root: Path, path: Path | str, *args: object, **kwargs: object
+    ) -> bytes:
+        candidate = Path(path)
+        full = candidate if candidate.is_absolute() else read_root / candidate
+        if full.resolve() == blocked:
             raise OSError("transient read failure")
-        return real_read_bytes(self)
+        return real_read_bytes(read_root, path, *args, **kwargs)  # type: ignore[arg-type]
 
     with monkeypatch.context() as ctx:
-        ctx.setattr(Path, "read_bytes", fail_peer)
+        ctx.setattr(gu, "read_checkout_bytes", fail_peer)
         updater = sync._updater(store, root, capture)
         with pytest.raises(OSError, match="flow peer"):
             updater.run()

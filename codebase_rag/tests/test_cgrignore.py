@@ -122,21 +122,17 @@ def test_cgrignore_errors_symlinks_size_and_fifo_safety(
     perm_repo = tmp_path / "perm_repo"
     perm_repo.mkdir()
     (perm_repo / CGRIGNORE_FILENAME).write_text(encoding="utf-8", data="vendor")
-    original_open = os.open
+    original_read = cgr_config.read_checkout_bytes
 
-    def mock_open(
-        path: str | bytes | os.PathLike[str],
-        flags: int,
-        mode: int = 0o777,
-        *,
-        dir_fd: int | None = None,
-    ) -> int:
+    def mock_read(
+        read_root: Path, path: Path | str, *args: object, **kwargs: object
+    ) -> bytes:
         if Path(os.fsdecode(path)).name == CGRIGNORE_FILENAME:
             raise PermissionError("Cannot read")
-        return original_open(path, flags, mode, dir_fd=dir_fd)
+        return original_read(read_root, path, *args, **kwargs)  # type: ignore[arg-type]
 
     with monkeypatch.context() as mp:
-        mp.setattr(os, "open", mock_open)
+        mp.setattr(cgr_config, "read_checkout_bytes", mock_read)
         assert load_cgrignore_patterns(perm_repo) == EMPTY_CGRIGNORE
 
     size_repo = tmp_path / "size_repo"

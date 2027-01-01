@@ -666,7 +666,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## libc 0.2.191
+## libc 0.2.192
 
 Licence: MIT OR Apache-2.0 (used under MIT)
 
@@ -698,7 +698,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## libsqlite3-sys 0.40.0
+## libsqlite3-sys 0.41.0
 
 Licence: MIT (used under MIT)
 
@@ -1118,7 +1118,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## rusqlite 0.43.0
+## rusqlite 0.44.0
 
 Licence: MIT (used under MIT)
 
@@ -1211,7 +1211,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## sqlite-wasm-rs 0.6.3
+## sqlite-wasm-rs 0.7.1
 
 Licence: MIT (used under MIT)
 

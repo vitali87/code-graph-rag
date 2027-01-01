@@ -4472,7 +4472,10 @@ class CallResolver:
         ):
             return None
         engine = self.type_inference.java_type_inference
-        qn = engine.same_package_type_qn(call.call_name, call.module_qn)
+        # Same-package types take precedence over on-demand imports (JLS 6.5.5.1).
+        qn = engine.same_package_type_qn(
+            call.call_name, call.module_qn
+        ) or engine.wildcard_import_type_qn(call.call_name, call.module_qn)
         if qn is None or self.function_registry.get(qn) != NodeType.CLASS:
             return None
         return NodeType.CLASS.value, qn
@@ -13021,14 +13024,11 @@ class CallResolver:
         call_node: Node,
         module_qn: str,
         local_var_types: dict[str, str] | None,
-        caller_qn: str | None = None,
     ) -> tuple[str, str] | None:
         java_engine = self.type_inference.java_type_inference
 
         result = self._redirect_protocol_method(
-            java_engine.resolve_java_method_call(
-                call_node, local_var_types, module_qn, caller_qn
-            )
+            java_engine.resolve_java_method_call(call_node, local_var_types, module_qn)
         )
 
         if result:

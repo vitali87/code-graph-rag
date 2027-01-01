@@ -31,10 +31,12 @@ from .utils import (
     AssignmentScope,
     annotation_text,
     assignment_scope,
+    pair_unpacking_targets,
     python_literal_type,
     reduce_optional_annotation,
     resolve_class_name,
     resolve_dotted_class,
+    sequence_items,
 )
 
 # Deepest operand chain `_value_leaves` will walk. Each term of `a or b or c`
@@ -136,10 +138,13 @@ class _TypeOrigin(Enum):
     EXTERNAL = auto()
 
 
-def _member_type_origin(assignment: ASTNode, type_name: str) -> _TypeOrigin:
+def _member_type_origin(
+    assignment: ASTNode, type_name: str, value: ASTNode | None = None
+) -> _TypeOrigin:
     if assignment.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
         return _TypeOrigin.ENCLOSING
-    value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+    if value is None:
+        value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
     if value is not None and value.type == cs.TS_PY_IDENTIFIER:
         return _TypeOrigin.ENCLOSING
     while value is not None and value.type == cs.TS_PY_LIST_COMPREHENSION:
@@ -151,12 +156,18 @@ def _member_type_origin(assignment: ASTNode, type_name: str) -> _TypeOrigin:
     return _TypeOrigin.EXTERNAL
 
 
-def _callee_is_shadowed(assignment: ASTNode, ctx: _MethodWriteContext) -> bool:
+def _callee_is_shadowed(
+    assignment: ASTNode, ctx: _MethodWriteContext, value: ASTNode | None = None
+) -> bool:
     """Whether an unannotated assignment's call expression invokes a callee
-    bound locally in the method or an enclosing def (CodeRabbit Major, #4128)."""
+    bound locally in the method or an enclosing def (CodeRabbit Major, #4128).
+
+    `value` is the assigned value when the assignment's own right-hand side
+    is not it (an unpacking target's element)."""
     if assignment.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
         return False
-    value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+    if value is None:
+        value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
     while value is not None and value.type == cs.TS_PY_LIST_COMPREHENSION:
         value = value.child_by_field_name(cs.TS_FIELD_BODY)
     if value is None or value.type != cs.TS_PY_CALL:
@@ -171,6 +182,63 @@ def _callee_is_shadowed(assignment: ASTNode, ctx: _MethodWriteContext) -> bool:
         receiver = ctx.prefix.rstrip(cs.SEPARATOR_DOT)
         return bool(head) and head != receiver and head in ctx.shadowed
     return False
+
+
+def _written_attribute(target: ASTNode, prefix: str) -> str | None:
+    """The attribute of the receiver a target writes (`self.r`), also when it
+    takes the rest of an unpacking (`*self.rest`)."""
+    if target.type == cs.TS_PY_LIST_SPLAT_PATTERN and target.named_children:
+        target = target.named_children[0]
+    if target.type != cs.TS_PY_ATTRIBUTE:
+        return None
+    name = (safe_decode_text(target) or "").lstrip("* ")
+    return name if name.startswith(prefix) else None
+
+
+def _self_assignment_pairs(
+    assignment: ASTNode, prefix: str
+) -> list[tuple[str, ASTNode | None]]:
+    """(attribute name, value node) for each `self.<name>` target of an
+    assignment: a single attribute, or the attributes an unpacking writes
+    (`self.r, self.w = Reader(), Writer()`, issue #4369). An attribute no one
+    value of an unpacking can be paired with has None, so the caller can record
+    a write of unknown type."""
+    left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+    right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+    if left is None:
+        return []
+    if left.type == cs.TS_PY_ATTRIBUTE:
+        attr_name = _written_attribute(left, prefix)
+        return [(attr_name, right)] if attr_name else []
+    if left.type not in cs.PY_UNPACKING_TARGET_TYPES or right is None:
+        return []
+    targets = sequence_items(left)
+    return [
+        (attr_name, value)
+        for target, value in zip(
+            targets, pair_unpacking_targets(targets, right), strict=True
+        )
+        if (attr_name := _written_attribute(target, prefix))
+    ]
+
+
+def _assigns_by_unpacking(assignment: ASTNode) -> bool:
+    """Whether the assignment's left-hand side is an unpacking target
+    (`a, b = ...`), so a value of None is an unpaired position rather than
+    the right-hand side itself."""
+    left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+    return left is not None and left.type in cs.PY_UNPACKING_TARGET_TYPES
+
+
+def _writes_a_self_attribute(left: ASTNode) -> bool:
+    """Whether an assignment's left-hand side writes an attribute: a single
+    attribute, or an unpacking target holding one (`self.a, self.b = ...`,
+    issue #4369)."""
+    if left.type == cs.TS_PY_ATTRIBUTE:
+        return True
+    return left.type in cs.PY_UNPACKING_TARGET_TYPES and any(
+        _written_attribute(target, "") for target in sequence_items(left)
+    )
 
 
 def _bound_target_names(node: ASTNode | None) -> Iterator[str]:
@@ -664,20 +732,15 @@ def _builtin_annotation(annotation: ASTNode) -> str | None:
 
 def _attributes_bound_to_non_literals(assignments: list[ASTNode]) -> set[str]:
     """The `self.` attributes the assignments give anything but a literal
-    (`self.cache = Bag()`, `self.cache = load()`)."""
+    (`self.cache = Bag()`, `self.cache = load()`, and each position of
+    `self.a, self.b = Bag(), {}`)."""
     names: set[str] = set()
     for assignment in assignments:
-        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
-        value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
-        if (
-            left is not None
-            and left.type == cs.TS_PY_ATTRIBUTE
-            and value is not None
-            and python_literal_type(value) is None
-            and (name := safe_decode_text(left))
-            and name.startswith(cs.PY_SELF_PREFIX)
-        ):
-            names.add(name)
+        for attr_name, value in _self_assignment_pairs(assignment, cs.PY_SELF_PREFIX):
+            if value is None and not _assigns_by_unpacking(assignment):
+                continue  # `self.x: T` declares, and gives no value
+            if value is None or python_literal_type(value) is None:
+                names.add(attr_name)
     return names
 
 
@@ -1080,54 +1143,62 @@ class PythonVariableAnalyzerMixin(_VarBase):
         prefix: str = cs.PY_SELF_PREFIX,
     ) -> None:
         """`rebound`: the `self.` attributes some assignment among those read
-        gives a value other than a literal, which a literal does not type."""
-        left_node = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
-        right_node = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
-        if not (
-            left_node
-            and left_node.type == cs.TS_PY_ATTRIBUTE
-            and (left_text := left_node.text)
-            and (attr_name := left_text.decode(cs.ENCODING_UTF8)).startswith(prefix)
-        ):
-            return
+        gives a value other than a literal, which a literal does not type.
+        A direct target of an unpacking whose position pairs no value (a
+        splat, a count mismatch, a non-literal right-hand side) is not typed
+        from this assignment (issue #4369)."""
         annotation_node = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
-        if annotation_node is not None:
-            if typed := self._annotated_attribute_type(annotation_node, module_qn):
-                local_var_types[attr_name] = typed
-            else:
-                local_var_types.pop(attr_name, None)
-            return
-        if right_node is None:
-            return
+        for attr_name, right_node in _self_assignment_pairs(assignment, prefix):
+            if annotation_node is not None:
+                if typed := self._annotated_attribute_type(annotation_node, module_qn):
+                    local_var_types[attr_name] = typed
+                else:
+                    local_var_types.pop(attr_name, None)
+                continue
+            if right_node is None:
+                continue
+            assigned_type = self._assigned_attribute_type(
+                attr_name, right_node, assignment, local_var_types, module_qn, rebound
+            )
+            if assigned_type:
+                local_var_types[attr_name] = assigned_type
+                logger.debug(
+                    "Inferred instance variable: {attr} -> {type}",
+                    attr=attr_name,
+                    type=assigned_type,
+                )
+
+    def _assigned_attribute_type(
+        self,
+        attr_name: str,
+        value: ASTNode,
+        assignment: ASTNode,
+        local_var_types: dict[str, str],
+        module_qn: str,
+        rebound: set[str] | None,
+    ) -> str | None:
+        """The type `value` gives the attribute `assignment` writes it to,
+        without an annotation; `rebound` as in `_process_self_assignment`."""
         # Read without its body's type map (a whole module's self-assignments,
         # or `__init__`'s for another method), so the assignment goes along:
         # `self.client = pkg.Client()` under a parameter `pkg` is not the
         # imported package's class.
-        assigned_type = self._infer_type_from_expression(
-            right_node, module_qn, assignment
-        )
-        if not assigned_type and right_node.type == cs.TS_PY_IDENTIFIER:
+        assigned_type = self._infer_type_from_expression(value, module_qn, assignment)
+        if not assigned_type and value.type == cs.TS_PY_IDENTIFIER:
             # self.x = param: a bare identifier carries the type of the matching
             # (already-seeded) parameter or local, so flow it onto the attribute.
-            ident = safe_decode_text(right_node)
+            ident = safe_decode_text(value)
             assigned_type = local_var_types.get(ident) if ident else None
         if not assigned_type and (rebound is None or attr_name not in rebound):
             # `self.cache = {}`: the builtin, so `self.cache.get(k)` is
             # `dict.get` (issue #2859). An annotated assignment never gets
-            # here: its annotation decided the type above. As for a local, a
+            # here: its annotation decided the type already. As for a local, a
             # literal types the attribute only when every assignment to it
             # is one: the map is flat, so `self.cache = Bag()`, a call, then
             # `self.cache = {}` must not let the literal decide that call
             # (Greptile, PR #2912).
-            assigned_type = self._literal_type(right_node, module_qn)
-        if not assigned_type:
-            return
-        local_var_types[attr_name] = assigned_type
-        logger.debug(
-            "Inferred instance variable: {attr} -> {type}",
-            attr=attr_name,
-            type=assigned_type,
-        )
+            assigned_type = self._literal_type(value, module_qn)
+        return assigned_type
 
     def _annotated_attribute_type(
         self, annotation_node: ASTNode, module_qn: str
@@ -1246,7 +1317,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         assignment: ASTNode, class_node: ASTNode
     ) -> ASTNode | None:
         left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
-        if left is None or left.type != cs.TS_PY_ATTRIBUTE:
+        if left is None or not _writes_a_self_attribute(left):
             return None
         method = assignment.parent
         while method is not None and method.type not in _ALIAS_BOUNDARIES:
@@ -1335,17 +1406,15 @@ class PythonVariableAnalyzerMixin(_VarBase):
     def _record_method_assignment(
         self, assignment: ASTNode, stmt: ASTNode, ctx: _MethodWriteContext
     ) -> None:
-        resolved = self._assignment_member_type(assignment, ctx)
-        if resolved is None:
-            return
-        member, assigned = resolved
-        # A later top-level write replaces an earlier one only when no earlier
-        # statement after a write could have returned, raised, or yielded
-        # (Greptile P1, #4128).
-        if assignment.parent == stmt and member not in ctx.pinned:
-            ctx.types[member] = {assigned}
-        else:
-            ctx.types.setdefault(member, set()).add(assigned)
+        for resolved in self._assignment_member_types(assignment, ctx):
+            member, assigned = resolved
+            # A later top-level write replaces an earlier one only when no
+            # earlier statement after a write could have returned, raised, or
+            # yielded (Greptile P1, #4128).
+            if assignment.parent == stmt and member not in ctx.pinned:
+                ctx.types[member] = {assigned}
+            else:
+                ctx.types.setdefault(member, set()).add(assigned)
 
     def _normalize_dotted_member_type(
         self,
@@ -1374,6 +1443,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         ctx: _MethodWriteContext,
         assignment: ASTNode,
         local: dict[str, str],
+        value: ASTNode | None = None,
     ) -> str:
         # Resolve equivalent spellings (`Store`, `models.Store`, alias imports)
         # to one canonical class QN so sibling writes agree (Codex P2, #4128).
@@ -1383,7 +1453,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if not type_name or type_name in self.function_registry:
             return type_name
         head = type_name.partition(cs.SEPARATOR_DOT)[0]
-        origin = _member_type_origin(assignment, type_name)
+        origin = _member_type_origin(assignment, type_name, value)
         if origin is _TypeOrigin.METHOD:
             shadowed = ctx.shadowed
             scope: ASTNode | None = assignment
@@ -1411,34 +1481,52 @@ class PythonVariableAnalyzerMixin(_VarBase):
             or type_name
         )
 
-    def _assignment_member_type(
+    def _assignment_member_types(
         self, assignment: ASTNode, ctx: _MethodWriteContext
-    ) -> tuple[str, str] | None:
-        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
-        if left is None or left.type != cs.TS_PY_ATTRIBUTE:
-            return None
-        attr_name = safe_decode_text(left)
-        if not attr_name or not attr_name.startswith(ctx.prefix):
-            return None
-        member = cs.PY_SELF_PREFIX + attr_name[len(ctx.prefix) :]
-        if _callee_is_shadowed(assignment, ctx):
-            return member, _UNKNOWN_MEMBER_TYPE
+    ) -> list[tuple[str, str]]:
+        """(member name, member type) for each direct `<receiver>.<name>`
+        target of one assignment: one for a plain attribute target, and one
+        per attribute an unpacking writes (`self.r, self.w = Reader(),
+        Writer()`, issue #4369).
+
+        A write whose value cannot be paired records `_UNKNOWN_MEMBER_TYPE`
+        so an earlier or sibling method's type does not look certain. An
+        unannotated `self.x = None` placeholder records nothing."""
+        unpacking = _assigns_by_unpacking(assignment)
+        annotation = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
         local = _live_parameters(assignment, ctx)
         self._process_self_assignment(
             assignment, local, ctx.module_qn, ctx.rebound, ctx.prefix
         )
-        if attr_name in local:
-            return member, self._normalize_member_type(
-                local[attr_name], ctx, assignment, local
-            )
-        # Untyped writes (other than unannotated `self.x = None` placeholders)
-        # record an unknown sentinel so an earlier or sibling method's type
-        # cannot look certain (Greptile P1, #4128).
-        right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
-        annotation = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
-        if annotation is None and (right is None or right.type == cs.TS_PY_NONE):
-            return None
-        return member, _UNKNOWN_MEMBER_TYPE
+        resolved: list[tuple[str, str]] = []
+        for attr_name, value in _self_assignment_pairs(assignment, ctx.prefix):
+            member = cs.PY_SELF_PREFIX + attr_name[len(ctx.prefix) :]
+            if value is not None and _callee_is_shadowed(assignment, ctx, value):
+                resolved.append((member, _UNKNOWN_MEMBER_TYPE))
+                continue
+            if attr_name in local:
+                resolved.append(
+                    (
+                        member,
+                        self._normalize_member_type(
+                            local[attr_name], ctx, assignment, local, value
+                        ),
+                    )
+                )
+                continue
+            # Untyped writes (other than unannotated `self.x = None`
+            # placeholders) record an unknown sentinel so an earlier or sibling
+            # method's type cannot look certain (Greptile P1, #4128). A target
+            # of an unpacking whose position pairs no value (a splat, a count
+            # mismatch, a non-literal right-hand side) has no known type and
+            # records the sentinel too (CodeRabbit, PR #4374).
+            if annotation is None and (
+                (value is not None and value.type == cs.TS_PY_NONE)
+                or (value is None and not unpacking)
+            ):
+                continue
+            resolved.append((member, _UNKNOWN_MEMBER_TYPE))
+        return resolved
 
     def _infer_instance_attributes(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str

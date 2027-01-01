@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import re
 from abc import abstractmethod
-from collections import Counter, OrderedDict
+from bisect import bisect_right
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Iterator
+from functools import cached_property
+from operator import itemgetter
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -31,8 +34,10 @@ from .utils import (
     annotation_text,
     call_head,
     literal_element_type,
+    pair_unpacking_targets,
     pattern_names,
     python_literal_type,
+    sequence_items,
     unshadowed_literal_type,
 )
 from .utils import split_top_level as _split_top_level
@@ -48,6 +53,92 @@ _PY_TRAVERSE_QUERY = (
     f"({cs.TS_PY_NAMED_EXPRESSION}) @named_expr "
     f"({cs.TS_PY_CASE_CLAUSE}) @case_clause"
 )
+# How many names a value is followed through (`p = q`, `a, b = p, z`): a
+# generated chain is cut here.
+_MAX_UNPACK_CHAIN = 8
+
+
+def _bindings_by_name(scope: Node) -> dict[str, list[tuple[int, Node]]]:
+    """(end of the identifier, binding node) for each binding of each name the
+    statements directly in `scope` bind, in document order."""
+    bindings: dict[str, list[tuple[int, Node]]] = defaultdict(list)
+    for binder, identifier in _bindings_in(scope):
+        if name := safe_decode_text(identifier):
+            bindings[name].append((identifier.end_byte, binder))
+    for events in bindings.values():
+        events.sort(key=itemgetter(0))
+    return bindings
+
+
+class _UnpackingScope:
+    """What the unpackings of one caller read besides the type map: the names
+    it binds (`bound`), those some binding gives a value other than a literal
+    (`rebound`), and every binding by position. The bindings are read once: a
+    walk of the body for each value is quadratic in a long generated one."""
+
+    def __init__(
+        self,
+        caller: Node,
+        bound: frozenset[str],
+        rebound: set[str],
+        module_qn: str,
+    ) -> None:
+        self.caller = caller
+        self.bound = bound
+        self.rebound = rebound
+        self.module_qn = module_qn
+
+    @cached_property
+    def _bindings(self) -> dict[str, list[tuple[int, Node]]]:
+        return _bindings_by_name(self.caller)
+
+    def binding_read_by(self, name: str, read: Node) -> tuple[Node | None, bool]:
+        """The nearest binding of `name` before `read`, and whether the name is
+        bound again after it. A statement's own targets are bound after its
+        value is read: `r, p = p, Other()` reads the `p` from before."""
+        events = self._bindings.get(name, [])
+        index = bisect_right(events, read.start_byte, key=itemgetter(0))
+        while index and _is_value_of(read, events[index - 1][1]):
+            index -= 1
+        return (events[index - 1][1] if index else None), index < len(events)
+
+    def last_binding(self, name: str) -> Node | None:
+        events = self._bindings.get(name)
+        return events[-1][1] if events else None
+
+
+def _value_bound_to(binder: Node, name: str) -> Node | None:
+    """The one value a plain assignment, a walrus or a position of an unpacking
+    gives `name`, None for any other binding."""
+    if binder.type == cs.TS_PY_NAMED_EXPRESSION:
+        return _walrus_parts(binder)[1]
+    if binder.type != cs.TS_PY_ASSIGNMENT:
+        return None
+    left = binder.child_by_field_name(cs.TS_FIELD_LEFT)
+    right = binder.child_by_field_name(cs.TS_FIELD_RIGHT)
+    if left is None or right is None:
+        return None
+    if left.type not in cs.PY_UNPACKING_TARGET_TYPES:
+        return right
+    return next((v for n, v in _unpacked_names(left, right) if n == name), None)
+
+
+def _unpacked_names(left: Node, right: Node) -> Iterator[tuple[str, Node | None]]:
+    """(name, its value or None) for each name among an unpacking's targets."""
+    targets = sequence_items(left)
+    for target, value in zip(
+        targets, pair_unpacking_targets(targets, right), strict=True
+    ):
+        if target.type == cs.TS_PY_IDENTIFIER and (name := safe_decode_text(target)):
+            yield name, value
+
+
+def _is_value_of(read: Node, binder: Node) -> bool:
+    """Whether `read` sits in the value an assignment gives its targets."""
+    return (
+        binder.type in (cs.TS_PY_ASSIGNMENT, cs.TS_PY_AUGMENTED_ASSIGNMENT)
+        and binder.start_byte <= read.start_byte < binder.end_byte
+    )
 
 
 def _identifier_type(node: Node, local_var_types: dict[str, str]) -> str | None:
@@ -489,14 +580,14 @@ def _scope_of(node: Node) -> int | None:
 
 
 def _names_bound_by_others(
-    scope: Node, literal_binders: set[int], literal_names: set[str]
+    scope: Node, literal_bindings: set[tuple[int, str]], literal_names: set[str]
 ) -> set[str]:
     """The names of `literal_names` that a binding in `scope` other than the
-    `literal_binders` binds too."""
+    `literal_bindings`, each a binding node's id and a name, binds too."""
     found: set[str] = set()
     for binder, identifier in _bindings_in(scope):
         name = safe_decode_text(identifier)
-        if binder.id not in literal_binders and name in literal_names:
+        if name in literal_names and (binder.id, name) not in literal_bindings:
             found.add(name)
     return found
 
@@ -1508,6 +1599,25 @@ def under_type_checking(node: Node) -> bool:
     return False
 
 
+def _binds_only_its_own_class(caller: Node, name: str) -> bool:
+    """Whether `name` is a class the nearest def binding it defines, and that
+    def gives the name no other value: calling it constructs that class."""
+    scope: Node | None = caller
+    while scope is not None:
+        if scope.type == cs.TS_PY_FUNCTION_DEFINITION:
+            if name in scope_facts(scope).params:
+                return False
+            binders = {
+                binder.type
+                for binder, identifier in _bindings_in(scope)
+                if safe_decode_text(identifier) == name
+            }
+            if binders:
+                return binders == {cs.TS_PY_CLASS_DEFINITION}
+        scope = scope.parent
+    return False
+
+
 def _function_binds(scope: Node, name: str) -> bool:
     """Whether a def enclosing `scope` (or `scope` itself) binds `name`, an
     import included: Python skips class bodies, as `_locally_bound_names`
@@ -1603,6 +1713,14 @@ if TYPE_CHECKING:
         ) -> dict[str, str]: ...
 
         def _extract_full_method_call(self, attr_node: Node) -> str | None: ...
+
+        def _parameter_call_type(
+            self, call: Node, callee: str, module_qn: str
+        ) -> str | None: ...
+
+        def _infer_parameter_types(
+            self, caller_node: Node, local_var_types: dict[str, str], module_qn: str
+        ) -> None: ...
 
         def _resolve_method_qualified_name(
             self,
@@ -1924,7 +2042,13 @@ class PythonAstAnalyzerMixin(_AstBase):
             dropped_targets,
         )
         decisions = self._decide_case_bindings(
-            node, case_clauses, assignments, dropped_targets, local_var_types, module_qn
+            node,
+            case_clauses,
+            assignments,
+            dropped_targets,
+            local_var_types,
+            module_qn,
+            rebound,
         )
         # The decisions go into the map over whatever the passes above
         # wrote, so an annotation cannot restore a type an alias dropped
@@ -2024,6 +2148,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         dropped_targets: set[str],
         local_var_types: dict[str, str],
         module_qn: str,
+        rebound: set[str] | None = None,
     ) -> _BindingDecisions:
         """What the match passes decide, with the annotation and unpacking
         passes that run between them.
@@ -2061,7 +2186,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         )
         decisions.types |= captured
         self._process_assignment_unpacking(
-            node, assignments, local_var_types, module_qn, decisions
+            node, assignments, local_var_types, module_qn, decisions, rebound
         )
         recaptured = self._type_match_captures(
             node, case_clauses, decisions, local_var_types, module_qn
@@ -2069,7 +2194,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         if recaptured != captured:
             decisions.types |= recaptured
             self._process_assignment_unpacking(
-                node, assignments, local_var_types, module_qn, decisions
+                node, assignments, local_var_types, module_qn, decisions, rebound
             )
         return decisions
 
@@ -2211,21 +2336,38 @@ class PythonAstAnalyzerMixin(_AstBase):
         # name to anything but a literal, and, for a name a literal binds,
         # every other form that binds it: an unpacking (`x, n = pair()`), a
         # `for`, `with` or `except` target, an import (Greptile, PR #2912).
+        # The literal at a position of an unpacking (`x, n = "", 0`) is one.
         names: set[str] = set()
-        literal_binders: set[int] = set()
-        literal_names: set[str] = set()
+        literal_bindings: set[tuple[int, str]] = set()
         for binder in binders:
-            name, value = self._binder_name_and_value(binder)
-            if not name or value is None:
-                continue
-            if python_literal_type(value) is None:
-                names.add(name)
-            else:
-                literal_binders.add(binder.id)
-                literal_names.add(name)
-        if literal_names - names:
-            names |= _names_bound_by_others(scope, literal_binders, literal_names)
+            for name, value in self._bound_names_and_values(binder, scope):
+                if value is None or python_literal_type(value) is None:
+                    names.add(name)
+                else:
+                    literal_bindings.add((binder.id, name))
+        literal_names = {name for _binder, name in literal_bindings} - names
+        if literal_names:
+            names |= _names_bound_by_others(scope, literal_bindings, literal_names)
         return names
+
+    def _bound_names_and_values(
+        self, binder: Node, scope: Node
+    ) -> Iterator[tuple[str, Node | None]]:
+        # (name, value) of a plain assignment or a walrus, and of each name an
+        # unpacking in `scope`'s own body binds: None without one value.
+        name, value = self._binder_name_and_value(binder)
+        if name and value is not None:
+            yield name, value
+            return
+        left = binder.child_by_field_name(cs.TS_FIELD_LEFT)
+        right = binder.child_by_field_name(cs.TS_FIELD_RIGHT)
+        if (
+            left is not None
+            and right is not None
+            and left.type in cs.PY_UNPACKING_TARGET_TYPES
+            and _scope_of(binder) == scope.id
+        ):
+            yield from _unpacked_names(left, right)
 
     def _binder_name_and_value(self, binder: Node) -> tuple[str | None, Node | None]:
         # (name, value) of a plain assignment or a walrus.
@@ -2711,6 +2853,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         local_var_types: dict[str, str],
         module_qn: str,
         decisions: _BindingDecisions | None = None,
+        rebound: set[str] | None = None,
     ) -> None:
         """`_ol, _oc, inner = parsed`: bind each target to its element type.
 
@@ -2742,25 +2885,26 @@ class PythonAstAnalyzerMixin(_AstBase):
         if not unpackings:
             return
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        bound = _locally_bound_names(caller, import_map)
+        scope = _UnpackingScope(
+            caller,
+            _locally_bound_names(caller, import_map),
+            rebound or set(),
+            module_qn,
+        )
         for assignment in unpackings:
             reads = (
                 decisions.reads_at(local_var_types, assignment.start_byte)
                 if decisions is not None
                 else local_var_types
             )
-            self._bind_unpacked_targets(
-                assignment, caller, bound, reads, local_var_types, module_qn
-            )
+            self._bind_unpacked_targets(assignment, scope, reads, local_var_types)
 
     def _bind_unpacked_targets(
         self,
         assignment: Node,
-        caller: Node,
-        bound: frozenset[str],
+        scope: _UnpackingScope,
         reads: dict[str, str],
         local_var_types: dict[str, str],
-        module_qn: str,
     ) -> None:
         """Bind the targets in `local_var_types`, reading the value's
         types from `reads`."""
@@ -2768,26 +2912,199 @@ class PythonAstAnalyzerMixin(_AstBase):
         right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
         if left is None or right is None:
             return
-        elements = self._unpacked_elements(right, caller, bound, reads, module_qn)
-        targets = [t for t in left.named_children if t.type != cs.TS_COMMENT]
-        if len(elements) == 1 and elements[0][1]:
-            elements = [elements[0]] * len(targets)  # `tuple[T, ...]`
-        if len(elements) != len(targets):
-            return  # a count mismatch, or no tuple annotation at all
+        targets = sequence_items(left)
         # An assignment admitted only because a target is `nonlocal` binds
         # ONLY the declared names. Its siblings are locals of the nested
         # body: `nonlocal a` then `a, b = pair()` rebinds the enclosing
         # `a`, while `b` belongs to the inner scope and must not reach this
         # map (Greptile, #1922).
-        nested = _scope_of(assignment) != caller.id
-        declared = _nonlocal_names(assignment, caller) if nested else frozenset()
-        for target, (element, _homogeneous) in zip(targets, elements, strict=True):
+        nested = _scope_of(assignment) != scope.caller.id
+        declared = _nonlocal_names(assignment, scope.caller) if nested else None
+        values = pair_unpacking_targets(targets, right)
+        types = self._annotated_target_types(
+            targets, right, scope, reads
+        ) or self._value_types(values, scope, reads, nested=nested)
+        for target, value, element in zip(targets, values, types, strict=True):
             # A nested pattern or a starred target binds no one type.
             name = (
                 safe_decode_text(target) if target.type == cs.TS_PY_IDENTIFIER else None
             )
-            if name and (not nested or name in declared):
+            if not name or (declared is not None and name not in declared):
+                continue
+            if element:
                 local_var_types.setdefault(name, element)
+            elif (
+                value is not None
+                and not nested
+                and (literal := self._unpacked_literal_type(name, value, scope))
+            ):
+                local_var_types[name] = literal
+
+    def _annotated_target_types(
+        self,
+        targets: list[Node],
+        right: Node,
+        scope: _UnpackingScope,
+        reads: dict[str, str],
+    ) -> list[str | None]:
+        """What the `tuple[...]` annotation behind an unpacking gives each
+        target; empty when nothing annotates the right-hand side."""
+        elements = self._unpacked_elements(
+            right, scope.caller, scope.bound, reads, scope.module_qn
+        )
+        if len(elements) == 1 and elements[0][1]:
+            return [elements[0][0]] * len(targets)  # `tuple[T, ...]`
+        if elements and len(elements) != len(targets):
+            return [None] * len(targets)
+        return [element for element, _homogeneous in elements]
+
+    def _value_types(
+        self,
+        values: list[Node | None],
+        scope: _UnpackingScope,
+        reads: dict[str, str],
+        *,
+        nested: bool,
+    ) -> list[str | None]:
+        """The type of each value an unpacking pairs with its targets
+        (`r, w = Reader(), Writer()`, issue #4369). A value nothing types
+        leaves its own target untyped, not the others. `nested`: the unpacking
+        sits in a nested def's body, whose names may mean something else than
+        this caller's."""
+        types: list[str | None] = []
+        for value in values:
+            if value is None:
+                types.append(None)
+            elif nested:
+                types.append(self._nested_value_type(value, scope.module_qn))
+            else:
+                types.append(self._unpacked_value_type(value, scope, reads))
+        return types
+
+    def _unpacked_literal_type(
+        self, name: str, value: Node, scope: _UnpackingScope
+    ) -> str | None:
+        """`head, tail = "", ""` types both names as plain assignments would:
+        only when every binding of the name is a literal, and then by the last
+        one. A last binding with an annotation is left to it."""
+        if name in scope.rebound or python_literal_type(value) is None:
+            return None
+        last = scope.last_binding(name)
+        if last is not None and not _is_value_of(value, last):
+            if last.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
+                return None
+            value = _value_bound_to(last, name) or value
+        return self._literal_type(value, scope.module_qn)
+
+    def _nested_value_type(self, value: Node, module_qn: str) -> str | None:
+        """The type of a value read in a nested def's body, for a `nonlocal`
+        target. As for a walrus there, only a value that needs no local types
+        it, and no name that body binds."""
+        own = _own_scope(value)
+        head = call_head(value)
+        if (
+            own is not None
+            and head is not None
+            and safe_decode_text(head) in self.locally_bound_names(own, module_qn)
+        ):
+            return None
+        return self._infer_type_from_expression_simple(value, module_qn)
+
+    def _unpacked_value_type(
+        self,
+        value: Node,
+        scope: _UnpackingScope,
+        reads: dict[str, str],
+        depth: int = 0,
+    ) -> str | None:
+        """The type of one value of a literal sequence. A callee the function
+        binds itself (`def pair(Reader): r, w = Reader(), Writer()`) is not the
+        module's class or factory of that name, so only the parameter's own
+        annotation can type its call. A class the function defines is what its
+        name says."""
+        module_qn = scope.module_qn
+        if value.type == cs.TS_PY_IDENTIFIER:
+            return self._identifier_type_at(value, scope, reads, depth)
+        callee = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if (
+            value.type == cs.TS_PY_CALL
+            and callee is not None
+            and callee.type == cs.TS_PY_IDENTIFIER
+            and (name := safe_decode_text(callee)) in scope.bound
+            and name
+            and not _binds_only_its_own_class(scope.caller, name)
+        ):
+            return self._parameter_call_type(value, name, module_qn)
+        return self._infer_type_from_expression_simple(
+            value, module_qn
+        ) or self._infer_type_from_expression_complex(value, module_qn, reads)
+
+    def _identifier_type_at(
+        self,
+        value: Node,
+        scope: _UnpackingScope,
+        reads: dict[str, str],
+        depth: int,
+    ) -> str | None:
+        """The type a bare name holds where an unpacking reads it. `reads`
+        holds one type per name for the whole function, which a binding after
+        the read may have set, so the nearest binding before it decides
+        (CodeRabbit, PR #4374)."""
+        name = safe_decode_text(value)
+        if not name or depth > _MAX_UNPACK_CHAIN:
+            return None
+        binder, bound_later = scope.binding_read_by(name, value)
+        if binder is None:
+            if not bound_later:
+                return reads.get(name)
+            parameters: dict[str, str] = {}
+            self._infer_parameter_types(scope.caller, parameters, scope.module_qn)
+            return parameters.get(name)
+        declared = self._annotation_type_of(binder, scope.module_qn)
+        if (bound_value := _value_bound_to(binder, name)) is not None:
+            return self._bound_value_type(bound_value, scope, reads, depth, declared)
+        left = binder.child_by_field_name(cs.TS_FIELD_LEFT)
+        right = binder.child_by_field_name(cs.TS_FIELD_RIGHT)
+        if (
+            binder.type == cs.TS_PY_ASSIGNMENT
+            and left is not None
+            and right is not None
+        ):
+            # An unpacking: only its annotation can type a position.
+            targets = sequence_items(left)
+            types = self._annotated_target_types(targets, right, scope, reads)
+            names = [
+                safe_decode_text(t) if t.type == cs.TS_PY_IDENTIFIER else None
+                for t in targets
+            ]
+            return types[names.index(name)] if types and name in names else None
+        # A `for` or `with` target, an import, a `case` capture: only the map
+        # knows its type, and only of the last binding.
+        return declared or (None if bound_later else reads.get(name))
+
+    def _bound_value_type(
+        self,
+        value: Node,
+        scope: _UnpackingScope,
+        reads: dict[str, str],
+        depth: int,
+        declared: str | None = None,
+    ) -> str | None:
+        """The type a binding's value gives its name, else the one it is
+        `declared` with, which says more than a bare literal does."""
+        if python_literal_type(value) is not None:
+            return declared or self._literal_type(value, scope.module_qn)
+        return self._unpacked_value_type(value, scope, reads, depth + 1) or declared
+
+    def _annotation_type_of(self, binding: Node, module_qn: str) -> str | None:
+        """The declared type of an annotated binding (`p: T = ...` or a bare
+        `p: T`) when the value itself says nothing, as the annotation pass
+        reads it for a plain assignment."""
+        annotation_node = binding.child_by_field_name(cs.TS_FIELD_TYPE)
+        if annotation_node is None:
+            return None
+        annotation = annotation_text(annotation_node) or ""
+        return self._type_of_annotated_name(annotation, module_qn) or None
 
     def _unpacked_elements(
         self,

@@ -1559,13 +1559,21 @@ def _member_scopes(member: Node) -> Mapping[str, _NestedScopes]:
     )
 
 
+def _in_inline_callable(node: Node) -> bool:
+    current = node.parent
+    while current is not None and current.type not in cs.TS_CSHARP_NESTED_SCOPE_TYPES:
+        current = current.parent
+    return current is not None and current.type in _INLINE_CALLABLES
+
+
 def held_by_type_map(binder: Node) -> bool:
     """Whether a method's type map models `binder`: a declared local, or a
     parameter of the method itself or of a local function, whose calls get
-    their own map. A lambda's parameters are not in the map its calls use."""
+    their own map. A lambda's parameters and locals are not in the map its
+    calls use."""
     owner = binder.parent
     if owner is not None and owner.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
-        return True
+        return not _in_inline_callable(owner)
     if owner is not None and owner.type == cs.TS_CSHARP_PARAMETER:
         owner = owner.parent
     return (

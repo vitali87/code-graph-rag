@@ -33,7 +33,7 @@ from types import MappingProxyType
 from typing import Concatenate, NamedTuple, Self, cast
 
 from loguru import logger
-from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn
+from rich.progress import Progress, SpinnerColumn, TextColumn
 from tree_sitter import Node, Parser, QueryCursor
 
 from . import (
@@ -51,6 +51,11 @@ from . import logs as ls
 from .analyzers import FindingAnalyzer
 from .ast_cache import BoundedASTCache, tree_bytes
 from .capture import CaptureSelection, default_capture, recorded_capture
+from .checkout_read import (
+    CheckoutPathRejected,
+    open_checkout_file,
+    read_checkout_bytes,
+)
 from .checkout_state import prepare_state_dir, state_dir
 from .config import settings
 from .dispatch_dependents import (
@@ -81,6 +86,11 @@ from .go_types_owed import GoTypesOwed, GoTypesOwedState
 from .graph_query import QueryFn, _longer_project_prefixes
 from .handoff import clear_handoffs, write_file_plan, write_project_index
 from .index_engine import default_index_engine, resolve_index_engines
+from .indexing_progress import (
+    IndexingPhase,
+    IndexingProgressCallback,
+    IndexingProgressEvent,
+)
 from .interface_skip import (
     callers_to_reparse,
     stable_interface_modules,
@@ -592,17 +602,26 @@ def _hash_file(filepath: Path) -> str:
     return hashlib.md5(data, usedforsecurity=False).hexdigest()
 
 
-def _opens_for_reading(path: Path) -> bool:
+def _opens_for_reading(path: Path, *, root: Path | None = None) -> bool:
     try:
+        if root is not None:
+            with open_checkout_file(root, path, allow_in_root_symlinks=True):
+                return True
         with open(path, "rb"):
             return True
     except OSError:
         return False
 
 
-def _hash_file_with_bytes(filepath: Path) -> tuple[str, bytes] | None:
+def _hash_file_with_bytes(
+    filepath: Path, *, root: Path | None = None
+) -> tuple[str, bytes] | None:
     try:
-        data = filepath.read_bytes()
+        data = (
+            read_checkout_bytes(root, filepath, allow_in_root_symlinks=True)
+            if root is not None
+            else filepath.read_bytes()
+        )
     except OSError as e:
         logger.warning(
             "Skipping unreadable file (removed or not readable): {path} ({error})",
@@ -1811,37 +1830,56 @@ def _definition_names(node: Node) -> set[str]:
     return names
 
 
-def _read_bytes(path: Path) -> bytes:
+def _read_bytes(
+    path: Path, *, root: Path | None = None, allow_in_root_symlinks: bool = True
+) -> bytes:
     try:
+        if root is not None:
+            return read_checkout_bytes(
+                root, path, allow_in_root_symlinks=allow_in_root_symlinks
+            )
         return path.read_bytes()
     except OSError:
         return b""
 
 
-def _read_regular_bytes(path: Path) -> bytes:
+def _read_regular_bytes(
+    path: Path, *, root: Path | None = None, allow_in_root_symlinks: bool = True
+) -> bytes:
     """`path`'s bytes, opened without blocking and read only once it proves
     a regular file, as the engine reads one: a named pipe put in a source's
     place after the walk would otherwise stall the run until something wrote
-    to it (issue #3721). Raises OSError when it cannot be read or is no
+    to it (issue #3721), and a link swapped to point outside `root` is never
+    followed (issue #4297). Raises OSError when it cannot be read or is no
     regular file."""
+    if root is not None:
+        return read_checkout_bytes(
+            root, path, allow_in_root_symlinks=allow_in_root_symlinks
+        )
     with open(path, "rb", opener=_open_without_blocking) as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise OSError(errno.EINVAL, ex.SOURCE_NOT_REGULAR, str(path))
         return handle.read()
 
 
-def _read_bytes_or_none(path: Path) -> bytes | None:
+def _read_bytes_or_none(
+    path: Path, *, root: Path | None = None, allow_in_root_symlinks: bool = True
+) -> bytes | None:
     """`path`'s bytes (`_read_regular_bytes`), or None when it cannot be read
     or is no regular file: a caller's own read of it then reports that as it
     does."""
     try:
-        return _read_regular_bytes(path)
+        return _read_regular_bytes(
+            path, root=root, allow_in_root_symlinks=allow_in_root_symlinks
+        )
     except OSError:
         return None
 
 
-def _held_or_read(held: bytes | None, path: Path) -> bytes | None:
-    return _read_bytes_or_none(path) if held is None else held
+def _held_or_read(
+    held: bytes | None, path: Path, *, root: Path | None = None
+) -> bytes | None:
+    return _read_bytes_or_none(path, root=root) if held is None else held
 
 
 def _open_without_blocking(path: str, flags: int) -> int:
@@ -1864,19 +1902,30 @@ def _scanned_flow_definitions(
 
 
 def _read_planned_bytes(
-    planned_bytes: dict[str, bytes], key: str, path: Path
+    planned_bytes: dict[str, bytes],
+    key: str,
+    path: Path,
+    *,
+    root: Path | None = None,
 ) -> bytes | None:
     """Read raw bytes once per incremental plan, preserving read errors.
 
-    Returns None only when the file vanished on disk or was replaced by a
-    directory; a temporarily unreadable file raises OSError so planning aborts
-    before any deletion rather than substituting b"" and caching an empty flow
-    scan (CodeRabbit, PR #3812).
+    Returns None only when the file vanished on disk, was replaced by a
+    directory, or was rejected as an outside/non-regular path; a temporarily
+    unreadable file raises OSError so planning aborts before any deletion
+    rather than substituting b"" and caching an empty flow scan
+    (CodeRabbit, PR #3812; issue #4297).
     """
     if (raw := planned_bytes.get(key)) is not None:
         return raw
     try:
-        raw = path.read_bytes()
+        raw = (
+            read_checkout_bytes(root, path, allow_in_root_symlinks=True)
+            if root is not None
+            else path.read_bytes()
+        )
+    except CheckoutPathRejected:
+        return None
     except OSError:
         if _vanished(path) or path.is_dir():
             return None
@@ -1885,11 +1934,8 @@ def _read_planned_bytes(
     return raw
 
 
-def _read_source(path: Path) -> bytes | None:
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
+def _read_source(path: Path, *, root: Path | None = None) -> bytes | None:
+    return _read_bytes_or_none(path, root=root)
 
 
 def _interface_sources(
@@ -2404,10 +2450,13 @@ def _is_rust_method_edge(row: ResultRow) -> bool:
     )
 
 
-def _advance_past_settled(progress: Progress, task: TaskID, scan: _FileScan) -> None:
-    """Advance the bar past the files the hash pass settled without a parse."""
-    if scan.skipped_count or scan.unreadable_count:
-        progress.advance(task, scan.skipped_count + scan.unreadable_count)
+def _settled_count(eligible: Sequence[tuple[Path, str]], scan: _FileScan) -> int:
+    """How many files this run settles without a parse.
+
+    Not what the hash pass skipped: a name partner or a caller of a changed
+    file parses again although its bytes did not change, and would count twice.
+    """
+    return max(0, len(eligible) - len(scan.changed_entries))
 
 
 def _without_stale_targets(
@@ -2483,6 +2532,7 @@ class GraphUpdater:
         index_engine: IndexEngineSelection | None = None,
         handoff_dir: Path | None = None,
         python_frontend: cs.PythonFrontend | None = None,
+        progress_callback: IndexingProgressCallback | None = None,
     ):
         self._single_file: Path | None = None
         if repo_path.is_file():
@@ -2548,6 +2598,10 @@ class GraphUpdater:
         # definition rows (go_engine.py).
         self.ingestor = ingestor
         self._go_rows = go_engine.GoRowsGate(ingestor, self.capture)
+        self._progress_callback: IndexingProgressCallback | None = progress_callback
+        self._run_started_at: float = 0.0
+        self._last_files_processed: int | None = None
+        self._last_files_total: int | None = None
         # The definitions the run writes, which the database schema's readers
         # and writers and the topics' publishers and consumers are found among
         # (`_refresh_source_facts`), and what the run reads of topics.
@@ -2929,7 +2983,9 @@ class GraphUpdater:
         engine selection; it keeps its sync state in `state_dir` and makes
         no embeddings, so its runs neither read nor change this updater's.
         It writes its hand-offs to `handoff_dir` only, never to this
-        updater's, where the two runs would overwrite each other's.
+        updater's, where the two runs would overwrite each other's, and
+        does not inherit `progress_callback` so shadow runs never emit
+        progress events to the caller's stream.
         """
         replica = type(self)(
             ingestor=ingestor,
@@ -4480,14 +4536,15 @@ class GraphUpdater:
         if not key or rel.is_absolute() or cs.PATH_PARENT_DIR in rel.parts:
             return ""
         path = self.repo_path / key
-        if path_utils.is_symlink_entry(path) or not path_utils.is_regular_file(path):
-            return ""
         try:
-            if not path.resolve().is_relative_to(self.repo_path.resolve()):
-                return ""
-            return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+            raw = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=False
+            )
+        except (FileNotFoundError, NotADirectoryError, CheckoutPathRejected):
+            return ""
         except OSError:
             return cs.HASH_CACHE_UNREADABLE
+        return hashlib.md5(raw, usedforsecurity=False).hexdigest()
 
     def _js_excluded_config_hashes(self) -> dict[str, str]:
         digests = self.factory.import_processor.js_extended_config_digests()
@@ -4592,7 +4649,7 @@ class GraphUpdater:
             if not js_ts_engine.is_js_ts_path(path):
                 continue
             if key not in pinned:
-                data = _read_bytes_or_none(path)
+                data = _read_bytes_or_none(path, root=self.repo_path)
                 if data is None:
                     continue
                 pinned[key] = data
@@ -5113,15 +5170,16 @@ class GraphUpdater:
     def _read_regular_c_source(
         self, path: Path, language: cs.SupportedLanguage
     ) -> bytes | None:
-        # Check file kind with lstat before opening: a FIFO blocks read_bytes
-        # forever and a symlink is outside the regular-file scan (#3721).
-        # Unreadable regular files abort an incremental sync/reingest so
-        # incomplete include state is never committed as in sync.
+        # Open confined without following any symlink component and validate
+        # regular file via fstat (#3721, #4297). Unreadable regular files abort
+        # an incremental sync/reingest so incomplete include state is never
+        # committed as in sync.
         try:
-            info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode):
-                return None
-            raw = path.read_bytes()
+            raw = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=False
+            )
+        except (FileNotFoundError, NotADirectoryError, CheckoutPathRejected):
+            return None
         except OSError:
             if not self._is_full_build:
                 raise
@@ -5517,6 +5575,37 @@ class GraphUpdater:
         self._exposes_map_kept = False
         self._prune_settled = False
 
+    def _emit_progress(
+        self,
+        phase: IndexingPhase,
+        *,
+        files_processed: int | None = None,
+        files_total: int | None = None,
+        items_processed: int | None = None,
+        items_total: int | None = None,
+        detail: str | None = None,
+    ) -> None:
+        if files_processed is not None or files_total is not None:
+            self._last_files_processed = files_processed
+            self._last_files_total = files_total
+        if self._progress_callback is None:
+            return
+        event = IndexingProgressEvent(
+            phase=phase,
+            elapsed_seconds=max(0.0, time.monotonic() - self._run_started_at),
+            files_processed=files_processed,
+            files_total=files_total,
+            items_processed=items_processed,
+            items_total=items_total,
+            nodes_created=self._go_rows.nodes_emitted,
+            relationships_created=self._go_rows.relationships_emitted,
+            detail=detail,
+        )
+        try:
+            self._progress_callback(event)
+        except Exception as exc:
+            logger.debug("Ignoring indexing progress callback error: {err}", err=exc)
+
     @holds_sync_lock(require=_require_repo_dir)
     @engine_frame.one_run
     @collects_less_often
@@ -5553,6 +5642,11 @@ class GraphUpdater:
         # First, so an interrupt anywhere below reads this run's answer, not
         # a reused updater's previous one.
         self.committed = False
+        self._go_rows.reset_counts()
+        self._run_started_at = time.monotonic()
+        self._last_files_processed = None
+        self._last_files_total = None
+        self._emit_progress(IndexingPhase.PREPARING)
         self._reset_common_run_state()
         self._clear_run_artifacts()
         # Reset per-run parse tracking so a reused updater does not reprocess
@@ -5629,6 +5723,7 @@ class GraphUpdater:
         if not force and self._is_already_in_sync():
             self._finish_in_sync_run()
             self._retire_legacy_dotted_project()
+            self._emit_progress(IndexingPhase.COMPLETED, detail="already in sync")
             return
 
         # Cleared only when a REAL indexing run begins: an in-sync no-op above
@@ -5637,6 +5732,7 @@ class GraphUpdater:
         self.function_registry.clear_sources()
 
         logger.info(ls.PASS_1_STRUCTURE)
+        self._emit_progress(IndexingPhase.STRUCTURE)
         # Read BEFORE Pass 1: identify_structure emits this run's Package
         # nodes, so a read after it could not tell a new package from an old
         # one (issue #1570).
@@ -5655,6 +5751,7 @@ class GraphUpdater:
         # tree-sitter definitions to restore.
         self._cpp_frontend_covered = frozenset()
 
+        self._emit_progress(IndexingPhase.FRONTENDS)
         # LIBCLANG must run before Pass 2: _process_files consumes the
         # covered-file set to skip those files.
         if settings.CPP_FRONTEND != cs.CppFrontend.HYBRID:
@@ -5764,6 +5861,11 @@ class GraphUpdater:
         self._emit_scala_query_calls()
         self._write_unresolved_references()
 
+        self._emit_progress(
+            IndexingPhase.FINALIZING,
+            files_processed=self._last_files_processed,
+            files_total=self._last_files_total,
+        )
         self.factory.definition_processor.process_all_method_overrides(
             self._csharp_type_scopes, self.known_module_paths()
         )
@@ -5816,10 +5918,20 @@ class GraphUpdater:
         self._prepare_pending_flow_state()
 
         self._retry_unread_js_configs()
+        self._emit_progress(
+            IndexingPhase.COMMITTING,
+            files_processed=self._last_files_processed,
+            files_total=self._last_files_total,
+        )
         self._commit_run_state()
         if self._embeddings_interrupted:
             raise ex.EmbeddingsInterrupted
         self._retire_legacy_dotted_project()
+        self._emit_progress(
+            IndexingPhase.COMPLETED,
+            files_processed=self._last_files_processed,
+            files_total=self._last_files_total,
+        )
 
     def _clear_run_artifacts(self) -> None:
         if self.handoff_dir is not None:
@@ -6364,7 +6476,7 @@ class GraphUpdater:
     def _check_django_candidate_file(self, path: Path, unreadable: list[str]) -> bool:
         if (entry := self.ast_cache.cache.get(path)) is not None:
             return django_routes.candidate(entry[0])
-        raw = _read_bytes_or_none(path)
+        raw = _read_bytes_or_none(path, root=self.repo_path)
         if raw is not None:
             return django_routes.has_candidate_bytes(raw)
         if self._path_present_on_disk(path) and (rel := self._rel_key_for_path(path)):
@@ -8343,7 +8455,7 @@ class GraphUpdater:
         # one that opens re-parses unseeded, its claim recorded for
         # `_restore_unreadable_flux_claims` should its read fail later.
         survivor = self.repo_path / path
-        if not _opens_for_reading(survivor):
+        if not _opens_for_reading(survivor, root=self.repo_path):
             self.factory.definition_processor.module_qn_to_file_path.setdefault(
                 qn, survivor
             )
@@ -8432,7 +8544,9 @@ class GraphUpdater:
                 key = cached_relative_path(path, self.repo_path).as_posix()
             except ValueError:
                 continue
-            if _stem_key(key) in flux_stems and _opens_for_reading(path):
+            if _stem_key(key) in flux_stems and _opens_for_reading(
+                path, root=self.repo_path
+            ):
                 on_stem[path] = key
         # Recorded first: `remove_file_from_state` drops the claim itself.
         for qn, path in module_map.items():
@@ -9381,7 +9495,15 @@ class GraphUpdater:
         if path is None or not queries:
             return False
         try:
-            root = queries[cs.KEY_PARSER].parse(path.read_bytes()).root_node
+            root = (
+                queries[cs.KEY_PARSER]
+                .parse(
+                    read_checkout_bytes(
+                        self.repo_path, path, allow_in_root_symlinks=False
+                    )
+                )
+                .root_node
+            )
         except OSError:
             return False
         dart = self.factory.type_inference.dart_type_inference
@@ -9432,7 +9554,9 @@ class GraphUpdater:
             if key in known or self._member_file_on_disk(key) is None:
                 continue
             with suppress(OSError):
-                sources[key] = path.read_bytes()
+                sources[key] = read_checkout_bytes(
+                    self.repo_path, path, allow_in_root_symlinks=False
+                )
         return sources
 
     def _julia_nested_scope_waiters(self, deleted_keys: Collection[str]) -> set[str]:
@@ -9519,7 +9643,9 @@ class GraphUpdater:
         if parser is None:
             return False
         try:
-            raw = path.read_bytes()
+            raw = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=False
+            )
         except OSError:
             return False
         return _julia_has_nested_module(parser.parse(raw).root_node, chains)
@@ -10349,7 +10475,9 @@ class GraphUpdater:
                 continue
             path = eligible_by_key[key]
             try:
-                raw = path.read_bytes()
+                raw = read_checkout_bytes(
+                    self.repo_path, path, allow_in_root_symlinks=True
+                )
             except OSError:
                 continue
             sources.append((path, self._delombok_overlay.get(key, raw)))
@@ -11010,6 +11138,30 @@ class GraphUpdater:
                 self.state_dir / cs.HASH_CACHE_FILENAME,
                 self._callers_left_out(captured),
             )
+
+    @contextmanager
+    def _settling_a_reparse(
+        self,
+        cache_path: Path,
+        captured: Sequence[ResultRow],
+        captured_trace: list[CapturedTraceEdge],
+        gone: Collection[str],
+    ) -> Generator[None]:
+        """Leave the next run what it needs, however a re-ingest's re-parse
+        ends."""
+        try:
+            yield
+        except BaseException:
+            # The edges unchanged files hold into the re-parsed ones went with
+            # the old subtrees and come back only as the resolve ends: stopped
+            # before that, nothing else would have the next run read those
+            # files.
+            self._checkpoint_unchanged_reparse(
+                cache_path, self._callers_left_out(captured)
+            )
+            raise
+        finally:
+            self._reingest_rows_then_trace_edges(captured_trace, gone)
 
     @staticmethod
     def _callers_left_out(rejected: Sequence[ResultRow]) -> set[str]:
@@ -12436,6 +12588,12 @@ class GraphUpdater:
             self._note_places = self._read_note_places(hashes)
 
     def _process_files(self, force: bool = False) -> None:
+        self._emit_progress(
+            IndexingPhase.PARSING_FILES,
+            files_processed=0,
+            files_total=None,
+            detail="scanning files",
+        )
         self.factory.import_processor.reset_rust_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
         self.factory.import_processor.reset_systemverilog()
@@ -12791,8 +12949,14 @@ class GraphUpdater:
                 disable=not sys.stderr.isatty(),
             ) as progress,
         ):
-            task = progress.add_task("", total=len(eligible_files))
-            _advance_past_settled(progress, task, scan)
+            settled_files = _settled_count(eligible_files, scan)
+            total_files = settled_files + len(scan.changed_entries)
+            task = progress.add_task("", total=total_files, completed=settled_files)
+            self._emit_progress(
+                IndexingPhase.PARSING_FILES,
+                files_processed=settled_files,
+                files_total=total_files,
+            )
 
             pre_cleared = self._clear_entangled_state(scan.changed_entries, partners)
             for filepath, _file_key, is_new, file_bytes in scan.changed_entries:
@@ -12824,6 +12988,11 @@ class GraphUpdater:
                     task,
                     advance=1,
                     description=f"{changed_count} processed",
+                )
+                self._emit_progress(
+                    IndexingPhase.PARSING_FILES,
+                    files_processed=settled_files + changed_count,
+                    files_total=total_files,
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
@@ -13112,7 +13281,7 @@ class GraphUpdater:
             path = paths.get(key, self.repo_path / key)
             data = self._delombok_overlay.get(key)
             if data is None:
-                hashed = _hash_file_with_bytes(path)
+                hashed = _hash_file_with_bytes(path, root=self.repo_path)
                 if hashed is None:
                     self._record_unreadable_change(scan, path, key)
                     continue
@@ -13339,7 +13508,9 @@ class GraphUpdater:
         if prefetched is not None and caller_key in prefetched:
             return prefetched[caller_key]
         try:
-            return caller_path.read_bytes()
+            return read_checkout_bytes(
+                self.repo_path, caller_path, allow_in_root_symlinks=True
+            )
         except OSError:
             # An unchanged flux-stem survivor is first read here, after
             # the hash pass restored the unreadable ones' claims. Left
@@ -13425,7 +13596,7 @@ class GraphUpdater:
             if path is None or not path.is_file():
                 return None
             try:
-                raw = _read_planned_bytes(planned_bytes, key, path)
+                raw = _read_planned_bytes(planned_bytes, key, path, root=self.repo_path)
             except OSError:
                 if not self._changes_only_js_config({*edited, *deleted_keys}):
                     raise
@@ -13802,7 +13973,11 @@ class GraphUpdater:
         lang = self._tree_sitter_language(path)
         if lang not in CALL_SITE_FINGERPRINT_LANGUAGES:
             return None
-        data = read_bytes(key, path) if read_bytes is not None else _read_bytes(path)
+        data = (
+            read_bytes(key, path)
+            if read_bytes is not None
+            else _read_bytes(path, root=self.repo_path)
+        )
         if data is None:
             return None
         flow = self._scan_flow_file(path, key, data, cache)
@@ -14799,7 +14974,7 @@ class GraphUpdater:
         if parser is None:
             return None
         if data is None:
-            data = _read_bytes_or_none(path)
+            data = _read_bytes_or_none(path, root=self.repo_path)
             if data is None:
                 return None
         return c_header_root(parser, grammar_bytes(data, cs.SupportedLanguage.C, path))
@@ -14862,7 +15037,7 @@ class GraphUpdater:
         key = cached_relative_path(filepath, self.repo_path).as_posix()
         # The bytes the run read, whose md5 tells whether the engine read the
         # same (`_write_go_definition_rows`).
-        file_bytes = _held_or_read(file_bytes, filepath)
+        file_bytes = _held_or_read(file_bytes, filepath, root=self.repo_path)
         digest = _md5_hex(file_bytes)
         # Its rows are the engine's (go_engine.py, js_ts_engine.py): what a Go
         # file's place writes here waits until the engine's are written, and
@@ -15346,7 +15521,11 @@ class GraphUpdater:
         """
         if cs.SupportedLanguage.PYTHON not in self.parsers:
             return
-        data = _read_bytes(filepath) if file_bytes is None else file_bytes
+        data = (
+            _read_bytes(filepath, root=self.repo_path)
+            if file_bytes is None
+            else file_bytes
+        )
         # Read already, on a run whose module-name plan had to know whether
         # it claims a module (`_notebook_claims_module`).
         read = self._notebooks_read.pop(filepath, None)
@@ -15406,7 +15585,7 @@ class GraphUpdater:
         if parser is None:
             return None
         try:
-            file_bytes = _read_regular_bytes(file_path)
+            file_bytes = _read_regular_bytes(file_path, root=self.repo_path)
             overlay_key = cached_relative_path(file_path, self.repo_path).as_posix()
             file_bytes = self._delombok_overlay.get(overlay_key, file_bytes)
         except OSError as e:
@@ -15436,7 +15615,11 @@ class GraphUpdater:
         if parser is None:
             return None
         try:
-            notebook = read_notebook(file_path.read_bytes())
+            notebook = read_notebook(
+                read_checkout_bytes(
+                    self.repo_path, file_path, allow_in_root_symlinks=True
+                )
+            )
         except OSError as e:
             logger.error(ls.AST_RELOAD_FAILED, path=file_path, error=e)
             return None
@@ -15469,6 +15652,13 @@ class GraphUpdater:
         self._run_call_prepasses(files)
         # A field use may precede its class.
         self.factory.call_processor.finalize_callable_field_bindings()
+        total_call_files = len(files)
+        processed_call_files = 0
+        self._emit_progress(
+            IndexingPhase.RESOLVING_CALLS,
+            files_processed=0,
+            files_total=total_call_files,
+        )
         for file_path, language in files:
             if go_on_the_engine is not None and language == cs.SupportedLanguage.GO:
                 go_on_the_engine.append(file_path)
@@ -15476,9 +15666,16 @@ class GraphUpdater:
             if self._is_read_ahead(language):
                 captures_cache.pop(file_path, None)
                 self.ast_cache.release_nodes(file_path)
+                processed_call_files += 1
                 continue
             root_node = self._ast_for(file_path)
             if root_node is None:
+                processed_call_files += 1
+                self._emit_progress(
+                    IndexingPhase.RESOLVING_CALLS,
+                    files_processed=processed_call_files,
+                    files_total=total_call_files,
+                )
                 continue
             # Issue #1837: there is deliberately no capture-based skip here.
             # The old one ("no calls and no functions, so nothing to walk")
@@ -15521,8 +15718,21 @@ class GraphUpdater:
             # than its tree. The tree stays: another file's types may read it.
             captures_cache.pop(file_path, None)
             self.ast_cache.release_nodes(file_path)
+            processed_call_files += 1
+            self._emit_progress(
+                IndexingPhase.RESOLVING_CALLS,
+                files_processed=processed_call_files,
+                files_total=total_call_files,
+            )
         if go_on_the_engine is not None:
             self._run_go_calls_on_the_engine(go_on_the_engine)
+        # Whichever engine walked them: a file the Rust engine walks sends no
+        # event of its own.
+        self._emit_progress(
+            IndexingPhase.RESOLVING_CALLS,
+            files_processed=total_call_files,
+            files_total=total_call_files,
+        )
         self.factory.call_processor.finalize_callable_param_flow()
         self.factory.call_processor.finalize_flow()
         self.factory.call_processor.finalize_dispatch()
@@ -15768,7 +15978,7 @@ class GraphUpdater:
         """The tree of the file at `path`, read as `language` from disk, when
         its bytes are those the engine read, whose md5 is `digest`; None when
         they are not, or cannot be read or parsed."""
-        file_bytes = _read_bytes_or_none(path)
+        file_bytes = _read_bytes_or_none(path, root=self.repo_path)
         if file_bytes is None or digest is None or _md5_hex(file_bytes) != digest:
             return None
         return self._parse_tree(path, language, file_bytes)
@@ -16062,7 +16272,7 @@ class GraphUpdater:
     ) -> None:
         """Queue the Go file at `path` as changed, or, out of reach, mark it
         as the hash pass marks a file it cannot read."""
-        hashed = _hash_file_with_bytes(path)
+        hashed = _hash_file_with_bytes(path, root=self.repo_path)
         if hashed is None:
             self._record_unreadable_change(scan, path, key)
             return
@@ -16238,7 +16448,16 @@ class GraphUpdater:
         entries: list[tuple[Path, str, bool, bytes]] = []
         for key, path in present.items():
             try:
-                entries.append((path, key, False, path.read_bytes()))
+                entries.append(
+                    (
+                        path,
+                        key,
+                        False,
+                        read_checkout_bytes(
+                            self.repo_path, path, allow_in_root_symlinks=True
+                        ),
+                    )
+                )
             except OSError:
                 continue
         partners = NamePartners(
@@ -16785,7 +17004,7 @@ class GraphUpdater:
     def _pin_reingest_overlay(
         self, planned_bytes: dict[str, bytes], key: str, path: Path
     ) -> bytes | None:
-        raw = _read_planned_bytes(planned_bytes, key, path)
+        raw = _read_planned_bytes(planned_bytes, key, path, root=self.repo_path)
         if raw is None:
             return None
         self._reingest_pinned_sources[key] = raw
@@ -16821,7 +17040,7 @@ class GraphUpdater:
         if (path := self._member_file_on_disk(key)) is None:
             return None
         try:
-            raw = _read_planned_bytes(planned_bytes, key, path)
+            raw = _read_planned_bytes(planned_bytes, key, path, root=self.repo_path)
         except OSError:
             if not self._changes_only_js_config(changed_keys):
                 raise
@@ -16875,7 +17094,7 @@ class GraphUpdater:
 
     def _reingest_overlay_bytes(self, key: str, path: Path) -> bytes:
         pinned = self._reingest_pinned_sources.get(key)
-        raw = _read_bytes(path) if pinned is None else pinned
+        raw = _read_bytes(path, root=self.repo_path) if pinned is None else pinned
         return self._delombok_overlay.get(key, raw)
 
     def _reingest_dependents(
@@ -16986,7 +17205,9 @@ class GraphUpdater:
         next sync, as a run leaves a caller it cannot read (#3983 review).
         """
         try:
-            data = _read_planned_bytes(self._reingest_pinned_sources, key, path)
+            data = _read_planned_bytes(
+                self._reingest_pinned_sources, key, path, root=self.repo_path
+            )
         except OSError:
             data = None
         if data is not None:
@@ -17043,7 +17264,7 @@ class GraphUpdater:
             if key in hashes
             and not _flux_stems_of(key) & flux_stems
             and Path(key).parent.as_posix() not in flipped_dirs
-            and (data := _read_source(path)) is not None
+            and (data := _read_source(path, root=self.repo_path)) is not None
         }
         held = self._interface_stable_modules(
             (present[key], key, self._delombok_overlay.get(key, data))
@@ -17056,7 +17277,11 @@ class GraphUpdater:
         """The bytes to re-parse `key` from: those its interface was judged
         on, when it was."""
         pinned = self._reingest_pinned_sources.pop(key, None)
-        return path.read_bytes() if pinned is None else pinned
+        return (
+            read_checkout_bytes(self.repo_path, path, allow_in_root_symlinks=True)
+            if pinned is None
+            else pinned
+        )
 
     def _pin_reingest_go_sources(self, reparse: Mapping[str, Path]) -> dict[str, bytes]:
         """The bytes the re-parse takes of each Go file the engine read ahead
@@ -17072,7 +17297,8 @@ class GraphUpdater:
         for key in self._go_read_rows:
             if (
                 key not in pinned
-                and (data := _read_bytes_or_none(reparse[key])) is not None
+                and (data := _read_bytes_or_none(reparse[key], root=self.repo_path))
+                is not None
             ):
                 pinned[key] = data
         return {key: pinned[key] for key in self._go_read_rows if key in pinned}
@@ -17760,7 +17986,9 @@ class GraphUpdater:
         self.factory.import_processor.reset_java_path_caches(
             (known_paths - gone.keys()) | present.keys()
         )
-        try:
+        with self._settling_a_reparse(
+            cache_path, captured, captured_trace, gone.keys()
+        ):
             parsed = self._reingest_reparse(reparse, gone)
             self.ast_grep_tier.finish_imports()
             self.factory.structure_processor.file_rows.clear()
@@ -17788,16 +18016,6 @@ class GraphUpdater:
                 prefetched_php_paths=prefetched_php_paths,
                 config_changed=any(is_route_config(Path(key)) for key in all_keys),
             )
-        except BaseException:
-            # The edges unchanged files hold into these went with the old
-            # subtrees and come back only as the resolve ends: stopped before
-            # that, nothing else would have the next run read those files.
-            self._checkpoint_unchanged_reparse(
-                cache_path, self._callers_left_out(captured)
-            )
-            raise
-        finally:
-            self._reingest_rows_then_trace_edges(captured_trace, gone.keys())
         # AFTER the re-parse, never before: the surviving node of the correct
         # kind and its re-pointed containment edges are written by the parse
         # above, so pruning first would delete the old node while every edge
@@ -17968,12 +18186,14 @@ class GraphUpdater:
         """
         if project_name != self.project_name:
             return None
-        root = self.repo_path.resolve()
-        target = (root / path).resolve()
-        if root not in (target, *target.parents):
-            return None
+        target = self.repo_path / path
         try:
-            text = target.read_text(encoding=cs.ENCODING_UTF8, errors="replace")
+            text = (
+                read_checkout_bytes(self.repo_path, target, allow_in_root_symlinks=True)
+                .decode(cs.ENCODING_UTF8, errors="replace")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+            )
         except OSError:
             return None
         return ParsedSource(text, parse_source(self.parsers, target, text))
@@ -18675,6 +18895,13 @@ class GraphUpdater:
                 )
             progress = _EmbeddingProgress(len(results), time.monotonic())
             project_name = self.project_name
+            self._emit_progress(
+                IndexingPhase.EMBEDDINGS,
+                files_processed=self._last_files_processed,
+                files_total=self._last_files_total,
+                items_processed=0,
+                items_total=len(results),
+            )
 
             def store(points: list[EmbeddingPoint]) -> int:
                 return store_embedding_batch(project_name, points)
@@ -18692,8 +18919,22 @@ class GraphUpdater:
                 if len(pending) >= flush_at:
                     embedded_count += flush()
                     progress.report(processed, embedded_count)
+                    self._emit_progress(
+                        IndexingPhase.EMBEDDINGS,
+                        files_processed=self._last_files_processed,
+                        files_total=self._last_files_total,
+                        items_processed=processed,
+                        items_total=len(results),
+                    )
 
             embedded_count += flush()
+            self._emit_progress(
+                IndexingPhase.EMBEDDINGS,
+                files_processed=self._last_files_processed,
+                files_total=self._last_files_total,
+                items_processed=len(results),
+                items_total=len(results),
+            )
 
             logger.info(
                 "Successfully generated {count} semantic embeddings",

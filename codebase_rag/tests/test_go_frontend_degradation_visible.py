@@ -772,9 +772,9 @@ def _unread_and_unpublished(*rels: str) -> Generator[None]:
     hash cache's publish failing."""
     real = graph_updater_module._hash_file_with_bytes
 
-    def hashed(filepath: Path) -> tuple[str, bytes] | None:
+    def hashed(filepath: Path, *, root: Path | None = None) -> tuple[str, bytes] | None:
         unread = any(filepath.as_posix().endswith(f"/{rel}") for rel in rels)
-        return None if unread else real(filepath)
+        return None if unread else real(filepath, root=root)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(graph_updater_module, "_hash_file_with_bytes", hashed)
