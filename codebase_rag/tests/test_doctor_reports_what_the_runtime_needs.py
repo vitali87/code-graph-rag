@@ -11,6 +11,9 @@ the user's setup:
 * "cmake is not installed" failed although cmake only builds pymgclient,
   which doctor has already imported by the time it runs.
 
+"ripgrep is not installed" was the same kind of result once the chat agent
+was removed (#3860): only the agent's shell tool ran `rg`.
+
 The model checks are held to one rule: doctor's verdict for a role must
 equal the verdict of the gate `cgr start` applies (`validate_api_key`).
 """
@@ -18,6 +21,7 @@ equal the verdict of the gate `cgr start` applies (`validate_api_key`).
 from __future__ import annotations
 
 import io
+import subprocess
 
 import pytest
 from click.testing import Result
@@ -82,23 +86,20 @@ def test_run_all_checks_measures_only_what_matters(
     monkeypatch.setattr(HealthChecker, "check_memgraph_connection", lambda self: _FAIL)
     monkeypatch.setattr(HealthChecker, "check_graph_integrity", lambda self: [])
     monkeypatch.setattr(HealthChecker, "check_tree_sitter_grammars", lambda self: _PASS)
-    probed: list[str] = []
+    started: list[list[str]] = []
 
-    def fake_tool(
-        self: HealthChecker, tool_name: str, command: str | None = None
-    ) -> HealthCheckResult:
-        probed.append(command or tool_name)
-        return HealthCheckResult(
-            name=f"{tool_name} is installed", passed=True, message="ok"
-        )
+    def record(
+        argv: list[str], **_: str | float | bool
+    ) -> subprocess.CompletedProcess[str]:
+        started.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", "")
 
-    monkeypatch.setattr(HealthChecker, "check_external_tool", fake_tool)
+    monkeypatch.setattr(subprocess, "run", record)
     monkeypatch.setenv("GEMINI_API_KEY", "placeholder-for-test")
 
     checker = HealthChecker()
     names = [r.name for r in checker.run_all_checks()]
-    assert "cmake" not in probed
-    assert "rg" in probed
+    assert started == [], "doctor looked for a program cgr does not run"
     assert not any("Gemini" in n or "OpenAI" in n for n in names)
     assert not any("model" in n.lower() for n in names)
     assert checker.get_summary() == (len(names) - 1, len(names))

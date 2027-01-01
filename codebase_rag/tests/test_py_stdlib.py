@@ -178,6 +178,29 @@ def test_what_a_path_names_is_the_same_on_every_python(path: str, module: str) -
     assert StdlibExtractor().extract_module_path(path) == module
 
 
+@pytest.mark.parametrize(
+    ("path", "module"),
+    [
+        ("platform.tools", "platform.tools"),
+        ("platform.tools.reader", "platform.tools.reader"),
+        ("platform.tools.reader.read", "platform.tools.reader"),
+        ("platform.Widgets", "platform.Widgets"),
+        # No file of the repository, so the library's.
+        ("platform.system", "platform"),
+    ],
+)
+def test_a_repository_named_like_a_library_module_keeps_its_modules(
+    path: str, module: str, tmp_path: Path
+) -> None:
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "__init__.py").touch()
+    (tmp_path / "tools" / "reader.py").touch()
+    (tmp_path / "Widgets.py").touch()
+    extractor = StdlibExtractor(repo_path=tmp_path, project_name="platform")
+
+    assert extractor.extract_module_path(path) == module
+
+
 def test_the_interpreter_is_not_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     stdlib_table.cache_clear()
     stdlib_class_members.cache_clear()
@@ -231,6 +254,31 @@ def test_a_private_class_of_a_public_module_is_listed() -> None:
     assert external_class_may_bind("argparse._SubParsersAction", "_get_subactions")
     assert external_class_may_bind("argparse._SubParsersAction", "format_usage")
     assert not external_class_may_bind("argparse._SubParsersAction", "of_its_own")
+
+
+@pytest.mark.parametrize(
+    ("path", "member"),
+    [
+        ("concurrent.futures.ThreadPoolExecutor", "submit"),
+        ("concurrent.futures.ProcessPoolExecutor", "submit"),
+        ("unittest.IsolatedAsyncioTestCase", "asyncSetUp"),
+    ],
+)
+def test_a_class_its_module_binds_when_asked_is_listed(path: str, member: str) -> None:
+    # Bound by the module's `__getattr__` (CodeRabbit, PR #4422).
+    assert external_class_may_bind(path, member)
+    assert not external_class_may_bind(path, "of_its_own")
+
+
+def test_no_package_without_classes_is_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Importing `idlelib.idle` opens IDLE's window and waits for it to close.
+    never = MagicMock(side_effect=AssertionError("a module was imported"))
+    monkeypatch.setattr("importlib.import_module", never)
+
+    assert generator._imported("idlelib.idle") is None
+    assert generator._imported("turtledemo") is None
 
 
 def test_a_builtin_class_goes_by_its_bare_name_too() -> None:
