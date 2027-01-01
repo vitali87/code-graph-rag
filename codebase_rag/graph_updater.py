@@ -306,8 +306,7 @@ from .types_defs import (
     PropertyParams,
     PyModuleTables,
     PyProjectIndex,
-    PythonClaim,
-    PythonDefinitionFile,
+    PythonIndexParts,
     ReingestReport,
     ResultRow,
     ResultValue,
@@ -2759,12 +2758,6 @@ class GraphUpdater:
         # from (js_ts_hand_back.py). None on a run that did not fold them.
         self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
         self.js_ts_engine_index: JsTsIndexParts | None = None
-        # What the Rust engine read of the run's Python files at stage 6,
-        # under a preview that puts Python on Rust (python_engine.py, step 4a
-        # of docs/reports/PHASE4_PYTHON.md): kept beside pass 2's own
-        # registrations, which it writes nothing in place of yet. None on any
-        # other run.
-        self.python_engine_files: list[PythonDefinitionFile | None] | None = None
         # The same index, held for JS/TS's call pass, which the engine runs
         # where it holds one (`_run_js_ts_calls_on_the_engine`).
         self._js_ts_engine_calls: engine_frame.JsTsLinkedHandle | None = None
@@ -2776,6 +2769,13 @@ class GraphUpdater:
         # before pass 2 (by the re-ingest, for a call that touches JS/TS) and
         # taken once the run's tables are filled from the fold.
         self._js_ts_engine_walk: list[tuple[Path, str]] | None = None
+        # The engine's fold of the run's Python files at stage 6, under a
+        # preview that puts Python on Rust (python_engine.py, step 4a of
+        # docs/reports/PHASE4_PYTHON.md), and the walk it is made from: kept
+        # beside pass 2's own registrations, in place of which it writes
+        # nothing yet. None on any other run.
+        self.python_engine_index: PythonIndexParts | None = None
+        self._python_engine_walk: list[tuple[Path, str]] | None = None
         # The run's JS/TS files as the engine read them before pass 2, which
         # parses none of them then (`_read_js_ts_ahead`), held for the fold;
         # and what pass 2 registers of each one the run re-parses, by its path
@@ -3986,7 +3986,7 @@ class GraphUpdater:
         self._write_js_ts_definition_rows()
         # Beside pass 2's own Python registrations, which it replaces nothing
         # of yet.
-        self._read_python_on_the_engine()
+        self._fold_python_on_the_engine()
         # Before any stage that writes an edge into a Go definition, the
         # link's first.
         self._write_go_definition_rows()
@@ -4192,36 +4192,40 @@ class GraphUpdater:
                     )
         return claims
 
-    def _read_python_on_the_engine(self) -> None:
+    def _fold_python_on_the_engine(self) -> None:
         """Under a preview that puts Python on Rust, have the engine read
-        every Python file pass 2 parsed this run but a notebook, under the
-        module names pass 2 gave them, and keep what it extracted
-        (`python_engine_files`); nothing is written from it yet
-        (python_engine.py). On any other run, and on a single file's, whose
-        walk holds its target alone, nothing."""
-        if (
-            cs.SupportedLanguage.PYTHON not in self.rust_languages
-            or self._single_file is not None
-        ):
+        every Python file of the run's walk but a notebook, name its module
+        from the walk's claims and register its definitions as pass 2 does,
+        around the names the run's registry holds that are not its
+        (`python_engine_index`); nothing is written from it yet
+        (python_engine.py). On any other run, on a single file's, whose walk
+        holds its target alone, and on a re-ingest, nothing."""
+        files = self._python_engine_walk
+        if files is None:
             return
-        modules = {
-            path: module_qn
-            for module_qn, path in self.factory.definition_processor.module_qn_to_file_path.items()
+        self._python_engine_walk = None
+        claims = self._engine_claims(files)
+        # By the language each was read as: a script has no suffix to tell.
+        read = {
+            self.repo_path / claim.rel_path
+            for claim in claims
+            if claim.language == cs.SupportedLanguage.PYTHON
         }
-        claims = [
-            PythonClaim(
-                cached_relative_path(path, self.repo_path).as_posix(), modules[path]
-            )
-            for path, language in self._parsed_files
-            if language == cs.SupportedLanguage.PYTHON
-            and path in modules
-            and not is_notebook_path(path)
-        ]
-        self.python_engine_files = python_engine.python_read(
+        definitions = self.factory.definition_processor
+        self.python_engine_index = python_engine.python_index(
             self.repo_path,
-            claims,
             python_engine.PythonProject(
                 self.project_name, self.factory.import_processor.python_layout
+            ),
+            claims,
+            self.exclude_paths,
+            self.unignore_paths,
+            python_engine.held_names(
+                read,
+                self.function_registry,
+                definitions.module_qn_to_file_path,
+                definitions.function_locations,
+                definitions.class_owner_module,
             ),
         )
 
@@ -5599,7 +5603,8 @@ class GraphUpdater:
         self._js_ts_walk_hashes = None
         self.js_ts_engine_files = None
         self.js_ts_engine_index = None
-        self.python_engine_files = None
+        self.python_engine_index = None
+        self._python_engine_walk = None
         self._js_resolution_rules_refreshed = False
         self._pending_js_config_hashes = None
         self._pending_python_layout = None
@@ -13000,6 +13005,11 @@ class GraphUpdater:
         # of the Go and JS/TS files it registered on its way out, from these.
         self._go_engine_files = go_walk
         self._js_ts_engine_walk = js_ts_walk
+        if (
+            cs.SupportedLanguage.PYTHON in self.rust_languages
+            and self._single_file is None
+        ):
+            self._python_engine_walk = eligible_files
         changed_count = 0
         processed_since_flush = 0
         with (

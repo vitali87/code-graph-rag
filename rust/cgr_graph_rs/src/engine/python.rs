@@ -927,8 +927,9 @@ impl PyEngine {
     /// of a source, called for one in an encoding the engine has no table of.
     /// `project` is the project's name and where it keeps its packages
     /// (`PythonLayoutTuple`). In the order of `claims`: for each file it read,
-    /// its path, the md5 of the bytes read, its rows, each `(label, qualified
-    /// name, properties)`, the Module's first, the names its `__all__` lists,
+    /// its path, its module's name, the md5 of the bytes read, its rows, each
+    /// `(label, qualified name, properties)`, the Module's first, its
+    /// definitions named among its own alone, the names its `__all__` lists,
     /// None where it sets none or does not spell them out, its imports as
     /// written (`PythonImportTuple`) and what they bind
     /// (`PythonBindingsTuple`), and what its names hold once it has run
@@ -972,22 +973,109 @@ impl PyEngine {
         });
         interpreter.raised()?;
         read.into_iter()
-            .map(|file| {
-                file.map(|file| {
-                    let rows = file.rows.iter().map(|row| node_row(py, row));
-                    Ok((
-                        file.path,
-                        file.digest,
-                        rows.collect::<PyResult<_>>()?,
-                        file.exported,
-                        file.imports.into_iter().map(python_import).collect(),
-                        python_bindings(file.bindings),
-                        file.runtime.map(python_runtime),
-                    ))
-                })
-                .transpose()
-            })
+            .map(|file| file.map(|file| python_file(py, file)).transpose())
             .collect()
+    }
+
+    /// Stage 4 and the merge for the Python files of a run (`engine::py::fold`):
+    /// every Python file of `claims`, `(place in the walk, path from the root,
+    /// language)` of each file of the run that names a module, read as
+    /// `python_read` reads one, under the module name `naming`, `dot_suffix`,
+    /// `exclude` and `unignore` give it, and its definitions registered in the
+    /// walk's order around the names `held`, `(qualified name, natural name,
+    /// line, column, origin)`, which are not Python's or are a notebook's.
+    /// `rules`, `decode` and `layout` are as there. Returns each module and
+    /// its file; each Python file read, in the walk's order, as `python_read`
+    /// returns one; each definition, `(qualified name, natural name, label,
+    /// name, line, column)`, in the order registered; and the files it could
+    /// not read. Raises `ValueError` where Python raises on a pattern. The
+    /// interpreter lock is released meanwhile.
+    #[allow(clippy::too_many_arguments)]
+    fn python_index<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        project_name: String,
+        naming: &PyModuleNaming,
+        claims: Vec<(usize, String, String)>,
+        dot_suffix: bool,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+        held: Vec<(String, String, usize, usize, Option<String>)>,
+        rules: &Bound<'py, PyDict>,
+        decode: Py<PyAny>,
+        layout: PythonLayoutTuple,
+    ) -> PyResult<PythonIndexTuple<'py>> {
+        let (package, named, roots) = layout;
+        let layout = python_engine::resolve::Layout {
+            package,
+            named,
+            roots,
+        };
+        let trees = rules_from(rules)?;
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let walk_rules = python_engine::WalkRules {
+            trees: &trees,
+            interface: Some((&interface, &scopes)),
+        };
+        let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let inputs = NamingInputs {
+            root: &root,
+            project_name: &project_name,
+            rules: &ignore_rules,
+            naming: &naming.naming,
+            dot_suffix,
+        };
+        let held = held
+            .into_iter()
+            .map(|(qualified_name, natural, line, column, origin)| Held {
+                qualified_name,
+                natural,
+                line,
+                column,
+                origin,
+            })
+            .collect();
+        let interpreter = Running::new(decode);
+        let folded = py.detach(|| {
+            let project = python_engine::resolve::Project {
+                name: &project_name,
+                layout: &layout,
+                files: &js_ts_resolve::files::Files::new(&root),
+            };
+            self.engine
+                .python_index(&claims, &inputs, held, &project, &walk_rules, &interpreter)
+        });
+        interpreter.raised()?;
+        let python_engine::fold::PythonIndex {
+            index,
+            files,
+            unreadable,
+        } = folded.map_err(value_error)?;
+        let modules = index.modules.into_iter();
+        let definitions = index.registry.registered().iter().cloned();
+        Ok((
+            modules.map(|(name, module)| (name, module.path)).collect(),
+            files
+                .into_iter()
+                .map(|file| python_file(py, file))
+                .collect::<PyResult<_>>()?,
+            definitions
+                .map(|held| {
+                    let label = held.label.name();
+                    let natural = held.natural;
+                    (
+                        held.qualified_name,
+                        natural,
+                        label,
+                        held.name,
+                        held.line,
+                        held.column,
+                    )
+                })
+                .collect(),
+            unreadable,
+        ))
     }
 
     /// The JS/TS files of a run's walk read before its pass 2, held for
@@ -3161,11 +3249,21 @@ type JsTsFileTuple<'py> = (
     Option<JsTsImportsTuple>,
 );
 
+/// What `python_index` makes of a run's Python files, as it crosses to Python:
+/// the modules, the files, the definitions and the files it could not read.
+type PythonIndexTuple<'py> = (
+    Vec<(String, String)>,
+    Vec<PythonFileTuple<'py>>,
+    Vec<(String, String, &'static str, String, usize, usize)>,
+    Vec<String>,
+);
+
 /// One Python file the engine read, as it crosses to Python (see
-/// `python_read`): its path, the md5 of the bytes read, its rows, the names
-/// its `__all__` lists, its imports, what they bind and what its names hold
-/// once it has run.
+/// `python_read`): its path, its module's name, the md5 of the bytes read, its
+/// rows, the names its `__all__` lists, its imports, what they bind and what
+/// its names hold once it has run.
 type PythonFileTuple<'py> = (
+    String,
     String,
     String,
     Vec<NodeRowTuple<'py>>,
@@ -3203,6 +3301,20 @@ type PythonEdgeSiteTuple = (
     Option<String>,
     Option<&'static str>,
 );
+
+fn python_file(py: Python<'_>, file: python_engine::PythonFile) -> PyResult<PythonFileTuple<'_>> {
+    let rows = file.rows.iter().map(|row| node_row(py, row));
+    Ok((
+        file.path,
+        file.module_qn,
+        file.digest,
+        rows.collect::<PyResult<_>>()?,
+        file.exported,
+        file.imports.into_iter().map(python_import).collect(),
+        python_bindings(file.bindings),
+        file.runtime.map(python_runtime),
+    ))
+}
 
 fn python_bindings(tables: python_engine::bindings::ImportTables) -> PythonBindingsTuple {
     let scopes = tables.scopes.into_iter();

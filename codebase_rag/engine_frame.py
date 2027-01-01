@@ -476,11 +476,21 @@ type RawPythonRuntime = tuple[
 type RawPythonFile = tuple[
     str,
     str,
+    str,
     list[RawGoDefinitionRow],
     set[str] | None,
     list[RawPythonImport],
     RawPythonBindings,
     RawPythonRuntime | None,
+]
+# A run's Python files as the engine folds them: each module and its file, the
+# files, each definition `(qualified name, natural name, label, name, line,
+# column)` in the order registered, and the files it could not read.
+type RawPythonIndex = tuple[
+    list[tuple[str, str]],
+    list[RawPythonFile],
+    list[tuple[str, str, str, str, int, int]],
+    list[str],
 ]
 # Where a repository keeps its Python packages (`PythonLayout`): whether the
 # root is one, whether it holds a folder of the project's name, and the source
@@ -973,6 +983,24 @@ class Engine(Protocol):
         decode: Callable[[str, bytes], bytes],
         project: tuple[str, RawPythonLayout],
     ) -> list[RawPythonFile | None]: ...
+
+    # The same of every Python file of a run's walk, each under the module name
+    # the walk's claims give it, its definitions registered in one registry
+    # around the names `held` (step 4a's fold).
+    def python_index(
+        self,
+        root: Path,
+        project_name: str,
+        naming: ModuleNaming,
+        claims: Sequence[ModuleClaim],
+        dot_suffix: bool,
+        exclude: Iterable[str] | None,
+        unignore: Iterable[str] | None,
+        held: Sequence[RawHeldName],
+        rules: TreeRules,
+        decode: Callable[[str, bytes], bytes],
+        layout: RawPythonLayout,
+    ) -> RawPythonIndex: ...
 
     # The same JS/TS files read before pass 2 (step 4d), from the bytes the run read
     # itself (`sources`, by their path from the root) and else from the disk,

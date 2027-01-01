@@ -1262,11 +1262,12 @@ class PythonImportTables(NamedTuple):
 
 class PythonDefinitionFile(NamedTuple):
     """What the Rust engine reads of a Python file: its path from the root,
-    the md5 of the bytes it read, as lowercase hex, and its node rows in
+    its module's name, the md5 of the bytes it read, as lowercase hex, and its node rows in
     pass 2's order, the Module's first, each as `GoDefinitionRow` holds a Go
     node's."""
 
     path: str
+    module_qn: str
     digest: str
     rows: Sequence[GoDefinitionRow]
     # The names `__all__` lists; None where the module sets none, or not in a
@@ -1278,6 +1279,18 @@ class PythonDefinitionFile(NamedTuple):
     # What its names hold once it has run; None where its statements nest
     # deeper than CPython reads.
     runtime: PythonRuntimeExports | None
+
+
+class PythonIndexParts(NamedTuple):
+    """The Rust engine's fold of a run's Python files: every module of the run
+    and its file's path from the root, each Python file it read and each
+    definition they register, both in pass 2's order, and the paths of the
+    files it could not read."""
+
+    modules: dict[str, str]
+    files: list[PythonDefinitionFile]
+    definitions: list[EngineDefinition]
+    unreadable: tuple[str, ...]
 
 
 class JsTsExtras(NamedTuple):

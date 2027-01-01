@@ -653,11 +653,11 @@ class TestThePreviewReadsBesidePass2:
             repo, tmp_path / "preview", f"{PYTHON}=rust"
         )
 
-        assert python_run.python_engine_files is None
-        read = preview_run.python_engine_files
-        assert read is not None
-        assert {file.path for file in read if file is not None} == set(files)
-        assert len(read) == len(files)
+        assert python_run.python_engine_index is None
+        index = preview_run.python_engine_index
+        assert index is not None
+        assert {file.path for file in index.files} == set(files)
+        assert not index.unreadable
         assert _nodes(preview_store) == _nodes(python_store)
         assert preview_store.edge_props == python_store.edge_props
 

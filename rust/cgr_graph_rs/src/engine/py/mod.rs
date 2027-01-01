@@ -11,8 +11,9 @@
 //! registers it (`extract`): the Module, its functions and its classes with
 //! their methods, each with the properties pass 2 writes on its node
 //! (`props`, with the export rule `exports` applies and the second names
-//! `aliases` finds), under the names pass 2's registry gives them in that
-//! file, less the overload stubs `overloads` folds. Beside them stand the
+//! `aliases` finds), less the overload stubs `overloads` folds. The run's
+//! files are folded into one index (`fold`), which names their modules and
+//! registers their definitions as pass 2 does. Beside the rows stand the
 //! names the module's `__all__` lists (`dunder_all`) and its import statements
 //! as written, each with whether it runs when the module is imported
 //! (`imports`, by the `TYPE_CHECKING` tests `guards` reads), and what those
@@ -20,11 +21,12 @@
 //! say it (`resolve`), and the IMPORTS edges (`bindings`). Last, what the
 //! module's names hold once it has run (`runtime`).
 //!
-//! Nothing is written from it yet: a run under the preview reads the
-//! summaries beside pass 2 (`codebase_rag/python_engine.py`), and
-//! `codebase_rag/tests/test_python_engine_definition_props.py` holds each to
-//! what Python's pass 2 wrote. The classes' bases, notebooks, the fold and the
-//! rows are the next slices'.
+//! Nothing is written from it yet: a run under the preview reads and folds
+//! its files beside pass 2 (`codebase_rag/python_engine.py`), and
+//! `codebase_rag/tests/test_python_engine_definition_props.py` holds each file
+//! to what Python's pass 2 wrote, `test_python_engine_fold.py` the names to
+//! its registry. The classes' bases, notebooks and the rows are the next
+//! slices'.
 //!
 //! Two answers only the interpreter running cgr has, which the read asks it
 //! for (`Interpreter`): the text of a file in an encoding the engine has no
@@ -35,6 +37,7 @@ pub mod bindings;
 pub mod dunder_all;
 pub mod exports;
 pub mod extract;
+pub mod fold;
 pub mod guards;
 pub mod imports;
 #[cfg(feature = "python")]
@@ -55,12 +58,14 @@ use std::collections::BTreeSet;
 use tree_sitter::{Language, Parser};
 
 use super::go::props::NodeRow;
+use super::merge::Registry;
 use super::read::{joined, python_source, read_head, PythonSource};
 use super::{md5_bytes, Engine};
 use crate::grammars;
 use crate::trees::interface::InterfaceRules;
 use crate::trees::scopes::ScopeRules;
 use crate::trees::Rules;
+use fold::Unnamed;
 use resolve::Project;
 
 /// The name cgr's `SupportedLanguage` gives Python, by which the crate's
@@ -104,15 +109,17 @@ pub struct WalkRules<'r> {
     pub interface: Option<(&'r InterfaceRules, &'r ScopeRules)>,
 }
 
-/// What the engine reads of one Python file: its path from the root, the md5
-/// of the bytes read, its rows in pass 2's order: the Module's first, then
-/// each definition's (`extract`), the names its `__all__` lists (`dunder_all`;
-/// None where it sets none or does not spell it out), its import statements
-/// (`imports`), what they bind (`bindings`) and what its names hold once it
-/// has run (`runtime`; None for a module whose statements nest too deep).
+/// What the engine reads of one Python file: its path from the root, its
+/// module's name, the md5 of the bytes read, its rows in pass 2's order, the
+/// Module's first, then each definition's (`extract`), the names its
+/// `__all__` lists (`dunder_all`; None where it sets none or does not spell it
+/// out), its import statements (`imports`), what they bind (`bindings`) and
+/// what its names hold once it has run (`runtime`; None for a module whose
+/// statements nest too deep).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonFile {
     pub path: String,
+    pub module_qn: String,
     pub digest: String,
     pub rows: Vec<NodeRow>,
     pub exported: Option<BTreeSet<String>>,
@@ -137,9 +144,9 @@ fn grammar_source<'s>(
 
 impl Engine {
     /// Each file of `claims` under the project's root, read whole once on the
-    /// pool and summarised, in the order of `claims`: None for a
-    /// file that cannot be read or a parse that did not finish, as pass 2
-    /// registers nothing of it.
+    /// pool and summarised, in the order of `claims`, its definitions named
+    /// among its own alone: None for a file that cannot be read or a parse
+    /// that did not finish, as pass 2 registers nothing of it.
     pub fn python_read(
         &self,
         project: &Project<'_>,
@@ -147,6 +154,20 @@ impl Engine {
         rules: &WalkRules<'_>,
         interpreter: &dyn Interpreter,
     ) -> Vec<Option<PythonFile>> {
+        self.python_unnamed(project, claims, rules, interpreter)
+            .into_iter()
+            .map(|file| file.map(|file| file.named(&mut Registry::default())))
+            .collect()
+    }
+
+    /// `python_read`, before any definition is named.
+    fn python_unnamed(
+        &self,
+        project: &Project<'_>,
+        claims: &[Claim],
+        rules: &WalkRules<'_>,
+        interpreter: &dyn Interpreter,
+    ) -> Vec<Option<Unnamed>> {
         self.map_init_ordered(claims, python_parser, |parser, claim| {
             let read = read_head(&joined(project.files.root(), &claim.path), usize::MAX)?;
             let digest = md5_bytes(&read);
@@ -154,21 +175,24 @@ impl Engine {
             let tree = parser.as_mut()?.parse(&source, None)?;
             let reading = extract::Reading {
                 path: &claim.path,
-                module_qn: &claim.module_qn,
                 rules,
                 names: interpreter,
             };
             let root = tree.root_node();
             let (imports, mut guards) = imports::imports(root, &source);
             let (bindings, bound) = bindings::bind(&imports, &claim.module_qn, project);
-            Some(PythonFile {
-                path: claim.path.clone(),
-                digest,
-                rows: extract::extract(root, &source, &reading),
-                exported: dunder_all::listed(root, &source),
-                runtime: runtime::exports(root, &source, &bound, &mut guards),
-                bindings,
-                imports,
+            Some(Unnamed {
+                extracted: extract::extract(root, &source, &reading),
+                file: PythonFile {
+                    path: claim.path.clone(),
+                    module_qn: claim.module_qn.clone(),
+                    digest,
+                    rows: Vec::new(),
+                    exported: dunder_all::listed(root, &source),
+                    runtime: runtime::exports(root, &source, &bound, &mut guards),
+                    bindings,
+                    imports,
+                },
             })
         })
     }

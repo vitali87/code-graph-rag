@@ -5,30 +5,34 @@ Step 4a of phase 4 moves the read and the extraction: the engine reads every
 Python file of a run once on its pool, with the md5 of the bytes it read, and
 summarises each as pass 2 registers it (`rust/cgr_graph_rs/src/engine/py`):
 the Module, the functions, and the classes with their methods, each with the
-properties pass 2 writes on its node, under the names the file's
-registrations give them; the names its `__all__` lists; its imports as
-written; what those bind, as the import processor keeps it; and what the
-module's names hold once it has run (`parsers/python_runtime_exports.py`). So
-far it reads only: a run whose selection puts Python on Rust, which only a
-preview can (`index_engine.PREVIEW`), reads its Python files through the
-engine at stage 6 and keeps the summaries
-(`GraphUpdater.python_engine_files`); nothing is written from them. Pass 2
-still registers and writes every Python definition, a notebook's too, which
-the engine does not read yet. The module names come from the run, until the
-engine's fold names them, and so does where the project keeps its packages
-(`PythonProject`).
+properties pass 2 writes on its node; the names its `__all__` lists; its
+imports as written; what those bind, as the import processor keeps it; and
+what the module's names hold once it has run
+(`parsers/python_runtime_exports.py`). The fold then names the modules from
+the run's walk and registers every file's definitions in one registry, as
+pass 2's does, around the names other languages and notebooks hold
+(`held_names`). So far nothing is written from it: a run whose selection puts
+Python on Rust, which only a preview can (`index_engine.PREVIEW`), folds its
+Python files on the engine at stage 6 and keeps the index
+(`GraphUpdater.python_engine_index`). Pass 2 still registers and writes every
+Python definition, a notebook's too, which the engine does not read yet.
+Where the project keeps its packages comes from the run (`PythonProject`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Container, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
 from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
+from .engine_frame import ModuleClaim
+from .function_registry import FunctionRegistryTrie, HeldName
 from .parsers.native_trees import rules as tree_rules
+from .parsers.notebook import is_notebook_path
 from .parsers.python_layout import PythonLayout
 from .parsers.python_runtime_exports import (
     DeferredRuntimeBinding,
@@ -36,13 +40,18 @@ from .parsers.python_runtime_exports import (
     RuntimeBindingValue,
 )
 from .types_defs import (
+    EngineDefinition,
+    FunctionLocation,
+    FunctionSpanKey,
     GoDefinitionRow,
+    NodeType,
     PropertyDict,
     PythonClaim,
     PythonDefinitionFile,
     PythonImport,
     PythonImportEdge,
     PythonImportTables,
+    PythonIndexParts,
 )
 from .utils.path_utils import is_utf8_name
 from .utils.source_encoding import encoded_source
@@ -117,9 +126,10 @@ def _runtime_exports(raw: engine_frame.RawPythonRuntime) -> PythonRuntimeExports
 
 
 def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
-    path, digest, rows, exported, imports, bindings, runtime = raw
+    path, module_qn, digest, rows, exported, imports, bindings, runtime = raw
     return PythonDefinitionFile(
         path=path,
+        module_qn=module_qn,
         digest=digest,
         rows=[
             GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
@@ -156,15 +166,91 @@ def python_read(
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_PYTHON_READ):
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
-
-    def decode(path: str, source: bytes) -> bytes:
-        return encoded_source(source, cs.SupportedLanguage.PYTHON, repo_path / path)
-
     read = made.python_read(
         repo_path,
         [(claim.path, claim.module_qn) for claim in claims],
         tree_rules(),
-        decode,
+        partial(_decoded, repo_path),
         (project.name, _raw_layout(project.layout)),
     )
     return [None if file is None else _definition_file(file) for file in read]
+
+
+def _decoded(repo_path: Path, path: str, source: bytes) -> bytes:
+    return encoded_source(source, cs.SupportedLanguage.PYTHON, repo_path / path)
+
+
+def held_names(
+    read: Container[Path],
+    registry: FunctionRegistryTrie,
+    modules: Mapping[str, Path],
+    locations: Mapping[FunctionSpanKey, FunctionLocation],
+    class_owners: Mapping[str, str],
+) -> list[HeldName]:
+    """The names under a module's of the Python files `read` that none of them
+    defines, which the fold must name theirs around as pass 2 does: another
+    language's, as a run registers every language in one registry, and a
+    notebook's, which pass 2 alone reads yet. `modules` are the run's, each
+    with its file; `locations` says which module each function and method is
+    in, and `class_owners` each class."""
+    read_by_pass_2 = {
+        module_qn for module_qn, path in modules.items() if is_notebook_path(path)
+    }
+    notebooks = {
+        location.qualified_name
+        for (module_qn, _line, _column), location in locations.items()
+        if module_qn in read_by_pass_2
+    }
+    notebooks.update(
+        qn for qn, owner in class_owners.items() if owner in read_by_pass_2
+    )
+    under = {
+        qn
+        for module_qn, path in modules.items()
+        if path in read
+        for qn in registry.names_under(module_qn)
+        if qn in notebooks or registry.language_of(qn) != cs.SupportedLanguage.PYTHON
+    }
+    return [registry.held_name(qn) for qn in sorted(under)]
+
+
+def python_index(
+    repo_path: Path,
+    project: PythonProject,
+    claims: Sequence[ModuleClaim],
+    exclude: frozenset[str] | None,
+    unignore: frozenset[str] | None,
+    held: Sequence[HeldName],
+) -> PythonIndexParts:
+    """The engine's fold of a run's Python files: each file of `claims`, every
+    file the run parses in walk order, that is Python's and no notebook read as
+    `python_read` reads it, under the module name the claims give it, and the
+    definitions of them all registered as pass 2 registers them, around the
+    names `held` (`held_names`). Raises `RuntimeError` when the extension holds
+    no fold of Python, and `ValueError` where Python raises on a pattern."""
+    made = engine_frame.engine()
+    naming = engine_frame.naming_rules()
+    if made is None or naming is None or not hasattr(made, cs.EG_RUST_PYTHON_INDEX):
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+    modules, files, definitions, unreadable = made.python_index(
+        repo_path,
+        project.name,
+        naming,
+        claims,
+        engine_frame.DOT_SUFFIX,
+        exclude,
+        unignore,
+        held,
+        tree_rules(),
+        partial(_decoded, repo_path),
+        _raw_layout(project.layout),
+    )
+    return PythonIndexParts(
+        modules=dict(modules),
+        files=[_definition_file(file) for file in files],
+        definitions=[
+            EngineDefinition(qn, natural, NodeType(label), name, line, column, None)
+            for qn, natural, label, name, line, column in definitions
+        ],
+        unreadable=tuple(unreadable),
+    )
