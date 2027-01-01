@@ -82,7 +82,6 @@ for git installs and the other methods.
 ### Prerequisites
 
 - Python 3.12+
-- `ripgrep` (`rg`)
 - Only for the optional Memgraph backend: Docker, and `cmake` where no
   `pymgclient` wheel fits your platform
 

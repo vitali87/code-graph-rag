@@ -42,7 +42,6 @@ from codebase_rag.tools import health_checker
 from codebase_rag.tools.health_checker import HealthChecker
 from codebase_rag.types_defs import JsonValue
 
-_PASS = HealthCheckResult(name="ok", passed=True, message="ok")
 # Bound at import, before conftest's autouse fixture swaps the function for
 # a mock in every test.
 _maybe_start_stack = cli._maybe_start_stack
@@ -253,9 +252,6 @@ def test_doctor_does_not_require_docker_for_the_embedded_graph(
         raise AssertionError("docker was checked")
 
     monkeypatch.setattr(HealthChecker, "check_docker", docker_missing)
-    monkeypatch.setattr(
-        HealthChecker, "check_external_tool", lambda self, name, cmd=None: _PASS
-    )
     results = HealthChecker().run_all_checks()
     graph = results[0]
     assert graph.passed, graph

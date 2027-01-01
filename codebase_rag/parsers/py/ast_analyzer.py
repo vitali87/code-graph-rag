@@ -1509,6 +1509,25 @@ def under_type_checking(node: Node) -> bool:
     return False
 
 
+def _binds_only_its_own_class(caller: Node, name: str) -> bool:
+    """Whether `name` is a class the nearest def binding it defines, and that
+    def gives the name no other value: calling it constructs that class."""
+    scope: Node | None = caller
+    while scope is not None:
+        if scope.type == cs.TS_PY_FUNCTION_DEFINITION:
+            if name in scope_facts(scope).params:
+                return False
+            binders = {
+                binder.type
+                for binder, identifier in _bindings_in(scope)
+                if safe_decode_text(identifier) == name
+            }
+            if binders:
+                return binders == {cs.TS_PY_CLASS_DEFINITION}
+        scope = scope.parent
+    return False
+
+
 def _function_binds(scope: Node, name: str) -> bool:
     """Whether a def enclosing `scope` (or `scope` itself) binds `name`, an
     import included: Python skips class bodies, as `_locally_bound_names`
@@ -1605,6 +1624,10 @@ if TYPE_CHECKING:
         ) -> dict[str, str]: ...
 
         def _extract_full_method_call(self, attr_node: Node) -> str | None: ...
+
+        def _parameter_call_type(
+            self, call: Node, callee: str, module_qn: str
+        ) -> str | None: ...
 
         def _resolve_method_qualified_name(
             self,
@@ -2773,6 +2796,13 @@ class PythonAstAnalyzerMixin(_AstBase):
         if left is None or right is None:
             return
         elements = self._unpacked_elements(right, caller, bound, reads, module_qn)
+        if not elements and right.type in cs.PY_UNPACKING_VALUE_TYPES:
+            # `r, w = Reader(), Writer()`: nothing annotates the right-hand
+            # side, so each position takes the type of its own value (issue
+            # #4369).
+            elements = self._unpacked_value_elements(
+                right, caller, bound, reads, module_qn
+            )
         targets = [t for t in left.named_children if t.type != cs.TS_COMMENT]
         if len(elements) == 1 and elements[0][1]:
             elements = [elements[0]] * len(targets)  # `tuple[T, ...]`
@@ -2790,8 +2820,67 @@ class PythonAstAnalyzerMixin(_AstBase):
             name = (
                 safe_decode_text(target) if target.type == cs.TS_PY_IDENTIFIER else None
             )
-            if name and (not nested or name in declared):
+            if name and element and (not nested or name in declared):
                 local_var_types.setdefault(name, element)
+
+    def _unpacked_value_elements(
+        self,
+        right: Node,
+        caller: Node,
+        bound: frozenset[str],
+        reads: dict[str, str],
+        module_qn: str,
+    ) -> list[tuple[str, bool]]:
+        """(element type, False) per position of a literal sequence RHS
+        (`r, w = Reader(), Writer()`). A position whose value cannot be typed
+        keeps `""`, so the positions that can be typed still are. A splat in a
+        value (`r, w = *xs, Writer()`, `r, w = (*xs,), Writer()`) shifts the
+        positions, so the value gives no positional type at all."""
+        values = [
+            child for child in right.named_children if child.type != cs.TS_COMMENT
+        ]
+        if any(
+            node.type in (cs.TS_PY_LIST_SPLAT, cs.TS_PY_DICTIONARY_SPLAT)
+            for value in values
+            for node in (value, *value.named_children)
+        ):
+            return []
+        return [
+            (
+                self._unpacked_value_type(value, caller, bound, reads, module_qn) or "",
+                False,
+            )
+            for value in values
+        ]
+
+    def _unpacked_value_type(
+        self,
+        value: Node,
+        caller: Node,
+        bound: frozenset[str],
+        reads: dict[str, str],
+        module_qn: str,
+    ) -> str | None:
+        """The type of one value of a literal sequence. A callee the function
+        binds itself (`def pair(Reader): r, w = Reader(), Writer()`) is not the
+        module's class or factory of that name, so only the parameter's own
+        annotation can type its call. A class the function defines is what its
+        name says."""
+        callee = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if (
+            value.type == cs.TS_PY_CALL
+            and callee is not None
+            and callee.type == cs.TS_PY_IDENTIFIER
+            and (name := safe_decode_text(callee)) in bound
+            and name
+            and not _binds_only_its_own_class(caller, name)
+        ):
+            return self._parameter_call_type(value, name, module_qn)
+        return (
+            self._infer_type_from_expression_simple(value, module_qn)
+            or self._infer_type_from_expression_complex(value, module_qn, reads)
+            or _identifier_type(value, reads)
+        )
 
     def _unpacked_elements(
         self,

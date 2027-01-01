@@ -62,7 +62,7 @@ COPY --chmod=755 scripts/distrust_ca_roots.sh /usr/local/sbin/
 # The CA store as in the builder: the LLM clients verify TLS against it
 # through httpx2's truststore context, not certifi.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates git ripgrep libssl3 zlib1g libzstd1 && \
+    apt-get install -y --no-install-recommends ca-certificates git libssl3 zlib1g libzstd1 && \
     rm -rf /var/lib/apt/lists/* && \
     distrust_ca_roots.sh
 
