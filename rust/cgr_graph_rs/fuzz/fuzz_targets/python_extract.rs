@@ -12,7 +12,9 @@
 //! summary that differs between one thread and four, a file with no Module
 //! first or two definitions under one name: the files are read on the
 //! calling thread, as a batch too small to share is, and on a pool of four
-//! that takes every batch. The input is up to 4,096 bytes of source, raw or a
+//! that takes every batch. Then all are folded into one index, in which they
+//! ask for each other's names: each file the walk names must keep its
+//! definitions, and the first its own names. The input is up to 4,096 bytes of source, raw or a
 //! run of the fragments Python's definitions are made of.
 #![no_main]
 
@@ -20,7 +22,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use cgr_graph_rs::engine::ignore::IgnoreRules;
 use cgr_graph_rs::engine::js_ts::resolve::files::Files;
+use cgr_graph_rs::engine::merge::{NamingInputs, NamingRules};
+use cgr_graph_rs::engine::py::fold::PythonIndex;
 use cgr_graph_rs::engine::py::literal::Names;
 use cgr_graph_rs::engine::py::resolve::{Layout, Project};
 use cgr_graph_rs::engine::py::{Claim, Interpreter, PythonFile, WalkRules};
@@ -31,7 +36,16 @@ use libfuzzer_sys::fuzz_target;
 
 const MAX_SOURCE_BYTES: usize = 4096;
 const MAX_FRAGMENTS: usize = 256;
-const FILES: [&str; 2] = ["a.py", "__init__.py"];
+/// The package and the module `a` share a name, and what the one holds is
+/// named as the modules below the other are.
+const FILES: [&str; 5] = [
+    "a.py",
+    "__init__.py",
+    "a/__init__.py",
+    "a/f.py",
+    "a/C/__init__.py",
+];
+const PYTHON: &str = "python";
 const FRAGMENTS: &[&str] = &[
     "def ",
     "async def ",
@@ -148,7 +162,7 @@ impl Scratch {
     fn new() -> Scratch {
         let root =
             std::env::temp_dir().join(format!("cgr-fuzz-python-extract-{}", std::process::id()));
-        fs::create_dir_all(&root).expect("a scratch folder");
+        fs::create_dir_all(root.join("a/C")).expect("a scratch folder");
         Scratch(root)
     }
 }
@@ -223,8 +237,13 @@ fn rules() -> Rules {
     }
 }
 
-/// Each file read and summarised by `engine`.
-fn run(root: &Path, claims: &[Claim], rules: &Rules, engine: &Engine) -> Vec<Option<PythonFile>> {
+/// Each file read and summarised by `engine`, and the fold of them all.
+fn run(
+    root: &Path,
+    claims: &[Claim],
+    rules: &Rules,
+    engine: &Engine,
+) -> (Vec<Option<PythonFile>>, PythonIndex) {
     let walk = WalkRules {
         trees: rules,
         interface: None,
@@ -234,14 +253,41 @@ fn run(root: &Path, claims: &[Claim], rules: &Rules, engine: &Engine) -> Vec<Opt
         layout: &Layout::default(),
         files: &Files::new(root),
     };
-    engine.python_read(&project, claims, &walk, &Stub)
+    let naming = NamingRules::new(
+        vec![(".py".to_owned(), PYTHON.to_owned())],
+        &[],
+        Vec::new(),
+        ".d.",
+        vec!["__init__.py".to_owned()],
+        ".ipynb".to_owned(),
+    );
+    let ignored = IgnoreRules::new([""; 0], [""; 0]);
+    let inputs = NamingInputs {
+        root,
+        project_name: "proj",
+        rules: &ignored,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let walked: Vec<(usize, String, String)> = claims
+        .iter()
+        .enumerate()
+        .map(|(place, claim)| (place, claim.path.clone(), PYTHON.to_owned()))
+        .collect();
+    let index = engine
+        .python_index(&walked, &inputs, Vec::new(), &project, &walk, &Stub)
+        .expect("no pattern is refused");
+    (engine.python_read(&project, claims, &walk, &Stub), index)
 }
 
 /// Whether a file's rows open with its Module and name each definition once.
 fn well_named(file: &PythonFile) -> bool {
     let mut names = HashSet::new();
     file.rows.first().is_some_and(|row| row.label == "Module")
-        && file.rows.iter().all(|row| names.insert(&row.qualified_name))
+        && file
+            .rows
+            .iter()
+            .all(|row| names.insert(&row.qualified_name))
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -261,9 +307,27 @@ fuzz_target!(|data: &[u8]| {
     let rules = rules();
     let serial = Engine::new(1).expect("a pool");
     let pooled = Engine::always_pooled(4).expect("a pool");
-    let one = run(&scratch.0, &claims, &rules, &serial);
-    let four = run(&scratch.0, &claims, &rules, &pooled);
+    let (one, index) = run(&scratch.0, &claims, &rules, &serial);
+    let (four, pooled_index) = run(&scratch.0, &claims, &rules, &pooled);
     require!(one == four, "one thread and four disagree");
+    require!(
+        index.files == pooled_index.files
+            && index.index.registry.registered() == pooled_index.index.registry.registered(),
+        "one thread and four fold the files otherwise"
+    );
+    require!(
+        index.files.first() == one.first().and_then(Option::as_ref),
+        "the first file of the walk lost its names"
+    );
+    require!(
+        index.files.len() == claims.len()
+            && index
+                .files
+                .iter()
+                .zip(one.iter().flatten())
+                .all(|(folded, read)| folded.rows.len() == read.rows.len()),
+        "the fold lost a file or a definition"
+    );
     require!(
         one.iter().flatten().count() == claims.len(),
         "a readable file was not read"

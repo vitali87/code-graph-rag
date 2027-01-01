@@ -460,6 +460,11 @@ impl NamingInputs<'_> {
         self.naming.languages.get(extension).map(String::as_str)
     }
 
+    /// Whether the file at `path` is a notebook (`is_notebook_path`).
+    pub fn is_notebook(&self, path: &str) -> bool {
+        suffix(FilePath::new(path).name, self.dot_suffix) == self.naming.notebook_suffix
+    }
+
     /// The bare name of the stem the file at `path` shares with another
     /// language's, when its module `qn` keeps its extension, and whether the
     /// file is a declaration (`stem_sibling_modules`).

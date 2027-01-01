@@ -48,11 +48,23 @@ fn read(source: &str) -> Vec<NodeRow> {
     };
     let reading = Reading {
         path: "pkg/m.py",
-        module_qn: MODULE_QN,
         rules: &walk,
         names: &Stub,
     };
-    extract(parse(source).root_node(), source.as_bytes(), &reading)
+    let extracted = extract(parse(source).root_node(), source.as_bytes(), &reading);
+    let file = PythonFile {
+        path: reading.path.to_owned(),
+        module_qn: MODULE_QN.to_owned(),
+        digest: String::new(),
+        rows: Vec::new(),
+        exported: None,
+        imports: Vec::new(),
+        bindings: bindings::ImportTables::default(),
+        runtime: None,
+    };
+    Unnamed { file, extracted }
+        .named(&mut Registry::default())
+        .rows
 }
 
 /// Each definition's label and its name in the module, in order.

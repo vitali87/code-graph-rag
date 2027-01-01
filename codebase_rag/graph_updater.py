@@ -306,8 +306,7 @@ from .types_defs import (
     PropertyParams,
     PyModuleTables,
     PyProjectIndex,
-    PythonClaim,
-    PythonDefinitionFile,
+    PythonIndexParts,
     ReingestReport,
     ResultRow,
     ResultValue,
@@ -1287,6 +1286,10 @@ class CaptureChangedError(ReingestAborted):
     """
 
 
+# The files whose module is their folder's (`base_module_qn`).
+_FOLDER_NAMED_FILES = (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS)
+
+
 def _stem_key(file_key: str) -> str:
     """The relative path without its module extension: what same-stem siblings share."""
     path = Path(file_key)
@@ -1296,20 +1299,27 @@ def _stem_key(file_key: str) -> str:
 
 
 def _flux_stems_of(file_key: str) -> set[str]:
-    """The stems a file added or deleted puts in flux.
+    """The stems a file added or deleted puts in flux, which are those a file
+    left alone is a survivor on (`_on_flux_stem`).
 
-    Its own, and for a Python package initializer the stem of the module it
+    Its own, and for a file named after its folder the stem of the module it
     defines: `x/__init__.py` names `proj.x` as `x.py` and `x.pyi` do, so adding
-    or deleting it hands that module between them although the stems differ.
-    Without this, an added package left the stub holding `proj.x` and itself
-    suffixed to a twin, and a deleted one left `proj.x` with no Module, the
-    stub never re-parsed to take it back (issue #2445).
+    or deleting either hands that module between them although the stems
+    differ. Without this, an added package left the stub holding `proj.x` and
+    itself suffixed to a twin, and a deleted one left `proj.x` with no Module,
+    the stub never re-parsed to take it back (issue #2445).
     """
     stems = {_stem_key(file_key)}
     path = Path(file_key)
-    if path.name in cs.PY_PACKAGE_INIT_FILES and path.parent != Path("."):
+    if path.name in _FOLDER_NAMED_FILES and path.parent != Path("."):
         stems.add(path.parent.as_posix())
     return stems
+
+
+def _on_flux_stem(file_key: str, flux_stems: frozenset[str] | set[str]) -> bool:
+    """Whether a stem in flux can move the module name of the file at
+    `file_key`."""
+    return not flux_stems.isdisjoint(_flux_stems_of(file_key))
 
 
 # Longest first, so `index.d.ts` loses `.d.ts` whole rather than being cut back
@@ -2759,12 +2769,6 @@ class GraphUpdater:
         # from (js_ts_hand_back.py). None on a run that did not fold them.
         self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
         self.js_ts_engine_index: JsTsIndexParts | None = None
-        # What the Rust engine read of the run's Python files at stage 6,
-        # under a preview that puts Python on Rust (python_engine.py, step 4a
-        # of docs/reports/PHASE4_PYTHON.md): kept beside pass 2's own
-        # registrations, which it writes nothing in place of yet. None on any
-        # other run.
-        self.python_engine_files: list[PythonDefinitionFile | None] | None = None
         # The same index, held for JS/TS's call pass, which the engine runs
         # where it holds one (`_run_js_ts_calls_on_the_engine`).
         self._js_ts_engine_calls: engine_frame.JsTsLinkedHandle | None = None
@@ -2776,6 +2780,13 @@ class GraphUpdater:
         # before pass 2 (by the re-ingest, for a call that touches JS/TS) and
         # taken once the run's tables are filled from the fold.
         self._js_ts_engine_walk: list[tuple[Path, str]] | None = None
+        # The engine's fold of the run's Python files at stage 6, under a
+        # preview that puts Python on Rust (python_engine.py, step 4a of
+        # docs/reports/PHASE4_PYTHON.md), and the walk it is made from: kept
+        # beside pass 2's own registrations, in place of which it writes
+        # nothing yet. None on any other run.
+        self.python_engine_index: PythonIndexParts | None = None
+        self._python_engine_walk: list[tuple[Path, str]] | None = None
         # The run's JS/TS files as the engine read them before pass 2, which
         # parses none of them then (`_read_js_ts_ahead`), held for the fold;
         # and what pass 2 registers of each one the run re-parses, by its path
@@ -3986,7 +3997,7 @@ class GraphUpdater:
         self._write_js_ts_definition_rows()
         # Beside pass 2's own Python registrations, which it replaces nothing
         # of yet.
-        self._read_python_on_the_engine()
+        self._fold_python_on_the_engine()
         # Before any stage that writes an edge into a Go definition, the
         # link's first.
         self._write_go_definition_rows()
@@ -4192,36 +4203,50 @@ class GraphUpdater:
                     )
         return claims
 
-    def _read_python_on_the_engine(self) -> None:
+    def _python_folded_from(
+        self, files: list[tuple[Path, str]]
+    ) -> list[tuple[Path, str]] | None:
+        """The run's walk `files` when the engine folds its Python files: under
+        a preview that puts Python on Rust, on any run but a single file's,
+        whose walk holds its target alone. None on any other."""
+        on_the_engine = cs.SupportedLanguage.PYTHON in self.rust_languages
+        return files if on_the_engine and self._single_file is None else None
+
+    def _fold_python_on_the_engine(self) -> None:
         """Under a preview that puts Python on Rust, have the engine read
-        every Python file pass 2 parsed this run but a notebook, under the
-        module names pass 2 gave them, and keep what it extracted
-        (`python_engine_files`); nothing is written from it yet
-        (python_engine.py). On any other run, and on a single file's, whose
-        walk holds its target alone, nothing."""
-        if (
-            cs.SupportedLanguage.PYTHON not in self.rust_languages
-            or self._single_file is not None
-        ):
+        every Python file of the run's walk but a notebook, name its module
+        from the walk's claims and register its definitions as pass 2 does,
+        around the names the run's registry holds that are not its
+        (`python_engine_index`); nothing is written from it yet
+        (python_engine.py). Nothing on a run that is not one of those
+        (`_python_folded_from`), nor on a re-ingest."""
+        files = self._python_engine_walk
+        if files is None:
             return
-        modules = {
-            path: module_qn
-            for module_qn, path in self.factory.definition_processor.module_qn_to_file_path.items()
+        self._python_engine_walk = None
+        claims = self._engine_claims(files)
+        # By the language each was read as: a script has no suffix to tell.
+        read = {
+            self.repo_path / claim.rel_path
+            for claim in claims
+            if claim.language == cs.SupportedLanguage.PYTHON
         }
-        claims = [
-            PythonClaim(
-                cached_relative_path(path, self.repo_path).as_posix(), modules[path]
-            )
-            for path, language in self._parsed_files
-            if language == cs.SupportedLanguage.PYTHON
-            and path in modules
-            and not is_notebook_path(path)
-        ]
-        self.python_engine_files = python_engine.python_read(
+        definitions = self.factory.definition_processor
+        self.python_engine_index = python_engine.python_index(
             self.repo_path,
-            claims,
             python_engine.PythonProject(
                 self.project_name, self.factory.import_processor.python_layout
+            ),
+            claims,
+            self.exclude_paths,
+            self.unignore_paths,
+            python_engine.held_names(
+                read,
+                self.function_registry,
+                definitions.module_qn_to_file_path,
+                definitions.function_locations,
+                definitions.class_owner_module,
+                definitions.rehydrated_definition_paths,
             ),
         )
 
@@ -5599,7 +5624,8 @@ class GraphUpdater:
         self._js_ts_walk_hashes = None
         self.js_ts_engine_files = None
         self.js_ts_engine_index = None
-        self.python_engine_files = None
+        self.python_engine_index = None
+        self._python_engine_walk = None
         self._js_resolution_rules_refreshed = False
         self._pending_js_config_hashes = None
         self._pending_python_layout = None
@@ -8438,7 +8464,7 @@ class GraphUpdater:
             # claim, so without this the graph's was the only copy, and an
             # added sibling took the bare qn from under the unread survivor's
             # subtree (issue #2232).
-            if _stem_key(path) in flux_stems:
+            if _on_flux_stem(path, flux_stems):
                 self._seed_flux_survivor(qn, path)
                 continue
             module_map.setdefault(qn, on_disk[qn])
@@ -8546,7 +8572,7 @@ class GraphUpdater:
                 key = cached_relative_path(path, self.repo_path).as_posix()
             except ValueError:
                 continue
-            if _stem_key(key) in flux_stems and _opens_for_reading(path):
+            if _on_flux_stem(key, flux_stems) and _opens_for_reading(path):
                 on_stem[path] = key
         # Recorded first: `remove_file_from_state` drops the claim itself.
         for qn, path in module_map.items():
@@ -13000,6 +13026,7 @@ class GraphUpdater:
         # of the Go and JS/TS files it registered on its way out, from these.
         self._go_engine_files = go_walk
         self._js_ts_engine_walk = js_ts_walk
+        self._python_engine_walk = self._python_folded_from(eligible_files)
         changed_count = 0
         processed_since_flush = 0
         with (
@@ -13549,7 +13576,7 @@ class GraphUpdater:
             key
             for key in eligible_by_key
             if (flipped_dirs and Path(key).parent.as_posix() in flipped_dirs)
-            or (flux_stems and _stem_key(key) in flux_stems)
+            or (flux_stems and _on_flux_stem(key, flux_stems))
         }
         return siblings
 
@@ -16615,21 +16642,18 @@ class GraphUpdater:
         gone: dict[str, Path],
         survivors: dict[str, Path],
     ) -> None:
-        """Add the on-disk files on `stem` that this call does not name."""
-        parent = (self.repo_path / stem).parent
-        if not parent.is_dir():
-            return
-        for candidate in sorted(parent.iterdir()):
-            # A link is no survivor: the walk leaves links out (#2451), and
-            # `is_file` follows one.
-            if not candidate.is_file() or path_utils.is_symlink_entry(candidate):
-                continue
+        """Add the on-disk files on `stem` that this call does not name: those
+        beside it, and those of its own folder that are named after it."""
+        folder = self.repo_path / stem
+        beside = sorted(folder.parent.iterdir()) if folder.parent.is_dir() else []
+        for candidate in (*beside, *(folder / name for name in _FOLDER_NAMED_FILES)):
             key = cached_relative_path(candidate, self.repo_path).as_posix()
-            if _stem_key(key) != stem or key in present or key in gone:
+            if stem not in _flux_stems_of(key) or key in present or key in gone:
                 continue
-            if self._reingest_ignored(candidate):
-                continue
-            survivors[key] = candidate
+            # A link, or a file below one, is no survivor: the walk leaves
+            # links out (#2451).
+            if (survivor := self._member_file_on_disk(key)) is not None:
+                survivors[key] = survivor
 
     def _reingest_package_flip(
         self, present: dict[str, Path], gone: dict[str, Path]
@@ -17361,7 +17385,7 @@ class GraphUpdater:
             key: data
             for key, path in sorted(present.items())
             if key in hashes
-            and not _flux_stems_of(key) & flux_stems
+            and not _on_flux_stem(key, flux_stems)
             and Path(key).parent.as_posix() not in flipped_dirs
             and (data := _read_source(path)) is not None
         }

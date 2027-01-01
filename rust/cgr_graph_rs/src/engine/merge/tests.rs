@@ -525,6 +525,46 @@ fn a_held_variant_keeps_its_line_s_column_and_its_file() {
 }
 
 #[test]
+fn a_kept_name_goes_to_what_starts_no_later_than_its_holder() {
+    let mut registry = Registry::default();
+    let mut register = |kept: Option<(usize, usize)>, line, column| {
+        let reserved = kept.map(|kept| ("p.m.F".to_owned(), kept));
+        registry.reserve(reserved.into_iter().collect());
+        registry.register(
+            "p.m.F".to_owned(),
+            "F".to_owned(),
+            Label::Function,
+            (line, column),
+            None,
+        )
+    };
+
+    assert_eq!(register(Some((4, 0)), 6, 0), "p.m.F@6");
+    assert_eq!(register(Some((4, 0)), 4, 2), "p.m.F@4");
+    // The holder itself, and what stands above it.
+    assert_eq!(register(Some((4, 0)), 4, 0), "p.m.F");
+    // Taken now, kept or not.
+    assert_eq!(register(Some((4, 0)), 2, 0), "p.m.F@2");
+    assert_eq!(register(None, 7, 0), "p.m.F@7");
+}
+
+#[test]
+fn only_a_file_whose_suffix_says_so_is_a_notebook() {
+    let (rules, tables) = (no_rules(), naming());
+    let of = |dot_suffix| NamingInputs {
+        project_name: PROJECT_NAME,
+        root: Path::new("/nowhere"),
+        rules: &rules,
+        naming: &tables,
+        dot_suffix,
+    };
+    let found = ["a/n.ipynb", "a.ipynb/n.py", "a/.ipynb", "n.ipynb.py"]
+        .map(|path| of(false).is_notebook(path));
+
+    assert_eq!(found, [true, false, false, false]);
+}
+
+#[test]
 fn a_typescript_twins_parents_append_and_any_others_replace() {
     let mut index = ProjectIndex::default();
     let mut summary = FileSummary::new(0, "m.ts".to_owned(), "typescript".to_owned());

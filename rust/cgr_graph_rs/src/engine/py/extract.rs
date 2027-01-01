@@ -15,11 +15,11 @@
 //!   (`_ingest_class_methods`): the functions in its body with no other
 //!   class or bodied function between.
 //!
-//! Every name goes through the file's registrations as `register_unique_qn`
-//! hands it out (`Taken`): the first takes the plain name, a later one
-//! `@line`, then `@line_column`. The functions register before the classes, so
-//! a class that shares its name with a `def` has the plain name kept for it
-//! (`_reserve_python_class_qns`, issue #2621).
+//! What comes out names no definition yet (`Extracted`): each says what it
+//! asks the registry for, below its module's name or its class's, and the
+//! registry hands the name out (`fold`). The functions register before the
+//! classes, so a class that shares its name with a `def` has the plain name
+//! kept for it (`_reserve_python_class_qns`, issue #2621).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -33,19 +33,13 @@ use super::props::{self, Reader, Subject};
 use super::syntax as py;
 use super::{overloads, WalkRules, PYTHON_LANGUAGE};
 use crate::engine::go::extract::text;
-use crate::engine::go::props::{NodeRow, MODULE};
+use crate::engine::go::props::Properties;
+use crate::engine::merge::Label;
 use crate::trees::interface::interface_fingerprint;
 use crate::trees::Preorder;
 
-const FUNCTION: &str = "Function";
-const METHOD: &str = "Method";
-const CLASS: &str = "Class";
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
 const DOT: &str = ".";
-/// Before a variant's line (`cs.DUP_QN_MARKER`) and its column
-/// (`cs.DUP_QN_COLUMN_MARKER`).
-const DUP_MARKER: &str = "@";
-const COLUMN_MARKER: &str = "_";
 /// What a function or a class with no name is called by, before its row and
 /// column (`cs.PREFIX_ANONYMOUS`).
 const ANONYMOUS: &str = "anonymous_";
@@ -220,10 +214,10 @@ impl<'t> Definitions<'t> {
             .map(|(place, _)| place)
     }
 
-    /// The name `definition` registers under before the registry settles it:
-    /// its module's and those of the functions and classes around it
+    /// What `definition` asks to be registered as, below its module's name:
+    /// the names of the functions and classes around it
     /// (`scoped_name_parts`), then its own.
-    fn natural_name(&self, definition: &Definition<'t>, module_qn: &str) -> String {
+    fn natural_name(&self, definition: &Definition<'t>) -> String {
         let own = definition.named();
         let mut parts: Vec<String> =
             vec![own.map_or_else(|| definition.anonymous(), str::to_owned)];
@@ -237,7 +231,6 @@ impl<'t> Definitions<'t> {
                 None => {}
             }
         }
-        parts.push(module_qn.to_owned());
         parts.reverse();
         parts.join(DOT)
     }
@@ -245,7 +238,7 @@ impl<'t> Definitions<'t> {
     /// `_reserve_python_class_qns`: the plain names kept for a class that
     /// shares its name with a `def` of the file, each with where the first of
     /// that name starts.
-    fn reserved(&self, module_qn: &str) -> HashMap<String, (usize, usize)> {
+    fn reserved(&self) -> HashMap<String, (usize, usize)> {
         let functions = self.all.iter().filter(|definition| !definition.is_class);
         let functions: HashSet<&str> = functions.filter_map(Definition::named).collect();
         let mut reserved = HashMap::new();
@@ -253,7 +246,7 @@ impl<'t> Definitions<'t> {
             if class.named().is_some_and(|name| functions.contains(name)) {
                 let start = class.start();
                 reserved
-                    .entry(self.natural_name(class, module_qn))
+                    .entry(self.natural_name(class))
                     .and_modify(|first: &mut (usize, usize)| *first = start.min(*first))
                     .or_insert(start);
             }
@@ -262,54 +255,44 @@ impl<'t> Definitions<'t> {
     }
 }
 
-/// The names a file's definitions have taken, as the function registry hands
-/// them out (`register_unique_qn`).
-struct Taken {
-    names: HashSet<String>,
-    reserved: HashMap<String, (usize, usize)>,
-    /// `natural@line` -> the column that first claimed that line.
-    variant_columns: HashMap<String, usize>,
-}
-
-impl Taken {
-    fn register(&mut self, natural: String, start: (usize, usize)) -> String {
-        let name = self.unique(natural, start);
-        self.names.insert(name.clone());
-        name
-    }
-
-    fn unique(&mut self, natural: String, start: (usize, usize)) -> String {
-        // A definition above the one a name is kept for still takes it.
-        let kept = self.reserved.get(&natural).unwrap_or(&start);
-        if !self.names.contains(&natural) && *kept >= start {
-            return natural;
-        }
-        let (line, column) = start;
-        let variant = format!("{natural}{DUP_MARKER}{line}");
-        let claimed = *self
-            .variant_columns
-            .entry(variant.clone())
-            .or_insert(column);
-        if claimed == column {
-            variant
-        } else {
-            format!("{variant}{COLUMN_MARKER}{column}")
-        }
-    }
-}
-
 /// What a file is, besides its tree, and what the run reads it by.
 pub struct Reading<'r> {
     pub path: &'r str,
-    pub module_qn: &'r str,
     pub rules: &'r WalkRules<'r>,
     pub names: &'r dyn Names,
 }
 
-/// One file's rows in pass 2's order: its Module's, then each function's,
-/// then each class's followed by its methods', under the names its
-/// registrations give them.
-pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Vec<NodeRow> {
+/// A function, class or method as pass 2 asks the registry to register it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registration {
+    pub label: Label,
+    /// A method's class, by its place among the file's registrations; the
+    /// others are named below the module.
+    pub class: Option<usize>,
+    /// The name it asks for, below the class's or the module's.
+    pub below: String,
+    /// The name it is also found by.
+    pub name: String,
+    /// Its line from 1 and its column.
+    pub start: (usize, usize),
+    pub properties: Properties,
+}
+
+/// A file's rows before its definitions are named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extracted {
+    /// Its Module's properties.
+    pub module: Properties,
+    /// Its functions, then its classes, each followed by its methods, in
+    /// pass 2's order.
+    pub registrations: Vec<Registration>,
+    /// The names kept for a class, below the module's, each with where the
+    /// class starts.
+    pub reserved: HashMap<String, (usize, usize)>,
+}
+
+/// What pass 2 registers from one file, in its order.
+pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracted {
     let rules = reading.rules;
     let interface = rules.interface.and_then(|(interface, scopes)| {
         let language = interface.languages.get(PYTHON_LANGUAGE)?;
@@ -318,7 +301,6 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Vec<Node
         ))
     });
     let module = props::module(reading.path, root, source, interface);
-    let mut rows = vec![NodeRow::new(MODULE, reading.module_qn, module)];
     let reader = Reader {
         source,
         rules: rules.trees,
@@ -326,11 +308,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Vec<Node
     };
     let definitions = Definitions::of(root, source);
     let folded = overloads::folded(root, source);
-    let mut taken = Taken {
-        names: HashSet::new(),
-        reserved: definitions.reserved(reading.module_qn),
-        variant_columns: HashMap::new(),
-    };
+    let mut registrations = Vec::new();
     // Each class's members, by its place among the definitions.
     let mut members: HashMap<usize, Vec<&Definition<'_>>> = HashMap::new();
     for function in definitions.all.iter().filter(|found| !found.is_class) {
@@ -341,24 +319,34 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Vec<Node
             members.entry(class).or_default().push(function);
             continue;
         }
-        let natural = definitions.natural_name(function, reading.module_qn);
-        let qualified_name = taken.register(natural, function.start());
-        let anonymous = function.anonymous();
-        let subject = subject_of(function, function.named().unwrap_or(&anonymous));
-        let properties = props::callable(subject, &reader);
-        rows.push(NodeRow::new(FUNCTION, &qualified_name, properties));
+        let name = function
+            .named()
+            .map_or_else(|| function.anonymous(), str::to_owned);
+        registrations.push(Registration {
+            label: Label::Function,
+            class: None,
+            below: definitions.natural_name(function),
+            start: function.start(),
+            properties: props::callable(subject_of(function, &name), &reader),
+            name,
+        });
     }
     for (place, class) in definitions.all.iter().enumerate() {
         // Pass 2 registers no class without a name.
         let Some(name) = class.named().filter(|_| class.is_class) else {
             continue;
         };
-        let natural = definitions.natural_name(class, reading.module_qn);
-        let class_qn = taken.register(natural, class.start());
         let body = class.node.child_by_field_name(py::FIELD_BODY);
         let binds = body.map_or_else(ClassBody::default, |body| aliases::scan(body, source));
-        let properties = props::class(subject_of(class, name), &binds, &reader);
-        rows.push(NodeRow::new(CLASS, &class_qn, properties));
+        let registered = registrations.len();
+        registrations.push(Registration {
+            label: Label::Class,
+            class: None,
+            below: definitions.natural_name(class),
+            name: name.to_owned(),
+            start: class.start(),
+            properties: props::class(subject_of(class, name), &binds, &reader),
+        });
         let within = body.map_or(0..0, |body| body.byte_range());
         for method in members.remove(&place).unwrap_or_default() {
             let node = method.node;
@@ -369,13 +357,21 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Vec<Node
             let Some(name) = &method.name else {
                 continue;
             };
-            let natural = format!("{class_qn}{DOT}{name}");
-            let qualified_name = taken.register(natural, method.start());
-            let properties = props::method(subject_of(method, name), &binds, &reader);
-            rows.push(NodeRow::new(METHOD, &qualified_name, properties));
+            registrations.push(Registration {
+                label: Label::Method,
+                class: Some(registered),
+                below: name.clone(),
+                name: name.clone(),
+                start: method.start(),
+                properties: props::method(subject_of(method, name), &binds, &reader),
+            });
         }
     }
-    rows
+    Extracted {
+        module,
+        registrations,
+        reserved: definitions.reserved(),
+    }
 }
 
 fn subject_of<'d, 't>(definition: &Definition<'t>, name: &'d str) -> Subject<'d, 't> {

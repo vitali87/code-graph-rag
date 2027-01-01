@@ -113,9 +113,19 @@ pub struct Registry {
     /// The `@line` names JS/TS's definitions took of each natural name
     /// (`register_js_ts`), each with the position it marks.
     js_ts_variants: HashMap<String, Vec<(usize, usize, String)>>,
+    /// The plain names the file being registered keeps for a definition
+    /// (`reserve`), each with the line and column that one starts at.
+    reserved: HashMap<String, (usize, usize)>,
 }
 
 impl Registry {
+    /// Keep each plain name for the definition at its line and column
+    /// (`reserve_qns`): one that registers before it and starts below it
+    /// takes `@line`. Each call replaces what the last one kept.
+    pub fn reserve(&mut self, reserved: HashMap<String, (usize, usize)>) {
+        self.reserved = reserved;
+    }
+
     /// Register a definition under the name `natural` asks for, as
     /// `register_unique_qn` names it and `insert` records it, and index it
     /// by `name` too; the name it took.
@@ -304,7 +314,10 @@ impl Registry {
         column: usize,
         origin: Option<&str>,
     ) -> String {
-        if !self.labels.contains_key(natural) && !self.held.contains_key(natural) {
+        // A definition above the one a name is kept for still takes it.
+        let start = (line, column);
+        let kept = self.reserved.get(natural).is_some_and(|kept| *kept < start);
+        if !kept && !self.labels.contains_key(natural) && !self.held.contains_key(natural) {
             return natural.to_owned();
         }
         let line_variant = format!("{natural}{LINE_MARKER}{line}");
