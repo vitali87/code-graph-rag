@@ -14,10 +14,10 @@ every statement, recovered parses, other encodings, notebooks), every Python sou
 tests write, and files generated from all those pieces. The rows are the same
 on one thread, two and every core.
 
-The engine leaves out what the file alone does not decide: a method that
-overrides one of a base from outside the repository
-(`KEY_OVERRIDES_EXTERNAL`), which the class's bases say, and the keys the run
-sets.
+The engine's read leaves out what the file alone does not decide: a method
+that overrides one of a base from outside the repository
+(`KEY_OVERRIDES_EXTERNAL`), which the fold adds
+(`test_python_engine_methods.py`), and the keys the run sets.
 """
 
 from __future__ import annotations

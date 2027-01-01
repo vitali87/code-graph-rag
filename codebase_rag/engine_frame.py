@@ -994,6 +994,7 @@ class Engine(Protocol):
     PYTHON_DEFINITION_NAMES: tuple[list[tuple[str, str]], str | None]
     PYTHON_NODE_KINDS: list[str]
     PYTHON_TOKENS: list[str]
+    PYTHON_PROPERTY_DECORATORS: list[str]
     PYTHON_FIELDS: list[str]
 
     def python_read(
@@ -1021,6 +1022,7 @@ class Engine(Protocol):
         rules: TreeRules,
         decode: Callable[[str, bytes], bytes],
         layout: RawPythonLayout,
+        library: str,
     ) -> RawPythonIndex: ...
 
     # The same JS/TS files read before pass 2 (step 4d), from the bytes the run read

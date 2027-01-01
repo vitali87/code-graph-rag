@@ -29,8 +29,11 @@
 //! `codebase_rag/tests/test_python_engine_definition_props.py` holds each file
 //! to what Python's pass 2 wrote, `test_python_engine_fold.py` the names to
 //! its registry, `test_python_engine_reexports.py` where each name leads to
-//! what Python's passes follow it to, and `test_python_engine_bases.py` the
-//! classes' bases to what stage 6 names them. The rows are the next slices'.
+//! what Python's passes follow it to, `test_python_engine_bases.py` the
+//! classes' bases to what stage 6 names them, and
+//! `test_python_engine_methods.py` which methods are properties and which
+//! override the standard library's (`methods`, by the table `stdlib` reads).
+//! The rows are the next slices'.
 //!
 //! A notebook is read as the module its code cells make (`notebook`).
 //!
@@ -51,6 +54,7 @@ pub mod imports;
 #[cfg(feature = "python")]
 pub mod interpreter;
 pub mod literal;
+pub mod methods;
 pub mod notebook;
 pub mod overloads;
 pub mod props;
@@ -58,6 +62,7 @@ pub mod reexports;
 pub mod resolve;
 pub mod runtime;
 pub mod scopes;
+pub mod stdlib;
 pub mod syntax;
 #[cfg(test)]
 mod tests;
@@ -77,6 +82,7 @@ use crate::trees::scopes::ScopeRules;
 use crate::trees::Rules;
 use fold::Unnamed;
 use resolve::Project;
+use stdlib::Library;
 
 /// The name cgr's `SupportedLanguage` gives Python, by which the crate's
 /// grammars and the interface walk's rules know it too.
@@ -117,10 +123,12 @@ pub struct Claim {
 
 /// The tree walks' rules the extraction reads: the fingerprints' and anchor
 /// hash's, and, for the Module's interface fingerprint, the interface walk's
-/// and its scope rules'. Without the last two the Module carries none.
+/// and its scope rules'. Without the last two the Module carries none. Then
+/// the standard library's classes, by which a method overrides one of theirs.
 pub struct WalkRules<'r> {
     pub trees: &'r Rules,
     pub interface: Option<(&'r InterfaceRules, &'r ScopeRules)>,
+    pub library: Library<'r>,
 }
 
 /// What the engine reads of one Python file: its path from the root, its
@@ -173,9 +181,13 @@ impl Engine {
         rules: &WalkRules<'_>,
         interpreter: &dyn Interpreter,
     ) -> Vec<Option<PythonFile>> {
+        let named = |file: Unnamed| {
+            let (file, _) = file.named(&mut Registry::default(), &rules.library, false);
+            file
+        };
         self.python_unnamed(project, claims, rules, interpreter)
             .into_iter()
-            .map(|file| file.map(|file| file.named(&mut Registry::default(), false).0))
+            .map(|file| file.map(named))
             .collect()
     }
 

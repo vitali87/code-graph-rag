@@ -33,6 +33,7 @@ use cgr_graph_rs::engine::py::fold::PythonIndex;
 use cgr_graph_rs::engine::py::literal::Names;
 use cgr_graph_rs::engine::py::reexports::Rules as Follow;
 use cgr_graph_rs::engine::py::resolve::{Layout, Project};
+use cgr_graph_rs::engine::py::stdlib::Library;
 use cgr_graph_rs::engine::py::{Claim, Interpreter, PythonFile, WalkRules};
 use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs::trees::{NodeTypes, Rules};
@@ -111,6 +112,9 @@ const FRAGMENTS: &[&str] = &[
     "from typing import *\n",
     "import typing\n",
     "class C(f.C, _g[int], metaclass=f): pass\n",
+    "class C(typing.C):\n    def g(self): pass\n",
+    "class C:\n    def __get__(self): pass\n",
+    "    @C\n    def f(self): pass\n",
     "import a.b as c\n",
     "from . import f\n",
     "from ..a import (b, c as d)\n",
@@ -257,6 +261,7 @@ fn run(
     let walk = WalkRules {
         trees: rules,
         interface: None,
+        library: Library::read(LIBRARY),
     };
     let project = Project {
         name: "proj",
@@ -308,6 +313,9 @@ fn leads_somewhere(fold: &PythonIndex) -> bool {
         })
     })
 }
+
+/// A class of the standard library the fragments extend, and its base.
+const LIBRARY: &str = "class\ttyping.C\ttyping.D\tf __init__\nclass\ttyping.D\t\tg x\n";
 
 /// Whether each class's bases are counted from 0, and each one the project
 /// has is another class of it.

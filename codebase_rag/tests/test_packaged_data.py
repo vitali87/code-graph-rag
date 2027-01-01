@@ -99,7 +99,7 @@ def _runtime_data_files() -> list[Path]:
         *ast_grep_tier._PATTERNS_DIR.glob("*.yaml"),
         *ast_grep_analyzer._RULES_DIR.glob("*/*.yaml"),
         *highlights.glob("*.scm"),
-        py_stdlib._TABLE,
+        py_stdlib.TABLE,
         *trace_agents.agent_files(),
     ]
     return sorted({path.resolve() for path in files})
@@ -252,7 +252,7 @@ def test_the_wheel_ships_no_data_the_package_does_not_read(
 def test_the_release_binary_carries_what_every_python_index_reads() -> None:
     # PyInstaller follows imports, which lead to no data file.
     args = build_binary._data_file_args()
-    table = py_stdlib._TABLE.relative_to(_ROOT)
+    table = py_stdlib.TABLE.relative_to(_ROOT)
     assert args == ["--add-data", f"{table.as_posix()}:{table.parent.as_posix()}"]
 
 

@@ -75,6 +75,7 @@ use super::js_ts::{
 };
 use super::merge::{self, FileSummary, Held, NamingInputs, Registry};
 use super::py::interpreter::{is_word, Running};
+use super::py::stdlib::Library;
 use super::py::{self as python_engine, props as python_props, syntax as python_syntax};
 use super::read::{self, PythonSource};
 use super::rows::{self, ContainedRow, NodeId};
@@ -920,6 +921,14 @@ impl PyEngine {
         )
     }
 
+    /// What a decorator outside the project that makes a property is named
+    /// (`engine::py::methods::PROPERTY_DECORATORS`).
+    #[classattr]
+    #[pyo3(name = "PYTHON_PROPERTY_DECORATORS")]
+    fn python_property_decorators() -> Vec<&'static str> {
+        python_engine::methods::PROPERTY_DECORATORS.to_vec()
+    }
+
     /// Stage 4 for the Python files of a run (`engine::py`): each of `claims`,
     /// `(path from the root, module name, whether it is a notebook)`, read
     /// whole under `root` once on the pool and summarised as pass 2 registers
@@ -965,6 +974,7 @@ impl PyEngine {
         let walk_rules = python_engine::WalkRules {
             trees: &trees,
             interface: Some((&interface, &scopes)),
+            library: Library::default(),
         };
         let interpreter = Running::new(decode);
         let read = py.detach(|| {
@@ -982,23 +992,26 @@ impl PyEngine {
             .collect()
     }
 
-    /// Stage 4 and the merge for the Python files of a run (`engine::py::fold`):
-    /// every Python file of `claims`, `(place in the walk, path from the root,
-    /// language)` of each file of the run that names a module, read as
-    /// `python_read` reads one, under the module name `naming`, `dot_suffix`,
-    /// `exclude` and `unignore` give it, and its definitions registered in the
-    /// walk's order around the names `held`, `(qualified name, natural name,
-    /// line, column, origin, whether it is a type)`, which are not Python's.
-    /// `rules`, `decode` and `layout` are as there. Returns each module and
-    /// its file; each Python file read, in the walk's order, as `python_read`
-    /// returns one but with its imports pointed at the modules Python loads;
-    /// each definition, `(qualified name, natural name, label, name, line,
-    /// column)`, in the order registered; each class's bases in that order,
-    /// `(class, place among its bases, name as pass 2 gives it, (name as
-    /// stage 6 gives it, whether it is outside the project) or None, site)`;
-    /// the files it could not read; and a `PythonLinked`, which says where a
-    /// name leads. Raises `ValueError` where Python raises on a pattern. The
-    /// interpreter lock is released meanwhile.
+    /// Stage 4 and the merge for the Python files of a run
+    /// (`engine::py::fold`): every Python file of `claims`, `(place in the
+    /// walk, path from the root, language)` of each file of the run that names
+    /// a module, read as `python_read` reads one, under the module name
+    /// `naming`, `dot_suffix`, `exclude` and `unignore` give it, and its
+    /// definitions registered in the walk's order around the names `held`,
+    /// `(qualified name, natural name, line, column, origin, whether it is a
+    /// type)`, which are not Python's. `rules`, `decode` and `layout` are as
+    /// there, and `library` is the text of the standard library's table.
+    /// Returns each module and its file; each Python file read, in the walk's
+    /// order, as `python_read` returns one but with its imports pointed at the
+    /// modules Python loads, and its methods that are properties or override
+    /// the standard library's marked; each definition, `(qualified name,
+    /// natural name, label, name, line, column)`, in the order registered;
+    /// each class's bases in that order, `(class, place among its bases, name
+    /// as pass 2 gives it, (name as stage 6 gives it, whether it is outside
+    /// the project) or None, site)`; the files it could not read; and a
+    /// `PythonLinked`, which says where a name leads. Raises `ValueError`
+    /// where Python raises on a pattern. The interpreter lock is released
+    /// meanwhile.
     #[allow(clippy::too_many_arguments)]
     fn python_index<'py>(
         &self,
@@ -1014,6 +1027,7 @@ impl PyEngine {
         rules: &Bound<'py, PyDict>,
         decode: Py<PyAny>,
         layout: PythonLayoutTuple,
+        library: String,
     ) -> PyResult<PythonIndexTuple<'py>> {
         let (package, named, roots) = layout;
         let layout = python_engine::resolve::Layout {
@@ -1026,6 +1040,7 @@ impl PyEngine {
         let walk_rules = python_engine::WalkRules {
             trees: &trees,
             interface: Some((&interface, &scopes)),
+            library: Library::read(&library),
         };
         let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
         let inputs = NamingInputs {

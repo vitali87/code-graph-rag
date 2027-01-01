@@ -20,18 +20,23 @@
 //!   first, and a name is followed through the modules that re-export it
 //!   (`reexports`).
 //! - **The classes' bases** are named as the files register, and again, as
-//!   stage 6 does, once every definition is there (`bases`).
+//!   stage 6 does, once every definition is there (`bases`). Then the methods
+//!   that override the standard library's, and those read as attributes, are
+//!   known (`methods`).
 
 use std::collections::{HashMap, HashSet};
 
 use super::bases::{Deferred, InFile, Parent, Stage};
 use super::extract::{Extracted, Registration};
+use super::methods::{self, library_names, Descriptors};
+use super::props::OVERRIDES_EXTERNAL;
 use super::reexports::Tables;
 use super::runtime::{RuntimeExports, Value};
+use super::stdlib::Library;
 use super::{Claim, Interpreter, PythonFile, WalkRules, PYTHON_LANGUAGE};
 use crate::engine::base_search::Others;
 use crate::engine::go::interfaces::Ordered;
-use crate::engine::go::props::{NodeRow, MODULE};
+use crate::engine::go::props::{NodeRow, Value as Property, MODULE};
 use crate::engine::merge::{FileSummary, Held, NamingInputs, ProjectIndex, Registry};
 use crate::engine::own_language::{Family, Names, OwnLanguage};
 use crate::engine::py::resolve::Project;
@@ -56,8 +61,14 @@ pub struct Unnamed {
 impl Unnamed {
     /// The file with its rows, its Module's first, under the names `registry`
     /// gives its definitions, and its classes' bases by what is registered so
-    /// far; `is_module` as `InFile::new` takes it.
-    pub fn named(self, registry: &mut Registry, is_module: bool) -> (PythonFile, Vec<Deferred>) {
+    /// far, a method that overrides one of `library`'s classes marked;
+    /// `is_module` as `InFile::new` takes it.
+    pub fn named(
+        self,
+        registry: &mut Registry,
+        library: &Library<'_>,
+        is_module: bool,
+    ) -> (PythonFile, Vec<Deferred>) {
         let Unnamed {
             mut file,
             extracted,
@@ -73,22 +84,37 @@ impl Unnamed {
         let mut rows = vec![NodeRow::new(MODULE, module_qn, extracted.module)];
         let in_file = InFile::new(module_qn, &file.bindings.mapping, is_module);
         let mut bases = Vec::new();
-        for registration in extracted.registrations {
+        // The names the library's classes that a class extends have, by the
+        // class's place among the registrations.
+        let mut overridden: HashMap<usize, HashSet<&str>> = HashMap::new();
+        for (place, registration) in extracted.registrations.into_iter().enumerate() {
             let Registration {
                 label,
                 class,
                 below,
                 name,
                 start,
-                properties,
+                mut properties,
                 bases: written,
             } = registration;
             // The Module's row stands before the first registration's.
             let owner = class.map_or(module_qn, |class| &rows[class + 1].qualified_name);
             let natural = under(owner, &below);
+            let names = class.and_then(|class| overridden.get(&class));
+            if names.is_some_and(|names| names.contains(name.as_str())) {
+                properties.push((OVERRIDES_EXTERNAL, Property::Bool(true)));
+            }
             let qualified_name = registry.register(natural, name, label, start, None);
             rows.push(NodeRow::new(label.name(), &qualified_name, properties));
-            bases.extend(in_file.named(registry, &qualified_name, written));
+            if written.is_empty() {
+                continue;
+            }
+            let named = in_file.named(registry, &qualified_name, written);
+            let names = library_names(library, registry, &named);
+            if !names.is_empty() {
+                overridden.insert(place, names);
+            }
+            bases.extend(named);
         }
         registry.reserve(HashMap::new());
         file.rows = rows;
@@ -276,7 +302,8 @@ impl Engine {
         let mut unreadable = Vec::new();
         for (_, path) in family {
             if let Some(file) = read.remove(path) {
-                let (file, bases) = file.named(&mut index.registry, is_module(path));
+                let registry = &mut index.registry;
+                let (file, bases) = file.named(registry, &rules.library, is_module(path));
                 deferred.extend(bases.into_iter().map(|base| (files.len(), base)));
                 files.push(file);
             } else if failed.contains(path) {
@@ -296,11 +323,14 @@ impl Engine {
         let parents = self.map_ordered(&deferred, |(file, base)| {
             stage.resolve(&files[*file].module_qn, base)
         });
-        let bases = deferred
+        let bases: Vec<Base> = deferred
             .into_iter()
             .zip(parents)
             .map(|((_, deferred), parent)| Base { deferred, parent })
             .collect();
+        let descriptors = Descriptors::new(&index.registry, &tables, &bases);
+        let properties = self.map_ordered(&files, |file| descriptors.of(file));
+        methods::mark(&mut files, properties);
         Ok(PythonIndex {
             index,
             files,

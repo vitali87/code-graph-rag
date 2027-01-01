@@ -295,7 +295,7 @@ def test_of_any_other_class_nothing_is_known() -> None:
 
 def test_a_new_table_makes_a_graph_stale() -> None:
     package = Path(parser_fingerprint.__file__).parent
-    assert py_stdlib._TABLE in parser_fingerprint._fingerprint_sources(package)
+    assert py_stdlib.TABLE in parser_fingerprint._fingerprint_sources(package)
 
 
 _IMPORTER = """\

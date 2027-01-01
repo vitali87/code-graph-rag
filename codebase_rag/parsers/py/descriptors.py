@@ -12,6 +12,12 @@ if TYPE_CHECKING:
     from ..import_processor import ImportProcessor
 
 
+def _is_defined(qn: str, registry: FunctionRegistryTrieProtocol) -> bool:
+    # Another language's definition can stand under the name a decorator has
+    # (`lib.ts` beside an import of `lib`), and is never what it names.
+    return registry.is_nameable_in(qn, cs.SupportedLanguage.PYTHON) and qn in registry
+
+
 def _descriptor_class(
     qn: str,
     imports: ImportProcessor,
@@ -23,17 +29,17 @@ def _descriptor_class(
     has_get = False
     while pending:
         owner = pending.pop()
-        if owner not in registry:
+        if not _is_defined(owner, registry):
             owner = follow_reexports(
                 owner, imports.import_mapping, registry, imports.python_star_rules
             )
         if owner in seen:
             continue
         seen.add(owner)
-        if f"{owner}.{cs.PY_DUNDER_CALL}" in registry:
+        if _is_defined(f"{owner}.{cs.PY_DUNDER_CALL}", registry):
             return False
-        if f"{owner}.{cs.PY_DUNDER_GET}" in registry or (
-            owner not in registry
+        if _is_defined(f"{owner}.{cs.PY_DUNDER_GET}", registry) or (
+            not _is_defined(owner, registry)
             and owner.rpartition(cs.SEPARATOR_DOT)[2] in cs.PROPERTY_DECORATORS
         ):
             has_get = True
@@ -55,8 +61,8 @@ def property_decorator(
     target = follow_reexports(
         binding + dot + tail, mapping, registry, imports.python_star_rules
     )
-    if registry.get(target) == NodeType.CLASS:
-        return _descriptor_class(target, imports, registry, parents)
-    if target in registry:
-        return False
+    if _is_defined(target, registry):
+        return registry.get(target) == NodeType.CLASS and _descriptor_class(
+            target, imports, registry, parents
+        )
     return target.rpartition(cs.SEPARATOR_DOT)[2] in cs.PROPERTY_DECORATORS

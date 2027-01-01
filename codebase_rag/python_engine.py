@@ -13,8 +13,10 @@ fold then names the modules from the run's walk and registers every file's
 definitions in one registry, as pass 2's does, around the names other languages
 hold (`held_names`), points each import at a module Python can load, as stage 6
 does first, and answers where a name leads through the modules that re-export
-it (`PythonIndexParts.linked`, `follow_reexports`). So far nothing is written
-from it: a run whose selection puts Python on Rust, which only a preview can
+it (`PythonIndexParts.linked`, `follow_reexports`). It names each class's bases
+as pass 2 and stage 6 do (`PythonIndexParts.bases`), and by those and the
+standard library's table (`parsers/py_stdlib.py`) marks the methods that are
+properties or override one of the library's. So far nothing is written from it: a run whose selection puts Python on Rust, which only a preview can
 (`index_engine.PREVIEW`), folds its Python files on the engine at stage 6 and
 keeps the index (`GraphUpdater.python_engine_index`). Pass 2 still registers
 and writes every Python definition. Where the project keeps its packages comes
@@ -33,6 +35,7 @@ from . import engine_frame
 from . import exceptions as ex
 from .engine_frame import ModuleClaim, RawPythonHeldName
 from .function_registry import FunctionRegistryTrie
+from .parsers import py_stdlib
 from .parsers.class_ingest.base_targets import base_target_kinds
 from .parsers.native_trees import rules as tree_rules
 from .parsers.notebook import is_notebook_path
@@ -250,6 +253,7 @@ def python_index(
         tree_rules(),
         partial(_decoded, repo_path),
         _raw_layout(project.layout),
+        py_stdlib.TABLE.read_text(encoding=cs.ENCODING_UTF8),
     )
     return PythonIndexParts(
         modules=dict(modules),

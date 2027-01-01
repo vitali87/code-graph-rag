@@ -49,6 +49,7 @@ fn read(source: &str) -> Vec<NodeRow> {
     let walk = WalkRules {
         trees: &trees,
         interface: None,
+        library: Library::default(),
     };
     let reading = Reading {
         path: "pkg/m.py",
@@ -67,7 +68,7 @@ fn read(source: &str) -> Vec<NodeRow> {
         runtime: None,
     };
     Unnamed { file, extracted }
-        .named(&mut Registry::default(), true)
+        .named(&mut Registry::default(), &Library::default(), true)
         .0
         .rows
 }
@@ -274,6 +275,7 @@ fn the_read_keeps_the_order_and_leaves_out_what_it_cannot_read() {
     let walk = WalkRules {
         trees: &trees,
         interface: None,
+        library: Library::default(),
     };
 
     let (files, layout) = (Files::new(&scratch.0), Layout::default());
