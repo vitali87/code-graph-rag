@@ -3859,13 +3859,13 @@ class CallProcessor:
             # JS defaults run when invoked, not when declared (#2688).
             parts.append(parameters)
             if func_node.has_error:
-                # Broken code can parse with a call between the two, which
-                # the function owns (`_func_body_span`).
+                # Broken code can parse with a call between the two, in the
+                # return type too, which the function owns
+                # (`_func_body_span`).
                 parts.extend(
                     child
                     for child in func_node.children
-                    if child.type == cs.TS_ERROR
-                    and child.start_byte >= parameters.end_byte
+                    if child.has_error and child.start_byte >= parameters.end_byte
                 )
         parts.append(body)
         return parts

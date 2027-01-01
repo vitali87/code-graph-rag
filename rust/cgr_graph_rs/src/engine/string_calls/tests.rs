@@ -17,6 +17,11 @@ fn a_literal_names_the_routine_as_postgresql_folds_it() {
         ("'usp_Invoice'", Some("usp_invoice")),
         ("\"App.Usp_X\"", Some("app.usp_x")),
         ("`app.\"My.Func\"`", Some("app.My\u{2024}Func")),
+        // Whitespace outside the quotes separates the parts; inside, it
+        // is part of the name.
+        ("'app . \"MyFunc\"'", Some("app.MyFunc")),
+        ("'\"app\" . \"MyFunc\"'", Some("app.MyFunc")),
+        ("'\" MyFunc \"'", Some(" MyFunc ")),
         ("'\"a\"\"b\"'", Some("a\"b")),
         ("'..x..'", Some("x")),
         ("  'x'  ", Some("x")),

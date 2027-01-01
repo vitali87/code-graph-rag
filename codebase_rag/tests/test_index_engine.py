@@ -150,14 +150,14 @@ def test_family_rule_and_defaults_table_invariants() -> None:
     for unit in units:
         assert unit <= available or not (unit & available)
 
-    # Phase 3's step 12 moved Go's default to Rust; every other language's
-    # is still Python's.
+    # Phase 3's step 12 moved Go's default to Rust and phase 4's the
+    # JavaScript family's; every other language's is still Python's.
     assert {
         lang
         for unit, engine in cs.INDEX_ENGINE_DEFAULTS.items()
         for lang in unit
         if engine == E.RUST
-    } == {L.GO}
+    } == {L.GO} | _JS_FAMILY
 
 
 @pytest.mark.usefixtures("no_engine_preview")

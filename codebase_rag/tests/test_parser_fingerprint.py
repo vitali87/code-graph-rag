@@ -259,8 +259,8 @@ def test_capture_engine_and_rust_extension_are_parser_identity(
     family_on_rust = "javascript=rust,typescript=rust,tsx=rust"
     by_family = []
     for specs in (
-        ("auto", "go=rust", "python", "python,java=rust", "auto,go=python"),
-        ("rust", family_on_rust, "rust,java=python"),
+        ("python", "python,java=rust", "python,go=python"),
+        ("auto", "go=rust", "auto,go=python", "rust", family_on_rust),
     ):
         fps = set()
         for spec in specs:
@@ -530,7 +530,7 @@ def test_staleness_warnings_and_equivalent_engine_selections(
     # Fresh and matching syncs stay quiet; equivalent engine selections reparse nothing.
     # Go is on Rust under all of them, and nothing else is.
     _make_updater(py_project, mock_ingestor, engine=parse_index_engine("python")).run()
-    for spec in ("python,java=rust", "python,go=python", "auto,go=python", "go=rust"):
+    for spec in ("python,java=rust", "python,go=python", "python,go=rust"):
         u = _make_updater(py_project, mock_ingestor, engine=parse_index_engine(spec))
         u.run()
         assert u._reparsed_file_keys == set(), spec

@@ -1222,6 +1222,21 @@ it is next to merge, in a commit of its own on top.
       a re-parse on the first sync).
     - Worked when: the gates of section 7 hold, each with its numbers in
       the pull request.
+    - Measured for gate 7, as in section 9, on the embedded store without the
+      TypeScript compiler, against Python with step 0's fix:
+
+      | | Python, fresh | Rust, fresh | Python, after an edit | Rust, after an edit |
+      |---|---:|---:|---:|---:|
+      | body-parser | 1.2 s | 0.7 s | 0.7 s | 0.7 s |
+      | ky | 1.3 s | 0.5 s | 0.6 s | 0.5 s |
+      | zustand | 4.0 s | 1.4 s | 4.1 s | 1.4 s |
+      | zod | 39 s | 7.0 s | 25 s | 6.9 s |
+      | nest | 115 s | 18.8 s | 82 s | 20.0 s |
+
+    - After it, only the Ubuntu 3.13 `both` cells, the hand-off comparison,
+      the evaluations and the reference graphs with `--index-engine python`
+      still index JS/TS on Python in CI: the cells of `--engine-mode python`
+      run the default.
 13. **The deletion.**
     - Adds: section 1's deletions; `editing/rename.py`,
       `structural_delta.py` and `unresolved_references.py` call the

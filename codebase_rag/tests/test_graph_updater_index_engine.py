@@ -413,14 +413,15 @@ class TestTheSelection:
     @pytest.mark.parametrize(
         ("spec", "family"),
         [
-            ("auto", E.PYTHON),
+            ("auto", E.RUST),
             ("rust", E.RUST),
-            ("go=rust", E.PYTHON),
+            ("go=rust", E.RUST),
             ("rust,c=python,cpp=python", E.RUST),
-            ("auto,javascript=rust,typescript=rust,tsx=rust", E.RUST),
+            ("python,javascript=rust,typescript=rust,tsx=rust", E.RUST),
+            ("javascript=python,typescript=python,tsx=python", E.PYTHON),
             ("rust,javascript=python,typescript=python,tsx=python", E.PYTHON),
             ("python", E.PYTHON),
-            ("auto,go=python", E.PYTHON),
+            ("auto,go=python", E.RUST),
         ],
     )
     def test_go_always_runs_on_rust_and_js_ts_where_asked_in_this_build(
@@ -431,7 +432,7 @@ class TestTheSelection:
         family: E,
     ) -> None:
         # The engine lists Go, which Python no longer indexes, and the
-        # JavaScript family, whose default is still Python.
+        # JavaScript family, which it still indexes where asked.
         updater = make_updater(tmp_path, index_engine=parse_index_engine(spec))
 
         assert dict(updater.engines) == {
@@ -783,11 +784,14 @@ class TestReplica:
         "state_dir": "state_dir",
         "index_engine": "index_engine",
         "handoff_dir": "handoff_dir",
+        "progress_callback": "_progress_callback",
     }
     # What a replica takes from its caller instead: its own graph, sync state
-    # and hand-off directory, and no embeddings (docs/reports/PHASE1_SEAMS.md,
-    # sections 2 and 3).
-    REPLACED = frozenset({"ingestor", "state_dir", "skip_embeddings", "handoff_dir"})
+    # and hand-off directory, no embeddings, and no progress callback
+    # (docs/reports/PHASE1_SEAMS.md, sections 2 and 3).
+    REPLACED = frozenset(
+        {"ingestor", "state_dir", "skip_embeddings", "handoff_dir", "progress_callback"}
+    )
 
     @pytest.fixture
     def original(
@@ -806,6 +810,7 @@ class TestReplica:
             index_engine=parse_index_engine("python,go=rust"),
             handoff_dir=tmp_path / "original-handoffs",
             python_frontend=cs.PythonFrontend.JEDI,
+            progress_callback=lambda _event: None,
         )
 
     def test_the_table_names_every_input(self) -> None:
@@ -833,6 +838,7 @@ class TestReplica:
         # Two runs writing hand-offs into one directory would overwrite each
         # other's, so a replica writes only where it is told.
         assert replica.handoff_dir is None
+        assert replica._progress_callback is None
 
     def test_it_writes_its_hand_offs_where_it_is_told(
         self, original: GraphUpdater, tmp_path: Path

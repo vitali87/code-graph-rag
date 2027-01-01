@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import time
 from collections.abc import Callable, Mapping
+from math import inf
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -11,6 +11,7 @@ from codebase_rag.models import Dependency
 from codebase_rag.parsers.dependency_parser import parse_dependencies, read_manifest
 from codebase_rag.parsers.jvm_manifests import ParsedBuildFiles, catalog, maven
 from codebase_rag.tests.conftest import get_relationships, run_updater
+from codebase_rag.tests.time_bounds import cpu_time
 
 
 def _write(path: Path, content: str) -> Path:
@@ -618,14 +619,21 @@ def test_nested_scripts_are_read_in_linear_time(
     # processor time in steps of 1/64 s, and one short script reads in less.
     def seconds(count: int, reads: int) -> float:
         path = _write(tmp_path / name, piece * count)
-        start = time.process_time()
-        for _ in range(reads):
-            parse_dependencies(path)
-        return time.process_time() - start
+        with cpu_time() as spent:
+            for _ in range(reads):
+                parse_dependencies(path)
+            return spent()
 
     seconds(500, 1)
-    short = min(seconds(2_000, 8) for _ in range(3))
-    long = min(seconds(16_000, 1) for _ in range(3))
+    short = long = inf
+    # In turns, so that a busy stretch of the machine does not fall on one side
+    # alone, and with more rounds when three were not enough. Reading in
+    # quadratic time takes eight times as long however often it is measured.
+    for done in range(1, 11):
+        short = min(short, seconds(2_000, 8))
+        long = min(long, seconds(16_000, 1))
+        if done >= 3 and long < 3 * short + 0.05:
+            break
     assert long < 3 * short + 0.05
 
 

@@ -30,7 +30,7 @@ INDEX_ENGINE_ASSIGN = "="
 # Rust, its entry changes here and the setting's default stays `auto`.
 INDEX_ENGINE_DEFAULTS: dict[frozenset[SupportedLanguage], IndexEngine] = {
     frozenset({SupportedLanguage.PYTHON}): IndexEngine.PYTHON,
-    JS_TS_LANGUAGES: IndexEngine.PYTHON,
+    JS_TS_LANGUAGES: IndexEngine.RUST,
     frozenset({SupportedLanguage.RUST}): IndexEngine.PYTHON,
     frozenset({SupportedLanguage.GO}): IndexEngine.RUST,
     frozenset({SupportedLanguage.SCALA}): IndexEngine.PYTHON,

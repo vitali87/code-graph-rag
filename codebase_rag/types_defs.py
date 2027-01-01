@@ -468,6 +468,7 @@ class FunctionRegistryTrieProtocol(Protocol):
     def keys(self) -> KeysView[QualifiedName]: ...
     def items(self) -> ItemsView[QualifiedName, NodeType]: ...
     def find_with_prefix(self, prefix: str) -> list[tuple[QualifiedName, NodeType]]: ...
+    def names_under(self, prefix: str) -> list[QualifiedName]: ...
     def has_prefix(self, prefix: str) -> bool: ...
 
     def find_with_prefix_and_suffix(
@@ -1261,7 +1262,8 @@ class JsTsDefinitionFile(NamedTuple):
     """What the Rust engine reads of a JS/TS file: its path from the root,
     the md5 of the bytes it read, as lowercase hex, its node rows in pass
     2's order, the Module's first, each as `GoDefinitionRow` holds a Go
-    node's, the module extras' tables, each class's parents, and its import
+    node's (of a fold not asked for its index none, as a run writes
+    `JsTsIndexParts.rows`), the module extras' tables, each class's parents, and its import
     tables when the read was given the import processor to resolve them."""
 
     path: str
@@ -1313,6 +1315,18 @@ class JsTsFoldedFile(NamedTuple):
     reread: bool
     prototypes: Sequence[JsTsPrototypeParent]
     registered: int
+    language: SupportedLanguage
+
+
+class JsTsEngineRead(NamedTuple):
+    """A JS/TS file the Rust engine's fold holds, as the passes after stage 6
+    ask for it: its path from the root, the md5 of the bytes read, as
+    lowercase hex, its module and its language. The rest of what the fold
+    handed over (`JsTsFoldedFile`) is in the run's tables by then."""
+
+    path: str
+    digest: str
+    module_qn: str
     language: SupportedLanguage
 
 
@@ -1460,7 +1474,7 @@ class JsTsIndexParts(NamedTuple):
     the JS/TS definitions it finds, each class's parents and the project
     index hand-off's JS/TS sections as the engine writes them;
     the JS/TS files it could not read; the rows of each file the fold was
-    asked to build them for (`JsTsDefinitionRows`), in walk order; and each
+    asked to build them for (`JsTsFileRows`), in walk order; and each
     manifest and tsconfig its module resolution read, by its path from the
     root, with the md5 of the bytes read, None where it could not be
     read; and, when the fold was asked for it, what the run's calls are
@@ -1474,7 +1488,7 @@ class JsTsIndexParts(NamedTuple):
     parents: Mapping[str, Sequence[str]]
     index_text: str
     unreadable: tuple[str, ...]
-    rows: Sequence[JsTsDefinitionRows] = ()
+    rows: Sequence[JsTsFileRows] = ()
     resolution_reads: tuple[tuple[str, str | None], ...] = ()
     linked: JsTsLinkedHandle | None = None
 
@@ -1621,15 +1635,14 @@ class JsTsFileEdges(NamedTuple):
     digest: str | None = None
 
 
-class JsTsRunEdges(NamedTuple):
-    """What a run's JS/TS files write of their calls: each file's by its
-    module, and the rows that take all of them, from a function that calls
-    its parameter to what the parameter was given, and from the call of what
-    a factory returned to that; and what those rows take of each file walked
-    so far, which the updater's next run starts from."""
+class JsTsFollowed(NamedTuple):
+    """What takes the calls of every JS/TS file of a run: the rows from a
+    function that calls its parameter to what the parameter was given, and
+    from the call of what a factory returned to that; and what those rows
+    take of each file walked so far, which the updater's next run starts
+    from."""
 
-    files: dict[str, JsTsFileEdges]
-    followed: list[GoCallRow]
+    rows: list[GoCallRow]
     flows: JsTsFlowsHandle
 
 
@@ -1659,7 +1672,7 @@ class GoDefinitionRows(NamedTuple):
     digest: str | None = None
 
 
-class JsTsDefinitionRows(NamedTuple):
+class JsTsFileRows(Protocol):
     """A JS/TS file's rows as the Rust engine builds them (docs/reports/
     PHASE4_JSTS.md, section 3, "The rows"): its path from the root, its node
     rows as pass 2 first writes them, its members' (constants, parameters,
@@ -1670,14 +1683,26 @@ class JsTsDefinitionRows(NamedTuple):
     and CALLS and what declares each member, and the md5 of the bytes the
     engine read them from, as lowercase hex; and what its pass 2 queues for
     the passes after stage 6 (type facts, members' types, IMPORTS entries),
-    in Python's order, None where it was not read."""
+    in Python's order, None where it was not read. A list may be made anew
+    each time it is asked for: a repository's together take gigabytes."""
 
-    path: str
-    nodes: Sequence[GoDefinitionRow]
-    updates: Sequence[GoDefinitionRow]
-    relationships: Sequence[GoDefinitionLink]
-    digest: str
-    pending: GoPendingFacts | None = None
+    @property
+    def path(self) -> str: ...
+
+    @property
+    def nodes(self) -> Sequence[GoDefinitionRow]: ...
+
+    @property
+    def updates(self) -> Sequence[GoDefinitionRow]: ...
+
+    @property
+    def relationships(self) -> Sequence[GoDefinitionLink]: ...
+
+    @property
+    def digest(self) -> str: ...
+
+    @property
+    def pending(self) -> GoPendingFacts | None: ...
 
 
 class GoFileProps(NamedTuple):
@@ -2046,6 +2071,28 @@ class DeleteProjectErrorResult(TypedDict):
 
 
 DeleteProjectResult = DeleteProjectSuccessResult | DeleteProjectErrorResult
+
+
+class IndexingStatusResult(TypedDict):
+    """Non-blocking snapshot of the active or most recent MCP indexing run."""
+
+    state: str
+    operation: str | None
+    project: str | None
+    phase: str | None
+    elapsed_seconds: float
+    files_processed: int | None
+    files_total: int | None
+    files_total_known: bool
+    items_processed: int | None
+    items_total: int | None
+    items_total_known: bool
+    nodes_created: int
+    relationships_created: int
+    overall_progress_known: bool
+    updates_sent: int
+    message: str
+    error: str | None
 
 
 # The server hands a result straight to json.dumps or str(), so any value is a

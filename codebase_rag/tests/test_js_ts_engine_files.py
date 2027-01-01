@@ -31,7 +31,7 @@ import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, js_ts_engine
+from codebase_rag import engine_frame
 from codebase_rag import exceptions as ex
 from codebase_rag.config import settings
 from codebase_rag.engine_frame import JsTsLinkedHandle
@@ -42,8 +42,10 @@ from codebase_rag.parsers.ts_frontend import frontend as ts
 from codebase_rag.tests.js_ts_calls_harness import (
     PROJECT,
     Indexed,
+    JsTsRunEdges,
     Recorder,
     damaged,
+    run_edges,
     written_repo,
 )
 from codebase_rag.tests.js_ts_engine_corpus import written_snippets
@@ -61,7 +63,6 @@ from codebase_rag.types_defs import (
     GoCallRow,
     JsTsCompilerCalls,
     JsTsFileEdges,
-    JsTsRunEdges,
     LanguageQueries,
     PropertyDict,
     PropertyValue,
@@ -205,7 +206,7 @@ class Read(Indexed[_Recorder]):
         }
 
     def engine(self) -> JsTsRunEdges:
-        found = js_ts_engine.js_ts_file_edges(
+        found = run_edges(
             self.linked, list(self.paths), self.python.compiler, self.strings
         )
         named = {self.paths[module]: edges for module, edges in found.files.items()}
@@ -1001,6 +1002,21 @@ CORNERS: dict[str, Corner] = {
             }
         },
     ),
+    # The parser reads the call into the return type, whose `)` it misses.
+    "a_call_in_a_return_type_in_broken_code_is_the_functions_alone": Corner(
+        {"a.ts": "function run(cb) {}\nfunction go(): ((id)run(i => 1): y {}\n"},
+        {"a.ts": {"a.go": ("i => 1: &a.go.anonymous_1_24", "run(i => 1): a.run")}},
+    ),
+    # Found on Nuxt, whose `InlineLinkComponent` has `__inlineLink` alone.
+    "a_member_of_an_object_type_is_called_whatever_its_name_starts_with": Corner(
+        {
+            "a.ts": (
+                "type Inline = Base & { __inline?: (n: number) => void };\n"
+                "export function go(c: Inline) { return c.__inline?.(1); }\n"
+            )
+        },
+        {"a.ts": {"a.go": ("__inline?.(1): a.Inline.__inline",)}},
+    ),
     "a_class_without_a_name_owns_what_its_members_do": Corner(
         {
             "a.js": (
@@ -1176,7 +1192,7 @@ class TestTheEngineIsAsked:
         asked = [f"{PROJECT}.{name}" for name in ("a", "b", "c", "gone")]
 
         def rows(linked: JsTsLinkedHandle) -> list[int]:
-            found = js_ts_engine.js_ts_file_edges(linked, asked).files
+            found = run_edges(linked, asked).files
             return [len(found[module_qn].rows) for module_qn in asked]
 
         assert rows(disk) == [0, 1, 0, 0]
@@ -1189,4 +1205,4 @@ class TestTheEngineIsAsked:
         monkeypatch.setattr(engine_frame, "engine", object)
 
         with pytest.raises(RuntimeError, match=re.escape(ex.JS_TS_ENGINE_MISSING)):
-            js_ts_engine.js_ts_file_edges(generated.linked, [])
+            run_edges(generated.linked, [])
