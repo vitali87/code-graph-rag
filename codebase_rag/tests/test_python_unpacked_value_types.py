@@ -651,6 +651,52 @@ def test_cls_unpacking_matches_plain_cls_assignment(
         assert (caller, "main.Writer.close") in calls, caller
 
 
+def test_repeated_unpacking_targets_use_last_write(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class Reader:
+    def close(self):
+        return "reader"
+
+class Writer:
+    def close(self):
+        return "writer"
+
+def repeated():
+    r, r = Reader(), Writer()
+    return r.close()
+
+def reversed_repeat():
+    r, r = Writer(), Reader()
+    return r.close()
+
+def chained():
+    r, r = Reader(), Writer()
+    x, y = r, Reader()
+    return x.close(), y.close()
+
+def unknown_last(value):
+    r, r = Reader(), value
+    return r.close()
+
+def overwritten_nested():
+    r, (r, s) = Reader(), (Writer(), Writer())
+    return r.close()
+"""
+    calls = _calls(temp_repo, mock_ingestor, source)
+    assert ("main.repeated", "main.Writer.close") in calls
+    assert ("main.repeated", "main.Reader.close") not in calls
+    assert ("main.reversed_repeat", "main.Reader.close") in calls
+    assert ("main.reversed_repeat", "main.Writer.close") not in calls
+    assert ("main.chained", "main.Writer.close") in calls
+    assert ("main.chained", "main.Reader.close") in calls
+    assert ("main.unknown_last", "main.Reader.close") not in calls
+    assert ("main.unknown_last", "main.Writer.close") not in calls
+    assert ("main.overwritten_nested", "main.Reader.close") not in calls
+    # A nested final write pairs no value, so the type is unknown: no edge
+    assert ("main.overwritten_nested", "main.Writer.close") not in calls
+
+
 _READS = """class Reader:
     def close(self):
         return "reader"
@@ -774,6 +820,17 @@ def target_twice():
     return r.close()
 
 
+def starred_over():
+    r, *r = Reader(), Writer()
+    return r.close()
+
+
+def nested_over():
+    p, (p, s) = Reader(), (Writer(), Writer())
+    r, w = p, Writer()
+    return r.close(), s
+
+
 def starred():
     first, *rest, last = Reader(), Other(), Other(), Writer()
     r, w = first, last
@@ -791,7 +848,8 @@ def test_unpacked_name_has_the_type_it_was_read_with(
     counts, a bare `p: Reader` types the first binding after it alone, and a
     callee the function binds is not the module's class (CodeRabbit, PR #4374).
     A `with` target bound again later has no known type at the unpacking,
-    rather than the later one."""
+    rather than the later one, nor has a name whose last target is starred or a
+    nested pattern."""
     closes: dict[str, set[str]] = {}
     for caller, callee in _calls(temp_repo, mock_ingestor, _READS):
         if callee.endswith(".close"):

@@ -140,15 +140,25 @@ def _value_bound_to(binder: Node, name: str) -> Node | None:
 
 
 def _unpacked_names(left: Node, right: Node) -> dict[str, Node | None]:
-    """The value, or None, each name among an unpacking's targets ends up
-    with: of `p, p = a, b` that is `b`."""
+    """The value, or None, each name an unpacking binds ends up with."""
     targets = sequence_items(left)
+    values = pair_unpacking_targets(targets, right)
     return {
-        name: value
-        for target, value in zip(
-            targets, pair_unpacking_targets(targets, right), strict=True
-        )
-        if target.type == cs.TS_PY_IDENTIFIER and (name := safe_decode_text(target))
+        name: None if position is None else values[position]
+        for name, position in _last_positions(targets).items()
+    }
+
+
+def _last_positions(targets: list[Node]) -> dict[str, int | None]:
+    """Which of an unpacking's targets each name it binds gets its value from.
+    Targets are bound left to right, so of `p, p = a, b` that is the second
+    one. None when the last one is starred or a nested pattern, which takes no
+    one value of the right-hand side."""
+    return {
+        name: position if target.type == cs.TS_PY_IDENTIFIER else None
+        for position, target in enumerate(targets)
+        for identifier in pattern_names(target)
+        if (name := safe_decode_text(identifier))
     }
 
 
@@ -2957,17 +2967,11 @@ class PythonAstAnalyzerMixin(_AstBase):
         types = self._annotated_target_types(
             targets, right, scope, reads
         ) or self._value_types(values, scope, reads, nested=nested)
-        # A nested pattern or a starred target binds no one type, and a name
-        # written twice (`p, p = a, b`) keeps what it was given last.
-        written = {
-            name: (value, element)
-            for target, value, element in zip(targets, values, types, strict=True)
-            if target.type == cs.TS_PY_IDENTIFIER and (name := safe_decode_text(target))
-        }
-        for name, (value, element) in written.items():
-            if declared is not None and name not in declared:
+        for name, position in _last_positions(targets).items():
+            if position is None or (declared is not None and name not in declared):
                 continue
-            if element:
+            value = values[position]
+            if element := types[position]:
                 local_var_types.setdefault(name, element)
             elif (
                 value is not None
@@ -3121,13 +3125,8 @@ class PythonAstAnalyzerMixin(_AstBase):
         left = unpacking.child_by_field_name(cs.TS_FIELD_LEFT)
         targets = sequence_items(left) if left is not None else []
         types = self._annotated_target_types(targets, right, scope, reads)
-        if not types:
-            return None
-        names = [
-            safe_decode_text(target) if target.type == cs.TS_PY_IDENTIFIER else None
-            for target in targets
-        ]
-        return dict(zip(names, types, strict=True)).get(name)
+        position = _last_positions(targets).get(name)
+        return types[position] if types and position is not None else None
 
     def _bound_value_type(
         self,
