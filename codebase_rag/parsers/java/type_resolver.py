@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from ... import constants as cs
 from ...types_defs import ASTNode, NodeType
+from ..class_ingest.utils import find_child_by_type
 from ..utils import module_qn_for_entity
 from .utils import (
     extract_superclass,
@@ -81,22 +82,29 @@ def _member_declares_type_parameter(declaration: ASTNode, type_name: str) -> boo
     )
 
 
+class JavaEnclosingClass(NamedTuple):
+    """A class body around a call: a named class's, or an anonymous one's."""
+
+    # What its methods' qualified names start with below the module. An
+    # anonymous class has no name of its own, so the method around it stands in.
+    path: str
+    anonymous_base: str | None = None
+
+
 class JavaCallScope(NamedTuple):
     # From the innermost class outwards. An annotation declaration can
     # qualify a nested type but cannot be the receiver of a qualified this.
-    names: tuple[str, ...] = ()
     receivers: tuple[str, ...] = ()
     anonymous_base: str | None = None
     # The innermost receiver class's qualified name below the module, set by
     # the walk over a whole file.
     path: str | None = None
+    # Every class body around the node, innermost first, set by the same walk.
+    enclosing: tuple[JavaEnclosingClass, ...] = ()
 
     def enter(self, node: ASTNode, parent: ASTNode | None) -> JavaCallScope:
-        if node.type in cs.JAVA_CLASS_NODE_TYPES and (name := _declared_name(node)):
-            names = (name, *self.names)
-            if node.type in _JAVA_TYPE_DECL_AST_TYPES:
-                return JavaCallScope(names, (name, *self.receivers))
-            return self._replace(names=names)
+        if node.type in _JAVA_TYPE_DECL_AST_TYPES and (name := _declared_name(node)):
+            return JavaCallScope((name, *self.receivers))
         if node.type == cs.TS_CLASS_BODY:
             if parent is not None and parent.type == cs.TS_OBJECT_CREATION_EXPRESSION:
                 declared = safe_decode_text(parent.child_by_field_name(cs.FIELD_TYPE))
@@ -131,9 +139,9 @@ class JavaClassHeaders(NamedTuple):
 
     Names are kept as written: resolving one reads the import map and the
     registry, so it happens at lookup time exactly as before. `supertypes`
-    holds each class's superclass and the interfaces it implements, by the
-    class's qualified name below the module: two nested classes of one file
-    can share a simple name. The class's start comes first, as which type of
+    holds each type's superclass and the interfaces its header names, by the
+    type's qualified name below the module: two nested classes of one file
+    can share a simple name. The type's start comes first, as which type of
     a method's block or of a record a name means depends on the position.
     """
 
@@ -165,7 +173,10 @@ def _declared_name(node: ASTNode) -> str | None:
 
 
 def _interface_type_names(class_node: ASTNode) -> tuple[str, ...]:
-    clause = class_node.child_by_field_name(cs.FIELD_INTERFACES)
+    # The grammar gives an interface's `extends` clause no field name.
+    clause = class_node.child_by_field_name(cs.FIELD_INTERFACES) or find_child_by_type(
+        class_node, cs.TS_JAVA_EXTENDS_INTERFACES
+    )
     if clause is None:
         return ()
     return tuple(
@@ -238,15 +249,23 @@ def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
             )
             type_paths.add(type_path)
             if node.type in _JAVA_TYPE_DECL_AST_TYPES:
-                scope = scope._replace(path=type_path)
+                scope = scope._replace(
+                    path=type_path,
+                    enclosing=(JavaEnclosingClass(type_path), *outer.enclosing),
+                )
             if node.type in _JAVA_HEADER_DECL_TYPES:
                 type_names.append(name)
-            if node.type == cs.TS_CLASS_DECLARATION:
+            if node.type in _JAVA_TYPE_DECL_AST_TYPES:
                 supertypes[type_path] = (
                     node.start_byte,
                     extract_superclass(node),
                     _interface_type_names(node),
                 )
+        elif node.type == cs.TS_CLASS_BODY and scope is not outer:
+            anonymous = JavaEnclosingClass(
+                cs.SEPARATOR_DOT.join(path), scope.anonymous_base
+            )
+            scope = scope._replace(enclosing=(anonymous, *outer.enclosing))
         if scope is not scopes[-1]:
             starts.append(node.start_byte)
             scopes.append(scope)
@@ -271,12 +290,14 @@ class JavaTypeResolverMixin:
     class_inheritance: dict[str, list[str]]
     _class_headers: dict[Path, JavaClassHeaders]
     _supertype_walks: dict[str, tuple[str, ...]]
+    _overriding_first: dict[str, tuple[str, ...]]
     # Annotation only, never a def: this mixin precedes JavaMethodResolverMixin
     # in the MRO, so a stub here would shadow the real implementation.
     _java_direct_supertypes: Callable[..., tuple[list[str], bool]]
     _java_type_declaration: Callable[..., ASTNode | None]
     _instance_type_ref: Callable[..., str]
     same_package_type_qn: Callable[..., str | None]
+    wildcard_import_type_qn: Callable[..., str | None]
     _static_import_class_qn: Callable[..., str | None]
 
     def _module_qn_to_java_fqn(self, module_qn: str) -> str | None:
@@ -610,6 +631,7 @@ class JavaTypeResolverMixin:
         return (
             self._module_local_type(type_name, module_qn)
             or self.same_package_type_qn(type_name, module_qn)
+            or self.wildcard_import_type_qn(type_name, module_qn)
             or type_name
         )
 
@@ -737,6 +759,42 @@ class JavaTypeResolverMixin:
         return [
             self._supertype_qn(name, class_qn, module_qn, start) for name in interfaces
         ]
+
+    def _supertypes_overriding_first(self, class_qn: str) -> tuple[str, ...]:
+        """Every supertype of `class_qn`, each ahead of its own supertypes, so
+        an override comes before the method it overrides (JLS 8.4.8, 9.4.1).
+
+        Empty below a library superclass: its methods win over an interface's,
+        and what it declares is not known here."""
+        # Every call whose method no class declares asks, so an answer is kept
+        # until the pass's memos are reset.
+        if (known := self._overriding_first.get(class_qn)) is not None:
+            return known
+        finished: list[str] = []
+        seen: set[str] = set()
+        stack = [(class_qn, False)]
+        while stack:
+            current, supertypes_done = stack.pop()
+            if supertypes_done:
+                finished.append(current)
+                continue
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.append((current, True))
+            superclass = self._get_superclass_name(current)
+            if superclass and superclass not in self.function_registry:
+                finished.clear()
+                break
+            stack.extend(
+                (supertype, False)
+                for supertype in (
+                    *((superclass,) if superclass else ()),
+                    *self._get_implemented_interfaces(current),
+                )
+            )
+        order = self._overriding_first[class_qn] = tuple(reversed(finished))[1:]
+        return order
 
     def _get_current_class_name(self, module_qn: str) -> str | None:
         if cs.SEPARATOR_DOT not in module_qn or not (

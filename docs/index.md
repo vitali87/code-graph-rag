@@ -7,7 +7,7 @@ description: "Code knowledge graph, deterministic queries, semantic search, and 
 **The code knowledge graph for your monorepo.** Index, query, and safely refactor multi-language codebases over the CLI, Python SDK, and MCP.
 
 <p align="center">
-  <b>1. Index:</b> <code>cgr start --update-graph</code> parses a repository into a knowledge graph (sped up)
+  <code>cgr start --update-graph</code> parses a repository into a knowledge graph (sped up)
 </p>
 <p align="center">
   <img src="assets/demo-indexing.gif" alt="cgr parsing the code-graph-rag repository into a Memgraph knowledge graph, then printing node and relationship counts">
