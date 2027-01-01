@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::types::{ToSqlOutput, Value as SqlValue};
+use rusqlite::types::{Assign, Null};
 use rusqlite::{
     params, params_from_iter, Connection, OptionalExtension, ToSql, TransactionBehavior,
 };
@@ -53,13 +53,13 @@ pub enum KeyValue {
 }
 
 impl ToSql for KeyValue {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(match self {
-            KeyValue::Null => ToSqlOutput::Owned(SqlValue::Null),
-            KeyValue::Int(v) => ToSqlOutput::from(*v),
-            KeyValue::Float(v) => ToSqlOutput::from(*v),
-            KeyValue::Text(v) => ToSqlOutput::from(v.as_str()),
-        })
+    fn to_sql(&self, slot: Assign<'_>) -> rusqlite::Result<()> {
+        match self {
+            KeyValue::Null => Null.to_sql(slot),
+            KeyValue::Int(v) => v.to_sql(slot),
+            KeyValue::Float(v) => v.to_sql(slot),
+            KeyValue::Text(v) => v.to_sql(slot),
+        }
     }
 }
 
