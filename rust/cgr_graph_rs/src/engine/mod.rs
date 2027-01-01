@@ -40,6 +40,7 @@ pub mod ignore;
 pub mod js_ts;
 mod lstat;
 pub mod merge;
+mod own_language;
 pub mod py;
 #[cfg(feature = "python")]
 pub mod python;

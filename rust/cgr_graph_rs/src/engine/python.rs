@@ -72,7 +72,7 @@ use super::js_ts::{
     queries as js_ts_queries, resolve as js_ts_resolve, rows as js_ts_rows, syntax as js_ts_syntax,
     tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
 };
-use super::merge::{self, FileSummary, Held, NamingInputs};
+use super::merge::{self, FileSummary, Held, NamingInputs, Registry};
 use super::py::interpreter::Running;
 use super::py::{self as python_engine, props as python_props, syntax as python_syntax};
 use super::read::{self, PythonSource};
@@ -986,9 +986,10 @@ impl PyEngine {
     /// line, column, origin)`, which are not Python's or are a notebook's.
     /// `rules`, `decode` and `layout` are as there. Returns each module and
     /// its file; each Python file read, in the walk's order, as `python_read`
-    /// returns one; each definition, `(qualified name, natural name, label,
-    /// name, line, column)`, in the order registered; and the files it could
-    /// not read. Raises `ValueError` where Python raises on a pattern. The
+    /// returns one but with its imports pointed at the modules Python loads;
+    /// each definition, `(qualified name, natural name, label, name, line,
+    /// column)`, in the order registered; the files it could not read; and a
+    /// `PythonLinked`, which says where a name leads. Raises `ValueError` where Python raises on a pattern. The
     /// interpreter lock is released meanwhile.
     #[allow(clippy::too_many_arguments)]
     fn python_index<'py>(
@@ -1052,8 +1053,13 @@ impl PyEngine {
             files,
             unreadable,
         } = folded.map_err(value_error)?;
+        let tables = py.detach(|| python_engine::reexports::Tables::new(&files));
         let modules = index.modules.into_iter();
-        let definitions = index.registry.registered().iter().cloned();
+        let definitions: Vec<_> = index.registry.registered().to_vec();
+        let linked = PyPythonLinked {
+            registry: index.registry,
+            tables,
+        };
         Ok((
             modules.map(|(name, module)| (name, module.path)).collect(),
             files
@@ -1061,6 +1067,7 @@ impl PyEngine {
                 .map(|file| python_file(py, file))
                 .collect::<PyResult<_>>()?,
             definitions
+                .into_iter()
                 .map(|held| {
                     let label = held.label.name();
                     let natural = held.natural;
@@ -1075,6 +1082,7 @@ impl PyEngine {
                 })
                 .collect(),
             unreadable,
+            Py::new(py, linked)?,
         ))
     }
 
@@ -3250,13 +3258,41 @@ type JsTsFileTuple<'py> = (
 );
 
 /// What `python_index` makes of a run's Python files, as it crosses to Python:
-/// the modules, the files, the definitions and the files it could not read.
+/// the modules, the files, the definitions, the files it could not read and
+/// what later passes ask.
 type PythonIndexTuple<'py> = (
     Vec<(String, String)>,
     Vec<PythonFileTuple<'py>>,
     Vec<(String, String, &'static str, String, usize, usize)>,
     Vec<String>,
+    Py<PyPythonLinked>,
 );
+
+/// What the fold of a run's Python files leaves for the passes after it: the
+/// registry, and what each module binds.
+#[pyclass(frozen, name = "PythonLinked", module = "cgr_graph_rs")]
+pub struct PyPythonLinked {
+    registry: Registry,
+    tables: python_engine::reexports::Tables,
+}
+
+#[pymethods]
+impl PyPythonLinked {
+    /// Where each of `names` leads through the modules that re-export it
+    /// (`follow_reexports`), by what each module's names hold once it has run
+    /// when `runtime` is set (`python_runtime_star_rules`), else by what its
+    /// imports bind (`python_star_rules`). The interpreter lock is released
+    /// meanwhile.
+    fn follow(&self, py: Python<'_>, names: Vec<String>, runtime: bool) -> Vec<String> {
+        let rules = if runtime {
+            python_engine::reexports::Rules::Runtime
+        } else {
+            python_engine::reexports::Rules::Imports
+        };
+        let follow = |name: &String| self.tables.follow(name, &self.registry, rules);
+        py.detach(|| names.iter().map(follow).collect())
+    }
+}
 
 /// One Python file the engine read, as it crosses to Python (see
 /// `python_read`): its path, its module's name, the md5 of the bytes read, its
@@ -4542,6 +4578,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyModuleNaming>()?;
     m.add_class::<PyGoIndex>()?;
     m.add_class::<PyJsTsLinked>()?;
+    m.add_class::<PyPythonLinked>()?;
     m.add_class::<PyJsTsRead>()?;
     m.add_class::<PyJsTsFlows>()?;
     m.add_class::<PyGoRead>()?;

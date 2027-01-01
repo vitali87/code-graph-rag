@@ -14,8 +14,10 @@
 //! calling thread, as a batch too small to share is, and on a pool of four
 //! that takes every batch. Then all are folded into one index, in which they
 //! ask for each other's names: each file the walk names must keep its
-//! definitions, and the first its own names. The input is up to 4,096 bytes of source, raw or a
-//! run of the fragments Python's definitions are made of.
+//! definitions, and the first its own names. Last, each name a module imports
+//! is followed through the others to where it leads, which one that is defined
+//! never leaves by the imports alone. The input is up to 4,096 bytes of
+//! source, raw or a run of the fragments Python's definitions are made of.
 #![no_main]
 
 use std::collections::HashSet;
@@ -27,6 +29,7 @@ use cgr_graph_rs::engine::js_ts::resolve::files::Files;
 use cgr_graph_rs::engine::merge::{NamingInputs, NamingRules};
 use cgr_graph_rs::engine::py::fold::PythonIndex;
 use cgr_graph_rs::engine::py::literal::Names;
+use cgr_graph_rs::engine::py::reexports::{Rules as Follow, Tables};
 use cgr_graph_rs::engine::py::resolve::{Layout, Project};
 use cgr_graph_rs::engine::py::{Claim, Interpreter, PythonFile, WalkRules};
 use cgr_graph_rs::engine::Engine;
@@ -280,6 +283,25 @@ fn run(
     (engine.python_read(&project, claims, &walk, &Stub), index)
 }
 
+/// Whether every name the fold's modules import, and that name under the
+/// module, leads somewhere, a definition to itself by the imports.
+fn leads_somewhere(fold: &PythonIndex) -> bool {
+    let tables = Tables::new(&fold.files);
+    let registry = &fold.index.registry;
+    fold.files.iter().all(|file| {
+        file.bindings.mapping.iter().all(|(key, target)| {
+            let under = format!("{}.{}", file.module_qn, key.trim_start_matches('*'));
+            let names = [under, target.clone()];
+            names.iter().all(|name| {
+                let lead = tables.follow(name, registry, Follow::Imports);
+                let stays = !registry.contains(name) || lead == *name;
+                let ran = tables.follow(name, registry, Follow::Runtime);
+                stays && lead.is_empty() == name.is_empty() && ran.is_empty() == name.is_empty()
+            })
+        })
+    })
+}
+
 /// Whether a file's rows open with its Module and name each definition once.
 fn well_named(file: &PythonFile) -> bool {
     let mut names = HashSet::new();
@@ -335,5 +357,9 @@ fuzz_target!(|data: &[u8]| {
     require!(
         one.iter().flatten().all(well_named),
         "a file without its Module, or two definitions under one name"
+    );
+    require!(
+        leads_somewhere(&index),
+        "an imported name leads nowhere, or away from its definition"
     );
 });

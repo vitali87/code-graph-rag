@@ -129,6 +129,11 @@ impl<K: Hash + Eq + Clone, V> Ordered<K, V> {
         self.entries.iter().map(|(key, value)| (key, value))
     }
 
+    /// The keys and their values, in order.
+    pub fn into_entries(self) -> Vec<(K, V)> {
+        self.entries
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.entries.iter().map(|(key, _)| key)
     }

@@ -44,7 +44,12 @@ if TYPE_CHECKING:
     from rich.style import Style
     from tree_sitter import Language, Node, Parser, Query
 
-    from .engine_frame import JsTsFlowsHandle, JsTsLinkedHandle, JsTsReadHandle
+    from .engine_frame import (
+        JsTsFlowsHandle,
+        JsTsLinkedHandle,
+        JsTsReadHandle,
+        PythonLinkedHandle,
+    )
     from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
@@ -1284,13 +1289,15 @@ class PythonDefinitionFile(NamedTuple):
 class PythonIndexParts(NamedTuple):
     """The Rust engine's fold of a run's Python files: every module of the run
     and its file's path from the root, each Python file it read and each
-    definition they register, both in pass 2's order, and the paths of the
-    files it could not read."""
+    definition they register, both in pass 2's order, the paths of the files
+    it could not read, and what says where a name leads. What the files import
+    is pointed at the modules Python loads, as stage 6 points it."""
 
     modules: dict[str, str]
     files: list[PythonDefinitionFile]
     definitions: list[EngineDefinition]
     unreadable: tuple[str, ...]
+    linked: PythonLinkedHandle
 
 
 class JsTsExtras(NamedTuple):

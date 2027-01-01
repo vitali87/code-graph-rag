@@ -344,10 +344,14 @@ class TestOnGeneratedRepositories:
             return _folded(repo, _claims(*paths))
 
         one = on(1)
+        names = [row.qualified_name for file in one.files for row in file.rows]
+        leads = one.linked.follow(names, True)
 
         assert len(one.files) == len(paths)
-        assert on(2) == one
-        assert on(0) == one
+        for more in (on(2), on(0)):
+            # A handle equals itself alone: what it answers is compared.
+            assert more._replace(linked=one.linked) == one
+            assert more.linked.follow(names, True) == leads
 
 
 class TestAFileThatCannotBeRead:
