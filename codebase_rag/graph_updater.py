@@ -16557,16 +16557,13 @@ class GraphUpdater:
         folder = self.repo_path / stem
         beside = sorted(folder.parent.iterdir()) if folder.parent.is_dir() else []
         for candidate in (*beside, *(folder / name for name in _FOLDER_NAMED_FILES)):
-            # A link is no survivor: the walk leaves links out (#2451), and
-            # `is_file` follows one.
-            if not candidate.is_file() or path_utils.is_symlink_entry(candidate):
-                continue
             key = cached_relative_path(candidate, self.repo_path).as_posix()
             if stem not in _flux_stems_of(key) or key in present or key in gone:
                 continue
-            if self._reingest_ignored(candidate):
-                continue
-            survivors[key] = candidate
+            # A link, or a file below one, is no survivor: the walk leaves
+            # links out (#2451).
+            if (survivor := self._member_file_on_disk(key)) is not None:
+                survivors[key] = survivor
 
     def _reingest_package_flip(
         self, present: dict[str, Path], gone: dict[str, Path]
