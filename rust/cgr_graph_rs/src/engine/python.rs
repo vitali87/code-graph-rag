@@ -926,9 +926,11 @@ impl PyEngine {
     /// `decode`, `(path from the root, bytes) -> bytes`, Python's own reader
     /// of a source, called for one in an encoding the engine has no table of.
     /// In the order of `claims`: for each file it read, its path, the md5 of
-    /// the bytes read and its rows, each `(label, qualified name,
-    /// properties)`, the Module's first; None for a file it could not read or
-    /// parse. The interpreter lock is released meanwhile.
+    /// the bytes read, its rows, each `(label, qualified name, properties)`,
+    /// the Module's first, the names its `__all__` lists, None where it sets
+    /// none or does not spell them out, and its imports as written
+    /// (`PythonImportTuple`); None for a file it could not read or parse. The
+    /// interpreter lock is released meanwhile.
     fn python_read<'py>(
         &self,
         py: Python<'py>,
@@ -957,7 +959,13 @@ impl PyEngine {
             .map(|file| {
                 file.map(|file| {
                     let rows = file.rows.iter().map(|row| node_row(py, row));
-                    Ok((file.path, file.digest, rows.collect::<PyResult<_>>()?))
+                    Ok((
+                        file.path,
+                        file.digest,
+                        rows.collect::<PyResult<_>>()?,
+                        file.exported,
+                        file.imports.into_iter().map(python_import).collect(),
+                    ))
                 })
                 .transpose()
             })
@@ -3136,8 +3144,53 @@ type JsTsFileTuple<'py> = (
 );
 
 /// One Python file the engine read, as it crosses to Python (see
-/// `python_read`): its path, the md5 of the bytes read and its rows.
-type PythonFileTuple<'py> = (String, String, Vec<NodeRowTuple<'py>>);
+/// `python_read`): its path, the md5 of the bytes read, its rows, the names
+/// its `__all__` lists and its imports.
+type PythonFileTuple<'py> = (
+    String,
+    String,
+    Vec<NodeRowTuple<'py>>,
+    Option<BTreeSet<String>>,
+    Vec<PythonImportTuple>,
+);
+
+/// One import statement of a Python file (see `py::imports`): where it
+/// stands, why it does not run when the module is imported, whether an `if`
+/// or a `try` decides if it runs, and what it takes from where: the dots and
+/// the name of a `from` import's module, None for an `import`, each name as
+/// `(written, local)`, no local for a module imported without an alias, and
+/// whether it takes every name.
+type PythonImportTuple = (
+    SiteTuple,
+    Option<&'static str>,
+    bool,
+    Option<(usize, String)>,
+    Vec<(String, Option<String>)>,
+    bool,
+);
+
+fn python_import(statement: python_engine::imports::ImportStatement) -> PythonImportTuple {
+    let (module, names, star) = match statement.written {
+        python_engine::imports::Written::Modules(modules) => (None, modules, false),
+        python_engine::imports::Written::From {
+            dots,
+            module,
+            items,
+            star,
+        } => {
+            let names = items.into_iter().map(|item| (item.name, Some(item.local)));
+            (Some((dots, module)), names.collect(), star)
+        }
+    };
+    (
+        statement.site,
+        statement.scope.map(|scope| scope.value()),
+        statement.conditional,
+        module,
+        names,
+        star,
+    )
+}
 
 /// Where a node is written: start line, column, end line, column.
 type SiteTuple = (usize, usize, usize, usize);

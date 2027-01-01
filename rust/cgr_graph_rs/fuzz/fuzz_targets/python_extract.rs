@@ -5,8 +5,9 @@
 //! A Python file is read whole from the disk, so any bytes reach the
 //! declaration of its encoding, the grammar and every walk over the tree:
 //! the definitions and the names they register, the overload stubs, the
-//! names a class body binds, `__all__` and the string literals in it, the
-//! highlights query and the fingerprints. A panic is a bug, and so is a
+//! names a class body binds, `__all__` with every statement that may change
+//! its list, the imports with the tests of `TYPE_CHECKING` around them, the
+//! string literals, the highlights query and the fingerprints. A panic is a bug, and so is a
 //! summary that differs between one thread and four, a file with no Module
 //! first or two definitions under one name: the files are read on the
 //! calling thread, as a batch too small to share is, and on a pool of four
@@ -88,8 +89,21 @@ const FRAGMENTS: &[&str] = &[
     "from typing import *\n",
     "import typing\n",
     "import a.b as c\n",
+    "from . import f\n",
+    "from ..a import (b, c as d)\n",
+    "from typing import TYPE_CHECKING as TC\n",
+    "TYPE_CHECKING = False\n",
+    "if not TC:",
+    "elif typing.TYPE_CHECKING:",
     "__all__ = ['f', '_g']\n",
     "__all__.append(",
+    "__all__ += ['g']\n",
+    ".extend(['h'])\n",
+    "a = __all__ = [",
+    "len(__all__)",
+    "def f(x=__all__.append('d')): pass\n",
+    "global __all__\n",
+    "del __all__\n",
     "'",
     "\"",
     "'''",
