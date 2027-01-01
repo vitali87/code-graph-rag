@@ -62,10 +62,13 @@ SKIPPED_FOLDERS = frozenset(
 # Importing the first opens a browser and the second prints a poem.
 NOT_IMPORTED = frozenset({"antigravity", "this", MAIN})
 # Packages nobody derives a class from: their classes would be a third of the
-# table.
+# table. They are not imported either: where there is a screen to open its window
+# on, importing `idlelib.idle` runs IDLE until somebody closes it.
 CLASSLESS = frozenset(
     {"encodings", "ensurepip", "idlelib", "lib2to3", "pydoc_data", "turtledemo"}
 )
+# No import of a library takes this long, so one that does waits for something.
+DUMP_SECONDS = 300
 # What `object` is said to bind for the classes that leave it out below.
 EVERY_CLASS = frozenset({"__dict__", "__doc__", "__module__", "__weakref__"})
 # Bound in every class body by the interpreter: they say nothing of a class,
@@ -135,11 +138,10 @@ def _library_modules() -> set[str]:
 
 
 def _imported(name: str) -> types.ModuleType | None:
-    if name in NOT_IMPORTED:
+    if name in NOT_IMPORTED or name.partition(".")[0] in CLASSLESS:
         return None
     # A library module may print or warn while it is imported, and one of
-    # another platform fails however it likes: IDLE exits the program when the
-    # interpreter was built without Tk.
+    # another platform fails however it likes, by leaving the program too.
     with (
         contextlib.redirect_stdout(io.StringIO()),
         contextlib.redirect_stderr(io.StringIO()),
@@ -147,9 +149,14 @@ def _imported(name: str) -> types.ModuleType | None:
     ):
         warnings.simplefilter("ignore")
         try:
-            return importlib.import_module(name)
+            module = importlib.import_module(name)
         except (Exception, SystemExit):
             return None
+        # `concurrent.futures` binds its executors only once somebody asks for
+        # them, and names them in `__all__`.
+        for attribute in getattr(module, "__all__", ()):
+            getattr(module, attribute, None)
+        return module
 
 
 def _class_id(cls: type) -> str:
@@ -195,8 +202,6 @@ def _is_bound_elsewhere(name: str) -> bool:
 
 def _classes_of(name: str, module: types.ModuleType) -> dict[str, type]:
     """A module's classes by the path they are imported by."""
-    if name.partition(".")[0] in CLASSLESS:
-        return {}
     prefix = "" if name == BUILTINS else f"{name}."
     return {
         path: value
@@ -251,6 +256,7 @@ def library_of(python: str) -> Library:
         encoding=ENCODING,
         check=True,
         stdin=subprocess.DEVNULL,
+        timeout=DUMP_SECONDS,
     )
     library: Library = json.loads(result.stdout)
     return library
