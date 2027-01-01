@@ -7,7 +7,7 @@ from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from functools import cached_property
 from operator import itemgetter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 from tree_sitter import Node, QueryCursor
@@ -71,6 +71,16 @@ def _bindings_by_name(scope: Node) -> dict[str, list[tuple[int, Node]]]:
     return bindings
 
 
+class _ReadBinding(NamedTuple):
+    """What a name holds where it is read: the nearest `binder` before, the
+    statement whose annotation would describe it, and whether the name is
+    bound again after the read."""
+
+    binder: Node | None
+    described_by: Node | None
+    bound_later: bool
+
+
 class _UnpackingScope:
     """What the unpackings of one caller read besides the type map: the names
     it binds (`bound`), those some binding gives a value other than a literal
@@ -93,15 +103,20 @@ class _UnpackingScope:
     def _bindings(self) -> dict[str, list[tuple[int, Node]]]:
         return _bindings_by_name(self.caller)
 
-    def binding_read_by(self, name: str, read: Node) -> tuple[Node | None, bool]:
-        """The nearest binding of `name` before `read`, and whether the name is
-        bound again after it. A statement's own targets are bound after its
-        value is read: `r, p = p, Other()` reads the `p` from before."""
+    def binding_read_by(self, name: str, read: Node) -> _ReadBinding:
+        """What `read` finds `name` bound to. A statement's own targets are
+        bound after its value is read: `r, p = p, Other()` reads the `p` from
+        before. A bare `p: T` describes the first binding after it alone."""
         events = self._bindings.get(name, [])
         index = bisect_right(events, read.start_byte, key=itemgetter(0))
         while index and _is_value_of(read, events[index - 1][1]):
             index -= 1
-        return (events[index - 1][1] if index else None), index < len(events)
+        binder = described_by = events[index - 1][1] if index else None
+        if index > 1 and _only_declares(events[index - 2][1]):
+            described_by = events[index - 2][1]
+        if binder is not None and _annotates(binder):
+            described_by = binder
+        return _ReadBinding(binder, described_by, index < len(events))
 
     def last_binding(self, name: str) -> Node | None:
         events = self._bindings.get(name)
@@ -121,23 +136,32 @@ def _value_bound_to(binder: Node, name: str) -> Node | None:
         return None
     if left.type not in cs.PY_UNPACKING_TARGET_TYPES:
         return right
-    return next((v for n, v in _unpacked_names(left, right) if n == name), None)
+    return _unpacked_names(left, right).get(name)
 
 
-def _unpacked_names(left: Node, right: Node) -> Iterator[tuple[str, Node | None]]:
-    """(name, its value or None) for each name among an unpacking's targets."""
+def _unpacked_names(left: Node, right: Node) -> dict[str, Node | None]:
+    """The value, or None, each name among an unpacking's targets ends up
+    with: of `p, p = a, b` that is `b`."""
     targets = sequence_items(left)
-    for target, value in zip(
-        targets, pair_unpacking_targets(targets, right), strict=True
-    ):
-        if target.type == cs.TS_PY_IDENTIFIER and (name := safe_decode_text(target)):
-            yield name, value
+    return {
+        name: value
+        for target, value in zip(
+            targets, pair_unpacking_targets(targets, right), strict=True
+        )
+        if target.type == cs.TS_PY_IDENTIFIER and (name := safe_decode_text(target))
+    }
 
 
 def _is_value_of(read: Node, binder: Node) -> bool:
-    """Whether `read` sits in the value an assignment gives its targets."""
+    """Whether `read` sits in the value an assignment or a walrus gives its
+    targets."""
     return (
-        binder.type in (cs.TS_PY_ASSIGNMENT, cs.TS_PY_AUGMENTED_ASSIGNMENT)
+        binder.type
+        in (
+            cs.TS_PY_ASSIGNMENT,
+            cs.TS_PY_AUGMENTED_ASSIGNMENT,
+            cs.TS_PY_NAMED_EXPRESSION,
+        )
         and binder.start_byte <= read.start_byte < binder.end_byte
     )
 
@@ -1471,6 +1495,11 @@ def _annotates(binder: Node) -> bool:
     )
 
 
+def _only_declares(binder: Node) -> bool:
+    """Whether a statement is a bare `name: T`, which gives no value."""
+    return _annotates(binder) and binder.child_by_field_name(cs.TS_FIELD_RIGHT) is None
+
+
 def _enclosing_functions(own: Node, stop: Node) -> Iterator[Node]:
     """Function scopes ENCLOSING the scope `own`, innermost first, up to
     `stop`.
@@ -2371,7 +2400,7 @@ class PythonAstAnalyzerMixin(_AstBase):
             and left.type in cs.PY_UNPACKING_TARGET_TYPES
             and _scope_of(binder) == scope.id
         ):
-            yield from _unpacked_names(left, right)
+            yield from _unpacked_names(left, right).items()
 
     def _binder_name_and_value(self, binder: Node) -> tuple[str | None, Node | None]:
         # (name, value) of a plain assignment or a walrus.
@@ -2928,12 +2957,15 @@ class PythonAstAnalyzerMixin(_AstBase):
         types = self._annotated_target_types(
             targets, right, scope, reads
         ) or self._value_types(values, scope, reads, nested=nested)
-        for target, value, element in zip(targets, values, types, strict=True):
-            # A nested pattern or a starred target binds no one type.
-            name = (
-                safe_decode_text(target) if target.type == cs.TS_PY_IDENTIFIER else None
-            )
-            if not name or (declared is not None and name not in declared):
+        # A nested pattern or a starred target binds no one type, and a name
+        # written twice (`p, p = a, b`) keeps what it was given last.
+        written = {
+            name: (value, element)
+            for target, value, element in zip(targets, values, types, strict=True)
+            if target.type == cs.TS_PY_IDENTIFIER and (name := safe_decode_text(target))
+        }
+        for name, (value, element) in written.items():
+            if declared is not None and name not in declared:
                 continue
             if element:
                 local_var_types.setdefault(name, element)
@@ -3057,34 +3089,45 @@ class PythonAstAnalyzerMixin(_AstBase):
         name = safe_decode_text(value)
         if not name or depth > _MAX_UNPACK_CHAIN:
             return None
-        binder, bound_later = scope.binding_read_by(name, value)
-        if binder is None:
+        binder, described_by, bound_later = scope.binding_read_by(name, value)
+        if binder is None or described_by is None:
             if not bound_later:
                 return reads.get(name)
             parameters: dict[str, str] = {}
             self._infer_parameter_types(scope.caller, parameters, scope.module_qn)
             return parameters.get(name)
-        declared = self._annotation_type_of(binder, scope.module_qn)
+        declared = self._annotation_type_of(described_by, scope.module_qn)
         if (bound_value := _value_bound_to(binder, name)) is not None:
             return self._bound_value_type(bound_value, scope, reads, depth, declared)
-        left = binder.child_by_field_name(cs.TS_FIELD_LEFT)
-        right = binder.child_by_field_name(cs.TS_FIELD_RIGHT)
         if (
             binder.type == cs.TS_PY_ASSIGNMENT
-            and left is not None
-            and right is not None
+            and (right := binder.child_by_field_name(cs.TS_FIELD_RIGHT)) is not None
         ):
-            # An unpacking: only its annotation can type a position.
-            targets = sequence_items(left)
-            types = self._annotated_target_types(targets, right, scope, reads)
-            names = [
-                safe_decode_text(t) if t.type == cs.TS_PY_IDENTIFIER else None
-                for t in targets
-            ]
-            return types[names.index(name)] if types and name in names else None
+            return self._position_type(name, binder, right, scope, reads) or declared
         # A `for` or `with` target, an import, a `case` capture: only the map
         # knows its type, and only of the last binding.
         return declared or (None if bound_later else reads.get(name))
+
+    def _position_type(
+        self,
+        name: str,
+        unpacking: Node,
+        right: Node,
+        scope: _UnpackingScope,
+        reads: dict[str, str],
+    ) -> str | None:
+        """What the `tuple[...]` annotation behind an unpacking gives `name`,
+        the only type of a position that no one value is paired with."""
+        left = unpacking.child_by_field_name(cs.TS_FIELD_LEFT)
+        targets = sequence_items(left) if left is not None else []
+        types = self._annotated_target_types(targets, right, scope, reads)
+        if not types:
+            return None
+        names = [
+            safe_decode_text(target) if target.type == cs.TS_PY_IDENTIFIER else None
+            for target in targets
+        ]
+        return dict(zip(names, types, strict=True)).get(name)
 
     def _bound_value_type(
         self,

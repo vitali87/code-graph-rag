@@ -202,7 +202,7 @@ def _self_assignment_pairs(
     assignment: a single attribute, or the attributes an unpacking writes
     (`self.r, self.w = Reader(), Writer()`, issue #4369). An attribute no one
     value of an unpacking can be paired with has None, so the caller can record
-    a write of unknown type."""
+    a write of unknown type, and one written twice has the last value."""
     left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
     right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
     if left is None:
@@ -213,13 +213,14 @@ def _self_assignment_pairs(
     if left.type not in cs.PY_UNPACKING_TARGET_TYPES or right is None:
         return []
     targets = sequence_items(left)
-    return [
-        (attr_name, value)
+    last_values = {
+        attr_name: value
         for target, value in zip(
             targets, pair_unpacking_targets(targets, right), strict=True
         )
         if (attr_name := _written_attribute(target, prefix))
-    ]
+    }
+    return list(last_values.items())
 
 
 def _assigns_by_unpacking(assignment: ASTNode) -> bool:
