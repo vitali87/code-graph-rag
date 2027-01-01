@@ -141,7 +141,7 @@ _EVERY_BYTE = [bytes([byte]) for byte in range(256)]
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_random_bytes_are_read_as_python_reads_them(
+def test_a_random_body_is_read_as_python_reads_it(
     seed: int, warned: _Warnings
 ) -> None:
     rng = random.Random(seed)
