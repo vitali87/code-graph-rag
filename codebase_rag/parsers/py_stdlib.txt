@@ -2366,7 +2366,10 @@ alias	concurrent.futures.BrokenExecutor	concurrent.futures._base.BrokenExecutor
 alias	concurrent.futures.CancelledError	concurrent.futures._base.CancelledError
 alias	concurrent.futures.Executor	concurrent.futures._base.Executor
 alias	concurrent.futures.Future	concurrent.futures._base.Future
+alias	concurrent.futures.InterpreterPoolExecutor	concurrent.futures.interpreter.InterpreterPoolExecutor
 alias	concurrent.futures.InvalidStateError	concurrent.futures._base.InvalidStateError
+alias	concurrent.futures.ProcessPoolExecutor	concurrent.futures.process.ProcessPoolExecutor
+alias	concurrent.futures.ThreadPoolExecutor	concurrent.futures.thread.ThreadPoolExecutor
 alias	concurrent.futures.TimeoutError	TimeoutError
 alias	concurrent.futures.process.Queue	multiprocessing.queues.Queue
 alias	concurrent.futures.process.partial	functools.partial
@@ -3050,6 +3053,7 @@ alias	types.TracebackType	builtins.traceback
 alias	types.UnionType	typing.Union
 alias	types.WrapperDescriptorType	builtins.wrapper_descriptor
 alias	typing.ABCMeta	abc.ABCMeta
+alias	typing.ForwardRef	annotationlib.ForwardRef
 alias	typing.GenericAlias	types.GenericAlias
 alias	typing.MethodDescriptorType	builtins.method_descriptor
 alias	typing.MethodWrapperType	builtins.method-wrapper
@@ -3061,6 +3065,7 @@ alias	typing._alias	typing._SpecialGenericAlias
 alias	typing.defaultdict	collections.defaultdict
 alias	unittest.BaseTestSuite	unittest.suite.BaseTestSuite
 alias	unittest.FunctionTestCase	unittest.case.FunctionTestCase
+alias	unittest.IsolatedAsyncioTestCase	unittest.async_case.IsolatedAsyncioTestCase
 alias	unittest.SkipTest	unittest.case.SkipTest
 alias	unittest.TestCase	unittest.case.TestCase
 alias	unittest.TestLoader	unittest.loader.TestLoader

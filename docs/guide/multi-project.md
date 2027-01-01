@@ -67,8 +67,8 @@ a file is touched.
 ## Semantic search within one project
 
 When several projects share the graph, semantic search can be confined to a
-single project: the agent's `semantic_search` tool accepts an optional
-project name and then only returns matches whose qualified names belong to
+single project: the MCP server's `semantic_search` tool accepts an optional
+`project` and then only returns matches whose qualified names belong to
 that project. Without it, results are ranked across every indexed project.
 
 ## Tracing calls between services

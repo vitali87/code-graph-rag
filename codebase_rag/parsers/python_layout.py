@@ -181,10 +181,8 @@ def moved_names(
 
 
 _GAP = r"(?:[ \t\f]|\\\r?\n)"
-_REST_OF_STATEMENT = r"(?:[^\n\\#;]+|\\\r?\n|\\)*"
-# The module a from-import names, or the modules an import statement lists. A
-# notebook's cells are read as the JSON that holds them, whose line ends are
-# escapes.
+_REST_OF_STATEMENT = r"(?:[^\n\\#;]+|\\\r?\n)*"
+# The module a from-import names, or the modules an import statement lists.
 _IMPORT = re.compile(
     rf"\bfrom{_GAP}+(?P<source>[\w.]+){_GAP}*import\b"
     rf"|\bimport{_GAP}+(?P<listed>{_REST_OF_STATEMENT})"
