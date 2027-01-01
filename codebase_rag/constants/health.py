@@ -51,12 +51,3 @@ HEALTH_CHECK_GRAMMARS_MISSING_ERROR = (
     'pip install "code-graph-rag[treesitter-full]"'
 )
 HEALTH_CHECK_GRAMMARS_LIST_SEPARATOR = ", "
-HEALTH_CHECK_TOOL_NOT_INSTALLED = "{tool_name} is not installed"
-HEALTH_CHECK_TOOL_NOT_IN_PATH_MSG = "'{cmd}' not found in PATH"
-
-# cmake is deliberately absent: it only builds pymgclient, the optional
-# Memgraph driver, and doctor reports a missing driver through the graph
-# connection check, which names the extra to install.
-HEALTH_CHECK_EXTERNAL_TOOLS = [
-    ("ripgrep", "rg"),
-]

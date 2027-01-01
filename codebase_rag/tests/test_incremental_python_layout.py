@@ -54,6 +54,12 @@ def _package_dir(folder: str) -> str:
     return f'[tool.setuptools.package-dir]\n"acme" = "lib/{folder}"\n'
 
 
+def _notebook(source: str) -> str:
+    """As a tool writes one without line ends, its cell in one string."""
+    cell = {"cell_type": "code", "metadata": {}, "outputs": [], "source": source}
+    return json.dumps({"cells": [cell], "metadata": {}, "nbformat": 4})
+
+
 _WORK = "newpkg.work"
 _BY_PATH = {"src/newpkg/work.py": _run(1), "app/main.py": _main(_WORK)}
 _DEEP = {"tools/deep/newpkg/work.py": _run(1), "app/main.py": _main(_WORK)}
@@ -167,6 +173,15 @@ _CHANGES = {
     ),
     # The import led to a module the folder lacks, so it left no edge.
     "root-folder-of-data-goes": _ConfigChange(_BY_PATH, "newpkg/data.json", "{}", None),
+    "root-folder-of-data-goes-beside-a-notebook": _ConfigChange(
+        {
+            "src/newpkg/work.py": _run(1),
+            "app/main.ipynb": _notebook(f"import os\n{_main(_WORK)}"),
+        },
+        "newpkg/data.json",
+        "{}",
+        None,
+    ),
     "one-of-two-roots-gains-the-module": _ConfigChange(
         _TWO_ROOTS, "b/src/pkg/work.py", None, _run(1)
     ),
@@ -430,7 +445,6 @@ def test_the_names_a_new_layout_moves(
         "from acme \\\n    import (ui)",
         "from acme.ui import*",
         "x = 1; import acme.ui; y = 2",
-        '{"source": ["import acme.ui\\n", "x = 1\\n"]}',
     ],
 )
 def test_text_that_imports_the_name(text: str) -> None:

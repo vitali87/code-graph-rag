@@ -35,7 +35,6 @@ body:
       label: Where did it happen?
       options:
         - Command output in the terminal
-        - Interactive session (cgr start)
         - MCP server, through an AI client
         - Documentation site
         - Somewhere else

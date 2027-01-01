@@ -314,7 +314,7 @@ surfaces — so running a report is cheap and never re-reads your source code:
 
 <figure class="dup-fig">
 <div class="figframe">
-<svg viewBox="0 0 660 250" role="img" aria-label="Pipeline: source files are parsed into trees, a fingerprint step stamps each function node in the graph, and two surfaces read the result: the cgr duplicates command and an agent tool.">
+<svg viewBox="0 0 660 250" role="img" aria-label="Pipeline: source files are parsed into trees, a fingerprint step stamps each function node in the graph, and two surfaces read the result: the cgr duplicates command and an MCP tool.">
   <defs>
     <marker id="dupArr4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
       <polygon points="0,0 8,4 0,8" fill="currentColor"/>
@@ -338,7 +338,7 @@ surfaces — so running a report is cheap and never re-reads your source code:
     <text x="330" y="203" fill="currentColor">cgr duplicates</text>
     <text x="330" y="219" fill="currentColor">DRY report, CI gate</text>
     <rect x="450" y="185" width="190" height="44" rx="8" fill="var(--match-soft)" stroke="var(--match)" stroke-width="1.8"/>
-    <text x="545" y="203" fill="currentColor">agent tool</text>
+    <text x="545" y="203" fill="currentColor">MCP tool</text>
     <text x="545" y="219" fill="currentColor">"does this already exist?"</text>
   </g>
   <g stroke="currentColor" stroke-width="1.5">
@@ -352,7 +352,7 @@ surfaces — so running a report is cheap and never re-reads your source code:
   <text x="452" y="170" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">group by fingerprint</text>
 </svg>
 </div>
-<figcaption>Fingerprints are computed once, during indexing, then queried like any other graph property by the CLI and the agent tool.</figcaption>
+<figcaption>Fingerprints are computed once, during indexing, then queried like any other graph property by the CLI and the MCP tool.</figcaption>
 </figure>
 
 ## Language Coverage
@@ -447,7 +447,7 @@ co-occurs under at least one of them — which keeps the scan far from
 all-pairs cost without sacrificing recall. On a pathological codebase (vast
 numbers of near-identical bodies) candidate generation stops at a hard
 budget and the report says so: the `truncated` flag in the JSON envelope,
-the table notice, and the agent tool's warning all fire, so a cut-short
+the table notice, and the MCP tool's warning all fire, so a cut-short
 scan can never be mistaken for a complete one.
 
 ## Exact Copies vs. Edited Copies
@@ -652,19 +652,19 @@ cgr duplicates --format json --output duplicates.json --fail-on-found \
 The exclude globs follow the same rules as everywhere else: quoted, and
 covering the whole repo-relative path.
 
-## Asking the Agent
+## Asking an MCP Client
 
-Duplicate detection is also exposed as an agent tool, so inside `cgr start`
-you can simply ask:
+The [MCP server](mcp-server.md) exposes the same analysis as the
+`find_duplicate_code` tool, so in a connected client such as Claude Code you
+can simply ask:
 
 ```text
 > Where are we violating DRY? Show me the biggest duplicated functions.
 ```
 
-The agent runs the same analysis and can go one step further than the CLI:
-having found a clone group, it can read the members, propose the shared
-implementation, and rewrite the call sites — turning a report into an actual
-DRY refactor.
+The client can go one step further than the CLI: having found a clone group,
+it can read the members, propose the shared implementation, and rewrite the
+call sites — turning a report into an actual DRY refactor.
 
 ## What It Catches, and What It Does Not
 
