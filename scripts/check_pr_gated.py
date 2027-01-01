@@ -67,6 +67,12 @@ CI_RUN_PR_EVENTS = frozenset({"pull_request", "pull_request_target"})
 # skipped or cancelled job fails it rather than passing silently.
 REQUIRED_CONTEXT = "All Checks Pass"
 
+WHEEL_SMOKE = "Wheel Smoke"
+WHEEL_SMOKE_CONTEXTS = tuple(
+    f"{WHEEL_SMOKE} (py{version}, unlocked resolution)"
+    for version in ("3.12", "3.14", "3.15")
+)
+
 # Every job `all-checks-pass` declares in `needs:`, by DISPLAY name -- the
 # rollup carries names, not job ids. Five were listed and four were missing,
 # so a head where only a missing one had reported looked like "no dependency
@@ -83,7 +89,7 @@ AGGREGATED_JOBS = (
     "Unit Tests",
     "Integration Tests",
     "Binary Smoke Test",
-    "Wheel Smoke",
+    WHEEL_SMOKE,
     "Go Frontend",
     "Toolchain Tests",
     "Reference Graphs",
@@ -412,20 +418,25 @@ def unit_test_contexts(rollup: list[dict[str, object]]) -> list[str]:
 def missing_aggregated_jobs(rollup: list[dict[str, object]]) -> list[str]:
     """Jobs `All Checks Pass` aggregates that have no context at this head.
 
-    Matched by PREFIX because the matrix jobs carry their platform in the
-    name (`Unit Tests (ubuntu-latest, py3.12)`), so an exact comparison
-    finds none of them and would report every job missing.
+    Match job families by prefix because matrix jobs carry their platform
+    in the name (`Unit Tests (ubuntu-latest, py3.12)`). For versioned Wheel
+    Smoke jobs, also report the exact Python results that are missing.
 
     Checking these as well as the aggregate is the difference between
     trusting the gate and verifying it: `All Checks Pass` is a job like any
     other, and if it never ran then its own absence is what to catch.
     """
-    names = [context_name(entry) for entry in rollup]
-    return [
+    names = {context_name(entry) for entry in rollup}
+    missing = [
         job
         for job in AGGREGATED_JOBS
         if not any(aggregated_job_for(n) == job for n in names)
     ]
+    # Revisions before #4071 ran one unversioned job. Once a versioned
+    # result appears, neither a legacy result nor a rerun covers another cell.
+    if any(name.startswith(f"{WHEEL_SMOKE} (py") for name in names):
+        missing.extend(name for name in WHEEL_SMOKE_CONTEXTS if name not in names)
+    return missing
 
 
 # A conclusion that is not a failure. SKIPPED and NEUTRAL are how a

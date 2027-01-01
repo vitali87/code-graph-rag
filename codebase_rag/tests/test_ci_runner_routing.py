@@ -183,6 +183,27 @@ def test_pre_merge_verifier_recognizes_legacy_and_versioned_wheel_smoke() -> Non
     assert "Wheel Smoke" in missing_aggregated_jobs([{"name": "Wheel Smoke Imposter"}])
 
 
+def test_pre_merge_verifier_requires_each_wheel_smoke_matrix_result() -> None:
+    from scripts.check_pr_gated import AGGREGATED_JOBS, missing_aggregated_jobs
+
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    wheel = jobs["wheel-fresh-resolution"]
+    names = [
+        wheel["name"].replace("${{ matrix.python-version }}", version)
+        for version in wheel["strategy"]["matrix"]["python-version"]
+    ]
+    others = [{"name": job} for job in AGGREGATED_JOBS if job != "Wheel Smoke"]
+    legacy = {"name": "Wheel Smoke (unlocked resolution)"}
+    matrix = [{"name": name} for name in names]
+    assert missing_aggregated_jobs([*others, legacy]) == []
+    assert missing_aggregated_jobs([*others, *matrix]) == []
+    for i, omitted in enumerate(names):
+        partial = matrix[:i] + matrix[i + 1 :]
+        assert missing_aggregated_jobs([*others, *partial]) == [omitted]
+    reruns = [*others, legacy, matrix[0], matrix[0], {"context": names[0]}]
+    assert missing_aggregated_jobs(reruns) == names[1:]
+
+
 def test_unit_suite_jobs_use_dist_load_and_only_the_both_cells_run_in_sixths() -> None:
     workflows_dir = WORKFLOW.parent
     ci_jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
