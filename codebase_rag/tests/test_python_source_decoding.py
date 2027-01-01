@@ -137,6 +137,9 @@ def test_no_other_codec_is_read_from_a_table() -> None:
             assert found is None, name
 
 
+_EVERY_BYTE = [bytes([byte]) for byte in range(256)]
+
+
 @pytest.mark.parametrize("seed", range(4))
 def test_random_bytes_are_read_as_python_reads_them(
     seed: int, warned: _Warnings
@@ -144,11 +147,12 @@ def test_random_bytes_are_read_as_python_reads_them(
     rng = random.Random(seed)
     # Bytes the stateful codecs shift on, and pieces of their characters.
     pieces = [b"\x1b$B", b"\x1b(B", b"\x1b$)C", b"\x82\xa0", b"\\u00e9", b"\n", b"\r"]
+    # One in five is a piece.
+    weights = [len(_EVERY_BYTE) / 4 / len(pieces)] * len(pieces) + [1] * 256
     for name in ADMITTED:
         for _ in range(12):
             tail = b"".join(
-                rng.choice(pieces) if rng.random() < 0.2 else rng.randbytes(1)
-                for _ in range(rng.randrange(16))
+                rng.choices(pieces + _EVERY_BYTE, weights, k=rng.randrange(16))
             )
             source = _declares(name, tail)
             before = warned.told
@@ -295,7 +299,12 @@ def test_a_random_head_is_read_as_python_reads_it(warned: _Warnings) -> None:
     assert decoded > 100
 
 
-def test_a_file_that_declares_nothing_is_not_copied() -> None:
+@pytest.mark.parametrize(
+    "source", [b"", b"x = 1\n", b"\xff\xfe\n", b"# coding: utf-8\n\xe9", b"\0"]
+)
+def test_a_file_that_declares_nothing_is_not_copied(source: bytes) -> None:
     assert get_language_for_extension(_PATH.suffix) == _PYTHON
-    for source in (b"", b"x = 1\n", b"\xff\xfe\n", b"# coding: utf-8\n\xe9", b"\0"):
-        assert encoded_source(source, _PYTHON, _PATH) is source
+
+    read = encoded_source(source, _PYTHON, _PATH)
+
+    assert read is source
