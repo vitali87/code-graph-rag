@@ -143,20 +143,19 @@ def _imported(name: str) -> types.ModuleType | None:
     # A library module may print or warn while it is imported, and one of
     # another platform fails however it likes, by leaving the program too.
     with (
+        contextlib.suppress(Exception, SystemExit),
         contextlib.redirect_stdout(io.StringIO()),
         contextlib.redirect_stderr(io.StringIO()),
         warnings.catch_warnings(),
     ):
         warnings.simplefilter("ignore")
-        try:
-            module = importlib.import_module(name)
-        except (Exception, SystemExit):
-            return None
+        module = importlib.import_module(name)
         # `concurrent.futures` binds its executors only once somebody asks for
         # them, and names them in `__all__`.
         for attribute in getattr(module, "__all__", ()):
             getattr(module, attribute, None)
         return module
+    return None
 
 
 def _class_id(cls: type) -> str:
