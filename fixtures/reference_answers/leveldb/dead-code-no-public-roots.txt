@@ -627,14 +627,6 @@ status: 0
     "end_line": 25
   },
   {
-    "label": "Function",
-    "name": "RoundUp",
-    "qualified_name": "leveldb.util.crc32c.leveldb.crc32c.RoundUp",
-    "path": "util/crc32c.cc",
-    "start_line": 256,
-    "end_line": 261
-  },
-  {
     "label": "Method",
     "name": "Limiter",
     "qualified_name": "leveldb.util.env_posix.leveldb.Limiter.Limiter",

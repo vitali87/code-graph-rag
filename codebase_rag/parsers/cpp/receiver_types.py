@@ -127,7 +127,7 @@ def _call_type(
 def _method_result(
     call: Node, func: Node, types: NameTypes, lookup: ReceiverLookup, depth: int
 ) -> str | None:
-    method = safe_decode_text(func.child_by_field_name(cs.FIELD_FIELD))
+    method = utils.callee_name(func.child_by_field_name(cs.FIELD_FIELD))
     base = func.child_by_field_name(cs.TS_FIELD_ARGUMENT)
     if not method or base is None:
         return None
