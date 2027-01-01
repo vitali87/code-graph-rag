@@ -141,9 +141,7 @@ _EVERY_BYTE = [bytes([byte]) for byte in range(256)]
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_random_bytes_are_read_as_python_reads_them(
-    seed: int, warned: _Warnings
-) -> None:
+def test_a_random_body_is_read_as_python_reads_it(seed: int, warned: _Warnings) -> None:
     rng = random.Random(seed)
     # Bytes the stateful codecs shift on, and pieces of their characters.
     pieces = [b"\x1b$B", b"\x1b(B", b"\x1b$)C", b"\x82\xa0", b"\\u00e9", b"\n", b"\r"]
