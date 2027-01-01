@@ -68,6 +68,9 @@ class StdlibExtractor:
         parts = full_qualified_name.split(cs.SEPARATOR_DOT)
         if len(parts) < 2:
             return full_qualified_name
+        if self._names_project_module(parts, full_qualified_name):
+            # Asked first: a repository may be called `platform`.
+            return full_qualified_name
         parent = cs.SEPARATOR_DOT.join(parts[:-1])
         if is_stdlib_path(full_qualified_name):
             # What is no module of any release is something its parent
@@ -78,26 +81,21 @@ class StdlibExtractor:
                 else parent
             )
         if len(parts) >= 3 and self.repo_path and self.project_name:
-            return self._python_unimportable_entity_path(parts, full_qualified_name)
+            return parent
         # Of a third-party package nothing is known, installed beside cgr or
         # not: a capitalised name is a class or constant of its parent.
         return parent if parts[-1][:1].isupper() else full_qualified_name
 
-    def _python_unimportable_entity_path(
-        self, parts: list[str], full_qualified_name: str
-    ) -> str:
-        # A registered entity or any other name resolves to its parent module,
-        # unless it is a project module file or package in its own right.
-        registered = bool(
-            self.function_registry and full_qualified_name in self.function_registry
-        )
-        if (
-            not registered
-            and parts[0] == self.project_name
+    def _names_project_module(self, parts: list[str], full_qualified_name: str) -> bool:
+        # A registered entity names what its parent module defines, also where
+        # a module file has its name.
+        return (
+            parts[0] == self.project_name
+            and not (
+                self.function_registry and full_qualified_name in self.function_registry
+            )
             and self._is_project_python_module(parts[1:])
-        ):
-            return full_qualified_name
-        return cs.SEPARATOR_DOT.join(parts[:-1])
+        )
 
     def _is_project_python_module(self, relative_parts: list[str]) -> bool:
         if self.repo_path is None:

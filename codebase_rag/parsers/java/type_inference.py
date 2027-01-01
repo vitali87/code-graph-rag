@@ -173,6 +173,7 @@ class JavaTypeInferenceEngine(
         "_class_headers",
         "_class_methods",
         "_supertype_walks",
+        "_overriding_first",
         "_return_types",
         "_candidate_parameters",
         "_spread_supertypes",
@@ -243,6 +244,7 @@ class JavaTypeInferenceEngine(
         self._class_headers: dict[Path, JavaClassHeaders] = {}
         self._class_methods: dict[str, dict[str, list[tuple[str, str]]]] = {}
         self._supertype_walks: dict[str, tuple[str, ...]] = {}
+        self._overriding_first: dict[str, tuple[str, ...]] = {}
         # {(class qn, method, parameter types): its return type, or None}.
         # Kafka's client module asks for 4,352 of them 144,687 times.
         self._return_types: dict[tuple[str, str, tuple[str, ...]], str | None] = {}
@@ -256,6 +258,7 @@ class JavaTypeInferenceEngine(
     def forget_supertypes(self) -> None:
         # Those of a type read before its file's imports were loaded.
         self._supertype_walks.clear()
+        self._overriding_first.clear()
         self._spread_supertypes.clear()
 
     def reset_resolution_memos(self) -> None:
@@ -270,6 +273,7 @@ class JavaTypeInferenceEngine(
         self._class_headers.clear()
         self._class_methods.clear()
         self._supertype_walks.clear()
+        self._overriding_first.clear()
         self._return_types.clear()
         self._candidate_parameters.clear()
         self._spread_supertypes.clear()
@@ -512,13 +516,12 @@ class JavaTypeInferenceEngine(
         call_node: ASTNode,
         local_var_types: dict[str, str] | None,
         module_qn: str,
-        caller_qn: str | None = None,
     ) -> tuple[str, str] | None:
         # A pick recorded for an earlier call must not lend this one its
         # overload family.
         self._family_picks.clear()
         return self._do_resolve_java_method_call(
-            call_node, local_var_types or {}, module_qn, caller_qn
+            call_node, local_var_types or {}, module_qn
         )
 
     def _find_containing_java_class(self, node: ASTNode) -> ASTNode | None:

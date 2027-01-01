@@ -7,16 +7,18 @@ description: "Install Code-Graph-RAG and choose a graph backend for multi-langua
 ## Prerequisites
 
 - Python 3.12+ (see [Older system interpreters](#older-system-interpreters) if your distribution ships an older Python)
-- **ripgrep** (`rg`)
 - Only for the optional Memgraph backend: Docker & Docker Compose, and **cmake** where no `pymgclient` wheel fits your platform
 - `uv` package manager (recommended) or `pip`
 
-### Installing ripgrep (and cmake for Memgraph)
+### Installing cmake for Memgraph
+
+Skip this unless you use the optional Memgraph backend and no `pymgclient` wheel fits your
+platform.
 
 === "macOS"
 
     ```bash
-    brew install cmake ripgrep
+    brew install cmake
     ```
 
     If `pymgclient` has no prebuilt wheel for your platform (for example older
@@ -40,17 +42,14 @@ description: "Install Code-Graph-RAG and choose a graph backend for multi-langua
 
     ```bash
     sudo apt-get update
-    sudo apt-get install cmake ripgrep
+    sudo apt-get install cmake
     ```
 
 === "CentOS/RHEL"
 
     ```bash
     sudo yum install cmake
-    sudo dnf install ripgrep
     ```
-
-    ripgrep may need to be installed from EPEL or via `cargo install ripgrep`.
 
 ### Older system interpreters
 
