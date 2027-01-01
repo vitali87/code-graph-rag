@@ -1632,11 +1632,9 @@ def _site_start(site: PropertyDict | None) -> tuple[int, int]:
 
 
 def _python_string_literal(node: Node) -> str | None:
-    if node.type != cs.TS_PY_STRING or node.text is None:
+    if node.type != cs.TS_PY_STRING or (text := safe_decode_text(node)) is None:
         return None
-    match = re.fullmatch(
-        cs.PY_DUNDER_ALL_ENTRY_PATTERN, node.text.decode(cs.ENCODING_UTF8)
-    )
+    match = re.fullmatch(cs.PY_DUNDER_ALL_ENTRY_PATTERN, text)
     return match.group(cs.KEY_NAME) if match else None
 
 

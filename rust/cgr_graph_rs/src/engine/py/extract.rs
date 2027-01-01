@@ -73,6 +73,12 @@ const HOLDS_STATEMENTS: [&str; 16] = [
     py::CASE_CLAUSE,
 ];
 
+/// Whether a statement may stand under `node`: the grammar puts none under
+/// any other kind of node, but the parser may have under one with an error.
+pub fn may_hold_statements(node: Node<'_>) -> bool {
+    HOLDS_STATEMENTS.contains(&node.kind()) || node.has_error()
+}
+
 /// A function or class of a file, and where it is written.
 #[derive(Debug, Clone)]
 pub struct Definition<'t> {
@@ -153,7 +159,7 @@ impl<'t> Definitions<'t> {
             }
             let owner = decorated.last().filter(|(at, _)| *at + 1 == depth);
             let kind = node.kind();
-            if !HOLDS_STATEMENTS.contains(&kind) && !node.has_error() {
+            if !may_hold_statements(node) {
                 walk.skip_children();
             }
             let is_class = kind == py::CLASS_DEFINITION;

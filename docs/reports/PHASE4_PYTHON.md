@@ -1548,10 +1548,22 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and its name: `test_python_engine_definition_props.py` finds no
      difference, and neither does a comparison on 900 files of the standard library and
      installed packages, on 900 of them damaged at random and on 2,000
-     generated ones. Still Python's: imports, bases, `overrides_external`,
-     the notebook reader, the fold and `index.txt`, and
-     `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step 4b
-     must follow.
+     generated ones.
+
+     The second (#4444) is the names `__all__` lists and each import
+     statement as written: where it stands, its dots, module, names and
+     aliases, whether it runs when the module is imported and whether an
+     `if` or a `try` decides if it does. `test_python_engine_import_facts.py` finds no
+     difference from the functions of Python's import pass, and neither does
+     a comparison on 5,900 files of the standard library and installed
+     packages, on as many damaged at random and on 110,000 generated ones.
+     Only what the tree alone answers is read; the import tables wait for
+     the bridge.
+
+     Still Python's: what an import means, the import tables and the runtime
+     exports, bases, `overrides_external`, the notebook reader, the fold and
+     `index.txt`, and `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the
+     rows of step 4b must follow.
    - 4b, the definition rows written at stage 6 from the engine's
      properties, Python's held and dropped (`PythonRowsGate`), as #3994
      does for JS/TS. *Tests:* the stored graph unchanged on every Python

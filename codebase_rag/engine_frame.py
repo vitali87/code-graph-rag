@@ -435,9 +435,23 @@ type RawGoLink = tuple[
 ]
 
 
-# `Engine.python_read`: a file's path from the root, the md5 of the bytes read
-# and its rows `(label, qualified name, properties)`.
-type RawPythonFile = tuple[str, str, list[RawGoDefinitionRow]]
+# `Engine.python_read`: a file's path from the root, the md5 of the bytes read,
+# its rows `(label, qualified name, properties)`, the names its `__all__`
+# lists and its imports: each statement's site, why it does not run when the
+# module is imported, whether an `if` or a `try` decides if it runs, a `from`
+# import's dots and module, the names `(written, local)` and whether it takes
+# every name.
+type RawPythonImport = tuple[
+    tuple[int, int, int, int],
+    str | None,
+    bool,
+    tuple[int, str] | None,
+    list[tuple[str, str | None]],
+    bool,
+]
+type RawPythonFile = tuple[
+    str, str, list[RawGoDefinitionRow], set[str] | None, list[RawPythonImport]
+]
 # `Engine.js_ts_read`: for each file it read, its path from the root, the md5
 # of the bytes read, its rows `(label, qualified name, properties)`, the
 # module extras' tables `(direct export, load calls, default export)` and

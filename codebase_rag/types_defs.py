@@ -1215,6 +1215,25 @@ class PythonClaim(NamedTuple):
     module_qn: str
 
 
+class PythonImport(NamedTuple):
+    """An import statement of a Python file as it is written."""
+
+    # Its start line from 1 and column, and its end's.
+    site: tuple[int, int, int, int]
+    # Why it does not run when the module is imported; None when it does.
+    scope: ImportScope | None
+    # Under an `if` or a `try`, so another statement may bind its names.
+    conditional: bool
+    # The dots before a `from` import's module and the module's name, "" for
+    # none; None for an `import`.
+    module: tuple[int, str] | None
+    # Each name as written and the one it is bound to, None for a module an
+    # `import` gives no alias.
+    names: list[tuple[str, str | None]]
+    # `from m import *`.
+    star: bool
+
+
 class PythonDefinitionFile(NamedTuple):
     """What the Rust engine reads of a Python file: its path from the root,
     the md5 of the bytes it read, as lowercase hex, and its node rows in
@@ -1224,6 +1243,11 @@ class PythonDefinitionFile(NamedTuple):
     path: str
     digest: str
     rows: Sequence[GoDefinitionRow]
+    # The names `__all__` lists; None where the module sets none, or not in a
+    # way the source spells out.
+    exported: frozenset[str] | None
+    # The `import`s, then the `from` imports, each in source order.
+    imports: list[PythonImport]
 
 
 class JsTsExtras(NamedTuple):

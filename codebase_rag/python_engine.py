@@ -24,7 +24,12 @@ from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
 from .parsers.native_trees import rules as tree_rules
-from .types_defs import GoDefinitionRow, PythonClaim, PythonDefinitionFile
+from .types_defs import (
+    GoDefinitionRow,
+    PythonClaim,
+    PythonDefinitionFile,
+    PythonImport,
+)
 from .utils.source_encoding import encoded_source
 
 
@@ -34,7 +39,8 @@ def python_read(
     """Each file of `claims` read under `repo_path` by the engine and
     summarised, in order: its rows as pass 2 writes them, its Module's
     first, with every property but the file's paths, the run's marks and
-    what other files decide; None for a file the engine could not read or
+    what other files decide, the names its `__all__` lists and its imports
+    as they are written; None for a file the engine could not read or
     parse, as pass 2 registers nothing of it. Raises `RuntimeError` when the
     extension holds no Python engine."""
     made = engine_frame.engine()
@@ -59,6 +65,18 @@ def python_read(
             [
                 GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
                 for label, qualified_name, properties in file[2]
+            ],
+            None if file[3] is None else frozenset(file[3]),
+            [
+                PythonImport(
+                    site,
+                    None if scope is None else cs.ImportScope(scope),
+                    conditional,
+                    module,
+                    names,
+                    star,
+                )
+                for site, scope, conditional, module, names, star in file[4]
             ],
         )
         for file in read

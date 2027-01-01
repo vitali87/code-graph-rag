@@ -1,6 +1,8 @@
 """The Python engine's corpus: every Python source the tests write
-(`written_snippets`), and sources built from the pieces each definition's
-name and node properties are read from (`generated_definition_sources`).
+(`written_snippets`, `written_import_snippets`), and sources built from the
+pieces each definition's name and node properties are read from
+(`generated_definition_sources`), and from those a module's `__all__` and
+import statements are (`generated_import_sources`).
 
 `test_python_engine_definition_props.py` writes these sources to files and
 holds what the Rust engine extracts from each (docs/reports/PHASE4_PYTHON.md,
@@ -24,6 +26,8 @@ TESTS = Path(__file__).parent
 # What a string literal of a test holds when it is a Python source that
 # defines something: more than one line, and a word that starts a definition.
 SNIPPET_MARKERS = ("def ", "class ")
+# What one holds that imports something or lists what it exports.
+IMPORT_MARKERS = ("import", "__all__")
 
 NAMES = ("run", "helper", "Box", "make", "été", "_x", "__init__", "size", "__all__")
 TYPES = ("int", "str", "'Box'", "list[int]", "A | None", "dict[str, Box]", "T")
@@ -156,23 +160,197 @@ DAMAGE = (
 )
 
 
+# The names an `__all__` statement may speak of: the list, other names of it,
+# and the builtins whose call is harmless until the module rebinds them.
+LISTS = ("__all__", "__all__", "__all__", "_names", "_more", "list", "len")
+SPELLED_LISTS = (
+    "[]",
+    "['a', 'b']",
+    '["a", "été", # one\n "c"]',
+    "('a',)",
+    "(['a'])",
+)
+LIST_VALUES = (
+    *SPELLED_LISTS,
+    "[*__all__, 'x']",
+    "['a' 'b']",
+    "['a.b']",
+    "['a\u093e']",
+    "[u'a']",
+    "list(_names)",
+    "_names + ['a']",
+    "__all__",
+    "(_names)",
+    "_names",
+    "[n for n in __all__]",
+    "{'a'}",
+    "lambda: __all__",
+    "lambda x=__all__.append('L'): x",
+    "other.__all__",
+    "(_more := __all__)",
+    "sorted(__all__)",
+)
+# `{n}` and `{m}` are names of `LISTS`, `{v}` a value.
+LIST_USES = (
+    "{n} = {v}\n",
+    "{n} = {v}\n",
+    "{n} = {m} = {v}\n",
+    "{n}: list[str] = {v}\n",
+    "{n}: list[str]\n",
+    "{n}, {m} = {v}, {v}\n",
+    "{n} += {v}\n",
+    "{n} += {v}\n",
+    "{n} *= 2\n",
+    "{n}.append('p')\n",
+    "{n}.append('p')\n",
+    "{n}.append(name)\n",
+    "{n}.extend({v})\n",
+    "{n}.extend({v})\n",
+    "{n}.extend(['q'], # why\n)\n",
+    "{n}.remove('a')\n",
+    "{n}[0] = 'z'\n",
+    "{n}[0].x = {m}\n",
+    "ns.{n} = {v}\n",
+    "del {n}\n",
+    "del {n}, {m}\n",
+    "del {n}[0]\n",
+    "print({n})\n",
+    "len({n})\n",
+    "sorted({n}, key={m})\n",
+    "size = len({n})\n",
+    "other = {n}\n",
+    "other = {n} or []\n",
+    "other = ({n} + ['a'])\n",
+    "other = {n} * -1\n",
+    "assert {n}, {m}\n",
+    "assert 'a' in {n}\n",
+    "assert {n} == ['a', -1, (None, {m})]\n",
+    "assert {n} < {m} <= [1] != {{'a': 1, **{n}}}\n",
+    "assert {n} in [[], {{1: 2}}] and not {n}\n",
+    "global {n}\n",
+    "nonlocal {n}\n",
+    "import {n}\n",
+    "import a.b as {n}\n",
+    "from m import {n}\n",
+    "from m import x as {n}\n",
+    "[{n}.append(x) for x in {m}]\n",
+    "[({n} := [x]) for x in {m}]\n",
+    "({n} := {v})\n",
+    "'%s' % {n}\n",
+    "f'{{{n}}}'\n",
+    "call(*{n}, **{m})\n",
+    "call({n}={m})\n",
+    "{n}()\n",
+)
+_IN_FUNCTION = "def f():\n"
+_IN_CLASS = "class C:\n"
+LIST_HOLDERS = (
+    "if x:\n",
+    "if False:\n",
+    "if 0:\n",
+    "if {n}:\n",
+    "while {n}:\n",
+    "for x in {n}:\n",
+    "for {n} in x:\n",
+    "for {n}[0] in x:\n",
+    "with f({n}) as {m}:\n",
+    _IN_FUNCTION,
+    _IN_FUNCTION,
+    "def f({n}):\n",
+    "def f(x={n}.append('d')):\n",
+    "def f(x=(({n}.extend(['d'])))):\n",
+    "@{n}.append\ndef f(x={n}.append('d')):\n",
+    "def {n}():\n",
+    "async def g(x=lambda y={n}: y):\n",
+    _IN_CLASS,
+    _IN_CLASS,
+    "class C({n}):\n",
+    "class {n}:\n",
+    "class C:\n    {n} = {v}\n    def m(self):\n    ",
+    "match x:\n  case {n}:\n",
+    "match {n}:\n  case [{m}, *rest] if {n}:\n",
+)
+MODULES = ("a", "a.b.c", "typing", "typing_extensions", "typing.x", "été", "os . path")
+FROM = ("a", "a.b", ".", "..", "...p.q", ". . r", ".a", "typing", "typing_extensions")
+IMPORTED = (
+    "x",
+    "x as y",
+    "x, y as z",
+    "(x, # one\n y as z,)",
+    "*",
+    "TYPE_CHECKING",
+    "TYPE_CHECKING as TC",
+    "(TYPE_CHECKING)",
+)
+FLAGS = ("TYPE_CHECKING", "TYPE_CHECKING", "TC", "typing", "t", "settings")
+# `{f}` is a name of `FLAGS`.
+FLAG_USES = (
+    "{f} = False\n",
+    "{f} = True\n",
+    "({f}) = {f} = False\n",
+    "{f}, x = False, 1\n",
+    "[{f}, x] = y\n",
+    "{f}: bool = False\n",
+    "{f}: bool\n",
+    "{f} += 1\n",
+    "del {f}\n",
+    "del ({f})\n",
+    "def {f}(): pass\n",
+    "@d\nclass {f}: pass\n",
+    "import typing as {f}\n",
+    "import typing, {f}\n",
+    "from typing import TYPE_CHECKING as {f}\n",
+    "from settings import {f}\n",
+)
+GUARDS = (
+    "if {f}:\n",
+    "if (({f})):\n",
+    "if not {f}:\n",
+    "if {f}.TYPE_CHECKING:\n",
+    "if ({f}).TYPE_CHECKING:\n",
+    "if not (not {f}):\n",
+    "if {f} and x:\n",
+    "if x:\n    pass\nelif {f}:\n",
+    "if {f}:\n    pass\nelse:\n",
+    "if not {f}:\n    pass\nelif x:\n",
+    "if not {f}.TYPE_CHECKING:\n    pass\nelse:\n",
+    "try:\n",
+    "try:\n    pass\nexcept E:\n",
+    "for x in y:\n",
+    _IN_FUNCTION,
+    _IN_CLASS,
+    "with a as b:\n",
+)
+
+
 @cache
-def written_snippets() -> tuple[str, ...]:
-    """Every Python source the tests write, as their string literals hold
-    them: each literal of more than one line that Python parses and that
-    defines something."""
+def _written(markers: tuple[str, ...]) -> tuple[str, ...]:
+    """Every string literal of the tests that holds one of `markers` and that
+    Python parses."""
     found: dict[str, None] = {}
     for path in sorted(TESTS.glob("test_*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if (
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)
-                and "\n" in node.value
-                and any(marker in node.value for marker in SNIPPET_MARKERS)
+                and any(marker in node.value for marker in markers)
                 and _is_python(node.value)
             ):
                 found.setdefault(node.value, None)
     return tuple(found)
+
+
+def written_snippets() -> tuple[str, ...]:
+    """Every Python source the tests write, as their string literals hold
+    them: each literal of more than one line that Python parses and that
+    defines something."""
+    return tuple(text for text in _written(SNIPPET_MARKERS) if "\n" in text)
+
+
+def written_import_snippets() -> tuple[str, ...]:
+    """The same of each that imports something or writes `__all__`, one line
+    or more."""
+    return _written(IMPORT_MARKERS)
 
 
 def _is_python(text: str) -> bool:
@@ -244,6 +422,60 @@ def generated_definition_sources(rng: random.Random, count: int) -> list[str]:
             pieces.append(_pick(rng, EXPORTS))
         pieces += [_statement(rng, 0) for _ in range(rng.randrange(1, 7))]
         if rng.random() < 0.2:
+            pieces.insert(rng.randrange(len(pieces) + 1), _pick(rng, DAMAGE))
+        sources.append("".join(pieces))
+    return sources
+
+
+def _filled(rng: random.Random, piece: str) -> str:
+    return piece.format(
+        n=_pick(rng, LISTS),
+        m=_pick(rng, LISTS),
+        v=_pick(rng, LIST_VALUES),
+        f=_pick(rng, FLAGS),
+    )
+
+
+def _import(rng: random.Random) -> str:
+    if rng.random() < 0.4:
+        names = [_pick(rng, MODULES) for _ in range(rng.choice((1, 1, 2)))]
+        aliased = (
+            f"{name} as {_pick(rng, FLAGS)}" if rng.random() < 0.3 else name
+            for name in names
+        )
+        return f"import {', '.join(aliased)}\n"
+    return f"from {_pick(rng, FROM)} import {_pick(rng, IMPORTED)}\n"
+
+
+def _listing(rng: random.Random, depth: int) -> str:
+    if depth < 3 and rng.random() < 0.3:
+        held = (_listing(rng, depth + 1) for _ in range(rng.choice((1, 1, 2))))
+        holder = _filled(rng, _pick(rng, LIST_HOLDERS))
+        return f"{holder}{_indented(''.join(held))}"
+    return _filled(rng, _pick(rng, LIST_USES))
+
+
+def _guarded(rng: random.Random, depth: int) -> str:
+    drawn = rng.random()
+    if depth < 3 and drawn < 0.4:
+        held = (_guarded(rng, depth + 1) for _ in range(rng.choice((1, 1, 2))))
+        return f"{_filled(rng, _pick(rng, GUARDS))}{_indented(''.join(held))}"
+    if drawn < 0.7:
+        return _import(rng)
+    return _filled(rng, _pick(rng, FLAG_USES))
+
+
+def generated_import_sources(rng: random.Random, count: int) -> list[str]:
+    """`count` whole files of statements that build `__all__` or import, or
+    decide whether an import runs, about one in ten with damage in it."""
+    sources: list[str] = []
+    for _ in range(count):
+        statement = _pick(rng, (_listing, _guarded))
+        # Most statements end what the source spells of `__all__`.
+        pieces = [statement(rng, 0) for _ in range(rng.choice((1, 1, 2, 3, 6)))]
+        if statement is _listing and rng.random() < 0.7:
+            pieces.insert(0, f"__all__ = {_pick(rng, SPELLED_LISTS)}\n")
+        if rng.random() < 0.1:
             pieces.insert(rng.randrange(len(pieces) + 1), _pick(rng, DAMAGE))
         sources.append("".join(pieces))
     return sources
