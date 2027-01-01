@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.i.I	{"label":"Interface"}
 definition	demo.p.i.I.M	{"label":"Method"}
 definition	demo.p.i.Use	{"label":"Function"}
@@ -27,6 +26,7 @@ module	demo.p.m	{"language":"go","path":"p/m.go"}
 module	demo.p.t	{"language":"go","path":"p/t.go"}
 module	demo.q.q	{"language":"go","path":"q/q.go"}
 module	demo.tools.gen	{"language":"python","path":"tools/gen.py"}
+py_runtime	demo.tools.gen	{"paths":[[["gen",null],["more",null]]]}
 simple_name	I	["demo.p.i.I"]
 simple_name	M	["demo.p.i.I.M","demo.p.t.T.M"]
 simple_name	N	["demo.p.t.T.N"]

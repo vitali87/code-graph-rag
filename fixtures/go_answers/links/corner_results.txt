@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.r.r.A	{"label":"Function"}
 definition	demo.r.r.B	{"label":"Function"}
 definition	demo.r.r.C	{"label":"Function"}

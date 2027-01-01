@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.main.getUser	{"label":"Function"}
 definition	demo.main.handleInventory	{"label":"Function"}
 definition	demo.main.main	{"label":"Function"}

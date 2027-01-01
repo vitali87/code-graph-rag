@@ -1,9 +1,9 @@
 """The repositories the Go tests index, and what cgr answered on each.
 
 `fixtures/go_answers` holds a file for each repository: the lines of its
-project index (`index.txt`), and those of its stored graph with every capture
-group on, as `canonical_graph.py` writes them, but for the folders, files and
-patterns, which no Go code writes. They were recorded from Python's Go code
+project index (`index.txt`) but its header, and those of its stored graph
+with every capture group on, as `canonical_graph.py` writes them, but for the
+folders, files and patterns, which no Go code writes. They were recorded from Python's Go code
 before it was deleted, while it still ran beside the Rust engine, and hold
 the engine to it (docs/reports/PHASE3_GO.md, section 6).
 `sources.json` holds the Go files of the `corpus` repository: every Go source

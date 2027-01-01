@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.w.w.Close	{"label":"Function"}
 definition	demo.w.w.T	{"label":"Class"}
 definition	demo.w.w.T.Close	{"label":"Method"}

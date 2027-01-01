@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.l.broken.U	{"label":"Class"}
 definition	demo.l.broken.h	{"label":"Function"}
 definition	demo.l.broken.i	{"label":"Function"}

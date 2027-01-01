@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.b	{"label":"Interface"}
 definition	demo.a.b.X	{"label":"Method"}
 definition	demo.a.b.X@1	{"label":"Function"}
@@ -7,6 +6,7 @@ go_method	demo.a.b.X	{"file":"a.go","package":".:a","params":[],"results":[]}
 go_package	demo.a	{"clause":"a"}
 module	demo.a	{"language":"go","path":"a.go"}
 module	demo.a.b	{"language":"python","path":"a/b.py"}
+py_runtime	demo.a.b	{"paths":[[["X",null]]]}
 simple_name	X	["demo.a.b.X","demo.a.b.X@1"]
 simple_name	X@1	["demo.a.b.X@1"]
 simple_name	b	["demo.a.b"]

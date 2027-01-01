@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.app.run	{"label":"Function"}
 definition	demo.ssa.ssa.CallCommon	{"label":"Class"}
 definition	demo.ssa.ssa.CallCommon.StaticCallee	{"label":"Method"}

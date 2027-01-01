@@ -17,12 +17,13 @@ class HandoffFile(StrEnum):
 # The format version each file's first line names. Each engine writes the
 # version it implements, and a comparison of two versions fails naming both.
 # The project index was at 2 once it held Go's own sections
-# (docs/reports/PHASE3_GO.md, section 6), and is at 3 since it holds JS/TS's
-# too (docs/reports/PHASE4_JSTS.md, section 7); the file plan is as phase 1
-# left it.
+# (docs/reports/PHASE3_GO.md, section 6), at 3 once it held JS/TS's too
+# (docs/reports/PHASE4_JSTS.md, section 7), and is at 4 since it holds
+# Python's (docs/reports/PHASE4_PYTHON.md, section 7); the file plan is as
+# phase 1 left it.
 HANDOFF_FORMAT_VERSIONS: dict[HandoffFile, int] = {
     HandoffFile.FILES: 1,
-    HandoffFile.INDEX: 3,
+    HandoffFile.INDEX: 4,
 }
 
 
@@ -58,6 +59,25 @@ class HandoffKind(StrEnum):
     JS_PACKAGE = "js_package"
     JS_TSCONFIG = "js_tsconfig"
     TS_OVERLOAD = "ts_overload"
+    # Python's own tables, read where Python keeps them: the names each
+    # module's `__all__` lists, the names it imports in the order it binds
+    # them last, each name two imports bind, each import that does not run
+    # when the module is loaded, the names imported under an `if` or `try`,
+    # what the module's namespace holds once it has run, its folded
+    # `@overload` stubs, each class body's method aliases and its members
+    # that are no methods, each source root, and each stub that yields to its
+    # implementation.
+    PY_ALL = "py_all"
+    PY_BINDING_ORDER = "py_binding_order"
+    PY_REBIND = "py_rebind"
+    PY_IMPORT_SCOPE = "py_import_scope"
+    PY_CONDITIONAL = "py_conditional"
+    PY_RUNTIME = "py_runtime"
+    PY_OVERLOAD = "py_overload"
+    PY_CLASS_ALIAS = "py_class_alias"
+    PY_NON_METHOD = "py_non_method"
+    PY_SOURCE_ROOT = "py_source_root"
+    PY_STUB = "py_stub"
 
 
 # Who paired a Go type with an interface: the go/types helper, or the method

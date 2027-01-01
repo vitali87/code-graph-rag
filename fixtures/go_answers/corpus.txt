@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.g0000.g.g	{"label":"Interface"}
 definition	demo.g0000.g.Été	{"label":"Function"}
 definition	demo.g0000.g.été	{"label":"Class"}

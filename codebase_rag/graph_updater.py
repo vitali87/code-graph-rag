@@ -78,7 +78,12 @@ from .gloss_repair import repair_mentions, repair_unanchored
 from .gloss_upgrade import NotePlace, follow_renames, notes_on_unhashed
 from .go_types_owed import GoTypesOwed, GoTypesOwedState
 from .graph_query import QueryFn, _longer_project_prefixes
-from .handoff import clear_handoffs, write_file_plan, write_project_index
+from .handoff import (
+    clear_handoffs,
+    module_language,
+    write_file_plan,
+    write_project_index,
+)
 from .index_engine import default_index_engine, resolve_index_engines
 from .interface_skip import (
     callers_to_reparse,
@@ -225,6 +230,7 @@ from .parsers.php import class_names as php_class_names
 from .parsers.php.namespaces import enclosing_namespace
 from .parsers.php.routes import collect_php_routes
 from .parsers.py.ast_analyzer import clear_scope_facts
+from .parsers.py.overloads import folded_overload_stubs
 from .parsers.python_layout import (
     PythonLayout,
     imports_any_of,
@@ -297,6 +303,8 @@ from .types_defs import (
     ProjectIndex,
     PropertyDict,
     PropertyParams,
+    PyModuleTables,
+    PyProjectIndex,
     ReingestReport,
     ResultRow,
     ResultValue,
@@ -317,6 +325,7 @@ from .utils.path_utils import (
     normalize_project_name,
     project_roots_from_rows,
     python_stub_has_implementation,
+    python_stub_implementation,
     readable_name,
     rescued_files,
     should_skip_path,
@@ -14709,8 +14718,47 @@ class GraphUpdater:
                     tsconfigs=imports.js_tsconfigs,
                     overloads=js_tables.overloads,
                 ),
+                py=self._project_index_py_tables(imports),
             ),
         )
+
+    def _project_index_py_tables(self, imports: ImportProcessor) -> PyProjectIndex:
+        """Python's own tables, as a fresh index holds them.
+
+        `imports` holds every module's import parse. Pass 2 folds the
+        overloads of every Python module it parses, empty or not, so one
+        without an entry was not parsed by this run: its stubs are read off
+        its tree, as JS/TS's are. The registry has the aliases and members of
+        an unchanged class from the graph."""
+        dp = self.factory.definition_processor
+        modules: dict[str, PyModuleTables] = {}
+        for module_qn, path in dp.module_qn_to_file_path.items():
+            if module_language(path) != cs.SupportedLanguage.PYTHON:
+                continue
+            overloads = dp.folded_overloads.get(module_qn)
+            if overloads is None:
+                entry = self.ast_cache.peek(path)
+                overloads = folded_overload_stubs(entry[0]) if entry else frozenset()
+            modules[module_qn] = imports.python_module_tables(module_qn, overloads)
+        registry = self.function_registry
+        return PyProjectIndex(
+            modules=modules,
+            member_aliases=registry.member_aliases(),
+            non_method_members=registry.non_method_members(),
+            # A repository without Python has no use for its layout.
+            source_roots=imports.python_layout.roots if modules else {},
+            stubs=self._skipped_python_stubs(),
+        )
+
+    def _skipped_python_stubs(self) -> Iterator[tuple[Path, Path]]:
+        """Each walked `.pyi` stub `_route` gives no grammar, with the
+        implementation that is indexed in its place."""
+        for path, _key in self._walked_files():
+            implementation = python_stub_implementation(
+                path, self.repo_path, self.exclude_paths, self.unignore_paths
+            )
+            if implementation is not None:
+                yield path, implementation
 
     def _project_index_js_tables(self, imports: ImportProcessor) -> JsTsModuleTables:
         """Each JS/TS module's default and CommonJS exports and folded

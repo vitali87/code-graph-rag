@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.main.main	{"label":"Function"}
 definition	demo.main.viaClosure	{"label":"Function"}
 definition	demo.main.viaField	{"label":"Function"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.c.c.F	{"label":"Function"}
 definition	demo.c.c.T	{"label":"Class"}
 go_package	demo.c.c	{"clause":"c"}

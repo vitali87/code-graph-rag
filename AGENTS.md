@@ -70,7 +70,7 @@ calls stale.
 
 ## Bumping a compiled grammar
 
-`rust/cgr_graph_rs/src/grammars` compiles Go's, JavaScript's and
+`rust/cgr_graph_rs/src/grammars` compiles Go's, JavaScript's, Python's and
 TypeScript's grammars and the patched C and C++ forks (#555, #2424) into the
 crate, each at exactly the release or commit
 `uv.lock` holds for its Python package, and the parser loader hands
@@ -80,13 +80,13 @@ in one pull request:
 
 | Pin | Where |
 |---|---|
-| the Python package | its exact pin in `treesitter-full` in `pyproject.toml`, and for a fork its `rev` in `[tool.uv.sources]` |
+| the Python package | its exact pin in `treesitter-full` in `pyproject.toml`, for Python's grammar in the base dependencies too, and for a fork its `rev` in `[tool.uv.sources]` |
 | the crate | `tree-sitter-<lang>` in `rust/cgr_graph_rs/Cargo.toml`: `=X`, or the fork's `git` and `rev` |
 | what the build reports | `pin` in `GRAMMARS` in `rust/cgr_graph_rs/src/grammars/mod.rs` |
 
 To move one:
 
-1. For Go, JavaScript or TypeScript, take the crates.io release with the
+1. For Go, JavaScript, Python or TypeScript, take the crates.io release with the
    PyPI release's version. For C or C++, rebase the fork, give the new commit a tag of its own so no push
    can take it away (the tag `code-graph-rag-pin` holds the current one,
    #2424), and use that commit on both sides. A fork's `treesitter-full` pin
@@ -109,13 +109,21 @@ version's Python package and crate hold different grammars: it compares their
 fingerprints (ABI, node-kind, field and parse-state counts, and a hash of the
 kind and field names) and parses its samples with both. Dependabot leaves the
 crates and the forks alone. It still bumps `tree-sitter-go`,
-`tree-sitter-javascript` and `tree-sitter-typescript` in `pyproject.toml`,
-and that pull request fails the test until steps 1 to 4 are done. TypeScript's
+`tree-sitter-javascript`, `tree-sitter-python` and `tree-sitter-typescript` in
+`pyproject.toml`, and that pull request fails the test until steps 1 to 4 are
+done. TypeScript's
 package and crate each hold two grammars, TypeScript's and TSX's, so the two
 move as one, and `COMPILED` names the package's function for each. A grammar
 whose crate is named differently from its Python package (SQL's is
 `tree-sitter-sequel`, Markdown's `tree-sitter-md`) gets both names in that
 test's `COMPILED`.
+
+Python's grammar is compiled in with a repair: its scanner writes one byte past
+the runtime's buffer 511 indentation levels deep (#3831), so
+`src/grammars/bounded_scanner.rs` hands out a copy that cannot. The copy is
+laid out for ABI 15 and for one scanner. For a new release, check that
+`pythons_own_scanner_writes_past_the_buffer` in `src/grammars/tests.rs` still
+finds the bug: once a release fixes it, drop the repair for both copies.
 
 Lean's grammar is compiled in and has no Python package at all, so it has
 one side: `tree-sitter-lean4` in `Cargo.toml` and its `pin` in `GRAMMARS`,

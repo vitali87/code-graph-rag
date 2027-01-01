@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.f.f.Alias	{"label":"Class"}
 definition	demo.f.f.Base	{"label":"Class"}
 definition	demo.f.f.Empty	{"label":"Class"}

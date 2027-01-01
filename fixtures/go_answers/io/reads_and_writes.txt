@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.s.s.Fetch	{"label":"Function"}
 definition	demo.s.s.Load	{"label":"Function"}
 definition	demo.s.s.Save	{"label":"Function"}

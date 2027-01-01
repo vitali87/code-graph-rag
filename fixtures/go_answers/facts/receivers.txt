@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.r.m.Missing.Orphan	{"label":"Method"}
 definition	demo.r.t.T	{"label":"Class"}
 definition	demo.r.t.T.Get	{"label":"Method"}

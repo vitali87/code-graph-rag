@@ -82,7 +82,10 @@ def _indexed(repo: Path, scratch: Path) -> list[str]:
         )
     index = (scratch / "handoffs" / _INDEX).read_text(encoding=cs.ENCODING_UTF8)
     graph = [line for line in canonical(export, repo) if _is_gos(line)]
-    return [*filter(None, index.split("\n")), *graph]
+    # The first line names the file's format, which `test_handoff.py` holds: a
+    # new section for another language is no new answer about Go.
+    _, *rows = index.split("\n")
+    return [*filter(None, rows), *graph]
 
 
 def _hold_to_the_record(name: str, scratch: Path) -> None:

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.p.Alias	{"label":"Function"}
 definition	demo.p.p.factory	{"label":"Function"}
 definition	demo.p.p.helper	{"label":"Function"}

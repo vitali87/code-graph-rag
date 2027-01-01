@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.n.n.T0	{"label":"Class"}
 definition	demo.n.n.T0.Mark	{"label":"Method"}
 definition	demo.n.n.T0.Next	{"label":"Method"}

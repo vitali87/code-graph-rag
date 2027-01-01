@@ -814,20 +814,22 @@ def declaration_extension(filename: str) -> str | None:
     return None
 
 
-def _has_indexed_implementation(
+def _indexed_implementation(
     path: Path,
     candidates: Iterable[Path],
     repo_path: Path,
     exclude_paths: frozenset[str] | None,
     unignore_paths: frozenset[str] | None,
-) -> bool:
-    """Whether any candidate exists as an unlinked, non-skipped file.
+) -> Path | None:
+    """The first candidate that exists as an unlinked, non-skipped file.
 
     Checks disk + `should_skip_path` (not the parse registry) so tie-breaking
     is independent of walk order and never yields to excluded or symlinked files (#1720, #2451).
     """
-    return any(
-        candidate.is_file()
+    indexed = (
+        candidate
+        for candidate in candidates
+        if candidate.is_file()
         and not is_symlink_entry(candidate)
         and not (candidate.parent != path.parent and is_symlink_entry(candidate.parent))
         and not should_skip_path(
@@ -837,8 +839,8 @@ def _has_indexed_implementation(
             unignore_paths=unignore_paths,
             is_file=True,
         )
-        for candidate in candidates
     )
+    return next(indexed, None)
 
 
 def has_implementation_sibling(
@@ -849,13 +851,14 @@ def has_implementation_sibling(
 ) -> bool:
     """Whether a same-stem non-declaration JS/TS module exists and will be indexed (#1720)."""
     stem = module_stem(path.name)
-    return _has_indexed_implementation(
+    found = _indexed_implementation(
         path,
         (path.parent / f"{stem}{ext}" for ext in _IMPLEMENTATION_EXTS),
         repo_path,
         exclude_paths,
         unignore_paths,
     )
+    return found is not None
 
 
 def python_stub_has_implementation(
@@ -865,7 +868,20 @@ def python_stub_has_implementation(
     unignore_paths: frozenset[str] | None = None,
 ) -> bool:
     """Whether `path` is a `.pyi` stub whose `.py` or package `__init__.py` will be indexed (#2445)."""
-    return _has_indexed_implementation(
+    return (
+        python_stub_implementation(path, repo_path, exclude_paths, unignore_paths)
+        is not None
+    )
+
+
+def python_stub_implementation(
+    path: Path,
+    repo_path: Path,
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
+) -> Path | None:
+    """The file that will be indexed in place of the `.pyi` stub `path`, if any (#2445)."""
+    return _indexed_implementation(
         path,
         python_stub_implementations(path),
         repo_path,

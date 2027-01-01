@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.p.I	{"label":"Interface"}
 definition	demo.p.p.I.M	{"label":"Method"}
 definition	demo.p.p.I.N	{"label":"Method"}

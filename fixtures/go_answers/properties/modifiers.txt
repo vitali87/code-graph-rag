@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.k.k.A	{"label":"Type"}
 definition	demo.k.k.F	{"label":"Function"}
 definition	demo.k.k.Fn	{"label":"Type"}

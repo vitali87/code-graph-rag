@@ -57,19 +57,29 @@ fn grammars_are_found_by_name_only() {
     let names: Vec<&str> = GRAMMARS.iter().map(|grammar| grammar.name).collect();
     assert_eq!(
         names,
-        ["c", "cpp", "go", "javascript", "lean", "tsx", "typescript"]
+        [
+            "c",
+            "cpp",
+            "go",
+            "javascript",
+            "lean",
+            "python",
+            "tsx",
+            "typescript"
+        ]
     );
     for name in names {
         assert_eq!(grammar(name).map(|grammar| grammar.name), Some(name));
     }
-    assert!(grammar("python").is_none());
+    assert!(grammar("java").is_none());
     assert!(grammar("C").is_none());
     // Lean 4 goes by the name its grammar gives itself, and by no other.
     assert!(grammar("lean4").is_none());
     assert!(grammar("Lean").is_none());
-    // JavaScript, TypeScript and TSX go by cgr's names for them, not by
-    // their extensions.
+    // JavaScript, Python, TypeScript and TSX go by cgr's names for them, not
+    // by their extensions.
     assert!(grammar("js").is_none());
+    assert!(grammar("py").is_none());
     assert!(grammar("ts").is_none());
     assert!(grammar("").is_none());
 }
@@ -520,6 +530,28 @@ fn bounded_declines_what_it_cannot_copy() {
         );
         assert_eq!(bounded(grammar("cpp").unwrap().raw()), None);
     }
+}
+
+#[test]
+fn the_compiled_python_is_bounded() {
+    let compiled = grammar("python").expect("compiled in");
+    assert_eq!(compiled.pin, "0.25.0");
+    assert_ne!(compiled.raw(), python_raw());
+    // A slot of its own, so the package's grammar can be bounded beside it.
+    assert_ne!(compiled.raw(), python_bounded());
+    let (length, kept, canary) = serialize_from(compiled.raw(), &python_state(600));
+    assert_eq!((length, kept.len()), (1024, 1024));
+    assert!(canary, "nothing past the buffer was written");
+    // Issue #3831's file: a string open 511 levels deep.
+    let source = nested(1_200);
+    let tree = parse("python", &source);
+    assert_eq!(tree.root_node().end_byte(), source.len());
+    // SAFETY: the copy is a static language, and no second repair is needed.
+    assert_eq!(unsafe { bounded(compiled.raw()) }, None);
+    assert_eq!(
+        fingerprint(&compiled.language()),
+        fingerprint(&as_language(python_raw()))
+    );
 }
 
 #[test]

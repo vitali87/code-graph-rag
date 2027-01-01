@@ -118,7 +118,7 @@ def test_handoff_runs_agreement_recording_and_frame_checks(
     status = handoff.run([REPO], tmp_path / "cache", 2, out=out_dir)
     out = capsys.readouterr().out
     assert status == 0
-    assert out.splitlines() == ["demo (python): 4 files, 10 index lines"]
+    assert out.splitlines() == ["demo (python): 4 files, 13 index lines"]
     first, second = children
     assert SEED not in first.env
     assert second.env[SEED] == "1"
@@ -140,7 +140,7 @@ def test_handoff_runs_agreement_recording_and_frame_checks(
         p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*.txt")
     ) == ["demo/files.txt", "demo/index.txt"]
     index = (out_dir / "demo" / cs.HandoffFile.INDEX).read_bytes()
-    assert index.startswith(b"# cgr handoff index.txt 3\n")
+    assert index.startswith(b"# cgr handoff index.txt 4\n")
     assert f"\n{HELPER}\n".encode() in index
 
     # Frame module & ignore reading diff checks.

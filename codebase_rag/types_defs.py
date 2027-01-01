@@ -10,6 +10,7 @@ from collections.abc import (
     KeysView,
     Mapping,
     Sequence,
+    Set,
 )
 from contextlib import AbstractContextManager
 from enum import StrEnum
@@ -31,6 +32,7 @@ from .constants import (
     AuditCheck,
     EdgeResolution,
     FileTier,
+    ImportScope,
     IndexEngine,
     NodeLabel,
     RelationshipType,
@@ -47,6 +49,7 @@ if TYPE_CHECKING:
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
     from .parsers.js_ts.reexports import JsExport
+    from .parsers.python_runtime_exports import PythonRuntimeExports
 
 type LanguageLoader = Callable[[], Language] | None
 
@@ -1755,11 +1758,43 @@ class JsTsModuleTables(NamedTuple):
     overloads: dict[str, frozenset[int]]
 
 
+class PyModuleTables(NamedTuple):
+    """What the import parse and pass 2 keep of one Python module: the names
+    its `__all__` lists (none when it has none, or one that is computed), the
+    names it imports in the order it binds them last, every target of a name
+    two imports bind, why an import does not run when the module is loaded,
+    the names imported under an `if` or `try`, what its namespace holds once
+    it has run, and the start bytes of its folded `@overload` stubs."""
+
+    exported: frozenset[str] | None
+    binding_order: Sequence[str]
+    rebinds: Mapping[str, Set[str]]
+    import_scopes: Mapping[str, ImportScope]
+    conditional: Set[str]
+    runtime: PythonRuntimeExports | None
+    overloads: frozenset[int]
+
+
+class PyProjectIndex(NamedTuple):
+    """Python's own tables, as the import and definition processors and the
+    registry keep them once the deferred definitions are resolved
+    (docs/reports/PHASE4_PYTHON.md, section 7): each module's, each class
+    body's method aliases by qualified name, the members of a class that are
+    no methods, the source roots by the first part of the names they answer
+    for, and the implementation each skipped stub yields to."""
+
+    modules: Mapping[str, PyModuleTables]
+    member_aliases: Iterable[tuple[str, Sequence[str]]]
+    non_method_members: Iterable[tuple[str, Set[str]]]
+    source_roots: Mapping[str, Sequence[tuple[str, str]]]
+    stubs: Iterable[tuple[Path, Path]]
+
+
 class ProjectIndex(NamedTuple):
     """What the project index hand-off reads once the deferred definitions are
     resolved: the module paths, the definition registry and its simple names,
     the import maps and each class's parents, as the indexer keeps them, and
-    Go's and JS/TS's own tables."""
+    Go's, JS/TS's and Python's own tables."""
 
     modules: Mapping[str, Path]
     definitions: Iterable[tuple[str, NodeType]]
@@ -1768,6 +1803,7 @@ class ProjectIndex(NamedTuple):
     parents: Mapping[str, Sequence[str]]
     go: GoProjectIndex
     js: JsProjectIndex
+    py: PyProjectIndex
 
 
 class LanguageImport(NamedTuple):
