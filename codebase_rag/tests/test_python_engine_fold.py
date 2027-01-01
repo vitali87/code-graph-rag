@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import random
+import shutil
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
@@ -134,8 +135,11 @@ def _run(repo: Path, state: Path, files: Mapping[str, str | bytes]) -> _Run:
         path.parent.mkdir(parents=True, exist_ok=True)
         text = data if isinstance(data, bytes) else data.encode(cs.ENCODING_UTF8)
         path.write_bytes(text)
+    return _indexed(repo, state, _StatefulIngestor(), force=True)
+
+
+def _indexed(repo: Path, state: Path, store: _StatefulIngestor, *, force: bool) -> _Run:
     parsers, queries = load_parsers()
-    store = _StatefulIngestor()
     updater = GraphUpdater(
         ingestor=store,
         repo_path=repo,
@@ -146,7 +150,7 @@ def _run(repo: Path, state: Path, files: Mapping[str, str | bytes]) -> _Run:
         state_dir=state,
         index_engine=index_engine.parse_index_engine(f"{PYTHON}=rust"),
     )
-    updater.run(force=True)
+    updater.run(force=force)
     return _Run(updater, store)
 
 
@@ -388,6 +392,26 @@ class TestTheRunsThatFold:
 
         index = _assert_same(run)
         assert [held.name for held in index.definitions] == ["g"]
+
+    def test_a_sync_folds_the_files_it_leaves_alone_too(
+        self, crowded: _Run, tmp_path: Path
+    ) -> None:
+        """The run's registry holds what the store kept of them by then."""
+        repo = tmp_path / "repo"
+        shutil.copytree(crowded.updater.repo_path, repo)
+        run = _run(repo, tmp_path / "state", {})
+        rng = random.Random(_SEED + 1)
+        for path in rng.sample(sorted(repo.rglob("*.py")), 25):
+            if rng.random() < 0.3:
+                path.unlink()
+            else:
+                path.write_text(_crowded_python(rng))
+        (repo / "added.py").write_text(_crowded_python(rng))
+
+        synced = _indexed(repo, tmp_path / "state", run.store, force=False)
+
+        index = _assert_same(synced)
+        assert len(index.files) > 2 * len(synced.updater._reparsed_file_keys)
 
     def test_a_re_ingest_leaves_no_fold(self, tmp_path: Path) -> None:
         run = _run(tmp_path / "repo", tmp_path / "state", {"a.py": "def f(): pass\n"})

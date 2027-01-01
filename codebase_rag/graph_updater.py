@@ -4192,14 +4192,22 @@ class GraphUpdater:
                     )
         return claims
 
+    def _python_on_the_engine(self) -> bool:
+        """Whether the run's walk is one the engine folds Python's files of:
+        under a preview that puts Python on Rust, but on a single file's."""
+        return (
+            cs.SupportedLanguage.PYTHON in self.rust_languages
+            and self._single_file is None
+        )
+
     def _fold_python_on_the_engine(self) -> None:
         """Under a preview that puts Python on Rust, have the engine read
         every Python file of the run's walk but a notebook, name its module
         from the walk's claims and register its definitions as pass 2 does,
         around the names the run's registry holds that are not its
         (`python_engine_index`); nothing is written from it yet
-        (python_engine.py). On any other run, on a single file's, whose walk
-        holds its target alone, and on a re-ingest, nothing."""
+        (python_engine.py). Nothing on a run that is not one of those
+        (`_python_on_the_engine`), nor on a re-ingest."""
         files = self._python_engine_walk
         if files is None:
             return
@@ -4226,6 +4234,7 @@ class GraphUpdater:
                 definitions.module_qn_to_file_path,
                 definitions.function_locations,
                 definitions.class_owner_module,
+                definitions.rehydrated_definition_paths,
             ),
         )
 
@@ -13005,11 +13014,9 @@ class GraphUpdater:
         # of the Go and JS/TS files it registered on its way out, from these.
         self._go_engine_files = go_walk
         self._js_ts_engine_walk = js_ts_walk
-        if (
-            cs.SupportedLanguage.PYTHON in self.rust_languages
-            and self._single_file is None
-        ):
-            self._python_engine_walk = eligible_files
+        self._python_engine_walk = (
+            eligible_files if self._python_on_the_engine() else None
+        )
         changed_count = 0
         processed_since_flush = 0
         with (

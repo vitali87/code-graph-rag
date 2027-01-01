@@ -186,23 +186,28 @@ def held_names(
     modules: Mapping[str, Path],
     locations: Mapping[FunctionSpanKey, FunctionLocation],
     class_owners: Mapping[str, str],
+    read_back: Mapping[str, str],
 ) -> list[HeldName]:
     """The names under a module's of the Python files `read` that none of them
     defines, which the fold must name theirs around as pass 2 does: another
     language's, as a run registers every language in one registry, and a
     notebook's, which pass 2 alone reads yet. `modules` are the run's, each
     with its file; `locations` says which module each function and method is
-    in, and `class_owners` each class."""
+    in, and `class_owners` each class; `read_back` says by its file's path
+    what a sync took from the graph instead, as it parses some files only."""
     read_by_pass_2 = {
         module_qn for module_qn, path in modules.items() if is_notebook_path(path)
     }
-    notebooks = {
-        location.qualified_name
+    declared = {
+        location.qualified_name: module_qn
         for (module_qn, _line, _column), location in locations.items()
-        if module_qn in read_by_pass_2
     }
+    declared.update(class_owners)
+    notebooks = {qn for qn, owner in declared.items() if owner in read_by_pass_2}
     notebooks.update(
-        qn for qn, owner in class_owners.items() if owner in read_by_pass_2
+        qn
+        for qn, path in read_back.items()
+        if qn not in declared and path.endswith(cs.EXT_IPYNB)
     )
     under = {
         qn
