@@ -20,8 +20,8 @@ fn read(test: &str, source: &str) -> ImportTables {
         layout: &layout,
         files: &files,
     };
-    let statements = imports(parse(source).root_node(), source.as_bytes());
-    bind(&statements, "demo.main", &project)
+    let (statements, _) = imports(parse(source).root_node(), source.as_bytes());
+    bind(&statements, "demo.main", &project).0
 }
 
 fn mapping(tables: &ImportTables) -> Vec<(&str, &str)> {
