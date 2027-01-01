@@ -1286,6 +1286,10 @@ class CaptureChangedError(ReingestAborted):
     """
 
 
+# The files whose module is their folder's (`base_module_qn`).
+_FOLDER_NAMED_FILES = (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS)
+
+
 def _stem_key(file_key: str) -> str:
     """The relative path without its module extension: what same-stem siblings share."""
     path = Path(file_key)
@@ -1295,20 +1299,27 @@ def _stem_key(file_key: str) -> str:
 
 
 def _flux_stems_of(file_key: str) -> set[str]:
-    """The stems a file added or deleted puts in flux.
+    """The stems a file added or deleted puts in flux, which are those a file
+    left alone is a survivor on (`_on_flux_stem`).
 
-    Its own, and for a Python package initializer the stem of the module it
+    Its own, and for a file named after its folder the stem of the module it
     defines: `x/__init__.py` names `proj.x` as `x.py` and `x.pyi` do, so adding
-    or deleting it hands that module between them although the stems differ.
-    Without this, an added package left the stub holding `proj.x` and itself
-    suffixed to a twin, and a deleted one left `proj.x` with no Module, the
-    stub never re-parsed to take it back (issue #2445).
+    or deleting either hands that module between them although the stems
+    differ. Without this, an added package left the stub holding `proj.x` and
+    itself suffixed to a twin, and a deleted one left `proj.x` with no Module,
+    the stub never re-parsed to take it back (issue #2445).
     """
     stems = {_stem_key(file_key)}
     path = Path(file_key)
-    if path.name in cs.PY_PACKAGE_INIT_FILES and path.parent != Path("."):
+    if path.name in _FOLDER_NAMED_FILES and path.parent != Path("."):
         stems.add(path.parent.as_posix())
     return stems
+
+
+def _on_flux_stem(file_key: str, flux_stems: frozenset[str] | set[str]) -> bool:
+    """Whether a stem in flux can move the module name of the file at
+    `file_key`."""
+    return not flux_stems.isdisjoint(_flux_stems_of(file_key))
 
 
 # Longest first, so `index.d.ts` loses `.d.ts` whole rather than being cut back
@@ -8452,7 +8463,7 @@ class GraphUpdater:
             # claim, so without this the graph's was the only copy, and an
             # added sibling took the bare qn from under the unread survivor's
             # subtree (issue #2232).
-            if _stem_key(path) in flux_stems:
+            if _on_flux_stem(path, flux_stems):
                 self._seed_flux_survivor(qn, path)
                 continue
             module_map.setdefault(qn, on_disk[qn])
@@ -8560,7 +8571,7 @@ class GraphUpdater:
                 key = cached_relative_path(path, self.repo_path).as_posix()
             except ValueError:
                 continue
-            if _stem_key(key) in flux_stems and _opens_for_reading(path):
+            if _on_flux_stem(key, flux_stems) and _opens_for_reading(path):
                 on_stem[path] = key
         # Recorded first: `remove_file_from_state` drops the claim itself.
         for qn, path in module_map.items():
@@ -13566,7 +13577,7 @@ class GraphUpdater:
             key
             for key in eligible_by_key
             if (flipped_dirs and Path(key).parent.as_posix() in flipped_dirs)
-            or (flux_stems and _stem_key(key) in flux_stems)
+            or (flux_stems and _on_flux_stem(key, flux_stems))
         }
         return siblings
 
@@ -16632,17 +16643,17 @@ class GraphUpdater:
         gone: dict[str, Path],
         survivors: dict[str, Path],
     ) -> None:
-        """Add the on-disk files on `stem` that this call does not name."""
-        parent = (self.repo_path / stem).parent
-        if not parent.is_dir():
-            return
-        for candidate in sorted(parent.iterdir()):
+        """Add the on-disk files on `stem` that this call does not name: those
+        beside it, and those of its own folder that are named after it."""
+        folder = self.repo_path / stem
+        beside = sorted(folder.parent.iterdir()) if folder.parent.is_dir() else []
+        for candidate in (*beside, *(folder / name for name in _FOLDER_NAMED_FILES)):
             # A link is no survivor: the walk leaves links out (#2451), and
             # `is_file` follows one.
             if not candidate.is_file() or path_utils.is_symlink_entry(candidate):
                 continue
             key = cached_relative_path(candidate, self.repo_path).as_posix()
-            if _stem_key(key) != stem or key in present or key in gone:
+            if stem not in _flux_stems_of(key) or key in present or key in gone:
                 continue
             if self._reingest_ignored(candidate):
                 continue
@@ -17378,7 +17389,7 @@ class GraphUpdater:
             key: data
             for key, path in sorted(present.items())
             if key in hashes
-            and not _flux_stems_of(key) & flux_stems
+            and not _on_flux_stem(key, flux_stems)
             and Path(key).parent.as_posix() not in flipped_dirs
             and (data := _read_source(path)) is not None
         }
