@@ -23,7 +23,7 @@ dropping a branch and making an earlier binding look exact.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -140,6 +140,53 @@ class _FlowCollectors:
     continues: list[RuntimePath] | None = None
 
 
+# The number of an alias read below a wildcard (`_DeferredNumbers`), or a name's
+# own target.
+type _NumberedValue = str | int
+type _ReachedPath = tuple[tuple[str, _NumberedValue], ...]
+
+
+class _DeferredNumbers:
+    """Aliases read below a wildcard, numbered by what they are, so equal ones
+    have one number. Each holds the aliases before it, so hashing one whole
+    would go as deep as their chain is long, past what the stack takes."""
+
+    def __init__(self) -> None:
+        self._by_content: dict[tuple[_ReachedPath, str, str | None], int] = {}
+        # By identity, the binding held with its number: freed, its id could
+        # be another's.
+        self._by_id: dict[int, tuple[DeferredRuntimeBinding, int]] = {}
+
+    def of_path(self, path: RuntimePath) -> _ReachedPath:
+        return self._numbered(path.items())
+
+    def _numbered(
+        self, items: Iterable[tuple[str, RuntimeBindingValue]]
+    ) -> _ReachedPath:
+        return tuple(
+            (name, value if isinstance(value, str) else self._number(value))
+            for name, value in items
+        )
+
+    def _number(self, binding: DeferredRuntimeBinding) -> int:
+        waiting = [] if id(binding) in self._by_id else [binding]
+        while waiting:
+            current = waiting[-1]
+            before = [
+                value
+                for _name, value in current.snapshot
+                if not isinstance(value, str) and id(value) not in self._by_id
+            ]
+            if before:
+                waiting.extend(before)
+                continue
+            waiting.pop()
+            content = (self._numbered(current.snapshot), current.name, current.attr)
+            number = self._by_content.setdefault(content, len(self._by_content))
+            self._by_id[id(current)] = current, number
+        return self._by_id[id(binding)][1]
+
+
 class _LoopReached(NamedTuple):
     """A loop inside another and all that decides how paths leave it. The body
     of one `with` may run both with and without a collector for aborts."""
@@ -147,7 +194,7 @@ class _LoopReached(NamedTuple):
     node_id: int
     finally_split_depth: int
     collects_aborts: bool
-    paths: tuple[tuple[tuple[str, RuntimeBindingValue], ...], ...]
+    paths: tuple[_ReachedPath, ...]
 
 
 class _LoopLeft(NamedTuple):
@@ -162,6 +209,7 @@ class _EvalCtx:
     is_negated_type_checking: Callable[[Node | None], bool]
     finally_split_depth: int = 0
     followed_loops: dict[_LoopReached, _LoopLeft] = field(default_factory=dict)
+    deferred: _DeferredNumbers = field(default_factory=_DeferredNumbers)
 
 
 def eval_python_runtime_exports(
@@ -939,7 +987,7 @@ def _eval_loop_statement(
         stmt.id,
         ctx.finally_split_depth,
         flow.aborts is not None,
-        tuple(tuple(path.items()) for path in paths),
+        tuple(ctx.deferred.of_path(path) for path in paths),
     )
     left = ctx.followed_loops.get(reached)
     if left is None:

@@ -28,6 +28,8 @@ _SEED = 4446
 _GENERATED = 1_500
 _FEW = 8
 _DEEP = 60
+# Past what Python's stack takes, as each alias holds the one before it.
+_CHAINED = 2_000
 
 type _Written = list[tuple[tuple[str, RuntimeBindingValue], ...]] | None
 
@@ -158,3 +160,31 @@ while x:
     assert [dict(path)["f"] == "" for path in held[0]] == [False, True, False]
     _follow_every_round(monkeypatch)
     assert held == _held(tmp_path, [source])
+
+
+def test_a_long_chain_of_aliases_below_a_wildcard_reaches_a_loop_in_a_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chain = "from m import *\nf = f\n" * _CHAINED
+    sources = [
+        f"{chain}for a in b:\n    for c in d:\n        {body}\nf = 1\n"
+        for body in ("pass", "g = f")
+    ]
+    held = _held(tmp_path, sources)
+    assert None not in held
+    _follow_every_round(monkeypatch)
+    assert held == _held(tmp_path, sources)
+
+
+def test_equal_aliases_below_a_wildcard_have_one_number() -> None:
+    def chained(target: str) -> exports.DeferredRuntimeBinding:
+        first = exports.DeferredRuntimeBinding((("*m", target),), "f")
+        return exports.DeferredRuntimeBinding((("*m", "m"), ("f", first)), "f", "x")
+
+    numbers = exports._DeferredNumbers()
+    numbered = [
+        numbers.of_path({"f": chained(target), "g": target}) for target in "mmn"
+    ]
+
+    assert numbered[0] == numbered[1]
+    assert numbered[0] != numbered[2]
