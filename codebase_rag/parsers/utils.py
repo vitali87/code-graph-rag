@@ -336,8 +336,10 @@ class _ImportMapWalk:
         paths: Sequence[Mapping[str, RuntimeBindingValue]],
         name: str,
         python_stars: PythonStarRules,
-    ) -> tuple[set[str], bool, bool, bool]:
-        steps: set[str] = set()
+    ) -> tuple[dict[str, None], bool, bool, bool]:
+        # In the paths' order: where a cycle cuts one step's walk, which step
+        # is followed first decides what is settled.
+        steps: dict[str, None] = {}
         cut = False
         saw_shadow = False
         saw_missing = False
@@ -355,14 +357,14 @@ class _ImportMapWalk:
                     saw_shadow = True
                     break
                 continue
-            steps.add(step)
+            steps[step] = None
             if saw_missing:
                 saw_shadow = True
                 break
         return steps, cut, saw_shadow, saw_missing
 
     def _resolve_diverging_steps(
-        self, module_qn: str, name: str, steps: set[str], cut: bool
+        self, module_qn: str, name: str, steps: Collection[str], cut: bool
     ) -> tuple[str | None, bool]:
         resolved: set[str] = set()
         for step in steps:

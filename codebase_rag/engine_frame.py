@@ -485,12 +485,14 @@ type RawPythonFile = tuple[
 ]
 # A run's Python files as the engine folds them: each module and its file, the
 # files, each definition `(qualified name, natural name, label, name, line,
-# column)` in the order registered, and the files it could not read.
+# column)` in the order registered, the files it could not read, and what says
+# where a name leads.
 type RawPythonIndex = tuple[
     list[tuple[str, str]],
     list[RawPythonFile],
     list[tuple[str, str, str, str, int, int]],
     list[str],
+    PythonLinkedHandle,
 ]
 # Where a repository keeps its Python packages (`PythonLayout`): whether the
 # root is one, whether it holds a folder of the project's name, and the source
@@ -724,6 +726,16 @@ class JsTsLinkedHandle(Protocol):
     def missing_modules(self) -> set[str]: ...
 
     def js_ts_tables(self) -> RawJsTsTables: ...
+
+
+class PythonLinkedHandle(Protocol):
+    """What the fold of a run's Python files leaves for the passes after it:
+    the registry, and what each module binds."""
+
+    # Where each name leads through the modules that re-export it
+    # (`follow_reexports`): by `python_runtime_star_rules` when `runtime` is
+    # set, else by `python_star_rules`.
+    def follow(self, names: list[str], runtime: bool) -> list[str]: ...
 
 
 class JsTsReadHandle(Protocol):

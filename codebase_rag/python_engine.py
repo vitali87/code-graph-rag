@@ -11,10 +11,12 @@ what the module's names hold once it has run
 (`parsers/python_runtime_exports.py`). The fold then names the modules from
 the run's walk and registers every file's definitions in one registry, as
 pass 2's does, around the names other languages and notebooks hold
-(`held_names`). So far nothing is written from it: a run whose selection puts
-Python on Rust, which only a preview can (`index_engine.PREVIEW`), folds its
-Python files on the engine at stage 6 and keeps the index
-(`GraphUpdater.python_engine_index`). Pass 2 still registers and writes every
+(`held_names`), points each import at a module Python can load, as stage 6
+does first, and answers where a name leads through the modules that re-export
+it (`PythonIndexParts.linked`, `follow_reexports`). So far nothing is written
+from it: a run whose selection puts Python on Rust, which only a preview can
+(`index_engine.PREVIEW`), folds its Python files on the engine at stage 6 and
+keeps the index (`GraphUpdater.python_engine_index`). Pass 2 still registers and writes every
 Python definition, a notebook's too, which the engine does not read yet.
 Where the project keeps its packages comes from the run (`PythonProject`).
 """
@@ -231,13 +233,15 @@ def python_index(
     file the run parses in walk order, that is Python's and no notebook read as
     `python_read` reads it, under the module name the claims give it, and the
     definitions of them all registered as pass 2 registers them, around the
-    names `held` (`held_names`). Raises `RuntimeError` when the extension holds
+    names `held` (`held_names`). What they import is pointed at the modules
+    Python loads, and `PythonIndexParts.linked` says where a name leads from
+    there. Raises `RuntimeError` when the extension holds
     no fold of Python, and `ValueError` where Python raises on a pattern."""
     made = engine_frame.engine()
     naming = engine_frame.naming_rules()
     if made is None or naming is None or not hasattr(made, cs.EG_RUST_PYTHON_INDEX):
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
-    modules, files, definitions, unreadable = made.python_index(
+    modules, files, definitions, unreadable, linked = made.python_index(
         repo_path,
         project.name,
         naming,
@@ -258,4 +262,5 @@ def python_index(
             for qn, natural, label, name, line, column in definitions
         ],
         unreadable=tuple(unreadable),
+        linked=linked,
     )

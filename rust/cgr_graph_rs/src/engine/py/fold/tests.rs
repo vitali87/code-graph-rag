@@ -42,9 +42,9 @@ fn no_rules() -> IgnoreRules {
 
 /// A file of a project: its path, its language and its text, or none for a
 /// file that is not there.
-type File<'f> = (&'f str, &'f str, Option<&'f str>);
+pub type File<'f> = (&'f str, &'f str, Option<&'f str>);
 
-fn python<'f>(path: &'f str, text: &'f str) -> File<'f> {
+pub fn python<'f>(path: &'f str, text: &'f str) -> File<'f> {
     (path, PYTHON_LANGUAGE, Some(text))
 }
 
@@ -89,7 +89,7 @@ fn folded_by(name: &str, files: &[File<'_>], held: Vec<Held>, engine: &Engine) -
         .unwrap()
 }
 
-fn folded(name: &str, files: &[File<'_>], held: Vec<Held>) -> PythonIndex {
+pub fn folded(name: &str, files: &[File<'_>], held: Vec<Held>) -> PythonIndex {
     folded_by(name, files, held, &Engine::new(1).unwrap())
 }
 

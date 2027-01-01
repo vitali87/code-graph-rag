@@ -1597,6 +1597,23 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      `test_python_engine_fold.py` finds no difference from the run's own
      registry on repositories crowded with such names.
 
+     The sixth (#4451) is where an imported name leads. Once every file is
+     named, each import is pointed at a module Python can load, as stage 6 does
+     first (`engine::own_language`, one rule for JS/TS and Python), and a name
+     is followed through the modules that re-export it, star imports and
+     `__all__` included (`py::reexports`), by either of the two rules Python's
+     passes ask by: what the imports bind, or what the names hold once the
+     module has run. `PythonIndexParts.linked` answers it, and the bases, the
+     types and the calls will read it in the engine.
+     `test_python_engine_reexports.py` finds no difference from
+     `follow_reexports` on 120 generated packages that star-import one another,
+     and none was found on the 240,000 names of django, pandas, Superset, the
+     standard library and this repository. Python's walk goes through a name
+     again for each way that reaches it where star imports run in a circle,
+     which doubles with every module of the circle, and stops at the recursion
+     limit: the engine gives up after 200,000 names or 330 star imports in one
+     another, and the name stays as it is written.
+
      Still Python's: where the source roots are, bases, `overrides_external`,
      the notebook reader, `index.txt`, and
      `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step 4b
