@@ -1,0 +1,38 @@
+# cgr handoff index.txt 3
+definition	demo.src.App.App	{"label":"Function"}
+definition	demo.src.components.PriceTag.PriceTag	{"label":"Function"}
+definition	demo.src.lib.format.formatPrice	{"label":"Function"}
+imports	demo.src.App	{"PriceTag":"demo.src.components.PriceTag.PriceTag","useState":"react.useState"}
+imports	demo.src.components.PriceTag	{"formatPrice":"demo.src.lib.format.formatPrice"}
+js_export	demo.src.App	{"binding":"demo.src.App.App","kind":"local","name":"App"}
+js_export	demo.src.components.PriceTag	{"binding":"demo.src.components.PriceTag.PriceTag","kind":"local","name":"PriceTag"}
+js_export	demo.src.lib.format	{"binding":"demo.src.lib.format.formatPrice","kind":"local","name":"formatPrice"}
+js_tsconfig	tsconfig.json	{"base_url":"./src/","custom_conditions":[],"order":0,"paths":[]}
+module	demo.src.App	{"language":"tsx","path":"src/App.tsx"}
+module	demo.src.components.PriceTag	{"language":"tsx","path":"src/components/PriceTag.tsx"}
+module	demo.src.lib.format	{"language":"typescript","path":"src/lib/format.ts"}
+simple_name	App	["demo.src.App.App"]
+simple_name	PriceTag	["demo.src.components.PriceTag.PriceTag"]
+simple_name	formatPrice	["demo.src.lib.format.formatPrice"]
+E	CALLS	Function	"demo.src.App.App"	Function	"demo.src.components.PriceTag.PriceTag"	{"arg_count":1,"col":44,"end_col":62,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.src.components.PriceTag.PriceTag"	Function	"demo.src.lib.format.formatPrice"	{"arg_count":1,"col":52,"end_col":68,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.App"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/components"	Module	"demo.src.components.PriceTag"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib"	Module	"demo.src.lib.format"	{}
+E	DEFINES	Module	"demo.src.App"	Function	"demo.src.App.App"	{}
+E	DEFINES	Module	"demo.src.components.PriceTag"	Function	"demo.src.components.PriceTag.PriceTag"	{}
+E	DEFINES	Module	"demo.src.lib.format"	Function	"demo.src.lib.format.formatPrice"	{}
+E	HAS_PARAMETER	Function	"demo.src.components.PriceTag.PriceTag"	Parameter	"demo.src.components.PriceTag.PriceTag.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.lib.format.formatPrice"	Parameter	"demo.src.lib.format.formatPrice.0"	{"index":0}
+E	IMPORTS	Module	"demo.src.App"	ExternalModule	"react"	{"alias":"useState","col":0,"end_col":33,"end_line":2,"imported_name":"useState","line":2}
+E	IMPORTS	Module	"demo.src.App"	Module	"demo.src.components.PriceTag"	{"alias":"PriceTag","col":0,"end_col":47,"end_line":1,"imported_name":"PriceTag","line":1}
+E	IMPORTS	Module	"demo.src.components.PriceTag"	Module	"demo.src.lib.format"	{"alias":"formatPrice","col":0,"end_col":41,"end_line":1,"imported_name":"formatPrice","line":1}
+N	ExternalModule	"react"	{"name":"react","path":"react"}
+N	Function	"demo.src.App.App"	{"absolute_path":"<root>/src/App.tsx","anchor_hash":"ah1:48fae41895d1e0b635681f73de51989bb26c89ad47bbf2c8db8fa31862987782","ast_branch_fingerprints":["abcc232249ca855f","de751a105495775e"],"ast_fingerprint":"734e38b6c8c8d55b","ast_fingerprint_nodes":15,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"App","name_start_col":16,"name_start_line":3,"param_types":[],"path":"src/App.tsx","positional_params":[],"start_col":7,"start_line":3}
+N	Function	"demo.src.components.PriceTag.PriceTag"	{"absolute_path":"<root>/src/components/PriceTag.tsx","anchor_hash":"ah1:6a9ca119940bbdb69a44623451e7643b23b48b553aee9ea7f5543e77bd9d2bcf","ast_branch_fingerprints":["9b3357f66a274baf"],"ast_fingerprint":"e9366eca2ebb9f90","ast_fingerprint_nodes":9,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"PriceTag","name_start_col":16,"name_start_line":2,"param_types":["{ n: number }"],"path":"src/components/PriceTag.tsx","positional_params":["p"],"start_col":7,"start_line":2}
+N	Function	"demo.src.lib.format.formatPrice"	{"absolute_path":"<root>/src/lib/format.ts","anchor_hash":"ah1:991ccede4226c7ef2f1b266ee8a4f7bb0a32b6f111c2c2e077e3a6225e6f22a6","ast_branch_fingerprints":["6cd71fb4f102cbca"],"ast_fingerprint":"42b2903826672317","ast_fingerprint_nodes":12,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"formatPrice","name_start_col":16,"name_start_line":1,"param_types":["number"],"path":"src/lib/format.ts","positional_params":["n"],"start_col":7,"start_line":1}
+N	Module	"demo.src.App"	{"absolute_path":"<root>/src/App.tsx","flow_covered":true,"interface_fingerprint":"de0dd3ddec3f3d90776093f795434210017fe4db683c9298bdecc047ee15ba6b","name":"App.tsx","path":"src/App.tsx","unresolved_references":[],"unresolved_specifiers":["react"]}
+N	Module	"demo.src.components.PriceTag"	{"absolute_path":"<root>/src/components/PriceTag.tsx","flow_covered":true,"interface_fingerprint":"71102a8357492f6a8cb9bbc95252f4d0fdd2b288e48caf37d986be1b6fb2a77f","name":"PriceTag.tsx","path":"src/components/PriceTag.tsx","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.format"	{"absolute_path":"<root>/src/lib/format.ts","flow_covered":true,"interface_fingerprint":"609423a5e2f82ee393019983fd12cd37ac45db29d6f8625cb1811120f24a9e5a","name":"format.ts","path":"src/lib/format.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.src.components.PriceTag.PriceTag.0"	{"absolute_path":"<root>/src/components/PriceTag.tsx","has_default":false,"index":0,"is_variadic":false,"name":"p","path":"src/components/PriceTag.tsx","start_col":25,"start_line":2,"type_name":"{ n: number }"}
+N	Parameter	"demo.src.lib.format.formatPrice.0"	{"absolute_path":"<root>/src/lib/format.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/lib/format.ts","start_col":28,"start_line":1,"type_name":"number"}

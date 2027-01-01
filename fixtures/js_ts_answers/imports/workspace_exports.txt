@@ -1,0 +1,50 @@
+# cgr handoff index.txt 3
+definition	demo.apps.web.main.listUsers	{"label":"Function"}
+definition	demo.apps.web.root.listUsers	{"label":"Function"}
+definition	demo.packages.sdk.src.admin.AdminClient	{"label":"Class"}
+definition	demo.packages.sdk.src.admin.AdminClient.getUsers	{"label":"Method"}
+imports	demo.apps.web.legacy	{"AdminClient":"demo.packages.sdk.src.admin.AdminClient"}
+imports	demo.apps.web.main	{"AdminClient":"demo.packages.sdk.src.admin.AdminClient"}
+imports	demo.apps.web.root	{"AdminClient":"demo.packages.sdk.src.index.AdminClient"}
+imports	demo.packages.sdk.src.index	{"*demo.packages.sdk.src.admin":"demo.packages.sdk.src.admin"}
+js_export	demo.apps.web.main	{"binding":"demo.apps.web.main.listUsers","kind":"local","name":"listUsers"}
+js_export	demo.apps.web.root	{"binding":"demo.apps.web.root.listUsers","kind":"local","name":"listUsers"}
+js_export	demo.packages.sdk.src.admin	{"binding":"demo.packages.sdk.src.admin.AdminClient","kind":"local","name":"AdminClient"}
+js_package	@acme/sdk	{"path":"packages/sdk"}
+js_star_export	demo.packages.sdk.src.index	["demo.packages.sdk.src.admin"]
+module	demo.apps.web.legacy	{"language":"javascript","path":"apps/web/legacy.js"}
+module	demo.apps.web.main	{"language":"typescript","path":"apps/web/main.ts"}
+module	demo.apps.web.root	{"language":"typescript","path":"apps/web/root.ts"}
+module	demo.packages.sdk.src.admin	{"language":"typescript","path":"packages/sdk/src/admin.ts"}
+module	demo.packages.sdk.src.index	{"language":"typescript","path":"packages/sdk/src/index.ts"}
+simple_name	AdminClient	["demo.packages.sdk.src.admin.AdminClient"]
+simple_name	getUsers	["demo.packages.sdk.src.admin.AdminClient.getUsers"]
+simple_name	listUsers	["demo.apps.web.main.listUsers","demo.apps.web.root.listUsers"]
+E	CALLS	Function	"demo.apps.web.main.listUsers"	Method	"demo.packages.sdk.src.admin.AdminClient.getUsers"	{"arg_count":0,"col":13,"end_col":23,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.apps.web.root.listUsers"	Method	"demo.packages.sdk.src.admin.AdminClient.getUsers"	{"arg_count":0,"col":13,"end_col":23,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/apps/web"	Module	"demo.apps.web.legacy"	{}
+E	CONTAINS_MODULE	Folder	"<root>/apps/web"	Module	"demo.apps.web.main"	{}
+E	CONTAINS_MODULE	Folder	"<root>/apps/web"	Module	"demo.apps.web.root"	{}
+E	CONTAINS_MODULE	Folder	"<root>/packages/sdk/src"	Module	"demo.packages.sdk.src.admin"	{}
+E	CONTAINS_MODULE	Folder	"<root>/packages/sdk/src"	Module	"demo.packages.sdk.src.index"	{}
+E	DEFINES	Module	"demo.apps.web.main"	Function	"demo.apps.web.main.listUsers"	{}
+E	DEFINES	Module	"demo.apps.web.root"	Function	"demo.apps.web.root.listUsers"	{}
+E	DEFINES	Module	"demo.packages.sdk.src.admin"	Class	"demo.packages.sdk.src.admin.AdminClient"	{}
+E	DEFINES_CONSTANT	Module	"demo.apps.web.legacy"	Constant	"demo.apps.web.legacy.AdminClient"	{}
+E	DEFINES_METHOD	Class	"demo.packages.sdk.src.admin.AdminClient"	Method	"demo.packages.sdk.src.admin.AdminClient.getUsers"	{}
+E	IMPORTS	Module	"demo.apps.web.legacy"	Module	"demo.packages.sdk.src.admin"	{"alias":"AdminClient","col":0,"end_col":51,"end_line":1,"imported_name":"AdminClient","line":1}
+E	IMPORTS	Module	"demo.apps.web.main"	Module	"demo.packages.sdk.src.admin"	{"alias":"AdminClient","col":0,"end_col":46,"end_line":1,"imported_name":"AdminClient","line":1}
+E	IMPORTS	Module	"demo.apps.web.root"	Module	"demo.packages.sdk.src.index"	{"alias":"AdminClient","col":0,"end_col":40,"end_line":1,"imported_name":"AdminClient","line":1}
+E	IMPORTS	Module	"demo.packages.sdk.src.index"	Module	"demo.packages.sdk.src.admin"	{"col":0,"end_col":24,"end_line":1,"imported_name":"*","line":1}
+E	INSTANTIATES	Function	"demo.apps.web.main.listUsers"	Class	"demo.packages.sdk.src.admin.AdminClient"	{"arg_count":0,"col":14,"end_col":31,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.apps.web.root.listUsers"	Class	"demo.packages.sdk.src.admin.AdminClient"	{"arg_count":0,"col":14,"end_col":31,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+N	Class	"demo.packages.sdk.src.admin.AdminClient"	{"absolute_path":"<root>/packages/sdk/src/admin.ts","anchor_hash":"ah1:459a91f8c9b98d617691018027073705c5a68d2f78dd9d6e990f29652639a503","decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"AdminClient","path":"packages/sdk/src/admin.ts","start_col":7,"start_line":1}
+N	Constant	"demo.apps.web.legacy.AdminClient"	{"absolute_path":"<root>/apps/web/legacy.js","name":"AdminClient","path":"apps/web/legacy.js","start_col":8,"start_line":1}
+N	Function	"demo.apps.web.main.listUsers"	{"absolute_path":"<root>/apps/web/main.ts","anchor_hash":"ah1:92415dcfb0d281a5510c4c58322ca1889620ccf40a20562e398517bc8360eef8","ast_branch_fingerprints":["5849e05978574e08","8b268d92d681086c"],"ast_fingerprint":"d17e1257f0370a63","ast_fingerprint_nodes":17,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"listUsers","name_start_col":16,"name_start_line":3,"param_types":[],"path":"apps/web/main.ts","positional_params":[],"start_col":7,"start_line":3}
+N	Function	"demo.apps.web.root.listUsers"	{"absolute_path":"<root>/apps/web/root.ts","anchor_hash":"ah1:92415dcfb0d281a5510c4c58322ca1889620ccf40a20562e398517bc8360eef8","ast_branch_fingerprints":["5849e05978574e08","8b268d92d681086c"],"ast_fingerprint":"d17e1257f0370a63","ast_fingerprint_nodes":17,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"listUsers","name_start_col":16,"name_start_line":3,"param_types":[],"path":"apps/web/root.ts","positional_params":[],"start_col":7,"start_line":3}
+N	Method	"demo.packages.sdk.src.admin.AdminClient.getUsers"	{"absolute_path":"<root>/packages/sdk/src/admin.ts","anchor_hash":"ah1:05197d7b5f7ba3ea9dd45904062b518b8de5669d74d35e4dc0de51b176652c26","ast_branch_fingerprints":[],"ast_fingerprint":"033cfcb0a8570be0","ast_fingerprint_nodes":4,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"getUsers","name_start_col":2,"name_start_line":2,"param_types":[],"path":"packages/sdk/src/admin.ts","positional_params":[],"start_col":2,"start_line":2}
+N	Module	"demo.apps.web.legacy"	{"absolute_path":"<root>/apps/web/legacy.js","flow_covered":true,"interface_fingerprint":"b59375a40368a7cc9c83fd1a6fa2e832984a6761daccded61268b4809043fa31","name":"legacy.js","path":"apps/web/legacy.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.apps.web.main"	{"absolute_path":"<root>/apps/web/main.ts","flow_covered":true,"interface_fingerprint":"890534c1edca04ef6e02a0ae6d2edc883082b5ee08984598ee2c7fd844117a7b","name":"main.ts","path":"apps/web/main.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.apps.web.root"	{"absolute_path":"<root>/apps/web/root.ts","flow_covered":true,"interface_fingerprint":"89fb8f0f04d4b2fd426db409e501bccce62ef6f368e4c05a13e6c0f60c75fb5c","name":"root.ts","path":"apps/web/root.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.packages.sdk.src.admin"	{"absolute_path":"<root>/packages/sdk/src/admin.ts","flow_covered":true,"interface_fingerprint":"d7bffb64ecfe3766b8ed133207d00ecad5a16c479df837179a548c73d807e87a","name":"admin.ts","path":"packages/sdk/src/admin.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.packages.sdk.src.index"	{"absolute_path":"<root>/packages/sdk/src/index.ts","flow_covered":true,"interface_fingerprint":"d7863462352130d031bce6a5de6a1be568a6a6cecf83d477ca9f04122678fb10","name":"index.ts","path":"packages/sdk/src/index.ts","unresolved_references":[],"unresolved_specifiers":[]}

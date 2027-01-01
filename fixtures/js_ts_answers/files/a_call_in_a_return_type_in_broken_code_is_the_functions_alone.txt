@@ -1,0 +1,22 @@
+# cgr handoff index.txt 3
+definition	demo.a.go	{"label":"Function"}
+definition	demo.a.go.anonymous_1_24	{"label":"Function"}
+definition	demo.a.run	{"label":"Function"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	anonymous_1_24	["demo.a.go.anonymous_1_24"]
+simple_name	go	["demo.a.go"]
+simple_name	run	["demo.a.run"]
+E	CALLS	Function	"demo.a.go"	Function	"demo.a.run"	{"arg_count":1,"col":20,"end_col":31,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Function	"demo.a.go"	Function	"demo.a.go.anonymous_1_24"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.go"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.run"	{}
+E	HAS_PARAMETER	Function	"demo.a.go.anonymous_1_24"	Parameter	"demo.a.go.anonymous_1_24.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.run"	Parameter	"demo.a.run.0"	{"index":0}
+E	REFERENCES	Function	"demo.a.go"	Function	"demo.a.go.anonymous_1_24"	{"col":24,"end_col":30,"end_line":2,"line":2,"resolution":"exact"}
+N	Function	"demo.a.go"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:d2fa48ee1a02a956f67fce533e372c2458b6cc031334e337267e0ef55bffa598","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"go","name_start_col":9,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"return_type":"((id)run(i => 1): y","start_col":0,"start_line":2}
+N	Function	"demo.a.go.anonymous_1_24"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2efcaf71eda061532b9449244594d87a1f45a375506d758861fa84768fb40d80","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"anonymous_1_24","name_start_col":24,"name_start_line":2,"path":"a.ts","positional_params":["i"],"start_col":24,"start_line":2}
+N	Function	"demo.a.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:8fb533c04ad56c6d962aa4e132f0f904af68fe7bce76ab83a2885baf7ce08190","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"run","name_start_col":9,"name_start_line":1,"param_types":[""],"path":"a.ts","positional_params":["cb"],"start_col":0,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"d87a2eb8ac5846182ab1d724cc49e685fbcc5c12b6e2f573868a62643cb724ce","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.go.anonymous_1_24.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"i","path":"a.ts","start_col":24,"start_line":2}
+N	Parameter	"demo.a.run.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"cb","path":"a.ts","start_col":13,"start_line":1}

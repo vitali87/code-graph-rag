@@ -1,0 +1,16 @@
+# cgr handoff index.txt 3
+definition	demo.m.g	{"label":"Function"}
+imports	demo.a	{"make":"demo.m.default"}
+js_default_export	demo.m	{"binding":"demo.m.g"}
+js_export	demo.m	{"binding":"demo.m.g","kind":"local","name":"default"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+module	demo.m	{"language":"javascript","path":"m.js"}
+simple_name	g	["demo.m.g"]
+E	CALLS	Module	"demo.a"	Function	"demo.m.g"	{"arg_count":0,"col":0,"end_col":6,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.m"	{}
+E	DEFINES	Module	"demo.m"	Function	"demo.m.g"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"alias":"make","col":0,"end_col":23,"end_line":1,"imported_name":"default","line":1}
+N	Function	"demo.m.g"	{"absolute_path":"<root>/m.js","anchor_hash":"ah1:4a16bf4949718ae66c1d7a9472c61b010ddab8d507e0916f9c8fa3f648fb88d0","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"g","name_start_col":24,"name_start_line":1,"param_types":[],"path":"m.js","positional_params":[],"start_col":15,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"6537574935a4d70d28eff4dc6ca10ec474acb570f17d49396be6f9c8cb847052","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.m"	{"absolute_path":"<root>/m.js","flow_covered":true,"interface_fingerprint":"c81f0bec25cb4f608d184e76e8e0923a5ff622008d6d0b79941d432a9ab2b957","name":"m.js","path":"m.js","unresolved_references":[],"unresolved_specifiers":[]}

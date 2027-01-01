@@ -16,15 +16,8 @@ generated from the pieces each definition's node properties are read from
 
 from __future__ import annotations
 
-import os
 import random
 import sys
-from pathlib import Path
-
-# What Python's Go code answered (`go_recorded.py`), and whether this run
-# records it again.
-ANSWERS = Path(__file__).parents[2] / "fixtures" / "go_answers"
-RECORDING = bool(os.environ.get("CGR_RECORD_GO_ANSWERS"))
 
 # Tags of every kind `decide` tells apart: GOOS (an implied one among them),
 # GOARCH, `unix`, tags of a project's own, and near misses of the first two.

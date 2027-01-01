@@ -1,0 +1,53 @@
+# cgr handoff index.txt 3
+definition	demo.a.Base	{"label":"Class"}
+definition	demo.a.Base.constructor	{"label":"Method"}
+definition	demo.a.Below	{"label":"Class"}
+definition	demo.a.Below.constructor	{"label":"Method"}
+definition	demo.a.Plain	{"label":"Class"}
+definition	demo.a.Twin	{"label":"Class"}
+definition	demo.a.Twin.constructor	{"label":"Method"}
+definition	demo.a.Twin@4	{"label":"Class"}
+definition	demo.a.Twin@4.constructor	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+inherits	demo.a.Below	["demo.a.Base"]
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	Base	["demo.a.Base"]
+simple_name	Below	["demo.a.Below"]
+simple_name	Plain	["demo.a.Plain"]
+simple_name	Twin	["demo.a.Twin","demo.a.Twin@4"]
+simple_name	Twin@4	["demo.a.Twin@4"]
+simple_name	constructor	["demo.a.Base.constructor","demo.a.Below.constructor","demo.a.Twin.constructor","demo.a.Twin@4.constructor"]
+simple_name	f	["demo.a.f"]
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Base.constructor"	{"arg_count":0,"col":28,"end_col":38,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Below.constructor"	{"arg_count":0,"col":40,"end_col":51,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Twin.constructor"	{"arg_count":0,"col":53,"end_col":63,"end_line":5,"kwarg_names":[],"line":5,"resolution":"overload"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Twin@4.constructor"	{"arg_count":0,"col":53,"end_col":63,"end_line":5,"kwarg_names":[],"line":5,"resolution":"overload"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Base"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Below"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Plain"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Twin"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Twin@4"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES_METHOD	Class	"demo.a.Base"	Method	"demo.a.Base.constructor"	{}
+E	DEFINES_METHOD	Class	"demo.a.Below"	Method	"demo.a.Below.constructor"	{}
+E	DEFINES_METHOD	Class	"demo.a.Twin"	Method	"demo.a.Twin.constructor"	{}
+E	DEFINES_METHOD	Class	"demo.a.Twin@4"	Method	"demo.a.Twin@4.constructor"	{}
+E	INHERITS	Class	"demo.a.Below"	Class	"demo.a.Base"	{"base_index":0,"col":20,"end_col":24,"end_line":3,"line":3}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Base"	{"arg_count":0,"col":28,"end_col":38,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Below"	{"arg_count":0,"col":40,"end_col":51,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Plain"	{"arg_count":0,"col":15,"end_col":26,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Twin"	{"arg_count":0,"col":53,"end_col":63,"end_line":5,"kwarg_names":[],"line":5,"resolution":"overload"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Twin@4"	{"arg_count":0,"col":53,"end_col":63,"end_line":5,"kwarg_names":[],"line":5,"resolution":"overload"}
+E	OVERRIDES	Method	"demo.a.Below.constructor"	Method	"demo.a.Base.constructor"	{}
+N	Class	"demo.a.Base"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:191624e281e0570dbfe858b6b97e4c3856f92d410cdc3d1923e7c45d4db7ed49","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Base","path":"a.js","start_col":0,"start_line":2}
+N	Class	"demo.a.Below"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:a176009a32a8a701c25aa501f98687556c18b6c1e4880a9c8612a4c06393accf","decorators":[],"end_line":3,"is_exported":true,"modifiers":["extends"],"name":"Below","path":"a.js","start_col":0,"start_line":3}
+N	Class	"demo.a.Plain"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:655b2c5997116926dfc1f464d7755eb523a408ce8e74847f3a85db88009b8efa","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Plain","path":"a.js","start_col":0,"start_line":1}
+N	Class	"demo.a.Twin"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:28f55ea33347b63504439f9407c713a799927d79c87d32925b784b7d97f8f6ea","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Twin","path":"a.js","start_col":9,"start_line":4}
+N	Class	"demo.a.Twin@4"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:28f55ea33347b63504439f9407c713a799927d79c87d32925b784b7d97f8f6ea","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Twin","path":"a.js","start_col":50,"start_line":4}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:8195ee11653368cb468136c0ff69bb0afa6a83753b4d504e3165b94a9935b0f3","ast_branch_fingerprints":["cbb5fb926afeeeab"],"ast_fingerprint":"b87c2cf94e5c7f75","ast_fingerprint_nodes":26,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":5,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":5}
+N	Method	"demo.a.Base.constructor"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:dce13dde2cd98de1e23638a86a0c5607efa3dac60d1ceb085cadba5c93c5bdff","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"constructor","name_start_col":13,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":13,"start_line":2}
+N	Method	"demo.a.Below.constructor"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:06ed941f70ff99e10afef869592ea62f4fc1d6466a18e89ff2261176d6845d7f","ast_branch_fingerprints":[],"ast_fingerprint":"550e0125f5b2c1f6","ast_fingerprint_nodes":5,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"constructor","name_start_col":27,"name_start_line":3,"param_types":[],"path":"a.js","positional_params":[],"start_col":27,"start_line":3}
+N	Method	"demo.a.Twin.constructor"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:dce13dde2cd98de1e23638a86a0c5607efa3dac60d1ceb085cadba5c93c5bdff","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"constructor","name_start_col":22,"name_start_line":4,"param_types":[],"path":"a.js","positional_params":[],"start_col":22,"start_line":4}
+N	Method	"demo.a.Twin@4.constructor"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:dce13dde2cd98de1e23638a86a0c5607efa3dac60d1ceb085cadba5c93c5bdff","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"constructor","name_start_col":63,"name_start_line":4,"param_types":[],"path":"a.js","positional_params":[],"start_col":63,"start_line":4}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"7d2e0b2dc40480a3ddf8cbc57e07cc08218b75347169dde3d793c4734e48f4d6","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}

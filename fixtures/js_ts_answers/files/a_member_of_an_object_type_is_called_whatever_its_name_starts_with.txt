@@ -1,0 +1,22 @@
+# cgr handoff index.txt 3
+definition	demo.a.Inline	{"label":"Type"}
+definition	demo.a.Inline.__inline	{"label":"Method"}
+definition	demo.a.go	{"label":"Function"}
+js_export	demo.a	{"binding":"demo.a.go","kind":"local","name":"go"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Inline	["demo.a.Inline"]
+simple_name	__inline	["demo.a.Inline.__inline"]
+simple_name	go	["demo.a.go"]
+E	ACCEPTS	Function	"demo.a.go"	Type	"demo.a.Inline"	{"col":22,"end_col":28,"end_line":2,"line":2}
+E	CALLS	Function	"demo.a.go"	Method	"demo.a.Inline.__inline"	{"arg_count":1,"col":41,"end_col":54,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.go"	{}
+E	DEFINES	Module	"demo.a"	Type	"demo.a.Inline"	{}
+E	DEFINES_METHOD	Type	"demo.a.Inline"	Method	"demo.a.Inline.__inline"	{}
+E	HAS_PARAMETER	Function	"demo.a.go"	Parameter	"demo.a.go.0"	{"index":0}
+E	OF_TYPE	Parameter	"demo.a.go.0"	Type	"demo.a.Inline"	{}
+N	Function	"demo.a.go"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:813fbd849a7cdda20d8b431c41595e9874ac2a309717ee1b223d7d4c6574045d","ast_branch_fingerprints":["3e56aab6c5772663"],"ast_fingerprint":"10abd3af63980172","ast_fingerprint_nodes":10,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"go","name_start_col":16,"name_start_line":2,"param_types":["Inline"],"path":"a.ts","positional_params":["c"],"start_col":7,"start_line":2}
+N	Method	"demo.a.Inline.__inline"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:57927fae3dfc5e9d192e4af70a1a003407ed9c3c98a0db4a3e0ec620496128ef","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"__inline","name_start_col":23,"name_start_line":1,"path":"a.ts","start_col":23,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"b020065d4582a03ca37aff3274bea86be63e47f035ab069122956b72857c0dc3","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.go.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"c","path":"a.ts","start_col":19,"start_line":2,"type_name":"Inline"}
+N	Type	"demo.a.Inline"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:630462ec51bf403db718a474100cbf15d5a2e01b8fbccd26c6f6cdbdbd35a1ad","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Inline","path":"a.ts","start_col":0,"start_line":1}

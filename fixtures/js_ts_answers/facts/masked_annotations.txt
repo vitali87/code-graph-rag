@@ -1,0 +1,90 @@
+# cgr handoff index.txt 3
+definition	demo.a.g	{"label":"Function"}
+definition	demo.b.Api	{"label":"Interface"}
+definition	demo.b.Api.call	{"label":"Method"}
+definition	demo.b.Box	{"label":"Class"}
+definition	demo.b.Box.keyed	{"label":"Method"}
+definition	demo.b.Box.map	{"label":"Method"}
+definition	demo.b.Box.pick	{"label":"Method"}
+definition	demo.b.Fn	{"label":"Type"}
+definition	demo.b.multi	{"label":"Function"}
+definition	demo.b.pred	{"label":"Function"}
+js_export	demo.b	{"binding":"demo.b.Api","kind":"local","name":"Api"}
+js_export	demo.b	{"binding":"demo.b.Box","kind":"local","name":"Box"}
+js_export	demo.b	{"binding":"demo.b.Fn","kind":"local","name":"Fn"}
+js_export	demo.b	{"binding":"demo.b.multi","kind":"local","name":"multi"}
+js_export	demo.b	{"binding":"demo.b.pred","kind":"local","name":"pred"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.b	{"language":"typescript","path":"b.ts"}
+simple_name	Api	["demo.b.Api"]
+simple_name	Box	["demo.b.Box"]
+simple_name	Fn	["demo.b.Fn"]
+simple_name	call	["demo.b.Api.call"]
+simple_name	g	["demo.a.g"]
+simple_name	keyed	["demo.b.Box.keyed"]
+simple_name	map	["demo.b.Box.map"]
+simple_name	multi	["demo.b.multi"]
+simple_name	pick	["demo.b.Box.pick"]
+simple_name	pred	["demo.b.pred"]
+E	ACCEPTS	Method	"demo.b.Box.map"	Class	"demo.b.Box"	{"col":51,"end_col":54,"end_line":2,"line":2}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.b"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.g"	{}
+E	DEFINES	Module	"demo.b"	Class	"demo.b.Box"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.multi"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.pred"	{}
+E	DEFINES	Module	"demo.b"	Interface	"demo.b.Api"	{}
+E	DEFINES	Module	"demo.b"	Type	"demo.b.Fn"	{}
+E	DEFINES_METHOD	Class	"demo.b.Box"	Method	"demo.b.Box.keyed"	{}
+E	DEFINES_METHOD	Class	"demo.b.Box"	Method	"demo.b.Box.map"	{}
+E	DEFINES_METHOD	Class	"demo.b.Box"	Method	"demo.b.Box.pick"	{}
+E	DEFINES_METHOD	Interface	"demo.b.Api"	Method	"demo.b.Api.call"	{}
+E	HAS_FIELD	Interface	"demo.b.Api"	Field	"demo.b.Api.name"	{}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.2"	{"index":2}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.3"	{"index":3}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.4"	{"index":4}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.5"	{"index":5}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.6"	{"index":6}
+E	HAS_PARAMETER	Function	"demo.b.multi"	Parameter	"demo.b.multi.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.b.pred"	Parameter	"demo.b.pred.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.b.Api.call"	Parameter	"demo.b.Api.call.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.b.Api.call"	Parameter	"demo.b.Api.call.1"	{"index":1}
+E	HAS_PARAMETER	Method	"demo.b.Box.keyed"	Parameter	"demo.b.Box.keyed.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.b.Box.keyed"	Parameter	"demo.b.Box.keyed.1"	{"index":1}
+E	HAS_PARAMETER	Method	"demo.b.Box.map"	Parameter	"demo.b.Box.map.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.b.Box.map"	Parameter	"demo.b.Box.map.1"	{"index":1}
+E	HAS_PARAMETER	Method	"demo.b.Box.pick"	Parameter	"demo.b.Box.pick.0"	{"index":0}
+E	OF_TYPE	Parameter	"demo.b.Box.map.1"	Class	"demo.b.Box"	{}
+E	RETURNS	Function	"demo.b.pred"	Class	"demo.b.Box"	{"col":39,"end_col":42,"end_line":11,"line":11}
+E	RETURNS	Method	"demo.b.Box.map"	Class	"demo.b.Box"	{"col":60,"end_col":63,"end_line":2,"line":2}
+N	Class	"demo.b.Box"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:22855a641697a92e6c4d04aefefdb393caad5dfd2f60d9906907d270e14b2216","decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"Box","path":"b.ts","start_col":7,"start_line":1}
+N	Field	"demo.b.Api.name"	{"absolute_path":"<root>/b.ts","is_static":false,"modifiers":["readonly"],"name":"name","path":"b.ts","start_col":11,"start_line":8,"type_name":"`api-${string}`"}
+N	Function	"demo.a.g"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:8a353ad886ee4d42db843b806713f4e63222626c46bdbf05108367496b34b140","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["keyof"],"name":"g","name_start_col":9,"name_start_line":1,"param_types":["T","{ a: Item; [k: string]: T; \"q\": T }","(y: Item, ...z: T[]) => T","{ [P in K as `get${P}`]: T[P] }","T extends Array<infer U> ? U : never","N.T","typeof T.x"],"path":"a.ts","positional_params":["x","o","f","m","c","n","q"],"return_type":": asserts x is T","start_col":0,"start_line":1}
+N	Function	"demo.b.multi"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:5daaba479f131639db154d27879b065063a28369ff2ebcc4c9dae010b70b432c","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":19,"is_exported":true,"modifiers":["export"],"name":"multi","name_start_col":16,"name_start_line":12,"param_types":["| string\n    | number"],"path":"b.ts","positional_params":["a"],"return_type":"Map<\n  string,\n  number\n>","start_col":7,"start_line":12}
+N	Function	"demo.b.pred"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:ece0e22ff656bb368f9bf5dd10b37a1bc76424b054fea640f31a19330a8c6b93","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":11,"is_exported":true,"modifiers":["export"],"name":"pred","name_start_col":16,"name_start_line":11,"param_types":["unknown"],"path":"b.ts","positional_params":["x"],"return_type":": x is Box<number>","start_col":7,"start_line":11}
+N	Interface	"demo.b.Api"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:3f49933c357918ae371b0ba17583652ce4ffbc445d4bcd0fae8e6cc30484c6bb","decorators":[],"end_line":9,"is_exported":true,"modifiers":["export"],"name":"Api","path":"b.ts","start_col":7,"start_line":6}
+N	Method	"demo.b.Api.call"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:1905d7f3eac6cd775109720b1e7e623f7f0b46650d5720fe2481e34762468ab8","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"call","name_start_col":2,"name_start_line":7,"param_types":["A","R"],"path":"b.ts","return_type":"Promise<R | A>","start_col":2,"start_line":7}
+N	Method	"demo.b.Box.keyed"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:056b448c6ed230adc92f8d1294238766c8228b2b6f22879b61833d66786b69bf","ast_branch_fingerprints":["f73aa910d49007ce"],"ast_fingerprint":"3d178501aa542f7f","ast_fingerprint_nodes":8,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["readonly","keyof"],"name":"keyed","name_start_col":2,"name_start_line":4,"param_types":["{ readonly [key in keyof T]?: T[key] }","{ [i: number]: T }"],"path":"b.ts","positional_params":["k","i"],"return_type":"[first: T, rest?: string]","start_col":2,"start_line":4}
+N	Method	"demo.b.Box.map"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:15545ff1a6018c4f84381fd502ea68b7626ff40a3860e076c09ece003ef088df","ast_branch_fingerprints":["f73aa910d49007ce"],"ast_fingerprint":"3d178501aa542f7f","ast_fingerprint_nodes":8,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"map","name_start_col":2,"name_start_line":2,"param_types":["<V>(v: V, t: T) => U","new (t: T) => Box<T>"],"path":"b.ts","positional_params":["f","g"],"return_type":"Box<U>","start_col":2,"start_line":2}
+N	Method	"demo.b.Box.pick"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:4cdf5fa26db15bc74680197b5877de5eca0140e7d915376a6e67e3b4bcac1cb0","ast_branch_fingerprints":["f73aa910d49007ce"],"ast_fingerprint":"3d178501aa542f7f","ast_fingerprint_nodes":8,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"pick","name_start_col":2,"name_start_line":3,"param_types":["{ (a: T): U; new (b: T): T; m<W>(w: W): T }"],"path":"b.ts","positional_params":["o"],"return_type":"T extends string ? 'yes' : \"no\"","start_col":2,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"78efc7bae235b57ef726e50cb375994e63a8873d606e93c78181df253b58e9f3","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b"	{"absolute_path":"<root>/b.ts","flow_covered":true,"interface_fingerprint":"8ec8558237e187de5fcb2ce7d859cd2cd2238913cbc85153449c8210d4ea8d0f","name":"b.ts","path":"b.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.g.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"a.ts","start_col":33,"start_line":1,"type_name":"T"}
+N	Parameter	"demo.a.g.1"	{"absolute_path":"<root>/a.ts","has_default":false,"index":1,"is_variadic":false,"name":"o","path":"a.ts","start_col":39,"start_line":1,"type_name":"{ a: Item; [k: string]: T; \"q\": T }"}
+N	Parameter	"demo.a.g.2"	{"absolute_path":"<root>/a.ts","has_default":false,"index":2,"is_variadic":false,"name":"f","path":"a.ts","start_col":79,"start_line":1,"type_name":"(y: Item, ...z: T[]) => T"}
+N	Parameter	"demo.a.g.3"	{"absolute_path":"<root>/a.ts","has_default":false,"index":3,"is_variadic":false,"name":"m","path":"a.ts","start_col":109,"start_line":1,"type_name":"{ [P in K as `get${P}`]: T[P] }"}
+N	Parameter	"demo.a.g.4"	{"absolute_path":"<root>/a.ts","has_default":false,"index":4,"is_variadic":false,"name":"c","path":"a.ts","start_col":145,"start_line":1,"type_name":"T extends Array<infer U> ? U : never"}
+N	Parameter	"demo.a.g.5"	{"absolute_path":"<root>/a.ts","has_default":false,"index":5,"is_variadic":false,"name":"n","path":"a.ts","start_col":186,"start_line":1,"type_name":"N.T"}
+N	Parameter	"demo.a.g.6"	{"absolute_path":"<root>/a.ts","has_default":false,"index":6,"is_variadic":false,"name":"q","path":"a.ts","start_col":194,"start_line":1,"type_name":"typeof T.x"}
+N	Parameter	"demo.b.Api.call.0"	{"absolute_path":"<root>/b.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"b.ts","start_col":10,"start_line":7,"type_name":"A"}
+N	Parameter	"demo.b.Api.call.1"	{"absolute_path":"<root>/b.ts","has_default":false,"index":1,"is_variadic":false,"name":"r","path":"b.ts","start_col":16,"start_line":7,"type_name":"R"}
+N	Parameter	"demo.b.Box.keyed.0"	{"absolute_path":"<root>/b.ts","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"b.ts","start_col":8,"start_line":4,"type_name":"{ readonly [key in keyof T]?: T[key] }"}
+N	Parameter	"demo.b.Box.keyed.1"	{"absolute_path":"<root>/b.ts","has_default":false,"index":1,"is_variadic":false,"name":"i","path":"b.ts","start_col":51,"start_line":4,"type_name":"{ [i: number]: T }"}
+N	Parameter	"demo.b.Box.map.0"	{"absolute_path":"<root>/b.ts","has_default":false,"index":0,"is_variadic":false,"name":"f","path":"b.ts","start_col":9,"start_line":2,"type_name":"<V>(v: V, t: T) => U"}
+N	Parameter	"demo.b.Box.map.1"	{"absolute_path":"<root>/b.ts","has_default":false,"index":1,"is_variadic":false,"name":"g","path":"b.ts","start_col":34,"start_line":2,"type_name":"new (t: T) => Box<T>"}
+N	Parameter	"demo.b.Box.pick.0"	{"absolute_path":"<root>/b.ts","has_default":false,"index":0,"is_variadic":false,"name":"o","path":"b.ts","start_col":7,"start_line":3,"type_name":"{ (a: T): U; new (b: T): T; m<W>(w: W): T }"}
+N	Parameter	"demo.b.multi.0"	{"absolute_path":"<root>/b.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"b.ts","start_col":2,"start_line":13,"type_name":"| string\n    | number"}
+N	Parameter	"demo.b.pred.0"	{"absolute_path":"<root>/b.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"b.ts","start_col":21,"start_line":11,"type_name":"unknown"}
+N	Type	"demo.b.Fn"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:400c3fb54e7064e15cd8825187028ff1c75401855faa1f689c1ecc36ea2d5f1e","decorators":[],"end_line":10,"is_exported":true,"modifiers":["export"],"name":"Fn","path":"b.ts","start_col":7,"start_line":10}

@@ -1,0 +1,100 @@
+# cgr handoff index.txt 3
+definition	demo.a.Reply	{"label":"Class"}
+definition	demo.a.f	{"label":"Function"}
+definition	demo.keys.Heads	{"label":"Class"}
+definition	demo.keys.Heads.set	{"label":"Method"}
+definition	demo.keys.Old	{"label":"Function"}
+definition	demo.keys.Old.helper	{"label":"Function"}
+definition	demo.keys.Old.run	{"label":"Function"}
+definition	demo.keys.Tails	{"label":"Class"}
+definition	demo.keys.Tails.set	{"label":"Method"}
+definition	demo.keys.set	{"label":"Function"}
+imports	demo.a	{"Tails":"demo.keys.Tails","kMany":"demo.keys.kMany","kNone":"demo.keys.kNone","kOld":"demo.keys.kOld","kOne":"demo.keys.kOne","plain":"demo.keys.plain"}
+js_export	demo.keys	{"binding":"demo.keys.Tails","kind":"local","name":"Tails"}
+js_export	demo.keys	{"binding":"demo.keys.kMany","kind":"local","name":"kMany"}
+js_export	demo.keys	{"binding":"demo.keys.kNone","kind":"local","name":"kNone"}
+js_export	demo.keys	{"binding":"demo.keys.kOld","kind":"local","name":"kOld"}
+js_export	demo.keys	{"binding":"demo.keys.kOne","kind":"local","name":"kOne"}
+js_export	demo.keys	{"binding":"demo.keys.plain","kind":"local","name":"plain"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+module	demo.keys	{"language":"javascript","path":"keys.js"}
+simple_name	Heads	["demo.keys.Heads"]
+simple_name	Old	["demo.keys.Old"]
+simple_name	Reply	["demo.a.Reply"]
+simple_name	Tails	["demo.keys.Tails"]
+simple_name	f	["demo.a.f"]
+simple_name	helper	["demo.keys.Old.helper"]
+simple_name	run	["demo.keys.Old.run"]
+simple_name	set	["demo.keys.Heads.set","demo.keys.Tails.set","demo.keys.set"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.keys.Old.run"	{"arg_count":0,"col":131,"end_col":136,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.keys.Heads.set"	{"arg_count":0,"col":32,"end_col":37,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.keys.Tails.set"	{"arg_count":0,"candidates":1,"col":112,"end_col":117,"end_line":3,"heuristic_kind":"unique_name","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CALLS	Module	"demo.keys"	Function	"demo.keys.Old"	{"arg_count":0,"col":88,"end_col":97,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.keys"	{}
+E	DEFINES	Function	"demo.keys.Old"	Function	"demo.keys.Old.helper"	{}
+E	DEFINES	Function	"demo.keys.Old"	Function	"demo.keys.Old.run"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Reply"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.keys"	Class	"demo.keys.Heads"	{}
+E	DEFINES	Module	"demo.keys"	Class	"demo.keys.Tails"	{}
+E	DEFINES	Module	"demo.keys"	Function	"demo.keys.Old"	{}
+E	DEFINES	Module	"demo.keys"	Function	"demo.keys.set"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.Tails"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.kMany"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.kNone"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.kOld"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.kOne"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.plain"	{}
+E	DEFINES_CONSTANT	Module	"demo.keys"	Constant	"demo.keys.held"	{}
+E	DEFINES_CONSTANT	Module	"demo.keys"	Constant	"demo.keys.kMany"	{}
+E	DEFINES_CONSTANT	Module	"demo.keys"	Constant	"demo.keys.kNone"	{}
+E	DEFINES_CONSTANT	Module	"demo.keys"	Constant	"demo.keys.kOld"	{}
+E	DEFINES_CONSTANT	Module	"demo.keys"	Constant	"demo.keys.kOne"	{}
+E	DEFINES_CONSTANT	Module	"demo.keys"	Constant	"demo.keys.plain"	{}
+E	DEFINES_METHOD	Class	"demo.keys.Heads"	Method	"demo.keys.Heads.set"	{}
+E	DEFINES_METHOD	Class	"demo.keys.Tails"	Method	"demo.keys.Tails.set"	{}
+E	HAS_FIELD	Class	"demo.a.Reply"	Field	"demo.a.Reply.[kMany]"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	IMPORTS	Module	"demo.a"	Module	"demo.keys"	{"alias":"Tails","col":0,"end_col":69,"end_line":1,"imported_name":"Tails","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.keys"	{"alias":"kMany","col":0,"end_col":69,"end_line":1,"imported_name":"kMany","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.keys"	{"alias":"kNone","col":0,"end_col":69,"end_line":1,"imported_name":"kNone","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.keys"	{"alias":"kOld","col":0,"end_col":69,"end_line":1,"imported_name":"kOld","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.keys"	{"alias":"kOne","col":0,"end_col":69,"end_line":1,"imported_name":"kOne","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.keys"	{"alias":"plain","col":0,"end_col":69,"end_line":1,"imported_name":"plain","line":1}
+E	INSTANTIATES	Class	"demo.a.Reply"	Class	"demo.keys.Tails"	{"arg_count":0,"col":24,"end_col":35,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	INSTANTIATES	Module	"demo.keys"	Class	"demo.keys.Heads"	{"arg_count":0,"col":23,"end_col":34,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	INSTANTIATES	Module	"demo.keys"	Class	"demo.keys.Heads"	{"arg_count":0,"col":45,"end_col":56,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	INSTANTIATES	Module	"demo.keys"	Class	"demo.keys.Heads"	{"arg_count":0,"col":67,"end_col":78,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.keys.set"	{"arg_count":0,"col":72,"end_col":77,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Method	"demo.keys.Heads.set"	{"arg_count":0,"col":52,"end_col":57,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Method	"demo.keys.Heads.set"	{"arg_count":0,"col":72,"end_col":77,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Method	"demo.keys.Tails.set"	{"arg_count":0,"col":52,"end_col":57,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Method	"demo.keys.Tails.set"	{"arg_count":0,"col":72,"end_col":77,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	REFERENCES	Module	"demo.keys"	Function	"demo.keys.Old.run"	{"col":20,"end_col":34,"end_line":7,"line":7,"resolution":"exact"}
+N	Class	"demo.a.Reply"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:bd9a87a412b56ede86ce114f4ffa27f64df735f72c88087552e307de70ee198b","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"Reply","path":"a.js","start_col":0,"start_line":2}
+N	Class	"demo.keys.Heads"	{"absolute_path":"<root>/keys.js","anchor_hash":"ah1:45623b79d2946a1943b8fea1c902620b1e526cb3b1471e248a7ad4c5bae61d6e","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"Heads","path":"keys.js","start_col":0,"start_line":2}
+N	Class	"demo.keys.Tails"	{"absolute_path":"<root>/keys.js","anchor_hash":"ah1:629175779dd927f98bdaef080f5665ed031b3cfa1d9e39821d6568e8487b1f91","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Tails","path":"keys.js","start_col":0,"start_line":3}
+N	Constant	"demo.a.Tails"	{"absolute_path":"<root>/a.js","name":"Tails","path":"a.js","start_col":41,"start_line":1}
+N	Constant	"demo.a.kMany"	{"absolute_path":"<root>/a.js","name":"kMany","path":"a.js","start_col":20,"start_line":1}
+N	Constant	"demo.a.kNone"	{"absolute_path":"<root>/a.js","name":"kNone","path":"a.js","start_col":27,"start_line":1}
+N	Constant	"demo.a.kOld"	{"absolute_path":"<root>/a.js","name":"kOld","path":"a.js","start_col":14,"start_line":1}
+N	Constant	"demo.a.kOne"	{"absolute_path":"<root>/a.js","name":"kOne","path":"a.js","start_col":8,"start_line":1}
+N	Constant	"demo.a.plain"	{"absolute_path":"<root>/a.js","name":"plain","path":"a.js","start_col":34,"start_line":1}
+N	Constant	"demo.keys.held"	{"absolute_path":"<root>/keys.js","name":"held","path":"keys.js","start_col":6,"start_line":5,"value":"{ [kOne]: new Heads(), [kMany]: new Heads(), [plain]: new Heads(), [kOld]: new Old() }"}
+N	Constant	"demo.keys.kMany"	{"absolute_path":"<root>/keys.js","name":"kMany","path":"keys.js","start_col":50,"start_line":1,"value":"Symbol.for(\"many\")"}
+N	Constant	"demo.keys.kNone"	{"absolute_path":"<root>/keys.js","name":"kNone","path":"keys.js","start_col":78,"start_line":1,"value":"Symbol()"}
+N	Constant	"demo.keys.kOld"	{"absolute_path":"<root>/keys.js","name":"kOld","path":"keys.js","start_col":28,"start_line":1,"value":"Symbol(\"old\")"}
+N	Constant	"demo.keys.kOne"	{"absolute_path":"<root>/keys.js","name":"kOne","path":"keys.js","start_col":6,"start_line":1,"value":"Symbol(\"one\")"}
+N	Constant	"demo.keys.plain"	{"absolute_path":"<root>/keys.js","name":"plain","path":"keys.js","start_col":96,"start_line":1,"value":"1"}
+N	Field	"demo.a.Reply.[kMany]"	{"absolute_path":"<root>/a.js","is_static":false,"modifiers":[],"name":"[kMany]","path":"a.js","start_col":14,"start_line":2}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:f1aeaa06f085c661d0c95f179d9f9bf490d2247fe4e274378b5bb3b4fe7cabdd","ast_branch_fingerprints":["d41c19636a36ee4f"],"ast_fingerprint":"77e7a0b0d752beb1","ast_fingerprint_nodes":57,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[""],"path":"a.js","positional_params":["reply"],"start_col":0,"start_line":3}
+N	Function	"demo.keys.Old"	{"absolute_path":"<root>/keys.js","anchor_hash":"ah1:ed4abf2f08545b0e5402d5a2be6af74d8e58efd1fc653322e8bed24fa3bd7cbe","ast_branch_fingerprints":["d77c9bdc932103f5"],"ast_fingerprint":"94c4bf4a294581ba","ast_fingerprint_nodes":6,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"Old","name_start_col":9,"name_start_line":6,"param_types":[],"path":"keys.js","positional_params":[],"start_col":0,"start_line":6}
+N	Function	"demo.keys.Old.helper"	{"absolute_path":"<root>/keys.js","anchor_hash":"ah1:08d1d9f8b702a6a694bbd5382e1783598405b6f245131669f7e42878ffcefa86","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"helper","name_start_col":26,"name_start_line":6,"param_types":[],"path":"keys.js","positional_params":[],"start_col":17,"start_line":6}
+N	Function	"demo.keys.Old.run"	{"absolute_path":"<root>/keys.js","anchor_hash":"ah1:9ab5bb91e150b642e2c22d851ce5b86640d647437615da9e18d9f0f80ff6ded8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"run","name_start_col":20,"name_start_line":7,"path":"keys.js","positional_params":[],"start_col":20,"start_line":7}
+N	Function	"demo.keys.set"	{"absolute_path":"<root>/keys.js","anchor_hash":"ah1:1c40f13063a7da24356e78309f677f91b327a652a72ad38170e13783e3c48b29","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"set","name_start_col":9,"name_start_line":4,"param_types":[],"path":"keys.js","positional_params":[],"start_col":0,"start_line":4}
+N	Method	"demo.keys.Heads.set"	{"absolute_path":"<root>/keys.js","anchor_hash":"ah1:b7417590afa8b6a364961ea8f76e600fcf22627995b5d7c4db12309a6924dda5","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"set","name_start_col":14,"name_start_line":2,"param_types":[],"path":"keys.js","positional_params":[],"start_col":14,"start_line":2}
+N	Method	"demo.keys.Tails.set"	{"absolute_path":"<root>/keys.js","anchor_hash":"ah1:b7417590afa8b6a364961ea8f76e600fcf22627995b5d7c4db12309a6924dda5","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"set","name_start_col":14,"name_start_line":3,"param_types":[],"path":"keys.js","positional_params":[],"start_col":14,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"02f5efeff814196ab491cfbc0c46b9f9e913f67dcbf03df350fa59588953f814","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.keys"	{"absolute_path":"<root>/keys.js","flow_covered":true,"interface_fingerprint":"fc34cbc171259ea6d94c503488e0194242630c4f7a19553a0d79e2da2fa994fb","name":"keys.js","path":"keys.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"reply","path":"a.js","start_col":11,"start_line":3}

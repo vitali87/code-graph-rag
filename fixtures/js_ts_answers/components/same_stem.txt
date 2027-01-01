@@ -1,0 +1,59 @@
+# cgr handoff index.txt 3
+definition	demo.Card.Card	{"label":"Class"}
+definition	demo.Card.vue.Card	{"label":"Class"}
+definition	demo.Item.Item	{"label":"Class"}
+definition	demo.Item.vue.Item	{"label":"Class"}
+definition	demo.both.I	{"label":"Class"}
+definition	demo.both.V	{"label":"Class"}
+definition	demo.page.P	{"label":"Class"}
+imports	demo.both	{"Item":"demo.Item.Item","View":"demo.Item.vue.Item"}
+imports	demo.page	{"Card":"demo.Card.vue.Card"}
+inherits	demo.both.I	["demo.Item.Item"]
+inherits	demo.both.V	["demo.Item.vue.Item"]
+inherits	demo.page.P	["demo.Card.vue.Card"]
+js_export	demo.Card.vue	{"binding":"demo.Card.vue.Card","kind":"local","name":"Card"}
+js_export	demo.Item	{"binding":"demo.Item.Item","kind":"local","name":"Item"}
+js_export	demo.Item.vue	{"binding":"demo.Item.vue.Item","kind":"local","name":"Item"}
+module	demo.Card	{"language":"python","path":"Card.py"}
+module	demo.Card.vue	{"language":"tsx","path":"Card.vue"}
+module	demo.Item	{"language":"typescript","path":"Item.ts"}
+module	demo.Item.vue	{"language":"tsx","path":"Item.vue"}
+module	demo.both	{"language":"typescript","path":"both.ts"}
+module	demo.page	{"language":"typescript","path":"page.ts"}
+simple_name	Card	["demo.Card.Card","demo.Card.vue.Card"]
+simple_name	I	["demo.both.I"]
+simple_name	Item	["demo.Item.Item","demo.Item.vue.Item"]
+simple_name	P	["demo.page.P"]
+simple_name	V	["demo.both.V"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Card"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Card.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Item"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Item.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.both"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.page"	{}
+E	DEFINES	Module	"demo.Card"	Class	"demo.Card.Card"	{}
+E	DEFINES	Module	"demo.Card.vue"	Class	"demo.Card.vue.Card"	{}
+E	DEFINES	Module	"demo.Item"	Class	"demo.Item.Item"	{}
+E	DEFINES	Module	"demo.Item.vue"	Class	"demo.Item.vue.Item"	{}
+E	DEFINES	Module	"demo.both"	Class	"demo.both.I"	{}
+E	DEFINES	Module	"demo.both"	Class	"demo.both.V"	{}
+E	DEFINES	Module	"demo.page"	Class	"demo.page.P"	{}
+E	IMPORTS	Module	"demo.both"	Module	"demo.Item"	{"alias":"Item","col":0,"end_col":30,"end_line":1,"imported_name":"Item","line":1}
+E	IMPORTS	Module	"demo.both"	Module	"demo.Item.vue"	{"alias":"View","col":0,"end_col":42,"end_line":2,"imported_name":"Item","line":2}
+E	IMPORTS	Module	"demo.page"	Module	"demo.Card.vue"	{"alias":"Card","col":0,"end_col":30,"end_line":1,"imported_name":"Card","line":1}
+E	INHERITS	Class	"demo.both.I"	Class	"demo.Item.Item"	{"base_index":0,"col":16,"end_col":20,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.both.V"	Class	"demo.Item.vue.Item"	{"base_index":0,"col":16,"end_col":20,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.page.P"	Class	"demo.Card.vue.Card"	{"base_index":0,"col":16,"end_col":20,"end_line":2,"line":2}
+N	Class	"demo.Card.Card"	{"absolute_path":"<root>/Card.py","anchor_hash":"ah1:32c42f5446d451163f8a47622c53cee932726383a2a55b38c319757b9c9e701b","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Card","path":"Card.py","start_col":0,"start_line":1}
+N	Class	"demo.Card.vue.Card"	{"absolute_path":"<root>/Card.vue","anchor_hash":"ah1:e1da95ba2ee04fad847b07b5aba38a1510505dcbc1c4cfe6aca41450544872bb","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Card","path":"Card.vue","start_col":7,"start_line":2}
+N	Class	"demo.Item.Item"	{"absolute_path":"<root>/Item.ts","anchor_hash":"ah1:738e4010e39fae53454bba5938b088c08f2c46eee9b9b35ab1495457646db043","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Item","path":"Item.ts","start_col":7,"start_line":1}
+N	Class	"demo.Item.vue.Item"	{"absolute_path":"<root>/Item.vue","anchor_hash":"ah1:738e4010e39fae53454bba5938b088c08f2c46eee9b9b35ab1495457646db043","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Item","path":"Item.vue","start_col":7,"start_line":2}
+N	Class	"demo.both.I"	{"absolute_path":"<root>/both.ts","anchor_hash":"ah1:64d8ea295b85548993b555216bd426846b122046e950c0d50e22cc48a08535f0","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"I","path":"both.ts","start_col":0,"start_line":3}
+N	Class	"demo.both.V"	{"absolute_path":"<root>/both.ts","anchor_hash":"ah1:4a0afedb1629e59491190160f463ce906a55b9f112008c67f8e5d4c8be9d82ab","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"V","path":"both.ts","start_col":0,"start_line":4}
+N	Class	"demo.page.P"	{"absolute_path":"<root>/page.ts","anchor_hash":"ah1:3e9e180e2d3d75ec3414caf9071e69303bcc192b2a810d1eb7a5fc39b60ec6b1","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"P","path":"page.ts","start_col":0,"start_line":2}
+N	Module	"demo.Card"	{"absolute_path":"<root>/Card.py","flow_covered":true,"interface_fingerprint":"918d8216e2fd86f1ca69f9717238ac4d0c7660a71381dcbe7abc7ccc9b0701d5","name":"Card.py","path":"Card.py","unresolved_references":[]}
+N	Module	"demo.Card.vue"	{"absolute_path":"<root>/Card.vue","flow_covered":true,"interface_fingerprint":"872cd0b752ff5b2efb60b987f8836a42c87774c610a3e3b55955a4e2712cb2be","name":"Card.vue","path":"Card.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Item"	{"absolute_path":"<root>/Item.ts","flow_covered":true,"interface_fingerprint":"699ca7aeea876462b75dba2df22bb1ceae1d586028372a9fc33ec0758e76d1a7","name":"Item.ts","path":"Item.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Item.vue"	{"absolute_path":"<root>/Item.vue","flow_covered":true,"interface_fingerprint":"34c80d25fd159a5b86296195dbd279783d7f0e9777bb37d80217b55ddee7d0d1","name":"Item.vue","path":"Item.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.both"	{"absolute_path":"<root>/both.ts","flow_covered":true,"interface_fingerprint":"bbe6dda322fd2e02b6fb47553c2b4edc3212656bc96d83aabd7197993cb0858d","name":"both.ts","path":"both.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.page"	{"absolute_path":"<root>/page.ts","flow_covered":true,"interface_fingerprint":"a79abceeffd8ec9990a173cef68970dd01ceb358160aa1dc275669fd2c7b7d89","name":"page.ts","path":"page.ts","unresolved_references":[],"unresolved_specifiers":[]}

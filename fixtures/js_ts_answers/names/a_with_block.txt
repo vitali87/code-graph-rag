@@ -1,0 +1,24 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.f.go	{"label":"Function"}
+definition	demo.a.g	{"label":"Function"}
+definition	demo.a.go	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	f	["demo.a.f"]
+simple_name	g	["demo.a.g"]
+simple_name	go	["demo.a.f.go","demo.a.go"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.f.go"	{"arg_count":0,"col":27,"end_col":31,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.f.go"	{"arg_count":0,"col":55,"end_col":59,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.g"	Function	"demo.a.go"	{"arg_count":0,"col":15,"end_col":19,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.go"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.g"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.go"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:f23b4d26de5231e1f8f7383c2fb209806453a66e2035457db590399145c58e98","ast_branch_fingerprints":["4bc607521c497ae6","59f4077f8b79c5ac"],"ast_fingerprint":"51d72a22056f8b50","ast_fingerprint_nodes":22,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"a.js","positional_params":["k"],"start_col":0,"start_line":2}
+N	Function	"demo.a.f.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:43fd1791db2922ecd472e17138839033fefa3bc2f3b42d06af54bfac8aa07c10","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"go","name_start_col":46,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":46,"start_line":2}
+N	Function	"demo.a.g"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:a99246b602854ca677be8c92d5dbd5ece2262fc4a9b7438fd9a89ba00ea6b974","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"g","name_start_col":9,"name_start_line":3,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.a.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:e3e1807cc1780d83eebec84c787593cf1587c0a86e32cfc1684aaf34b0894b04","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":9,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"11a4c9aff7c7bc2be6b145443dfb66d106d2517db2140299048946550ff0773d","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"a.js","start_col":11,"start_line":2}

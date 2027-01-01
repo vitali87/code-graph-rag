@@ -1,0 +1,32 @@
+# cgr handoff index.txt 3
+definition	demo.k.D	{"label":"Class"}
+definition	demo.k.ts.C	{"label":"Class"}
+definition	demo.k.ts.C.[kA]	{"label":"Method"}
+definition	demo.k.ts.f	{"label":"Function"}
+js_export	demo.k.ts	{"binding":"demo.k.ts.kA","kind":"local","name":"kA"}
+module	demo.k	{"language":"javascript","path":"k.js"}
+module	demo.k.ts	{"language":"typescript","path":"k.ts"}
+simple_name	C	["demo.k.ts.C"]
+simple_name	D	["demo.k.D"]
+simple_name	[kA]	["demo.k.ts.C.[kA]"]
+simple_name	f	["demo.k.ts.f"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.k"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.k.ts"	{}
+E	DEFINES	Module	"demo.k"	Class	"demo.k.D"	{}
+E	DEFINES	Module	"demo.k.ts"	Class	"demo.k.ts.C"	{}
+E	DEFINES	Module	"demo.k.ts"	Function	"demo.k.ts.f"	{}
+E	DEFINES_CONSTANT	Module	"demo.k.ts"	Constant	"demo.k.ts.kA"	{}
+E	DEFINES_CONSTANT	Module	"demo.k.ts"	Constant	"demo.k.ts.table"	{}
+E	DEFINES_METHOD	Class	"demo.k.ts.C"	Method	"demo.k.ts.C.[kA]"	{}
+E	HAS_FIELD	Class	"demo.k.D"	Field	"demo.k.D.kD"	{}
+E	HAS_FIELD	Class	"demo.k.ts.C"	Field	"demo.k.ts.C.kC"	{}
+N	Class	"demo.k.D"	{"absolute_path":"<root>/k.js","anchor_hash":"ah1:cbb34049ae1e24d2215d331f1264753f59b146f276498273871df8193a64ae8e","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"D","path":"k.js","start_col":0,"start_line":1}
+N	Class	"demo.k.ts.C"	{"absolute_path":"<root>/k.ts","anchor_hash":"ah1:2a833640a4d2b7ae9053660c97692954048571b3cf95f5eab24a89ff48a4e0de","decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"C","path":"k.ts","start_col":0,"start_line":3}
+N	Constant	"demo.k.ts.kA"	{"absolute_path":"<root>/k.ts","name":"kA","path":"k.ts","start_col":13,"start_line":1,"value":"Symbol('a')"}
+N	Constant	"demo.k.ts.table"	{"absolute_path":"<root>/k.ts","name":"table","path":"k.ts","start_col":6,"start_line":2,"value":"{ kB: Symbol.for('b') }"}
+N	Field	"demo.k.D.kD"	{"absolute_path":"<root>/k.js","is_static":false,"modifiers":[],"name":"kD","path":"k.js","start_col":2,"start_line":2}
+N	Field	"demo.k.ts.C.kC"	{"absolute_path":"<root>/k.ts","is_static":true,"modifiers":["static"],"name":"kC","path":"k.ts","start_col":9,"start_line":4}
+N	Function	"demo.k.ts.f"	{"absolute_path":"<root>/k.ts","anchor_hash":"ah1:ac5449310857576550b1079dd2ba0020a98594233cda7374198638affd50f619","ast_branch_fingerprints":["136a73bd88ebfc5f"],"ast_fingerprint":"6146aa842b640db6","ast_fingerprint_nodes":10,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":7,"param_types":[],"path":"k.ts","positional_params":[],"start_col":0,"start_line":7}
+N	Method	"demo.k.ts.C.[kA]"	{"absolute_path":"<root>/k.ts","anchor_hash":"ah1:f75b0cebdf147ba70b42b0f26ad831d759609f0a25860877e59cb6967b62a88c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"[kA]","name_start_col":2,"name_start_line":5,"param_types":[],"path":"k.ts","positional_params":[],"start_col":2,"start_line":5}
+N	Module	"demo.k"	{"absolute_path":"<root>/k.js","flow_covered":true,"interface_fingerprint":"732854d3b22459f05163214deff62593a6059e453c182e0119332b408f9c5d2c","name":"k.js","path":"k.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.k.ts"	{"absolute_path":"<root>/k.ts","flow_covered":true,"interface_fingerprint":"0eac413e6b73db4eeba532a670ab8f2ad74b81752a0357019acbc35ac4b3dd3c","name":"k.ts","path":"k.ts","unresolved_references":[],"unresolved_specifiers":[]}

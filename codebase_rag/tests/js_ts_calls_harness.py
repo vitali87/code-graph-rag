@@ -29,6 +29,7 @@ from codebase_rag.engine_frame import JsTsFlowsHandle, JsTsLinkedHandle
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.frontends.protocol import SemanticFacts
 from codebase_rag.parsers.string_call import load_string_call_specs
 from codebase_rag.parsers.ts_frontend.bindings import TsBindings
 from codebase_rag.types_defs import (
@@ -45,6 +46,14 @@ PROJECT = "demo"
 # Every language of the family on Rust, and on Python.
 SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
 ON_PYTHON = SELECTION.replace("=rust", "=python")
+
+
+class Compiled(NamedTuple):
+    """A repository, and what the TypeScript compiler is said to answer on it,
+    made anew for each run."""
+
+    files: Mapping[str, str | bytes]
+    facts: Callable[[], SemanticFacts]
 
 
 class JsTsRows(NamedTuple):

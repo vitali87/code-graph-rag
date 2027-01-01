@@ -1,0 +1,92 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.open	{"label":"Function"}
+definition	demo.store.Memory	{"label":"Class"}
+definition	demo.store.Memory.set	{"label":"Method"}
+definition	demo.store.Page	{"label":"Class"}
+definition	demo.store.Page.open	{"label":"Method"}
+definition	demo.store.Page.solo	{"label":"Method"}
+definition	demo.store.Store	{"label":"Interface"}
+definition	demo.store.Store.get	{"label":"Method"}
+definition	demo.store.Store.set	{"label":"Method"}
+definition	demo.store.keep	{"label":"Function"}
+definition	demo.store.keep@6	{"label":"Function"}
+definition	demo.store.made	{"label":"Function"}
+definition	demo.store.put	{"label":"Function"}
+imports	demo.a	{"Page":"demo.store.Page","Store":"demo.store.Store","made":"demo.store.made"}
+js_export	demo.store	{"binding":"demo.store.Memory","kind":"local","name":"Memory"}
+js_export	demo.store	{"binding":"demo.store.Page","kind":"local","name":"Page"}
+js_export	demo.store	{"binding":"demo.store.Store","kind":"local","name":"Store"}
+js_export	demo.store	{"binding":"demo.store.keep","kind":"local","name":"keep"}
+js_export	demo.store	{"binding":"demo.store.made","kind":"local","name":"made"}
+js_export	demo.store	{"binding":"demo.store.put","kind":"local","name":"put"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.store	{"language":"typescript","path":"store.ts"}
+simple_name	Memory	["demo.store.Memory"]
+simple_name	Page	["demo.store.Page"]
+simple_name	Store	["demo.store.Store"]
+simple_name	f	["demo.a.f"]
+simple_name	get	["demo.store.Store.get"]
+simple_name	keep	["demo.store.keep","demo.store.keep@6"]
+simple_name	keep@6	["demo.store.keep@6"]
+simple_name	made	["demo.store.made"]
+simple_name	open	["demo.a.open","demo.store.Page.open"]
+simple_name	put	["demo.store.put"]
+simple_name	set	["demo.store.Memory.set","demo.store.Store.set"]
+simple_name	solo	["demo.store.Page.solo"]
+E	ACCEPTS	Function	"demo.a.f"	Interface	"demo.store.Store"	{"col":18,"end_col":23,"end_line":3,"line":3}
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.open"	{"arg_count":0,"col":2,"end_col":8,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.store.made"	{"arg_count":0,"col":14,"end_col":20,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.store.Memory.set"	{"arg_count":1,"col":6,"end_col":12,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.store.Page.open"	{"arg_count":0,"col":7,"end_col":13,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.store.Page.solo"	{"arg_count":0,"candidates":1,"col":7,"end_col":13,"end_line":13,"heuristic_kind":"unique_name","kwarg_names":[],"line":13,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.store.Store.get"	{"arg_count":0,"col":8,"end_col":13,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.store.Store.set"	{"arg_count":1,"col":8,"end_col":14,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.store"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.open"	{}
+E	DEFINES	Module	"demo.store"	Class	"demo.store.Memory"	{}
+E	DEFINES	Module	"demo.store"	Class	"demo.store.Page"	{}
+E	DEFINES	Module	"demo.store"	Function	"demo.store.keep"	{}
+E	DEFINES	Module	"demo.store"	Function	"demo.store.keep@6"	{}
+E	DEFINES	Module	"demo.store"	Function	"demo.store.made"	{}
+E	DEFINES	Module	"demo.store"	Function	"demo.store.put"	{}
+E	DEFINES	Module	"demo.store"	Interface	"demo.store.Store"	{}
+E	DEFINES_METHOD	Class	"demo.store.Memory"	Method	"demo.store.Memory.set"	{}
+E	DEFINES_METHOD	Class	"demo.store.Page"	Method	"demo.store.Page.open"	{}
+E	DEFINES_METHOD	Class	"demo.store.Page"	Method	"demo.store.Page.solo"	{}
+E	DEFINES_METHOD	Interface	"demo.store.Store"	Method	"demo.store.Store.get"	{}
+E	DEFINES_METHOD	Interface	"demo.store.Store"	Method	"demo.store.Store.set"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.2"	{"index":2}
+E	HAS_PARAMETER	Method	"demo.store.Memory.set"	Parameter	"demo.store.Memory.set.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.store.Store.set"	Parameter	"demo.store.Store.set.0"	{"index":0}
+E	IMPORTS	Module	"demo.a"	Module	"demo.store"	{"alias":"Page","col":0,"end_col":44,"end_line":1,"imported_name":"Page","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.store"	{"alias":"Store","col":0,"end_col":44,"end_line":1,"imported_name":"Store","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.store"	{"alias":"made","col":0,"end_col":44,"end_line":1,"imported_name":"made","line":1}
+E	INSTANTIATES	Function	"demo.store.made"	Class	"demo.store.Memory"	{"arg_count":0,"col":39,"end_col":51,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.a.f.0"	Interface	"demo.store.Store"	{}
+E	RETURNS	Function	"demo.store.made"	Interface	"demo.store.Store"	{"col":24,"end_col":29,"end_line":7,"line":7}
+N	Class	"demo.store.Memory"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:3a7ae06a65dcb9c5c96af175371c7757d2c28d104c58100c4a426a2674c5b84e","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Memory","path":"store.ts","start_col":7,"start_line":2}
+N	Class	"demo.store.Page"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:97e9e1579bd43d5461f5476e6de98b78a07a76896d338ffc5b1860c1864af66b","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Page","path":"store.ts","start_col":7,"start_line":3}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:b9dea65743422f7129275c6cfb512d14a234eb9937df105c492950fe90e90712","ast_branch_fingerprints":["20b71c617730b188","6af20568ef1aa647","7b4b15104002b393","d6b3f65725477b68"],"ast_fingerprint":"2ce8ebb3b542ef97","ast_fingerprint_nodes":68,"decorators":[],"end_line":14,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":["Store","any",""],"path":"a.ts","positional_params":["store","other","gone"],"start_col":0,"start_line":3}
+N	Function	"demo.a.open"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:f46406e661fe881a0c8ea42043f5776587e6c9a0e23ccd4bfd190228de621aa3","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"open","name_start_col":9,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.store.keep"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:b20fa57157792e7e7184a418914605c9f0e11fcb66d0d00446f2cf9538d47e76","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"keep","name_start_col":16,"name_start_line":5,"param_types":[],"path":"store.ts","positional_params":[],"start_col":7,"start_line":5}
+N	Function	"demo.store.keep@6"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:b20fa57157792e7e7184a418914605c9f0e11fcb66d0d00446f2cf9538d47e76","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"keep","name_start_col":16,"name_start_line":6,"param_types":[],"path":"store.ts","positional_params":[],"start_col":7,"start_line":6}
+N	Function	"demo.store.made"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:6e055d054c9420c82d4ae7f73d1e58aa2293ee9528cb4690f34772365090347e","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["export"],"name":"made","name_start_col":16,"name_start_line":7,"param_types":[],"path":"store.ts","positional_params":[],"return_type":"Store","start_col":7,"start_line":7}
+N	Function	"demo.store.put"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:1b71d8c222f93c8249d3ce48ee63e9be63b51c4e0120ac951df05ba9cebfdc92","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"put","name_start_col":16,"name_start_line":4,"param_types":[],"path":"store.ts","positional_params":[],"start_col":7,"start_line":4}
+N	Interface	"demo.store.Store"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:ce4e4858f24f89c04b1cd92cddd52f794dfb504ce55a87722d1f763e9d15fa35","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Store","path":"store.ts","start_col":7,"start_line":1}
+N	Method	"demo.store.Memory.set"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:66cf5a1fa91bafaab8eaccdce42e251ca032846288fce2c4f317231a871758ef","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"set","name_start_col":22,"name_start_line":2,"param_types":["number"],"path":"store.ts","positional_params":["at"],"start_col":22,"start_line":2}
+N	Method	"demo.store.Page.open"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:fb6f488cced9543df546aa4c015aee638647595a687f19b96e2aee564a9b49f7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"open","name_start_col":20,"name_start_line":3,"param_types":[],"path":"store.ts","positional_params":[],"start_col":20,"start_line":3}
+N	Method	"demo.store.Page.solo"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:42a4e37c052f33858ec254855d327b3a31e4646f68ec59336fd57ecb3522f276","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"solo","name_start_col":30,"name_start_line":3,"param_types":[],"path":"store.ts","positional_params":[],"start_col":30,"start_line":3}
+N	Method	"demo.store.Store.get"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:32814a9f25db8a42e710be68655153b8280a587300f2aa38f00d57028b15305a","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"get","name_start_col":48,"name_start_line":1,"param_types":[],"path":"store.ts","return_type":"void","start_col":48,"start_line":1}
+N	Method	"demo.store.Store.set"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:20f899be3041b2a79868273c6f2508b92fd890dd943c4cedfa270a3d721b6c48","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"set","name_start_col":25,"name_start_line":1,"param_types":["number"],"path":"store.ts","return_type":"void","start_col":25,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"5beed2ceaba71678df8312082def1fcdd6dfbd3839043a268d975ae7a142e1c2","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.store"	{"absolute_path":"<root>/store.ts","flow_covered":true,"interface_fingerprint":"f1b7f11cd3df28e55c1b313ead80a446f71988540302f03a31dea313f8941640","name":"store.ts","path":"store.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"store","path":"a.ts","start_col":11,"start_line":3,"type_name":"Store"}
+N	Parameter	"demo.a.f.1"	{"absolute_path":"<root>/a.ts","has_default":false,"index":1,"is_variadic":false,"name":"other","path":"a.ts","start_col":25,"start_line":3,"type_name":"any"}
+N	Parameter	"demo.a.f.2"	{"absolute_path":"<root>/a.ts","has_default":false,"index":2,"is_variadic":false,"name":"gone","path":"a.ts","start_col":37,"start_line":3}
+N	Parameter	"demo.store.Memory.set.0"	{"absolute_path":"<root>/store.ts","has_default":false,"index":0,"is_variadic":false,"name":"at","path":"store.ts","start_col":26,"start_line":2,"type_name":"number"}
+N	Parameter	"demo.store.Store.set.0"	{"absolute_path":"<root>/store.ts","has_default":false,"index":0,"is_variadic":false,"name":"at","path":"store.ts","start_col":29,"start_line":1,"type_name":"number"}

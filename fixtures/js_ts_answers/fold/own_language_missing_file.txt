@@ -1,0 +1,36 @@
+# cgr handoff index.txt 3
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.fmt.index.anonymous_0_14	{"label":"Class"}
+definition	demo.fmt.pad	{"label":"Function"}
+imports	demo.app	{"gone":"demo.gone","pad":"demo.fmt.index.pad"}
+inherits	demo.app.A	["demo.fmt.pad"]
+inherits	demo.app.B	["gone.Base"]
+module	demo.app	{"language":"javascript","path":"app.js"}
+module	demo.fmt	{"language":"python","path":"fmt.py"}
+module	demo.fmt.index	{"language":"javascript","path":"fmt/index.js"}
+simple_name	A	["demo.app.A"]
+simple_name	B	["demo.app.B"]
+simple_name	anonymous_0_14	["demo.fmt.index.anonymous_0_14"]
+simple_name	pad	["demo.fmt.pad"]
+E	CONTAINS_MODULE	Folder	"<root>/fmt"	Module	"demo.fmt.index"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.fmt"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.fmt"	Function	"demo.fmt.pad"	{}
+E	DEFINES	Module	"demo.fmt.index"	Class	"demo.fmt.index.anonymous_0_14"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.gone"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.pad"	{}
+E	IMPORTS	Module	"demo.app"	Module	"demo.fmt.index"	{"alias":"pad","col":0,"end_col":36,"end_line":1,"imported_name":"pad","line":1}
+E	INHERITS	Class	"demo.app.B"	ExternalModule	"gone.Base"	{"base_index":0,"col":16,"end_col":25,"end_line":4,"line":4}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:9c1d351087f49f505d40663c99521ae9001d531cf32e0eb6b26e7a2f25190739","decorators":[],"end_line":3,"is_exported":false,"modifiers":["extends"],"name":"A","path":"app.js","start_col":0,"start_line":3}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:d5bcf919e22bbcfd6b46f24d940e62282c88d73a78ec9ebc0536f51e64babff3","decorators":[],"end_line":4,"is_exported":false,"modifiers":["extends"],"name":"B","path":"app.js","start_col":0,"start_line":4}
+N	Class	"demo.fmt.index.anonymous_0_14"	{"absolute_path":"<root>/fmt/index.js","anchor_hash":"ah1:75f60f7dfedd4afa4f2176c672226d444860cdce16a8ff7986e92d8412040915","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"anonymous_0_14","path":"fmt/index.js","start_col":14,"start_line":1}
+N	Constant	"demo.app.gone"	{"absolute_path":"<root>/app.js","name":"gone","path":"app.js","start_col":6,"start_line":2,"value":"require('./gone.js')"}
+N	Constant	"demo.app.pad"	{"absolute_path":"<root>/app.js","name":"pad","path":"app.js","start_col":8,"start_line":1}
+N	ExternalModule	"gone.Base"	{"name":"Base","path":"gone.Base"}
+N	Function	"demo.fmt.pad"	{"absolute_path":"<root>/fmt.py","anchor_hash":"ah1:bf56fde3c5c284a35b9bd69c4ce5657d6460aa02faad58f47461b0c22455ab67","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"pad","name_start_col":4,"name_start_line":1,"param_types":[],"path":"fmt.py","positional_params":[],"start_col":0,"start_line":1}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.js","flow_covered":true,"interface_fingerprint":"d53bf541119d5b5f4969ce776a8401e12a9342f68d40550421cf23b8b3104a97","name":"app.js","path":"app.js","unresolved_references":["Base","demo.gone","pad"],"unresolved_specifiers":["./gone.js"]}
+N	Module	"demo.fmt"	{"absolute_path":"<root>/fmt.py","flow_covered":true,"interface_fingerprint":"3037e816a9e32181c40359f9df408213960520131c5582b173e9e522e40eb0c6","name":"fmt.py","path":"fmt.py","unresolved_references":[]}
+N	Module	"demo.fmt.index"	{"absolute_path":"<root>/fmt/index.js","flow_covered":true,"interface_fingerprint":"dbca07921d94ab2927979f713b4876b289d2b627049c05c1acc008026381f187","name":"index.js","path":"fmt/index.js","unresolved_references":[],"unresolved_specifiers":[]}

@@ -1,0 +1,66 @@
+# cgr handoff index.txt 3
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.app.C	{"label":"Class"}
+definition	demo.app.D	{"label":"Class"}
+definition	demo.app.E	{"label":"Class"}
+definition	demo.lib.a.Private	{"label":"Class"}
+definition	demo.lib.a.Thing	{"label":"Class"}
+definition	demo.lib.b.Animal	{"label":"Class"}
+imports	demo.app	{"AnimalBase":"demo.Card.vue.AnimalBase","Thing":"demo.Card.vue.Thing","lib":"demo.Card.vue","ns":"demo.Card.vue.ns"}
+imports	demo.lib.index	{"*demo.lib.a":"demo.lib.a","AnimalBase":"demo.lib.index.Animal"}
+inherits	demo.app.A	["demo.app.C"]
+inherits	demo.app.B	["demo.lib.a.Private"]
+inherits	demo.app.C	["demo.lib.a.Thing"]
+inherits	demo.app.D	["demo.lib.b.Animal"]
+inherits	demo.app.E	["demo.app.B"]
+js_export	demo.lib.a	{"binding":"demo.lib.a.Thing","kind":"local","name":"Thing"}
+js_export	demo.lib.b	{"binding":"demo.lib.b.Animal","kind":"local","name":"Animal"}
+js_export	demo.lib.index	{"binding":"demo.lib.index","kind":"namespace","name":"ns"}
+js_export	demo.lib.index	{"binding":"demo.lib.index.Animal","kind":"reexport","name":"AnimalBase"}
+js_star_export	demo.lib.index	["demo.lib.a"]
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.lib.a	{"language":"typescript","path":"lib/a.ts"}
+module	demo.lib.b	{"language":"typescript","path":"lib/b.ts"}
+module	demo.lib.index	{"language":"typescript","path":"lib/index.ts"}
+simple_name	A	["demo.app.A"]
+simple_name	Animal	["demo.lib.b.Animal"]
+simple_name	B	["demo.app.B"]
+simple_name	C	["demo.app.C"]
+simple_name	D	["demo.app.D"]
+simple_name	E	["demo.app.E"]
+simple_name	Private	["demo.lib.a.Private"]
+simple_name	Thing	["demo.lib.a.Thing"]
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.index"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.C"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.D"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.E"	{}
+E	DEFINES	Module	"demo.lib.a"	Class	"demo.lib.a.Private"	{}
+E	DEFINES	Module	"demo.lib.a"	Class	"demo.lib.a.Thing"	{}
+E	DEFINES	Module	"demo.lib.b"	Class	"demo.lib.b.Animal"	{}
+E	IMPORTS	Module	"demo.lib.index"	Module	"demo.lib.a"	{"col":0,"end_col":20,"end_line":1,"imported_name":"*","line":1}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.app.C"	{"base_index":0,"col":16,"end_col":21,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.app.D"	{"base_index":0,"col":16,"end_col":21,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.app.E"	{"base_index":0,"col":16,"end_col":26,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.lib.a.Private"	{"base_index":0,"col":16,"end_col":26,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.app.C"	Class	"demo.lib.a.Thing"	{"base_index":0,"col":16,"end_col":25,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.app.D"	Class	"demo.app.A"	{"base_index":0,"col":16,"end_col":25,"end_line":6,"line":6}
+E	INHERITS	Class	"demo.app.D"	Class	"demo.lib.b.Animal"	{"base_index":0,"col":16,"end_col":25,"end_line":6,"line":6}
+E	INHERITS	Class	"demo.app.E"	Class	"demo.app.B"	{"base_index":0,"col":16,"end_col":27,"end_line":7,"line":7}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:c32862a109da35c76a9e05de959313e39ace31953eb550c05892896ab7064de0","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"A","path":"app.ts","start_col":0,"start_line":3}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:cdb4266ede6009a94cb606c0137e1b9edf695bc914098db5abb76d90c9a583bc","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"B","path":"app.ts","start_col":0,"start_line":4}
+N	Class	"demo.app.C"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:96c9a6043d53569ca42043fadfec62a96f6e6b23f2500df7f3204c559f760c5b","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"C","path":"app.ts","start_col":0,"start_line":5}
+N	Class	"demo.app.D"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:29a402481b23cc9a3771a61b80938934dd2677481578d903fb3403cba77cf70c","decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"D","path":"app.ts","start_col":0,"start_line":6}
+N	Class	"demo.app.E"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:bf7608d1282f0af4a9fdf4e924ca6c363b9a4dbb9e30e8dbdf8fb899cefa9ea4","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"E","path":"app.ts","start_col":0,"start_line":7}
+N	Class	"demo.lib.a.Private"	{"absolute_path":"<root>/lib/a.ts","anchor_hash":"ah1:617fe4d9efe65d5a40c5f1c526a55ffcbaa91feb531ff1db8b4432022eb824a8","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"Private","path":"lib/a.ts","start_col":0,"start_line":2}
+N	Class	"demo.lib.a.Thing"	{"absolute_path":"<root>/lib/a.ts","anchor_hash":"ah1:bb8a2ab11cbc39fb23dfb98f2d49e29794ed2b0be7ae96ba6c4376282fb62782","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Thing","path":"lib/a.ts","start_col":7,"start_line":1}
+N	Class	"demo.lib.b.Animal"	{"absolute_path":"<root>/lib/b.ts","anchor_hash":"ah1:eceacefd73da172d00f0aa42dd4a463eea215fd00089d5e2f62c367500862b10","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Animal","path":"lib/b.ts","start_col":7,"start_line":1}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"e1876132e2d53840ca0e1a9534a394456bc164bc962312a832acf8c609f94516","name":"app.ts","path":"app.ts","unresolved_references":["demo.Card.vue","demo.Card.vue.AnimalBase","demo.Card.vue.Thing","demo.Card.vue.ns"],"unresolved_specifiers":[]}
+N	Module	"demo.lib.a"	{"absolute_path":"<root>/lib/a.ts","flow_covered":true,"interface_fingerprint":"b209d219233d628e964a0b172089a107270305cef147b2eb0fb45fba3d4fb68d","name":"a.ts","path":"lib/a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.b"	{"absolute_path":"<root>/lib/b.ts","flow_covered":true,"interface_fingerprint":"064923da7a4241c10920e4cfd8556ee1627c61d19bbe46b55e39fd8c1ea1934b","name":"b.ts","path":"lib/b.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.index"	{"absolute_path":"<root>/lib/index.ts","flow_covered":true,"interface_fingerprint":"10a1af63f6f4c1071d02737f33576ae07849cc79b9c7a4cc47d5b806c213d899","name":"index.ts","path":"lib/index.ts","unresolved_references":[],"unresolved_specifiers":[]}

@@ -1,0 +1,16 @@
+# cgr handoff index.txt 3
+definition	demo.a.open	{"label":"Function"}
+definition	demo.a.run	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	open	["demo.a.open"]
+simple_name	run	["demo.a.run"]
+E	CALLS	Function	"demo.a.open"	Function	"demo.a.run"	{"arg_count":0,"col":25,"end_col":30,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.open"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.run"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.go"	{}
+E	REFERENCES	Module	"demo.a"	Function	"demo.a.open"	{"col":19,"end_col":37,"end_line":2,"line":2,"resolution":"exact"}
+N	Constant	"demo.a.go"	{"absolute_path":"<root>/a.js","name":"go","path":"a.js","start_col":6,"start_line":2,"value":"{ open: () => run() at = 1 }"}
+N	Function	"demo.a.open"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:c1314664a17daa40ee71e4e4044431a90b004fef98b4882d183e3f63558f17ce","ast_branch_fingerprints":[],"ast_fingerprint":"0ee3bc2926df539c","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"is_object_member":true,"modifiers":[],"name":"open","name_start_col":19,"name_start_line":2,"object_binding":"demo.a.go","path":"a.js","positional_params":[],"start_col":19,"start_line":2}
+N	Function	"demo.a.run"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"run","name_start_col":9,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"43b6e190d97a8f6e4f47243c233d97f3e470b98403e003b254f70c7ae9348a7c","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}

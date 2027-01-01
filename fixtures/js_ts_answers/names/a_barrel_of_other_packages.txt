@@ -1,0 +1,53 @@
+# cgr handoff index.txt 3
+definition	demo.a.K	{"label":"Class"}
+definition	demo.a.K.only	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+definition	demo.q.ext	{"label":"Function"}
+definition	demo.q.hash	{"label":"Function"}
+definition	demo.q.read	{"label":"Function"}
+imports	demo.a	{"ext":"demo.barrel.ext","gone":"~.gone","hash":"node:hash.hash","read":"demo.barrel.read"}
+imports	demo.barrel	{"ext":"ext:alias.x.ts.ext","read":"fs.read"}
+js_export	demo.barrel	{"binding":"ext:alias.x.ts.ext","kind":"reexport","name":"ext"}
+js_export	demo.barrel	{"binding":"fs.read","kind":"reexport","name":"read"}
+js_export	demo.q	{"binding":"demo.q.ext","kind":"local","name":"ext"}
+js_export	demo.q	{"binding":"demo.q.hash","kind":"local","name":"hash"}
+js_export	demo.q	{"binding":"demo.q.read","kind":"local","name":"read"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.barrel	{"language":"typescript","path":"barrel.ts"}
+module	demo.q	{"language":"typescript","path":"q.ts"}
+simple_name	K	["demo.a.K"]
+simple_name	ext	["demo.q.ext"]
+simple_name	f	["demo.a.f"]
+simple_name	hash	["demo.q.hash"]
+simple_name	only	["demo.a.K.only"]
+simple_name	read	["demo.q.read"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.q.ext"	{"arg_count":0,"candidates":1,"col":28,"end_col":33,"end_line":4,"heuristic_kind":"unique_name","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.K.only"	{"arg_count":0,"candidates":1,"col":20,"end_col":26,"end_line":4,"heuristic_kind":"unique_name","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.barrel"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.q"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.K"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.q"	Function	"demo.q.ext"	{}
+E	DEFINES	Module	"demo.q"	Function	"demo.q.hash"	{}
+E	DEFINES	Module	"demo.q"	Function	"demo.q.read"	{}
+E	DEFINES_METHOD	Class	"demo.a.K"	Method	"demo.a.K.only"	{}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"node:hash"	{"alias":"hash","col":0,"end_col":33,"end_line":3,"imported_name":"hash","line":3}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"~.gone"	{"alias":"gone","col":0,"end_col":31,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.barrel"	{"alias":"ext","col":0,"end_col":37,"end_line":2,"imported_name":"ext","line":2}
+E	IMPORTS	Module	"demo.a"	Module	"demo.barrel"	{"alias":"read","col":0,"end_col":37,"end_line":2,"imported_name":"read","line":2}
+E	IMPORTS	Module	"demo.barrel"	ExternalModule	"ext:alias.x.ts"	{"alias":"ext","col":0,"end_col":37,"end_line":1,"imported_name":"ext","line":1}
+E	IMPORTS	Module	"demo.barrel"	ExternalModule	"fs"	{"alias":"read","col":0,"end_col":26,"end_line":2,"imported_name":"read","line":2}
+N	Class	"demo.a.K"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2e923f0274e1e3655ba02e4f4410eba65fc11d241eedfcb08fad310cd8437940","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"K","path":"a.ts","start_col":0,"start_line":5}
+N	ExternalModule	"ext:alias.x.ts"	{"name":"ts","path":"ext:alias.x.ts"}
+N	ExternalModule	"fs"	{"name":"fs","path":"fs"}
+N	ExternalModule	"node:hash"	{"name":"node:hash","path":"node:hash"}
+N	ExternalModule	"~.gone"	{"name":"gone","path":"~.gone"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:21ebc8bff78359262479307c2eb55539686259ea1480781fe6db8bdb56d096b8","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"38462c376517bf24","ast_fingerprint_nodes":19,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":4,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":4}
+N	Function	"demo.q.ext"	{"absolute_path":"<root>/q.ts","anchor_hash":"ah1:510592de4c07f395c167629908f65b184b27537363575bd241deae52ecb12398","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"ext","name_start_col":16,"name_start_line":1,"param_types":[],"path":"q.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.q.hash"	{"absolute_path":"<root>/q.ts","anchor_hash":"ah1:c75d83b37ab2ebeede738587514c7bd3de05c4c9b2b3128e688050e5ce3e3b00","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"hash","name_start_col":16,"name_start_line":3,"param_types":[],"path":"q.ts","positional_params":[],"start_col":7,"start_line":3}
+N	Function	"demo.q.read"	{"absolute_path":"<root>/q.ts","anchor_hash":"ah1:5a74a99249426c916a60e7895c1d72384a356f803c8fabd7b5e0e7befa99e8f1","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"read","name_start_col":16,"name_start_line":2,"param_types":[],"path":"q.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Method	"demo.a.K.only"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a27c51c4acbb80f793873be25932d7042e3d121fd567feede684399fadbfdc5a","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"only","name_start_col":10,"name_start_line":5,"param_types":[],"path":"a.ts","positional_params":[],"start_col":10,"start_line":5}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"4da958649404055a4d5f792517f9562ae4188acbc7d809c0e2f86c2dd28eea39","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.barrel"	{"absolute_path":"<root>/barrel.ts","flow_covered":true,"interface_fingerprint":"d83cf4d5a42a335d09e8dd87156cdabbf0fa6c899351d928d90b66d9259d46e9","name":"barrel.ts","path":"barrel.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.q"	{"absolute_path":"<root>/q.ts","flow_covered":true,"interface_fingerprint":"3d92123ac223019d5119e2d446937596018130f9616c1b01bc08e4ca42041795","name":"q.ts","path":"q.ts","unresolved_references":[],"unresolved_specifiers":[]}

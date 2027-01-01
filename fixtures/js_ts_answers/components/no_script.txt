@@ -1,0 +1,20 @@
+# cgr handoff index.txt 3
+definition	demo.a.P	{"label":"Class"}
+imports	demo.a	{"Plain":"demo.Plain.vue.default"}
+inherits	demo.a.P	["demo.Plain.vue.default"]
+module	demo.Empty.vue	{"language":"tsx","path":"Empty.vue"}
+module	demo.Open.vue	{"language":"tsx","path":"Open.vue"}
+module	demo.Plain.vue	{"language":"tsx","path":"Plain.vue"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	P	["demo.a.P"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Empty.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Open.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Plain.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.P"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.Plain.vue"	{"alias":"Plain","col":0,"end_col":32,"end_line":1,"imported_name":"default","line":1}
+N	Class	"demo.a.P"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:6767e3e858169fbcd9104e67b85fa2db872c10398caf9943cc7943622042ff50","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"P","path":"a.ts","start_col":0,"start_line":2}
+N	Module	"demo.Empty.vue"	{"absolute_path":"<root>/Empty.vue","flow_covered":true,"interface_fingerprint":"5b721ed52bc2193f4a16d95e896f4134b40b874357b72d3c866f5be382dfd0a0","name":"Empty.vue","path":"Empty.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Open.vue"	{"absolute_path":"<root>/Open.vue","flow_covered":true,"interface_fingerprint":"5b721ed52bc2193f4a16d95e896f4134b40b874357b72d3c866f5be382dfd0a0","name":"Open.vue","path":"Open.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Plain.vue"	{"absolute_path":"<root>/Plain.vue","flow_covered":true,"interface_fingerprint":"868a92e1545e7ba5de5fe2b9d1f15e0da1d3287fbefa3c181a6699a144983073","name":"Plain.vue","path":"Plain.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"c877a4445f58883e8c8f12e4d2807af41d1cfb95c8c741b089580bc5847ea714","name":"a.ts","path":"a.ts","unresolved_references":["default"],"unresolved_specifiers":[]}

@@ -1,0 +1,17 @@
+# cgr handoff index.txt 3
+definition	demo.a.Box	{"label":"Class"}
+definition	demo.a.Box.size	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	Box	["demo.a.Box"]
+simple_name	f	["demo.a.f"]
+simple_name	size	["demo.a.Box.size"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Box"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES_METHOD	Class	"demo.a.Box"	Method	"demo.a.Box.size"	{}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Box"	{"arg_count":0,"col":15,"end_col":24,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+N	Class	"demo.a.Box"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:87f29cbeb43063410959b5c68987e00502ca79ed1c5bf41db078a5dc5fe101cd","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Box","path":"a.js","start_col":0,"start_line":1}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:037f3e446b8d5fb4344d472bed2900faa4b221ea6d8fab2fecf668640640a052","ast_branch_fingerprints":["2c0eb7d770196ae2"],"ast_fingerprint":"fd84742f9af80efe","ast_fingerprint_nodes":8,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":2}
+N	Method	"demo.a.Box.size"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:065385e3c61ad3cc71b5ebcdf82a5cbbd1199f86bcaabd1c56e53ddcba656b69","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"size","name_start_col":12,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":12,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"94f16dab8b5171d8d8c48a2941e1b4c43b0d7f294fbb299683497f60b6c93da1","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
