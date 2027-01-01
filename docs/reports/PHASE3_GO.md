@@ -528,7 +528,7 @@ Python, with "each language's dependents" moving with it.
 - **A single file's run** (`cgr index path/to/file.go`) walks its target
   alone, while what the target's calls and types name is in the files the
   graph holds. The engine reads those Go files beside the target
-  (`GraphUpdater._go_engine_walk`), and no other of the disk's, for whose
+  (`GraphUpdater._engine_walk`), and no other of the disk's, for whose
   definitions no node stands yet, and the run writes the target's rows. A
   target that is no Go file reads none. A file beside it that has changed
   since the graph took it is told from the committed hashes, as on a sync:

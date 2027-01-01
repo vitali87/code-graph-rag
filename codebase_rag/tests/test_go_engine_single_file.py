@@ -2,7 +2,7 @@
 
 Such a run walks its target alone, while what the target's calls and types
 name is in the files the graph holds, so the engine reads those beside it
-(`GraphUpdater._go_engine_walk`) and writes the target's rows. These tests
+(`GraphUpdater._engine_walk`) and writes the target's rows. These tests
 hold the graph it leaves to a fresh index's.
 """
 

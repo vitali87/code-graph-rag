@@ -8322,52 +8322,6 @@ class ImportProcessor:
             )
         ) or names_js_workspace_package(self.js_workspace_packages, import_path)
 
-    def js_packages_holding(self, modules: Collection[str]) -> list[tuple[str, Path]]:
-        """The workspace packages whose folder holds one of `modules`
-        (repo-relative, without extension): the only ones a specifier can
-        name one of them through, whatever their `exports` say."""
-        holding: list[tuple[str, Path]] = []
-        for name, directory in self.js_workspace_packages:
-            folder = directory.relative_to(self.repo_path).as_posix()
-            prefix = (
-                "" if folder == cs.PATH_CURRENT_DIR else f"{folder}{cs.SEPARATOR_SLASH}"
-            )
-            if any(module.startswith(prefix) for module in modules):
-                holding.append((name, directory))
-        return holding
-
-    def js_bare_specifier_names(
-        self,
-        specifier: str,
-        module_qn: str,
-        modules: Collection[str],
-        packages: list[tuple[str, Path]],
-    ) -> bool:
-        """Whether the bare `specifier`, written in `module_qn`, names one of
-        `modules` (repo-relative, without extension) now, under either module
-        system's `exports` conditions: a recorded specifier does not say
-        which it was written for.
-
-        The disk is read only when a rule can reach one of them: a `paths`
-        alias or `baseUrl` mapping the specifier to its path, or to the
-        folder it is the `index` of, or a package of `packages`
-        (`js_packages_holding`) the specifier names. A sync adds a few
-        files, and a `baseUrl` records every bare specifier of the files it
-        governs, so most are settled by their text.
-        """
-        reachable = any(
-            path in modules
-            or any(f"{path}{ext}" in modules for ext in cs.COMPONENT_EXTENSIONS)
-            or f"{path}{cs.SEPARATOR_SLASH}{cs.JS_INDEX_STEM}" in modules
-            for path in self._js_rule_paths(
-                specifier, module_qn, self._js_governing_config(module_qn)
-            )
-        ) or names_js_workspace_package(packages, specifier)
-        return reachable and any(
-            self._js_bare_module_rel(specifier, module_qn, require) in modules
-            for require in (False, True)
-        )
-
     def _resolve_js_import_target(
         self,
         import_path: str,

@@ -231,7 +231,12 @@ fn package_subpath(name: &str, specifier: &str) -> Option<String> {
 pub fn names_package(packages: &[Package], specifier: &str) -> bool {
     packages
         .iter()
-        .any(|package| package_subpath(&package.name, specifier).is_some())
+        .any(|package| is_named(&package.name, specifier))
+}
+
+/// Whether `specifier` names the package called `name` or a subpath of it.
+pub(super) fn is_named(name: &str, specifier: &str) -> bool {
+    package_subpath(name, specifier).is_some()
 }
 
 /// The files a tsconfig's `extends` entry can name in

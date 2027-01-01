@@ -71,8 +71,9 @@ use super::js_ts::{
     self, bases as js_ts_bases, component as js_ts_component, extract as js_ts_extract,
     facts as js_ts_facts, fold as js_ts_fold, imports as js_ts_imports,
     index_lines as js_ts_index_lines, parents as js_ts_parents, props as js_ts_props,
-    queries as js_ts_queries, resolve as js_ts_resolve, rows as js_ts_rows, syntax as js_ts_syntax,
-    tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
+    queries as js_ts_queries, questions as js_ts_questions, resolve as js_ts_resolve,
+    rows as js_ts_rows, syntax as js_ts_syntax, tables as js_ts_tables, Claim, Grammar, JsTsFile,
+    WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -1548,6 +1549,55 @@ impl PyEngine {
                 .into_iter()
                 .collect()
         })
+    }
+
+    /// The first-party packages under `root` (`resolve::workspace`), each
+    /// `(name, folder from the root)`, in the order they are tried.
+    #[staticmethod]
+    fn js_ts_packages(py: Python<'_>, root: PathBuf) -> Vec<(HeldText, String)> {
+        py.detach(|| {
+            let files = js_ts_resolve::files::Files::new(&root);
+            js_ts_resolve::workspace::discover(&files)
+                .into_iter()
+                .map(|package| (HeldText(package.name), package.directory))
+                .collect()
+        })
+    }
+
+    /// Whether each file of `awaiting`, `(path from the root, [bare
+    /// specifier])`, names one of `modules`, paths from the root without
+    /// extension, by the manifests and tsconfigs under `root` as they are now
+    /// (`engine::js_ts::resolve::Resolver::awaiting`).
+    fn js_ts_awaiting(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        awaiting: Vec<(String, Vec<String>)>,
+        modules: HashSet<String>,
+    ) -> Vec<bool> {
+        py.detach(|| {
+            // No answer holds a module's name, so none is asked for.
+            js_ts_resolve::Resolver::load(&root, "").awaiting(&self.engine, &awaiting, &modules)
+        })
+    }
+
+    /// Whether each file of `importers`, `(path from the root, language,
+    /// names)`, holds a variable of its module that one of the names types
+    /// (`engine::js_ts::questions`).
+    fn js_ts_instance_holders(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        importers: Vec<js_ts_questions::Importer>,
+    ) -> Vec<bool> {
+        py.detach(|| self.engine.js_ts_instance_holders(&root, &importers))
+    }
+
+    /// Whether the JS/TS module `source`, in `language`, publishes its values
+    /// through CommonJS alone (`engine::js_ts::questions`).
+    #[staticmethod]
+    fn js_ts_is_commonjs(py: Python<'_>, source: &[u8], language: &str) -> bool {
+        py.detach(|| js_ts_questions::is_commonjs(source, language))
     }
 
     /// A component's source as the TSX grammar reads it, `suffix` one of
