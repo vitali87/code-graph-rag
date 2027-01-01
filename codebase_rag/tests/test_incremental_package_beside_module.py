@@ -107,3 +107,26 @@ class TestTheNameMovesAsInACleanIndex:
             synced.run(force=False)
 
         _assert_clean(graph, tmp_path / "clean" / "proj", {**package, **module})
+
+
+@pytest.mark.parametrize("how", ["new updater", "reingest"])
+def test_a_package_behind_a_link_is_no_neighbour(tmp_path: Path, how: str) -> None:
+    """The walk follows no link, so neither may the search for the files whose
+    name a new module moves."""
+    root, graph = tmp_path / "sync" / "proj", InMemoryGraph()
+    files = {"lib/__init__.py": _PACKAGE["acme/__init__.py"], "other.py": "x = 1\n"}
+    _write(root, files)
+    try:
+        (root / "acme").symlink_to("lib", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks need privileges on this host")
+    updater = _make_updater(root, graph)
+    updater.run(force=True)
+    _write(root, _MODULE)
+
+    if how == "reingest":
+        updater.reingest([root / "acme.py"])
+    else:
+        _make_updater(root, graph).run(force=False)
+
+    _assert_clean(graph, tmp_path / "clean" / "proj", {**files, **_MODULE})
