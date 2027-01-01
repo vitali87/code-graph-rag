@@ -115,7 +115,7 @@ The least important are `docs/`, `benchmarks/`, `evals/`, `examples/`,
 The repository is at `/src` and installed in editable mode in `/src/.venv`,
 which is on PATH, with every extra except `semantic` and `milvus` (so no torch
 and no local embedding model) and the dev group. The Rust crate is built from
-`rust/cgr_graph_rs`. Go, a JDK and ripgrep are installed, and the go/types
+`rust/cgr_graph_rs`. Go and a JDK are installed, and the go/types
 helper's modules are in the module cache. Nothing needs the network. Node and
 Dart are not installed, so those frontends fall back to tree-sitter here.
 
