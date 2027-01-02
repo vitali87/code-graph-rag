@@ -51,6 +51,7 @@ from codebase_rag.tests.conftest import (
     get_nodes,
     get_relationships,
 )
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.fake_go_toolchain import (
     FakeGo,
     needs_go_type_checker,
@@ -770,7 +771,7 @@ def test_junction_policy_verbatim_prefix_and_loop_detection(
         ]
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_index_skips_links_logs_summary_and_resolves_explicit_single_file(
     layout: Path, mock_ingestor: MagicMock, records: list[tuple[str, str]]
 ) -> None:
@@ -889,7 +890,7 @@ def test_incremental_sync_link_replacement_in_sync_and_upgrade(
     assert _packages(st_u) == {"repo.pkg"}
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 @needs_fifo
 def test_named_pipes_skipped_in_walk_index_sync_csharp_and_ast_grep(
     tmp_path: Path, mock_ingestor: MagicMock, records: list[tuple[str, str]]
@@ -1443,7 +1444,7 @@ def test_go_modfile_goenv_and_directory_link_overlays(
     assert any(str(r_root / "a_to_root") in t for t in warnings_r)
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_undecodable_non_utf8_names_skipped_across_walks_and_overlays(
     tmp_path: Path,
     mock_ingestor: MagicMock,

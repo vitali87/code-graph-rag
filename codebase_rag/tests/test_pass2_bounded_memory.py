@@ -23,6 +23,7 @@ from codebase_rag.ast_cache import BoundedASTCache, tree_bytes
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.types_defs import LanguageQueries
 
 _Parsers = tuple[
@@ -154,11 +155,18 @@ def test_pre_parse_measures_trees_not_their_source(
     assert held <= updater.ast_cache.max_memory_bytes, held
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_a_file_s_nodes_are_let_go_once_its_calls_are_processed(
-    tmp_path: Path, python_parsers: _Parsers, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    updater = _updater(_write_repo(tmp_path / "repo"), *python_parsers)
+    root = tmp_path / "repo"
+    root.mkdir()
+    for i in range(_FILES):
+        (root / f"mod{i}.lua").write_text(
+            f"function fn{i}() return 1 end\nfunction call{i}() return fn{i}() end\n",
+            encoding="utf-8",
+        )
+    updater = _updater(root, *load_parsers())
     released: list[Path] = []
     processed: list[tuple[Path, list[Path]]] = []
     release = BoundedASTCache.release_nodes

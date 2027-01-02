@@ -17,6 +17,7 @@ import pytest
 
 from codebase_rag import graph_updater
 from codebase_rag.tests.conftest import create_and_run_updater
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.utils.collector import collects_less_often
 
 DEFAULT = (700, 10, 10)
@@ -46,7 +47,7 @@ def _project(root: Path) -> Path:
     return project
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_an_index_starts_few_collections(
     temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

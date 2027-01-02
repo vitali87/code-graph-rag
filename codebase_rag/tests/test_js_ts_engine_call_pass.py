@@ -91,7 +91,9 @@ _FILES = {
         "import { Panel } from './panel.js';\n"
         "export const View = () => <Panel onClose={View} />;\n"
     ),
-    "c/work.py": "def show():\n    return 1\n\n\ndef work():\n    return show()\n",
+    "c/work.java": (
+        "class Work {\n  int show() { return 1; }\n  int work() { return show(); }\n}\n"
+    ),
     "d/run.go": "package d\n\nfunc show() {}\n\nfunc work() { show() }\n",
     "go.mod": "module example.com/m\n\ngo 1.22\n",
 }
@@ -106,7 +108,7 @@ _CALLS = {
     ("b.panel.Panel.open", "b.panel.Panel.close"),
     # Named in a string.
     ("a.start", "b.panel.Panel.close"),
-    ("c.work.work", "c.work.show"),
+    ("c.work.Work.work()", "c.work.Work.show()"),
     ("d.run.work", "d.run.show"),
 }
 # Calls a config each leads to, by its path: an alias of a tsconfig, and the
@@ -268,7 +270,6 @@ def _modules(files: Collection[str]) -> list[str]:
 
 
 class TestTheEngineWritesTheCalls:
-    @pytest.mark.index_engine("python=python")
     def test_python_walks_and_parses_no_js_ts_file(
         self, tmp_path: Path, walked: Walked
     ) -> None:
@@ -279,9 +280,9 @@ class TestTheEngineWritesTheCalls:
             assert _calls(run) >= _CALLS
             assert walked.on_python(run) == []
             assert walked.on_the_engine(run) == [_modules(_JS_TS)]
-            # Python's own languages are walked as ever.
+            # The languages Python still walks are walked as ever.
             processor = _held(run).factory.call_processor
-            assert repo / "c/work.py" in {
+            assert repo / "c/work.java" in {
                 path for by, path in walked.python if by is processor
             }
 
@@ -456,7 +457,7 @@ class TestASyncAndAReIngest:
         self, indexed: Callable[[Mapping[str, str]], Edited], walked: Walked
     ) -> None:
         kept = indexed(_FILES)
-        kept.edit({"c/work.py": f"\n{_FILES['c/work.py']}"})
+        kept.edit({"c/work.java": f"\n{_FILES['c/work.java']}"})
 
         assert _calls(kept.run) >= _CALLS
         assert not any(walked.on_the_engine(kept.run))
@@ -613,7 +614,7 @@ def test_an_engine_that_cannot_answer_ends_the_run_and_the_next_one_mends_it(
 
     run.run()
 
-    assert not [path for _, path in walked.python if path.suffix != cs.EXT_PY]
+    assert not [path for _, path in walked.python if path.suffix != cs.EXT_JAVA]
     _assert_fresh(run, tmp_path / "fresh")
 
 
@@ -631,7 +632,7 @@ def test_a_row_the_graph_refuses_ends_the_run(
     with pytest.raises(RuntimeError, match=_REFUSED), not_compared():
         Synced(repo, tmp_path / "run")
 
-    assert not [path for _, path in walked.python if path.suffix != cs.EXT_PY]
+    assert not [path for _, path in walked.python if path.suffix != cs.EXT_JAVA]
 
 
 class TestAnEditWhileTheRunGoesOn:

@@ -27,6 +27,7 @@ from codebase_rag.graph_updater import (
 )
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import force_mtime_after_cache, module_delete_paths
+from codebase_rag.tests.engine_modes import not_compared
 
 _EXCLUDED_QNS = frozenset(
     {
@@ -196,7 +197,7 @@ def test_incremental_skip_reparse_add_delete_force_and_broken_symlink(
         assert spy.call_count > 0
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_crash_races_publish_ordering_and_prune_flush(
     tmp_path: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

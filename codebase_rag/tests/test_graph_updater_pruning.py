@@ -9,6 +9,7 @@ from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import is_module_delete, module_delete_paths
+from codebase_rag.tests.engine_modes import not_compared
 
 
 def _rows_by_query(rows: dict[str, list[dict[str, str]]]):  # noqa: ANN202
@@ -461,7 +462,7 @@ class TestDeletedFileInProcessFiles:
         ]
         assert len(delete_calls) == 0
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     @patch("codebase_rag.graph_updater.GraphUpdater._prune_orphan_nodes")
     def test_run_calls_prune(
         self,

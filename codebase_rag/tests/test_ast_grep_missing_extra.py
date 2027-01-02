@@ -23,6 +23,7 @@ from codebase_rag import constants as cs
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.engine_modes import not_compared
 
 RUBY = (
     'require "json"\n'
@@ -104,7 +105,7 @@ def _stdlib_tier_records(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 class TestUnparsedFilesAreNamed:
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     def test_one_warning_counts_the_files_and_names_languages_and_extra(
         self, tmp_path: Path, without_ast_grep: None, warnings: list[str]
     ) -> None:

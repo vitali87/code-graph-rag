@@ -29,6 +29,7 @@ from codebase_rag.language_spec import LANGUAGE_SPECS
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.structure_processor import StructureProcessor
 from codebase_rag.tests.conftest import _MockIngestor, create_and_run_updater
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.test_symlink_policy import (
     _junction,
     _link,
@@ -718,7 +719,7 @@ def _recording(monkeypatch: pytest.MonkeyPatch) -> list[RecordedCall]:
 
 
 class TestRuns:
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     def test_a_run_settles_its_structure_and_its_file_rows(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -748,7 +749,7 @@ class TestRuns:
         assert row is not None
         assert dict(row.node.properties)[cs.KEY_PATH] == "pkg/sub/mod.py"
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     @needs_links
     def test_a_folder_that_turns_into_a_loop_of_links_mid_run_ends_no_settling(
         self,
@@ -759,7 +760,7 @@ class TestRuns:
         # After the files are read and before their rows are settled: the
         # loop's file fails in its own handler (where resolving it raises,
         # before 3.13), and every other file is still rebuilt.
-        repo = _tree(tmp_path / "repo", ["a.py", "loop/b.py", "z/c.py"])
+        repo = _tree(tmp_path / "repo", ["a.lua", "loop/b.lua", "z/c.lua"])
         pre_parse = GraphUpdater._pre_parse_changed_files
 
         def looping(
@@ -785,14 +786,14 @@ class TestRuns:
 
         written = _names(ingestor, cs.NodeLabel.FILE, cs.KEY_PATH)
         assert written == (
-            ["a.py", "z/c.py"] if loop_raises else ["a.py", "loop/b.py", "z/c.py"]
+            ["a.lua", "z/c.lua"] if loop_raises else ["a.lua", "loop/b.lua", "z/c.lua"]
         )
         # Where resolving raises, the loop's file failed its parse too.
-        assert all("loop/b.py" in line for line in _fail_on_swallowed_pass_errors)
+        assert all("loop/b.lua" in line for line in _fail_on_swallowed_pass_errors)
         assert bool(_fail_on_swallowed_pass_errors) is loop_raises
         _fail_on_swallowed_pass_errors.clear()
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     def test_a_run_writes_today_s_rows_in_today_s_order(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -24,6 +24,7 @@ from watchdog.events import FileModifiedEvent
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag import graph_query, watch
+from codebase_rag.config import settings
 from codebase_rag.editing.rename import QueryFn, RenameRefused, rename
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -174,7 +175,6 @@ def test_python_callback_sites_direct_multi_closure_and_shadowing(
     }
 
 
-@pytest.mark.index_engine("python=python")
 def test_forwarded_uninvoked_and_siteless_callbacks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -201,7 +201,11 @@ def test_forwarded_uninvoked_and_siteless_callbacks(
     assert _rels(mock, "CALLS", ".pkg.util.register", ".pkg.main.double") == []
     assert _rels(mock, "REFERENCES", ".pkg.main.main", ".pkg.main.double")
 
-    # Siteless fallback when no invocation walk recorded positions.
+    # Siteless fallback when no invocation walk recorded positions, which
+    # Python's pass alone can be made to do: the Rust engine reads them anew.
+    monkeypatch.setattr(
+        settings, "INDEX_ENGINE", f"{cs.SupportedLanguage.PYTHON}=python"
+    )
     monkeypatch.setattr(cp, "callable_parameter_invocations", lambda *_: {})
     mock_sl = _index(tmp_path / "siteless", PY_ISSUE)
     sl_edges = _rels(mock_sl, "CALLS", ".pkg.util.apply", ".pkg.main.double")

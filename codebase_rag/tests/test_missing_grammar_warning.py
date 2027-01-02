@@ -24,6 +24,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.schemas import HealthCheckResult
 from codebase_rag.tests import conftest as tests_conftest
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tools.health_checker import HealthChecker
 
 _DOCS = Path(__file__).resolve().parents[2] / "docs"
@@ -63,7 +64,7 @@ def _grammar_warnings(warnings: list[str]) -> list[str]:
     return [w for w in warnings if "treesitter-full" in w]
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_sync_warns_only_for_files_with_missing_grammars(tmp_path: Path) -> None:
     # Base install (Python alone) reports missing TS and Go files.
     warnings = _sync(_write_repo(tmp_path / "base"), {cs.SupportedLanguage.PYTHON})

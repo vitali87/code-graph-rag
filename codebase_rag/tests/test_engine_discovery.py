@@ -30,6 +30,7 @@ from codebase_rag.tests.conftest import (
     create_and_run_updater,
     get_node_names,
 )
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.test_symlink_policy import (
     _junction,
     _link,
@@ -728,7 +729,7 @@ class TestComparison:
 
 
 class TestPlanForRun:
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     def test_a_run_uses_the_frame_s_plan(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

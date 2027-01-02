@@ -347,14 +347,13 @@ class _Stopped(BaseException):
 
 
 class TestTheRunWritesTheEnginesRows:
-    @pytest.mark.index_engine("python=python")
     def test_pythons_passes_reach_the_store_with_none_of_gos_rows(
         self, tmp_path: Path, recorded: Recorded
     ) -> None:
-        app = "class App:\n    def run(self):\n        pass\n"
+        app = "class App {\n  void run() {}\n}\n"
         repo = _repo(
             tmp_path / "repo",
-            {**_EDITED, **ROWS_CORNERS["declared_inside"], "app.py": app},
+            {**_EDITED, **ROWS_CORNERS["declared_inside"], "app.java": app},
         )
         with ExitStack() as held_open:
             rust = Synced(repo, tmp_path / "rust", held_open)
@@ -365,8 +364,8 @@ class TestTheRunWritesTheEnginesRows:
                 ("CONTAINS_MODULE", f"{_PROJECT}.app"),
                 ("Class", f"{_PROJECT}.app.App"),
                 ("DEFINES", f"{_PROJECT}.app.App"),
-                ("Method", f"{_PROJECT}.app.App.run"),
-                ("DEFINES_METHOD", f"{_PROJECT}.app.App.run"),
+                ("Method", f"{_PROJECT}.app.App.run()"),
+                ("DEFINES_METHOD", f"{_PROJECT}.app.App.run()"),
             }
 
     def test_a_sync_and_a_re_ingest_write_the_rows_of_what_they_re_parse(
@@ -413,7 +412,6 @@ class TestTheRunWritesTheEnginesRows:
         assert any("HAS_PARAMETER" in line and "p.t.T.M" in line for line in rust.graph)
         assert any("HAS_FIELD" in line and "p.t.T" in line for line in rust.graph)
 
-    @pytest.mark.index_engine("python=python")
     @pytest.mark.parametrize(
         "string_calls", [False, True], ids=["engine", "string_calls"]
     )
@@ -439,7 +437,7 @@ class TestTheRunWritesTheEnginesRows:
         monkeypatch.setattr(DefinitionProcessor, "process_file", parsing)
         extra = _STRING_CALLS if string_calls else {}
         repo = _repo(
-            tmp_path / "repo", {**_EDITED, "app.py": "def go():\n    pass\n", **extra}
+            tmp_path / "repo", {**_EDITED, "app.java": "class App {}\n", **extra}
         )
         with ExitStack() as held_open:
             rust = Synced(repo, tmp_path / "rust", held_open)
@@ -452,7 +450,7 @@ class TestTheRunWritesTheEnginesRows:
             _assert_fresh(rust, tmp_path / "fresh")
 
         languages = {language for by, language in parsed if by is processor}
-        assert L.PYTHON in languages
+        assert L.JAVA in languages
         assert L.GO not in languages
 
     @pytest.mark.parametrize("race", sorted(_RACES))

@@ -121,11 +121,13 @@ def test_the_appender_itself_does_not_deduplicate(tmp_path: Path) -> None:
     assert _counts(updater)[target] == 1
 
 
-@pytest.mark.index_engine("python=python")
 def test_removal_then_reparse_restores_exactly_one_entry(tmp_path: Path) -> None:
     """The remove-then-append pairing, exercised directly."""
+    target = tmp_path / "pkg" / "extra.lua"
+    target.parent.mkdir()
+    target.write_text("function go() return 1 end\n", encoding="utf-8")
     updater, _ = _build(tmp_path)
-    target = tmp_path / "pkg" / "mod.py"
+    assert _counts(updater)[target] == 1
 
     updater.remove_file_from_state(target)
     assert _counts(updater)[target] == 0

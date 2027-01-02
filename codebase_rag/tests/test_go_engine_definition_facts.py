@@ -358,9 +358,9 @@ class TestTheFactsAreTheSameEverywhere:
 # A repository whose walk interleaves Go with other languages, so each Go
 # file's entries stand between theirs, as a sync re-parses some of each.
 _MIXED = {
-    "a/a.py": (
-        "from b.b import g\n\n\nclass A:\n    n: int = g(0)\n\n\n"
-        "def f(x: A, y: int) -> A:\n    return x\n"
+    "a/a.java": (
+        "package a;\nimport c.H;\n\nclass A {\n  int n = 0;\n"
+        "  A f(A x, int y) { return x; }\n}\n"
     ),
     "b/b.go": (
         'package b\n\nimport (\n\t"fmt"\n\tc "example.com/m/c"\n)\n\n'
@@ -368,13 +368,15 @@ _MIXED = {
         "func New(x c.C, rest ...B) (*B, error) { fmt.Println(); return nil, nil }\n\n"
         "func (b *B) Get(k int) c.C { return b.X }\n"
     ),
-    "b/b.py": "from b.c import helper\n\n\ndef g(v: int) -> int:\n    return v\n",
+    "b/b.java": (
+        "package b;\nimport c.H;\n\nclass G {\n  int g(int v) { return v; }\n}\n"
+    ),
     "c/c.go": (
         "package c\n\ntype C struct{ V int }\n\n"
         "type I interface {\n\tDo(c C) (C, error)\n}\n\n"
         "func (c C) Do(o C) (C, error) { return o, nil }\n"
     ),
-    "c/c.py": "def helper(a: str) -> str:\n    return a\n",
+    "c/c.java": "package c;\n\nclass H {\n  H helper(H a) { return a; }\n}\n",
 }
 _MIXED_EDIT = {
     "c/c.go": (
@@ -383,7 +385,7 @@ _MIXED_EDIT = {
         "func (c C) Do(o C) (C, error) { return o, nil }\n\n"
         "func (c *C) Undo(o *C) {}\n"
     ),
-    "c/c.py": "def helper(a: str, b: int) -> str:\n    return a\n",
+    "c/c.java": "package c;\n\nclass H {\n  H helper(H a, int b) { return a; }\n}\n",
 }
 _MIXED_REINGESTED = {
     "b/b.go": (
@@ -416,10 +418,10 @@ def _places(found: Pending) -> list[list[str]]:
 # The files whose entries each list of a run held on `_MIXED`, in order, when
 # Python's Go code filled Go's: each file's at its place in the walk, then the
 # receiver methods', then what a sync reads back of the files it left alone.
-_FILES_WALKED = ["a/a.py", "b/b.go", "b/b.py", "c/c.go", "c/c.py"]
+_FILES_WALKED = ["a/a.java", "b/b.go", "b/b.java", "c/c.go", "c/c.java"]
 _WALKED = [*_FILES_WALKED, "b/b.go", "c/c.go"]
-_IMPORTING = ["demo.a.a", "demo.b.b.go", "demo.b.b.py"]
-_SYNCED = ["c/c.go", "c/c.py", "c/c.go"]
+_IMPORTING = ["demo.a.a", "demo.b.b.go", "demo.b.b.java"]
+_SYNCED = ["c/c.go", "c/c.java", "c/c.go"]
 _PLACES: dict[str, dict[str, list[list[str]]]] = {
     "default": {
         "fresh": [_WALKED, [], [], _IMPORTING],
@@ -427,11 +429,11 @@ _PLACES: dict[str, dict[str, list[list[str]]]] = {
         "reingest": [["b/b.go"], [], [], ["demo.b.b.go"]],
     },
     "members": {
-        "fresh": [_WALKED, _WALKED, ["a/a.py", "b/b.go", "c/c.go"], _IMPORTING],
+        "fresh": [_WALKED, _WALKED, ["a/a.java", "b/b.go", "c/c.go"], _IMPORTING],
         "sync": [
             _SYNCED,
-            [*_SYNCED, "a/a.py", "b/b.go", "b/b.py"],
-            ["c/c.go", "a/a.py", "b/b.go"],
+            [*_SYNCED, "a/a.java", "b/b.go", "b/b.java"],
+            ["c/c.go", "a/a.java", "b/b.go"],
             [],
         ],
         "reingest": [["b/b.go"], ["b/b.go"], ["b/b.go"], ["demo.b.b.go"]],
@@ -590,7 +592,6 @@ class TestTheRunTakesTheEnginesFacts:
             _assert_fresh(rust, tmp_path / "fresh")
             assert any(f'"{_PROJECT}.p.a.G.0"' in line for line in rust.graph)
 
-    @pytest.mark.index_engine("python=python")
     def test_a_run_stopped_before_its_rows_leaves_none_of_gos_in_the_lists(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -626,7 +627,7 @@ class TestTheRunTakesTheEnginesFacts:
         assert _places(Pending(*updater._go_pending())) == [
             _FILES_WALKED,
             _FILES_WALKED,
-            ["a/a.py", "b/b.go", "c/c.go"],
+            ["a/a.java", "b/b.go", "c/c.go"],
             _IMPORTING,
         ]
 

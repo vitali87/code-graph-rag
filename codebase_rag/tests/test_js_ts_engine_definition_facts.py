@@ -81,9 +81,9 @@ _MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants", "+consta
 # A repository whose walk interleaves JS/TS with Python, so each JS/TS file's
 # entries stand between Python's, as a sync re-parses some of each.
 _MIXED = {
-    "a/a.py": (
-        "from b.b import B\n\n\ndef f(x: B, y: int) -> B:\n    return x\n\n\n"
-        "class A:\n    n: int = 0\n"
+    "a/a.java": (
+        "package a;\nimport b.G;\n\nclass A {\n  int n = 0;\n"
+        "  A f(A x, int y) { return x; }\n}\n"
     ),
     "b/b.ts": (
         "import { helper } from '../c/c';\nimport './side';\n"
@@ -95,7 +95,9 @@ _MIXED = {
         "export function make<T extends Shape>(t: T, { n }: { n: number }): T"
         " { return t; }\n"
     ),
-    "b/b.py": "from b.c import helper\n\n\ndef g(v: int) -> int:\n    return v\n",
+    "b/b.java": (
+        "package b;\nimport c.H;\n\nclass G {\n  int g(int v) { return v; }\n}\n"
+    ),
     "b/side.js": "module.exports = function side(a, b = 1) { return a; };\n",
     "c/c.js": (
         "const { area } = require('../b/b');\n"
@@ -103,7 +105,7 @@ _MIXED = {
         "function helper(shape, ...more) { return shape; }\n"
         "module.exports = { helper, Helper };\n"
     ),
-    "c/c.py": "def helper(a: str) -> str:\n    return a\n",
+    "c/c.java": "package c;\n\nclass H {\n  H helper(H a) { return a; }\n}\n",
 }
 _MIXED_EDIT = {
     "b/b.ts": (
@@ -115,7 +117,7 @@ _MIXED_EDIT = {
         "  grow(by: number): B { return helper(this); }\n"
         "  shrink(to?: Shape): void {}\n}\n"
     ),
-    "c/c.py": "def helper(a: str, b: int) -> str:\n    return a\n",
+    "c/c.java": "package c;\n\nclass H {\n  H helper(H a, int b) { return a; }\n}\n",
 }
 _MIXED_REINGESTED = {
     "c/c.js": (
@@ -124,9 +126,6 @@ _MIXED_REINGESTED = {
         "module.exports = { helper, Helper };\n"
     ),
 }
-
-
-_A_PARAMETER, _ITS_TYPE = '"demo.a.a.f.0"', '"demo.b.b.ts.B"'
 
 
 class Pending(NamedTuple):
@@ -275,7 +274,6 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
 
 
 class TestTheRunTakesTheEnginesFacts:
-    @pytest.mark.index_engine("python=python")
     @pytest.mark.parametrize(
         "groups",
         [[], ["+parameters", "+fields", "+enum_variants", "+constants"]],
@@ -296,12 +294,12 @@ class TestTheRunTakesTheEnginesFacts:
             fresh = recorder.last(synced.held)
             assert written.last(synced.held) == ["b/b.ts", "b/side.js", "c/c.js"]
             assert _files_in_order(fresh.type_facts) == [
-                "a/a.py",
-                "b/b.py",
+                "a/a.java",
+                "b/b.java",
                 "b/b.ts",
                 "b/side.js",
+                "c/c.java",
                 "c/c.js",
-                "c/c.py",
             ]
             found = _js_ts_only(fresh)
             assert found.imports
@@ -315,8 +313,8 @@ class TestTheRunTakesTheEnginesFacts:
             assert written.last(synced.held) == ["b/b.ts", "c/c.js"]
             assert _files_in_order(recorder.last(synced.held).type_facts) == [
                 "b/b.ts",
+                "c/c.java",
                 "c/c.js",
-                "c/c.py",
             ]
             _assert_fresh(synced, tmp_path / "fresh")
 
@@ -325,10 +323,7 @@ class TestTheRunTakesTheEnginesFacts:
             # And the file importing it.
             assert written.last(synced.held) == ["b/b.ts", "c/c.js"]
             again = Synced(repo, tmp_path / "fresh_again")
-            # A re-ingest of any language drops the type of an unchanged
-            # file's parameter that no import names.
-            lost = f"- E\tOF_TYPE\tParameter\t{_A_PARAMETER}\tClass\t{_ITS_TYPE}\t{{}}"
-            assert difference(again.graph, synced.graph) == ([lost] if groups else [])
+            assert difference(again.graph, synced.graph) == []
         if groups:
             # A same-stem file of another language keeps its extension.
             for rel_type, owner in (

@@ -17,6 +17,7 @@ from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.frontends.protocol import SemanticFacts
+from codebase_rag.tests.engine_modes import not_compared
 
 jedi = pytest.importorskip("jedi")
 
@@ -440,7 +441,7 @@ def test_excluded_package_dir_remap_preserves_external_verdict(
     assert ("caller.py", 2, 6, "echo") not in facts.resolved_call_sites
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_updater_passes_exclude_paths_to_python_frontend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

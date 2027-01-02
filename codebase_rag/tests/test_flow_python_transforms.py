@@ -27,6 +27,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.flow_access import FlowKind
 from codebase_rag.parsers.flow_access.processor import FlowProcessor
 from codebase_rag.parsers.io_access import python_name_binding_sites
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.types_defs import PropertyParams, ResultRow
 
 FLOWS_TO = cs.RelationshipType.FLOWS_TO.value
@@ -650,7 +651,7 @@ class _ProofBudgetExceededError(Exception):
     pass
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_alias_chain_is_classified_in_linear_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

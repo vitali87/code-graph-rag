@@ -1,5 +1,6 @@
 """Python enum instances carry their declaring type through member reads (#3160)."""
 
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -7,6 +8,7 @@ import pytest
 
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.test_go_engine_incremental import Synced
 from codebase_rag.tests.test_rename_op import _index, _write
 
 
@@ -234,6 +236,40 @@ def use(): return Color.RED.describe()
     assert py_engine._enum_members
     updater._clear_python_inference_caches()
     assert not py_engine._enum_members
+
+
+def test_a_held_updater_reads_an_edited_enum_again(tmp_path: Path) -> None:
+    members = "from enum import Enum\nclass Color(Enum):\n    RED = 1\n"
+    describe = "    def describe(self): return self.name\n"
+    root = tmp_path / "project"
+    _write(root, "colors.py", members + describe)
+    _write(
+        root,
+        "app.py",
+        "from colors import Color\n"
+        "def red(): return Color.RED.describe()\n"
+        "def blue(): return Color.BLUE.describe()\n",
+    )
+
+    def exact(synced: Synced) -> set[str]:
+        return {
+            caller
+            for caller in ("red", "blue")
+            if any(
+                f'.app.{caller}"' in line and "colors.Color.describe" in line
+                for line in synced.graph
+                if '"exact"' in line
+            )
+        }
+
+    with ExitStack() as held_open:
+        synced = Synced(root, tmp_path / "scratch", held_open)
+        assert exact(synced) == {"red"}
+
+        _write(root, "colors.py", members.replace("RED", "BLUE") + describe)
+        synced.reingest(["colors.py"], [])
+
+        assert exact(synced) == {"blue"}
 
 
 def test_class_body_comprehension_iterable_respects_class_local_shadowing(
