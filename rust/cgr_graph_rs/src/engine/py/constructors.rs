@@ -158,3 +158,6 @@ fn annotated(body: Node<'_>, source: &[u8]) -> Vec<String> {
     });
     names.filter(|name| !name.is_empty()).collect()
 }
+
+#[cfg(test)]
+mod tests;

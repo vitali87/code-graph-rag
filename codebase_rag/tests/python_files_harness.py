@@ -14,7 +14,7 @@ from tree_sitter import Node
 
 from codebase_rag import constants as cs
 from codebase_rag import python_engine
-from codebase_rag.engine_frame import PythonLinkedHandle
+from codebase_rag.engine_frame import PythonFlowsHandle, PythonLinkedHandle
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.python_engine import PythonEdge
 from codebase_rag.tests.js_ts_calls_harness import written_repo
@@ -49,26 +49,29 @@ def by_caller(rows: Iterable[GoCallRow]) -> ByCaller:
 
 class EngineFiles(NamedTuple):
     """What the engine writes: for each module, None for one it cannot read,
-    and for the functions that one file hands to another."""
+    and for the functions that one file hands to another; and what it keeps of
+    those for the next run."""
 
     files: dict[str, ByCaller | None]
     followed: ByCaller
+    flows: PythonFlowsHandle
 
 
 def engine_files(
     linked: PythonLinkedHandle,
     foreign_bases: dict[str, list[str]],
     asked: dict[str, dict[tuple[int, int], str]],
+    before: PythonFlowsHandle | None = None,
 ) -> EngineFiles:
     files: dict[str, ByCaller | None] = {}
 
     def written(module_qn: str, rows: list[GoCallRow] | None) -> None:
         files[module_qn] = None if rows is None else by_caller(rows)
 
-    rows, _flows = python_engine.python_file_edges(
-        linked, foreign_bases, asked, written
+    rows, flows = python_engine.python_file_edges(
+        linked, foreign_bases, asked, written, before
     )
-    return EngineFiles(files, by_caller(rows))
+    return EngineFiles(files, by_caller(rows), flows)
 
 
 class WrittenFiles(IndexedCalls):
@@ -196,3 +199,32 @@ def assert_file_corner(corner: Corner, scratch: Path) -> None:
     assert_same_files(read)
 
     assert file_edges_by_label(read) == dict(corner.writes)
+
+
+def followed_by_label(read: WrittenFiles) -> dict[str, str]:
+    """What the engine writes of the functions the files hand to one another,
+    on each marked line of any file: the caller, a `>`, what it calls as
+    `Corner` writes it, and the parameter it calls it by. What has no line is
+    under an empty label, and what is on no marked line under its place."""
+    marks = {
+        module_qn: MarkedLines(path.read_text(encoding="utf-8")).labels
+        for module_qn, path in read.paths.items()
+        if path.suffix == cs.EXT_PY
+    }
+    found: dict[str, set[str]] = {
+        label: set() for labels in marks.values() for label in labels.values()
+    }
+    for (_, caller), edges in read.engine().followed.items():
+        module_qn = max(
+            (name for name in marks if f"{caller}.".startswith(f"{name}.")), key=len
+        )
+        for edge in edges:
+            text = f"{caller.removeprefix(f'{PROJECT}.')}> {spelled(edge)}"
+            if (parameter := edge.properties.get(cs.KEY_VIA_PARAM)) is not None:
+                text += f" by {parameter}"
+            label = ""
+            if (line := edge.properties.get(cs.KEY_LINE)) is not None:
+                at = int(str(line)) - 1
+                label = marks[module_qn].get(at, f"{module_qn}:{line}")
+            found.setdefault(label, set()).add(text)
+    return {label: ", ".join(sorted(edges)) for label, edges in found.items()}

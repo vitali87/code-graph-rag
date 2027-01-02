@@ -512,8 +512,9 @@ class TestTheEngineIsAsked:
 
         one = on(1)
 
-        assert one == generated.engine()
-        assert on(2) == one
+        for other in (generated.engine(), on(2)):
+            assert other.files == one.files
+            assert other.followed == one.followed
 
     def test_about_what_a_type_checker_says(self, tmp_path: Path) -> None:
         """A call that leaves the project writes nothing, and one whose
