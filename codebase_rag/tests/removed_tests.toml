@@ -97034,3 +97034,14 @@ test = "codebase_rag/tests/test_python_engine_fold.py::TestTheRunsThatFold::test
 replaced_by = ["codebase_rag/tests/test_python_engine_fold.py::TestTheRunsThatFold::test_a_re_ingest_folds_the_tree_as_it_is_then"]
 reason = "Checked that Python's own re-ingest drops the fold of the run before it. The engine re-ingests now: the replacement checks that it folds the tree as edited."
 pull_request = 4472
+
+test = "codebase_rag/tests/test_engine_merge.py::TestNaming::test_a_later_claim_takes_its_last_suffix_over_what_holds_that_name"
+replaced_by = ["codebase_rag/tests/test_engine_merge.py::TestNaming::test_a_later_claim_takes_its_last_suffix_until_the_name_is_free"]
+reason = "Checked that a file told apart by its extension takes a name another file holds, which put two files into one module. The renamed test checks that each keeps a name of its own."
+pull_request = 4471
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/merge/tests.rs::a_suffixed_claim_overwrites_what_holds_that_name_as_python_s_map_does"
+replaced_by = ["rust/cgr_graph_rs/src/engine/merge/tests.rs::a_claim_takes_its_suffix_again_until_the_name_is_free"]
+reason = "Checked that a file told apart by its extension takes a name another file holds, as Python's map did. The renamed test checks that each keeps a name of its own."
+pull_request = 4471

@@ -949,6 +949,22 @@ class FunctionRegistryTrie:
         if not any(self._natural_leaf(m) == natural_simple for m in marks):
             names.discard(natural_simple)
 
+    def forget_marks(self, qualified_names: set[QualifiedName]) -> None:
+        """Forget what marks each of these definitions beside its name and its
+        label: that it is read as an attribute or abstract, the names its class
+        gives it too and the parameters it calls. For definitions that stay
+        registered while an engine's fold says anew what marks them."""
+        self._properties -= qualified_names
+        # Cleared in place, as `property_names` hands the set out.
+        self._property_names.clear()
+        self._property_names.update(map(self._natural_leaf, self._properties))
+        self._abstracts -= qualified_names
+        for marks in (self._python_accessors, self._callable_params):
+            for qualified_name in marks.keys() & qualified_names:
+                del marks[qualified_name]
+        for target_qn in self._aliases_by_target.keys() & qualified_names:
+            self._drop_member_alias_target(target_qn)
+
     def _forget_duplicate(self, qualified_name: QualifiedName) -> None:
         for natural, bucket in list(self._duplicates.items()):
             if qualified_name in bucket:

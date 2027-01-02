@@ -58,6 +58,11 @@ CORNERS: dict[str, _Files] = {
         "a/__init__.py": "def C(): pass\n",
         "b.py": "",
     },
+    "three files that ask for one name": {
+        "a.py": "def f(): pass\n",
+        "a.py.py": "def f(): pass\n",
+        "a/__init__.py": "def f(): pass\n",
+    },
     "a nameless function": {"a.py": "def (x): pass\nclass C:\n    def (y): pass\n"},
     "marks": {
         "a.py": (
@@ -400,3 +405,42 @@ def test_a_later_fold_takes_the_place_of_an_earlier_one(tmp_path: Path) -> None:
             tables["definitions"] = sorted(tables["definitions"])
         _assert_same(_Run(wanted, found, second))
         assert _attributes(updater) == _attributes(expected)
+
+
+_UNMARKED = {
+    "a.py": (
+        "class C:\n    def p(self): pass\n    def q(self): pass\n"
+        "    def r(self, cb): pass\n    s = None\n"
+        "def f(cb): pass\n"
+    )
+}
+_MARKED = {
+    "a.py": (
+        "class C:\n    @property\n    def p(self): pass\n"
+        "    @abstractmethod\n    def q(self): pass\n"
+        "    def r(self, cb): cb()\n    s = r\n"
+        "def f(cb): cb()\n"
+    )
+}
+
+
+def test_a_definition_that_stays_loses_the_marks_a_later_fold_has_not(
+    tmp_path: Path,
+) -> None:
+    marked, _ = _index(tmp_path / "1", _MARKED)
+    unmarked, _ = _index(tmp_path / "2", _UNMARKED)
+    first, second = marked.python_engine_index, unmarked.python_engine_index
+    assert first is not None and second is not None
+    expected = _fresh(unmarked, tmp_path / "expected")
+    _fill(expected, second, set())
+
+    updater = _fresh(unmarked, tmp_path / "state")
+    _fill(updater, first, set())
+    marks = updater.function_registry
+    assert marks.property_names() == {"p"}
+    assert marks.is_abstract("proj.a.C.q")
+    assert marks.callable_params("proj.a.f") == {"cb": 0}
+    _fill(updater, second, set())
+
+    _assert_same(_Run(_tables(expected), _tables(updater), second))
+    assert marks.property_names() == set()

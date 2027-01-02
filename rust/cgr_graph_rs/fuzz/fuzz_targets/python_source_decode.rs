@@ -67,7 +67,8 @@ fn bytes(input: &mut Input<'_>) -> Vec<u8> {
         if input.is_empty() || out.len() >= MAX_BYTES {
             break;
         }
-        out.extend_from_slice(input.pick(FRAGMENTS));
+        let fragment: &&[u8] = input.pick(FRAGMENTS);
+        out.extend_from_slice(fragment);
     }
     out
 }
