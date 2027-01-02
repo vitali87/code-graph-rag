@@ -1839,7 +1839,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      are the same on django (169,381 calls), Superset (39,680), attrs,
      itsdangerous, 17,500 calls of generated files, and damaged copies of
      attrs and of generated files.
-   - The edges a caller writes (#PREDG): what a def, a class or a module
+   - The edges a caller writes (#4469): what a def, a class or a module
      writes once it is known what its calls can reach (`engine::py::calls`,
      asked through `Engine.python_edges`), with each edge's properties: where
      what writes it stands, what it passes, and how sure its target is. In
