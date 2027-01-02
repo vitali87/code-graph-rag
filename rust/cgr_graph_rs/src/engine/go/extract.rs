@@ -126,6 +126,9 @@ pub struct WrittenImport {
     pub local: String,
     pub path: String,
     pub site: Site,
+    /// Whether `local` is only the path's last part: neither an alias nor a
+    /// dot import's key.
+    pub assumed: bool,
 }
 
 /// Go's own facts of a file, which its summary carries beside the
@@ -669,9 +672,11 @@ fn written_import(spec: Node<'_>, source: &[u8]) -> Option<WrittenImport> {
         }
     }
     let path = path.filter(|path| !path.is_empty())?;
+    let alias = alias.filter(|alias| !alias.is_empty());
+    let assumed = alias.is_none() && !dot;
     let package = match alias {
-        Some(alias) if !alias.is_empty() => alias,
-        _ => path
+        Some(alias) => alias,
+        None => path
             .rsplit(PATH_SEPARATOR)
             .next()
             .unwrap_or_default()
@@ -687,6 +692,7 @@ fn written_import(spec: Node<'_>, source: &[u8]) -> Option<WrittenImport> {
         local,
         path,
         site: (begin.row + 1, begin.column, end.row + 1, end.column),
+        assumed,
     })
 }
 

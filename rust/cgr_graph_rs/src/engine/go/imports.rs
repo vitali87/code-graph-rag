@@ -14,12 +14,13 @@
 //! Python's until the type checker's driver, which walks the same anchors,
 //! moves (step 5): its answer is an input here, as the naming rules are.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::engine::checkout_read::read_checkout_bytes;
 
+use super::extract::WrittenImport;
 use super::package::root_package_clause;
 
 const SLASH: char = '/';
@@ -29,6 +30,8 @@ const DOT_TEXT: &str = ".";
 /// makes a package no import can name (`cs.GO_PACKAGE_MAIN`).
 const GO_SUFFIX: &str = ".go";
 const MAIN_PACKAGE: &str = "main";
+/// What a test file's name ends with.
+const TEST_SUFFIX: &str = "_test.go";
 
 /// A module the discovery found: its module path, its folder from the root
 /// dotted (empty for the root), and its folder on disk.
@@ -58,6 +61,72 @@ pub fn import_targets(
             (path.clone(), target)
         })
         .collect()
+}
+
+/// The name each package folder's files declare, by the target an import of
+/// it binds: what an import without an alias is called in code, whatever its
+/// folder is named. `clauses` holds each Go file's path and package clause. A
+/// folder's tests and its `main` files name nothing an import reaches, and a
+/// folder whose other files disagree has no name.
+pub fn package_names<'a>(
+    project_name: &str,
+    clauses: impl Iterator<Item = (&'a str, &'a str)>,
+) -> HashMap<String, String> {
+    let mut names: HashMap<&str, Option<&str>> = HashMap::new();
+    for (path, clause) in clauses {
+        if clause == MAIN_PACKAGE || path.ends_with(TEST_SUFFIX) {
+            continue;
+        }
+        let folder = path.rsplit_once(SLASH).map_or("", |(folder, _)| folder);
+        names
+            .entry(folder)
+            .and_modify(|name| *name = name.filter(|name| *name == clause))
+            .or_insert(Some(clause));
+    }
+    names
+        .into_iter()
+        .filter_map(|(folder, name)| {
+            let target = if folder.is_empty() {
+                project_name.to_owned()
+            } else {
+                format!("{project_name}{DOT}{}", folder.replace(SLASH, DOT_TEXT))
+            };
+            Some((target, name?.to_owned()))
+        })
+        .collect()
+}
+
+/// Gives each import of a file written without an alias its package's name
+/// (`package_names`), by the target its path binds (`targets`). A name two of
+/// the file's imports would share is given to neither: Go compiles no such
+/// file, so which of them a call means is not known.
+pub fn name_by_package(
+    imports: &mut [WrittenImport],
+    targets: &HashMap<String, String>,
+    names: &HashMap<String, String>,
+) {
+    let named: Vec<String> = imports
+        .iter()
+        .map(|import| {
+            let name = names.get(&targets[&import.path]);
+            name.filter(|_| import.assumed)
+                .unwrap_or(&import.local)
+                .clone()
+        })
+        .collect();
+    let mut users: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for (name, import) in named.iter().zip(imports.iter()) {
+        users.entry(name).or_default().insert(&import.path);
+    }
+    let alone: Vec<bool> = named
+        .iter()
+        .map(|name| users[name.as_str()].len() == 1)
+        .collect();
+    for ((import, name), alone) in imports.iter_mut().zip(named).zip(alone) {
+        if alone {
+            import.local = name;
+        }
+    }
 }
 
 /// `resolve_go_import_path`: the import's package folder from the root,

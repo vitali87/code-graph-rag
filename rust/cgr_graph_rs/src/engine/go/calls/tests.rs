@@ -1984,3 +1984,66 @@ fn definitions_as_far_from_a_call_go_by_name() {
         ]
     );
 }
+
+#[test]
+fn an_import_is_called_by_its_packages_name_not_its_folders() {
+    let store = "package store\n\ntype DB struct{}\n\nfunc (DB) Get() {}\n\nfunc Open() DB { return DB{} }\n";
+    let found = calls(
+        "package_name",
+        &[
+            ("store/store.go", store),
+            ("store/v2/store.go", store),
+            ("store/v2/store_test.go", "package store_test\n"),
+            ("store/v2/gen.go", "//go:build ignore\n\npackage main\n"),
+            ("go-queue/queue.go", "package queue\n\nfunc Open() {}\n"),
+            (
+                "main.go",
+                "package main\n\nimport (\n\t\"example.com/m/go-queue\"\n\t\"example.com/m/store/v2\"\n)\n\nfunc open() {\n\tstore.Open().Get()\n}\n\nfunc param(d store.DB) {\n\td.Get()\n}\n\nfunc queued() {\n\tqueue.Open()\n}\n",
+            ),
+            (
+                "both.go",
+                "package main\n\nimport (\n\t\"example.com/m/store\"\n\tnewer \"example.com/m/store/v2\"\n)\n\nfunc older() {\n\tstore.Open()\n}\n\nfunc aliased() {\n\tnewer.Open()\n}\n",
+            ),
+        ],
+    );
+    for edge in [
+        "proj.main.open -CALLS-> proj.store.v2.store.Open [exact]",
+        "proj.main.open -CALLS-> proj.store.v2.store.DB.Get [exact]",
+        "proj.main.param -CALLS-> proj.store.v2.store.DB.Get [exact]",
+        "proj.main.queued -CALLS-> proj.go-queue.queue.Open [exact]",
+        "proj.both.older -CALLS-> proj.store.store.Open [exact]",
+        "proj.both.aliased -CALLS-> proj.store.v2.store.Open [exact]",
+    ] {
+        assert!(has(&found, edge), "{edge}: {:?}", edges(&found));
+    }
+    assert!(
+        !edges(&found)
+            .iter()
+            .any(|edge| edge.starts_with("proj.main.") && edge.contains("proj.store.store.")),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
+fn a_package_name_two_imports_share_names_neither() {
+    let server = "package server\n\nfunc Start() {}\n";
+    let found = calls(
+        "shared_package_name",
+        &[
+            ("svca/a.go", server),
+            ("svcb/b.go", server),
+            (
+                "main.go",
+                "package main\n\nimport (\n\t\"example.com/m/svca\"\n\t\"example.com/m/svcb\"\n)\n\nfunc main() {\n\tserver.Start()\n}\n",
+            ),
+        ],
+    );
+    assert!(
+        !edges(&found)
+            .iter()
+            .any(|edge| edge.starts_with("proj.main.main -CALLS->") && edge.contains("[exact]")),
+        "{:?}",
+        edges(&found)
+    );
+}

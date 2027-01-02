@@ -1,0 +1,27 @@
+# cgr handoff index.txt 3
+definition	demo.go-queue.queue.Open	{"label":"Function"}
+definition	demo.m.m.Again	{"label":"Function"}
+definition	demo.m.m.Run	{"label":"Function"}
+go_package	demo.go-queue.queue	{"clause":"queue"}
+go_package	demo.m.m	{"clause":"m"}
+go_return_type	demo.go-queue.queue.Open	{"type":"int"}
+go_return_type	demo.m.m.Again	{"type":"int"}
+go_return_type	demo.m.m.Run	{"type":"int"}
+imports	demo.m.m	{"queue":"demo.go-queue"}
+module	demo.go-queue.queue	{"language":"go","path":"go-queue/queue.go"}
+module	demo.m.m	{"language":"go","path":"m/m.go"}
+simple_name	Again	["demo.m.m.Again"]
+simple_name	Open	["demo.go-queue.queue.Open"]
+simple_name	Run	["demo.m.m.Run"]
+E	CALLS	Function	"demo.m.m.Again"	Function	"demo.go-queue.queue.Open"	{"arg_count":0,"col":32,"end_col":38,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.m.m.Run"	Function	"demo.go-queue.queue.Open"	{"arg_count":0,"col":30,"end_col":36,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/go-queue"	Module	"demo.go-queue.queue"	{}
+E	CONTAINS_MODULE	Folder	"<root>/m"	Module	"demo.m.m"	{}
+E	DEFINES	Module	"demo.go-queue.queue"	Function	"demo.go-queue.queue.Open"	{}
+E	DEFINES	Module	"demo.m.m"	Function	"demo.m.m.Again"	{}
+E	DEFINES	Module	"demo.m.m"	Function	"demo.m.m.Run"	{}
+N	Function	"demo.go-queue.queue.Open"	{"absolute_path":"<root>/go-queue/queue.go","anchor_hash":"ah1:dddb8673223b62fdc2ead5dbf5c449cc3702ec6126e2fb83146ac7b345a4c88c","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"int","decorators":[],"end_line":3,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Open","name_start_col":5,"name_start_line":3,"param_types":[],"path":"go-queue/queue.go","positional_params":[],"return_type":"int","start_col":0,"start_line":3}
+N	Function	"demo.m.m.Again"	{"absolute_path":"<root>/m/m.go","anchor_hash":"ah1:82c0f09057685511a6197b689d4d3354d2fc3d2f7d5677d1c119c40bf97c9a56","ast_branch_fingerprints":["449df1c165f11671","cf6762190646c271"],"ast_fingerprint":"bd8f7550dddb3765","ast_fingerprint_nodes":10,"chain_return_type":"int","decorators":[],"end_line":7,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Again","name_start_col":5,"name_start_line":7,"param_types":[],"path":"m/m.go","positional_params":[],"return_type":"int","start_col":0,"start_line":7}
+N	Function	"demo.m.m.Run"	{"absolute_path":"<root>/m/m.go","anchor_hash":"ah1:62469c0ad9efa52f57847abfbe85e644030b386f7aa0501fcc6e7c9c52489db7","ast_branch_fingerprints":["449df1c165f11671","cf6762190646c271"],"ast_fingerprint":"bd8f7550dddb3765","ast_fingerprint_nodes":10,"chain_return_type":"int","decorators":[],"end_line":5,"first_return_type":"int","is_exported":true,"modifiers":["func"],"name":"Run","name_start_col":5,"name_start_line":5,"param_types":[],"path":"m/m.go","positional_params":[],"return_type":"int","start_col":0,"start_line":5}
+N	Module	"demo.go-queue.queue"	{"absolute_path":"<root>/go-queue/queue.go","flow_covered":true,"go_package":"queue","name":"queue.go","path":"go-queue/queue.go","unresolved_references":[]}
+N	Module	"demo.m.m"	{"absolute_path":"<root>/m/m.go","flow_covered":true,"go_package":"m","name":"m.go","path":"m/m.go","unresolved_references":["demo.go-queue"]}

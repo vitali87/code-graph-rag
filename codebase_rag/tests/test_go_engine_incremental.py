@@ -223,6 +223,16 @@ _NOTEBOOK_GO_EDITED = {"analysis.ipynb.go": _NOTEBOOK_GO + "\n// edited\n"}
 # edge.
 _STRING_CALLS = '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n'
 
+# An import without an alias goes by its package's name, which its folder's
+# files declare (#4435).
+_QUEUE = "package queue\n\nfunc Open() int { return 1 }\n"
+_QUEUE_CALLER = (
+    'package m\n\nimport "example.com/m/go-queue"\n\n'
+    "func Run() int { return queue.Open() }\n"
+)
+_QUEUES = {"go-queue/queue.go": _QUEUE, "m/m.go": _QUEUE_CALLER}
+_NOT_YET_QUEUE = _QUEUE.replace("package queue", "package old")
+
 _HOOKS = {
     "go.mod": "module example.com/m\n",
     "p/hook.go": "package p\n\nfunc f() {}\n\nfunc g() {}\n\nvar Hook = f\n",
@@ -268,6 +278,29 @@ SYNC_CORNERS: dict[str, Corner] = {
     "package_var_no_longer_assigned": (
         {**_HOOKS, "p/init.go": "package p\n\nfunc init() { Hook = g }\n"},
         {"p/init.go": None},
+    ),
+    "package_renamed_to_what_its_importer_calls": (
+        {**_QUEUES, "go-queue/queue.go": _NOT_YET_QUEUE},
+        {"go-queue/queue.go": _QUEUE},
+    ),
+    # queue.go, beside the folder queue, is the module the folder's name names.
+    "package_renamed_beside_a_file_of_its_folders_name": (
+        {
+            "queue.go": "package m\n\nfunc Root() {}\n",
+            "queue/q.go": "package old\n\nfunc Open() int { return 1 }\n",
+            "m/m.go": _QUEUE_CALLER.replace("go-queue", "queue").replace(
+                "queue.Open", "jobs.Open"
+            ),
+        },
+        {"queue/q.go": "package jobs\n\nfunc Open() int { return 1 }\n"},
+    ),
+    "package_renamed_away_from_what_its_importer_calls": (
+        _QUEUES,
+        {"go-queue/queue.go": _NOT_YET_QUEUE},
+    ),
+    "importer_of_an_unchanged_renamed_package": (
+        _QUEUES,
+        {"m/m.go": _QUEUE_CALLER + "\nfunc Again() int { return queue.Open() }\n"},
     ),
     "new_file": (
         _PACKAGE,
@@ -425,6 +458,10 @@ _DEPENDENTS: dict[str, tuple[str, ...]] = {
     "package_var_assigned_in_a_new_file": ("p/hook.go", "p/run.go"),
     "package_var_retargeted": ("p/run.go", "q/r.go"),
     "package_var_no_longer_assigned": ("p/hook.go", "p/run.go", "q/r.go"),
+    "package_renamed_to_what_its_importer_calls": ("m/m.go",),
+    "package_renamed_beside_a_file_of_its_folders_name": ("m/m.go",),
+    "package_renamed_away_from_what_its_importer_calls": ("m/m.go",),
+    "importer_of_an_unchanged_renamed_package": (),
     "new_file": ("p/i.go", "p/m.go", "p/t.go", "q/q.go"),
     "moved_file": ("p/i.go", "p/m.go", "p/t.go"),
     "build_variants": ("p/a_windows.go", "p/b.go", "p/c.go", "p/run.go"),
@@ -652,6 +689,35 @@ class TestASyncIsAFreshIndex:
             rel for rel in reasons if rel.endswith(cs.EXT_GO)
         )
         _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_a_longer_named_projects_package_is_not_this_ones(
+        self, tmp_path: Path
+    ) -> None:
+        # Its module has the same path, and the name the package here moves to.
+        files, edit = SYNC_CORNERS["package_renamed_to_what_its_importer_calls"]
+        ((rel, text),) = edit.items()
+        assert text is not None
+        clause = text.split()[1]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust")
+        longer = f"{_PROJECT}.zz"
+        with _embedded_graph(tmp_path / "rust" / "graph.sqlite") as ingestor:
+            ingestor.ensure_node_batch(cs.NodeLabel.PROJECT, {cs.KEY_NAME: longer})
+            ingestor.ensure_node_batch(
+                cs.NodeLabel.MODULE,
+                {
+                    cs.KEY_QUALIFIED_NAME: f"{longer}.queue.q",
+                    cs.KEY_NAME: "q.go",
+                    cs.KEY_PATH: rel,
+                    cs.KEY_GO_PACKAGE: clause,
+                },
+            )
+            ingestor.flush_all()
+
+        _write(repo, edit)
+        rust.run()
+
+        assert _reasons(rust) == {rel: "changed", "m/m.go": "dependent"}
 
     # The first two are the corners of #3812's two Go sync fixes, which a run
     # with the I/O group on once needed: it walks Go's callers too.
