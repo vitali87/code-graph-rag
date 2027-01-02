@@ -274,6 +274,26 @@ def _derived_python_binding(
     return parent
 
 
+def python_receiver_handles(
+    node: Node, handles: Mapping[str, Collection[HandleBinding]]
+) -> Mapping[str, Collection[HandleBinding]] | None:
+    """The handles of the receiver a binding's call is made on, as it is read.
+
+    Python reads the receiver of `cur = conn.cursor(...)` before it runs the
+    arguments, so a walrus among them that rebinds `conn` does not change the
+    handle `cur` derives from (#4291, from the #4045 review). None when the
+    binding's call has no receiver.
+    """
+    pair = _py_binding_pair(node)
+    if pair is None or (raw := call_name(pair[1])) is None:
+        return None
+    receiver, sep, _ = raw.rpartition(cs.SEPARATOR_DOT)
+    if not sep:
+        return None
+    held = handles.get(receiver)
+    return {} if held is None else {receiver: frozenset(held)}
+
+
 def python_bindings_from_node(
     node: Node,
     import_map: dict[str, str],
