@@ -901,7 +901,7 @@ impl PyEngine {
     /// takes the answers. Raises `ValueError` where Python raises on a
     /// pattern. The interpreter lock is released meanwhile.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, rules, sources, rows_paths, parameters=false, fields=false, variants=false, constant_limit=None))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, rules, sources, rows_paths, parameters=false, fields=false, variants=false, constant_limit=None, no_local_methods=false))]
     fn js_ts_read_ahead(
         &self,
         py: Python<'_>,
@@ -919,6 +919,7 @@ impl PyEngine {
         fields: bool,
         variants: bool,
         constant_limit: Option<usize>,
+        no_local_methods: bool,
     ) -> PyResult<(PyJsTsRead, Vec<JsTsSlots>)> {
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
@@ -927,6 +928,7 @@ impl PyEngine {
             fields,
             variants,
             constants: constant_limit,
+            no_local_methods,
         };
         let walk_rules = WalkRules {
             trees: &trees,
@@ -1003,7 +1005,8 @@ impl PyEngine {
     /// `fields` and `variants`, the capture groups the run writes, the rows
     /// hold each definition's members of those groups, and with
     /// `constant_limit`, the longest value kept in characters, each module's
-    /// constants (`engine::js_ts::facts`). With `index`, the simple names, the
+    /// constants (`engine::js_ts::facts`). With `no_local_methods` a class in a
+    /// function's body registers no method. With `index`, the simple names, the
     /// parents, the index text and each file's own node rows come back too,
     /// which the comparisons with Python's run read and no run does.
     ///
@@ -1041,7 +1044,7 @@ impl PyEngine {
     /// Raises `ValueError` where Python raises on a pattern. The interpreter
     /// lock is released but for the call of `others`.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=false, calls=false, compiler=None, constant_limit=None, read=None))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=false, calls=false, compiler=None, constant_limit=None, no_local_methods=false, read=None))]
     fn js_ts_index<'py>(
         &self,
         py: Python<'py>,
@@ -1065,6 +1068,7 @@ impl PyEngine {
         calls: bool,
         compiler: Option<JsTsCompilerLinks>,
         constant_limit: Option<usize>,
+        no_local_methods: bool,
         read: Option<&PyJsTsRead>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let (answered, compiler_bases) = compiler_links(compiler.unwrap_or_default());
@@ -1075,6 +1079,7 @@ impl PyEngine {
             fields,
             variants,
             constants: constant_limit,
+            no_local_methods,
         };
         // What the files read ahead were read for: the rows of a group they
         // were not would be missing from them.

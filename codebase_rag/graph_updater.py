@@ -4681,6 +4681,7 @@ class GraphUpdater:
             fields=self.capture.rel_enabled(cs.RelationshipType.HAS_FIELD),
             variants=self.capture.rel_enabled(cs.RelationshipType.HAS_VARIANT),
             constants=self.capture.rel_enabled(cs.RelationshipType.DEFINES_CONSTANT),
+            no_local_methods=not settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS,
         )
 
     def _write_js_ts_definition_rows(self) -> None:

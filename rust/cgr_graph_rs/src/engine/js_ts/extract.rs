@@ -522,6 +522,18 @@ fn belongs_directly(member: Node<'_>, class: Node<'_>) -> bool {
     false
 }
 
+/// `_is_in_function`: whether `node` is in a function that has a body.
+fn is_in_function<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
+    while let Some(here) = current {
+        if is_bodied_function(here) {
+            return true;
+        }
+        current = ancestry.parent(here);
+    }
+    false
+}
+
 /// `_value_binding_name`: the declarator's or field's name a value is
 /// bound to, through its wrappers.
 fn value_binding_name<'t>(
@@ -1833,6 +1845,7 @@ fn members<'t>(
     for member in declared_methods(class, functions) {
         if folded.contains(&member.start_byte())
             || !belongs_directly(member, class)
+            || file.groups.no_local_methods && is_in_function(member, &file.reader.ancestry)
             || repeats_member_signature(member, source, &mut seen)
         {
             continue;

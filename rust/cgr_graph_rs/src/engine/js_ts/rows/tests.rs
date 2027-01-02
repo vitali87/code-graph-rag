@@ -272,6 +272,7 @@ const MEMBERS: Groups = Groups {
     fields: true,
     variants: true,
     constants: None,
+    no_local_methods: false,
 };
 
 #[test]
