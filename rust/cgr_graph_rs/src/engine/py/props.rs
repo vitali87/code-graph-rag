@@ -17,9 +17,9 @@
 //! - a module's name, docstring and interface fingerprint
 //!   (`_ingest_module_node`).
 //!
-//! What pass 2 writes on a method from more than its file, whether it is a
-//! property and whether it overrides a standard library base's, is a later
-//! step's.
+//! What is written on a method from more than its file, whether it is a
+//! property and whether it overrides a standard library base's, the fold adds
+//! (`methods`).
 //!
 //! The modifiers and decorators are what the highlights query captures in a
 //! definition's header (`extract_modifiers_and_decorators`): the query of the
@@ -48,9 +48,10 @@ use crate::engine::js_ts::props::{DECORATED_START_LINE, INTERFACE_FINGERPRINT};
 use crate::grammars;
 use crate::trees::Rules;
 
-/// The keys only Python writes, each `codebase_rag/constants`' `KEY_*` of its
-/// name (`NAMES`).
+/// The keys neither Go nor JS/TS writes, each `codebase_rag/constants`'
+/// `KEY_*` of its name (`NAMES`).
 pub const MEMBER_ALIASES: &str = "member_aliases";
+pub const OVERRIDES_EXTERNAL: &str = "overrides_external";
 pub const NON_METHOD_MEMBERS: &str = "non_method_members";
 pub const TYPE_CHECKING_ONLY: &str = "type_checking_only";
 
@@ -60,6 +61,7 @@ pub const TYPE_CHECKING_ONLY: &str = "type_checking_only";
 pub const NAMES: &[(&str, &str)] = &[
     ("KEY_MEMBER_ALIASES", MEMBER_ALIASES),
     ("KEY_NON_METHOD_MEMBERS", NON_METHOD_MEMBERS),
+    ("KEY_OVERRIDES_EXTERNAL", OVERRIDES_EXTERNAL),
     ("KEY_TYPE_CHECKING_ONLY", TYPE_CHECKING_ONLY),
 ];
 

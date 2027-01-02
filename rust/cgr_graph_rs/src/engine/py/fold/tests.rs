@@ -16,6 +16,10 @@ use crate::engine::tests::Scratch;
 use crate::trees::tests::rules;
 
 const C_SHARP: &str = "csharp";
+/// Two classes of the standard library and another path of one.
+const LIBRARY: &str = "class\tcmd.Cmd\t\tcmdloop precmd\n\
+    class\tpdb.Pdb\tcmd.Cmd\tset_trace\n\
+    alias\tdebug.Pdb\tpdb.Pdb\n";
 
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
@@ -88,6 +92,7 @@ fn folded_by(
             &WalkRules {
                 trees: &trees,
                 interface: None,
+                library: Library::read(LIBRARY),
             },
             &Stub,
         )

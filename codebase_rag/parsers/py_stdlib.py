@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from .. import constants as cs
 
-_TABLE = Path(__file__).parent / cs.PY_STDLIB_TABLE_FILE
+TABLE = Path(__file__).parent / cs.PY_STDLIB_TABLE_FILE
 
 
 class _ClassLine(NamedTuple):
@@ -42,7 +42,7 @@ def stdlib_table() -> StdlibTable:
     bound: set[str] = set()
     classes: dict[str, _ClassLine] = {}
     aliases: dict[str, str] = {}
-    for line in _TABLE.read_text(encoding=cs.ENCODING_UTF8).splitlines():
+    for line in TABLE.read_text(encoding=cs.ENCODING_UTF8).splitlines():
         kind, *fields = line.split(cs.PY_STDLIB_FIELD_SEPARATOR)
         match kind:
             case cs.PyStdlibLine.RELEASES:

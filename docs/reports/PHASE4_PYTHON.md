@@ -1639,9 +1639,21 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      more registered while it does, and which name a base keeps without an edge
      can differ then.
 
-     Still Python's: where the source roots are, `overrides_external`,
-     `index.txt`, and `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the
-     rows of step 4b must follow.
+     The ninth (#4455) is what a method's row says by more than its file
+     (`py::methods`): that it overrides one of a standard library class its own
+     extends, which pass 2 marks by the names the bases have then, and that a
+     decorator makes it an attribute, which stage 6 finds once every file is
+     read (`resolve_python_properties`). The engine reads the library's classes
+     from the same `py_stdlib.txt` (`py::stdlib`).
+     `test_python_engine_methods.py` holds both marks to Python's on 250
+     classes of the library and on generated packages. 380 overrides and 2,500
+     properties of django, pandas, Superset, the standard library and this
+     repository, the files of django and Superset damaged at random too, and
+     4,800 generated ones had no difference.
+
+     Still Python's: where the source roots are, `index.txt`, and
+     `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step 4b must
+     follow.
    - 4b, the definition rows written at stage 6 from the engine's
      properties, Python's held and dropped (`PythonRowsGate`), as #3994
      does for JS/TS. *Tests:* the stored graph unchanged on every Python
