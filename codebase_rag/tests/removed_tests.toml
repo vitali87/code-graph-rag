@@ -97028,3 +97028,9 @@ test = "codebase_rag/tests/test_python_engine_reads.py::TestTheEngineIsAsked::te
 replaced_by = ["codebase_rag/tests/test_python_engine_reingest.py::TestAFileRunAlone::test_leaves_a_fresh_indexs_graph"]
 reason = "Checked that Python's pass 2 parses the target of a single file's run on the preview. The engine reads it now: the replacement checks that such a run parses none there and leaves the graph Python leaves."
 pull_request = 4472
+
+[[removed]]
+test = "codebase_rag/tests/test_python_engine_fold.py::TestTheRunsThatFold::test_a_re_ingest_leaves_no_fold"
+replaced_by = ["codebase_rag/tests/test_python_engine_fold.py::TestTheRunsThatFold::test_a_re_ingest_folds_the_tree_as_it_is_then"]
+reason = "Checked that Python's own re-ingest drops the fold of the run before it. The engine re-ingests now: the replacement checks that it folds the tree as edited."
+pull_request = 4472
