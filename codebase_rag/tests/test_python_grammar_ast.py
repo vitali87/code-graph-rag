@@ -87,6 +87,10 @@ _SOURCES = {
         with (ae, af): pass
         with (ag) as ah: pass
         with ai() as aj.ak, al() as am[0]: pass
+        with (an() as ao): pass
+        with (lambda: ap() as aq): pass
+        with lambda: (lambda: 0) as ar, as_ if at else au() as av: pass
+        with aw if ax else lambda: ay as (az, ba): pass
     """,
     "tries": """
         try: a = 1
@@ -97,6 +101,8 @@ _SOURCES = {
         finally: j = 1
         try: k()
         except* l as m: n = 1
+        try: p = 1
+        except q if r else lambda: s as t: u = 1
         try: o()
         finally:
             raise p() from q
