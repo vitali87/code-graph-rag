@@ -110,7 +110,7 @@ def _java_anonymous_base_type(method_node: Node, class_node: Node) -> str | None
     # name (the object_creation's `type` field, generic args stripped). None when the
     # method belongs directly to the enclosing class, not an anonymous subclass.
     current = method_node.parent
-    while current is not None and current is not class_node:
+    while current is not None and current != class_node:
         if current.type == cs.TS_CLASS_BODY:
             parent = current.parent
             if parent is not None and parent.type == cs.TS_OBJECT_CREATION_EXPRESSION:
@@ -124,11 +124,9 @@ def _java_anonymous_base_type(method_node: Node, class_node: Node) -> str | None
     return None
 
 
-def _is_nested_inside_function(
-    node: Node, class_body: Node, lang_config: LanguageSpec
-) -> bool:
+def _is_in_function(node: Node, lang_config: LanguageSpec) -> bool:
     current = node.parent
-    while current and current is not class_body:
+    while current is not None:
         if (
             current.type in lang_config.function_node_types
             and current.child_by_field_name(cs.FIELD_BODY) is not None
@@ -155,7 +153,7 @@ def _method_belongs_directly(
 
 
 def _skip_method(
-    method_node: Node, class_node: Node, class_body: Node, lang_config: LanguageSpec
+    method_node: Node, class_node: Node, lang_config: LanguageSpec
 ) -> bool:
     # Both walks below stop at a bodied function but cross a Rust const/static
     # initializer without noticing, so an item written in one inside an impl
@@ -164,14 +162,11 @@ def _skip_method(
         method_node
     ):
         return True
-    # A Scala given can itself own methods. Disabling local defs must
-    # not also attach those methods to the enclosing object.
-    if settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS or lang_config.language in (
-        cs.SupportedLanguage.SCALA,
-        cs.SupportedLanguage.SYSTEMVERILOG,
-    ):
-        return not _method_belongs_directly(method_node, class_node, lang_config)
-    return _is_nested_inside_function(method_node, class_body, lang_config)
+    if not _method_belongs_directly(method_node, class_node, lang_config):
+        return True
+    return not settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS and _is_in_function(
+        method_node, lang_config
+    )
 
 
 class _DeferredForwardDecl(NamedTuple):
@@ -2513,7 +2508,7 @@ class ClassIngestMixin:
             return
 
         for method_node in method_nodes:
-            if _skip_method(method_node, class_node, body_node, lang_config):
+            if _skip_method(method_node, class_node, lang_config):
                 continue
             ingested_qn = ingest_method(
                 method_node,
@@ -2636,7 +2631,7 @@ class ClassIngestMixin:
         ):
             name_node = method_node.child_by_field_name(cs.FIELD_NAME)
             if (
-                not _skip_method(method_node, class_node, body_node, lang_config)
+                not _skip_method(method_node, class_node, lang_config)
                 and name_node is not None
                 and (name := safe_decode_text(name_node))
                 and (
@@ -2839,7 +2834,7 @@ class ClassIngestMixin:
         )
 
         for method_node in method_nodes:
-            if _skip_method(method_node, class_node, body_node, lang_config):
+            if _skip_method(method_node, class_node, lang_config):
                 continue
             if seen_signatures is not None and js_ts_utils.repeats_member_signature(
                 method_node, seen_signatures

@@ -272,6 +272,7 @@ def js_ts_read_ahead(
         fields=groups.fields,
         variants=groups.variants,
         constant_limit=cs.CONSTANT_VALUE_MAX_CHARS if groups.constants else None,
+        no_local_methods=groups.no_local_methods,
     )
     return held, {slots[0]: _slot_file(slots) for slots in found}
 
@@ -378,6 +379,7 @@ def js_ts_index(
         parameters=groups.parameters,
         fields=groups.fields,
         variants=groups.variants,
+        no_local_methods=groups.no_local_methods,
         index=index,
         **wanted,
     )
