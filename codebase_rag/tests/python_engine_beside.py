@@ -20,8 +20,9 @@ from codebase_rag.graph_updater import GraphUpdater
 
 def fold_beside_pass_2(patch: pytest.MonkeyPatch) -> None:
     """Have each run that `patch` holds for make the fold beside its pass 2,
-    which a preview would put on the engine."""
-    patch.setattr(index_engine, "PREVIEW", frozenset())
+    which is Python's whatever selection the run is given: this build lists
+    no language that Python still indexes."""
+    patch.setattr(index_engine, "rust_engine_languages", lambda: cs.RUST_ONLY_LANGUAGES)
     patch.setattr(GraphUpdater, "_hand_back_python_index", _fold)
 
 
