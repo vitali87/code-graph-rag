@@ -29,12 +29,13 @@ use tree_sitter::Node;
 use super::aliases::{self, ClassBody};
 use super::bases::{self, Written};
 use super::exports::{Exports, Place};
-use super::literal::Names;
 use super::props::{self, Reader, Subject};
 use super::syntax as py;
-use super::{overloads, WalkRules, PYTHON_LANGUAGE};
+use super::{facts, overloads, Interpreter, WalkRules, PYTHON_LANGUAGE};
 use crate::engine::go::extract::text;
+use crate::engine::go::facts::TypeFacts;
 use crate::engine::go::props::Properties;
+use crate::engine::js_ts::facts::{DeclaredConstant, Members};
 use crate::engine::merge::Label;
 use crate::trees::interface::interface_fingerprint;
 use crate::trees::Preorder;
@@ -269,7 +270,9 @@ impl<'t> Definitions<'t> {
 pub struct Reading<'r> {
     pub path: &'r str,
     pub rules: &'r WalkRules<'r>,
-    pub names: &'r dyn Names,
+    pub interpreter: &'r dyn Interpreter,
+    /// What its imports bind (`bindings`).
+    pub mapping: &'r [(String, String)],
 }
 
 /// What contains a definition, as pass 2 finds it while it registers one
@@ -301,6 +304,9 @@ pub struct Registration {
     pub properties: Properties,
     /// A class's bases as it writes them.
     pub bases: Vec<Written>,
+    /// What it declares, and its annotations; an enum's members for any class
+    /// with a base, as only its name says that it is one.
+    pub members: Members,
 }
 
 /// A file's rows before its definitions are named.
@@ -308,6 +314,8 @@ pub struct Registration {
 pub struct Extracted {
     /// Its Module's properties.
     pub module: Properties,
+    /// The constants the module declares.
+    pub constants: Vec<DeclaredConstant>,
     /// Its functions, then its classes, each followed by its methods, in
     /// pass 2's order.
     pub registrations: Vec<Registration>,
@@ -329,31 +337,54 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
     let reader = Reader {
         source,
         rules: rules.trees,
-        exports: Exports::new(root, source, reading.names),
+        exports: Exports::new(root, source, reading.interpreter),
     };
     let definitions = Definitions::of(root, source);
     let folded = overloads::folded(root, source);
+    let groups = rules.groups;
+    let constants = groups
+        .constants
+        .map(|limit| facts::declared_constants(root, source, limit, reading.interpreter));
+    let imports: HashMap<&str, &str> = reading
+        .mapping
+        .iter()
+        .filter(|_| groups.variants)
+        .map(|(name, target)| (name.as_str(), target.as_str()))
+        .collect();
+    let annotations =
+        |function: &Definition<'_>| facts::type_facts(function.node, source, reading.interpreter);
+    let declares = |function: &Definition<'_>, facts: TypeFacts, has_receiver: bool| Members {
+        parameters: if groups.parameters {
+            facts::declared_parameters(function.node, source, has_receiver)
+        } else {
+            Vec::new()
+        },
+        facts: facts.queued(),
+        ..Members::default()
+    };
     let mut registrations = Vec::new();
-    // Each class's members, by its place among the definitions.
-    let mut members: HashMap<usize, Vec<&Definition<'_>>> = HashMap::new();
+    // Each class's methods, by its place among the definitions.
+    let mut methods: HashMap<usize, Vec<&Definition<'_>>> = HashMap::new();
     for function in definitions.all.iter().filter(|found| !found.is_class) {
         if folded.contains(&function.node.start_byte()) {
             continue;
         }
         if let Some(class) = definitions.class_of(function) {
-            members.entry(class).or_default().push(function);
+            methods.entry(class).or_default().push(function);
             continue;
         }
         let name = function
             .named()
             .map_or_else(|| function.anonymous(), str::to_owned);
+        let facts = annotations(function);
         registrations.push(Registration {
             label: Label::Function,
             containment: definitions.containment(function),
             below: definitions.natural_name(function),
             start: function.start(),
-            properties: props::callable(subject_of(function, &name), &reader),
+            properties: props::callable(subject_of(function, &name), &facts, &reader),
             bases: Vec::new(),
+            members: declares(function, facts, false),
             name,
         });
     }
@@ -365,6 +396,20 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
         let body = class.node.child_by_field_name(py::FIELD_BODY);
         let binds = body.map_or_else(ClassBody::default, |body| aliases::scan(body, source));
         let registered = registrations.len();
+        let bases = bases::written(class.node, source);
+        let members = Members {
+            fields: if groups.fields {
+                facts::declared_fields(class.node, source)
+            } else {
+                Vec::new()
+            },
+            variants: if groups.variants && !bases.is_empty() {
+                facts::declared_members(class.node, source, &imports)
+            } else {
+                Vec::new()
+            },
+            ..Members::default()
+        };
         registrations.push(Registration {
             label: Label::Class,
             containment: definitions.containment(class),
@@ -372,10 +417,11 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
             name: name.to_owned(),
             start: class.start(),
             properties: props::class(subject_of(class, name), &binds, &reader),
-            bases: bases::written(class.node, source),
+            bases,
+            members,
         });
         let within = body.map_or(0..0, |body| body.byte_range());
-        for method in members.remove(&place).unwrap_or_default() {
+        for method in methods.remove(&place).unwrap_or_default() {
             let node = method.node;
             // One in the class's header, which only a damaged file has.
             if body.is_none() || node.start_byte() < within.start || node.end_byte() > within.end {
@@ -388,19 +434,24 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
             if rules.no_local_methods && method.in_body {
                 continue;
             }
+            let facts = annotations(method);
+            let properties = props::method(subject_of(method, name), &facts, &binds, &reader);
+            let has_receiver = !facts::is_static(props::decorators(&properties));
             registrations.push(Registration {
                 label: Label::Method,
                 containment: Containment::Member(registered),
                 below: name.clone(),
                 name: name.clone(),
                 start: method.start(),
-                properties: props::method(subject_of(method, name), &binds, &reader),
+                properties,
                 bases: Vec::new(),
+                members: declares(method, facts, has_receiver),
             });
         }
     }
     Extracted {
         module,
+        constants: constants.unwrap_or_default(),
         registrations,
         reserved: definitions.reserved(),
     }

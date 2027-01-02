@@ -40,7 +40,7 @@
 //! Three answers only the interpreter running cgr has, which the read asks it
 //! for (`Interpreter`): the text of a file in an encoding the engine has no
 //! table of, the character a string literal names by its Unicode name, and
-//! whether a character that is not ASCII is one of a word.
+//! whether text that is not ASCII is a word, a digit or a name (`Test`).
 
 pub mod aliases;
 pub mod bases;
@@ -48,6 +48,7 @@ pub mod bindings;
 pub mod dunder_all;
 pub mod exports;
 pub mod extract;
+pub mod facts;
 pub mod fold;
 pub mod guards;
 pub mod imports;
@@ -74,6 +75,7 @@ use std::collections::BTreeSet;
 use tree_sitter::{Language, Parser};
 
 use super::go::props::NodeRow;
+use super::js_ts::facts::{Groups, Member, Pending};
 use super::merge::Registry;
 use super::read::{joined, python_source, read_head, PythonSource};
 use super::{md5_bytes, Engine};
@@ -109,8 +111,24 @@ pub trait Interpreter: literal::Names + Sync {
     /// `source`, as Python's own reader decodes it.
     fn decoded(&self, path: &str, source: &[u8]) -> Option<Vec<u8>>;
 
-    /// Whether `\w` matches `character` in a Python str.
-    fn is_word(&self, character: char) -> bool;
+    /// What `test` says of `text`.
+    fn holds(&self, test: Test, text: &str) -> bool;
+
+    /// Whether `\w` matches `character`, which is not ASCII, in a Python str.
+    fn is_word(&self, character: char) -> bool {
+        self.holds(Test::Alphanumeric, character.encode_utf8(&mut [0; 4]))
+    }
+}
+
+/// A test Python has of a str, by the Unicode version of the interpreter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Test {
+    /// `str.isalnum`, which for one character that is not ASCII is `\w`.
+    Alphanumeric,
+    /// `str.isdecimal`, which for one character is `\d`.
+    Decimal,
+    /// `str.isidentifier`.
+    Identifier,
 }
 
 /// A Python file a run reads: its path from the root, the module name the run
@@ -127,12 +145,14 @@ pub struct Claim {
 /// and its scope rules'. Without the last two the Module carries none. Then
 /// the standard library's classes, by which a method overrides one of theirs,
 /// and whether the run leaves out the methods of the classes a function
-/// declares (`CAPTURE_FUNCTION_LOCAL_DEFINITIONS` off).
+/// declares (`CAPTURE_FUNCTION_LOCAL_DEFINITIONS` off). Last, the capture
+/// groups the run asks for definitions' members by.
 pub struct WalkRules<'r> {
     pub trees: &'r Rules,
     pub interface: Option<(&'r InterfaceRules, &'r ScopeRules)>,
     pub library: Library<'r>,
     pub no_local_methods: bool,
+    pub groups: Groups,
 }
 
 /// What the engine reads of one Python file: its path from the root, its
@@ -141,8 +161,10 @@ pub struct WalkRules<'r> {
 /// `__all__` lists (`dunder_all`; None where it sets none or does not spell it
 /// out), its import statements (`imports`), what they bind (`bindings`) and
 /// what its names hold once it has run (`runtime`; None for a module whose
-/// statements nest too deep); and what contains each definition (`rows`), in
-/// the order of the rows after the Module's.
+/// statements nest too deep); what contains each definition (`rows`), in the
+/// order of the rows after the Module's; and the members its definitions
+/// declare, with what pass 2 queues of them for after stage 6 (`facts`), which
+/// for its imports is the edges among what they bind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonFile {
     pub path: String,
@@ -154,6 +176,8 @@ pub struct PythonFile {
     pub bindings: bindings::ImportTables,
     pub runtime: Option<runtime::RuntimeExports>,
     pub parents: Vec<rows::Parent>,
+    pub members: Vec<Member>,
+    pub pending: Pending,
 }
 
 /// What the grammar reads of a file's bytes (`grammar_bytes`): a notebook's
@@ -210,14 +234,15 @@ impl Engine {
             let digest = md5_bytes(&read);
             let source = grammar_source(claim, &read, interpreter)?;
             let tree = parser.as_mut()?.parse(&source, None)?;
-            let reading = extract::Reading {
-                path: &claim.path,
-                rules,
-                names: interpreter,
-            };
             let root = tree.root_node();
             let (imports, mut guards) = imports::imports(root, &source);
             let (bindings, bound) = bindings::bind(&imports, &claim.module_qn, project);
+            let reading = extract::Reading {
+                path: &claim.path,
+                rules,
+                interpreter,
+                mapping: &bindings.mapping,
+            };
             Some(Unnamed {
                 extracted: extract::extract(root, &source, &reading),
                 file: PythonFile {
@@ -226,6 +251,8 @@ impl Engine {
                     digest,
                     rows: Vec::new(),
                     parents: Vec::new(),
+                    members: Vec::new(),
+                    pending: Pending::default(),
                     exported: dunder_all::listed(root, &source),
                     runtime: runtime::exports(root, &source, &bound, &mut guards),
                     bindings,

@@ -49,13 +49,14 @@ use super::props::{annotation_text, WRAPPED_PARAMETERS};
 use super::syntax as sx;
 use crate::engine::go::extract::{children, named_children, text};
 use crate::engine::go::facts::{
-    PendingFacts, PendingType, Span, TypeFacts, FIELD, HAS_DEFAULT, HAS_FIELD, HAS_PARAMETER,
-    INDEX, IS_STATIC, IS_VARIADIC, PARAMETER, TYPE_NAME,
+    blank, PendingFacts, PendingType, Span, TypeFacts, FIELD, HAS_DEFAULT, HAS_FIELD,
+    HAS_PARAMETER, INDEX, IS_STATIC, IS_VARIADIC, PARAMETER, TYPE_NAME,
 };
 use crate::engine::go::props::{
     NodeRow, Properties, Value, DOCSTRING, MODIFIERS, MODULE, NAME, START_COL, START_LINE,
 };
 use crate::engine::ignore::python_str::strip;
+use crate::engine::merge::Label;
 
 #[cfg(test)]
 mod tests;
@@ -76,10 +77,6 @@ const DOT: &str = ".";
 /// The name a TypeScript constructor is declared under, whose parameter
 /// properties are fields.
 const CONSTRUCTOR: &str = "constructor";
-/// What a blanked byte becomes, and the one byte blanking keeps, so every
-/// offset into a masked annotation is the source's.
-const BLANK_BYTE: u8 = b' ';
-const LINE_FEED: u8 = b'\n';
 /// A JavaScript escape's letter that names a code point in hex
 /// (`cs.JS_HEX_ESCAPE_PREFIXES`), the braces of `\u{...}`, and what each
 /// letter escape stands for (`cs.JS_CHAR_ESCAPES`).
@@ -324,12 +321,7 @@ pub fn type_facts(node: Node<'_>, source: &[u8]) -> Option<TypeFacts> {
         facts.param_types = Some(types);
         facts.param_spans = Some(spans);
     }
-    let queued = facts.return_type.is_some()
-        || facts
-            .param_types
-            .as_ref()
-            .is_some_and(|types| !types.is_empty());
-    queued.then_some(facts)
+    facts.queued()
 }
 
 /// `_node_span`: an annotation with text, masked, and its start.
@@ -402,17 +394,6 @@ fn declared_name_fields(kind: &str) -> &'static [&'static str] {
         sx::REQUIRED_PARAMETER | sx::OPTIONAL_PARAMETER => &[sx::FIELD_PATTERN, sx::FIELD_NAME],
         sx::INDEX_SIGNATURE | sx::TYPE_PARAMETER | sx::MAPPED_TYPE_CLAUSE => &[sx::FIELD_NAME],
         _ => &[],
-    }
-}
-
-/// `_blank_bytes`: each byte of `node` but a line feed made a space.
-fn blank(buf: &mut [u8], base: usize, node: Node<'_>) {
-    let end = node.end_byte().saturating_sub(base).min(buf.len());
-    let begin = node.start_byte().saturating_sub(base).min(end);
-    for byte in &mut buf[begin..end] {
-        if *byte != LINE_FEED {
-            *byte = BLANK_BYTE;
-        }
     }
 }
 
@@ -1090,7 +1071,9 @@ pub fn declaration<'t>(
 /// named it: its rows and what declares each, its facts and declared
 /// types.
 pub struct Owner<'a> {
-    pub kind: Kind,
+    /// The label of its node, and the one the registry has it with.
+    pub label: &'static str,
+    pub registered: Label,
     pub qualified_name: &'a str,
     pub module_qn: &'a str,
     pub path: &'a str,
@@ -1103,7 +1086,7 @@ impl Owner<'_> {
     pub fn add(&self, members: Members, rows: &mut Vec<Member>, pending: &mut Pending) {
         if let Some(facts) = members.facts {
             pending.type_facts.push(PendingFacts {
-                label: self.kind.registry_label(),
+                label: self.registered,
                 qualified_name: self.qualified_name.to_owned(),
                 module_qn: self.module_qn.to_owned(),
                 path: self.path.to_owned(),
@@ -1177,7 +1160,7 @@ impl Owner<'_> {
 
     fn member(&self, edge: Edge, row: NodeRow) -> Member {
         Member {
-            owner_label: self.kind.label(),
+            owner_label: self.label,
             owner_qn: self.qualified_name.to_owned(),
             edge,
             row,

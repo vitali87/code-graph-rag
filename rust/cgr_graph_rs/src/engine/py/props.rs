@@ -38,12 +38,12 @@ use super::exports::{Exports, Place};
 use super::syntax as py;
 use super::{language, PYTHON_LANGUAGE};
 use crate::engine::go::extract::{children, named_children, text};
+use crate::engine::go::facts::TypeFacts;
 use crate::engine::go::props::{
     anchor, captured_modifiers, fingerprint, line, name_start, Properties, Value, DECORATORS,
     DOCSTRING, END_LINE, IS_EXPORTED, MODIFIERS, NAME, NAME_START_COL, NAME_START_LINE,
     PARAM_TYPES, POSITIONAL_PARAMS, RETURN_TYPE, START_COL, START_LINE,
 };
-use crate::engine::ignore::python_str::strip;
 use crate::engine::js_ts::props::{DECORATED_START_LINE, INTERFACE_FINGERPRINT};
 use crate::grammars;
 use crate::trees::Rules;
@@ -79,10 +79,6 @@ pub const HIGHLIGHTS: &str = r#"(decorator) @function.decorator
 const AROUND_A_DOCSTRING: [char; 4] = ['\'', '"', ' ', '\n'];
 /// What ends the positional parameters (`_PY_KEYWORD_ONLY_BOUNDARIES`).
 const KEYWORD_ONLY_BOUNDARIES: [&str; 2] = [py::KEYWORD_SEPARATOR, py::LIST_SPLAT_PATTERN];
-/// The marks between parameters, which are none themselves.
-const SEPARATORS: [&str; 2] = [py::KEYWORD_SEPARATOR, py::POSITIONAL_SEPARATOR];
-/// The parameters that carry an annotation (`_PY_TYPED_TYPES`).
-const TYPED_PARAMETERS: [&str; 2] = [py::TYPED_PARAMETER, py::TYPED_DEFAULT_PARAMETER];
 /// The parameters with a `name` field (`cs.PY_NAMED_PARAMETER_TYPES`).
 const NAMED_PARAMETERS: [&str; 2] = [py::DEFAULT_PARAMETER, py::TYPED_DEFAULT_PARAMETER];
 /// Between the parts of a path from the root.
@@ -181,36 +177,14 @@ fn positional_params(parameters: &[Node<'_>], source: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// `_text`: a node's stripped text.
-fn stripped(node: Option<Node<'_>>, source: &[u8]) -> String {
-    node.map(|node| strip(&text(node, source)).to_owned())
-        .unwrap_or_default()
-}
-
-/// `type_facts_props(extract_type_facts(node, PYTHON))`: the return
-/// annotation, when there is one, and one parameter type per parameter, empty
-/// for an unannotated one.
-fn type_facts(
-    node: Node<'_>,
-    parameters: Option<&[Node<'_>]>,
-    source: &[u8],
-    properties: &mut Properties,
-) {
-    let returned = stripped(node.child_by_field_name(py::FIELD_RETURN_TYPE), source);
-    if !returned.is_empty() {
-        properties.push((RETURN_TYPE, Value::Text(returned)));
+/// `type_facts_props`: the return annotation, when there is one, and one
+/// parameter type per parameter, empty for an unannotated one.
+fn annotated(facts: &TypeFacts, properties: &mut Properties) {
+    if let Some(returned) = &facts.return_type {
+        properties.push((RETURN_TYPE, Value::Text(returned.clone())));
     }
-    if let Some(parameters) = parameters {
-        let types = parameters
-            .iter()
-            .filter(|child| !SEPARATORS.contains(&child.kind()))
-            .map(|child| {
-                let annotated = TYPED_PARAMETERS.contains(&child.kind());
-                let annotation = annotated.then(|| child.child_by_field_name(py::FIELD_TYPE));
-                stripped(annotation.flatten(), source)
-            })
-            .collect();
-        properties.push((PARAM_TYPES, Value::List(types)));
+    if let Some(types) = &facts.param_types {
+        properties.push((PARAM_TYPES, Value::List(types.clone())));
     }
 }
 
@@ -262,8 +236,13 @@ fn anchored(
     }
 }
 
-/// A function's properties, and a method's but its other names.
-pub fn callable(subject: Subject<'_, '_>, reader: &Reader<'_, '_>) -> Properties {
+/// A function's properties, `facts` its annotations', and a method's but its
+/// other names.
+pub fn callable(
+    subject: Subject<'_, '_>,
+    facts: &TypeFacts,
+    reader: &Reader<'_, '_>,
+) -> Properties {
     let (mut properties, decorators) = head(subject, reader);
     let (name_line, name_column) = name_start(subject.node);
     properties.extend([
@@ -277,20 +256,20 @@ pub fn callable(subject: Subject<'_, '_>, reader: &Reader<'_, '_>) -> Properties
         .map(named_children);
     let positional = positional_params(parameters.as_deref().unwrap_or_default(), reader.source);
     properties.push((POSITIONAL_PARAMS, Value::List(positional)));
-    type_facts(
-        subject.node,
-        parameters.as_deref(),
-        reader.source,
-        &mut properties,
-    );
+    annotated(facts, &mut properties);
     fingerprint(subject.node, reader.rules, &mut properties);
     anchored(subject, &decorators, reader, &mut properties);
     properties
 }
 
 /// A method's properties: a function's, and its other names in its class.
-pub fn method(subject: Subject<'_, '_>, class: &ClassBody, reader: &Reader<'_, '_>) -> Properties {
-    let mut properties = callable(subject, reader);
+pub fn method(
+    subject: Subject<'_, '_>,
+    facts: &TypeFacts,
+    class: &ClassBody,
+    reader: &Reader<'_, '_>,
+) -> Properties {
+    let mut properties = callable(subject, facts, reader);
     if let Some(aliases) = class.aliases.get(&subject.node.id()) {
         properties.push((MEMBER_ALIASES, Value::List(aliases.clone())));
     }
@@ -309,6 +288,15 @@ pub fn class(subject: Subject<'_, '_>, body: &ClassBody, reader: &Reader<'_, '_>
         properties.push((TYPE_CHECKING_ONLY, Value::Bool(true)));
     }
     properties
+}
+
+/// The decorators among a definition's properties.
+pub fn decorators(properties: &Properties) -> &[String] {
+    let found = properties.iter().find(|(key, _)| *key == DECORATORS);
+    match found {
+        Some((_, Value::List(decorators))) => decorators,
+        _ => &[],
+    }
 }
 
 /// A Module's properties but its paths and the run's marks: its file's name,

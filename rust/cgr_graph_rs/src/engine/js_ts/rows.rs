@@ -147,7 +147,7 @@ fn unmarked(row: &NodeRow, was: Option<&Value>) -> NodeRow {
 /// What declares a member (`emit_declared_parameters`,
 /// `emit_declared_fields`, `emit_declared_variants`), with the place the
 /// first and last pass.
-fn member_relationship(member: &Member) -> Relationship {
+pub fn member_relationship(member: &Member) -> Relationship {
     let (rel_type, properties) = member.edge.relationship();
     Relationship {
         start: Endpoint::named(member.owner_label, &member.owner_qn),

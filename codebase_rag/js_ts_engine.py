@@ -124,6 +124,8 @@ from .types_defs import (
     DeferredImportEdge,
     EngineDefinition,
     EngineFlowScan,
+    GoDefinitionLink,
+    GoDefinitionRow,
     GoFileProps,
     JsTsAccessorCaller,
     JsTsAccessorUse,
@@ -845,23 +847,32 @@ def constant_types(found: Sequence[JsTsDefinitionRows]) -> list[PendingConstantT
     """The declared types of the constants the engine's rows of `found`
     write, as `emit_constant_rows` queues them for the OF_TYPE pass: each
     typed constant with the module that defines it and the file's path."""
+    return [
+        held
+        for rows in found
+        for held in types_of_constants(rows.path, rows.nodes, rows.relationships)
+    ]
+
+
+def types_of_constants(
+    path: str, nodes: Iterable[GoDefinitionRow], links: Iterable[GoDefinitionLink]
+) -> list[PendingConstantType]:
+    """`constant_types` of one file, by its node and relationship rows, which
+    Python's engine makes too (python_engine.py)."""
+    types = {
+        row.qualified_name: row.properties.get(cs.KEY_TYPE_NAME)
+        for row in nodes
+        if row.label == cs.NodeLabel.CONSTANT
+    }
     queued = []
-    for rows in found:
-        types = {
-            row.qualified_name: row.properties.get(cs.KEY_TYPE_NAME)
-            for row in rows.nodes
-            if row.label == cs.NodeLabel.CONSTANT
-        }
-        for link in rows.relationships:
-            if link.rel_type != cs.RelationshipType.DEFINES_CONSTANT:
-                continue
-            _, _, module_qn = link.start
-            _, _, constant_qn = link.end
-            type_name = types.get(constant_qn or "")
-            if module_qn and constant_qn and isinstance(type_name, str):
-                queued.append(
-                    PendingConstantType(constant_qn, module_qn, type_name, rows.path)
-                )
+    for link in links:
+        if link.rel_type != cs.RelationshipType.DEFINES_CONSTANT:
+            continue
+        _, _, module_qn = link.start
+        _, _, constant_qn = link.end
+        type_name = types.get(constant_qn or "")
+        if module_qn and constant_qn and isinstance(type_name, str):
+            queued.append(PendingConstantType(constant_qn, module_qn, type_name, path))
     return queued
 
 

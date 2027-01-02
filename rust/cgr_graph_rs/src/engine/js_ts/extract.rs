@@ -1581,7 +1581,8 @@ impl<'t> File<'_, 't> {
     /// after its node.
     pub fn declare(&mut self, kind: Kind, qualified_name: &str, members: Members) {
         let owner = Owner {
-            kind,
+            label: kind.label(),
+            registered: kind.registry_label(),
             qualified_name,
             module_qn: self.module_qn,
             path: self.path,

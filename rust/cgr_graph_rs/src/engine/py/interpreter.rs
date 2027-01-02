@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
 
 use super::literal::Names;
-use super::Interpreter;
+use super::{Interpreter, Test};
 
 /// The interpreter's answers, the texts by the reader Python hands over.
 pub struct Running {
@@ -50,17 +50,20 @@ impl Interpreter for Running {
         .ok()
     }
 
-    fn is_word(&self, character: char) -> bool {
-        is_word(character)
+    fn holds(&self, test: Test, text: &str) -> bool {
+        holds(test, text)
     }
 }
 
-/// Whether `\w` matches `character`, which is not ASCII, in a Python str: what
-/// `str.isalnum` says, by the Unicode version of the interpreter.
-pub fn is_word(character: char) -> bool {
+/// What the interpreter says by `test` of `text`.
+pub fn holds(test: Test, text: &str) -> bool {
+    let method = match test {
+        Test::Alphanumeric => "isalnum",
+        Test::Decimal => "isdecimal",
+        Test::Identifier => "isidentifier",
+    };
     Python::attach(|py| {
-        let text = PyString::new(py, character.encode_utf8(&mut [0; 4]));
-        let answer = text.call_method0("isalnum");
+        let answer = PyString::new(py, text).call_method0(method);
         answer.is_ok_and(|answer| answer.is_truthy().unwrap_or_default())
     })
 }

@@ -8,6 +8,7 @@ use std::fs;
 
 use super::*;
 use crate::engine::ignore::IgnoreRules;
+use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::resolve::files::Files;
 use crate::engine::merge::NamingRules;
 use crate::engine::py::resolve::Layout;
@@ -104,6 +105,7 @@ fn folded_by(name: &str, files: &[File<'_>], held: Vec<Foreign>, engine: &Engine
                 interface: None,
                 library: Library::read(LIBRARY),
                 no_local_methods: false,
+                groups: Groups::default(),
             },
             &Stub,
         )

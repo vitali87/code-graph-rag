@@ -17,7 +17,10 @@ it (`PythonIndexParts.linked`, `follow_reexports`). It names each class's bases
 as pass 2 and stage 6 do (`PythonIndexParts.bases`), and by those and the
 standard library's table (`parsers/py_stdlib.py`) marks the methods that are
 properties or override one of the library's. Step 4b adds the relationship rows
-that contain each Module and definition (`PythonDefinitionFile.relationships`).
+that contain each Module and definition (`PythonDefinitionFile.relationships`),
+and step 4c what pass 2 queues of each file for the passes after stage 6 (type
+facts, members' types, IMPORTS edges) with the parameters, fields, enum members
+and constants it writes (`PythonDefinitionFile.pending` and `members`).
 So far nothing is written from any of it: a run whose selection puts Python on
 Rust, which only a preview can (`index_engine.PREVIEW`), folds its Python files
 on the engine at stage 6 and keeps the index
@@ -38,6 +41,7 @@ from . import engine_frame
 from . import exceptions as ex
 from .engine_frame import ModuleClaim, RawPythonHeldName
 from .function_registry import FunctionRegistryTrie
+from .go_engine import pending_facts
 from .parsers import py_stdlib
 from .parsers.class_ingest.base_targets import base_target_kinds
 from .parsers.native_trees import rules as tree_rules
@@ -49,7 +53,9 @@ from .parsers.python_runtime_exports import (
     RuntimeBindingValue,
 )
 from .types_defs import (
+    DeferredImportEdge,
     EngineDefinition,
+    JsTsMemberGroups,
     NodeType,
     PropertyDict,
     PythonBase,
@@ -144,7 +150,20 @@ def _base(raw: engine_frame.RawPythonBase) -> PythonBase:
 
 
 def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
-    path, module_qn, digest, rows, exported, imports, bindings, runtime, links = raw
+    (
+        path,
+        module_qn,
+        digest,
+        rows,
+        exported,
+        imports,
+        bindings,
+        runtime,
+        links,
+        members,
+        (facts, parameters, fields),
+    ) = raw
+    tables = _import_tables(bindings)
     return PythonDefinitionFile(
         path=path,
         module_qn=module_qn,
@@ -162,23 +181,48 @@ def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
             )
             for site, scope, conditional, module, names, star in imports
         ],
-        bindings=_import_tables(bindings),
+        bindings=tables,
         runtime=None if runtime is None else _runtime_exports(runtime),
         relationships=[engine_frame.definition_link(link) for link in links],
+        members=[engine_frame.definition_row(row) for row in members],
+        pending=pending_facts(
+            facts,
+            parameters,
+            fields,
+            [
+                DeferredImportEdge(
+                    module_qn,
+                    edge.full_name,
+                    cs.SupportedLanguage.PYTHON,
+                    edge.site,
+                )
+                for edge in tables.edges
+            ],
+        ),
     )
 
 
+def _raw_groups(groups: JsTsMemberGroups | None) -> engine_frame.RawPythonGroups:
+    parameters, fields, variants, constants = groups or JsTsMemberGroups()
+    limit = cs.CONSTANT_VALUE_MAX_CHARS if constants else None
+    return parameters, fields, variants, limit
+
+
 def python_read(
-    repo_path: Path, claims: Sequence[PythonClaim], project: PythonProject
+    repo_path: Path,
+    claims: Sequence[PythonClaim],
+    project: PythonProject,
+    groups: JsTsMemberGroups | None = None,
 ) -> list[PythonDefinitionFile | None]:
     """Each file of `claims` read under `repo_path` by the engine and
     summarised, in order: its rows as pass 2 writes them, its Module's
     first, with every property but the file's paths, the run's marks and
     what other files decide, the names its `__all__` lists, its imports as
     they are written, what they bind in `project` and what its names hold once
-    it has run; None for a file the engine could not read or parse, as pass 2
-    registers nothing of it. Raises
-    `RuntimeError` when the extension holds no Python engine."""
+    it has run; the members that the capture groups `groups` ask for, none
+    without any, and what pass 2 queues of the file for after stage 6; None for
+    a file the engine could not read or parse, as pass 2 registers nothing of
+    it. Raises `RuntimeError` when the extension holds no Python engine."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_PYTHON_READ):
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
@@ -191,6 +235,7 @@ def python_read(
         tree_rules(),
         partial(_decoded, repo_path),
         (project.name, _raw_layout(project.layout)),
+        _raw_groups(groups),
     )
     return [None if file is None else _definition_file(file) for file in read]
 
@@ -232,6 +277,7 @@ def python_index(
     held: Sequence[RawPythonHeldName],
     elements: Iterable[tuple[str, str | None]] = (),
     local_methods: bool = True,
+    groups: JsTsMemberGroups | None = None,
 ) -> PythonIndexParts:
     """The engine's fold of a run's Python files: each file of `claims`, every
     file the run parses in walk order, that is Python's read as `python_read`
@@ -241,7 +287,8 @@ def python_index(
     found in `elements`, the run's structure map `(folder from the root,
     package qn or None)`. Without `local_methods` the methods of a class a
     function declares are left out, as pass 2 leaves them out with
-    `CAPTURE_FUNCTION_LOCAL_DEFINITIONS` off. What the files import is pointed at the modules Python loads,
+    `CAPTURE_FUNCTION_LOCAL_DEFINITIONS` off; `groups` are as `python_read`
+    takes them. What the files import is pointed at the modules Python loads,
     and `PythonIndexParts.linked` says where a name leads from there. Raises
     `RuntimeError` when the extension holds no fold of Python, and `ValueError`
     where Python raises on a pattern."""
@@ -265,6 +312,7 @@ def python_index(
         list(elements),
         case_table=engine_frame.path_case_table(),
         no_local_methods=not local_methods,
+        groups=_raw_groups(groups),
     )
     return PythonIndexParts(
         modules=dict(modules),
