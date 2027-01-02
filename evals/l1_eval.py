@@ -15,7 +15,6 @@ import typer
 from loguru import logger
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine
 from codebase_rag.parsers.ast_grep_tier import ast_grep_importable
 from codebase_rag.utils.path_utils import walk_eligible_files
 
@@ -61,6 +60,7 @@ from .oracles.ruby_oracle import (
     ruby_oracle_skip_reason,
     run_ruby_oracle,
 )
+from .preview import Preview, use_preview
 from .score import score_structure
 from .structure_report import render, write_outputs
 from .types_defs import GraphData
@@ -312,8 +312,7 @@ def run_l1_eval(
 def run_l1_spec(
     key: str, target: Path, project_name: str, out_dir: Path, preview: str = ""
 ) -> None:
-    if preview:
-        index_engine.PREVIEW = index_engine.parse_preview(preview)
+    use_preview(preview)
     spec = L1_SPECS[key]
     run_l1_eval(
         target,
@@ -353,7 +352,7 @@ def run_l1_cli(key: str, *, allow_preview: bool = False) -> None:
             out_dir: Annotated[Path, typer.Option(help=out_help)] = Path(
                 ec.DEFAULT_OUT_DIR
             ),
-            preview: Annotated[str, typer.Option(help=ec.PREVIEW_HELP)] = "",
+            preview: Preview = "",
         ) -> None:
             run_l1_spec(key, target, project_name, out_dir, preview)
 

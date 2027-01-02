@@ -27,6 +27,7 @@ from . import constants as ec
 from . import logs as ls
 from .ast_oracle import _iter_py_files
 from .cgr_graph import _StatefulIngestor
+from .preview import Preview, use_preview
 from .score import _prf
 from .structure_report import render, write_outputs
 from .types_defs import DiffBucket, GraphState, LocationStats, ScoreResult, ScoreRow
@@ -197,23 +198,7 @@ def _merge(results: list[ScoreResult]) -> ScoreResult:
     return ScoreResult(rows=rows, location=_EMPTY_LOCATION, diff=capped)
 
 
-def main(
-    target: Annotated[
-        Path, typer.Option(help="cgr source to evaluate incremental updates for.")
-    ] = console_target,
-    project_name: Annotated[
-        str, typer.Option(help="cgr project name; defaults to target dir name.")
-    ] = "",
-    sample: Annotated[
-        int, typer.Option(help="Number of python files to probe with a neutral edit.")
-    ] = ec.INCREMENTAL_DEFAULT_SAMPLE,
-    out_dir: Annotated[
-        Path,
-        typer.Option(help="Directory for incremental_scores.csv and the diff json."),
-    ] = Path(ec.DEFAULT_OUT_DIR),
-) -> None:
-    target = target.resolve()
-    project = project_name or target.name
+def evaluate(target: Path, project: str, sample: int) -> ScoreResult:
     logger.info(ls.INCREMENTAL_TARGET.format(target=target, project=project))
 
     py_files = sorted(p.relative_to(target).as_posix() for p in _iter_py_files(target))
@@ -255,7 +240,28 @@ def main(
     logger.success(
         ls.INCREMENTAL_DONE.format(clean=clean_equivalent, total=len(probes))
     )
-    merged = _merge(results)
+    return _merge(results)
+
+
+def main(
+    target: Annotated[
+        Path, typer.Option(help="cgr source to evaluate incremental updates for.")
+    ] = console_target,
+    project_name: Annotated[
+        str, typer.Option(help="cgr project name; defaults to target dir name.")
+    ] = "",
+    sample: Annotated[
+        int, typer.Option(help="Number of python files to probe with a neutral edit.")
+    ] = ec.INCREMENTAL_DEFAULT_SAMPLE,
+    out_dir: Annotated[
+        Path,
+        typer.Option(help="Directory for incremental_scores.csv and the diff json."),
+    ] = Path(ec.DEFAULT_OUT_DIR),
+    preview: Preview = "",
+) -> None:
+    use_preview(preview)
+    target = target.resolve()
+    merged = evaluate(target, project_name or target.name, sample)
     write_outputs(
         merged, out_dir, ec.INCREMENTAL_SCORES_FILENAME, ec.INCREMENTAL_DIFF_FILENAME
     )

@@ -1019,6 +1019,38 @@ jobs:
           done
           exit "$moved"
 
+      # Python's evaluations against the scores recorded in
+      # fixtures/python_evaluations: a change that moves one brings the file
+      # with it, so that it shows in the pull request. After a difference the
+      # rest still runs, so one push shows all of them. cgr's own package takes
+      # Python too long to index for this job.
+      - name: Run the Python evaluations
+        env:
+          LOGURU_LEVEL: INFO
+        run: |
+          out="$RUNNER_TEMP/python-evals"
+          moved=0
+          same() {
+            diff -u "fixtures/python_evaluations/$1" "$2" || moved=1
+          }
+          score() {
+            target="$(uv run --no-sync python -c '
+          import sys
+          from scripts.reference_graphs import DEFAULT_CACHE, fetch, load_manifest
+          print(*(fetch(r, DEFAULT_CACHE) for r in load_manifest() if r["name"] == sys.argv[1]))
+          ' "$1")"
+            uv run --no-sync python -m evals.python_suite \
+              --target "$target" --out-dir "$out/$1" --probes "$2"
+            same "$1.csv" "$out/$1/python_scores.csv"
+          }
+          score itsdangerous -1
+          score rtoml -1
+          score attrs 3
+          uv run --no-sync python -m evals.jarvis_micro \
+            --cache "$RUNNER_TEMP/jarvis" --out "$out/jarvis.json"
+          same jarvis.json "$out/jarvis.json"
+          exit "$moved"
+
   # The graphs of pinned public repositories, one or more per language
   # (fixtures/reference_graphs, issue #3629). A change to what the indexer
   # records must come with the regenerated graph, so it shows in the pull

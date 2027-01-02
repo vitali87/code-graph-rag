@@ -20,6 +20,7 @@ from . import constants as ec
 from . import logs as ls
 from .ast_oracle import _from_base_parts, _iter_py_files, _module_dotted
 from .cgr_graph import _capture
+from .preview import Preview, use_preview
 from .score import _prf
 from .structure_report import render, write_outputs
 from .types_defs import DiffBucket, LocationStats, ScoreResult, ScoreRow
@@ -165,6 +166,17 @@ def score_static_calls(cgr: set[CallEdge], oracle: set[CallEdge]) -> ScoreResult
     return ScoreResult(rows=rows, location=_EMPTY_LOCATION, diff=diff)
 
 
+def evaluate(target: Path, project: str) -> ScoreResult:
+    logger.info(ls.STATIC_CALLS_TARGET.format(target=target, project=project))
+
+    oracle = oracle_static_calls(target, project)
+    logger.success(ls.STATIC_CALLS_ORACLE_DONE.format(count=len(oracle)))
+    cgr = cgr_static_calls(target, project)
+    logger.success(ls.STATIC_CALLS_CGR_DONE.format(count=len(cgr)))
+
+    return score_static_calls(cgr, oracle)
+
+
 def main(
     target: Annotated[
         Path, typer.Option(help="cgr source to evaluate static call recall for.")
@@ -175,17 +187,11 @@ def main(
     out_dir: Annotated[
         Path, typer.Option(help="Directory for static_calls_scores.csv and diff json.")
     ] = Path(ec.DEFAULT_OUT_DIR),
+    preview: Preview = "",
 ) -> None:
+    use_preview(preview)
     target = target.resolve()
-    project = project_name or target.name
-    logger.info(ls.STATIC_CALLS_TARGET.format(target=target, project=project))
-
-    oracle = oracle_static_calls(target, project)
-    logger.success(ls.STATIC_CALLS_ORACLE_DONE.format(count=len(oracle)))
-    cgr = cgr_static_calls(target, project)
-    logger.success(ls.STATIC_CALLS_CGR_DONE.format(count=len(cgr)))
-
-    result = score_static_calls(cgr, oracle)
+    result = evaluate(target, project_name or target.name)
     write_outputs(
         result,
         out_dir,

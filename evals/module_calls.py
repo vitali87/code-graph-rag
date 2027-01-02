@@ -11,20 +11,21 @@ from typing import Annotated
 
 import typer
 from loguru import logger
-from rich.console import Console
-from rich.table import Table
 
 from codebase_rag import constants as cs
 
 from . import constants as ec
+from . import logs as ls
 from .ast_oracle import _iter_py_files
 from .cgr_graph import _capture
-from .types_defs import NameEdge, NodeKey
-
-console = Console()
+from .preview import Preview, use_preview
+from .score import _diff_bucket, _fmt_name_edge, _prf
+from .structure_report import render, write_outputs
+from .types_defs import LocationStats, NameEdge, NodeKey, ScoreResult
 
 _CALLS = cs.RelationshipType.CALLS.value
 _INSTANTIATES = cs.RelationshipType.INSTANTIATES.value
+_EMPTY_LOCATION = LocationStats(0, 0, 0, 0.0, 0)
 
 
 def _is_dunder(name: str) -> bool:
@@ -207,15 +208,24 @@ def cgr_module_calls(target: Path, project_name: str) -> set[NameEdge]:
     return edges
 
 
-def score_module_calls(
-    cgr: set[NameEdge], oracle: set[NameEdge]
-) -> tuple[int, int, int, float, float]:
-    tp = len(cgr & oracle)
-    fp = len(cgr - oracle)
-    fn = len(oracle - cgr)
-    precision = tp / (tp + fp) if tp + fp else 1.0
-    recall = tp / (tp + fn) if tp + fn else 1.0
-    return tp, fp, fn, precision, recall
+def score_module_calls(cgr: set[NameEdge], oracle: set[NameEdge]) -> ScoreResult:
+    row = _prf(ec.Category.EDGE.value, ec.MODULE_CALLS_LABEL, cgr, oracle)
+    return ScoreResult(
+        rows=[] if row is None else [row],
+        location=_EMPTY_LOCATION,
+        diff={
+            ec.MODULE_CALLS_DIFF_PREFIX + ec.MODULE_CALLS_LABEL: _diff_bucket(
+                cgr, oracle, _fmt_name_edge
+            )
+        },
+    )
+
+
+def evaluate(target: Path, project: str) -> ScoreResult:
+    logger.info(ls.MODULE_CALLS_CGR.format(target=target))
+    cgr = cgr_module_calls(target, project)
+    logger.info(ls.MODULE_CALLS_ORACLE.format(target=target))
+    return score_module_calls(cgr, oracle_module_calls(target, project))
 
 
 def main(
@@ -223,21 +233,18 @@ def main(
         Path, typer.Option(help="cgr source to evaluate module-call attribution for.")
     ] = Path(ec.DEFAULT_TARGET),
     project_name: Annotated[str, typer.Option(help="cgr project name.")] = "",
+    out_dir: Annotated[
+        Path, typer.Option(help="Directory for module_calls_scores.csv and diff json.")
+    ] = Path(ec.DEFAULT_OUT_DIR),
+    preview: Preview = "",
 ) -> None:
+    use_preview(preview)
     target = target.resolve()
-    project = project_name or target.name
-
-    logger.info("Building cgr module-call edges for {}", target)
-    cgr = cgr_module_calls(target, project)
-    logger.info("Building oracle module-call edges for {}", target)
-    oracle = oracle_module_calls(target, project)
-
-    tp, fp, fn, precision, recall = score_module_calls(cgr, oracle)
-    table = Table(title="cgr L2 module-call attribution (ast oracle ground truth)")
-    for col in ("tp", "fp", "fn", "precision", "recall"):
-        table.add_column(col, justify="right")
-    table.add_row(str(tp), str(fp), str(fn), f"{precision:.4f}", f"{recall:.4f}")
-    console.print(table)
+    result = evaluate(target, project_name or target.name)
+    write_outputs(
+        result, out_dir, ec.MODULE_CALLS_SCORES_FILENAME, ec.MODULE_CALLS_DIFF_FILENAME
+    )
+    render(result, ec.MODULE_CALLS_TITLE)
 
 
 if __name__ == "__main__":

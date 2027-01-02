@@ -19,6 +19,7 @@ from . import constants as ec
 from . import logs as ls
 from .ast_oracle import _from_base_parts, _iter_py_files
 from .cgr_graph import _capture
+from .preview import Preview, use_preview
 from .score import _prf
 from .structure_report import render, write_outputs
 from .types_defs import DiffBucket, LocationStats, ScoreResult, ScoreRow
@@ -127,6 +128,14 @@ def score_import_deps(cgr: set[ImportDep], oracle: set[ImportDep]) -> ScoreResul
     return ScoreResult(rows=rows, location=_EMPTY_LOCATION, diff=diff)
 
 
+def evaluate(target: Path, project: str) -> ScoreResult:
+    oracle = oracle_import_deps(target, project)
+    logger.success(ls.IMPORTS_ORACLE_DONE.format(count=len(oracle)))
+    cgr = cgr_import_deps(target, project)
+    logger.success(ls.IMPORTS_CGR_DONE.format(count=len(cgr)))
+    return score_import_deps(cgr, oracle)
+
+
 def main(
     target: Annotated[
         Path, typer.Option(help="cgr source to evaluate import resolution for.")
@@ -143,7 +152,9 @@ def main(
             help="Import oracle to run. Python uses its top-level classification metric."
         ),
     ] = ec.ImportLanguage.PYTHON,
+    preview: Preview = "",
 ) -> None:
+    use_preview(preview)
     target = target.resolve()
     project = project_name or target.name
     logger.info(ls.IMPORTS_TARGET.format(target=target, project=project))
@@ -162,12 +173,7 @@ def main(
         )
         return
 
-    oracle = oracle_import_deps(target, project)
-    logger.success(ls.IMPORTS_ORACLE_DONE.format(count=len(oracle)))
-    cgr = cgr_import_deps(target, project)
-    logger.success(ls.IMPORTS_CGR_DONE.format(count=len(cgr)))
-
-    result = score_import_deps(cgr, oracle)
+    result = evaluate(target, project)
     write_outputs(result, out_dir, ec.IMPORTS_SCORES_FILENAME, ec.IMPORTS_DIFF_FILENAME)
     render(result, ec.IMPORTS_TITLE)
 
