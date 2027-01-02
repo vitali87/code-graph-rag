@@ -310,6 +310,27 @@ def back():
 """,
         {"parameter": None, "lambda": None},
     ),
+    # What `as` binds is the function's own, also where the grammar puts the `as`
+    # into the last part of what stands before it.
+    "bound_by_as": _corner(
+        """\
+from one import run
+def go():
+    with (open("a") as run):
+        run()  # parentheses
+def back():
+    with lambda: 0 as run:
+        run()  # lambda
+def again():
+    with 1 if go else 2 as run:
+        run()  # choice
+def last():
+    try: go()
+    except 1 if go else 2 as run:
+        run()  # except
+""",
+        {"parentheses": None, "lambda": None, "choice": None, "except": None},
+    ),
     # Either branch may have run.
     "two_branches": _corner(
         """\
