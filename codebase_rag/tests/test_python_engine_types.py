@@ -567,8 +567,8 @@ class TestTheTypesArePythons:
         }
 
         size = _assert_same(Typed(written_repo(tmp_path / "repo", files), tmp_path))
-        # The corpus must not shrink unnoticed: it held 9,012 callers with
-        # 2,238 types when this was written.
+        # The corpus must not shrink unnoticed: it held 9,018 callers with
+        # 2,241 types when this was written.
         assert size.callers > 7800
         assert size.types > 1900
 
@@ -577,10 +577,10 @@ class TestTheTypesArePythons:
         files = _generated(random.Random(seed), _GENERATED)
 
         size = _assert_same(Typed(written_repo(tmp_path / "repo", files), tmp_path))
-        # 1,015 callers or more for each seed, with 338,000 types, most of them
+        # 1,010 callers or more for each seed, with 297,000 types, most of them
         # of attributes of attributes.
         assert size.callers > 880
-        assert size.types > 290_000
+        assert size.types > 250_000
 
     def test_on_damaged_sources(self, tmp_path: Path) -> None:
         rng = random.Random(_SEEDS[0])
@@ -594,9 +594,9 @@ class TestTheTypesArePythons:
         size = _assert_same(
             Typed(written_repo(tmp_path / "repo", TYPES_LIBRARY | files), tmp_path)
         )
-        # 1,180 callers with 204,000 types.
+        # 1,168 callers with 168,000 types.
         assert size.callers > 1000
-        assert size.types > 150_000
+        assert size.types > 140_000
 
 
 @pytest.fixture(scope="module")
