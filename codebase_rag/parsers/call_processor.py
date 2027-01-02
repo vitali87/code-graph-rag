@@ -9089,7 +9089,7 @@ class CallProcessor:
             ctx, call_node, call_name, callee_type, callee_qn
         ):
             return
-        self._emit_callee_fanouts(ctx, call_name, callee_type, callee_qn)
+        self._emit_callee_fanouts(ctx, call_node, call_name, callee_type, callee_qn)
 
     def _scala_companion_apply(
         self, ctx: _CallScanContext, call_node: Node, callee_qn: str
@@ -9768,14 +9768,36 @@ class CallProcessor:
                 (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, init_qn),
             )
 
+    @staticmethod
+    def _is_non_virtual_super_call(ctx: _CallScanContext, call_node: Node) -> bool:
+        # `Walk.super.go()` / `super.go()` (Java) and `super[Walk].go()` /
+        # `super.go()` (Scala) bind statically to the supertype/interface
+        # method and never dispatch to an implementing subclass (issue #4437).
+        if ctx.language == cs.SupportedLanguage.JAVA:
+            return call_node.type == cs.TS_METHOD_INVOCATION and any(
+                child.type == cs.TS_SUPER for child in call_node.children
+            )
+        if ctx.language == cs.SupportedLanguage.SCALA:
+            function = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+            if function is not None and function.type == cs.TS_SCALA_FIELD_EXPRESSION:
+                receiver = function.child_by_field_name(cs.FIELD_VALUE)
+                return (
+                    receiver is not None
+                    and scala_utils.scala_super_receiver(receiver)[0]
+                )
+        return False
+
     def _emit_callee_fanouts(
         self,
         ctx: _CallScanContext,
+        call_node: Node,
         call_name: str,
         callee_type: str,
         callee_qn: str,
     ) -> None:
-        if callee_type == cs.NodeLabel.METHOD:
+        if callee_type == cs.NodeLabel.METHOD and not self._is_non_virtual_super_call(
+            ctx, call_node
+        ):
             self._emit_interface_sole_impls(ctx, callee_qn)
 
         if (
