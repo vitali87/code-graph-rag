@@ -416,6 +416,26 @@ class Shop:
             "an_operator": "Shop.add> a.Shop.__add__",
         },
     ),
+    # The grammar leaves `run` in `Shop` and out of its body.
+    "a_class_with_an_unclosed_bracket": _corner(
+        """\
+from one import act
+class Shop:
+    def run(self):
+        act()  # of_the_first
+        self.stop()  # its_own
+    def go(self, one: list[act"]):
+        act()  # of_the_second
+    def stop(self):
+        act()  # of_the_last
+""",
+        {
+            "of_the_first": "Shop.run> one.act",
+            "its_own": "Shop.run> a.Shop.stop, Shop.run> a.Shop.stop",
+            "of_the_second": "Shop.go> one.act",
+            "of_the_last": "Shop.stop> one.act",
+        },
+    ),
     "a_long_chain": _corner(
         "class Chain:\n"
         "    def go(self) -> 'Chain': ...\n"

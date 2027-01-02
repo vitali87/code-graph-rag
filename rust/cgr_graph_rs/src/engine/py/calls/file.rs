@@ -251,40 +251,43 @@ impl<'f> Reading<'f, '_> {
     /// `around`.
     fn caller(&self, function: Syn<'f>, around: Option<&str>) -> Option<Caller<'f>> {
         let name = name_of(function)?;
-        let caller = match self.placed(function) {
-            Some(placed) => Caller {
+        if let Some(placed) = self.placed(function) {
+            return Some(Caller {
                 node: function,
                 label: placed.label,
                 qualified_name: placed.qualified_name.clone(),
                 class: placed.class.as_deref().or(around).map(str::to_owned),
-            },
-            None => {
-                let mut outer = function.around();
-                let outer = outer.find(|outer| outer.one_of(&DEFINITIONS));
-                let is_method = outer.is_some_and(|outer| outer.is(py::CLASS_DEFINITION));
-                let label = if is_method {
-                    Label::Method
-                } else {
-                    Label::Function
-                };
-                Caller {
-                    node: function,
-                    label: label.name(),
-                    qualified_name: natural_name(function, &name, self.module_qn),
-                    class: around.map(str::to_owned),
-                }
-            }
+            });
+        }
+        if around.is_none() && class_around(function).is_some() {
+            return None;
+        }
+        let mut outer = function.around();
+        let outer = outer.find(|outer| outer.one_of(&DEFINITIONS));
+        let is_method = outer.is_some_and(|outer| outer.is(py::CLASS_DEFINITION));
+        let label = if is_method {
+            Label::Method
+        } else {
+            Label::Function
         };
-        Some(caller)
+        Some(Caller {
+            node: function,
+            label: label.name(),
+            qualified_name: natural_name(function, &name, self.module_qn),
+            class: around.map(str::to_owned),
+        })
     }
 
     /// The callers of `nodes` in the order the call pass takes them: the
     /// functions no class holds, then each class's.
     fn callers(&self, nodes: &Nodes<'f>) -> (Vec<Caller<'f>>, Vec<Caller<'f>>) {
-        // `_class_pass_owns`: a class without a name or a body holds none.
+        // `_class_pass_owns`: a class without a name holds none, and beside an
+        // unclosed bracket a function can be in a class and not in its body.
         let class_of = |function: Syn<'f>| {
             let class = class_around(function)?;
-            let name = name_of(class).filter(|_| class.field(py::FIELD_BODY).is_some())?;
+            let body = class.field(py::FIELD_BODY)?;
+            let is_in_body = body.start() <= function.start() && function.end() <= body.end();
+            let name = name_of(class).filter(|_| is_in_body)?;
             Some((class.id(), natural_name(class, &name, self.module_qn)))
         };
         let mut free = Vec::new();

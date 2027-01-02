@@ -21073,7 +21073,15 @@ class CallProcessor:
         class_node = enclosing_class_node(func_node, lang_config)
         if class_node is None:
             return False
-        if class_node.child_by_field_name(cs.FIELD_BODY) is None:
+        body = class_node.child_by_field_name(cs.FIELD_BODY)
+        if body is None:
+            return False
+        if language == cs.SupportedLanguage.PYTHON and not (
+            body.start_byte <= func_node.start_byte
+            and func_node.end_byte <= body.end_byte
+        ):
+            # Beside an unclosed bracket, the grammar leaves methods in the
+            # class and out of its body, where the class pass takes none.
             return False
         class_name = self._get_class_name_for_node(class_node, language)
         if not class_name and language in _JS_TS_LANGUAGES:
