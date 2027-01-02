@@ -43,7 +43,7 @@ use crate::engine::js_ts::facts::{constant_members, Owner};
 use crate::engine::merge::{FileSummary, Held, Label, NamingInputs, ProjectIndex, Registry};
 use crate::engine::own_language::{Family, Names, OwnLanguage};
 use crate::engine::py::resolve::Project;
-use crate::engine::read::{joined, open_as_file};
+use crate::engine::read::{joined, open_as_file, Sources};
 use crate::engine::{ignore::PatternError, Engine};
 
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
@@ -258,6 +258,27 @@ pub struct Foreign {
     pub is_type: bool,
 }
 
+/// A run's Python files read for the fold: the modules every claim names, each
+/// Python file read and extracted under its module's name, in walk order, and
+/// the Python files that could not be read.
+#[derive(Default)]
+pub struct Prepared {
+    pub index: ProjectIndex,
+    pub files: Vec<Unnamed>,
+    pub unreadable: Vec<String>,
+}
+
+/// Where a run's Python files are read from and how: the project, but for the
+/// bytes the run read itself (`sources`), the rules of the walk and the
+/// interpreter.
+#[derive(Clone, Copy)]
+pub struct Reads<'r> {
+    pub project: &'r Project<'r>,
+    pub sources: &'r Sources,
+    pub rules: &'r WalkRules<'r>,
+    pub interpreter: &'r dyn Interpreter,
+}
+
 impl Engine {
     /// The Python files among `claims`, `(place in the walk, path from the
     /// root, language)` of every file of the run that names a module, read on
@@ -272,16 +293,51 @@ impl Engine {
         rules: &WalkRules<'_>,
         interpreter: &dyn Interpreter,
     ) -> Result<PythonIndex, PatternError> {
+        let reads = Reads {
+            project,
+            sources: &Sources::new(),
+            rules,
+            interpreter,
+        };
+        let prepared = self.python_prepare(claims, naming, &reads, None)?;
+        Ok(self.python_fold(prepared, naming, held, &rules.library))
+    }
+
+    /// The Python files among `claims`, as `python_index` takes them, read on
+    /// the pool, each under the name the claims give its module. A file that
+    /// cannot be read claims none, as pass 2 registers nothing of it.
+    ///
+    /// With `ahead`, what the same files read before pass 2, a file is read
+    /// again only where the claims now name its module otherwise, and one that
+    /// could not be read then is not read now, as pass 2 met nothing of it.
+    pub fn python_prepare(
+        &self,
+        claims: &[(usize, String, String)],
+        naming: &NamingInputs<'_>,
+        reads: &Reads<'_>,
+        ahead: Option<Prepared>,
+    ) -> Result<Prepared, PatternError> {
+        let root = reads.project.files.root();
         let mut family: Vec<(usize, &str)> = claims
             .iter()
             .filter(|(_, _, language)| language == PYTHON_LANGUAGE)
             .map(|(place, path, _)| (*place, path.as_str()))
             .collect();
         family.sort_unstable();
+        let ahead = ahead.unwrap_or_default();
+        let unread: HashSet<String> = ahead.unreadable.into_iter().collect();
+        let mut read: HashMap<String, Unnamed> = ahead
+            .files
+            .into_iter()
+            .map(|read| (read.file.path.clone(), read))
+            .collect();
         // A file that cannot be opened claims no module from the first naming
         // on: found out only once named, every other would be named again.
         let opens = self.map_ordered(&family, |(_, path)| {
-            open_as_file(&joined(project.files.root(), path)).is_some()
+            read.contains_key(*path)
+                || !unread.contains(*path)
+                    && (reads.sources.contains_key(*path)
+                        || open_as_file(&joined(root, path)).is_some())
         });
         let mut failed: HashSet<&str> = family
             .iter()
@@ -289,8 +345,7 @@ impl Engine {
             .filter(|(_, opens)| !opens)
             .map(|((_, path), _)| *path)
             .collect();
-        let mut read: HashMap<&str, Unnamed> = HashMap::new();
-        let mut index = loop {
+        loop {
             let summaries = claims
                 .iter()
                 .filter(|(_, path, _)| !failed.contains(path.as_str()))
@@ -308,7 +363,7 @@ impl Engine {
                 .iter()
                 .map(|(_, path)| *path)
                 .filter(|path| {
-                    let held = read.get(path).map(|read| &read.file.module_qn);
+                    let held = read.get(*path).map(|read| &read.file.module_qn);
                     module_of
                         .get(path)
                         .is_some_and(|module_qn| held != Some(module_qn))
@@ -322,23 +377,53 @@ impl Engine {
                     notebook: naming.is_notebook(path),
                 })
                 .collect();
-            let found = self.python_unnamed(project, &named, rules, interpreter);
+            let found = self.python_unnamed(&named, reads);
             let before = failed.len();
             for (path, file) in asked.into_iter().zip(found) {
                 match file {
                     Some(file) => {
-                        read.insert(path, file);
+                        read.insert(path.to_owned(), file);
                     }
                     None => {
                         failed.insert(path);
                     }
                 }
             }
-            if failed.len() == before {
-                read.retain(|path, _| module_of.contains_key(path));
-                break index;
+            if failed.len() > before {
+                continue;
             }
-        };
+            let files = family
+                .iter()
+                .filter(|(_, path)| module_of.contains_key(path))
+                .filter_map(|(_, path)| read.remove(*path))
+                .collect();
+            let unreadable = family
+                .iter()
+                .filter(|(_, path)| failed.contains(path))
+                .map(|(_, path)| (*path).to_owned())
+                .collect();
+            return Ok(Prepared {
+                index,
+                files,
+                unreadable,
+            });
+        }
+    }
+
+    /// The files of `prepared`, as the claims name them now, folded around
+    /// the names `held`, by the standard library's classes `library`.
+    pub fn python_fold(
+        &self,
+        prepared: Prepared,
+        naming: &NamingInputs<'_>,
+        held: Vec<Foreign>,
+        library: &Library<'_>,
+    ) -> PythonIndex {
+        let Prepared {
+            mut index,
+            files: read,
+            unreadable,
+        } = prepared;
         let mut foreign = HashMap::new();
         let mut foreign_types = HashSet::new();
         for Foreign {
@@ -357,16 +442,11 @@ impl Engine {
         let mut files = Vec::with_capacity(read.len());
         // Each base and its class's file, by its place among `files`.
         let mut deferred: Vec<(usize, Deferred)> = Vec::new();
-        let mut unreadable = Vec::new();
-        for (_, path) in family {
-            if let Some(file) = read.remove(path) {
-                let registry = &mut index.registry;
-                let (file, bases) = file.named(registry, &rules.library, is_module(path));
-                deferred.extend(bases.into_iter().map(|base| (files.len(), base)));
-                files.push(file);
-            } else if failed.contains(path) {
-                unreadable.push(path.to_owned());
-            }
+        for file in read {
+            let is_module = is_module(&file.file.path);
+            let (file, bases) = file.named(&mut index.registry, library, is_module);
+            deferred.extend(bases.into_iter().map(|base| (files.len(), base)));
+            files.push(file);
         }
         point_imports(&mut files, &index, naming);
         let tables = Tables::new(&files, is_module);
@@ -389,14 +469,14 @@ impl Engine {
         let descriptors = Descriptors::new(&index.registry, &tables, &bases);
         let properties = self.map_ordered(&files, |file| descriptors.of(file));
         methods::mark(&mut files, properties);
-        Ok(PythonIndex {
+        PythonIndex {
             index,
             foreign,
             files,
             tables,
             bases,
             unreadable,
-        })
+        }
     }
 }
 

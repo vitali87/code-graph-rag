@@ -17,9 +17,10 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, index_engine
+from codebase_rag import engine_frame
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.py_stdlib import stdlib_class_members, stdlib_table
+from codebase_rag.tests.python_engine_beside import fold_beside_pass_2
 from codebase_rag.tests.test_python_engine_reexports import Files, indexed
 from codebase_rag.types_defs import PropertyDict
 from evals.cgr_graph import _StatefulIngestor
@@ -157,7 +158,7 @@ def _marked(updater: GraphUpdater, key: str) -> list[str]:
 
 def _indexed(root: Path, files: Files) -> GraphUpdater:
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
+        fold_beside_pass_2(patch)
         return indexed(root / "repo", root / "state", files)
 
 

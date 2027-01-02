@@ -1027,6 +1027,10 @@ impl PyEngine {
     /// `elements` is the run's structure map and `case_table` the paths'
     /// (`js_ts_index`), and with `no_local_methods` the methods of a class a
     /// function declares are left out. `groups` are as in `python_read`.
+    /// With `read`, a `PythonRead` of the same root, layout and groups
+    /// (`python_read_ahead`), the files it holds are folded as it read them,
+    /// but for one the claims now give another module name, which is read
+    /// again.
     /// Returns each module and its file; each Python file read, in the walk's
     /// order, as `python_read` returns one but with its imports pointed at the
     /// modules Python loads, its methods that are properties or override the
@@ -1040,7 +1044,7 @@ impl PyEngine {
     /// where Python raises on a pattern. The interpreter lock is released
     /// meanwhile.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, decode, layout, library, elements, case_table=None, no_local_methods=false, groups=(false, false, false, None)))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, decode, layout, library, elements, case_table=None, no_local_methods=false, groups=(false, false, false, None), read=None))]
     fn python_index<'py>(
         &self,
         py: Python<'py>,
@@ -1060,6 +1064,7 @@ impl PyEngine {
         case_table: Option<Vec<(char, String)>>,
         no_local_methods: bool,
         groups: PythonGroups,
+        read: Option<&PyPythonRead>,
     ) -> PyResult<PythonIndexTuple<'py>> {
         let (package, named, roots) = layout;
         let layout = python_engine::resolve::Layout {
@@ -1067,6 +1072,19 @@ impl PyEngine {
             named,
             roots,
         };
+        let groups = python_groups(groups);
+        let wanted = PythonReadFor {
+            root: root.clone(),
+            project_name: project_name.clone(),
+            layout: layout.clone(),
+            no_local_methods,
+            groups,
+        };
+        if read.is_some_and(|read| read.of != wanted) {
+            return Err(PyValueError::new_err(PYTHON_READ_NOT_COVERED));
+        }
+        let sources = read.map(|read| read.sources.clone()).unwrap_or_default();
+        let ahead = read.and_then(PyPythonRead::taken);
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
         let walk_rules = python_engine::WalkRules {
@@ -1074,7 +1092,7 @@ impl PyEngine {
             interface: Some((&interface, &scopes)),
             library: Library::read(&library),
             no_local_methods,
-            groups: python_groups(groups),
+            groups,
         };
         let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
         let inputs = NamingInputs {
@@ -1111,10 +1129,16 @@ impl PyEngine {
                 layout: &layout,
                 files: &js_ts_resolve::files::Files::new(&root),
             };
+            let reads = python_engine::fold::Reads {
+                project: &project,
+                sources: &sources,
+                rules: &walk_rules,
+                interpreter: &interpreter,
+            };
             let engine = &self.engine;
-            let fold =
-                engine.python_index(&claims, &inputs, held, &project, &walk_rules, &interpreter);
-            fold.map(|fold| {
+            let prepared = engine.python_prepare(&claims, &inputs, &reads, ahead);
+            prepared.map(|prepared| {
+                let fold = engine.python_fold(prepared, &inputs, held, &walk_rules.library);
                 let rows = js_ts_rows::RowInputs {
                     root: &root,
                     project_name: &project_name,
@@ -1169,6 +1193,98 @@ impl PyEngine {
             unreadable,
             Py::new(py, linked)?,
         ))
+    }
+
+    /// The Python files of a run's walk read before its pass 2, held for
+    /// `python_index` to fold (`read`). `claims` are the walk's, named by
+    /// `naming` as there; `sources` the bytes the run read of the files it
+    /// re-parses, by their path from the root, read in the disk's place now
+    /// and by the fold; the rest as there. Returns the handle and, of each
+    /// file of `sources` that was read, `(path, md5 of the bytes read, module
+    /// qn, [(name asked for, name, label, line, column, place of its class)],
+    /// [(name kept for a class, (line, column))], cut names)`: its definitions
+    /// in the order pass 2 registers them, each asking for a name below its
+    /// class's for a method, else below the module's, and the names an invalid
+    /// byte cut short. Raises `ValueError` where Python raises on a pattern.
+    /// The interpreter lock is released meanwhile.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, rules, decode, layout, sources, no_local_methods=false, groups=(false, false, false, None)))]
+    fn python_read_ahead(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        project_name: String,
+        naming: &PyModuleNaming,
+        claims: Vec<(usize, String, String)>,
+        dot_suffix: bool,
+        exclude: Option<&Bound<'_, PyAny>>,
+        unignore: Option<&Bound<'_, PyAny>>,
+        rules: &Bound<'_, PyDict>,
+        decode: Py<PyAny>,
+        layout: PythonLayoutTuple,
+        sources: HashMap<String, PyBackedBytes>,
+        no_local_methods: bool,
+        groups: PythonGroups,
+    ) -> PyResult<(PyPythonRead, Vec<PythonSlots>)> {
+        let (package, named, roots) = layout;
+        let of = PythonReadFor {
+            root,
+            project_name,
+            layout: python_engine::resolve::Layout {
+                package,
+                named,
+                roots,
+            },
+            no_local_methods,
+            groups: python_groups(groups),
+        };
+        let trees = rules_from(rules)?;
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let walk_rules = python_engine::WalkRules {
+            trees: &trees,
+            interface: Some((&interface, &scopes)),
+            library: Library::default(),
+            no_local_methods,
+            groups: of.groups,
+        };
+        let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let inputs = NamingInputs {
+            root: &of.root,
+            project_name: &of.project_name,
+            rules: &ignore_rules,
+            naming: &naming.naming,
+            dot_suffix,
+        };
+        let sources = held_sources(sources);
+        let interpreter = Running::new(decode);
+        let prepared = py.detach(|| {
+            let project = python_engine::resolve::Project {
+                name: &of.project_name,
+                layout: &of.layout,
+                files: &js_ts_resolve::files::Files::new(&of.root),
+            };
+            let reads = python_engine::fold::Reads {
+                project: &project,
+                sources: &sources,
+                rules: &walk_rules,
+                interpreter: &interpreter,
+            };
+            self.engine.python_prepare(&claims, &inputs, &reads, None)
+        });
+        interpreter.raised()?;
+        let prepared = prepared.map_err(value_error)?;
+        let slots = prepared
+            .files
+            .iter()
+            .filter(|read| sources.contains_key(&read.file.path))
+            .map(python_slots)
+            .collect();
+        let read = PyPythonRead {
+            of,
+            sources: Arc::new(sources),
+            held: Mutex::new(Some(prepared)),
+        };
+        Ok((read, slots))
     }
 
     /// The JS/TS files of a run's walk read before its pass 2, held for
@@ -1227,10 +1343,7 @@ impl PyEngine {
             naming: &naming.naming,
             dot_suffix,
         };
-        let sources: js_ts::Sources = sources
-            .into_iter()
-            .map(|(path, held)| (path, Arc::new(held) as js_ts::HeldBytes))
-            .collect();
+        let sources = held_sources(sources);
         let (prepared, resolver, slots) = py
             .detach(|| {
                 let prepared =
@@ -3796,6 +3909,90 @@ impl PyJsTsRead {
     }
 }
 
+/// The bytes the run read, as the engine reads them in the disk's place.
+fn held_sources(sources: HashMap<String, PyBackedBytes>) -> js_ts::Sources {
+    sources
+        .into_iter()
+        .map(|(path, held)| (path, Arc::new(held) as js_ts::HeldBytes))
+        .collect()
+}
+
+/// What Python files were read for, which decides what was read of them: the
+/// project, where it keeps its packages, whether the methods of local classes
+/// were left out, and the member groups.
+#[derive(PartialEq, Eq)]
+struct PythonReadFor {
+    root: PathBuf,
+    project_name: String,
+    layout: python_engine::resolve::Layout,
+    no_local_methods: bool,
+    groups: js_ts_facts::Groups,
+}
+
+/// The Python files `python_read_ahead` read, held for `python_index` to
+/// fold, with the bytes the run read itself. The first fold takes what was
+/// read; one after it, as when the first was interrupted, reads the files
+/// again.
+#[pyclass(frozen, name = "PythonRead", module = "cgr_graph_rs")]
+pub struct PyPythonRead {
+    of: PythonReadFor,
+    sources: Arc<js_ts::Sources>,
+    held: Mutex<Option<python_engine::fold::Prepared>>,
+}
+
+impl PyPythonRead {
+    fn taken(&self) -> Option<python_engine::fold::Prepared> {
+        self.held.lock().ok()?.take()
+    }
+}
+
+/// Raised for a fold given files read for something else (`PythonReadFor`).
+const PYTHON_READ_NOT_COVERED: &str =
+    "the Python files read ahead were read for another project, layout or member groups";
+
+/// One file's definitions, as `python_read_ahead` hands them.
+type PythonSlots = (
+    String,
+    String,
+    String,
+    Vec<PythonSlot>,
+    Vec<(String, (usize, usize))>,
+    Vec<String>,
+);
+type PythonSlot = (String, String, &'static str, usize, usize, Option<usize>);
+
+fn python_slots(read: &python_engine::fold::Unnamed) -> PythonSlots {
+    let (file, extracted) = (&read.file, &read.extracted);
+    let registrations = extracted.registrations.iter();
+    let slots = registrations.map(|registration| {
+        let (line, column) = registration.start;
+        let class = match registration.containment {
+            python_engine::extract::Containment::Member(class) => Some(class),
+            _ => None,
+        };
+        (
+            registration.below.clone(),
+            registration.name.clone(),
+            registration.label.name(),
+            line,
+            column,
+            class,
+        )
+    });
+    (
+        file.path.clone(),
+        file.digest.clone(),
+        file.module_qn.clone(),
+        slots.collect(),
+        extracted
+            .reserved
+            .iter()
+            .map(|(name, start)| (name.clone(), *start))
+            .collect(),
+        extracted.cut_names.clone(),
+    )
+}
+
 /// Raised for a fold given files read for another project or for other member
 /// groups.
 const JS_TS_READ_NOT_COVERED: &str =
@@ -4741,6 +4938,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyJsTsLinked>()?;
     m.add_class::<PyPythonLinked>()?;
     m.add_class::<PyJsTsRead>()?;
+    m.add_class::<PyPythonRead>()?;
     m.add_class::<PyJsTsFlows>()?;
     m.add_class::<PyGoRead>()?;
     m.add_class::<PyGoRows>()?;

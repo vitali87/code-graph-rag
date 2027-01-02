@@ -1312,6 +1312,35 @@ class PythonDefinitionFile(NamedTuple):
     invoked: Mapping[int, dict[str, int]]
 
 
+class PythonSlotDefinition(NamedTuple):
+    """A definition of a Python file read ahead of pass 2, as pass 2 registers
+    it at the file's place in the walk: the name it asks for, below its
+    class's for a method and else below its module's, the name it is found
+    by, its label, where it starts, and its class's place among the file's
+    definitions, None for one that is no method."""
+
+    below: str
+    name: str
+    label: NodeType
+    line: int
+    column: int
+    owner: int | None
+
+
+class PythonSlotFile(NamedTuple):
+    """A Python file read ahead of pass 2 (`python_engine.python_read_ahead`):
+    the md5 of the bytes read, the module the claims named, its definitions in
+    the order pass 2 registers them, the names kept for a class from a
+    function above it, each below the module's with where the class starts
+    (issue #2621), and the names an invalid byte cut short (issue #1810)."""
+
+    digest: str
+    module_qn: str
+    definitions: Sequence[PythonSlotDefinition]
+    reserved: Mapping[str, tuple[int, int]]
+    cut_names: Sequence[str]
+
+
 class PythonBase(NamedTuple):
     """A base of a Python class: the class, the base's place among its bases,
     the name pass 2 gives it, what stage 6 names it, None for a base with no

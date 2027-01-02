@@ -80,7 +80,7 @@ pub struct Folded {
     /// The md5 of the bytes read, as lowercase hex; empty when the file
     /// changed between the pool's read and the fold's second one, and was
     /// read as an empty file: no md5 the run judged it by, so the next run
-    /// reads it again (`GraphUpdater._note_js_ts_reads_apart`).
+    /// reads it again (`GraphUpdater._note_reads_apart`).
     pub digest: String,
     pub extracted: Extracted,
     /// Each class's `extends` and `implements` as the class pass named

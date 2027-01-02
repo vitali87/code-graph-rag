@@ -4114,6 +4114,12 @@ class ImportProcessor:
         state = found.runtime or PythonRuntimeExports.from_flat(tables.mapping)
         self.python_runtime_export_states[module_qn] = state
         self.python_runtime_exports[module_qn] = state.flat_bindings()
+
+    def await_python_runtime_exports(self, module_qn: str) -> None:
+        """Have the flush write what a Python module the run re-parsed
+        re-exports past its IMPORTS edges, as pass 2 does
+        (`_record_deferred_python_module`): of any other module the run writes
+        no such edge, and each name would look re-exported past them."""
         self._python_deferred_modules.add(module_qn)
 
     def adopt_js_missing_file_modules(self, missing: set[str]) -> None:

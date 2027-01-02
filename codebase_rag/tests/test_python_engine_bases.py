@@ -18,10 +18,10 @@ from typing import NamedTuple
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.class_ingest.relationships import site_properties
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.tests.python_engine_beside import fold_beside_pass_2
 from codebase_rag.tests.python_engine_corpus import notebook
 from codebase_rag.tests.test_python_engine_reexports import Files, indexed
 from codebase_rag.types_defs import DeferredInherit, PropertyDict, PythonBase
@@ -58,7 +58,7 @@ def _run(repo: Path, state: Path, files: Files) -> _Run:
         return resolve(self)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
+        fold_beside_pass_2(patch)
         patch.setattr(DefinitionProcessor, "resolve_deferred_inherits", recorded)
         return _Run(indexed(repo, state, files), deferred)
 

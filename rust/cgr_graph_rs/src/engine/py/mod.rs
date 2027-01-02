@@ -24,16 +24,18 @@
 //! (`bindings`). Last, what the module's names hold once it has run
 //! (`runtime`).
 //!
-//! Nothing is written from it yet: a run under the preview reads and folds
-//! its files beside pass 2 (`codebase_rag/python_engine.py`), and
-//! `codebase_rag/tests/test_python_engine_definition_props.py` holds each file
-//! to what Python's pass 2 wrote, `test_python_engine_fold.py` the names to
-//! its registry, `test_python_engine_reexports.py` where each name leads to
-//! what Python's passes follow it to, `test_python_engine_bases.py` the
-//! classes' bases to what stage 6 names them, and
-//! `test_python_engine_methods.py` which methods are properties and which
-//! override the standard library's (`methods`, by the table `stdlib` reads).
-//! The rows are the next slices'.
+//! A run under the preview reads its files here ahead of pass 2, which
+//! registers them from that read and parses none, folds them at stage 6 and
+//! writes the rows (`codebase_rag/python_engine.py`;
+//! `codebase_rag/tests/test_python_engine_reads.py` holds its graph to
+//! Python's). `codebase_rag/tests/test_python_engine_definition_props.py`
+//! holds each file to what Python's pass 2 wrote, `test_python_engine_fold.py`
+//! the names to its registry, `test_python_engine_reexports.py` where each
+//! name leads to what Python's passes follow it to,
+//! `test_python_engine_bases.py` the classes' bases to what stage 6 names
+//! them, and `test_python_engine_methods.py` which methods are properties and
+//! which override the standard library's (`methods`, by the table `stdlib`
+//! reads).
 //!
 //! A notebook is read as the module its code cells make (`notebook`).
 //!
@@ -77,13 +79,13 @@ use tree_sitter::{Language, Parser};
 use super::go::props::NodeRow;
 use super::js_ts::facts::{Groups, Member, Pending};
 use super::merge::Registry;
-use super::read::{joined, python_source, read_head, PythonSource};
+use super::read::{joined, python_source, read_head, PythonSource, Sources};
 use super::{md5_bytes, Engine};
 use crate::grammars;
 use crate::trees::interface::InterfaceRules;
 use crate::trees::scopes::ScopeRules;
 use crate::trees::Rules;
-use fold::Unnamed;
+use fold::{Reads, Unnamed};
 use resolve::Project;
 use stdlib::Library;
 
@@ -220,22 +222,36 @@ impl Engine {
             let (file, _) = file.named(&mut Registry::default(), &rules.library, false);
             file
         };
-        self.python_unnamed(project, claims, rules, interpreter)
+        let reads = Reads {
+            project,
+            sources: &Sources::new(),
+            rules,
+            interpreter,
+        };
+        self.python_unnamed(claims, &reads)
             .into_iter()
             .map(|file| file.map(named))
             .collect()
     }
 
-    /// `python_read`, before any definition is named.
-    fn python_unnamed(
-        &self,
-        project: &Project<'_>,
-        claims: &[Claim],
-        rules: &WalkRules<'_>,
-        interpreter: &dyn Interpreter,
-    ) -> Vec<Option<Unnamed>> {
+    /// `python_read`, before any definition is named, a file from the run's
+    /// own bytes where it holds them.
+    fn python_unnamed(&self, claims: &[Claim], reads: &Reads<'_>) -> Vec<Option<Unnamed>> {
+        let Reads {
+            project,
+            sources,
+            rules,
+            interpreter,
+        } = *reads;
         self.map_init_ordered(claims, python_parser, |parser, claim| {
-            let read = read_head(&joined(project.files.root(), &claim.path), usize::MAX)?;
+            let held = sources.get(&claim.path).map(|held| (**held).as_ref());
+            let read: Cow<'_, [u8]> = match held {
+                Some(held) => Cow::Borrowed(held),
+                None => {
+                    let path = joined(project.files.root(), &claim.path);
+                    Cow::Owned(read_head(&path, usize::MAX)?)
+                }
+            };
             let digest = md5_bytes(&read);
             let source = grammar_source(claim, &read, interpreter)?;
             let tree = parser.as_mut()?.parse(&source, None)?;

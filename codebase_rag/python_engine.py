@@ -21,11 +21,15 @@ that contain each Module and definition (`PythonDefinitionFile.relationships`),
 and step 4c what pass 2 queues of each file for the passes after stage 6 (type
 facts, members' types, IMPORTS edges) with the parameters, fields, enum members
 and constants it writes (`PythonDefinitionFile.pending` and `members`).
-So far nothing is written from any of it: a run whose selection puts Python on
-Rust, which only a preview can (`index_engine.PREVIEW`), folds its Python files
-on the engine at stage 6 and keeps the index
-(`GraphUpdater.python_engine_index`). Pass 2 still registers and writes every
-Python definition. Where the project keeps its packages comes from the run
+
+From step 4d a run whose selection puts Python on Rust, which only a preview
+can (`index_engine.PREVIEW`), parses no Python file in pass 2. The engine reads
+the run's files ahead of it (`python_read_ahead`), pass 2 registers each at its
+place in the walk from that read (`PythonSlotFile`), and stage 6 folds them
+(`GraphUpdater.python_engine_index`), fills the run's own tables from the fold
+(python_hand_back.py) and writes its rows (`definition_rows`). The passes still
+on Python parse the files they walk themselves, the call pass first. A re-ingest
+is Python's. Where the project keeps its packages comes from the run
 (`PythonProject`).
 """
 
@@ -39,7 +43,7 @@ from typing import NamedTuple
 from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
-from .engine_frame import ModuleClaim, RawPythonHeldName
+from .engine_frame import ModuleClaim, PythonReadHandle, RawPythonHeldName
 from .function_registry import FunctionRegistryTrie
 from .go_engine import pending_facts
 from .parsers import py_stdlib
@@ -55,6 +59,7 @@ from .parsers.python_runtime_exports import (
 from .types_defs import (
     DeferredImportEdge,
     EngineDefinition,
+    JsTsDefinitionRows,
     JsTsMemberGroups,
     NodeType,
     PropertyDict,
@@ -65,6 +70,8 @@ from .types_defs import (
     PythonImportEdge,
     PythonImportTables,
     PythonIndexParts,
+    PythonSlotDefinition,
+    PythonSlotFile,
 )
 from .utils.path_utils import is_utf8_name
 from .utils.source_encoding import encoded_source
@@ -275,6 +282,80 @@ def held_names(
     ]
 
 
+def fold_available() -> bool:
+    """Whether the extension reads a run's Python files ahead of pass 2
+    (`python_read_ahead`) and folds them (`python_index`), and holds the
+    frame's naming it names their modules by."""
+    made = engine_frame.engine()
+    return (
+        made is not None
+        and engine_frame.naming_rules() is not None
+        and hasattr(made, cs.EG_RUST_PYTHON_READ_AHEAD)
+        and hasattr(made, cs.EG_RUST_PYTHON_INDEX)
+    )
+
+
+def python_read_ahead(
+    repo_path: Path,
+    project: PythonProject,
+    claims: Sequence[ModuleClaim],
+    exclude: frozenset[str] | None,
+    unignore: frozenset[str] | None,
+    sources: Mapping[str, bytes],
+    local_methods: bool = True,
+    groups: JsTsMemberGroups | None = None,
+) -> tuple[PythonReadHandle, dict[str, PythonSlotFile]]:
+    """The Python files of a run's walk (`claims`, as `python_index` takes
+    them) read before pass 2: those the run re-parses from the bytes it read
+    itself (`sources`, by their path from the root), so the engine reads what
+    the run hashed, however soon a file is edited again, and the others from
+    the disk. What the disk says of the files' imports is asked now too: a
+    file made while the run goes on is the next run's to see. Returns the
+    handle `python_index` folds them from, and what pass 2 registers of each
+    Python file of `sources` at its place in the walk, by its path; one the
+    engine could not read, as a notebook of another language, is left out.
+    Raises as `python_index` does."""
+    made = engine_frame.engine()
+    naming = engine_frame.naming_rules()
+    if made is None or naming is None or not fold_available():
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+    held, found = made.python_read_ahead(
+        repo_path,
+        project.name,
+        naming,
+        claims,
+        engine_frame.DOT_SUFFIX,
+        exclude,
+        unignore,
+        tree_rules(),
+        partial(_decoded, repo_path),
+        _raw_layout(project.layout),
+        {
+            claim.rel_path: sources[claim.rel_path]
+            for claim in claims
+            if claim.language == cs.SupportedLanguage.PYTHON
+            and claim.rel_path in sources
+        },
+        no_local_methods=not local_methods,
+        groups=_raw_groups(groups),
+    )
+    return held, {slots[0]: _slot_file(slots) for slots in found}
+
+
+def _slot_file(slots: engine_frame.RawPythonSlots) -> PythonSlotFile:
+    _path, digest, module_qn, definitions, reserved, cut_names = slots
+    return PythonSlotFile(
+        digest,
+        module_qn,
+        [
+            PythonSlotDefinition(below, name, NodeType(label), line, column, owner)
+            for below, name, label, line, column, owner in definitions
+        ],
+        dict(reserved),
+        cut_names,
+    )
+
+
 def python_index(
     repo_path: Path,
     project: PythonProject,
@@ -285,6 +366,7 @@ def python_index(
     elements: Iterable[tuple[str, str | None]] = (),
     local_methods: bool = True,
     groups: JsTsMemberGroups | None = None,
+    read: PythonReadHandle | None = None,
 ) -> PythonIndexParts:
     """The engine's fold of a run's Python files: each file of `claims`, every
     file the run parses in walk order, that is Python's read as `python_read`
@@ -296,7 +378,10 @@ def python_index(
     function declares are left out, as pass 2 leaves them out with
     `CAPTURE_FUNCTION_LOCAL_DEFINITIONS` off; `groups` are as `python_read`
     takes them. What the files import is pointed at the modules Python loads,
-    and `PythonIndexParts.linked` says where a name leads from there. Raises
+    and `PythonIndexParts.linked` says where a name leads from there. With
+    `read`, what `python_read_ahead` read of the same files before pass 2, they
+    are folded as it read them, but for one the claims now give another module
+    name. Raises
     `RuntimeError` when the extension holds no fold of Python, and `ValueError`
     where Python raises on a pattern."""
     made = engine_frame.engine()
@@ -320,6 +405,7 @@ def python_index(
         case_table=engine_frame.path_case_table(),
         no_local_methods=not local_methods,
         groups=_raw_groups(groups),
+        read=read,
     )
     return PythonIndexParts(
         modules=dict(modules),
@@ -332,3 +418,20 @@ def python_index(
         unreadable=tuple(unreadable),
         linked=linked,
     )
+
+
+def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[JsTsDefinitionRows]:
+    """The rows of `files` as `js_ts_engine.write_definition_rows` takes a
+    file's: its definitions' nodes with its members', and what contains or
+    declares each."""
+    return [
+        JsTsDefinitionRows(
+            path=file.path,
+            nodes=[*file.rows, *file.members],
+            updates=(),
+            relationships=file.relationships,
+            digest=file.digest,
+            pending=file.pending,
+        )
+        for file in files
+    ]

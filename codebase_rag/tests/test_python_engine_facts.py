@@ -24,7 +24,7 @@ from typing import NamedTuple
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, graph_updater, index_engine, js_ts_engine
+from codebase_rag import engine_frame, graph_updater, js_ts_engine
 from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.go_engine import GoPendingFacts
 from codebase_rag.graph_updater import GraphUpdater
@@ -32,6 +32,7 @@ from codebase_rag.parsers.constant_nodes import PendingConstantType
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.type_facts import TypeFacts
+from codebase_rag.tests.python_engine_beside import fold_beside_pass_2
 from codebase_rag.tests.python_engine_corpus import (
     generated_definition_sources,
     generated_fact_sources,
@@ -427,7 +428,7 @@ def _assert_same(run: _Run) -> None:
 
 @pytest.fixture(autouse=True)
 def _previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
+    fold_beside_pass_2(monkeypatch)
 
 
 @pytest.mark.parametrize("corner", CORNERS)

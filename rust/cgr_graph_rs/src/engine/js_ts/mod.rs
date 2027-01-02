@@ -97,7 +97,6 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
 use tree_sitter::{Language, Parser, Tree};
 
@@ -105,6 +104,7 @@ use super::go::props::NodeRow;
 use super::ignore::PatternError;
 use super::merge::{FileSummary, NamingInputs, ProjectIndex};
 use super::read::{joined, open_as_file, read_head, wide_source};
+pub use super::read::{HeldBytes, Sources};
 use super::{md5_bytes, Engine};
 use crate::trees::interface::{InterfaceRules, LanguageRules};
 use crate::trees::scopes::ScopeRules;
@@ -369,14 +369,6 @@ impl Drop for Held<'_> {
         self.count.bytes.sub(self.source.len());
     }
 }
-
-/// The bytes a run itself read of the files it re-parses, by their path from
-/// the root: the engine reads these in the disk's place, so what it finds in
-/// a file is what the run hashed, however soon the file is edited again.
-pub type Sources = HashMap<String, HeldBytes>;
-
-/// Bytes another owner holds, Python's own among them.
-pub type HeldBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 /// A file's bytes, the run's own (`sources`) or else the disk's, with their
 /// md5, decoded as pass 2 decodes them, a component's markup and styles

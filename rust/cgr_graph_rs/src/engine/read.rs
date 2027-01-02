@@ -10,14 +10,24 @@
 //! JIS, EUC-JP, GBK, GB18030, Big5 and EUC-KR each read some bytes otherwise
 //! than the WHATWG's, which is what a Rust crate for them would decode by.
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::formats::codecs::{python_codec_name, single_byte_codec};
 
 #[cfg(test)]
 mod tests;
+
+/// The bytes a run itself read of the files it re-parses, by their path from
+/// the root: the engine reads these in the disk's place, so what it finds in
+/// a file is what the run hashed, however soon the file is edited again.
+pub type Sources = HashMap<String, HeldBytes>;
+
+/// Bytes another owner holds, Python's own among them.
+pub type HeldBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 /// `path` as pathlib spells it: its `.` parts, doubled separators and a
 /// trailing separator dropped, so `x.go/` names the file `x.go`, as
