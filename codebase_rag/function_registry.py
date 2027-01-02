@@ -918,10 +918,10 @@ class FunctionRegistryTrie:
     def invalidate_name(self, name: str) -> None:
         """Drop a `find_ending_with` answer cached for `name`.
 
-        For a caller that removes qns from the simple-name index itself:
-        `__delitem__` invalidates only a qn's last segment, never the name
-        `index_name` or a parser added it under (`Info` for
-        `ILog.Info(string)`).
+        For a caller that adds qns to the simple-name index itself, or removes
+        them: `insert` and `__delitem__` invalidate only a qn's last segment,
+        never the name `index_name` or a parser adds it under (`Info` for
+        `ILog.Info(string)`, `run` for the variant `run@7`).
         """
         self._invalidate_ending_with_cache(name)
 

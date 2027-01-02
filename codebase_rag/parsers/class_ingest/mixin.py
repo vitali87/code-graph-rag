@@ -2183,6 +2183,7 @@ class ClassIngestMixin:
 
     def _index_class_simple_name(self, class_name: str, class_qn: str) -> None:
         self.simple_name_lookup[class_name].add(class_qn)
+        self.function_registry.invalidate_name(class_name)
         # An out-of-class nested definition (`class Outer::Inner {}`)
         # carries the qualifier in its extracted name. Index the leaf
         # too, or an out-of-line method (`bool Inner::m()`, often via a
@@ -2191,6 +2192,7 @@ class ClassIngestMixin:
         if cs.SEPARATOR_DOUBLE_COLON in class_name:
             leaf = class_name.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
             self.simple_name_lookup[leaf].add(class_qn)
+            self.function_registry.invalidate_name(leaf)
 
     def _record_type_location(
         self,

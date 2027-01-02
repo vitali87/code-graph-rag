@@ -2530,6 +2530,7 @@ def ingest_method(
     )
     if _named_by_its_bare_name(method_node, language):
         simple_name_lookup[method_name].add(method_qn)
+        function_registry.invalidate_name(method_name)
 
     # A container that may never register (a Rust impl on a primitive type)
     # defers so the edge is verified once every pass has run, falling back
@@ -2667,6 +2668,7 @@ def ingest_exported_function(
     )
     function_registry[function_qn] = NodeType.FUNCTION
     simple_name_lookup[function_name].add(function_qn)
+    function_registry.invalidate_name(function_name)
     ingestor.ensure_relationship_batch(
         (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
         cs.RelationshipType.DEFINES,

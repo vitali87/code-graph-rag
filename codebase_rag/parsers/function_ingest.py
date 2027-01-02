@@ -1304,6 +1304,7 @@ class FunctionIngestMixin:
         )
         self.function_registry[method_qn] = NodeType.METHOD
         self.simple_name_lookup[entry.method_name].add(method_qn)
+        self.function_registry.invalidate_name(entry.method_name)
         if entry.return_type:
             self.method_return_types[method_qn] = entry.return_type
 
@@ -1694,6 +1695,7 @@ class FunctionIngestMixin:
         )
         if resolution.name:
             self.simple_name_lookup[resolution.name].add(resolution.qualified_name)
+            self.function_registry.invalidate_name(resolution.name)
         # Record where this function landed so Pass-3 call attribution reuses the
         # registered qn/label instead of re-deriving it (C++ preprocessor
         # distortion, TS declaration merging, and duplicate-suffixed qns all make

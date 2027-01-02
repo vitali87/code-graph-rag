@@ -162,3 +162,21 @@ def test_a_closure_reads_the_nearest_binding_of_the_receivers_name(
     assert {src for src, rel, *_ in edges if rel == "INSTANTIATES"} == {
         "Base.kept.fine"
     }
+
+
+def test_a_typedef_of_another_language_renames_no_python_class(tmp_path: Path) -> None:
+    """A C++ `typedef Engine Motor;` beside them made every Python `Motor` an
+    `Engine`."""
+    _write(tmp_path, "engine.cpp", "class Engine {};\ntypedef Engine Motor;\n")
+    edges = _edges(
+        tmp_path,
+        """class Engine:
+    def run(self): ...
+class Motor:
+    def run(self): ...
+def go(given: Motor):
+    given.run()
+""",
+    )
+
+    assert edges == {("go", "CALLS", "Motor.run", "exact", 6)}

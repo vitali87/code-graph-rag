@@ -14289,8 +14289,11 @@ class CallResolver:
             return self._rust_written_type(
                 class_name, module_qn
             ) or self._rust_reachable_type(class_name, module_qn)
+        if self._module_language(module_qn) != cs.SupportedLanguage.PYTHON:
+            # A typedef of a C++ file is no name of a Python module's.
+            class_name = self._dealias_type(class_name)
         return resolve_class_name(
-            self._dealias_type(class_name),
+            class_name,
             module_qn,
             self.import_processor,
             self.function_registry,
