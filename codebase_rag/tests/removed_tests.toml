@@ -97027,13 +97027,13 @@ pull_request = 4453
 test = "codebase_rag/tests/test_python_engine_reads.py::TestTheEngineIsAsked::test_one_file_is_left_to_python"
 replaced_by = ["codebase_rag/tests/test_python_engine_reingest.py::TestAFileRunAlone::test_leaves_a_fresh_indexs_graph"]
 reason = "Checked that Python's pass 2 parses the target of a single file's run on the preview. The engine reads it now: the replacement checks that such a run parses none there and leaves the graph Python leaves."
-pull_request = 4472
+pull_request = 4477
 
 [[removed]]
 test = "codebase_rag/tests/test_python_engine_fold.py::TestTheRunsThatFold::test_a_re_ingest_leaves_no_fold"
 replaced_by = ["codebase_rag/tests/test_python_engine_fold.py::TestTheRunsThatFold::test_a_re_ingest_folds_the_tree_as_it_is_then"]
 reason = "Checked that Python's own re-ingest drops the fold of the run before it. The engine re-ingests now: the replacement checks that it folds the tree as edited."
-pull_request = 4472
+pull_request = 4477
 
 [[removed]]
 test = "codebase_rag/tests/test_engine_merge.py::TestRules::test_a_later_claim_takes_its_last_suffix_over_what_holds_that_name"
@@ -97065,7 +97065,7 @@ replaced_by = [
     "codebase_rag/tests/test_python_engine_call_pass.py::TestWhichPassTakesAFile::test_with_the_io_group_on_the_engine_takes_them_too",
 ]
 reason = "The engine writes what Python's I/O files hold, so the test says that it takes them with the group on."
-pull_request = 4479
+pull_request = 4478
 
 [[removed]]
 test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::colliding_module_names_report_dropped_claim_as_unreadable"
