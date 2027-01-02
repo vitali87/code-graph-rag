@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.container_images import download_images_of
 from codebase_rag.tests.container_reaper import (
     cgr_container_labels,
     reap_orphaned_containers,
@@ -58,6 +59,7 @@ def memgraph_container() -> Generator[dict[str, str | int], None, None]:
     container.with_kwargs(labels=cgr_container_labels())
     container.waiting_for(LogMessageWaitStrategy("You are running Memgraph"))
 
+    download_images_of(container)
     container.start()
 
     host = container.get_container_host_ip()
@@ -108,6 +110,7 @@ def neo4j_container() -> Generator[dict[str, str | int], None, None]:
     # container above, so the parity tests differ only by engine.
     container.with_env("NEO4J_AUTH", "none")
     container.waiting_for(LogMessageWaitStrategy("Started."))
+    download_images_of(container)
     container.start()
 
     host = container.get_container_host_ip()
@@ -185,6 +188,7 @@ def arcadedb_container() -> Generator[tuple[str, int, str], None, None]:
         f"-Darcadedb.server.defaultDatabases=cgr[cgruser:{password}:admin]",
     )
     container.waiting_for(LogMessageWaitStrategy("ArcadeDB Server started"))
+    download_images_of(container)
     with container:
         yield (
             container.get_container_host_ip(),
