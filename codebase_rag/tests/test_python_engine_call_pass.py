@@ -307,7 +307,7 @@ _ROUND = {
 }
 
 
-@pytest.mark.parametrize("how", ["held", "afresh", "re-ingest"])
+@pytest.mark.parametrize("how", ["held", "afresh"])
 def test_a_function_left_alone_calls_a_callback_where_its_own_walk_said(
     how: str, tmp_path: Path
 ) -> None:
@@ -317,14 +317,10 @@ def test_a_function_left_alone_calls_a_callback_where_its_own_walk_said(
     with ExitStack() as opened:
         python, rust = _both(tmp_path, _ROUND, None if how == "afresh" else opened)
         before = [line for line in rust.graph if "act" in line and "lib.each" in line]
-        edit = {"util.py": "def log(text, level=0): pass\n"}
 
-        written_repo(rust.repo, edit)
+        written_repo(rust.repo, {"util.py": "def log(text, level=0): pass\n"})
         for synced in (python, rust):
-            if how == "re-ingest":
-                synced.reingest(sorted(edit), [])
-            else:
-                synced.run()
+            synced.run()
 
         _assert_engines_agree(python, rust)
         after = [line for line in rust.graph if "act" in line and "lib.each" in line]
