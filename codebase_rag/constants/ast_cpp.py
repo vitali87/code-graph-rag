@@ -326,11 +326,12 @@ TS_CPP_TEMPLATE_PARAMETER_LIST = "template_parameter_list"
 # (`parameter_declaration`, e.g. `int N` / `MyEnum E`) and a template-template param
 # are deliberately excluded: their type name is a concrete type, not a stand-in that
 # a call receiver could be instantiated as, so it must not enter the template-param set.
+CPP_VARIADIC_TYPE_PARAMETER_DECL = "variadic_type_parameter_declaration"
 CPP_TYPE_PARAMETER_DECL_TYPES = frozenset(
     {
         "type_parameter_declaration",
         "optional_type_parameter_declaration",
-        "variadic_type_parameter_declaration",
+        CPP_VARIADIC_TYPE_PARAMETER_DECL,
     }
 )
 TS_CPP_LAMBDA_EXPRESSION = "lambda_expression"

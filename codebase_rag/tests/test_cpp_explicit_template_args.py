@@ -206,3 +206,78 @@ def test_a_file_waits_for_the_plain_name_and_for_no_cast(updater: GraphUpdater) 
     waiting = updater.factory.import_processor.unresolved_references["args.main"]
     assert "max" in waiting
     assert not {"max<int>", "static_cast"} & set(waiting)
+
+
+_RESULTS = """#include <memory>
+#include <string>
+
+struct Widget { int draw() { return 1; } int size() { return 1; } };
+struct Other { int draw() { return 2; } };
+struct Made { int draw() { return 3; } };
+
+struct Factory {
+    template <typename T> T get() { return T(); }
+    template <typename T> std::shared_ptr<T> share() { return std::make_shared<T>(); }
+    template <int N, typename K, typename T> T third(K) { return T(); }
+    template <typename T> Other fixed(T) { return Other(); }
+    template <typename... Ts> Ts pack();
+    int on_this() { return this->get<Widget>().draw(); }
+};
+template <> Made Factory::get<Made>() { return Made(); }
+template <typename T> struct Box {
+    T v;
+    template <typename U> T held(U) { return v; }
+};
+
+int given(Factory& f) { return f.get<Widget>().draw(); }
+int given_again(Factory* f) { return f->get<Other>().draw(); }
+int specialized(Factory& f) { return f.get<Made>().draw(); }
+int shared(Factory& f) { return f.share<Other>()->draw(); }
+int later_argument(Factory& f) { return f.third<3, int, Other>(1).draw(); }
+int own_type(Factory& f) { return f.fixed<Widget>(Widget()).draw(); }
+int library_type(Factory& f) { return f.get<std::string>().size(); }
+template <typename T> int callers_own(Factory& f) { return f.get<T>().size(); }
+int of_the_class(Box<Other>& b) { return b.held<int>(1).size(); }
+"""
+
+# What each caller calls on the result, and how sure the link is. g++ runs the
+# same functions, but for the last two: it is not known there what `T` is, so
+# the one `size` of the project is a guess, as it is for a plain call.
+_ON_RESULTS = {
+    "Factory.on_this": ("Widget.draw", cs.EdgeResolution.EXACT),
+    "given": ("Widget.draw", cs.EdgeResolution.EXACT),
+    "given_again": ("Other.draw", cs.EdgeResolution.EXACT),
+    "specialized": ("Made.draw", cs.EdgeResolution.EXACT),
+    "shared": ("Other.draw", cs.EdgeResolution.EXACT),
+    "later_argument": ("Other.draw", cs.EdgeResolution.EXACT),
+    "own_type": ("Other.draw", cs.EdgeResolution.EXACT),
+    "callers_own": ("Widget.size", cs.EdgeResolution.HEURISTIC),
+    "of_the_class": ("Widget.size", cs.EdgeResolution.HEURISTIC),
+}
+
+
+@pytest.fixture(scope="module")
+def on_results(tmp_path_factory: pytest.TempPathFactory) -> Links:
+    root = tmp_path_factory.mktemp("results") / "args"
+    root.mkdir()
+    (root / "main.cpp").write_text(_RESULTS, encoding="utf-8")
+    return _links(
+        create_and_run_updater(root, MagicMock(), skip_if_missing="cpp"),
+        cs.RelationshipType.CALLS,
+    )
+
+
+@pytest.mark.parametrize(("caller", "link"), _ON_RESULTS.items())
+def test_what_a_template_call_returns_types_the_next_call(
+    on_results: Links, caller: str, link: tuple[str, str]
+) -> None:
+    links = on_results[caller]
+    called = {target: how for target, how in links.items() if "Factory" not in target}
+    called.pop("Box.held", None)
+    assert called == dict([link])
+
+
+def test_a_library_type_a_template_call_returns_is_no_class_of_the_project(
+    on_results: Links,
+) -> None:
+    assert set(on_results["library_type"]) == {"Factory.get"}

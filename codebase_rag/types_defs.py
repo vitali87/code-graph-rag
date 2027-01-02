@@ -2053,6 +2053,15 @@ class CppOperatorSignature(NamedTuple):
     template_params: frozenset[str]
 
 
+class CppFunctionTemplate(NamedTuple):
+    """The type parameters a C++ function template can return."""
+
+    # Its own, by their place in `<...>`.
+    own: dict[str, int]
+    # Those of the class templates around it too.
+    visible: frozenset[str]
+
+
 # The source `dict.update` reads as a mapping: anything with keys() and
 # indexing, which is wider than Mapping.
 class KeysAndGetItem[KT, VT](Protocol):

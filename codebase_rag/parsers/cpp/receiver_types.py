@@ -127,7 +127,8 @@ def _call_type(
 def _method_result(
     call: Node, func: Node, types: NameTypes, lookup: ReceiverLookup, depth: int
 ) -> str | None:
-    method = utils.callee_name(func.child_by_field_name(cs.FIELD_FIELD))
+    callee = func.child_by_field_name(cs.FIELD_FIELD)
+    method = utils.callee_name(callee)
     base = func.child_by_field_name(cs.TS_FIELD_ARGUMENT)
     if not method or base is None:
         return None
@@ -142,6 +143,9 @@ def _method_result(
     ):
         # `p->get()` calls the payload's own `get`, `p.get()` the wrapper's.
         obj = payload
+    if utils.called_template(callee):
+        # No accessor of a standard wrapper is a template.
+        return lookup.method(obj, method, call)
     if method in cs.CPP_STD_ITERATOR_SOURCES and (iterator := utils.iterator_type(obj)):
         return iterator
     if method in cs.CPP_STD_ELEMENT_ACCESSORS and (

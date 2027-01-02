@@ -773,12 +773,12 @@ def _std_container_type(template: Node, depth: int) -> str | None:
     if outer not in cs.CPP_STD_RECEIVERS:
         return None
     position = int(outer in cs.CPP_STD_SECOND_ARGUMENT)
-    element = _type_argument(template, position, depth + 1)
+    element = type_argument(template, position, depth + 1)
     return f"{outer}<{element}>" if element else None
 
 
-def _type_argument(template: Node, position: int, depth: int = 0) -> str | None:
-    # The class, or the standard wrapper, a template is given at `position`.
+def type_argument(template: Node, position: int, depth: int = 0) -> str | None:
+    """The class, or the standard wrapper, a template is given at `position`."""
     args = template.child_by_field_name(cs.FIELD_ARGUMENTS)
     if args is None or args.named_child_count <= position:
         return None
@@ -807,7 +807,7 @@ def held_type(node: Node, depth: int = 0) -> str | None:
     name = safe_decode_text(template.child_by_field_name(cs.FIELD_NAME))
     outer = f"{cs.CPP_STD_NAMESPACE}{cs.SEPARATOR_DOT}{name}"
     position = int(outer in cs.CPP_STD_SECOND_ARGUMENT)
-    held = _type_argument(template, position, depth + 1)
+    held = type_argument(template, position, depth + 1)
     return f"{path}<{held}>" if held else path
 
 
@@ -819,7 +819,7 @@ def cast_type(func: Node) -> str | None:
     if template is None or template.type != cs.TS_CPP_TEMPLATE_FUNCTION:
         return None
     name = (safe_decode_text(func) or "").partition(cs.CHAR_ANGLE_OPEN)[0]
-    return _type_argument(template, 0) if name.strip() in cs.CPP_CASTS else None
+    return type_argument(template, 0) if name.strip() in cs.CPP_CASTS else None
 
 
 def called_template(callee: Node | None) -> Node | None:

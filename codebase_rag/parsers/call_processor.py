@@ -902,7 +902,11 @@ class _CppReceivers:
         if (owner := owner or self.class_context) is None:
             return None
         return self.resolver.cpp_method_result(
-            owner, name, self.module_qn, partial(self.takes, call)
+            owner,
+            name,
+            self.module_qn,
+            partial(self.takes, call),
+            cpp_utils.called_template(call.child_by_field_name(cs.TS_FIELD_FUNCTION)),
         )
 
     def indexed(self, collection: str, base: Node) -> str | None:

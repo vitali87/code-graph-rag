@@ -21,6 +21,7 @@ from ..language_spec import (
     parser_extension,
 )
 from ..types_defs import (
+    CppFunctionTemplate,
     CppOperatorSignature,
     FunctionRegistryTrieProtocol,
     GoCallee,
@@ -492,6 +493,7 @@ class CallResolver:
         "_protocol_classes_cache",
         "_struct_impl_cache",
         "_cpp_free_operators",
+        "_cpp_function_templates",
         "_ctor_params",
         "_ctor_param_attrs",
         "_module_language_cache",
@@ -664,6 +666,10 @@ class CallResolver:
         # {module qn: {free operator qn: its declarations' signatures}}.
         self._cpp_free_operators: dict[
             str, dict[str, tuple[CppOperatorSignature, ...]]
+        ] = {}
+        # {module qn: {name: the function templates it declares by that name}}.
+        self._cpp_function_templates: dict[
+            str, dict[str, list[CppFunctionTemplate]]
         ] = {}
         # Ordered constructor parameter names per class (explicit __init__
         # params, or annotated class-body fields for NamedTuple/dataclass),
@@ -1259,6 +1265,7 @@ class CallResolver:
         self._protocol_classes_cache = None
         self._struct_impl_cache.clear()
         self._cpp_free_operators.clear()
+        self._cpp_function_templates.clear()
         # The qn -> language memo goes too: after a same-stem replacement
         # across languages (`util.rs` deleted, `util.py` added) the bare qn
         # `proj.util` now names a Python module, and a stale RUST answer
@@ -2368,19 +2375,102 @@ class CallResolver:
         return any(self._cpp_member_definers(qn, name) for qn in classes)
 
     def cpp_method_result(
-        self, owner: str, name: str, module_qn: str, takes: Callable[[str], bool]
+        self,
+        owner: str,
+        name: str,
+        module_qn: str,
+        takes: Callable[[str], bool],
+        template: Node | None = None,
     ) -> str | None:
+        """What `name` of `owner` returns, called as `template` where the call
+        writes its template arguments (`get<Widget>`)."""
         classes = self._cpp_type_candidates(owner, module_qn)
         if not classes or len(classes) != 1:
             return None
-        method = self._cpp_unique_member_method(
-            self._cpp_member_definers(classes[0], name), name
-        )
-        if method is None:
+        if template is not None:
+            # The project's own `template <> Widget get<Widget>()` says it.
+            specialized = cpp_utils.type_name_text(template) or name
+            if method := self._cpp_member_named(classes[0], specialized):
+                return self._cpp_agreed_result(
+                    self.function_registry.variants(method), takes
+                )
+        if (method := self._cpp_member_named(classes[0], name)) is None:
             return None
-        return self._cpp_agreed_result(
-            self.function_registry.variants(method[1]), takes
+        result = self._cpp_agreed_result(self.function_registry.variants(method), takes)
+        if template is None or result is None:
+            return result
+        return self._cpp_given_result(method, name, result, template)
+
+    def _cpp_member_named(self, class_qn: str, name: str) -> str | None:
+        method = self._cpp_unique_member_method(
+            self._cpp_member_definers(class_qn, name), name
         )
+        return method[1] if method else None
+
+    def _cpp_given_result(
+        self, method_qn: str, name: str, result: str, template: Node
+    ) -> str | None:
+        """`result` as a call that writes the template arguments gets it:
+        `std::shared_ptr<T>` of `make<Widget>()` holds a `Widget`. None for a
+        type the call does not say."""
+        start = result.rfind(cs.CHAR_ANGLE_OPEN) + 1
+        end = result.find(cs.CHAR_ANGLE_CLOSE) if start else len(result)
+        held = result[start:end]
+        if self.function_registry.get(held) == cs.NodeLabel.CLASS:
+            return result
+        named = [
+            declared
+            for declared in self._cpp_templates_named(method_qn, name)
+            if held in declared.visible
+        ]
+        if not named:
+            return result
+        positions = {declared.own.get(held) for declared in named}
+        position = positions.pop()
+        if positions or position is None:
+            return None
+        given = cpp_utils.type_argument(template, position)
+        engine = self.type_inference.cpp_type_inference
+        if given is None or given in engine.collect_template_param_names(template):
+            return None
+        return f"{result[:start]}{given}{result[end:]}"
+
+    def _cpp_templates_named(
+        self, method_qn: str, name: str
+    ) -> list[CppFunctionTemplate]:
+        # A template's parameters are on no node, so they are read from the
+        # declaring module's tree, as a free operator's are
+        # (`_cpp_free_operator_signatures`).
+        module_qn = module_qn_for_entity(
+            method_qn, self.type_inference.module_qn_to_file_path
+        )
+        if module_qn is None:
+            return []
+        if (by_name := self._cpp_function_templates.get(module_qn)) is None:
+            by_name = self._cpp_function_templates[module_qn] = (
+                self._collect_cpp_function_templates(module_qn)
+            )
+        return by_name.get(name, [])
+
+    def _collect_cpp_function_templates(
+        self, module_qn: str
+    ) -> dict[str, list[CppFunctionTemplate]]:
+        found: dict[str, list[CppFunctionTemplate]] = {}
+        engine = self.type_inference.cpp_type_inference
+        root = self._cached_module_root(module_qn)
+        stack = [root] if root is not None else []
+        while stack:
+            node = stack.pop()
+            if node.type == cs.TS_CPP_COMPOUND_STATEMENT:
+                continue
+            stack.extend(node.children)
+            if (
+                node.type == cs.CppNodeType.TEMPLATE_DECLARATION
+                and (name := cpp_utils.extract_function_name(node))
+                and (declared := engine.function_template(node))
+            ):
+                found.setdefault(name, []).append(declared)
+        return found
 
     def cpp_factory_result(
         self,
