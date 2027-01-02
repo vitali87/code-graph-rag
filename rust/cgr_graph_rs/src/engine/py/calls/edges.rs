@@ -139,14 +139,12 @@ impl<'f> Body<'f, '_> {
             return arguments;
         };
         // Python writes the arguments' edges again for each callee.
-        let mut edges = Vec::new();
+        let mut writing = Writing::new(self, node);
         for callee in &callees {
-            edges.extend(arguments.iter().cloned());
-            let mut writing = Writing::new(self, node);
+            writing.extend(arguments.clone());
             writing.call(node, &name, callee);
-            edges.extend(writing.edges());
         }
-        edges
+        writing.edges()
     }
 }
 
@@ -171,6 +169,10 @@ impl<'b, 'f, 'r> Writing<'b, 'f, 'r> {
 
     pub fn edges(self) -> Vec<Edge> {
         self.edges
+    }
+
+    pub fn extend(&mut self, edges: Vec<Edge>) {
+        self.edges.extend(edges);
     }
 
     /// How sure the edges written from now on are.

@@ -30,6 +30,8 @@ class Base:
 class Made(Base):
     def __init__(self): ...
     def stop(self): ...
+    def enter(self, one) -> "Made": ...
+    def __enter__(self): ...
     @property
     def size(self): ...
 class Plain: ...
@@ -208,6 +210,8 @@ def go(flag, made: Made, given):
     take(take(act))  # nested
     take(lambda: act)  # lambda
     len(act for _ in given)  # generator
+    with made.enter(act):  # of_a_manager
+        ...
 """,
         {
             "by_position": "one.take ref one.act",
@@ -228,6 +232,7 @@ def go(flag, made: Made, given):
             "nested": "one.take one.take ref one.act",
             "lambda": "one.take",
             "generator": "ref one.act",
+            "of_a_manager": "one.Made.__enter__ one.Made.enter ref one.act ref one.act",
         },
     ),
     "a_class_as_a_value": _corner(
@@ -265,7 +270,7 @@ def after(made):
         {
             "made": "one.take ref one.Made.__init__",
             "without_init": "one.take",
-            "a_function_too": "one.take ref one.Twice.__init__+ ref one.Twice@20+",
+            "a_function_too": "one.take ref one.Twice.__init__+ ref one.Twice@22+",
             "looked_at": "ref one.Made",
             "in_a_tuple": "ref one.Made ref one.Plain",
             "of_builtins": "ref one.Made",
@@ -292,8 +297,8 @@ def go(flag, either_way):
     return either  # returned
 """,
         {
-            "argument": "one.take ref one.either+ ref one.either@15+",
-            "returned": "ref one.either+ ref one.either@15+",
+            "argument": "one.take ref one.either+ ref one.either@17+",
+            "returned": "ref one.either+ ref one.either@17+",
         },
     ),
     "a_variable_of_the_module": _corner(

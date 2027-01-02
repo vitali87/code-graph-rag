@@ -1872,8 +1872,8 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      of sources as the parts before. `test_python_engine_operators.py` and
      `test_python_engine_references.py` spell out the edges of a corner for
      each of their rules, and the `python_types` fuzz target asks for the edges
-     of any bytes. By hand, they are the same on django (EDGES_DJANGO edges),
-     Superset (EDGES_SUPERSET), attrs, itsdangerous, generated files, and
+     of any bytes. By hand, they are the same on django (136,953 edges),
+     Superset (6,984), attrs, itsdangerous, generated files, and
      damaged copies of attrs and of generated files.
 
    *Tests of the whole step:* itsdangerous's,
