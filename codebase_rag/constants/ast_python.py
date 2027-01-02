@@ -743,7 +743,22 @@ PY_TYPEVAR_BOUND = "bound"
 PY_CAST_NAME = "cast"
 PY_CAST_FUNCTIONS = frozenset(f"{module}.{PY_CAST_NAME}" for module in PY_CAST_MODULES)
 
-PY_AST_EVAL_MODE = "eval"
+# A forward reference is read as the one expression its string spells
+# (parsers/py/forward_refs.py): the strings that can be one, the statements of
+# an `expression_statement` that are no expression by themselves, and the two
+# names whose brackets hold something else than types.
+PY_STRING_LITERAL_TYPES = frozenset({TS_PY_STRING, TS_PY_CONCATENATED_STRING})
+PY_NO_EXPRESSION_TYPES = frozenset(
+    {
+        TS_PY_ASSIGNMENT,
+        TS_PY_AUGMENTED_ASSIGNMENT,
+        TS_PY_LIST_SPLAT,
+        TS_PY_NAMED_EXPRESSION,
+        TS_PY_YIELD,
+    }
+)
+PY_LITERAL_TYPE = "Literal"
+PY_ANNOTATED_TYPE = "Annotated"
 
 # The Python scope walks (parsers/py/ast_analyzer.py), which the Rust tree
 # bridge applies too (native_trees.rules).
