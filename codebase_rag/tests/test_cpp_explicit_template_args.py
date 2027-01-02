@@ -447,3 +447,87 @@ def test_a_template_call_reaches_the_function_cpp_runs(
     choices: Links, caller: str, targets: set[str]
 ) -> None:
     assert choices.get(caller, {}) == dict.fromkeys(targets, cs.EdgeResolution.EXACT)
+
+
+_OVERLOADS = """
+struct Good { int draw() { return 1; } };
+struct Bad { int draw() { return 2; } };
+struct Other { int draw() { return 3; } };
+struct Counted {
+    template <class T> Good get(T) { return {}; }
+    template <class T> Bad get(T, T) { return {}; }
+};
+template <> Bad Counted::get<int>(int, int) { return {}; }
+int takes_one(Counted& c) { return c.get<int>(1).draw(); }
+int takes_two(Counted& c) { return c.get<int>(1, 2).draw(); }
+
+struct Mixed {
+    Bad on(int) { return {}; }
+    template <class T> Good on(T) { return {}; }
+};
+int of_a_template(Mixed& m) { return m.on<int>(1).draw(); }
+
+struct Shaped {
+    template <class T> Good at(T) { return {}; }
+    template <class T> Bad at(T*) { return {}; }
+};
+template <> Bad Shaped::at<int>(int*) { return {}; }
+int any_of_three(Shaped& s) { return s.at<int>(1).draw(); }
+
+template <class T> int pick(T) { return 1; }
+template <class T> int pick(T*) { return 2; }
+template <> int pick<int>(int*) { return 3; }
+int any_free() { return pick<int>(1); }
+
+namespace a { struct Maker { template <class T> T get() { return {}; } }; }
+namespace b {
+struct Maker {
+    struct T { int draw() { return 4; } };
+    template <class U> T get() { return {}; }
+};
+}
+int of_a(a::Maker& m) { return m.get<Other>().draw(); }
+int of_b(b::Maker& m) { return m.get<Other>().draw(); }
+
+namespace c {
+template <class T> struct Maker { struct Deep { template <class V> V get(); }; };
+}
+template <class T> template <class V> V c::Maker<T>::Deep::get() { return {}; }
+int of_deep(c::Maker<int>::Deep& m) { return m.get<Other>().draw(); }
+"""
+
+_FITTING = {
+    "takes_one": ({"Counted.get", "Good.draw"}, cs.EdgeResolution.EXACT),
+    "takes_two": ({"Counted.get<int>", "Bad.draw"}, cs.EdgeResolution.EXACT),
+    # `on<int>` cannot name the function that is no template.
+    "of_a_template": ({"Mixed.on@15", "Good.draw"}, cs.EdgeResolution.EXACT),
+    # Either template can be the one specialized.
+    "any_of_three": (
+        {"Shaped.at", "Shaped.at@21", "Shaped.at<int>"},
+        cs.EdgeResolution.OVERLOAD,
+    ),
+    "any_free": ({"pick", "pick@27", "pick<int>"}, cs.EdgeResolution.OVERLOAD),
+    # Two namespaces have a `Maker`; only one's `T` is a template parameter.
+    "of_a": ({"a.Maker.get", "Other.draw"}, cs.EdgeResolution.EXACT),
+    "of_b": ({"b.Maker.get", "b.Maker.T.draw"}, cs.EdgeResolution.EXACT),
+    "of_deep": ({"c.Maker.Deep.get", "Other.draw"}, cs.EdgeResolution.EXACT),
+}
+
+
+@pytest.fixture(scope="module")
+def overloads(tmp_path_factory: pytest.TempPathFactory) -> Links:
+    root = tmp_path_factory.mktemp("overloads") / "args"
+    root.mkdir()
+    (root / "main.cpp").write_text(_OVERLOADS, encoding="utf-8")
+    return _links(
+        create_and_run_updater(root, MagicMock(), skip_if_missing="cpp"),
+        cs.RelationshipType.CALLS,
+    )
+
+
+@pytest.mark.parametrize(("caller", "link"), _FITTING.items())
+def test_a_template_call_reaches_only_overloads_it_can_be(
+    overloads: Links, caller: str, link: tuple[set[str], str]
+) -> None:
+    targets, how = link
+    assert overloads[caller] == dict.fromkeys(targets, how)

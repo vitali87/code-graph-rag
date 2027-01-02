@@ -38,6 +38,8 @@ _NO_FREE_FUNCTIONS = frozenset(
 class Arity(NamedTuple):
     required: int
     maximum: int | None
+    # False for a C++ function that `f<int>()` cannot call.
+    template: bool = True
 
     def accepts(self, count: int) -> bool:
         return self.required <= count and (
@@ -118,7 +120,7 @@ def _at(
         if language == cs.SupportedLanguage.CPP and node.type in _CPP_DEFS:
             if signature and signature != cpp_overload_signature(node):
                 return None
-            return _read_arity(cpp_parameter_list(node), _cpp_arity)
+            return _declared_cpp_arity(node)
         if (
             language == cs.SupportedLanguage.SCALA
             and node.type in cs.SPEC_SCALA_FUNCTION_TYPES
@@ -129,6 +131,15 @@ def _at(
             )
         node = node.parent
     return None
+
+
+def _declared_cpp_arity(node: Node) -> Arity | None:
+    arity = _read_arity(cpp_parameter_list(node), _cpp_arity)
+    template = cs.CppNodeType.TEMPLATE_DECLARATION in (
+        node.type,
+        node.parent and node.parent.type,
+    )
+    return arity and arity._replace(template=template)
 
 
 def _read_arity(
@@ -163,7 +174,7 @@ def _member_arity(
             child.type in _CPP_DEFS
             and cpp_utils.extract_function_name(child) == name
             and cpp_overload_signature(child) == signature
-            and (arity := _read_arity(cpp_parameter_list(child), _cpp_arity))
+            and (arity := _declared_cpp_arity(child))
         ):
             return arity
     return None

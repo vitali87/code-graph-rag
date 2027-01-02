@@ -447,21 +447,24 @@ def _extract_name_from_template_declaration(func_node: Node) -> str | None:
     )
 
 
-def _enclosing_class_name(node: Node) -> str | None:
+def _enclosing_class(node: Node) -> Node | None:
     current = node.parent
-    while current is not None:
-        if current.type in cs.CPP_TYPE_SPECIFIER_NODE_TYPES:
-            name = current.child_by_field_name(cs.FIELD_NAME)
-            if name is None:
-                return None
-            # A specialization's name (`formatter<T, char>`) is a
-            # template_type; the ctor identifier repeats only the bare name.
-            if name.type == cs.CppNodeType.TEMPLATE_TYPE:
-                inner = name.child_by_field_name(cs.FIELD_NAME)
-                return safe_decode_text(inner) if inner is not None else None
-            return safe_decode_text(name)
+    while current is not None and current.type not in cs.CPP_TYPE_SPECIFIER_NODE_TYPES:
         current = current.parent
-    return None
+    return current
+
+
+def _enclosing_class_name(node: Node) -> str | None:
+    enclosing = _enclosing_class(node)
+    name = enclosing and enclosing.child_by_field_name(cs.FIELD_NAME)
+    if name is None:
+        return None
+    # A specialization's name (`formatter<T, char>`) is a template_type; the
+    # ctor identifier repeats only the bare name.
+    if name.type == cs.CppNodeType.TEMPLATE_TYPE:
+        inner = name.child_by_field_name(cs.FIELD_NAME)
+        return safe_decode_text(inner) if inner is not None else None
+    return safe_decode_text(name)
 
 
 def _has_named_parameter(declarator: Node) -> bool:
@@ -863,6 +866,11 @@ def _call_of(template: Node) -> Node | None:
     return current if is_call else None
 
 
+def writes_template_arguments(call: Node) -> bool:
+    """Whether `call` is one such as `make<int>(1)`, which runs a template."""
+    return called_template(call.child_by_field_name(cs.TS_FIELD_FUNCTION)) is not None
+
+
 def _is_comparison(template: Node) -> bool:
     # `low < a || b > (high)` parses as a call of `low<a || b>` with the one
     # argument it is compared with. `flag<a || b>()` is no comparison.
@@ -1030,6 +1038,26 @@ def method_class_name(func_node: Node) -> str | None:
         qualified = name
     scope = qualified.child_by_field_name(cs.FIELD_SCOPE)
     return _scope_segment_name(scope) if scope is not None else None
+
+
+def method_class_path(func_node: Node) -> tuple[str, ...]:
+    """The namespaces and classes around a method, outermost first, and for
+    one defined out of its class those its name is written with."""
+    path: list[str] = []
+    enclosing = _enclosing_class(func_node)
+    while enclosing is not None:
+        name = safe_decode_text(enclosing.child_by_field_name(cs.FIELD_NAME)) or ""
+        path[:0] = strip_angle_type_arguments(name).split(cs.SEPARATOR_DOUBLE_COLON)
+        enclosing = _enclosing_class(enclosing)
+    qualified = _find_qualified_identifier_in_declarator(func_node)
+    while (
+        qualified is not None and qualified.type == cs.CppNodeType.QUALIFIED_IDENTIFIER
+    ):
+        scope = qualified.child_by_field_name(cs.FIELD_SCOPE)
+        if scope is not None and (name := _scope_segment_name(scope)):
+            path.append(name)
+        qualified = qualified.child_by_field_name(cs.FIELD_NAME)
+    return (*extract_namespace_path(func_node), *path)
 
 
 def class_simple_name(class_qn: str) -> str:

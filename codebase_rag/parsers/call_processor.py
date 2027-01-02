@@ -7774,19 +7774,37 @@ class CallProcessor:
     def _cpp_specialized(
         self, ctx: _CallScanContext, call_node: Node, callee_qn: str
     ) -> str:
+        """The specialization a call of `callee_qn` runs, or `callee_qn`. Of
+        several templates that fit the call, any can be the specialized one:
+        `_narrow_resolved_targets` adds the specialization to them."""
+        found = self._cpp_specialization(ctx, call_node, callee_qn)
+        registry = self._resolver.function_registry
+        if found is None or (
+            registry.get(found) != NodeType.CLASS
+            and not self._resolver.cpp_is_one_overload(
+                registry.variants(callee_qn),
+                partial(self._cpp_takes, ctx.module_qn, call_node),
+            )
+        ):
+            return callee_qn
+        return found
+
+    def _cpp_specialization(
+        self, ctx: _CallScanContext, call_node: Node, callee_qn: str
+    ) -> str | None:
         """`Conf.get<int>` for a call `get<int>` of `Conf.get`, where the
-        project specializes the overload called."""
+        project specializes it for as many arguments."""
         template = cpp_utils.called_template(
             call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         )
         if template is None:
-            return callee_qn
+            return None
         scope = callee_qn.rpartition(cs.SEPARATOR_DOT)[0]
         qn = f"{scope}{cs.SEPARATOR_DOT}{cpp_utils.type_name_text(template)}"
-        taken = qn in self._resolver.function_registry and self._any_overload_accepts(
-            ctx, call_node, qn
-        )
-        return qn if taken else callee_qn
+        registry = self._resolver.function_registry
+        if qn not in registry or not self._any_overload_accepts(ctx, call_node, qn):
+            return None
+        return qn
 
     def _is_cpp_name_guess(self, callee_info: tuple[str, str]) -> bool:
         # Bound by its name alone: a free function, or a method no receiver
@@ -9641,11 +9659,16 @@ class CallProcessor:
             # cross the block boundary here (issue #1061). The callee in its
             # own family: another language may hold its name (#3954).
             targets = [self._defined_qn(callee_qn)]
-        if len(targets) > 1 and (count := self._call_arity(ctx, call_node)) is not None:
+        if len(targets) > 1:
+            if ctx.is_cpp and (
+                found := self._cpp_specialization(ctx, call_node, callee_qn)
+            ):
+                special = self._resolver.function_registry.variants(found)
+                targets = list(dict.fromkeys((*targets, *special)))
             # Keep the conservative fan-out if no signature fits. A header
             # outside the project can supply a default the body omits.
             targets = [
-                qn for qn in targets if self._overload_accepts(qn, count)
+                qn for qn in targets if self._call_can_be(ctx, call_node, qn)
             ] or targets
         if self._resolver.last_bound_member == callee_qn:
             # `a.go()` named a's own `go` through a's object literal; another
@@ -9708,6 +9731,12 @@ class CallProcessor:
             self._emit_callee_target(ctx, callee_type, target_qn)
         return True
 
+    def _call_can_be(self, ctx: _CallScanContext, call_node: Node, qn: str) -> bool:
+        if ctx.is_cpp:
+            return self._cpp_takes(ctx.module_qn, call_node, qn)
+        count = self._call_arity(ctx, call_node)
+        return count is None or self._overload_accepts(qn, count)
+
     def _call_arity(self, ctx: _CallScanContext, call_node: Node) -> int | None:
         if ctx.is_cpp:
             return self._cpp_call_arity(ctx.module_qn, call_node)
@@ -9732,15 +9761,40 @@ class CallProcessor:
     def _cpp_receivers(
         self, caller_node: Node, module_qn: str, class_context: str | None
     ) -> _CppReceivers:
-        def takes(call_node: Node, qn: str) -> bool:
-            count = self._cpp_call_arity(module_qn, call_node)
-            return count is None or self._overload_accepts(qn, count)
-
         @lru_cache(maxsize=1)
         def indirect() -> Mapping[str, int]:
             return CppTypeInferenceEngine().build_indirection_map(caller_node)
 
-        return _CppReceivers(self._resolver, module_qn, class_context, takes, indirect)
+        return _CppReceivers(
+            self._resolver,
+            module_qn,
+            class_context,
+            partial(self._cpp_takes, module_qn),
+            indirect,
+        )
+
+    def _cpp_takes(self, module_qn: str, call_node: Node, qn: str) -> bool:
+        """Whether a call can be one of the overload `qn`."""
+        arity = self._overload_arity(qn)
+        if (
+            arity
+            and not arity.template
+            and cpp_utils.writes_template_arguments(call_node)
+            and not self._is_cpp_constructor(qn)
+        ):
+            return False
+        count = self._cpp_call_arity(module_qn, call_node)
+        return count is None or self._overload_accepts(qn, count)
+
+    def _is_cpp_constructor(self, qn: str) -> bool:
+        # The `<int>` of `Box<int>(1)` is the class's. A constructor in a
+        # class a macro garbles stands beside the class.
+        natural = qn_markers.natural_qn(qn)
+        owner, _, name = natural.rpartition(cs.SEPARATOR_DOT)
+        registry = self._resolver.function_registry
+        return cpp_utils.class_simple_name(owner) == name or any(
+            registry.get(each) == NodeType.CLASS for each in registry.variants(natural)
+        )
 
     def _any_overload_accepts(
         self, ctx: _CallScanContext, call_node: Node, qn: str

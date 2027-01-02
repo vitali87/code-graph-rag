@@ -2405,22 +2405,33 @@ class CallResolver:
         classes = self._cpp_type_candidates(owner, module_qn)
         if not classes or len(classes) != 1:
             return None
-        if template is not None:
-            # The project's own `template <> Widget get<Widget>()` says it.
-            specialized = cpp_utils.type_name_text(template) or name
-            if method := self._cpp_member_named(classes[0], specialized):
-                return self._cpp_agreed_result(
-                    self.function_registry.variants(method), takes
-                )
-        if (method := self._cpp_member_named(classes[0], name)) is None:
-            return None
-        variants = self.function_registry.variants(method)
+        method = self._cpp_member_named(classes[0], name)
+        variants = self.function_registry.variants(method) if method else []
         if template is None:
             return self._cpp_agreed_result(variants, takes)
-        declared = self._cpp_templates_named(method, name)
+        # The project's own `template <> Widget get<Widget>()` says it, where
+        # the call can only be one of the template it specializes.
+        specialized = self._cpp_member_named(
+            classes[0], cpp_utils.type_name_text(template) or name
+        )
+        special = self.function_registry.variants(specialized) if specialized else []
+        special = [qn for qn in special if takes(qn)]
+        result = self._cpp_agreed_result(special, takes)
+        if special and self.cpp_is_one_overload(variants, takes):
+            return result
+        declared = self._cpp_templates_named(method, name) if method else []
         own = frozenset(param for each in declared for param in each.own)
-        result = self._cpp_agreed_result(variants, takes, own)
-        return result and self._cpp_given_result(result, declared, template)
+        general = self._cpp_agreed_result(variants, takes, own)
+        general = general and self._cpp_given_result(general, declared, template)
+        return general if not special or general == result else None
+
+    def cpp_is_one_overload(
+        self, variants: Iterable[str], takes: Callable[[str], bool]
+    ) -> bool:
+        """Whether those of `variants` that fit a call are one function, if
+        defined for several builds. A free function's signature is not kept."""
+        signature = self.function_registry.overload_signature
+        return len({signature(qn) or qn for qn in variants if takes(qn)}) <= 1
 
     def _cpp_member_named(self, class_qn: str, name: str) -> str | None:
         method = self._cpp_unique_member_method(
@@ -2468,7 +2479,16 @@ class CallResolver:
                 self._collect_cpp_function_templates(module_qn)
             )
         owner = qn_markers.natural_qn(method_qn.removesuffix(cs.SEPARATOR_DOT + name))
-        return by_name.get((cpp_utils.class_simple_name(owner), name), [])
+        named = by_name.get((cpp_utils.class_simple_name(owner), name), [])
+        path = strip_angle_type_arguments(
+            owner.removeprefix(module_qn + cs.SEPARATOR_DOT)
+        )
+        # An inline namespace is in the class's name, and need not be written
+        # where the method is defined.
+        own = [
+            each for each in named if each.owner == tuple(path.split(cs.SEPARATOR_DOT))
+        ]
+        return own or named
 
     def _collect_cpp_function_templates(
         self, module_qn: str

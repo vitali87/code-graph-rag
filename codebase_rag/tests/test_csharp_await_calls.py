@@ -568,3 +568,57 @@ public class User
         assert [(dst.endswith(callee), res) for dst, res in reached] == [
             (True, _EXACT)
         ], f"{caller}: {reached}"
+
+
+def test_a_configure_await_of_the_project_is_awaited_as_it_returns(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "Tagged.cs").write_text(
+        """
+using System.Threading.Tasks;
+
+namespace App;
+
+public class Plain { public void Go() { } }
+public class Other { public void Go() { } }
+
+public static class Extensions
+{
+    public static Task<Other> ConfigureAwait(this Task<Plain> task, string tag)
+        => Task.FromResult(new Other());
+}
+
+public class User
+{
+    private Task<Plain> Load() => null;
+
+    public async Task Literal() { (await Load().ConfigureAwait("tag")).Go(); }
+    public async Task Named(string tag) { (await Load().ConfigureAwait(tag)).Go(); }
+    public async Task Local()
+    {
+        var task = Load().ConfigureAwait("tag");
+        (await task).Go();
+    }
+    public async Task Flag() { (await Load().ConfigureAwait(false)).Go(); }
+    public async Task Variable(bool keep) { (await Load().ConfigureAwait(keep)).Go(); }
+    public async Task Options()
+    {
+        (await Load().ConfigureAwait(ConfigureAwaitOptions.None)).Go();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    for caller, callee in {
+        "User.Literal": "App.Other.Go",
+        "User.Named": "App.Other.Go",
+        "User.Local": "App.Other.Go",
+        "User.Flag": "App.Plain.Go",
+        "User.Variable": "App.Plain.Go",
+        "User.Options": "App.Plain.Go",
+    }.items():
+        reached = [dst for dst, _ in _targets_from(mock_ingestor, caller)]
+        assert [dst.split("App.")[-1] for dst in reached if dst.endswith(".Go")] == [
+            callee.removeprefix("App.")
+        ], f"{caller}: {reached}"

@@ -14,6 +14,7 @@ from ..cpp.utils import (
     extract_namespace_path,
     held_type,
     iterated_type,
+    method_class_path,
     std_receiver_type,
 )
 from ..utils import NameBinding, NameBindings, safe_decode_text
@@ -554,7 +555,9 @@ class CppTypeInferenceEngine:
             packed = packed or self._is_template_pack(decl)
             if name := self._type_param_name(decl):
                 own[name] = None if packed else position
-        return CppFunctionTemplate(own, self.collect_template_param_names(node))
+        return CppFunctionTemplate(
+            own, self.collect_template_param_names(node), method_class_path(node)
+        )
 
     def build_field_type_map(self, class_node: Node) -> dict[str, str]:
         # Map each data member of a C++ class to its bare type name, so a member

@@ -132,37 +132,30 @@ _TYPE_DECLS = (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
 CSHARP_EXTERNAL_TARGET: tuple[str, str] = ("", "")
 
 _CONFIGURE_AWAIT_METHOD = "ConfigureAwait"
+_CONFIGURE_AWAIT_TAKES = frozenset({"bool", "ConfigureAwaitOptions"})
 
 
-def _strip_configure_await(expr: Node) -> Node:
-    # Peel grouping, null-forgiving `!`, and transparent `.ConfigureAwait(...)`
-    # calls from an `await` operand so `await s.Load().ConfigureAwait(false)`
-    # types from `s.Load()`.
-    while True:
-        expr = accessed_value(expr)
-        if (
-            expr.type
-            in (
-                cs.TS_PARENTHESIZED_EXPRESSION,
-                cs.TS_CSHARP_POSTFIX_UNARY_EXPRESSION,
-            )
-            and expr.named_children
-        ):
-            expr = expr.named_children[0]
-            continue
-        if expr.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
-            func = expr.child_by_field_name(cs.FIELD_FUNCTION)
-            if func is not None and func.type in cs.CSHARP_MEMBER_READS:
-                name_node = func.child_by_field_name(cs.FIELD_NAME)
-                owner = member_owner(func)
-                if (
-                    owner is not None
-                    and name_node is not None
-                    and safe_decode_text(name_node) == _CONFIGURE_AWAIT_METHOD
-                ):
-                    expr = owner
-                    continue
-        return expr
+def _ungrouped(expr: Node) -> Node:
+    """`expr` without the parentheses and null-forgiving `!` around it."""
+    expr = accessed_value(expr)
+    while (
+        expr.type
+        in (cs.TS_PARENTHESIZED_EXPRESSION, cs.TS_CSHARP_POSTFIX_UNARY_EXPRESSION)
+        and expr.named_children
+    ):
+        expr = accessed_value(expr.named_children[0])
+    return expr
+
+
+def _configured_task(expr: Node) -> Node | None:
+    """`s.Load()` of `s.Load().ConfigureAwait(false)`."""
+    if expr.type != cs.TS_CSHARP_INVOCATION_EXPRESSION:
+        return None
+    func = expr.child_by_field_name(cs.FIELD_FUNCTION)
+    if func is None or func.type not in cs.CSHARP_MEMBER_READS:
+        return None
+    name = safe_decode_text(func.child_by_field_name(cs.FIELD_NAME))
+    return member_owner(func) if name == _CONFIGURE_AWAIT_METHOD else None
 
 
 def _arity(leaf: str) -> int:
@@ -4463,6 +4456,31 @@ class CSharpTypeInferenceEngine:
         finally:
             self._typing_initializers.discard(span)
 
+    def _awaited_operand(
+        self, expr: Node, context: tuple[dict[str, str], str, str | None]
+    ) -> Node:
+        """What an `await` takes its type from: `s.Load()` of
+        `s.Load().ConfigureAwait(false)`."""
+        expr = _ungrouped(expr)
+        while (task := _configured_task(expr)) is not None and (
+            not self.simple_name_lookup.get(_CONFIGURE_AWAIT_METHOD)
+            or self._configures_as_dotnet(expr, context)
+        ):
+            expr = _ungrouped(task)
+        return expr
+
+    def _configures_as_dotnet(
+        self, call: Node, context: tuple[dict[str, str], str, str | None]
+    ) -> bool:
+        # The project's own `ConfigureAwait(this Task<A> task, string tag)`
+        # may return another task (CodeRabbit on PR #4475).
+        arguments = self._argument_types(call, *context)
+        if len(arguments) != 1:
+            return False
+        given = arguments[0]
+        written = given and (given.literal or given.name)
+        return not written or leaf_type_segment(written) in _CONFIGURE_AWAIT_TAKES
+
     def _awaited_declared_type(
         self,
         await_node: Node,
@@ -4472,7 +4490,8 @@ class CSharpTypeInferenceEngine:
     ) -> _Awaited | None:
         if await_node.type != cs.TS_AWAIT_EXPRESSION or not await_node.named_children:
             return None
-        operand = _strip_configure_await(await_node.named_children[0])
+        context = (local_var_types, module_qn, caller_qn)
+        operand = self._awaited_operand(await_node.named_children[0], context)
         if operand.type == cs.TS_AWAIT_EXPRESSION:
             nested = self._awaited_declared_type(
                 operand, local_var_types, module_qn, caller_qn
@@ -4590,7 +4609,7 @@ class CSharpTypeInferenceEngine:
         init = self._var_initializer(ident, name)
         if init is None:
             return None
-        operand = _strip_configure_await(init)
+        operand = self._awaited_operand(init, (local_var_types, module_qn, caller_qn))
         span = (init.start_byte, init.end_byte)
         if (
             operand.type != cs.TS_CSHARP_INVOCATION_EXPRESSION
