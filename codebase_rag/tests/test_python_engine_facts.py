@@ -31,6 +31,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.constant_nodes import PendingConstantType
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.import_processor import ImportProcessor
+from codebase_rag.parsers.type_facts import TypeFacts
 from codebase_rag.tests.python_engine_corpus import (
     generated_definition_sources,
     generated_fact_sources,
@@ -283,7 +284,7 @@ def _keeping_the_lists() -> Iterator[list[_Queued]]:
     def emit(
         self: DefinitionProcessor,
         restore_imports: Callable[[str], None] | None = None,
-        recover_facts: Callable[[PendingTypeFact], object] | None = None,
+        recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
         resolve_java_type: Callable[[str, str, str], str | None] | None = None,
     ) -> int:
         facts = GoPendingFacts(
