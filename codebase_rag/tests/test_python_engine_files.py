@@ -8,14 +8,16 @@ which function is a caller and by which name, whose body each call is in, and
 what the variables of the functions around it lend a caller. A module runs its
 bare decorators and refers to what its tables hold and to the methods that a
 class names again. The engine does the same of its own trees
-(`python_engine.python_files`), where part 5 (`test_python_engine_edges.py`)
+(`python_engine.python_file_edges`), where part 5 (`test_python_engine_edges.py`)
 was asked caller by caller.
 
 These tests index a repository on Python with the engine's fold of the same
 files beside it, and hold what each file writes to Python's, with every edge's
 caller and its properties: on corners of each rule (`CORNERS`, each with the
 edges written out), on every Python source the tests write, whole and damaged,
-and on generated files. What the flow of callbacks writes is another step's.
+and on generated files. What follows from the functions that one file hands to
+another is held to Python's with them; its corners are in
+`test_python_engine_callbacks.py`.
 """
 
 from __future__ import annotations
@@ -27,9 +29,8 @@ from pathlib import Path
 
 import pytest
 
-from codebase_rag import engine_frame, python_engine
+from codebase_rag import engine_frame
 from codebase_rag import exceptions as ex
-from codebase_rag.python_engine import PythonWritten
 from codebase_rag.tests.js_ts_calls_harness import damaged, written_repo
 from codebase_rag.tests.python_calls_corpus import (
     CALLS_LIBRARY,
@@ -39,10 +40,11 @@ from codebase_rag.tests.python_calls_harness import PROJECT
 from codebase_rag.tests.python_edges_harness import Corner
 from codebase_rag.tests.python_engine_corpus import written_snippets
 from codebase_rag.tests.python_files_harness import (
+    EngineFiles,
     WrittenFiles,
     assert_file_corner,
     assert_same_files,
-    by_caller,
+    engine_files,
 )
 
 _SEEDS = (10401, 10402, 10403)
@@ -501,7 +503,7 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> WrittenFiles:
 
 class TestTheEngineIsAsked:
     def test_on_one_thread_two_and_every_core(self, generated: WrittenFiles) -> None:
-        def on(threads: int) -> dict[str, list[PythonWritten] | None]:
+        def on(threads: int) -> EngineFiles:
             made = engine_frame.new_engine(threads)
             assert made is not None, "the extension lacks the engine; rebuild it"
             with pytest.MonkeyPatch.context() as patch:
@@ -510,8 +512,9 @@ class TestTheEngineIsAsked:
 
         one = on(1)
 
-        assert one == generated.engine()
-        assert on(2) == one
+        for other in (generated.engine(), on(2)):
+            assert other.files == one.files
+            assert other.followed == one.followed
 
     def test_about_what_a_type_checker_says(self, tmp_path: Path) -> None:
         """A call that leaves the project writes nothing, and one whose
@@ -523,9 +526,9 @@ class TestTheEngineIsAsked:
         calls = [match.span() for match in re.finditer(r"act\(.*\)", text)]
         told = {calls[0]: f"{PROJECT}.one.other", calls[1]: ""}
 
-        found = python_engine.python_files(read.linked, {}, {module_qn: told})
+        written = engine_files(read.linked, {}, {module_qn: told}).files[module_qn]
 
-        written = by_caller(found[module_qn] or [])
+        assert written is not None
         assert [edge.target for edge in written["Module", module_qn]] == [
             f"{PROJECT}.one.other",
             f"{PROJECT}.one.act",
@@ -534,9 +537,9 @@ class TestTheEngineIsAsked:
     def test_about_a_module_that_is_not_there(self, generated: WrittenFiles) -> None:
         gone = f"{PROJECT}.gone"
 
-        assert python_engine.python_files(generated.linked, {}, {gone: {}}) == {
-            gone: None
-        }
+        found = engine_files(generated.linked, {}, {gone: {}})
+
+        assert found.files == {gone: None}
 
     def test_an_extension_without_it_is_named(
         self, generated: WrittenFiles, monkeypatch: pytest.MonkeyPatch
@@ -544,4 +547,4 @@ class TestTheEngineIsAsked:
         monkeypatch.setattr(engine_frame, "engine", object)
 
         with pytest.raises(RuntimeError, match=re.escape(ex.PYTHON_ENGINE_MISSING)):
-            python_engine.python_files(generated.linked, {}, {})
+            engine_files(generated.linked, {}, {})

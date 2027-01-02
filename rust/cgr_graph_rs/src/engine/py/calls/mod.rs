@@ -24,16 +24,19 @@
 //! the classes below and behind a `Protocol` (`dispatch`), and to what it runs
 //! without a call: its operators (`operators`), its properties (`properties`)
 //! and the methods of a `with` statement's manager (`managers`). What it hands
-//! on without calling it is only referred to (`references`).
+//! on without calling it is only referred to (`references`), and run where a
+//! function of any file calls what it was given (`callbacks`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 mod aliases;
 mod body;
+mod callbacks;
 mod callers;
 mod chains;
 mod classes;
-mod dispatch;
+pub(super) mod dispatch;
 mod edges;
 mod elements;
 mod file;
@@ -62,10 +65,13 @@ use super::types::syntax_node::Syn;
 use super::types::view::View;
 use super::types::Types;
 use super::visible::Imports;
+use crate::engine::callable_flow;
+use crate::engine::go::calls::Row;
 use crate::engine::js_ts::calls::nodes::preorder;
 use crate::engine::Engine;
 pub use aliases::Factory;
 use body::Body;
+use callbacks::{followed, Handed};
 use classes::Classes;
 pub use classes::ForeignBases;
 use dispatch::Conformers;
@@ -148,6 +154,8 @@ pub enum Verdict {
     },
     /// It is one of several that the call may reach.
     Overload,
+    /// Another class keeps something under that name (`HeuristicKind.DISPATCH`).
+    Dispatch,
     /// A guess by another rule.
     Guess,
 }
@@ -161,6 +169,7 @@ impl Verdict {
             Verdict::StarImport => "wildcard_import",
             Verdict::NameMatch { .. } | Verdict::Guess => "heuristic",
             Verdict::Overload => "overload",
+            Verdict::Dispatch => "dispatch",
         }
     }
 
@@ -181,6 +190,10 @@ pub type Reach = Option<(String, Reached)>;
 /// The answers to the calls of each caller of a module, None for a caller that
 /// the module's file does not hold.
 type Answers<A> = Vec<Option<Vec<A>>>;
+
+/// What the callers of each file hand from one to another, for the run and
+/// for the next one, which reads some files alone.
+pub type Flows = callable_flow::Flows<Handed>;
 
 /// A project as its calls see it.
 pub struct Callees<'a> {
@@ -281,17 +294,45 @@ impl Engine {
     }
 
     /// What each caller of each module writes, with what a type checker says
-    /// of its calls; None for a module that cannot be read any more.
-    pub fn python_files(
+    /// of its calls, given to `written` module by module while the next ones
+    /// are read; None for one that cannot be read any more. Then the edges
+    /// that take all of them, to the functions handed on from one to another
+    /// (`callbacks`), and what the next run starts from: `before` is that of
+    /// the last one, for the files `asked` leaves out. An error of `written`
+    /// ends the walk.
+    pub fn python_file_edges<E>(
         &self,
         view: &View<'_>,
         foreign_bases: &ForeignBases,
         asked: &[(String, FileAnswers)],
-    ) -> Vec<Option<Vec<Written>>> {
-        self.each_module(view, foreign_bases, asked, file::written)
+        before: &Flows,
+        mut written: impl FnMut(&str, Option<Vec<Written>>) -> Result<(), E>,
+    ) -> Result<(Vec<Row>, Flows), E> {
+        let claims = view.linked.claims.iter();
+        let paths = claims.map(|claim| (claim.module_qn.as_str(), claim.path.as_str()));
+        let paths: HashMap<&str, &str> = paths.collect();
+        let mut walked = Vec::with_capacity(asked.len());
+        with_callees(view, foreign_bases, |callees| {
+            self.each_ordered(
+                asked,
+                |(module_qn, told)| file::written(callees, module_qn, told),
+                |(module_qn, _), found| {
+                    let found = found.map(|(callers, handed)| {
+                        let path = paths.get(module_qn.as_str());
+                        walked.extend(path.map(|path| ((*path).to_owned(), Arc::new(handed))));
+                        callers
+                    });
+                    written(module_qn, found)
+                },
+            )?;
+            let held: HashSet<&str> = paths.values().copied().collect();
+            let flows = before.with(walked, |path| held.contains(path));
+            let rows = followed(callees.names.classes, &flows.files());
+            Ok((rows, flows))
+        })
     }
 
-    /// `answer` for the callers of each module.
+    /// `answer` for the callers of each module, in the order asked.
     fn each_caller<C: Sync, A: Send>(
         &self,
         view: &View<'_>,
@@ -299,33 +340,30 @@ impl Engine {
         asked: &[(String, Vec<Calls<C>>)],
         answer: impl Fn(&Callees<'_>, &str, &[Calls<C>]) -> Answers<A> + Sync,
     ) -> Vec<Answers<A>> {
-        self.each_module(view, foreign_bases, asked, |callees, module_qn, callers| {
-            answer(callees, module_qn, callers)
+        with_callees(view, foreign_bases, |callees| {
+            self.map_ordered(asked, |(module_qn, callers)| {
+                answer(callees, module_qn, callers)
+            })
         })
     }
+}
 
-    /// `answer` for each module and what is asked of it.
-    fn each_module<Q: Sync, A: Send>(
-        &self,
-        view: &View<'_>,
-        foreign_bases: &ForeignBases,
-        asked: &[(String, Q)],
-        answer: impl Fn(&Callees<'_>, &str, &Q) -> A + Sync,
-    ) -> Vec<A> {
-        let imports = Imports::new(view);
-        let classes = Classes::new(view, foreign_bases);
-        let names = Names::new(&classes);
-        let conformers = Conformers::new(&names);
-        let callees = Callees {
-            imports: &imports,
-            names: &names,
-            conformers: &conformers,
-            held: Held::default(),
-        };
-        self.map_ordered(asked, |(module_qn, asked)| {
-            answer(&callees, module_qn, asked)
-        })
-    }
+/// What `read` makes of the project that `view` is of.
+fn with_callees<R>(
+    view: &View<'_>,
+    foreign_bases: &ForeignBases,
+    read: impl FnOnce(&Callees<'_>) -> R,
+) -> R {
+    let imports = Imports::new(view);
+    let classes = Classes::new(view, foreign_bases);
+    let names = Names::new(&classes);
+    let conformers = Conformers::new(&names);
+    read(&Callees {
+        imports: &imports,
+        names: &names,
+        conformers: &conformers,
+        held: Held::default(),
+    })
 }
 
 /// A caller's qualified name, if it has one.

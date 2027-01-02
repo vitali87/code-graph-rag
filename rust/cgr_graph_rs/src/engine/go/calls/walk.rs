@@ -18,7 +18,7 @@ use super::resolve::{Callee, Locals, Resolution, Resolver, EXTERNAL_RESULT};
 use super::view::{container_of_or_empty, last, View, DOT};
 use super::{Property, Row};
 use crate::engine::callable_flow::{
-    FactoryCall, FileFlow, FlowArg, FlowSource, Invocation, Passed,
+    FactoryCall, FileFlow, FlowArg, FlowSource, Invocation, Passed, Place,
 };
 use crate::engine::go::syntax::{
     ARGUMENT_LIST, ASSIGNMENT_STATEMENT, BLOCK, CALL_EXPRESSION, COMMA, COMMENT,
@@ -1179,7 +1179,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             if base.is_none() && arg.kind() == IDENTIFIER && caller.params.contains(&arg_text) {
                 self.out.flow.args.push(FlowArg {
                     callee_qn: callee_qn.to_owned(),
-                    position,
+                    place: Place::Position(position),
                     source: FlowSource::Parameter((caller.qn.clone(), arg_text)),
                 });
                 continue;
@@ -1198,7 +1198,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             if let Some((Label::Function | Label::Method | Label::Class, qn)) = resolved {
                 self.out.flow.args.push(FlowArg {
                     callee_qn: callee_qn.to_owned(),
-                    position,
+                    place: Place::Position(position),
                     source: FlowSource::Concrete(qn),
                 });
             }
@@ -1306,6 +1306,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             self.out.flow.passed.push(Passed {
                 source: (source_label, source_qn.to_owned()),
                 param_name: param_name.to_owned(),
+                rel_type: CALLS,
                 target: (target_label, variant),
                 verdict: resolution,
             });
@@ -1361,6 +1362,8 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             ),
             factory_qn,
             positional: qns,
+            named: Vec::new(),
+            depth: 1,
         });
     }
 

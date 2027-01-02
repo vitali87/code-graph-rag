@@ -883,6 +883,20 @@ TS_PY_WITH_CLAUSE = "with_clause"
 TS_PY_CLASS_PATTERN = "class_pattern"
 TS_PY_DICT_PATTERN = "dict_pattern"
 PY_FUTURE_MODULE = "__future__"
+# How an escape in a string may write a character of `__all__`, in lower case. A
+# line end behind a backslash writes none.
+PY_DUNDER_ALL_ESCAPES = {
+    **dict.fromkeys((r"\x5f", r"\u005f", r"\u0000005f", r"\137", r"\n{low line}"), "_"),
+    **dict.fromkeys(
+        (r"\x61", r"\u0061", r"\u00000061", r"\141", r"\n{latin small letter a}"),
+        "a",
+    ),
+    **dict.fromkeys(
+        (r"\x6c", r"\u006c", r"\u0000006c", r"\154", r"\n{latin small letter l}"),
+        "l",
+    ),
+    **dict.fromkeys(("\\\n", "\\\r\n", "\\\r"), ""),
+}
 PY_ASSIGNMENT_TYPES = frozenset({TS_PY_ASSIGNMENT, TS_PY_AUGMENTED_ASSIGNMENT})
 # What binds each name in it, and what binds the one thing in it.
 PY_TARGET_LIST_TYPES = frozenset(

@@ -52,6 +52,7 @@ pub mod aliases;
 pub mod bases;
 pub mod bindings;
 pub mod calls;
+pub mod constructors;
 pub mod dunder_all;
 pub mod exports;
 pub mod extract;
@@ -92,9 +93,10 @@ use super::merge::Registry;
 use super::read::{joined, python_source, PythonSource, Sources};
 use super::{md5_bytes, Engine};
 use crate::grammars;
-use crate::trees::interface::InterfaceRules;
+use crate::trees::interface::{InterfaceRules, Invoked};
 use crate::trees::scopes::ScopeRules;
 use crate::trees::Rules;
+use constructors::{constructors, Constructor};
 use fold::{Reads, Unnamed};
 use resolve::Project;
 use stdlib::Library;
@@ -177,9 +179,9 @@ pub struct WalkRules<'r> {
 /// order of the rows after the Module's; the members its definitions declare,
 /// with what pass 2 queues of them for after stage 6 (`facts`), which for its
 /// imports is the edges among what they bind; and what the call pass asks:
-/// where the `@overload` stubs left out start (`overloads`), and the
-/// parameters that the body of each definition calls, with their places, by
-/// the definition's place among them.
+/// where the `@overload` stubs left out start (`overloads`), the parameters
+/// that the body of each definition calls, by the definition's place among
+/// them, and what the classes' constructors keep (`constructors`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonFile {
     pub path: String,
@@ -194,7 +196,8 @@ pub struct PythonFile {
     pub members: Vec<Member>,
     pub pending: Pending,
     pub folded: Vec<usize>,
-    pub invoked: Vec<(usize, Vec<(String, usize)>)>,
+    pub invoked: Vec<(usize, Vec<Invoked>)>,
+    pub constructors: Vec<(String, Constructor)>,
 }
 
 /// What the grammar reads of a file's bytes (`grammar_bytes`): a notebook's
@@ -287,6 +290,7 @@ impl Engine {
                     pending: Pending::default(),
                     folded: Vec::new(),
                     invoked: Vec::new(),
+                    constructors: constructors(root, &source),
                     exported: dunder_all::listed(root, &source),
                     runtime: runtime::exports(root, &source, &bound, &mut guards),
                     bindings,

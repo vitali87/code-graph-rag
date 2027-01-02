@@ -3,7 +3,7 @@
 
 use super::resolve::Resolution;
 use super::view::View;
-use super::walk::{add_resolution, CALLS, INSTANTIATES};
+use super::walk::{add_resolution, INSTANTIATES};
 use super::Row;
 use crate::engine::callable_flow::{Definitions, SiteProperties};
 use crate::engine::merge::Label;
@@ -37,6 +37,7 @@ impl Definitions for View<'_> {
     fn row(
         &self,
         (start_label, start): (&'static str, &str),
+        rel_type: &'static str,
         (end_label, end): (Label, &str),
         site: SiteProperties,
         verdict: Option<&Resolution>,
@@ -49,7 +50,7 @@ impl Definitions for View<'_> {
         let rel_type = if end_label == Label::Class {
             INSTANTIATES
         } else {
-            CALLS
+            rel_type
         };
         Row {
             start: (start_label, start.to_owned()),

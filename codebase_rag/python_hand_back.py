@@ -161,6 +161,9 @@ def hand_back(
         child: list(found)
         for child, found in groupby(parts.bases, key=attrgetter("child"))
     }
+    # A re-parsed file's definitions have left the registry, with their marks.
+    # The rest may still hold an earlier fold's.
+    into.registry.forget_marks({found.qualified_name for found in parts.definitions})
     for file, defined in _by_file(parts):
         module_qn = file.module_qn
         _hand_back_locations(module_qn, defined, definitions)

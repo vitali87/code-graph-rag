@@ -63,6 +63,16 @@ impl<'a> Classes<'a> {
         }
     }
 
+    /// `function_registry.variants`: the definitions of a name, or the name
+    /// itself where the project's Python has none.
+    pub fn variants(&self, qualified_name: &str) -> Vec<String> {
+        let found = self.view.variants(qualified_name);
+        if found.is_empty() {
+            return vec![qualified_name.to_owned()];
+        }
+        found.into_iter().map(str::to_owned).collect()
+    }
+
     /// `function_registry.get(qn)`.
     pub fn label(&self, qualified_name: &str) -> Option<&'a str> {
         let linked = self.view.linked;

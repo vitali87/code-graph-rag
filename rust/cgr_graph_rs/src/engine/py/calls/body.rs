@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::aliases::Factory;
+use super::callbacks::Recorder;
 use super::callers::RECEIVERS;
 use super::elements::Scope;
 use super::flow::{Binding, Flow, Kind, ISINSTANCE};
@@ -39,7 +40,7 @@ fn named(parameter: Syn<'_>) -> Option<Syn<'_>> {
 
 /// `python_parameter_names`: the parameters that an argument is given to, so
 /// without a method's receiver.
-fn parameters(caller: Syn<'_>) -> Vec<String> {
+pub fn parameters(caller: Syn<'_>) -> Vec<String> {
     let list = caller.field(py::FIELD_PARAMETERS);
     let list = list.into_iter().flat_map(Syn::named).filter_map(named);
     let mut names = list.map(|name| name.text().into_owned()).peekable();
@@ -71,6 +72,9 @@ pub struct Body<'f, 'r> {
     pub(super) assigned: RefCell<HashMap<String, usize>>,
     /// What each class body binds, by the body.
     pub(super) bound: RefCell<HashMap<usize, Rc<ClassBindings<'f>>>>,
+    /// Where what it hands on is noted, for a caller that the whole run's
+    /// callbacks are followed through.
+    pub recorder: Option<Recorder<'r>>,
 }
 
 /// The nodes that bind each name of a class's body, or unbind it.
@@ -103,6 +107,7 @@ impl<'f, 'r> Body<'f, 'r> {
             factories: OnceCell::new(),
             assigned: RefCell::default(),
             bound: RefCell::default(),
+            recorder: None,
         }
     }
 

@@ -43,13 +43,17 @@ impl Definitions for Known {
     fn row(
         &self,
         (start_label, start): (&'static str, &str),
+        written: &'static str,
         (label, end): (Label, &str),
         site: SiteProperties,
         verdict: Option<&&'static str>,
     ) -> Row {
         Row {
             start: (start_label, start.to_owned()),
-            rel_type: verdict.copied().unwrap_or("sure"),
+            rel_type: match (written, verdict) {
+                (CALLS, verdict) => verdict.copied().unwrap_or("sure"),
+                (other, _) => other,
+            },
             end: (label.name(), end.to_owned()),
             properties: site,
         }
@@ -83,7 +87,7 @@ fn at(line: usize, owner: Option<&str>) -> Invocation {
 fn hands(flow: &mut Flow, callee: &str, position: usize, source: FlowSource) {
     flow.args.push(FlowArg {
         callee_qn: callee.to_owned(),
-        position,
+        place: Place::Position(position),
         source,
     });
 }
@@ -100,6 +104,7 @@ fn passes(flow: &mut Flow, function: &str, name: &str, target: &str) {
     flow.passed.push(Passed {
         source: (Label::Function, function.to_owned()),
         param_name: name.to_owned(),
+        rel_type: CALLS,
         target: (Label::Function, target.to_owned()),
         verdict: "guessed",
     });
@@ -166,6 +171,8 @@ fn a_call_of_what_a_factory_returned_runs_it_and_hands_it_its_arguments() {
             .iter()
             .map(|name| name.map(str::to_owned))
             .collect(),
+        named: Vec::new(),
+        depth: 1,
     };
     code.factory_calls
         .push(made("make", &[Some("show"), None, Some("too far")]));
@@ -254,4 +261,72 @@ fn a_function_no_walk_read_runs_a_callback_where_its_language_keeps_it() {
     let slot = ("apply".to_owned(), "fn".to_owned());
     code.invocations.push((slot, Vec::new()));
     assert_eq!(rows(&known, &[&code]), ["apply guessed show"]);
+}
+
+#[test]
+fn what_is_handed_by_name_reaches_the_parameter_of_that_name_alone() {
+    let mut known = Known::default();
+    let mut code = Flow::default();
+    calls(&mut known, &mut code, "apply", &["fn", "next"]);
+    for (name, source) in [("next", "hide"), ("fn", "show"), ("other", "gone")] {
+        code.args.push(FlowArg {
+            callee_qn: "apply".to_owned(),
+            place: Place::Name(name.to_owned()),
+            source: concrete(source),
+        });
+    }
+
+    assert_eq!(rows(&known, &[&code]), ["apply:1 sure show"]);
+}
+
+#[test]
+fn what_a_returned_call_returns_is_returned_too() {
+    let mut known = Known::default();
+    let (mut kit, mut code) = (Flow::default(), Flow::default());
+    calls(&mut known, &mut kit, "built", &["fn"]);
+    let returns = |function: &str, others: &[&str]| {
+        let others = others.iter().map(|other| (*other).to_owned()).collect();
+        (function.to_owned(), others)
+    };
+    // `outer` and `back` return what a call of the other does.
+    code.returned_calls
+        .push(returns("outer", &["back", "make"]));
+    code.returned_calls.push(returns("back", &["outer"]));
+    kit.returned_callables.push(returns("make", &["built"]));
+    code.factory_calls.push(FactoryCall {
+        scope: ("Function", "go".to_owned()),
+        factory_qn: "back".to_owned(),
+        positional: Vec::new(),
+        named: vec![("fn".to_owned(), "show".to_owned())],
+        depth: 1,
+    });
+
+    assert_eq!(
+        rows(&known, &[&code, &kit]),
+        ["go sure built", "built:1 sure show"]
+    );
+}
+
+#[test]
+fn a_call_goes_as_deep_as_it_is_written() {
+    let mut code = Flow::default();
+    for (function, returned) in [("maker", "make"), ("make", "built"), ("built", "last")] {
+        let returned = vec![returned.to_owned()];
+        code.returned_callables
+            .push((function.to_owned(), returned));
+    }
+    for depth in 1..=4 {
+        code.factory_calls.push(FactoryCall {
+            scope: ("Function", format!("go{depth}")),
+            factory_qn: "maker".to_owned(),
+            positional: Vec::new(),
+            named: Vec::new(),
+            depth,
+        });
+    }
+
+    assert_eq!(
+        rows(&Known::default(), &[&code]),
+        ["go1 sure make", "go2 sure built", "go3 sure last"]
+    );
 }

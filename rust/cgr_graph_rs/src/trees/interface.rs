@@ -198,6 +198,16 @@ pub fn interface_fingerprint(
     hex(&digest.finalize())
 }
 
+/// A parameter that its function calls: its place among the parameters, and
+/// where the function calls it (`callable_parameter_invocations`), each call
+/// by the line, from 1, and the column it starts at, then those it ends at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invoked {
+    pub name: String,
+    pub position: usize,
+    pub sites: Vec<[usize; 4]>,
+}
+
 /// `callable_parameter_indices(func_node, language)` in
 /// `codebase_rag/parsers/utils.py`, as (name, index) pairs in parameter
 /// order, for the languages whose scan these rules carry (Python's and the
@@ -209,13 +219,28 @@ pub fn callable_parameter_indices(
     rules: &InterfaceRules,
     scopes: &ScopeRules,
 ) -> Option<Vec<(String, usize)>> {
+    let invoked = invoked_parameters(func, source, language, rules, scopes)?;
+    let indices = invoked
+        .into_iter()
+        .map(|found| (found.name, found.position));
+    Some(indices.collect())
+}
+
+/// The same parameters, and where the function calls them.
+pub fn invoked_parameters(
+    func: Node,
+    source: &[u8],
+    language: &LanguageRules,
+    rules: &InterfaceRules,
+    scopes: &ScopeRules,
+) -> Option<Vec<Invoked>> {
     Walk {
         source,
         rules,
         language,
         scopes,
     }
-    .callable_parameter_indices(func)
+    .invoked_parameters(func)
 }
 
 /// `_token(kind, text)`: length-prefixed, so no leaf text can imitate a
@@ -727,30 +752,38 @@ impl<'a> Walk<'a> {
         let Some((_, body, scan)) = self.scan_inputs(func) else {
             return false;
         };
-        let mut invoked = HashSet::new();
-        self.scan_invoked(body.0, &body.1, scan, &mut invoked, true)
+        self.scan_invoked(body.0, &body.1, scan, &mut |_, _| true)
     }
 
-    /// `callable_parameter_indices(func, language)`: each parameter the
-    /// function calls by bare name, with its index among the parameters, in
-    /// parameter order. None for a language whose scan the twin keeps.
-    fn callable_parameter_indices(&self, func: Node<'a>) -> Option<Vec<(String, usize)>> {
+    /// Each parameter the function calls by bare name, in parameter order.
+    /// None for a language whose scan the twin keeps.
+    fn invoked_parameters(&self, func: Node<'a>) -> Option<Vec<Invoked>> {
         if self.language.flavor == Flavor::Other {
             return None;
         }
         let Some((names, body, scan)) = self.scan_inputs(func) else {
             return Some(Vec::new());
         };
-        let mut invoked = HashSet::new();
-        self.scan_invoked(body.0, &body.1, scan, &mut invoked, false);
-        Some(
-            names
-                .into_iter()
-                .enumerate()
-                .filter(|(_, name)| invoked.contains(name))
-                .map(|(index, name)| (name, index))
-                .collect(),
-        )
+        // Python keeps the calls in source order, as the walk meets them.
+        let mut invoked: HashMap<String, Vec<[usize; 4]>> = HashMap::new();
+        self.scan_invoked(body.0, &body.1, scan, &mut |name, call| {
+            let (start, end) = (call.start_position(), call.end_position());
+            let sites = invoked.entry(name.to_owned()).or_default();
+            sites.push([start.row + 1, start.column, end.row + 1, end.column]);
+            false
+        });
+        let found = names
+            .into_iter()
+            .enumerate()
+            .filter_map(|(position, name)| {
+                let sites = invoked.get(&name)?.clone();
+                Some(Invoked {
+                    name,
+                    position,
+                    sites,
+                })
+            });
+        Some(found.collect())
     }
 
     /// `_callable_scan_inputs`: the ordered parameters, the body with them
@@ -775,16 +808,15 @@ impl<'a> Walk<'a> {
         Some((names, (body, candidates), scan))
     }
 
-    /// `_scan_invoked_parameters`: adds to `invoked` each candidate called
-    /// by bare name in `scope`. With `first_only` it stops at the first
-    /// and returns true; it returns false otherwise.
+    /// `_scan_invoked_parameters`: tells `found` of each call in `scope` of a
+    /// candidate by its bare name, until it has enough and says true; whether
+    /// it did.
     fn scan_invoked(
         &self,
         scope: Node<'a>,
         candidates: &HashSet<String>,
         scan: &ScanRules,
-        invoked: &mut HashSet<String>,
-        first_only: bool,
+        found: &mut dyn FnMut(&str, Node<'a>) -> bool,
     ) -> bool {
         if candidates.is_empty() {
             return false;
@@ -797,8 +829,7 @@ impl<'a> Walk<'a> {
                 .bare_call_name(child, scan)
                 .filter(|name| candidates.contains(name.as_ref()))
             {
-                invoked.insert(name.into_owned());
-                if first_only {
+                if found(&name, child) {
                     return true;
                 }
             }
@@ -811,7 +842,7 @@ impl<'a> Walk<'a> {
                     .filter(|name| !bound.contains(*name))
                     .cloned()
                     .collect();
-                if self.scan_invoked(child, &inner, scan, invoked, first_only) {
+                if self.scan_invoked(child, &inner, scan, found) {
                     return true;
                 }
             } else if scan.opaque.contains(child_type) {

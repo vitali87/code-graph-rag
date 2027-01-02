@@ -103,6 +103,25 @@ fn star_imports_are_followed_as_deep_as_python_s_walk_goes_and_no_deeper() {
 }
 
 #[test]
+fn late_reads_of_one_another_are_followed_as_deep_and_no_deeper() {
+    // Any star import may take `run`, so each `run = run` is read late, by way
+    // of the one before it.
+    let lead = |times| {
+        let again = "from empty import *\nrun = run\n".repeat(times);
+        let project = files(&[
+            ("a.py", &format!("from b import run\n{again}")),
+            ("b.py", "def run(): pass\n"),
+            ("empty.py", "def other(): pass\n"),
+        ]);
+        lead("late", &project, "p.a.run", Rules::Runtime)
+    };
+
+    // The first of them asks each star import in turn.
+    assert_eq!(lead(DEEPEST - 2), "p.b.run");
+    assert_eq!(lead(20_000), "p.a.run");
+}
+
+#[test]
 fn a_lookup_that_doubles_with_every_module_gives_up() {
     // Two modules a layer, each star-importing both of the next, the last
     // layer the first: no path's answer can be kept for another.

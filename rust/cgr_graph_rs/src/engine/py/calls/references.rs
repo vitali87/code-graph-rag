@@ -166,8 +166,11 @@ fn expanded<'f>(value: Syn<'f>, mut opened: Option<&mut HashSet<usize>>) -> Vec<
     found
 }
 
-/// `_parse_call_arguments`: what `call` is given, by position, then by name.
-fn given(call: Syn<'_>) -> Vec<Syn<'_>> {
+/// What a call is given, by position and by name.
+pub type Arguments<'f> = (Vec<Syn<'f>>, Vec<(String, Syn<'f>)>);
+
+/// `_parse_call_arguments`.
+pub fn arguments(call: Syn<'_>) -> Arguments<'_> {
     let arguments = call.field(py::FIELD_ARGUMENTS);
     let mut by_position = Vec::new();
     let mut by_name: Vec<(String, Syn<'_>)> = Vec::new();
@@ -185,8 +188,15 @@ fn given(call: Syn<'_>) -> Vec<Syn<'_>> {
             None => by_name.push((name.into_owned(), value)),
         }
     }
-    by_position.extend(by_name.into_iter().map(|(_, value)| value));
-    by_position
+    (by_position, by_name)
+}
+
+/// An edge to what a value names, once what writes it is known.
+pub struct Referred {
+    pub rel_type: &'static str,
+    /// Its label and its qualified name.
+    pub target: (String, String),
+    pub verdict: Verdict,
 }
 
 /// Whether a definition of `label` runs when it is called.
@@ -327,10 +337,10 @@ impl<'f> Body<'f, '_> {
     /// `_ingest_argument_function_references`: what `call` is given.
     pub fn argument_references(&self, call: Syn<'f>) -> Vec<Edge> {
         let mut edges = Vec::new();
-        for value in given(call)
-            .into_iter()
-            .flat_map(|value| expanded(value, None))
-        {
+        let (by_position, by_name) = arguments(call);
+        let by_name = by_name.into_iter().map(|(_, value)| value);
+        let values = by_position.into_iter().chain(by_name);
+        for value in values.flat_map(|value| expanded(value, None)) {
             self.reference_as_read(&mut edges, value);
         }
         edges
@@ -353,15 +363,96 @@ impl<'f> Body<'f, '_> {
         }
     }
 
-    /// `_emit_callback_edge`: the edges to what `value` names, where that is
-    /// a function or a class.
+    /// The edges to what `value` names, where that is a function or a class.
     fn hand_on(&self, edges: &mut Vec<Edge>, value: Syn<'f>, types: &Types) {
-        if !value.one_of(&NAMES) {
+        let referred = self.referred(value, types, REFERENCES);
+        if referred.is_empty() {
             return;
+        }
+        let mut writing = Writing::new(self, value);
+        for found in referred {
+            writing.sure(found.verdict);
+            writing.write(found.rel_type, found.target);
+        }
+        edges.extend(writing.edges());
+    }
+
+    /// `_emit_callback_edge`: what an edge of `rel_type` to the value leads
+    /// to. A class that is only looked at is referred to whatever the edge.
+    pub fn referred(&self, value: Syn<'f>, types: &Types, rel_type: &'static str) -> Vec<Referred> {
+        let Some(found) = self.named_value(value, types) else {
+            return Vec::new();
+        };
+        let verdict = self.resolver.verdict();
+        let classes = self.resolver.classes();
+        let label = |name: &str| classes.label(name);
+        let name = &found.qualified_name;
+        if !found.is(Label::Class) {
+            if is_run(found.label) && label(name).is_some() {
+                return self.each_definition(found.label, name, &verdict, rel_type);
+            }
+            return Vec::new();
+        }
+        if self.is_taken_as_class(value) {
+            return vec![Referred {
+                rel_type: REFERENCES,
+                target: (found.label.to_owned(), name.clone()),
+                verdict,
+            }];
+        }
+        // `_class_callback_target`.
+        let mut variants = classes.variants(name).into_iter();
+        if variants.any(|variant| label(&variant).is_some_and(is_run)) {
+            return self.each_definition(found.label, name, &verdict, rel_type);
+        }
+        let init = joined(name, INIT);
+        if label(&init).is_some() {
+            return self.each_definition(Label::Method.name(), &init, &verdict, rel_type);
+        }
+        Vec::new()
+    }
+
+    /// `_emit_callback_targets`: each definition of the name.
+    fn each_definition(
+        &self,
+        label: &str,
+        name: &str,
+        verdict: &Verdict,
+        rel_type: &'static str,
+    ) -> Vec<Referred> {
+        let classes = self.resolver.classes();
+        let variants = classes.variants(name);
+        let verdict = Writing::of_several(verdict, variants.len());
+        let targets = variants.into_iter().filter_map(|variant| {
+            Some(match classes.label(&variant) {
+                None => (label.to_owned(), variant),
+                Some(held) if is_run(held) => (held.to_owned(), variant),
+                Some(held) => {
+                    let init = joined(&variant, INIT);
+                    if held != Label::Class.name() || classes.label(&init).is_none() {
+                        return None;
+                    }
+                    (Label::Method.name().to_owned(), init)
+                }
+            })
+        });
+        let referred = targets.map(|target| Referred {
+            rel_type,
+            target,
+            verdict: verdict.clone(),
+        });
+        referred.collect()
+    }
+
+    /// `_flow_argument_target`: what the name or the attribute `value` means
+    /// as a value, where it stands.
+    pub fn named_value(&self, value: Syn<'f>, types: &Types) -> Option<Hit<'f>> {
+        if !value.one_of(&NAMES) {
+            return None;
         }
         let name = value.text();
         if name.is_empty() {
-            return;
+            return None;
         }
         let instance = self.module_instance(value, types);
         let typed = instance.map(|(receiver, class)| {
@@ -370,20 +461,17 @@ impl<'f> Body<'f, '_> {
             types
         });
         let types = typed.as_ref().unwrap_or(types);
-        let Some(found) = self.resolved(&name, types, Some(value.start())) else {
-            return;
-        };
-        let verdict = self.resolver.verdict();
+        let found = self.resolved(&name, types, Some(value.start()))?;
+        self.is_value(&name, &found).then_some(found)
+    }
+
+    /// Whether `found`, which `name` was just resolved to, is what a value of
+    /// that name holds (`_unbound_callback_value`): a property runs where it
+    /// is read, and a member that only its name was found by says nothing.
+    pub fn is_value(&self, name: &str, found: &Hit<'f>) -> bool {
         let linked = self.resolver.view().linked;
-        // A property runs where it is read, and a member that only its name
-        // was found by says nothing of a value.
-        if linked.properties.has(&found.qualified_name) || verdict.is_guess() && name.contains(DOT)
-        {
-            return;
-        }
-        let mut writing = Writing::new(self, value);
-        writing.refer(&found, &verdict, || self.is_taken_as_class(value));
-        edges.extend(writing.edges());
+        let is_guess = self.resolver.verdict().is_guess();
+        !linked.properties.has(&found.qualified_name) && !(is_guess && name.contains(DOT))
     }
 
     /// `_callback_receiver_types`: the object of the attribute `value` and its
@@ -461,58 +549,5 @@ impl<'f> Body<'f, '_> {
             return given.find(|argument| !argument.is(py::COMMENT)) == Some(node);
         }
         CLASS_TAKERS.contains(&target)
-    }
-}
-
-impl<'f> Writing<'_, 'f, '_> {
-    /// The edges to `found`, a value that the caller hands on: a class
-    /// `is_class_value` itself where only that is asked for, and what makes
-    /// its instances elsewhere.
-    fn refer(&mut self, found: &Hit<'f>, verdict: &Verdict, is_class_value: impl Fn() -> bool) {
-        let name = &found.qualified_name;
-        if !found.is(Label::Class) {
-            if is_run(found.label) && self.label(name).is_some() {
-                self.each_reference(found.label, name, verdict);
-            }
-            return;
-        }
-        if is_class_value() {
-            self.sure(verdict.clone());
-            self.write(REFERENCES, (found.label.to_owned(), name.clone()));
-            return;
-        }
-        // `_class_callback_target`.
-        let variants = self.variants(name);
-        if variants
-            .iter()
-            .any(|variant| self.label(variant).is_some_and(is_run))
-        {
-            self.each_reference(found.label, name, verdict);
-            return;
-        }
-        let init = joined(name, INIT);
-        if self.label(&init).is_some() {
-            self.each_reference(Label::Method.name(), &init, verdict);
-        }
-    }
-
-    /// `_emit_callback_targets`: each definition of the name.
-    fn each_reference(&mut self, label: &str, name: &str, verdict: &Verdict) {
-        let variants = self.variants(name);
-        self.sure(Self::of_several(verdict, variants.len()));
-        for variant in variants {
-            let target = match self.label(&variant) {
-                None => (label.to_owned(), variant),
-                Some(held) if is_run(held) => (held.to_owned(), variant),
-                Some(held) => {
-                    let init = joined(&variant, INIT);
-                    if held != Label::Class.name() || self.label(&init).is_none() {
-                        continue;
-                    }
-                    (Label::Method.name().to_owned(), init)
-                }
-            };
-            self.write(REFERENCES, target);
-        }
     }
 }

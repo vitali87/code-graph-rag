@@ -154,6 +154,16 @@ _SOURCES = {
         l = f"{__all__=}"
         m = "x__all__"
     """,
+    "dunder_all_in_escapes": r"""
+        globals()["\x5f_all__"] = a
+        b = "\137\u005F\N{LATIN SMALL LETTER A}\U0000006Cl_\N{Low Line}"
+        c = f"_\x5f\141\x6C\154__{d}"
+        e = "__al\
+        l__"
+        f = r"\x5f_all__"
+        g = "\\x5f_all__", "\x5e_all__", "__\all__", "__all__\n"
+        h = "é\x5f_all__"
+    """,
     "odd_lines": """
         a = 1; import b; c = 2 ;
         d = [1,

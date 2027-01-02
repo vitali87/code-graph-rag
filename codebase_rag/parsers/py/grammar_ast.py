@@ -108,6 +108,20 @@ def _holds_token(node: Node, token: str) -> bool:
     return any(child.type == token for child in node.children)
 
 
+def _all_in(content: Node) -> str:
+    """What a piece of a string holds, with the escapes that write a character
+    of `__all__` read."""
+    written = content.text or b""
+    held, past = "", 0
+    for escape in content.named_children:
+        start = escape.start_byte - content.start_byte
+        spelled = _text(escape)
+        held += decode_node_text(written[past:start])
+        held += cs.PY_DUNDER_ALL_ESCAPES.get(spelled.lower(), spelled)
+        past = escape.end_byte - content.start_byte
+    return held + decode_node_text(written[past:])
+
+
 def spells_dunder_all(node: Node) -> bool:
     """Whether a string, or strings written side by side, hold just `__all__`,
     whole or between two of an f-string's expressions."""
@@ -118,7 +132,7 @@ def spells_dunder_all(node: Node) -> bool:
         if kind == cs.TS_PY_STRING_START and "b" in _text(child).lower():
             return False
         if kind == cs.TS_PY_STRING_CONTENT:
-            held += _text(child)
+            held += _all_in(child)
         elif kind == cs.TS_PY_INTERPOLATION:
             if held == cs.PY_DUNDER_ALL:
                 # `{name=}` writes the name into the text before it.

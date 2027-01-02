@@ -38,7 +38,7 @@ use crate::engine::go::facts::TypeFacts;
 use crate::engine::go::props::Properties;
 use crate::engine::js_ts::facts::{DeclaredConstant, Members};
 use crate::engine::merge::Label;
-use crate::trees::interface::{callable_parameter_indices, interface_fingerprint};
+use crate::trees::interface::{interface_fingerprint, invoked_parameters, Invoked};
 use crate::trees::Preorder;
 
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
@@ -310,7 +310,7 @@ pub struct Registration {
     pub members: Members,
     /// The parameters its body calls, each with its place among them, `self`
     /// not counted.
-    pub invoked: Vec<(String, usize)>,
+    pub invoked: Vec<Invoked>,
 }
 
 /// A file's rows before its definitions are named.
@@ -346,7 +346,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
     });
     let invoked = |function: &Definition<'_>| {
         let (language, interface, scopes) = walked_by?;
-        callable_parameter_indices(function.node, source, language, interface, scopes)
+        invoked_parameters(function.node, source, language, interface, scopes)
     };
     let module = props::module(reading.path, root, source, fingerprint);
     let reader = Reader {

@@ -1501,7 +1501,7 @@ impl PyEngine {
         let held = held
             .into_iter()
             .map(|(qualified_name, natural, line, column, origin, label)| {
-                let label = label.as_deref().and_then(registry_label);
+                let label = label.as_deref().and_then(merge::Label::named);
                 (
                     Held {
                         qualified_name,
@@ -1731,17 +1731,24 @@ impl PyEngine {
 
     /// What the call pass writes of whole Python files
     /// (`engine::py::calls::file`): for each `(module, [(start byte, end byte,
-    /// what a type checker says)])` of `asked`, the callers of its file in the
-    /// pass's order, each with its label, its qualified name and its edges as
-    /// above. None for a module that cannot be read any more. The interpreter
-    /// lock is released meanwhile.
-    fn python_files<'py>(
+    /// what a type checker says)])` of `asked`, `written` is called with the
+    /// module and `[(caller's label, caller's name, type, end label, end name,
+    /// [(property, value)])]`, in the order of `asked` and of Python's writes,
+    /// while the files after it are read; what it raises ends the walk and is
+    /// raised here. A module that cannot be read any more is given None.
+    /// Returned are the rows that take every file, to the functions one hands
+    /// to another (`engine::callable_flow`), and what the next call takes for
+    /// `before`, of the files that its `asked` leaves out.
+    #[pyo3(signature = (linked, foreign_bases, asked, written, before=None))]
+    fn python_file_edges<'py>(
         &self,
         py: Python<'py>,
         linked: &PyPythonLinked,
         foreign_bases: python_engine::calls::ForeignBases,
         asked: Vec<(String, Vec<(usize, usize, String)>)>,
-    ) -> PyResult<Vec<Option<Vec<PythonWrittenTuple<'py>>>>> {
+        written: Py<PyAny>,
+        before: Option<&PyPythonFlows>,
+    ) -> PyResult<PythonRunEdges<'py>> {
         let interpreter = Running::new(linked.decode.clone_ref(py));
         let asked: Vec<(String, python_engine::calls::FileAnswers)> = asked
             .into_iter()
@@ -1751,23 +1758,30 @@ impl PyEngine {
                 (module_qn, told.collect())
             })
             .collect();
+        let nothing = python_engine::calls::Flows::default();
+        let before = before.map_or(&nothing, |held| &held.flows);
         let found = py.detach(|| {
             let linked = &linked.linked;
             let library = Library::read(&linked.library);
             let view = python_engine::types::view::View::new(linked, &library, &interpreter);
-            self.engine.python_files(&view, &foreign_bases, &asked)
+            self.engine.python_file_edges(
+                &view,
+                &foreign_bases,
+                &asked,
+                before,
+                |module_qn, callers| {
+                    Python::attach(|py| {
+                        let rows = callers.map(|callers| python_rows(py, &callers));
+                        written.call1(py, (module_qn, rows.transpose()?))?;
+                        Ok::<(), PyErr>(())
+                    })
+                },
+            )
         });
         interpreter.raised()?;
-        let written = |written: python_engine::calls::Written| {
-            let edges = written.edges.into_iter().map(|edge| python_edge(py, edge));
-            let edges = edges.collect::<PyResult<Vec<_>>>()?;
-            Ok((written.label, written.qualified_name, edges))
-        };
-        let files = found.into_iter().map(|callers| {
-            let callers = callers.map(|callers| callers.into_iter().map(written).collect());
-            callers.transpose()
-        });
-        files.collect()
+        let (followed, flows) = found?;
+        give_back_freed();
+        Ok((call_rows(py, &followed)?, PyPythonFlows { flows }))
     }
 
     /// What each JS/TS file of `modules` writes of its calls and of what it
@@ -3354,12 +3368,18 @@ fn call_rows<'py>(py: Python<'py>, rows: &[calls::Row]) -> PyResult<Vec<CallRow<
     rows.iter().map(|row| call_row(py, row)).collect()
 }
 
-fn call_row<'py>(py: Python<'py>, row: &calls::Row) -> PyResult<CallRow<'py>> {
-    let properties = row
-        .properties
-        .iter()
+fn property_list<'py>(
+    py: Python<'py>,
+    properties: &[(&'static str, calls::Property)],
+) -> PyResult<PropertyList<'py>> {
+    let properties = properties.iter();
+    properties
         .map(|(key, value)| Ok((Fixed(key), call_property(py, value)?)))
-        .collect::<PyResult<Vec<_>>>()?;
+        .collect()
+}
+
+fn call_row<'py>(py: Python<'py>, row: &calls::Row) -> PyResult<CallRow<'py>> {
+    let properties = property_list(py, &row.properties)?;
     Ok((
         Fixed(row.start.0),
         row.start.1.clone(),
@@ -3761,8 +3781,33 @@ fn python_reach((name, reached): (String, python_engine::calls::Reached)) -> Pyt
 /// leads to, and its properties.
 type PythonEdgeTuple<'py> = (&'static str, String, String, Bound<'py, PyDict>);
 
-/// What a caller writes (`calls::Written`).
-type PythonWrittenTuple<'py> = (String, String, Vec<PythonEdgeTuple<'py>>);
+/// A relationship as `CallRow` has it, the label of its end another
+/// language's as well.
+type PythonRow<'py> = (Fixed, String, Fixed, String, String, PropertyList<'py>);
+/// The rows that take what every file writes, and what the next run's take.
+type PythonRunEdges<'py> = (Vec<CallRow<'py>>, PyPythonFlows);
+
+/// What the callers of a file write, in order.
+fn python_rows<'py>(
+    py: Python<'py>,
+    callers: &[python_engine::calls::Written],
+) -> PyResult<Vec<PythonRow<'py>>> {
+    let edges = callers.iter().flat_map(|caller| {
+        let edges = caller.edges.iter();
+        edges.map(move |edge| (caller, edge))
+    });
+    let rows = edges.map(|(caller, edge)| {
+        Ok((
+            Fixed(caller.label),
+            caller.qualified_name.clone(),
+            Fixed(edge.rel_type),
+            edge.label.clone(),
+            edge.target.clone(),
+            property_list(py, &edge.properties)?,
+        ))
+    });
+    rows.collect()
+}
 
 fn python_edge(py: Python<'_>, edge: python_engine::calls::Edge) -> PyResult<PythonEdgeTuple<'_>> {
     let properties = edge_properties(py, &edge.properties)?;
@@ -3815,6 +3860,11 @@ fn python_file(
     let rows = file.rows.iter().map(|row| node_row(py, row));
     let relationships = relationships.iter().map(|row| relationship_tuple(py, row));
     let members = file.members.iter().map(|member| node_row(py, &member.row));
+    let invoked = file.invoked.into_iter().map(|(place, invoked)| {
+        let invoked = invoked.into_iter();
+        let indices = invoked.map(|found| (found.name, found.position));
+        (place, indices.collect())
+    });
     let pending = (
         pending_facts(py, &file.pending.type_facts)?,
         pending_types(&file.pending.parameter_types),
@@ -3833,7 +3883,7 @@ fn python_file(
         relationships.collect::<PyResult<_>>()?,
         members.collect::<PyResult<_>>()?,
         pending,
-        (file.folded, file.invoked),
+        (file.folded, invoked.collect()),
     ))
 }
 
@@ -3996,20 +4046,6 @@ fn compiler_links(
     (answered, named)
 }
 
-/// The fold registry's label Python spells `name`, if it is one.
-fn registry_label(name: &str) -> Option<merge::Label> {
-    [
-        merge::Label::Function,
-        merge::Label::Method,
-        merge::Label::Class,
-        merge::Label::Interface,
-        merge::Label::Type,
-        merge::Label::Enum,
-    ]
-    .into_iter()
-    .find(|label| label.name() == name)
-}
-
 /// One file the fold folded, as it crosses to Python (see `js_ts_index`).
 type JsTsFoldedTuple<'py> = (
     String,
@@ -4136,6 +4172,12 @@ fn give_back_freed() {
     unsafe {
         libc::malloc_trim(0);
     }
+}
+
+/// The same of a project's Python files (`Engine.python_file_edges`).
+#[pyclass(frozen, name = "PythonFlows", module = "cgr_graph_rs")]
+pub struct PyPythonFlows {
+    flows: python_engine::calls::Flows,
 }
 
 /// What the walks of a project's JS/TS files read of the functions one hands
@@ -4406,7 +4448,7 @@ type RawCompilerCalls = (
 
 fn compiler_facts((expression_types, calls, members): RawCompilerCalls) -> js_ts_view::Facts {
     // The registry's kinds hold every definition a call can name.
-    let named = |(label, name): (String, String)| Some((registry_label(&label)?, name));
+    let named = |(label, name): (String, String)| Some((merge::Label::named(&label)?, name));
     js_ts_view::Facts {
         expression_types,
         calls: calls
@@ -5043,6 +5085,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyJsTsRead>()?;
     m.add_class::<PyPythonRead>()?;
     m.add_class::<PyJsTsFlows>()?;
+    m.add_class::<PyPythonFlows>()?;
     m.add_class::<PyJsTsRows>()?;
     m.add_class::<PyGoRead>()?;
     m.add_class::<PyGoRows>()?;

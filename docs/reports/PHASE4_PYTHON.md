@@ -1877,7 +1877,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
 
    - A whole file at once (#4470): the edges that the call pass writes for
      a file, without being told its callers (`engine::py::calls::file`, asked
-     through `Engine.python_files`). In the pass's order:
+     through `Engine.python_file_edges`). In the pass's order:
      - its functions, by the name the definition pass gave each where it
        stands; a call belongs to the function whose body it is in, so one in a
        default or a decorator to the function around, and one in the
@@ -1902,7 +1902,6 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      leaves out of its class's body wrote nothing; and one broken byte in an
      attribute lost all of the file's calls.
 
-     What a callback writes where it is called comes next, with the switch.
      *Tests:* `test_python_engine_files.py` holds every edge of every file,
      with its caller and its properties, to what the call pass writes, on
      corners of each rule and on the same kinds of sources as the parts
@@ -1910,6 +1909,35 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      bytes. By hand, they are the same on django (138,233 edges), Superset
      (7,041), attrs, itsdangerous, generated files, and damaged
      copies of attrs and of generated files.
+
+   - What follows from the functions that one file hands to another (#4471),
+     which takes every file's calls (`finalize_callable_param_flow`): a
+     function that calls its parameter calls what any call gives it, also
+     through functions that only hand it on; a call of what another function
+     returned calls that; and a class that keeps what its constructor is given
+     calls it where its attribute is called. Each caller notes what it hands
+     on as its edges are written (`engine::py::calls::callbacks`), the fold
+     keeps what each constructor does with its parameters
+     (`engine::py::constructors`), and the following itself is the one that Go
+     and JS/TS have (`engine::callable_flow`), which now also takes an
+     argument given by name, a call of a call's result, and a function that
+     returns what another call does. `Engine.python_file_edges` hands each
+     file's rows over while the next ones are read, as JS/TS's does, and keeps
+     what the files handed on for the next run, which reads only some of them.
+
+     The port found a fault of Python's pass that both engines no longer have:
+     the constructor of a class named like the imported class it extends
+     counted as the base's, which then kept nothing of what it is given.
+
+     As in JS/TS's port, each language follows its own functions: one that
+     Python hands to another language's function is not followed there.
+     *Tests:* `test_python_engine_callbacks.py` spells out the edges of a
+     corner for each rule, holds generated files, whole and damaged, to
+     Python's, and asks for some files with what the run before kept of the
+     others. `test_python_engine_files.py` compares these edges on every
+     Python source the tests write, with each file's own. By hand, they are
+     the same, with each file's, on django (139,664 edges), Superset (7,096)
+     and 124 generated repositories, half of them damaged.
 
    *Tests of the whole step:* itsdangerous's,
    attrs's and cJSON's graphs and answers on the preview equal the

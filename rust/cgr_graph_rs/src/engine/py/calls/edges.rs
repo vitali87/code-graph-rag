@@ -9,7 +9,7 @@
 use super::body::Body;
 use super::classes::Hit;
 use super::dispatch::INIT;
-use super::reached::{Callee, Told};
+use super::reached::{Callee, Reached, Told};
 use super::rebinding::{receiver_annotation, receiver_rebinding};
 use super::text::{head_and_rest, joined, DOT};
 use super::Verdict;
@@ -22,6 +22,7 @@ use crate::engine::merge::registry::last_part;
 use crate::engine::merge::Label;
 use crate::engine::py::syntax as py;
 use crate::engine::py::types::syntax_node::Syn;
+use crate::engine::py::types::view::View;
 
 /// What the language's own functions are named under (`cs.BUILTIN_PREFIX`).
 const BUILTINS: &str = "builtin.";
@@ -57,7 +58,7 @@ type Target = (String, String);
 
 /// `call_site_properties`: where what writes an edge stands, a call from the
 /// name of the member it calls when it calls one, and what it passes.
-fn site_properties(site: Syn<'_>) -> Properties {
+pub fn site_properties(site: Syn<'_>) -> Properties {
     let function = site.field(py::FIELD_FUNCTION);
     let member = function.and_then(|function| function.field(py::FIELD_ATTRIBUTE));
     let start = member.unwrap_or(site).node.start_position();
@@ -126,18 +127,55 @@ fn certainty(verdict: &Verdict, target: &str) -> Properties {
     properties
 }
 
+/// `_emit_rel`: the edge of `rel_type` from what stands at `site` to
+/// `target`, which is as sure as `verdict`.
+pub fn edge(
+    view: &View<'_>,
+    rel_type: &'static str,
+    (mut label, target): Target,
+    site: Properties,
+    verdict: &Verdict,
+) -> Edge {
+    if target.contains(VARIANT) && TWINS.iter().any(|twin| twin.name() == label) {
+        // `_variant_spec`: the other definition may be of another kind.
+        if let Some(twin) = TWINS.iter().find(|twin| view.is(&target, **twin)) {
+            label = twin.name().to_owned();
+        }
+    }
+    let is_made = rel_type == CALLS && label == Label::Class.name();
+    let mut properties = site;
+    properties.extend(certainty(verdict, &target));
+    Edge {
+        rel_type: if is_made { INSTANTIATES } else { rel_type },
+        label,
+        target,
+        properties,
+    }
+}
+
 impl<'f> Body<'f, '_> {
     /// `_ingest_named_call`: what the call `node` writes, its arguments'
     /// references among it. `told`: what a type checker says of it.
     pub fn call(&self, node: Syn<'f>, told: Option<&Told>) -> Vec<Edge> {
         let arguments = self.argument_references(node);
-        let reached = self.name_of(node).map(|name| {
-            let reached = self.reached(node, &name, told);
-            (name, reached.callees)
-        });
-        let Some((name, callees)) = reached.filter(|(_, callees)| !callees.is_empty()) else {
+        let Some(name) = self.name_of(node) else {
+            self.note_call_of_result(node);
             return arguments;
         };
+        let Reached {
+            callees,
+            missed,
+            factory,
+        } = self.reached(node, &name, told);
+        if let Some(missed) = missed {
+            self.note_attribute_call(node, &name, missed);
+        }
+        if let Some(factory) = factory {
+            self.note_factory_call(node, factory, 1);
+        }
+        if callees.is_empty() {
+            return arguments;
+        }
         // Python writes the arguments' edges again for each callee.
         let mut writing = Writing::new(self, node);
         for callee in &callees {
@@ -145,6 +183,44 @@ impl<'f> Body<'f, '_> {
             writing.call(node, &name, callee);
         }
         writing.edges()
+    }
+
+    /// `_python_self_dispatch_class`: the class whose instance or self the
+    /// call is made on.
+    pub fn dispatching_class(&self, node: Syn<'f>, name: &str) -> Option<&str> {
+        let class = self.class?;
+        let (receiver, member) = head_and_rest(name);
+        if member.is_none() || !INSTANCES.contains(&receiver) {
+            return None;
+        }
+        let held = self.types.get(receiver).map(String::as_str);
+        let annotation = receiver_annotation(node, receiver);
+        if annotation.is_some_and(|written| self.is_of_another(class, &written, held)) {
+            return None;
+        }
+        let is_rebound = held.is_some() && receiver_rebinding(node, receiver).always;
+        (!is_rebound).then_some(class)
+    }
+
+    /// `_receiver_annotated_elsewhere`: whether `annotation` names a class
+    /// that `class_qn` neither is nor extends.
+    fn is_of_another(&self, class_qn: &str, annotation: &str, held: Option<&str>) -> bool {
+        if annotation == SELF_TYPE {
+            return false;
+        }
+        let order = self.resolver.classes().order(class_qn);
+        if !annotation.contains(DOT) {
+            return !order.iter().any(|class| last_part(class) == annotation);
+        }
+        let spelled = [Some(annotation), held].into_iter().flatten();
+        let spelled: Vec<&str> = spelled.filter(|name| !name.is_empty()).collect();
+        let is_named = |class: &String| {
+            spelled.iter().any(|name| {
+                let before = class.strip_suffix(name);
+                before.is_some_and(|before| before.is_empty() || before.ends_with(DOT))
+            })
+        };
+        !order.iter().any(is_named)
     }
 }
 
@@ -188,33 +264,14 @@ impl<'b, 'f, 'r> Writing<'b, 'f, 'r> {
         self.body.resolver.view().is(qualified_name, label)
     }
 
-    /// `_emit_rel`.
-    pub fn write(&mut self, rel_type: &'static str, (mut label, target): Target) {
-        if target.contains(VARIANT) && TWINS.iter().any(|twin| twin.name() == label) {
-            // `_variant_spec`: the other definition may be of another kind.
-            if let Some(twin) = TWINS.iter().find(|twin| self.is(&target, **twin)) {
-                label = twin.name().to_owned();
-            }
-        }
-        let is_made = rel_type == CALLS && label == Label::Class.name();
-        let mut properties = self.site.clone();
-        properties.extend(certainty(&self.verdict, &target));
-        self.edges.push(Edge {
-            rel_type: if is_made { INSTANTIATES } else { rel_type },
-            label,
-            target,
-            properties,
-        });
+    pub fn write(&mut self, rel_type: &'static str, target: Target) {
+        let (view, site) = (self.body.resolver.view(), self.site.clone());
+        let edge = edge(view, rel_type, target, site, &self.verdict);
+        self.edges.push(edge);
     }
 
-    /// `function_registry.variants`: the definitions of a name, or the name
-    /// itself where the project's Python has none.
     pub fn variants(&self, qualified_name: &str) -> Vec<String> {
-        let found = self.body.resolver.view().variants(qualified_name);
-        if found.is_empty() {
-            return vec![qualified_name.to_owned()];
-        }
-        found.into_iter().map(str::to_owned).collect()
+        self.body.resolver.classes().variants(qualified_name)
     }
 
     /// A verdict for so many targets: one of several is an overload.
@@ -233,11 +290,13 @@ impl<'b, 'f, 'r> Writing<'b, 'f, 'r> {
         if qualified_name.starts_with(BUILTINS) {
             return;
         }
+        self.body.note_arguments(node, &qualified_name);
         let verdict = &callee.verdict;
         if !verdict.is_guess() && self.conformers(&qualified_name, verdict) {
             return;
         }
         self.of_those_below(node, name);
+        self.body.note_passed(node, &label, &qualified_name);
         if label != Label::Class.name() {
             self.definitions(name, (label, qualified_name), verdict);
         } else if let Some(made_by) = self.instance(node, name, &qualified_name, verdict) {
@@ -276,49 +335,10 @@ impl<'b, 'f, 'r> Writing<'b, 'f, 'r> {
         true
     }
 
-    /// `_python_self_dispatch_class`: the class whose instance or self the
-    /// call is made on.
-    fn receiver_class(&self, node: Syn<'f>, name: &str) -> Option<&'b str> {
-        let body = self.body;
-        let class = body.class?;
-        let (receiver, member) = head_and_rest(name);
-        if member.is_none() || !INSTANCES.contains(&receiver) {
-            return None;
-        }
-        let held = body.types.get(receiver).map(String::as_str);
-        let annotation = receiver_annotation(node, receiver);
-        if annotation.is_some_and(|written| self.is_of_another(class, &written, held)) {
-            return None;
-        }
-        let is_rebound = held.is_some() && receiver_rebinding(node, receiver).always;
-        (!is_rebound).then_some(class)
-    }
-
-    /// `_receiver_annotated_elsewhere`: whether `annotation` names a class
-    /// that `class_qn` neither is nor extends.
-    fn is_of_another(&self, class_qn: &str, annotation: &str, held: Option<&str>) -> bool {
-        if annotation == SELF_TYPE {
-            return false;
-        }
-        let order = self.body.resolver.classes().order(class_qn);
-        if !annotation.contains(DOT) {
-            return !order.iter().any(|class| last_part(class) == annotation);
-        }
-        let spelled = [Some(annotation), held].into_iter().flatten();
-        let spelled: Vec<&str> = spelled.filter(|name| !name.is_empty()).collect();
-        let is_named = |class: &String| {
-            spelled.iter().any(|name| {
-                let before = class.strip_suffix(name);
-                before.is_some_and(|before| before.is_empty() || before.ends_with(DOT))
-            })
-        };
-        !order.iter().any(is_named)
-    }
-
     /// `_emit_python_self_dispatch`: each method that `self.run()` can run,
     /// whatever class below the instance is of.
     fn of_those_below(&mut self, node: Syn<'f>, name: &str) {
-        let Some(class) = self.receiver_class(node, name) else {
+        let Some(class) = self.body.dispatching_class(node, name) else {
             return;
         };
         let (_, method) = head_and_rest(name);

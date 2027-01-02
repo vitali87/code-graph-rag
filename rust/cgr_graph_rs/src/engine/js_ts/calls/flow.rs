@@ -10,7 +10,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use tree_sitter::Node;
 
@@ -25,7 +24,8 @@ use super::types::member_of;
 use super::view::View;
 use super::writes::{declared_by, own_writes};
 use crate::engine::callable_flow::{
-    Definitions, FactoryCall, FileFlow, FlowArg, FlowSource, Invocation, Passed, SiteProperties,
+    self, Definitions, FactoryCall, FileFlow, FlowArg, FlowSource, Invocation, Passed, Place,
+    SiteProperties,
 };
 use crate::engine::go::calls::walk::{CALLS, INSTANTIATES, KEY_VIA_PARAM, MODULE};
 use crate::engine::go::calls::{Property, Row};
@@ -38,46 +38,8 @@ use crate::engine::merge::Label;
 /// One file's records.
 pub type JsTsFlow = FileFlow<Verdict>;
 
-/// The records of a project's files by their paths, in the order the files
-/// were first walked (`_callable_flow`). A sync walks the files it re-parses
-/// alone, while a function one of them calls may come from a file it does
-/// not: an updater that lives on keeps what that file's last walk read.
-#[derive(Debug, Clone, Default)]
-pub struct Flows {
-    by_path: Vec<(String, Arc<JsTsFlow>)>,
-}
-
-impl Flows {
-    /// These records with those of the files just walked in place of their
-    /// old ones, less those of files that are gone.
-    pub fn with(
-        &self,
-        walked: impl IntoIterator<Item = (String, Arc<JsTsFlow>)>,
-        is_held: impl Fn(&str) -> bool,
-    ) -> Flows {
-        let mut by_path: Vec<_> = self.by_path.clone();
-        by_path.retain(|(path, _)| is_held(path));
-        let mut places: HashMap<String, usize> = by_path
-            .iter()
-            .enumerate()
-            .map(|(place, (path, _))| (path.clone(), place))
-            .collect();
-        for (path, flow) in walked {
-            match places.get(&path) {
-                Some(&place) => by_path[place].1 = flow,
-                None => {
-                    places.insert(path.clone(), by_path.len());
-                    by_path.push((path, flow));
-                }
-            }
-        }
-        Flows { by_path }
-    }
-
-    pub fn files(&self) -> Vec<&JsTsFlow> {
-        self.by_path.iter().map(|(_, flow)| flow.as_ref()).collect()
-    }
-}
+/// The records of a project's files.
+pub type Flows = callable_flow::Flows<JsTsFlow>;
 
 /// What a function that is handed on is registered as
 /// (`_CALLABLE_NODE_LABELS`): a class is run by constructing it.
@@ -430,7 +392,7 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
                 if let Some(handed) = handed {
                     let arg = FlowArg {
                         callee_qn: callee.to_owned(),
-                        position,
+                        place: Place::Position(position),
                         source: handed,
                     };
                     file.record(|found| found.args.push(arg));
@@ -484,6 +446,7 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
                     let passed = Passed {
                         source: (label, callee.to_owned()),
                         param_name: parameter.clone(),
+                        rel_type: CALLS,
                         target,
                         verdict,
                     };
@@ -535,6 +498,8 @@ impl<'r, 'c, 'q, 't> Writing<'r, 'c, 'q, 't> {
             ),
             factory_qn: factory,
             positional,
+            named: Vec::new(),
+            depth: 1,
         };
         file.record(|found| found.factory_calls.push(call));
     }
@@ -602,10 +567,9 @@ pub struct Walked<'v, 'a> {
 
 impl<'v, 'a> Walked<'v, 'a> {
     pub fn new(view: &'v View<'a>, flows: &'v Flows) -> Walked<'v, 'a> {
-        let paths = flows.by_path.iter().map(|(path, _)| path.as_str());
         Walked {
             view,
-            paths: paths.collect(),
+            paths: flows.paths().collect(),
         }
     }
 }
@@ -639,6 +603,7 @@ impl Definitions for Walked<'_, '_> {
     fn row(
         &self,
         (start_label, start): (&'static str, &str),
+        rel_type: &'static str,
         (label, end): (Label, &str),
         site: SiteProperties,
         verdict: Option<&Verdict>,
@@ -651,7 +616,7 @@ impl Definitions for Walked<'_, '_> {
             rel_type: if label == Label::Class {
                 INSTANTIATES
             } else {
-                CALLS
+                rel_type
             },
             end: (label.name(), end.to_owned()),
             properties,

@@ -143,3 +143,20 @@ fn a_statement_that_does_not_parse_leaves_the_others() {
     );
     assert!(read.enclosing("m", "m.f").is_some());
 }
+
+#[test]
+fn a_string_may_write_dunder_all_with_escapes() {
+    for (source, expected) in [
+        (r#"globals()["__all__"] = []"#, true),
+        (r#"globals()["\x5f_all__"] = []"#, true),
+        (r#"globals()["_\u005F\141\x6Cl\137_"] = []"#, true),
+        (r#"globals()["_\N{Low Line}al" "l__"] = []"#, true),
+        ("globals()[\"__al\\\nl__\"] = []", true),
+        (r#"globals()[r"\x5f_all__"] = []"#, false),
+        (r#"globals()["\x5e_all__"] = []"#, false),
+        (r#"globals()["\\x5f_all__"] = []"#, false),
+        (r#"globals()["__all__\n"] = []"#, false),
+    ] {
+        assert_eq!(read(source).may_define_all, expected, "{source}");
+    }
+}
