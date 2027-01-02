@@ -34,7 +34,7 @@ from codebase_rag.tests.python_engine_corpus import (
     notebook,
     python_project,
 )
-from codebase_rag.types_defs import HeldName, NodeType, PythonIndexParts
+from codebase_rag.types_defs import NodeType, PythonIndexParts
 from codebase_rag.utils.path_utils import cached_relative_path
 from evals.cgr_graph import _StatefulIngestor
 
@@ -297,7 +297,7 @@ def _claims(*paths: str) -> list[engine_frame.ModuleClaim]:
 def _folded(
     repo: Path,
     claims: list[engine_frame.ModuleClaim],
-    held: Sequence[HeldName] = (),
+    held: Sequence[engine_frame.RawPythonHeldName] = (),
 ) -> PythonIndexParts:
     project = python_project(repo, _PROJECT)
     return python_engine.python_index(repo, project, claims, None, None, held)
@@ -363,7 +363,7 @@ class TestHeldNames:
         self, tmp_path: Path
     ) -> None:
         (tmp_path / "a.py").write_text("class C:\n    def m(self): pass\n")
-        taken = HeldName(f"{_PROJECT}.a.C", f"{_PROJECT}.a.C", 0, 0, None)
+        taken = (f"{_PROJECT}.a.C", f"{_PROJECT}.a.C", 0, 0, None, True)
 
         index = _folded(tmp_path, _claims("a.py"), [taken])
 

@@ -148,10 +148,13 @@ struct Bindings {
     /// What its names hold once it has run, or its import map in its own
     /// order where that is not known.
     runtime: Result<Runtime, Scan<String>>,
+    /// Whether its star imports count: a notebook's or a script's do not
+    /// (`_is_python_module`).
+    is_module: bool,
 }
 
 impl Bindings {
-    fn new(file: &PythonFile) -> Bindings {
+    fn new(file: &PythonFile, is_module: bool) -> Bindings {
         let ImportTables { mapping, order, .. } = &file.bindings;
         let in_order = match order {
             None => mapping.clone(),
@@ -175,13 +178,12 @@ impl Bindings {
                 .map(|exported| exported.iter().cloned().collect()),
             imports: Scan::new(in_order),
             runtime: runtime.ok_or_else(|| Scan::new(mapping.clone())),
+            is_module,
         }
     }
 
-    /// `_star_binds`: whether a star import of the module binds `name`: None
-    /// where the module lists nothing, which binds a public name if the
-    /// module has it.
-    fn lends(&self, name: &str) -> Option<bool> {
+    /// Whether the module's `__all__` lists `name`; None without one.
+    fn lists(&self, name: &str) -> Option<bool> {
         self.exported
             .as_ref()
             .map(|exported| exported.contains(name))
@@ -196,14 +198,78 @@ pub struct Tables {
 
 impl Tables {
     /// The tables of `files`, whose imports are pointed at Python's own
-    /// modules already (`fold`).
-    pub fn new(files: &[PythonFile]) -> Tables {
+    /// modules already (`fold`); `is_module` says by a file's path whether its
+    /// suffix is a Python module's.
+    pub fn new(files: &[PythonFile], is_module: impl Fn(&str) -> bool) -> Tables {
+        let bindings = |file: &PythonFile| {
+            let bindings = Bindings::new(file, is_module(&file.path));
+            (file.module_qn.clone(), bindings)
+        };
         Tables {
-            modules: files
-                .iter()
-                .map(|file| (file.module_qn.clone(), Bindings::new(file)))
-                .collect(),
+            modules: files.iter().map(bindings).collect(),
         }
+    }
+
+    /// What `module_qn` imports: each name and its target.
+    pub fn imports(&self, module_qn: &str) -> &[(String, String)] {
+        let bindings = self.modules.get(module_qn);
+        bindings.map_or(&[], |bindings| &bindings.imports.bound)
+    }
+
+    /// What `module_qn` imports as `name`.
+    pub fn target(&self, module_qn: &str, name: &str) -> Option<&str> {
+        let imports = &self.modules.get(module_qn)?.imports;
+        let at = *imports.places.get(name)?;
+        Some(&imports.bound[at].1)
+    }
+
+    /// `python_star_sources`: the modules `module_qn` star-imports, the last
+    /// bound first, and after them those it imports on no way through it.
+    pub fn stars(&self, module_qn: &str) -> Vec<&str> {
+        let Some(bindings) = self.modules.get(module_qn).filter(|held| held.is_module) else {
+            return Vec::new();
+        };
+        let imports = &bindings.imports;
+        let latest = imports.stars.iter().rev();
+        let mut stars: Vec<&(String, String)> = latest.map(|at| &imports.bound[*at]).collect();
+        if let Ok(runtime) = &bindings.runtime {
+            stars.sort_by_key(|(key, _)| !runtime.paths.iter().any(|path| path.has(key)));
+        }
+        stars
+            .into_iter()
+            .map(|(_, source)| source.as_str())
+            .collect()
+    }
+
+    /// `_rebound_by_module`: whether `module_qn` binds `name` itself on each
+    /// way through it, below every star import.
+    pub fn rebinds(&self, module_qn: &str, name: &str) -> bool {
+        let runtime = self
+            .modules
+            .get(module_qn)
+            .and_then(|held| held.runtime.as_ref().ok());
+        let below = |path: &Scan<Value>| {
+            let own = path.places.get(name);
+            own.is_some_and(|own| path.stars.last().is_none_or(|star| own > star))
+        };
+        runtime.is_some_and(|ran| !ran.paths.is_empty() && ran.paths.iter().all(below))
+    }
+
+    /// `_star_binds`: whether a star import of `source` binds `name`: None
+    /// where the source lists nothing, which binds a public name if it has
+    /// it.
+    pub fn lends(&self, source: &str, name: &str) -> Option<bool> {
+        let bindings = self.modules.get(source);
+        let listed = bindings.and_then(|bindings| bindings.lists(name));
+        listed.or_else(|| name.starts_with(PRIVATE).then_some(false))
+    }
+
+    /// `may_bind_name`: whether any way through `module_qn` binds `name` or
+    /// may; not for a module nothing says that of.
+    pub fn may_bind(&self, module_qn: &str, name: &str) -> bool {
+        let bindings = self.modules.get(module_qn);
+        let runtime = bindings.and_then(|bindings| bindings.runtime.as_ref().ok());
+        runtime.is_some_and(|runtime| runtime.may_bind(name))
     }
 
     /// `follow_reexports`: where `qualified_name` leads by `rules` among the
@@ -378,9 +444,8 @@ impl<'t> Walk<'t> {
 
     /// Where a star import of `source` leads `name`.
     fn star(&mut self, source: &str, name: &str) -> (Star, bool) {
-        let bindings = self.tables.modules.get(source);
-        let lent = bindings.and_then(|source| source.lends(name));
-        if !lent.unwrap_or_else(|| !name.starts_with(PRIVATE)) {
+        let lent = self.tables.lends(source, name);
+        if lent == Some(false) {
             return (Star::Kept, false);
         }
         let asked = format!("{source}{DOT}{name}");

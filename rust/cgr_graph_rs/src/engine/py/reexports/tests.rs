@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use super::super::fold::tests::{folded, python};
-use super::{Rules, Tables, DEEPEST};
+use super::{Rules, DEEPEST};
 
 const BOTH: [Rules; 2] = [Rules::Imports, Rules::Runtime];
 /// What a lookup that gives up may take on a debug build, far past what it
@@ -21,7 +21,7 @@ fn lead(test: &str, files: &[(String, String)], name: &str, rules: Rules) -> Str
         .map(|(path, text)| python(path, text))
         .collect();
     let fold = folded(test, &files, Vec::new());
-    Tables::new(&fold.files).follow(name, &fold.index.registry, rules)
+    fold.tables.follow(name, &fold.index.registry, rules)
 }
 
 fn files(texts: &[(&str, &str)]) -> Vec<(String, String)> {

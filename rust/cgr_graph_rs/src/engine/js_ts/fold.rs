@@ -36,7 +36,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use super::bases::{Deferred, Others, Search, Stage};
+use super::bases::{Deferred, Stage, BASE_LABELS};
 use super::extract::{self, Extracted, Kind, Names, Registration};
 use super::extras::Site;
 use super::imports::{self, Imports, Request, Step, Target};
@@ -46,6 +46,7 @@ use super::prototypes::UTIL_MODULES;
 use super::reexports::{Members, Tables};
 use super::tables::{self, ExportStatement, Exports, Published, Symbols};
 use super::{commonjs, read_source, Grammar, Parsers, Sources, WalkRules};
+use crate::engine::base_search::{Others, Search};
 use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::{Held, Label, NamingInputs, ProjectIndex, Registry};
@@ -487,6 +488,7 @@ fn bases(
         registry,
         others,
         walk_index: at.walk_index,
+        kinds: &BASE_LABELS,
     };
     let named = |parents: &[ParentRef]| {
         parents
@@ -550,6 +552,7 @@ fn deferred_bases(
                 registry: &index.registry,
                 others: inputs.others,
                 walk_index: usize::MAX,
+                kinds: &BASE_LABELS,
             },
             tables: &tables,
             whole: &whole,

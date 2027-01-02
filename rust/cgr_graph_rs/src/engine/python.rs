@@ -40,6 +40,7 @@ use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 
+use super::base_search;
 use super::discover;
 use super::go::builds::Expr;
 use super::go::facts::{self as go_facts, Groups, Pending, PendingFacts, PendingType, Span};
@@ -987,13 +988,16 @@ impl PyEngine {
     /// `python_read` reads one, under the module name `naming`, `dot_suffix`,
     /// `exclude` and `unignore` give it, and its definitions registered in the
     /// walk's order around the names `held`, `(qualified name, natural name,
-    /// line, column, origin)`, which are not Python's.
+    /// line, column, origin, whether it is a type)`, which are not Python's.
     /// `rules`, `decode` and `layout` are as there. Returns each module and
     /// its file; each Python file read, in the walk's order, as `python_read`
     /// returns one but with its imports pointed at the modules Python loads;
     /// each definition, `(qualified name, natural name, label, name, line,
-    /// column)`, in the order registered; the files it could not read; and a
-    /// `PythonLinked`, which says where a name leads. Raises `ValueError` where Python raises on a pattern. The
+    /// column)`, in the order registered; each class's bases in that order,
+    /// `(class, place among its bases, name as pass 2 gives it, (name as
+    /// stage 6 gives it, whether it is outside the project) or None, site)`;
+    /// the files it could not read; and a `PythonLinked`, which says where a
+    /// name leads. Raises `ValueError` where Python raises on a pattern. The
     /// interpreter lock is released meanwhile.
     #[allow(clippy::too_many_arguments)]
     fn python_index<'py>(
@@ -1006,7 +1010,7 @@ impl PyEngine {
         dot_suffix: bool,
         exclude: Option<&Bound<'py, PyAny>>,
         unignore: Option<&Bound<'py, PyAny>>,
-        held: Vec<(String, String, usize, usize, Option<String>)>,
+        held: Vec<(String, String, usize, usize, Option<String>, bool)>,
         rules: &Bound<'py, PyDict>,
         decode: Py<PyAny>,
         layout: PythonLayoutTuple,
@@ -1033,12 +1037,15 @@ impl PyEngine {
         };
         let held = held
             .into_iter()
-            .map(|(qualified_name, natural, line, column, origin)| Held {
-                qualified_name,
-                natural,
-                line,
-                column,
-                origin,
+            .map(|(qualified_name, natural, line, column, origin, is_type)| {
+                let held = Held {
+                    qualified_name,
+                    natural,
+                    line,
+                    column,
+                    origin,
+                };
+                (held, is_type)
             })
             .collect();
         let interpreter = Running::new(decode);
@@ -1055,9 +1062,10 @@ impl PyEngine {
         let python_engine::fold::PythonIndex {
             index,
             files,
+            tables,
+            bases,
             unreadable,
         } = folded.map_err(value_error)?;
-        let tables = py.detach(|| python_engine::reexports::Tables::new(&files));
         let modules = index.modules.into_iter();
         let definitions: Vec<_> = index.registry.registered().to_vec();
         let linked = PyPythonLinked {
@@ -1085,6 +1093,7 @@ impl PyEngine {
                     )
                 })
                 .collect(),
+            bases.into_iter().map(python_base).collect(),
             unreadable,
             Py::new(py, linked)?,
         ))
@@ -1321,11 +1330,11 @@ impl PyEngine {
             .collect();
         let found: Vec<(String, String, usize, Vec<String>)> =
             others.call1((searched,))?.extract()?;
-        let others = js_ts_bases::Others::new(
+        let others = base_search::Others::new(
             found
                 .into_iter()
                 .map(
-                    |(qualified_name, label, walk_index, names)| js_ts_bases::Other {
+                    |(qualified_name, label, walk_index, names)| base_search::Other {
                         qualified_name,
                         label,
                         walk_index,
@@ -3262,15 +3271,32 @@ type JsTsFileTuple<'py> = (
 );
 
 /// What `python_index` makes of a run's Python files, as it crosses to Python:
-/// the modules, the files, the definitions, the files it could not read and
-/// what later passes ask.
+/// the modules, the files, the definitions, the classes' bases, the files it
+/// could not read and what later passes ask.
 type PythonIndexTuple<'py> = (
     Vec<(String, String)>,
     Vec<PythonFileTuple<'py>>,
     Vec<(String, String, &'static str, String, usize, usize)>,
+    Vec<PythonBaseTuple>,
     Vec<String>,
     Py<PyPythonLinked>,
 );
+
+/// A class's base: the class, the base's place among its bases, what pass 2
+/// names it, what stage 6 does with whether that is outside the project, and
+/// where it is written.
+type PythonBaseTuple = (String, usize, String, Option<(String, bool)>, SiteTuple);
+
+fn python_base(base: python_engine::fold::Base) -> PythonBaseTuple {
+    let python_engine::bases::Deferred {
+        child,
+        index,
+        parent,
+        site,
+    } = base.deferred;
+    let named = base.parent.map(|parent| (parent.name, parent.external));
+    (child, index, parent, named, site)
+}
 
 /// What the fold of a run's Python files leaves for the passes after it: the
 /// registry, and what each module binds.

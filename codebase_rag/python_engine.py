@@ -31,8 +31,9 @@ from typing import NamedTuple
 from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
-from .engine_frame import ModuleClaim
-from .function_registry import FunctionRegistryTrie, HeldName
+from .engine_frame import ModuleClaim, RawPythonHeldName
+from .function_registry import FunctionRegistryTrie
+from .parsers.class_ingest.base_targets import base_target_kinds
 from .parsers.native_trees import rules as tree_rules
 from .parsers.notebook import is_notebook_path
 from .parsers.python_layout import PythonLayout
@@ -46,6 +47,7 @@ from .types_defs import (
     GoDefinitionRow,
     NodeType,
     PropertyDict,
+    PythonBase,
     PythonClaim,
     PythonDefinitionFile,
     PythonImport,
@@ -76,15 +78,20 @@ def _raw_layout(layout: PythonLayout) -> engine_frame.RawPythonLayout:
     return layout.package, layout.named, roots
 
 
-def _edge_site(raw: engine_frame.RawPythonEdgeSite) -> PropertyDict:
-    """An import's site as `_import_site_props` writes it."""
-    (line, col, end_line, end_col), alias, imported_name, scope = raw
-    site: PropertyDict = {
+def _site(raw: engine_frame.RawSite) -> PropertyDict:
+    line, col, end_line, end_col = raw
+    return {
         cs.KEY_LINE: line,
         cs.KEY_COL: col,
         cs.KEY_END_LINE: end_line,
         cs.KEY_END_COL: end_col,
     }
+
+
+def _edge_site(raw: engine_frame.RawPythonEdgeSite) -> PropertyDict:
+    """An import's site as `_import_site_props` writes it."""
+    place, alias, imported_name, scope = raw
+    site = _site(place)
     named = {
         cs.KEY_ALIAS: alias,
         cs.KEY_IMPORTED_NAME: imported_name,
@@ -123,6 +130,12 @@ def _runtime_exports(raw: engine_frame.RawPythonRuntime) -> PythonRuntimeExports
     return PythonRuntimeExports(
         tuple({name: value(held) for name, held in path} for path in paths)
     )
+
+
+def _base(raw: engine_frame.RawPythonBase) -> PythonBase:
+    child, base_index, deferred, named, site = raw
+    parent, external = named or (None, False)
+    return PythonBase(child, base_index, deferred, parent, external, _site(site))
 
 
 def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
@@ -187,11 +200,11 @@ def held_names(
     read: Container[Path],
     registry: FunctionRegistryTrie,
     modules: Mapping[str, Path],
-) -> list[HeldName]:
+) -> list[RawPythonHeldName]:
     """The names other languages' definitions hold under a module's of the
-    Python files `read`, which the fold must name theirs around as pass 2 does:
-    a run registers every language in one registry. `modules` are the run's,
-    each with its file."""
+    Python files `read`, each with whether it is a type, which the fold must
+    name theirs around as pass 2 does: a run registers every language in one
+    registry. `modules` are the run's, each with its file."""
     under = {
         qn
         for module_qn, path in modules.items()
@@ -199,7 +212,10 @@ def held_names(
         for qn in registry.names_under(module_qn)
         if registry.language_of(qn) != cs.SupportedLanguage.PYTHON
     }
-    return [registry.held_name(qn) for qn in sorted(under)]
+    kinds = base_target_kinds(cs.SupportedLanguage.PYTHON)
+    return [
+        (*registry.held_name(qn), registry.get(qn) in kinds) for qn in sorted(under)
+    ]
 
 
 def python_index(
@@ -208,7 +224,7 @@ def python_index(
     claims: Sequence[ModuleClaim],
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
-    held: Sequence[HeldName],
+    held: Sequence[RawPythonHeldName],
 ) -> PythonIndexParts:
     """The engine's fold of a run's Python files: each file of `claims`, every
     file the run parses in walk order, that is Python's read as `python_read`
@@ -222,7 +238,7 @@ def python_index(
     naming = engine_frame.naming_rules()
     if made is None or naming is None or not hasattr(made, cs.EG_RUST_PYTHON_INDEX):
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
-    modules, files, definitions, unreadable, linked = made.python_index(
+    modules, files, definitions, bases, unreadable, linked = made.python_index(
         repo_path,
         project.name,
         naming,
@@ -242,6 +258,7 @@ def python_index(
             EngineDefinition(qn, natural, NodeType(label), name, line, column, None)
             for qn, natural, label, name, line, column in definitions
         ],
+        bases=[_base(base) for base in bases],
         unreadable=tuple(unreadable),
         linked=linked,
     )
