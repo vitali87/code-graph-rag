@@ -4564,23 +4564,39 @@ class CSharpTypeInferenceEngine:
         )
         if written and (unwrapped := _unwrap_awaitable_type(written)):
             return unwrapped, False
+        return self._awaited_initializer_type(
+            ident, local_var_types, module_qn, caller_qn
+        ) or self._awaited_file_member_type(ident, module_qn)
+
+    def _awaited_initializer_type(
+        self,
+        ident: Node,
+        local_var_types: dict[str, str],
+        module_qn: str,
+        caller_qn: str | None,
+    ) -> tuple[str, bool] | None:
+        # What awaiting a `var` local gives when a call initializes it
+        # (`var task = Load(); await task`).
         name = safe_decode_text(ident)
-        if name and name not in local_var_types:
-            init = self._var_initializer(ident, name)
-            if init is not None:
-                span = (init.start_byte, init.end_byte)
-                if span not in self._typing_initializers:
-                    self._typing_initializers.add(span)
-                    try:
-                        operand = _strip_configure_await(init)
-                        if operand.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
-                            if resolved := self._awaited_invocation_type(
-                                operand, local_var_types, module_qn, caller_qn
-                            ):
-                                return resolved
-                    finally:
-                        self._typing_initializers.discard(span)
-        return self._awaited_file_member_type(ident, module_qn)
+        if not name or name in local_var_types:
+            return None
+        init = self._var_initializer(ident, name)
+        if init is None:
+            return None
+        operand = _strip_configure_await(init)
+        span = (init.start_byte, init.end_byte)
+        if (
+            operand.type != cs.TS_CSHARP_INVOCATION_EXPRESSION
+            or span in self._typing_initializers
+        ):
+            return None
+        self._typing_initializers.add(span)
+        try:
+            return self._awaited_invocation_type(
+                operand, local_var_types, module_qn, caller_qn
+            )
+        finally:
+            self._typing_initializers.discard(span)
 
     def _awaited_member_type(
         self,
@@ -4589,24 +4605,10 @@ class CSharpTypeInferenceEngine:
         module_qn: str,
         caller_qn: str | None,
     ) -> tuple[str, bool] | None:
-        if resolved := self._awaited_file_member_type(member, module_qn):
+        if resolved := self._awaited_file_member_type(
+            member, module_qn
+        ) or self._awaited_field_type(member, local_var_types, module_qn, caller_qn):
             return resolved
-        field_name = safe_decode_text(member.child_by_field_name(cs.FIELD_NAME))
-        owner_node = member_owner(member)
-        if field_name and owner_node is not None:
-            owner_qn = self._resolve_receiver_class_qn(
-                owner_node, local_var_types, module_qn, caller_qn
-            )
-            if owner_qn and (field := self._declared_field(owner_qn, field_name)):
-                decl_owner, written = field
-                scope = self.member_scope(decl_owner, decl_owner)
-                if scope is not None:
-                    resolved = canonical_type(written, scope)
-                    unwrapped = _unwrap_awaitable_type(resolved)
-                    if unwrapped and not self._names_own_parameter(
-                        unwrapped, decl_owner
-                    ):
-                        return unwrapped, True
         ftype = self._this_field_receiver_type(
             member, caller_qn
         ) or self._member_field_type(member, local_var_types, module_qn, caller_qn)
@@ -4614,6 +4616,34 @@ class CSharpTypeInferenceEngine:
             return None
         unwrapped = _unwrap_awaitable_type(ftype)
         return (unwrapped, False) if unwrapped else None
+
+    def _awaited_field_type(
+        self,
+        member: Node,
+        local_var_types: dict[str, str],
+        module_qn: str,
+        caller_qn: str | None,
+    ) -> tuple[str, bool] | None:
+        # What awaiting a field or property of another class gives, its type
+        # read where that class declares it.
+        field_name = safe_decode_text(member.child_by_field_name(cs.FIELD_NAME))
+        owner_node = member_owner(member)
+        if not field_name or owner_node is None:
+            return None
+        owner_qn = self._resolve_receiver_class_qn(
+            owner_node, local_var_types, module_qn, caller_qn
+        )
+        field = self._declared_field(owner_qn, field_name) if owner_qn else None
+        if field is None:
+            return None
+        decl_owner, written = field
+        scope = self.member_scope(decl_owner, decl_owner)
+        if scope is None:
+            return None
+        unwrapped = _unwrap_awaitable_type(canonical_type(written, scope))
+        if not unwrapped or self._names_own_parameter(unwrapped, decl_owner):
+            return None
+        return unwrapped, True
 
     def _awaited_qn(
         self,
@@ -6982,37 +7012,9 @@ class CSharpTypeInferenceEngine:
             return None
         if member is not None:
             return member
-        unwrapped = self._unwrap_receiver(value)
-        result = self._call_result(
-            self._result_argument, value, local_var_types, (module_qn, caller_qn)
-        ) or (
-            self._awaited_local_result(
-                self._awaited_argument,
-                unwrapped,
-                local_var_types,
-                (module_qn, caller_qn),
-            )
-            if unwrapped is not None
-            else None
-        )
+        result = self._returned_argument(value, local_var_types, module_qn, caller_qn)
         if result is not None:
             return None if isinstance(result, _Unread) else result
-        if unwrapped is not None and unwrapped.type == cs.TS_AWAIT_EXPRESSION:
-            awaited = self._awaited_argument(
-                unwrapped, local_var_types, module_qn, caller_qn
-            )
-            if awaited is not None:
-                return None if isinstance(awaited, _Unread) else awaited
-        # A call's result, closed by what the call bound (`new H<String>()
-        # .Get()` returns the caller's String).
-        if value.type == cs.TS_CSHARP_INVOCATION_EXPRESSION and self._one_result(
-            value, local_var_types, module_qn, caller_qn
-        ):
-            returned = self._result_argument(
-                value, local_var_types, module_qn, caller_qn
-            )
-            if returned is not None:
-                return None if isinstance(returned, _Unread) else returned
         annotated = self._receiver_type_name(
             value, local_var_types, module_qn, caller_qn
         )
@@ -7026,6 +7028,39 @@ class CSharpTypeInferenceEngine:
         if not arity and (keyword := _predefined_at(name, value)) is not None:
             return ArgumentType(keyword, None, 0, None)
         return ArgumentType(None, name, arity, None)
+
+    def _returned_argument(
+        self,
+        value: Node,
+        local_var_types: dict[str, str],
+        module_qn: str,
+        caller_qn: str | None,
+    ) -> ArgumentType | _Unread | None:
+        # What a call returned to `value`: a local it initializes, awaited or
+        # not, the `await` itself, or the call, closed by what it bound
+        # (`new H<String>().Get()` returns the caller's String).
+        context = (module_qn, caller_qn)
+        result = self._call_result(
+            self._result_argument, value, local_var_types, context
+        )
+        unwrapped = self._unwrap_receiver(value)
+        if result is None and unwrapped is not None:
+            result = self._awaited_local_result(
+                self._awaited_argument, unwrapped, local_var_types, context
+            )
+        if (
+            result is None
+            and unwrapped is not None
+            and unwrapped.type == cs.TS_AWAIT_EXPRESSION
+        ):
+            result = self._awaited_argument(unwrapped, local_var_types, *context)
+        if (
+            result is None
+            and value.type == cs.TS_CSHARP_INVOCATION_EXPRESSION
+            and self._one_result(value, local_var_types, *context)
+        ):
+            result = self._result_argument(value, local_var_types, *context)
+        return result
 
     def _file_member_argument(self, value: Node) -> ArgumentType | _Unread | None:
         # A field or property the caller's own file declares, read off its

@@ -262,32 +262,34 @@ public class Consumer
             for dst, conf in _targets_from(mock_ingestor, caller)
             if dst.endswith(".Touch")
         ]
-        assert touches and all(
-            dst.endswith("App.Wrapper.Touch") for dst, _ in touches
-        ), f"{caller}: {touches}"
+        assert touches, caller
+        assert all(dst.endswith("App.Wrapper.Touch") for dst, _ in touches), (
+            f"{caller}: {touches}"
+        )
 
     pings = [
         dst
         for dst, _ in _targets_from(mock_ingestor, "Consumer.MemberAfterAwait")
         if dst.endswith(".Ping")
     ]
-    assert pings and all(dst.endswith("App.Leaf.Ping") for dst in pings), pings
+    assert pings
+    assert all(dst.endswith("App.Leaf.Ping") for dst in pings), pings
 
     boosts = [
         dst
         for dst, _ in _targets_from(mock_ingestor, "Consumer.ExtensionAfterAwait")
         if ".Boost" in dst
     ]
-    assert boosts and all(
-        dst.endswith("App.WrapperExt.Boost(Wrapper)") for dst in boosts
-    ), boosts
+    assert boosts
+    assert all(dst.endswith("App.WrapperExt.Boost(Wrapper)") for dst in boosts), boosts
 
     uses = [
         dst
         for dst, _ in _targets_from(mock_ingestor, "Consumer.OverloadArgFromAwait")
         if ".Use" in dst
     ]
-    assert len(uses) == 2 and all("Use(Wrapper)" in dst for dst in uses), uses
+    assert len(uses) == 2
+    assert all("Use(Wrapper)" in dst for dst in uses), uses
 
 
 def test_await_cross_namespace_resolves_declaring_scope(

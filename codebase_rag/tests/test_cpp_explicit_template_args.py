@@ -274,7 +274,8 @@ def test_what_a_template_call_returns_types_the_next_call(
     links = on_results[caller]
     called = {target: how for target, how in links.items() if "Factory" not in target}
     called.pop("Box.held", None)
-    assert called == dict([link])
+    target, how = link
+    assert called == {target: how}
 
 
 def test_a_library_type_a_template_call_returns_is_no_class_of_the_project(
