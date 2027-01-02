@@ -1,0 +1,347 @@
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.tests.conftest import get_relationships, run_updater
+
+SKIP = "c_sharp"
+_EXACT = str(cs.EdgeResolution.EXACT)
+
+
+@pytest.fixture
+def csharp_project(temp_repo: Path) -> Path:
+    project = temp_repo / "csharp_await"
+    project.mkdir()
+    return project
+
+
+def _call_edges(mock_ingestor: MagicMock) -> list[tuple[str, str, str]]:
+    edges: list[tuple[str, str, str]] = []
+    for call in get_relationships(mock_ingestor, "CALLS"):
+        src = str(call.args[0][2])
+        dst = str(call.args[2][2])
+        res = str(call.kwargs.get("properties", {}).get(cs.KEY_RESOLUTION, ""))
+        edges.append((src, dst, res))
+    return edges
+
+
+def _targets_from(
+    mock_ingestor: MagicMock, caller_suffix: str
+) -> list[tuple[str, str]]:
+    return [
+        (dst, res)
+        for src, dst, res in _call_edges(mock_ingestor)
+        if src.split("(", 1)[0].endswith(caller_suffix)
+    ]
+
+
+def test_await_task_and_valuetask_local_and_direct_calls(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "AsyncCalls.cs").write_text(
+        """
+using System.Threading.Tasks;
+
+namespace App;
+
+public class Item
+{
+    public void Go() { }
+}
+
+public class Decoy
+{
+    public void Go() { }
+}
+
+public class Store
+{
+    public async Task<Item> Load() => new Item();
+    public ValueTask<Item> LoadFast() => new ValueTask<Item>(new Item());
+    public Task RunOnly() => Task.CompletedTask;
+}
+
+public class Runner
+{
+    private readonly Task<Item> _pending = Task.FromResult(new Item());
+
+    public async Task VarLocal(Store s)
+    {
+        var i = await s.Load();
+        i.Go();
+    }
+
+    public async Task DirectAwait(Store s)
+    {
+        (await s.Load()).Go();
+    }
+
+    public async Task ConfiguredLocal(Store s)
+    {
+        var i = await s.Load().ConfigureAwait(false);
+        i.Go();
+    }
+
+    public async Task DirectConfigured(Store s)
+    {
+        (await s.Load().ConfigureAwait(false)).Go();
+    }
+
+    public async Task ValueTaskLocal(Store s)
+    {
+        var i = await s.LoadFast();
+        i.Go();
+    }
+
+    public async Task ValueTaskConfigured(Store s)
+    {
+        (await s.LoadFast().ConfigureAwait(false)).Go();
+    }
+
+    public async Task TaskVarThenAwait(Store s)
+    {
+        var t = s.Load();
+        var i = await t;
+        i.Go();
+    }
+
+    public async Task TypedTaskParam(Task<Item> t)
+    {
+        var i = await t;
+        i.Go();
+    }
+
+    public async Task FieldAwait()
+    {
+        var i = await _pending;
+        i.Go();
+    }
+
+    public async Task NonGenericTask(Store s)
+    {
+        await s.RunOnly();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+
+    for caller in (
+        "Runner.VarLocal",
+        "Runner.DirectAwait",
+        "Runner.ConfiguredLocal",
+        "Runner.DirectConfigured",
+        "Runner.ValueTaskLocal",
+        "Runner.ValueTaskConfigured",
+        "Runner.TaskVarThenAwait",
+        "Runner.TypedTaskParam",
+        "Runner.FieldAwait",
+    ):
+        go_edges = [
+            (dst, conf)
+            for dst, conf in _targets_from(mock_ingestor, caller)
+            if dst.endswith(".Go")
+        ]
+        assert go_edges, f"{caller}: expected Go() edge"
+        assert all(dst.endswith("App.Item.Go") for dst, _ in go_edges), (
+            f"{caller}: unexpected Go() targets {go_edges}"
+        )
+        assert all(conf == "exact" for _, conf in go_edges), (
+            f"{caller}: expected exact confidence, got {go_edges}"
+        )
+
+    non_generic = _targets_from(mock_ingestor, "Runner.NonGenericTask")
+    assert any(dst.endswith("App.Store.RunOnly") for dst, _ in non_generic)
+    assert not any(dst.endswith(".Go") for dst, _ in non_generic)
+
+
+def test_await_nullable_generic_member_extension_and_overload(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "Advanced.cs").write_text(
+        """
+using System.Threading.Tasks;
+
+namespace App;
+
+public class Leaf
+{
+    public void Ping() { }
+}
+
+public class Wrapper
+{
+    public Leaf Child { get; } = new Leaf();
+    public void Touch() { }
+}
+
+public class Decoy
+{
+    public void Touch() { }
+    public void Ping() { }
+}
+
+public static class WrapperExt
+{
+    public static void Boost(this Wrapper w) { }
+}
+
+public class Repo
+{
+    public Task<Wrapper?> LoadNullable() => Task.FromResult<Wrapper?>(new Wrapper());
+    public Task<T> Echo<T>(T value) => Task.FromResult(value);
+    public Task<Task<Wrapper>> Nested() => Task.FromResult(Task.FromResult(new Wrapper()));
+    public Task<Wrapper> Pending => Task.FromResult(new Wrapper());
+}
+
+public class Consumer
+{
+    public void Use(Wrapper w) { }
+    public void Use(Decoy d) { }
+
+    public async Task NullableAwait(Repo r)
+    {
+        var w = await r.LoadNullable();
+        w!.Touch();
+    }
+
+    public async Task GenericAwait(Repo r, Wrapper seed)
+    {
+        var w = await r.Echo(seed);
+        w.Touch();
+    }
+
+    public async Task MemberAfterAwait(Repo r)
+    {
+        (await r.LoadNullable())!.Child.Ping();
+        var w = await r.LoadNullable();
+        w!.Child.Ping();
+    }
+
+    public async Task ExtensionAfterAwait(Repo r)
+    {
+        var w = await r.LoadNullable();
+        w!.Boost();
+    }
+
+    public async Task OverloadArgFromAwait(Repo r)
+    {
+        var w = await r.LoadNullable();
+        Use(w!);
+        Use((await r.LoadNullable())!);
+    }
+
+    public async Task MemberTaskProperty(Repo r)
+    {
+        var w = await r.Pending;
+        w.Touch();
+    }
+
+    public async Task DoubleAwait(Repo r)
+    {
+        var w = await await r.Nested();
+        w.Touch();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+
+    for caller in (
+        "Consumer.NullableAwait",
+        "Consumer.GenericAwait",
+        "Consumer.MemberTaskProperty",
+        "Consumer.DoubleAwait",
+    ):
+        touches = [
+            (dst, conf)
+            for dst, conf in _targets_from(mock_ingestor, caller)
+            if dst.endswith(".Touch")
+        ]
+        assert touches and all(
+            dst.endswith("App.Wrapper.Touch") for dst, _ in touches
+        ), f"{caller}: {touches}"
+
+    pings = [
+        dst
+        for dst, _ in _targets_from(mock_ingestor, "Consumer.MemberAfterAwait")
+        if dst.endswith(".Ping")
+    ]
+    assert pings and all(dst.endswith("App.Leaf.Ping") for dst in pings), pings
+
+    boosts = [
+        dst
+        for dst, _ in _targets_from(mock_ingestor, "Consumer.ExtensionAfterAwait")
+        if ".Boost" in dst
+    ]
+    assert boosts and all(
+        dst.endswith("App.WrapperExt.Boost(Wrapper)") for dst in boosts
+    ), boosts
+
+    uses = [
+        dst
+        for dst, _ in _targets_from(mock_ingestor, "Consumer.OverloadArgFromAwait")
+        if ".Use" in dst
+    ]
+    assert len(uses) == 2 and all("Use(Wrapper)" in dst for dst in uses), uses
+
+
+def test_await_cross_namespace_resolves_declaring_scope(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "Producer.cs").write_text(
+        """
+using System.Threading.Tasks;
+
+namespace Domain
+{
+    public class Item
+    {
+        public void Go() { }
+    }
+
+    public class Service
+    {
+        public Task<Item> Load() => Task.FromResult(new Item());
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    (csharp_project / "Caller.cs").write_text(
+        """
+using System.Threading.Tasks;
+
+namespace CallerNs
+{
+    public class Item
+    {
+        public void Go() { }
+    }
+
+    public class Entry
+    {
+        public async Task Run(Domain.Service svc)
+        {
+            var item = await svc.Load();
+            item.Go();
+        }
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+
+    go_edges = [
+        (dst, conf)
+        for dst, conf in _targets_from(mock_ingestor, "Entry.Run")
+        if dst.endswith(".Go")
+    ]
+    assert go_edges, "expected Go() edge"
+    assert all("Domain.Item.Go" in dst for dst, _ in go_edges), go_edges
+    assert not any("CallerNs.Item.Go" in dst for dst, _ in go_edges), go_edges
