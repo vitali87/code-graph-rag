@@ -43,13 +43,17 @@ impl Definitions for Known {
     fn row(
         &self,
         (start_label, start): (&'static str, &str),
+        written: &'static str,
         (label, end): (Label, &str),
         site: SiteProperties,
         verdict: Option<&&'static str>,
     ) -> Row {
         Row {
             start: (start_label, start.to_owned()),
-            rel_type: verdict.copied().unwrap_or("sure"),
+            rel_type: match (written, verdict) {
+                (CALLS, verdict) => verdict.copied().unwrap_or("sure"),
+                (other, _) => other,
+            },
             end: (label.name(), end.to_owned()),
             properties: site,
         }
@@ -83,7 +87,7 @@ fn at(line: usize, owner: Option<&str>) -> Invocation {
 fn hands(flow: &mut Flow, callee: &str, position: usize, source: FlowSource) {
     flow.args.push(FlowArg {
         callee_qn: callee.to_owned(),
-        position,
+        place: Place::Position(position),
         source,
     });
 }
@@ -100,6 +104,7 @@ fn passes(flow: &mut Flow, function: &str, name: &str, target: &str) {
     flow.passed.push(Passed {
         source: (Label::Function, function.to_owned()),
         param_name: name.to_owned(),
+        rel_type: CALLS,
         target: (Label::Function, target.to_owned()),
         verdict: "guessed",
     });
@@ -166,6 +171,8 @@ fn a_call_of_what_a_factory_returned_runs_it_and_hands_it_its_arguments() {
             .iter()
             .map(|name| name.map(str::to_owned))
             .collect(),
+        named: Vec::new(),
+        depth: 1,
     };
     code.factory_calls
         .push(made("make", &[Some("show"), None, Some("too far")]));

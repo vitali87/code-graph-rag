@@ -47,6 +47,20 @@ pub enum Label {
 }
 
 impl Label {
+    const EACH: [Label; 6] = [
+        Label::Function,
+        Label::Method,
+        Label::Class,
+        Label::Interface,
+        Label::Type,
+        Label::Enum,
+    ];
+
+    /// The label that Python spells `name`, if it is one.
+    pub fn named(name: &str) -> Option<Label> {
+        Label::EACH.into_iter().find(|label| label.name() == name)
+    }
+
     /// The label as Python spells it (`NodeType`'s value).
     pub fn name(self) -> &'static str {
         match self {

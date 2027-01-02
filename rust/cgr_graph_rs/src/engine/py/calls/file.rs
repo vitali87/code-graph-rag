@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::body::Body;
+use super::callbacks::{Handed, Recorder};
 use super::dispatch::INIT;
 use super::edges::{Edge, Writing};
 use super::resolver::Resolver;
@@ -26,6 +27,7 @@ use crate::engine::py::types::infer::{Infer, Opened};
 use crate::engine::py::types::scopes::{bindings_in, parameter_names};
 use crate::engine::py::types::syntax_node::Syn;
 use crate::engine::py::types::Types;
+use crate::trees::interface::Invoked;
 
 const DEFINITIONS: [&str; 2] = [py::FUNCTION_DEFINITION, py::CLASS_DEFINITION];
 const NAMES: [&str; 2] = [py::IDENTIFIER, py::ATTRIBUTE];
@@ -42,7 +44,7 @@ const FIXTURE: &str = "fixture";
 /// What one caller writes, by its label and its qualified name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
-    pub label: String,
+    pub label: &'static str,
     pub qualified_name: String,
     pub edges: Vec<Edge>,
 }
@@ -56,6 +58,8 @@ struct Caller<'f> {
     label: &'static str,
     qualified_name: String,
     class: Option<String>,
+    /// The parameters it calls, and where.
+    invoked: &'f [Invoked],
 }
 
 /// The nodes of a file that the call pass reads.
@@ -235,6 +239,7 @@ struct Reading<'f, 'r> {
     module_qn: &'f str,
     places: Option<&'f HashMap<(usize, usize), Placed>>,
     told: &'r Answers,
+    handed: RefCell<Handed>,
     /// The types a function lends those in it, by the function and the class
     /// whose `self` it sees (`_scope_types_memo`).
     lent: RefCell<HashMap<(usize, Option<String>), Lent>>,
@@ -257,6 +262,7 @@ impl<'f> Reading<'f, '_> {
                 label: placed.label,
                 qualified_name: placed.qualified_name.clone(),
                 class: placed.class.as_deref().or(around).map(str::to_owned),
+                invoked: &placed.invoked,
             });
         }
         if around.is_none() && class_around(function).is_some() {
@@ -275,6 +281,7 @@ impl<'f> Reading<'f, '_> {
             label: label.name(),
             qualified_name: natural_name(function, &name, self.module_qn),
             class: around.map(str::to_owned),
+            invoked: &[],
         })
     }
 
@@ -403,7 +410,12 @@ impl<'f> Reading<'f, '_> {
         resolver.enter(&caller.qualified_name, caller.node);
         let name = Some(caller.qualified_name.as_str());
         let class = caller.class.as_deref().filter(|class| !class.is_empty());
-        let body = Body::new(resolver, caller.node, self.module_qn, name, class, &types);
+        let mut body = Body::new(resolver, caller.node, self.module_qn, name, class, &types);
+        body.recorder = Some(Recorder {
+            label: caller.label,
+            found: &self.handed,
+        });
+        body.note_caller(caller.invoked);
         let mut edges = self.fixtures(caller.node);
         edges.extend(body.properties());
         edges.extend(body.operators());
@@ -413,7 +425,7 @@ impl<'f> Reading<'f, '_> {
         }
         edges.extend(body.managers());
         Written {
-            label: caller.label.to_owned(),
+            label: caller.label,
             qualified_name: caller.qualified_name.clone(),
             edges,
         }
@@ -465,7 +477,7 @@ impl<'f> Reading<'f, '_> {
 
     fn by_module(&self, edges: Vec<Edge>) -> Written {
         Written {
-            label: MODULE.to_owned(),
+            label: MODULE,
             qualified_name: self.module_qn.to_owned(),
             edges,
         }
@@ -493,7 +505,7 @@ impl<'f> Reading<'f, '_> {
         };
         let placed = self.placed(function)?;
         Some(Written {
-            label: placed.label.to_owned(),
+            label: placed.label,
             qualified_name: placed.qualified_name.clone(),
             edges,
         })
@@ -557,10 +569,13 @@ impl<'f> Body<'f, '_> {
     }
 }
 
-/// What each caller of the file `module_qn` writes, in the call pass's order;
-/// None for a file that cannot be read any more. `told`: what a type checker
-/// says of its calls.
-pub fn written(callees: &Callees<'_>, module_qn: &str, told: &Answers) -> Option<Vec<Written>> {
+/// What a file's callers write, each in the call pass's order, and what they
+/// hand from one to another.
+pub type FileEdges = (Vec<Written>, Handed);
+
+/// What each caller of the file `module_qn` writes; None for a file that
+/// cannot be read any more. `told`: what a type checker says of its calls.
+pub fn written(callees: &Callees<'_>, module_qn: &str, told: &Answers) -> Option<FileEdges> {
     let opened = Opened::default();
     let view = callees.names.classes.view;
     let infer = Infer::new(view, &opened);
@@ -571,6 +586,7 @@ pub fn written(callees: &Callees<'_>, module_qn: &str, told: &Answers) -> Option
         module_qn,
         places: view.linked.places.get(module_qn),
         told,
+        handed: RefCell::default(),
         lent: RefCell::default(),
     };
     let root = file.root();
@@ -593,7 +609,8 @@ pub fn written(callees: &Callees<'_>, module_qn: &str, told: &Answers) -> Option
         label: MODULE,
         qualified_name: module_qn.to_owned(),
         class: None,
+        invoked: &[],
     };
     found.push(reading.written(&mut resolver, &module, calls(None)));
-    Some(found)
+    Some((found, reading.handed.into_inner()))
 }

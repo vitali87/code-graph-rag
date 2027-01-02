@@ -675,8 +675,9 @@ type RawPythonReach = tuple[
 # `Engine.python_edges`: an edge's type, the label and the qualified name of what
 # it leads to, and its properties.
 type RawPythonEdge = tuple[str, str, str, PropertyDict]
-# `Engine.python_files`: a caller's label and qualified name, and its edges.
-type RawPythonWritten = tuple[str, str, list[RawPythonEdge]]
+# `Engine.python_file_edges`: the rows that take every file, and what the next
+# run's take.
+type RawPythonRunEdges = tuple[list[GoCallRow], PythonFlowsHandle]
 # One JS/TS caller as the I/O group's walks read it, as
 # `Engine.js_ts_file_edges` hands it back: `JsTsCaller`'s fields, its callees
 # as `((start byte, end byte), (label, qn) or None)`.
@@ -770,6 +771,11 @@ class JsTsRowsHandle(Protocol):
     def relationships(self, at: int) -> list[RawGoDefinitionLink]: ...
 
     def pending(self, at: int) -> RawJsTsPending: ...
+
+
+class PythonFlowsHandle(Protocol):
+    """What the walks of a project's Python files read of the functions one
+    hands to another, held for the next run's `Engine.python_file_edges`."""
 
 
 class JsTsFlowsHandle(Protocol):
@@ -1214,14 +1220,19 @@ class Engine(Protocol):
         asked: Sequence[tuple[str, Sequence[RawPythonPlacedCaller]]],
     ) -> list[list[list[RawPythonEdge] | None]]: ...
 
-    # What whole files write, by caller; each module with what a type checker
-    # says of its calls, by start and end byte.
-    def python_files(
+    # What whole Python files write, handed to `written` by their modules, in
+    # the order asked, while the next are read, None for one that cannot be;
+    # and then the rows that take all of them. Each module is asked with what a
+    # type checker says of its calls, by start and end byte; `before` is what
+    # the last call left of the files `asked` leaves out.
+    def python_file_edges(
         self,
         linked: PythonLinkedHandle,
         foreign_bases: Mapping[str, list[str]],
         asked: Sequence[tuple[str, Sequence[tuple[int, int, str]]]],
-    ) -> list[list[RawPythonWritten] | None]: ...
+        written: Callable[[str, list[GoCallRow] | None], None],
+        before: PythonFlowsHandle | None,
+    ) -> RawPythonRunEdges: ...
 
     # What JS/TS files write of their calls and of what they refer to, handed
     # to `written` by their modules, in the order asked, while the next are

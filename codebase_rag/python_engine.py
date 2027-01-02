@@ -44,7 +44,7 @@ decides before it writes an edge. No run asks for any of them yet.
 
 from __future__ import annotations
 
-from collections.abc import Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from functools import partial
 from pathlib import Path, PurePath
 from typing import NamedTuple
@@ -54,10 +54,12 @@ from . import engine_frame
 from . import exceptions as ex
 from .engine_frame import (
     ModuleClaim,
+    PythonFlowsHandle,
     PythonLinkedHandle,
     PythonReadHandle,
     RawPythonCaller,
     RawPythonHeldName,
+    RawPythonRunEdges,
 )
 from .function_registry import FunctionRegistryTrie
 from .go_engine import pending_facts
@@ -74,6 +76,7 @@ from .parsers.python_runtime_exports import (
 from .types_defs import (
     DeferredImportEdge,
     EngineDefinition,
+    GoCallRow,
     JsTsMemberGroups,
     NodeType,
     PropertyDict,
@@ -648,45 +651,34 @@ def python_edges(
     }
 
 
-class PythonWritten(NamedTuple):
-    """What one caller writes, by its label and its qualified name."""
-
-    label: str
-    qualified_name: str
-    edges: list[PythonEdge]
-
-
-def python_files(
+def python_file_edges(
     linked: PythonLinkedHandle,
     foreign_bases: Mapping[str, list[str]],
     asked: Mapping[str, Mapping[tuple[int, int], str]],
-) -> dict[str, list[PythonWritten] | None]:
-    """What each caller of each module in `asked` writes, as the call pass does
-    for the module's file (`CallProcessor.process_calls_in_file`), without what
-    the flow of callbacks writes: its functions in the order they stand, what
-    the module runs or refers to when it is loaded, its classes' methods, and
-    the module's own calls, so a caller can come more than once. None for a
-    module that cannot be read any more. `asked`: what a type checker says of
-    a module's calls by where they start and end, as `PythonPlacedCall.told`;
-    `foreign_bases` as for `python_callees`. Raises `RuntimeError` when the
-    extension writes none."""
+    written: Callable[[str, list[GoCallRow] | None], None],
+    before: PythonFlowsHandle | None = None,
+) -> RawPythonRunEdges:
+    """What the call pass writes for the file of each module in `asked`
+    (`CallProcessor.process_calls_in_file`): `written` is given the module and
+    its rows, those of its functions in the order they stand, of what the
+    module runs or refers to when it is loaded, of its classes' methods, and of
+    the module's own calls; None for a module that cannot be read any more.
+    Returned are the rows that take every file, from a function that calls its
+    parameter to what any file's calls hand it
+    (`CallProcessor.finalize_callable_param_flow`), and what the next call
+    takes for `before`, of the files that its `asked` leaves out.
+
+    `asked`: what a type checker says of a module's calls by where they start
+    and end, as `PythonPlacedCall.told`; `foreign_bases` as for
+    `python_callees`. Raises `RuntimeError` when the extension writes none."""
     made = engine_frame.engine()
-    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_FILES):
+    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_FILE_EDGES):
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
     calls = [
         (module_qn, [(start, end, name) for (start, end), name in told.items()])
         for module_qn, told in asked.items()
     ]
-    found = made.python_files(linked, dict(foreign_bases), calls)
-    return {
-        module_qn: None
-        if callers is None
-        else [
-            PythonWritten(label, name, [PythonEdge(*edge) for edge in edges])
-            for label, name, edges in callers
-        ]
-        for module_qn, callers in zip(asked, found, strict=True)
-    }
+    return made.python_file_edges(linked, dict(foreign_bases), calls, written, before)
 
 
 def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[PythonFileRows]:

@@ -1,18 +1,22 @@
-"""What each Python file of an indexed repository writes, on Python's call pass
-and on the Rust engine beside it, for `test_python_engine_files.py`."""
+"""What each Python file of an indexed repository writes, and what follows from
+the functions that one hands to another, on Python's call pass and on the Rust
+engine beside it, for `test_python_engine_files.py` and
+`test_python_engine_callbacks.py`."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
 from codebase_rag import python_engine
+from codebase_rag.engine_frame import PythonLinkedHandle
 from codebase_rag.parsers.call_processor import CallProcessor
-from codebase_rag.python_engine import PythonEdge, PythonWritten
+from codebase_rag.python_engine import PythonEdge
 from codebase_rag.tests.js_ts_calls_harness import written_repo
 from codebase_rag.tests.python_calls_harness import PROJECT, IndexedCalls, MarkedLines
 from codebase_rag.tests.python_edges_harness import (
@@ -24,27 +28,56 @@ from codebase_rag.tests.python_edges_harness import (
     size_of,
     spelled,
 )
-from codebase_rag.types_defs import LanguageQueries, PropertyDict
+from codebase_rag.types_defs import GoCallRow, LanguageQueries, PropertyDict
 from evals.cgr_graph import _StatefulIngestor
 
 # What one file writes, by the label and the qualified name of the caller.
 type ByCaller = dict[tuple[str, str], list[PythonEdge]]
 
 
-def by_caller(written: list[PythonWritten]) -> ByCaller:
+# The name `WrittenFiles.compared` gives what no file writes alone.
+FOLLOWED = "what files hand to one another"
+
+
+def by_caller(rows: Iterable[GoCallRow]) -> ByCaller:
     found: ByCaller = {}
-    for label, qualified_name, edges in written:
-        if edges:
-            found.setdefault((label, qualified_name), []).extend(edges)
+    for label, caller, rel_type, target_label, target, properties in rows:
+        edge = PythonEdge(rel_type, target_label, target, dict(properties))
+        found.setdefault((label, caller), []).append(edge)
     return found
+
+
+class EngineFiles(NamedTuple):
+    """What the engine writes: for each module, None for one it cannot read,
+    and for the functions that one file hands to another."""
+
+    files: dict[str, ByCaller | None]
+    followed: ByCaller
+
+
+def engine_files(
+    linked: PythonLinkedHandle,
+    foreign_bases: dict[str, list[str]],
+    asked: dict[str, dict[tuple[int, int], str]],
+) -> EngineFiles:
+    files: dict[str, ByCaller | None] = {}
+
+    def written(module_qn: str, rows: list[GoCallRow] | None) -> None:
+        files[module_qn] = None if rows is None else by_caller(rows)
+
+    rows, _flows = python_engine.python_file_edges(
+        linked, foreign_bases, asked, written
+    )
+    return EngineFiles(files, by_caller(rows))
 
 
 class WrittenFiles(IndexedCalls):
     """An indexed repository, with the edges the call pass wrote for each
-    Python file, apart from what the flow of callbacks writes."""
+    Python file, and for the functions the files hand to one another."""
 
     def __init__(self, repo: Path, scratch: Path) -> None:
         self.files: dict[str, ByCaller] = {}
+        self.followed: ByCaller = {}
         self._now: ByCaller | None = None
         super().__init__(repo, scratch, self._record)
         modules = {path: module_qn for module_qn, path in self.paths.items()}
@@ -54,6 +87,7 @@ class WrittenFiles(IndexedCalls):
 
     def _record(self, patch: pytest.MonkeyPatch) -> None:
         run = CallProcessor.process_calls_in_file
+        follow = CallProcessor.finalize_callable_param_flow
         write = _StatefulIngestor.ensure_relationship_batch
 
         def ran(
@@ -91,32 +125,29 @@ class WrittenFiles(IndexedCalls):
                 self._now.setdefault((str(caller), name), []).append(edge)
             write(ingestor, from_spec, rel_type, to_spec, properties)
 
-        def unseen[**P](run: Callable[P, None]) -> Callable[P, None]:
-            def hidden(*args: P.args, **kwargs: P.kwargs) -> None:
-                written, self._now = self._now, None
-                run(*args, **kwargs)
-                self._now = written
-
-            return hidden
+        def followed(processor: CallProcessor) -> None:
+            self._now = self.followed
+            follow(processor)
+            self._now = None
 
         patch.setattr(CallProcessor, "process_calls_in_file", ran)
+        patch.setattr(CallProcessor, "finalize_callable_param_flow", followed)
         patch.setattr(_StatefulIngestor, "ensure_relationship_batch", wrote)
-        # What a caller's values tell the flow of callbacks.
-        for name in ("_collect_callable_flow", "_ingest_callable_param_calls"):
-            patch.setattr(CallProcessor, name, unseen(getattr(CallProcessor, name)))
 
-    def engine(self) -> dict[str, list[PythonWritten] | None]:
+    def engine(self) -> EngineFiles:
         asked: dict[str, dict[tuple[int, int], str]]
         asked = {module_qn: {} for module_qn in self.written}
-        return python_engine.python_files(self.linked, self.foreign_bases, asked)
+        return engine_files(self.linked, self.foreign_bases, asked)
 
     def compared(self) -> Iterator[tuple[str, ByCaller, ByCaller]]:
-        """Each module, with what Python and the engine write."""
+        """Each module, with what Python and the engine write, and last
+        `FOLLOWED`."""
         found = self.engine()
         for module_qn, python in self.written.items():
-            engine = found[module_qn]
+            engine = found.files[module_qn]
             assert engine is not None, module_qn
-            yield module_qn, python, by_caller(engine)
+            yield module_qn, python, engine
+        yield FOLLOWED, self.followed, found.followed
 
 
 def assert_same_files(read: WrittenFiles) -> Size:

@@ -86,6 +86,7 @@ fn read_file(source: &str, no_local_methods: bool) -> PythonFile {
         pending: Pending::default(),
         folded: Vec::new(),
         invoked: Vec::new(),
+        constructors: Vec::new(),
     };
     Unnamed { file, extracted }
         .named(&mut Registry::default(), &Library::default(), true)

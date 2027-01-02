@@ -6,10 +6,14 @@
 //! over, through the parameters that pass it on, to where one is called; and
 //! from the factory that returns it to the call of what the factory
 //! returned. What a file records is its language's to say (`go::calls::walk`,
-//! `js_ts::calls::flow`), and so are the edges' properties (`Definitions`).
+//! `js_ts::calls::flow`, `py::calls::callbacks`), and so are the edges'
+//! properties (`Definitions`).
 
 use std::collections::{BTreeSet, HashMap};
+use std::hash::Hash;
+use std::sync::Arc;
 
+use super::go::calls::walk::CALLS;
 use super::go::calls::{Property, Row};
 use super::merge::Label;
 
@@ -23,11 +27,18 @@ pub type SiteProperties = Vec<(&'static str, Property)>;
 /// parameter's.
 pub type Slot = (String, String);
 
-/// What a call hands to the parameter at a position (`_CallableFlowArg`).
+/// Which of a function's parameters a call gives an argument to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    Position(usize),
+    Name(String),
+}
+
+/// What a call hands to a parameter of its callee (`_CallableFlowArg`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowArg {
     pub callee_qn: String,
-    pub position: usize,
+    pub place: Place,
     pub source: FlowSource,
 }
 
@@ -45,6 +56,10 @@ pub struct FactoryCall {
     pub scope: (&'static str, String),
     pub factory_qn: String,
     pub positional: Vec<Option<String>>,
+    pub named: Vec<(String, String)>,
+    /// How many calls of what the one before returned it is: 1 for the call
+    /// of `make()`'s own result.
+    pub depth: usize,
 }
 
 /// Where a function calls its parameter (`_ParamInvocation`), and the named
@@ -61,6 +76,7 @@ pub struct Invocation {
 pub struct Passed<V> {
     pub source: (Label, String),
     pub param_name: String,
+    pub rel_type: &'static str,
     pub target: (Label, String),
     pub verdict: V,
 }
@@ -74,6 +90,8 @@ pub struct FileFlow<V> {
     pub args: Vec<FlowArg>,
     /// The functions each caller may return.
     pub returned_callables: Vec<(String, Vec<String>)>,
+    /// The functions whose own result each caller may return.
+    pub returned_calls: Vec<(String, Vec<String>)>,
     pub factory_calls: Vec<FactoryCall>,
     pub invocations: Vec<(Slot, Vec<Invocation>)>,
     pub passed: Vec<Passed<V>>,
@@ -85,10 +103,65 @@ impl<V> Default for FileFlow<V> {
             param_names: Vec::new(),
             args: Vec::new(),
             returned_callables: Vec::new(),
+            returned_calls: Vec::new(),
             factory_calls: Vec::new(),
             invocations: Vec::new(),
             passed: Vec::new(),
         }
+    }
+}
+
+/// The records of a project's files by their paths, in the order the files
+/// were first walked (`_callable_flow`). A sync walks the files it re-parses
+/// alone, while a function one of them calls may come from a file it does
+/// not: an updater that lives on keeps what that file's last walk read.
+#[derive(Debug, Clone)]
+pub struct Flows<F> {
+    by_path: Vec<(String, Arc<F>)>,
+}
+
+impl<F> Default for Flows<F> {
+    fn default() -> Flows<F> {
+        Flows {
+            by_path: Vec::new(),
+        }
+    }
+}
+
+impl<F> Flows<F> {
+    /// These records with those of the files just walked in place of their
+    /// old ones, less those of files that are gone.
+    pub fn with(
+        &self,
+        walked: impl IntoIterator<Item = (String, Arc<F>)>,
+        is_held: impl Fn(&str) -> bool,
+    ) -> Flows<F> {
+        let held = self.by_path.iter().filter(|(path, _)| is_held(path));
+        let held = held.map(|(path, flow)| (path.clone(), Arc::clone(flow)));
+        let mut by_path: Vec<_> = held.collect();
+        let mut places: HashMap<String, usize> = by_path
+            .iter()
+            .enumerate()
+            .map(|(place, (path, _))| (path.clone(), place))
+            .collect();
+        for (path, flow) in walked {
+            match places.get(&path) {
+                Some(&place) => by_path[place].1 = flow,
+                None => {
+                    places.insert(path.clone(), by_path.len());
+                    by_path.push((path, flow));
+                }
+            }
+        }
+        Flows { by_path }
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.by_path.iter().map(|(path, _)| path.as_str())
+    }
+
+    pub fn files(&self) -> Vec<&F> {
+        self.by_path.iter().map(|(_, flow)| flow.as_ref()).collect()
     }
 }
 
@@ -110,11 +183,17 @@ pub trait Definitions {
     /// read, has an edge all the same, at no place.
     fn keeps_unwalked(&self, function: &str) -> bool;
 
-    /// The edge from a caller to a function it runs, as sure as `verdict`,
-    /// or sure where there is none.
+    /// Whether what an argument names can be what its parameter calls.
+    fn may_be_handed(&self, _function: &str) -> bool {
+        true
+    }
+
+    /// The edge of `rel_type` from a caller to a function it runs, as sure as
+    /// `verdict`, or sure where there is none.
     fn row(
         &self,
         start: (&'static str, &str),
+        rel_type: &'static str,
         end: (Label, &str),
         site: SiteProperties,
         verdict: Option<&Self::Verdict>,
@@ -144,30 +223,48 @@ impl<'f> Parameters<'f> {
     }
 
     /// The slot of a function's parameter at a position.
-    fn slot<'a>(&self, function: &'a str, position: usize) -> Option<(&'a str, &'f str)> {
+    fn at(&self, function: &'f str, position: usize) -> Option<SlotRef<'f>> {
         let name = self.names.get(function)?.get(position)?;
         Some((function, name))
     }
+
+    /// The slot an argument is given to.
+    fn slot(&self, arg: &'f FlowArg) -> Option<SlotRef<'f>> {
+        match &arg.place {
+            Place::Position(position) => self.at(&arg.callee_qn, *position),
+            Place::Name(name) => Some((&arg.callee_qn, name)),
+        }
+    }
 }
 
-type SlotRef<'f> = (&'f str, &'f str);
+pub type SlotRef<'f> = (&'f str, &'f str);
 /// What may be in each parameter (`_propagate_flow_bindings`).
-type Bindings<'f> = HashMap<SlotRef<'f>, BTreeSet<&'f str>>;
+pub type Bindings<'f> = HashMap<SlotRef<'f>, BTreeSet<&'f str>>;
 
 /// The edges the flow adds to a run, over its files' records in the order
 /// they were walked.
 pub fn finalize<D: Definitions>(definitions: &D, flows: &[&FileFlow<D::Verdict>]) -> Vec<Row> {
+    followed(definitions, flows).0
+}
+
+/// The same edges, and what each parameter may hold.
+pub fn followed<'f, D: Definitions>(
+    definitions: &D,
+    flows: &[&'f FileFlow<D::Verdict>],
+) -> (Vec<Row>, Bindings<'f>) {
     let parameters = Parameters::of(flows);
     let mut rows = Vec::new();
     let mut seeds = Bindings::new();
     let mut passed_on: HashMap<SlotRef<'_>, Vec<SlotRef<'_>>> = HashMap::new();
     for arg in flows.iter().flat_map(|flow| &flow.args) {
-        let Some(slot) = parameters.slot(&arg.callee_qn, arg.position) else {
+        let Some(slot) = parameters.slot(arg) else {
             continue;
         };
         match &arg.source {
             FlowSource::Concrete(function) => {
-                seeds.entry(slot).or_default().insert(function);
+                if definitions.may_be_handed(function) {
+                    seeds.entry(slot).or_default().insert(function);
+                }
             }
             FlowSource::Parameter((function, name)) => {
                 passed_on.entry((function, name)).or_default().push(slot);
@@ -188,7 +285,7 @@ pub fn finalize<D: Definitions>(definitions: &D, flows: &[&FileFlow<D::Verdict>]
                 };
                 for variant in definitions.variants_of(target) {
                     for (start, site) in sites.at((label, function), name) {
-                        rows.push(definitions.row(start, (end, &variant), site, None));
+                        rows.push(definitions.row(start, CALLS, (end, &variant), site, None));
                     }
                 }
             }
@@ -208,10 +305,28 @@ pub fn finalize<D: Definitions>(definitions: &D, flows: &[&FileFlow<D::Verdict>]
         }
         for (start, site) in sites.at((*label, function), &passed.param_name) {
             let end = (passed.target.0, passed.target.1.as_str());
-            rows.push(definitions.row(start, end, site, Some(&passed.verdict)));
+            let verdict = Some(&passed.verdict);
+            rows.push(definitions.row(start, passed.rel_type, end, site, verdict));
         }
     }
-    rows
+    (rows, bindings)
+}
+
+/// `_merged_returned_callables`: what each function may return, the results
+/// of the functions whose calls it returns among it.
+fn returned<'f, V>(flows: &[&'f FileFlow<V>]) -> HashMap<&'f str, BTreeSet<&'f str>> {
+    let mut named: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for (producer, callables) in flows.iter().flat_map(|flow| &flow.returned_callables) {
+        let known = named.entry(producer).or_default();
+        known.extend(callables.iter().map(String::as_str));
+    }
+    let mut passed_on: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (producer, called) in flows.iter().flat_map(|flow| &flow.returned_calls) {
+        for function in called {
+            passed_on.entry(function).or_default().push(producer);
+        }
+    }
+    propagated(named, &passed_on)
 }
 
 /// `_emit_factory_closure_calls`: a call of what a factory returned runs
@@ -223,36 +338,41 @@ fn factory_closures<'f, D: Definitions>(
     seeds: &mut Bindings<'f>,
     rows: &mut Vec<Row>,
 ) {
-    let mut returned: HashMap<&str, BTreeSet<&'f str>> = HashMap::new();
-    for (producer, callables) in flows.iter().flat_map(|flow| &flow.returned_callables) {
-        let known = returned.entry(producer).or_default();
-        known.extend(callables.iter().map(String::as_str));
-    }
+    let returned = returned(flows);
     for call in flows.iter().flat_map(|flow| &flow.factory_calls) {
-        for closure in returned.get(call.factory_qn.as_str()).into_iter().flatten() {
+        let mut closures = BTreeSet::from([call.factory_qn.as_str()]);
+        for _ in 0..call.depth {
+            let made = closures.iter().filter_map(|made| returned.get(made));
+            closures = made.flatten().copied().collect();
+        }
+        for closure in closures {
             let Some(label) = definitions.label_of(closure) else {
                 continue;
             };
             let start = (call.scope.0, call.scope.1.as_str());
-            rows.push(definitions.row(start, (label, closure), Vec::new(), None));
+            rows.push(definitions.row(start, CALLS, (label, closure), Vec::new(), None));
             for (position, callback) in call.positional.iter().enumerate() {
-                let slot = parameters.slot(closure, position);
+                let slot = parameters.at(closure, position);
                 if let (Some(slot), Some(callback)) = (slot, callback) {
                     seeds.entry(slot).or_default().insert(callback);
                 }
+            }
+            for (name, callback) in &call.named {
+                let slot = (closure, name.as_str());
+                seeds.entry(slot).or_default().insert(callback);
             }
         }
     }
 }
 
-/// What each parameter may hold once what is in one has reached every
-/// parameter it is passed on to.
-fn propagated<'f>(
-    seeds: Bindings<'f>,
-    passed_on: &HashMap<SlotRef<'f>, Vec<SlotRef<'f>>>,
-) -> Bindings<'f> {
+/// What each parameter, or each function's result, may hold once what is in
+/// one has reached every other it is passed on to.
+fn propagated<'f, K: Copy + Eq + Hash>(
+    seeds: HashMap<K, BTreeSet<&'f str>>,
+    passed_on: &HashMap<K, Vec<K>>,
+) -> HashMap<K, BTreeSet<&'f str>> {
     let mut bindings = seeds;
-    let mut grown: Vec<SlotRef<'f>> = bindings.keys().copied().collect();
+    let mut grown: Vec<K> = bindings.keys().copied().collect();
     while let Some(slot) = grown.pop() {
         let Some(receivers) = passed_on.get(&slot) else {
             continue;

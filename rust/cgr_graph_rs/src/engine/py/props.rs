@@ -148,7 +148,7 @@ fn docstring(node: Node<'_>, source: &[u8]) -> Option<String> {
 }
 
 /// `_python_parameter_name`.
-fn parameter_name(parameter: Node<'_>, source: &[u8]) -> Option<String> {
+pub fn parameter_name(parameter: Node<'_>, source: &[u8]) -> Option<String> {
     let kind = parameter.kind();
     let name = if kind == py::IDENTIFIER {
         parameter

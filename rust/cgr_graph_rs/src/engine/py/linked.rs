@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::calls::properties::Properties;
+use super::constructors::Constructor;
 use super::fold::{Base, PythonIndex};
 use super::props::{MEMBER_ALIASES, NON_METHOD_MEMBERS};
 use super::reexports::Tables;
@@ -19,6 +20,7 @@ use crate::engine::js_ts::props::IS_PROPERTY;
 use crate::engine::merge::registry::container_of;
 use crate::engine::merge::{Label, ProjectIndex};
 use crate::engine::read::Sources;
+use crate::trees::interface::Invoked;
 
 /// What a method that never runs itself is decorated with
 /// (`cs.ABSTRACT_DECORATORS`).
@@ -85,6 +87,13 @@ pub struct Linked {
     /// The functions and methods of each module by the row and the column
     /// they start at (`function_locations`).
     pub places: HashMap<String, HashMap<(usize, usize), Placed>>,
+    /// The parameters that each function calls, with their places
+    /// (`callable_params`).
+    pub callable_params: HashMap<String, Vec<(String, usize)>>,
+    /// What the constructor of each class keeps, and the attributes that some
+    /// class keeps something in (`constructor_field_names`).
+    pub constructors: HashMap<String, Constructor>,
+    pub kept_attributes: HashSet<String>,
 }
 
 /// A function as it was registered (`FunctionLocation`).
@@ -93,12 +102,16 @@ pub struct Placed {
     pub qualified_name: String,
     /// The class whose method it is.
     pub class: Option<String>,
+    /// The parameters it calls, and where.
+    pub invoked: Vec<Invoked>,
 }
 
 /// The functions of `file` by where they start.
 fn places(file: &PythonFile) -> HashMap<(usize, usize), Placed> {
-    let defined = file.rows.iter().skip(1).zip(&file.parents);
-    let placed = defined.filter_map(|(row, parent)| {
+    let invoked = file.invoked.iter().map(|(place, found)| (*place, found));
+    let invoked: HashMap<usize, &Vec<Invoked>> = invoked.collect();
+    let defined = file.rows.iter().skip(1).zip(&file.parents).enumerate();
+    let placed = defined.filter_map(|(at, (row, parent))| {
         let class = match parent {
             Parent::Class(class) if row.label == Label::Method.name() => Some(class.clone()),
             _ if row.label == Label::Function.name() => None,
@@ -116,10 +129,31 @@ fn places(file: &PythonFile) -> HashMap<(usize, usize), Placed> {
             label: row.label,
             qualified_name: row.qualified_name.clone(),
             class,
+            invoked: invoked.get(&at).map_or_else(Vec::new, |found| (*found).clone()),
         };
         Some((place, placed))
     });
     placed.collect()
+}
+
+/// What each function of `files` calls of its parameters, the last of two of
+/// one name counting, as in Python's registry.
+fn callable_params(files: &[PythonFile]) -> HashMap<String, Vec<(String, usize)>> {
+    let mut known = HashMap::new();
+    for file in files {
+        for (place, invoked) in &file.invoked {
+            let mut parameters: Vec<(String, usize)> = Vec::new();
+            for Invoked { name, position, .. } in invoked {
+                match parameters.iter_mut().find(|(held, _)| held == name) {
+                    Some((_, held)) => *held = *position,
+                    None => parameters.push((name.clone(), *position)),
+                }
+            }
+            // The Module's row stands before the first registration's.
+            known.insert(file.rows[place + 1].qualified_name.clone(), parameters);
+        }
+    }
+    known
 }
 
 impl Linked {
@@ -162,6 +196,25 @@ impl Linked {
             let is_property = (IS_PROPERTY, Value::Bool(true));
             properties.mark(name, row.properties.contains(&is_property), decorators);
         }
+        let is_class = |name: &str| match fold.index.registry.label(name) {
+            Some(own) => own == Label::Class,
+            None => {
+                let foreign = fold.foreign.get(name);
+                foreign.is_some_and(|label| label == Label::Class.name())
+            }
+        };
+        let each = fold.files.iter().flat_map(|file| {
+            let named = |(below, held): &(String, Constructor)| {
+                (format!("{}.{below}", file.module_qn), held.clone())
+            };
+            file.constructors.iter().map(named)
+        });
+        let constructors: HashMap<String, Constructor> =
+            each.filter(|(class, _)| is_class(class)).collect();
+        let kept = constructors.values().flat_map(|held| {
+            let attributes = held.parameters.iter().map(|name| held.attribute(name));
+            attributes.map(str::to_owned)
+        });
         let places = fold
             .files
             .iter()
@@ -169,6 +222,9 @@ impl Linked {
             .collect();
         let linked = Linked {
             places,
+            callable_params: callable_params(&fold.files),
+            kept_attributes: kept.collect(),
+            constructors,
             root: run.root,
             project_name: run.project_name,
             layout: run.layout,

@@ -382,7 +382,7 @@ impl<'f> Body<'f, '_> {
 
     /// `_flow_may_decide`: whether following the caller's assignments can say
     /// more of `base` than its type in the whole caller does.
-    fn may_follow(&self, base: &str, is_receiver: bool, types: &Types) -> bool {
+    pub(super) fn may_follow(&self, base: &str, is_receiver: bool, types: &Types) -> bool {
         if is_receiver {
             let least = if self.parameters.contains(base) { 1 } else { 2 };
             return types.contains_key(base) && self.writes(base) >= least;
@@ -418,7 +418,7 @@ impl<'f> Body<'f, '_> {
 
     /// `_flow_callees`: the definitions that the variable's bindings hold;
     /// None where one of them holds something else.
-    fn held_callees(
+    pub(super) fn held_callees(
         &self,
         bindings: &[Binding<'f>],
         seen: &mut HashSet<Option<usize>>,

@@ -64,6 +64,11 @@ impl Caller {
         }
     }
 
+    /// The parameter that the caller has its instance, or its class, in.
+    pub fn receiver(&self) -> Option<&str> {
+        self.receiver.as_deref()
+    }
+
     pub fn shadows(&self, name: &str) -> bool {
         self.shadowed.contains(name)
     }
