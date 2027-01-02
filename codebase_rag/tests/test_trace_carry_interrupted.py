@@ -14,6 +14,7 @@ from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.trace.carry import load_trace_edges
 from codebase_rag.trace.ingest import write_trace_edge
 from codebase_rag.trace.resolution import CallableNode, ResolvedFrame
@@ -170,7 +171,10 @@ def test_a_reingest_of_another_file_leaves_the_saved_edges_to_the_next_sync(
     (root / "a.py").write_text(f"# a comment\n{_A}")
     _kill_while_syncing(traced, root, monkeypatch)
     (root / "c.py").write_text("X = 2\n")
-    _updater(traced, root).reingest([root / "c.py"])
+    # The engine reads `a.py` as it is edited, so the next sync reads `c.py`
+    # again too, where Python's sync reads `a.py` alone.
+    with not_compared():
+        _updater(traced, root).reingest([root / "c.py"])
     (saved,) = _saved(root)
     assert [edge.callee.qualified_name for edge in load_trace_edges(saved)] == [_CALLEE]
     _updater(traced, root).run()

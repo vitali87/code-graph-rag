@@ -98,6 +98,7 @@ from .types_defs import (
     PythonDefinitionFile,
     PythonFileCalls,
     PythonFileRows,
+    PythonFlowScan,
     PythonImport,
     PythonImportEdge,
     PythonImportTables,
@@ -286,6 +287,32 @@ def python_read(
     return [None if file is None else _definition_file(file) for file in read]
 
 
+def python_flow_scans(
+    repo_path: Path, sources: Sequence[tuple[str, bytes]]
+) -> list[PythonFlowScan | None]:
+    """What the callable-flow closure of a sync reads of each Python file of
+    `sources`, its path under `repo_path` and its bytes, as
+    `js_ts_engine.js_ts_flow_scans` reads JS/TS's: in order, None for a parse
+    that did not finish. Raises `RuntimeError` when the extension does not read
+    them."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_FLOW_SCANS):
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+    return made.python_flow_scans(sources, tree_rules(), partial(_decoded, repo_path))
+
+
+def python_interfaces(
+    repo_path: Path, sources: Sequence[tuple[str, bytes]]
+) -> list[str | None]:
+    """The interface fingerprint of each Python file of `sources`, given and
+    answered as for `python_flow_scans`: what
+    `interface_fingerprint.interface_fingerprint` says of its tree."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_INTERFACES):
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+    return made.python_interfaces(sources, tree_rules(), partial(_decoded, repo_path))
+
+
 def _decoded(repo_path: Path, path: str, source: bytes) -> bytes:
     return encoded_source(source, cs.SupportedLanguage.PYTHON, repo_path / path)
 
@@ -316,9 +343,10 @@ def held_names(
 
 def fold_available() -> bool:
     """Whether the extension reads a run's Python files ahead of pass 2
-    (`python_read_ahead`), folds them (`python_index`) and walks their calls
-    (`python_file_edges`), and holds the frame's naming it names their modules
-    by."""
+    (`python_read_ahead`), folds them (`python_index`), walks their calls
+    (`python_file_edges`) and reads what a sync judges by
+    (`python_flow_scans`, `python_interfaces`), and holds the frame's naming it
+    names their modules by."""
     made = engine_frame.engine()
     return (
         made is not None
@@ -326,6 +354,8 @@ def fold_available() -> bool:
         and hasattr(made, cs.EG_RUST_PYTHON_READ_AHEAD)
         and hasattr(made, cs.EG_RUST_PYTHON_INDEX)
         and hasattr(made, cs.EG_RUST_PYTHON_FILE_EDGES)
+        and hasattr(made, cs.EG_RUST_PYTHON_FLOW_SCANS)
+        and hasattr(made, cs.EG_RUST_PYTHON_INTERFACES)
     )
 
 

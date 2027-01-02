@@ -296,8 +296,7 @@ def test_a_file_left_alone_gets_the_edge_it_waited_for(
 
         _assert_engines_agree(python, rust)
         assert edge in _calls(rust)
-        # A re-ingest is Python's until step 8.
-        assert bool(walked.on_python(rust, PYTHON)) == (how == "re-ingest")
+        assert walked.on_python(rust, PYTHON) == set()
 
 
 _ROUND = {
@@ -310,7 +309,7 @@ _ROUND = {
 }
 
 
-@pytest.mark.parametrize("how", ["held", "afresh"])
+@pytest.mark.parametrize("how", ["held", "afresh", "re-ingest"])
 def test_a_function_left_alone_calls_a_callback_where_its_own_walk_said(
     how: str, tmp_path: Path
 ) -> None:
@@ -320,10 +319,14 @@ def test_a_function_left_alone_calls_a_callback_where_its_own_walk_said(
     with ExitStack() as opened:
         python, rust = _both(tmp_path, _ROUND, None if how == "afresh" else opened)
         before = [line for line in rust.graph if "act" in line and "lib.each" in line]
+        edit = {"util.py": "def log(text, level=0): pass\n"}
 
-        written_repo(rust.repo, {"util.py": "def log(text, level=0): pass\n"})
+        written_repo(rust.repo, edit)
         for synced in (python, rust):
-            synced.run()
+            if how == "re-ingest":
+                synced.reingest(sorted(edit), [])
+            else:
+                synced.run()
 
         _assert_engines_agree(python, rust)
         after = [line for line in rust.graph if "act" in line and "lib.each" in line]

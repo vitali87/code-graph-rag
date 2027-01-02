@@ -405,16 +405,20 @@ class TestTheRunsThatFold:
         index = _assert_same(synced)
         assert len(index.files) > 2 * len(synced.updater._reparsed_file_keys)
 
-    def test_a_re_ingest_leaves_no_fold(
+    def test_a_re_ingest_folds_the_tree_as_it_is_then(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.undo()
         monkeypatch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
-        run = _run(tmp_path / "repo", tmp_path / "state", {"a.py": "def f(): pass\n"})
+        files = {"a.py": "def f(): pass\n", "b.py": "def h(): pass\n"}
+        run = _run(tmp_path / "repo", tmp_path / "state", files)
+        (tmp_path / "repo" / "a.py").write_bytes(b"def g(): pass\n")
 
         run.updater.reingest([tmp_path / "repo" / "a.py"])
 
-        assert run.updater.python_engine_index is None
+        index = _assert_same(run)
+        names = [held.qualified_name for held in index.definitions]
+        assert names == [f"{_PROJECT}.a.g", f"{_PROJECT}.b.h"]
 
     def test_an_extension_without_it_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

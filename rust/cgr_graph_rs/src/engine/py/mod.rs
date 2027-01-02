@@ -57,6 +57,7 @@ pub mod dunder_all;
 pub mod exports;
 pub mod extract;
 pub mod facts;
+pub mod flow_scan;
 pub mod fold;
 pub mod guards;
 pub mod imports;
@@ -84,7 +85,7 @@ pub mod visible;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use tree_sitter::{Language, Parser};
+use tree_sitter::{Language, Node, Parser};
 
 use super::checkout_read::read_checkout_head;
 use super::go::props::NodeRow;
@@ -93,7 +94,7 @@ use super::merge::Registry;
 use super::read::{joined, python_source, PythonSource, Sources};
 use super::{md5_bytes, Engine};
 use crate::grammars;
-use crate::trees::interface::{InterfaceRules, Invoked};
+use crate::trees::interface::{interface_fingerprint, InterfaceRules, Invoked};
 use crate::trees::scopes::ScopeRules;
 use crate::trees::Rules;
 use constructors::{constructors, Constructor};
@@ -245,6 +246,45 @@ impl Engine {
             .into_iter()
             .map(|file| file.map(named))
             .collect()
+    }
+
+    /// What `read` makes of the root and the text of each file of `sources`,
+    /// its path from the root and its bytes, in their order and read on the
+    /// pool; None for a parse that did not finish.
+    fn python_parsed<T: Send>(
+        &self,
+        sources: &[(String, Vec<u8>)],
+        interpreter: &dyn Interpreter,
+        read: impl Fn(Node<'_>, &[u8]) -> T + Sync,
+    ) -> Vec<Option<T>> {
+        self.map_init_ordered(sources, python_parser, |parser, (path, bytes)| {
+            let claim = Claim {
+                path: path.clone(),
+                module_qn: String::new(),
+                notebook: false,
+            };
+            let source = grammar_source(&claim, bytes, interpreter)?;
+            let tree = parser.as_mut()?.parse(&source, None)?;
+            Some(read(tree.root_node(), &source))
+        })
+    }
+
+    /// The fingerprint of what each file of `sources` shows to others
+    /// (`trees::interface`), as its module's row carries it, for a run that
+    /// has to know before it reads the files for their rows whether an edit
+    /// concerns their callers.
+    pub fn python_interfaces(
+        &self,
+        sources: &[(String, Vec<u8>)],
+        (interface, scopes): (&InterfaceRules, &ScopeRules),
+        interpreter: &dyn Interpreter,
+    ) -> Vec<Option<String>> {
+        let Some(language) = interface.languages.get(PYTHON_LANGUAGE) else {
+            return vec![None; sources.len()];
+        };
+        self.python_parsed(sources, interpreter, |root, source| {
+            interface_fingerprint(root, source, language, interface, scopes)
+        })
     }
 
     /// `python_read`, before any definition is named, a file from the run's

@@ -69,6 +69,7 @@ use super::js_ts::{
     syntax as js_ts_syntax, Claim, Grammar, JsTsFile, WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs};
+use super::py::flow_scan::FlowScan as PythonFlowScan;
 use super::py::interpreter::{holds, Running};
 use super::py::stdlib::Library;
 use super::py::{self as python_engine, props as python_props, syntax as python_syntax};
@@ -2517,6 +2518,50 @@ impl PyEngine {
             .collect()
     }
 
+    /// `go_flow_scans` for Python (`engine::py::flow_scan`): each source is
+    /// `(path from the root, bytes)`; `rules` and `decode` as for
+    /// `python_read`. An argument given by name carries its name in place of
+    /// a position, a function the names whose call it returns, and a file what
+    /// its classes' constructors keep, as `(class, parameters, [(parameter,
+    /// attribute)])`, and the members its calls call.
+    fn python_flow_scans(
+        &self,
+        py: Python<'_>,
+        sources: Vec<(String, Vec<u8>)>,
+        rules: &Bound<'_, PyDict>,
+        decode: Py<PyAny>,
+    ) -> PyResult<Vec<Option<PythonFlowScanTuple>>> {
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let interpreter = Running::new(decode);
+        let found = py.detach(|| {
+            self.engine
+                .python_flow_scans(&sources, (&interface, &scopes), &interpreter)
+        });
+        interpreter.raised()?;
+        let found = found.into_iter();
+        Ok(found.map(|found| found.map(python_flow_scan)).collect())
+    }
+
+    /// The interface fingerprint of each source, given as for
+    /// `python_flow_scans` (`Engine::python_interfaces`); None for a parse
+    /// that did not finish.
+    fn python_interfaces(
+        &self,
+        py: Python<'_>,
+        sources: Vec<(String, Vec<u8>)>,
+        rules: &Bound<'_, PyDict>,
+        decode: Py<PyAny>,
+    ) -> PyResult<Vec<Option<String>>> {
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let interpreter = Running::new(decode);
+        let found = py.detach(|| {
+            self.engine
+                .python_interfaces(&sources, (&interface, &scopes), &interpreter)
+        });
+        interpreter.raised()?;
+        Ok(found)
+    }
+
     /// The type checker driver's bounds (`engine::go::gotypes::Limits`), by
     /// the names `go_type_facts` takes them under: seconds, entries and
     /// tries.
@@ -4745,6 +4790,64 @@ fn flow_scan_tuple(found: FlowScan) -> FlowScanTuple {
             .map(|handed| (handed.callee, handed.position, None, handed.name))
             .collect(),
         found.assigned,
+    )
+}
+
+/// What `python_flow_scans` hands back of one file.
+type PythonFlowScanTuple = (
+    Vec<PythonFlowFunctionTuple>,
+    Vec<String>,
+    Vec<(String, Vec<String>, Vec<(String, String)>)>,
+    Vec<String>,
+    Vec<(String, Option<usize>, Option<String>, Option<String>)>,
+    Vec<String>,
+    Vec<String>,
+);
+type PythonFlowFunctionTuple = (
+    String,
+    Vec<String>,
+    Vec<usize>,
+    Vec<(String, Option<usize>, Option<String>, usize)>,
+    Vec<String>,
+    Vec<String>,
+);
+
+fn python_flow_scan(found: PythonFlowScan) -> PythonFlowScanTuple {
+    let split = |place| match place {
+        GivenAt::Position(position) => (Some(position), None),
+        GivenAt::Name(name) => (None, Some(name)),
+    };
+    let functions = found.functions.into_iter().map(|function| {
+        let forwards = function.forwards.into_iter().map(|forward| {
+            let (position, keyword) = split(forward.place);
+            (forward.callee, position, keyword, forward.parameter)
+        });
+        (
+            function.name,
+            function.parameters,
+            function.invoked,
+            forwards.collect(),
+            function.returned,
+            function.called,
+        )
+    });
+    let constructors = found.constructors.into_iter().map(|(class, constructor)| {
+        let mut attributes: Vec<_> = constructor.attributes.into_iter().collect();
+        attributes.sort_unstable();
+        (class, constructor.parameters, attributes)
+    });
+    let handed = found.handed.into_iter().map(|handed| {
+        let (position, keyword) = split(handed.place);
+        (handed.callee, position, keyword, handed.name)
+    });
+    (
+        functions.collect(),
+        found.classes,
+        constructors.collect(),
+        found.factories,
+        handed.collect(),
+        found.assigned,
+        found.attribute_calls,
     )
 }
 

@@ -1723,9 +1723,9 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and notebooks, compared through `--engine-mode both --engine-preview
      python`, show no other difference. By hand, the fresh graphs of itsdangerous,
      attrs, Superset (43,215 lines) and django (259,690) are the same.
-   - What 4d leaves: change detection still parses the files a sync
+   - What 4d leaves for step 8: change detection parses the files a sync
      re-parses for their interface fingerprint, as it does JS/TS's, and a
-     re-ingest is still Python's pass 2. Both move in step 8.
+     re-ingest is Python's pass 2.
 5. **Module resolution.**
    - Adds: what step 4a left of section 4, which is the source roots' walk
      and what is asked once every file is read, the digest of every manifest
@@ -1984,6 +1984,34 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of django after the `functional.py` edit timed against
      Python's.
+   - First part (#4477): a re-ingest and a run of a single file read and
+     fold their Python files on the engine, as JS/TS's do, and write its rows,
+     its facts and its calls. A re-ingest folds the files it re-parses and
+     those the graph holds, or the updater has registered; a single file's run
+     folds its target alone. What the two judge by before they write is read
+     on the engine too: which files an edit's callbacks concern
+     (`engine::py::flow_scan`, `Engine.python_flow_scans`), the fingerprint
+     of what a file shows to its callers (`Engine.python_interfaces`), and,
+     for a sync too, the names an edited file takes from unchanged ones
+     (`_probe_held_names`, which asks `python_read_ahead`).
+
+     *Tests:* `test_python_engine_reingest.py` holds the graph after each
+     re-ingest and each single file's run to Python's and to a fresh index;
+     `test_python_engine_sync_reads.py` holds both reads to what
+     py-tree-sitter's trees say, field for field, on corners, on generated and
+     damaged files and on every Python source the tests write. By hand, a
+     sync of django after the `functional.py` edit, which re-parses 1,752
+     files, takes 88 seconds on the preview and 490 on Python, on a machine
+     busy with other work. Real code was edited at random too, in nine
+     packages of attrs, itsdangerous, django and Python's own library: 305
+     edits that rename, drop and wrap functions, add and remove files and
+     change imports and bases, each synced by both engines, with a new updater
+     and a held one, or re-ingested. Held to a fresh index of the edited tree,
+     the preview's graph has no line wrong that Python's has right. A sync of
+     Python's is at times the one that is wrong: of django's 1,752 files,
+     about 80 lines.
+   - What it leaves: no read-back for Python, and the files a class of
+     another file dispatches to, which Python's trees still say.
 9. **The I/O group's view.**
    - Adds: py-tree-sitter takes Python's grammar from the crate; the
      callers' facts and pending endpoints for Python;

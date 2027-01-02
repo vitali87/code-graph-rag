@@ -138,6 +138,7 @@ from .parsers.callable_flow_scope import (
     extract_file_calls,
     flow_caller_paths,
     handed_names,
+    python_file_flow,
 )
 from .parsers.constant_nodes import (
     DeclaredConstant,
@@ -4325,14 +4326,10 @@ class GraphUpdater:
 
     def _python_engine_ready(self) -> bool:
         """Whether this run reads its Python files on the Rust engine
-        (python_engine.py): under a preview that puts Python on Rust, on any
-        run but a single file's, whose walk holds its target alone, with an
+        (python_engine.py): under a preview that puts Python on Rust, with an
         extension that reads them ahead of pass 2 and folds them. Without one
         the run warns and pass 2 parses them. Asked before the first write."""
-        if (
-            cs.SupportedLanguage.PYTHON not in self.rust_languages
-            or self._single_file is not None
-        ):
+        if cs.SupportedLanguage.PYTHON not in self.rust_languages:
             return False
         if python_engine.fold_available():
             return True
@@ -4359,14 +4356,22 @@ class GraphUpdater:
         """Read the run's Python files on the engine before pass 2, notebooks
         too, as `_read_js_ts_ahead` reads JS/TS's: one the run re-parses from
         the bytes it holds of it (`sources`, by path from the root), every
-        other from the disk. Nothing where `walked` is None, a run whose pass
-        2 parses Python."""
+        other from the disk. Nothing where `walked` is None: pass 2 parses
+        Python, or a re-ingest or a single file's run touches none."""
         self._python_read = None
         self._python_slots = None
         self._python_unread = set()
         if walked is None:
             return
-        self._python_read, self._python_slots = python_engine.python_read_ahead(
+        self._python_read, self._python_slots = self._read_python_on_the_engine(
+            walked, sources
+        )
+
+    def _read_python_on_the_engine(
+        self, walked: list[tuple[Path, str]], sources: Mapping[str, bytes]
+    ) -> tuple[engine_frame.PythonReadHandle, dict[str, PythonSlotFile]]:
+        """`python_engine.python_read_ahead` of the files `walked`."""
+        return python_engine.python_read_ahead(
             self.repo_path,
             self._python_project(),
             # A notebook the run re-parses claims a module if the engine finds
@@ -4403,22 +4408,33 @@ class GraphUpdater:
             self._python_sources[filepath] = file_bytes
         for name in file.cut_names:
             warn_of_truncated_name(name, filepath)
-        dp = self.factory.definition_processor
+        self._place_python_slot(self.factory, self.function_registry, filepath, file)
+        return True
+
+    @staticmethod
+    def _place_python_slot(
+        factory: ProcessorFactory,
+        registry: FunctionRegistryTrie,
+        filepath: Path,
+        file: PythonSlotFile,
+    ) -> None:
+        """Register what the engine read of a Python file, as
+        `_place_js_ts_slot` does of a JS/TS one."""
+        dp = factory.definition_processor
         module_qn = dp.file_module_qn(filepath)
         dp.module_qn_to_file_path[module_qn] = filepath
-        self.factory.import_processor.start_module(module_qn)
-        with self.function_registry.in_language(cs.SupportedLanguage.PYTHON):
+        factory.import_processor.start_module(module_qn)
+        with registry.in_language(cs.SupportedLanguage.PYTHON):
             python_hand_back.register_slot(
                 module_qn,
                 file,
                 python_hand_back.PythonSlotTables(
-                    registry=self.function_registry,
-                    simple_names=self.simple_name_lookup,
+                    registry=registry,
+                    simple_names=factory.simple_name_lookup,
                     locations=dp.function_locations,
                     class_owners=dp.class_owner_module,
                 ),
             )
-        return True
 
     def _python_claims(
         self, files: list[tuple[Path, str]], reparsed: Collection[Path]
@@ -4426,7 +4442,11 @@ class GraphUpdater:
         """The claims stage 6 folds the run's Python files by. A file the run
         left alone claims none where the run holds no module of it, which the
         graph then does not either (`_prune_stale_seeded_module_qns`): an edge
-        into it would lead to a node that is not there, as pass 2 knows."""
+        into it would lead to a node that is not there, as pass 2 knows. A
+        single file's run has seeded none, and its walk holds no other
+        (`_engine_walk`)."""
+        if self._single_file is not None:
+            return self._engine_claims(files)
         held = {
             *self.factory.definition_processor.module_qn_to_file_path.values(),
             *reparsed,
@@ -5003,33 +5023,106 @@ class GraphUpdater:
         walked: list[tuple[Path, str]] | None,
         held: Collection[str],
     ) -> list[tuple[Path, str]] | None:
-        """The files a re-ingest of `keys` folds JS/TS from: the repository's
-        walk (`walked`, when read already), but the JS/TS files it neither
-        re-parses nor finds among `held`, those the graph holds. The next sync
-        indexes those, and until then no node stands for what they define.
-        None for a call that touches no JS/TS file."""
+        """The files a re-ingest of `keys` folds JS/TS from
+        (`_reingest_family_walk`): None for a call that touches no JS/TS
+        file."""
         if not self._reingest_needs_js_ts_fold(keys):
             return None
+        return self._reingest_family_walk(
+            keys, walked, held, js_ts_engine.is_js_ts_path
+        )
+
+    def _reingest_python_walk(
+        self,
+        keys: Collection[str],
+        walked: list[tuple[Path, str]] | None,
+        held: Collection[str],
+    ) -> list[tuple[Path, str]] | None:
+        """The files a re-ingest of `keys` folds Python from
+        (`_reingest_family_walk`): None for a call that touches no Python
+        file, and where pass 2 parses them. What an updater that lives on has
+        registered counts with what the graph answers, as pass 2 resolves
+        names into it."""
+        if not self._python_read_by_engine or not any(
+            self._reads_as_python(self.repo_path / key) for key in keys
+        ):
+            return None
+        registered = {
+            cached_relative_path(path, self.repo_path).as_posix()
+            for path in self.factory.definition_processor.module_qn_to_file_path.values()
+        }
+        return self._reingest_family_walk(
+            keys, walked, registered.union(held), self._reads_as_python
+        )
+
+    def _reads_as_python(self, path: Path) -> bool:
+        """Whether the engine reads `path` for the Python of a run
+        (`_read_python_ahead`): a notebook may hold another language, which
+        it says."""
+        return (
+            is_notebook_path(path)
+            or self._tree_sitter_language(path) == cs.SupportedLanguage.PYTHON
+        )
+
+    def _reingest_family_walk(
+        self,
+        keys: Collection[str],
+        walked: list[tuple[Path, str]] | None,
+        held: Collection[str],
+        is_of_family: Callable[[Path], bool],
+    ) -> list[tuple[Path, str]]:
+        """The files a re-ingest of `keys` folds a family of languages from:
+        the repository's walk (`walked`, when read already), but the family's
+        files it neither re-parses nor finds among `held`, those the graph
+        holds. The next sync indexes those, and until then no node stands for
+        what they define."""
         if walked is None:
             walked = self._walked_files()
         return [
             (path, key)
             for path, key in walked
-            if key in held or key in keys or not js_ts_engine.is_js_ts_path(path)
+            if key in held or key in keys or not is_of_family(path)
         ]
 
-    def _pin_reingest_js_ts_sources(
-        self, reparse: Mapping[str, Path]
+    def _read_js_ts_and_python_ahead_of_reingest(
+        self,
+        reparse: Mapping[str, Path],
+        keys: Collection[str],
+        js_configs: Collection[str],
+        walked: list[tuple[Path, str]] | None,
+        held: Collection[str],
+    ) -> tuple[list[tuple[Path, str]] | None, list[tuple[Path, str]] | None]:
+        """`_read_js_ts_and_python_ahead` for a re-ingest of `keys`, which
+        re-parses `reparse`: the files each family is folded from, `js_configs`
+        the edited configurations JS/TS's are read by."""
+        js_ts = self._reingest_js_ts_walk({*keys, *js_configs}, walked, held)
+        self._read_js_ts_ahead(
+            js_ts,
+            {}
+            if js_ts is None
+            else self._pin_reingest_sources(reparse, js_ts_engine.is_js_ts_path),
+        )
+        python = self._reingest_python_walk(keys, walked, held)
+        self._read_python_ahead(
+            python,
+            {}
+            if python is None
+            else self._pin_reingest_sources(reparse, self._reads_as_python),
+        )
+        return js_ts, python
+
+    def _pin_reingest_sources(
+        self, reparse: Mapping[str, Path], is_of_family: Callable[[Path], bool]
     ) -> dict[str, bytes]:
-        """The bytes a re-ingest takes of each JS/TS file it re-parses, pinned
-        so the engine folds what the hash cache then records
+        """The bytes a re-ingest takes of each file of a family it re-parses,
+        pinned so the engine folds what the hash cache then records
         (`_reingest_source`): those its interface or flow was judged on, else
         read now, before anything is deleted. A file that cannot be read now
         has none, as for the re-parse, which reports it."""
         pinned = self._reingest_pinned_sources
         sources: dict[str, bytes] = {}
         for key, path in reparse.items():
-            if not js_ts_engine.is_js_ts_path(path):
+            if not is_of_family(path):
                 continue
             if key not in pinned:
                 data = _read_bytes_or_none(path, root=self.repo_path)
@@ -9511,11 +9604,7 @@ class GraphUpdater:
         """
         if self._is_full_build or (self.capture.enabled_rels - cs.INTERFACE_SKIP_RELS):
             return {}
-        fresh = {
-            key: fingerprint
-            for path, key, data in sources
-            if (fingerprint := self._source_interface_fingerprint(path, data))
-        }
+        fresh = self._interface_fingerprints(sources)
         if not fresh or not isinstance(self.ingestor, QueryProtocol):
             return {}
         prefix = self.project_name + cs.SEPARATOR_DOT
@@ -9538,16 +9627,38 @@ class GraphUpdater:
         ]
         return stable_interface_modules(rows, fresh, longer_projects)
 
-    def _source_interface_fingerprint(self, path: Path, data: bytes) -> str | None:
+    def _interface_fingerprints(
+        self, sources: Iterable[tuple[Path, str, bytes]]
+    ) -> dict[str, str]:
+        """The interface fingerprint of each of `sources` that has one, by its
+        key: the Python files' together on the engine where it reads the
+        run's, every other through py-tree-sitter."""
+        fingerprinted = INTERFACE_LANGUAGES - _semantic_frontend_languages(
+            self.python_frontend
+        )
+        python: list[tuple[str, bytes]] = []
+        found: dict[str, str | None] = {}
+        for path, key, data in sources:
+            language = self._tree_sitter_language(path)
+            if language is None or language not in fingerprinted:
+                continue
+            if language == cs.SupportedLanguage.PYTHON and self._python_read_by_engine:
+                python.append((key, data))
+            else:
+                found[key] = self._parsed_interface_fingerprint(path, data, language)
+        if python:
+            read = python_engine.python_interfaces(self.repo_path, python)
+            found |= zip((key for key, _ in python), read, strict=True)
+        return {key: value for key, value in found.items() if value}
+
+    def _parsed_interface_fingerprint(
+        self, path: Path, data: bytes, language: cs.SupportedLanguage
+    ) -> str | None:
         """The interface fingerprint of `data` parsed as the run will parse
-        it, or None when its language has none."""
-        language = self._tree_sitter_language(path)
-        if (
-            language not in INTERFACE_LANGUAGES
-            or language in _semantic_frontend_languages(self.python_frontend)
-            or (language_queries := self.queries.get(language)) is None
-            or (parser := language_queries.get(cs.KEY_PARSER)) is None
-        ):
+        it, or None when its language has no parser."""
+        if (language_queries := self.queries.get(language)) is None or (
+            parser := language_queries.get(cs.KEY_PARSER)
+        ) is None:
             return None
         tree = parse_with_preproc_recovery(
             parser, grammar_bytes(data, language, path), language
@@ -11033,20 +11144,30 @@ class GraphUpdater:
         # sees them, so each probed module is named as it will be.
         factory.module_qn_to_file_path.update(self.factory.module_qn_to_file_path)
         structure = self.factory.structure_processor.structural_elements
-        slots = self._probe_js_ts_slots(sources)
+        js_ts = self._probe_js_ts_slots(sources)
+        python = self._probe_python_slots(sources)
         for filepath, data in sources:
             route = self._route(filepath)
             if route.tier != cs.FileTier.TREE_SITTER or route.language is None:
                 continue
-            if route.language not in cs.JS_TS_LANGUAGES:
+            if (script := js_ts.get(filepath)) is not None:
+                self._place_js_ts_slot(
+                    factory, registry, filepath, script, route.language
+                )
+            elif (module := python.get(filepath)) is not None:
+                self._place_python_slot(factory, registry, filepath, module)
+            elif not self._is_read_by_engine(route.language):
                 factory.definition_processor.process_file(
                     filepath, route.language, self.queries, structure, source_bytes=data
                 )
-            elif (file := slots.get(filepath)) is not None:
-                self._place_js_ts_slot(
-                    factory, registry, filepath, file, route.language
-                )
         return registry.held_taken()
+
+    def _is_read_by_engine(self, language: cs.SupportedLanguage) -> bool:
+        """Whether pass 2 takes what the files of `language` define from the
+        engine, and parses none."""
+        if language == cs.SupportedLanguage.PYTHON:
+            return self._python_read_by_engine
+        return language in cs.JS_TS_LANGUAGES
 
     def _probe_js_ts_slots(
         self, sources: Sequence[tuple[Path, bytes]]
@@ -11071,6 +11192,24 @@ class GraphUpdater:
             self.unignore_paths,
             {key: data for key, (_path, data) in read.items()},
             self._engine_member_groups(),
+        )
+        return {read[key][0]: file for key, file in slots.items()}
+
+    def _probe_python_slots(
+        self, sources: Sequence[tuple[Path, bytes]]
+    ) -> dict[Path, PythonSlotFile]:
+        """What the engine registers of each Python file of `sources`; nothing
+        where pass 2 parses them."""
+        read = {
+            cached_relative_path(path, self.repo_path).as_posix(): (path, data)
+            for path, data in sources
+            if self._route(path).language == cs.SupportedLanguage.PYTHON
+        }
+        if not read or not self._python_read_by_engine:
+            return {}
+        _held, slots = self._read_python_on_the_engine(
+            [(path, key) for key, (path, _data) in read.items()],
+            {key: data for key, (_path, data) in read.items()},
         )
         return {read[key][0]: file for key, file in slots.items()}
 
@@ -13135,14 +13274,22 @@ class GraphUpdater:
         self, walked: list[tuple[Path, str]], sources: Mapping[str, bytes]
     ) -> tuple[list[tuple[Path, str]] | None, list[tuple[Path, str]] | None]:
         """Read the run's JS/TS files and its Python files on the engine before
-        pass 2, and answer the walk each family was read by: None for one the
-        run re-parses no file of, and for Python where pass 2 parses it.
+        pass 2, and answer the walk each family was read by: None for one that
+        a single file's run re-parses no file of, and for Python where pass 2
+        parses it.
         `sources` holds the files the run re-parses, by their paths."""
         js_ts = self._engine_walk(
             walked, any(js_ts_engine.is_js_ts_path(Path(key)) for key in sources)
         )
         self._read_js_ts_ahead(js_ts, sources)
-        python = walked if self._python_read_by_engine else None
+        python = (
+            self._engine_walk(
+                walked,
+                any(self._reads_as_python(self.repo_path / key) for key in sources),
+            )
+            if self._python_read_by_engine
+            else None
+        )
         self._read_python_ahead(python, sources)
         return js_ts, python
 
@@ -14449,15 +14596,19 @@ class GraphUpdater:
         entries: Iterable[tuple[Path, str, bytes]],
         known: dict[str, tuple[bytes, FileFlowFunctions | None]],
     ) -> None:
-        """Scan the Go and JS/TS files of `entries` that `known` does not
-        hold for their bytes, together on the engine's pool;
-        `_scan_flow_file` then finds them there. Every other file is scanned
-        through py-tree-sitter as it is reached."""
+        """Scan the Go, JS/TS and, where the engine reads the run's, Python
+        files of `entries` that `known` does not hold for their bytes,
+        together on the engine's pool; `_scan_flow_file` then finds them
+        there. Every other file is scanned through py-tree-sitter as it is
+        reached."""
+        on_the_engine = cs.RUST_ONLY_LANGUAGES
+        if self._python_read_by_engine:
+            on_the_engine |= {cs.SupportedLanguage.PYTHON}
         wanted = {
             key: (language, data)
             for path, key, data in entries
             if (language := self._tree_sitter_language(path)) is not None
-            and language in cs.RUST_ONLY_LANGUAGES
+            and language in on_the_engine
             and self._scans_flow(language)
             and ((cached := known.get(key)) is None or cached[0] != data)
         }
@@ -14469,7 +14620,12 @@ class GraphUpdater:
         js_ts = [
             (key, language, data)
             for key, (language, data) in wanted.items()
-            if language != cs.SupportedLanguage.GO
+            if language in cs.JS_TS_LANGUAGES
+        ]
+        python = [
+            (key, data)
+            for key, (language, data) in wanted.items()
+            if language == cs.SupportedLanguage.PYTHON
         ]
         scanned: list[tuple[str, EngineFlowScan | None]] = []
         if go:
@@ -14482,6 +14638,13 @@ class GraphUpdater:
             if scan is not None:
                 language, data = wanted[key]
                 known[key] = (data, engine_file_flow(scan, language))
+        if python:
+            scans = python_engine.python_flow_scans(self.repo_path, python)
+            known |= {
+                key: (data, python_file_flow(scan))
+                for (key, data), scan in zip(python, scans, strict=True)
+                if scan is not None
+            }
 
     def _scan_queued_flow(
         self,
@@ -16539,11 +16702,15 @@ class GraphUpdater:
         JS/TS's (`_run_js_ts_calls_on_the_engine`), and whether it ran there:
         where the engine read the run's Python files
         (`_python_read_by_engine`), and no edge of the I/O group is asked for,
-        which Python's call pass writes as it walks a caller."""
-        before, self._python_flows = self._python_flows, None
+        which Python's call pass writes as it walks a caller. Nothing on a run
+        that touches no Python file."""
         parts = self.python_engine_index if self._python_read_by_engine else None
         if parts is None or self._io_group_on():
             return False
+        # A run that re-parses every file starts empty, and a pass that raises
+        # leaves the next one nothing of what it read.
+        before = None if self._is_full_build else self._python_flows
+        self._python_flows = None
         walked = {
             cached_relative_path(path, self.repo_path).as_posix(): path
             for path, language in files
@@ -16573,8 +16740,7 @@ class GraphUpdater:
             {module_qn: facts.get(file.path, {}) for module_qn, file in asked.items()},
             written,
             self._string_calls(),
-            # A run that re-parses every file starts empty.
-            None if self._is_full_build else before,
+            before,
         )
         writer.finish(rows)
         self._mark_unreadable_for_retry([asked[name].path for name in writer.unread])
@@ -18558,14 +18724,8 @@ class GraphUpdater:
             )
             all_keys = sorted({*reparse, *gone})
             self._require_flow_state_for_reingest(all_keys, hashes)
-            js_ts_walked = self._reingest_js_ts_walk(
-                {*all_keys, *skipped_js_configs}, go_walked, graph_paths
-            )
-            self._read_js_ts_ahead(
-                js_ts_walked,
-                {}
-                if js_ts_walked is None
-                else self._pin_reingest_js_ts_sources(reparse),
+            js_ts_walked, python_walked = self._read_js_ts_and_python_ahead_of_reingest(
+                reparse, all_keys, skipped_js_configs, go_walked, graph_paths
             )
             captured = self._capture_inbound_edges(all_keys)
             captured_trace = self._capture_trace_edges(all_keys)
@@ -18580,6 +18740,7 @@ class GraphUpdater:
         except Exception as exc:
             self._forget_go_rows()
             self._forget_js_ts_rows()
+            self._forget_python_rows()
             self._reingest_pinned_sources = {}
             raise ReingestAborted(str(exc)) from exc
         # The caller's last word before the first write. Still inside the
@@ -18594,6 +18755,7 @@ class GraphUpdater:
         except Exception as exc:
             self._forget_go_rows()
             self._forget_js_ts_rows()
+            self._forget_python_rows()
             self._reingest_pinned_sources = {}
             raise ReingestAborted(str(exc)) from exc
         finally:
@@ -18616,6 +18778,7 @@ class GraphUpdater:
         self._go_engine_files = go_walked
         self._js_ts_engine_walk = js_ts_walked
         self._js_ts_walk_hashes = None
+        self._python_engine_walk = python_walked
 
         # Past the caller's refusal point, so this may finally WRITE. Re-deriving
         # the structure updates `structural_elements` and emits the container
@@ -18726,6 +18889,8 @@ class GraphUpdater:
         # skip the post-passes entirely -- so an unflushed queue here is lost
         # for good rather than retried (raised by CodeRabbit on #1852).
         self.ingestor.flush_all()
+        # Nothing parses a file of this call any more.
+        self._python_sources = {}
         self._retry_unread_js_configs()
         # A file the engine holds no read of wrote no rows: not current.
         unread_ahead = self._unread_ahead()

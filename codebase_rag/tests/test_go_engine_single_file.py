@@ -56,11 +56,13 @@ def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class Indexed:
-    """A scratch graph of `repo`, which each run opens afresh, as `cgr` does."""
+    """A scratch graph of `repo`, which each run opens afresh, as `cgr` does,
+    on the engines that `spec` selects."""
 
-    def __init__(self, repo: Path, scratch: Path) -> None:
+    def __init__(self, repo: Path, scratch: Path, spec: str = f"{L.GO}=rust") -> None:
         self.repo = repo
         self.scratch = scratch
+        self.spec = spec
         self.parsers, self.queries = load_parsers()
         self.graph: list[str] = []
         scratch.mkdir()
@@ -77,7 +79,7 @@ class Indexed:
                 project_name=_PROJECT,
                 skip_embeddings=True,
                 state_dir=self.scratch / "state",
-                index_engine=parse_index_engine(f"{L.GO}=rust"),
+                index_engine=parse_index_engine(self.spec),
             ).run(force=force)
             assert isinstance(ingestor, MemgraphIngestor)
             ingestor.flush_all()
@@ -90,7 +92,7 @@ class Indexed:
         return canonical(export, self.repo)
 
     def assert_fresh(self) -> None:
-        fresh = Indexed(self.repo, self.scratch.with_name("fresh"))
+        fresh = Indexed(self.repo, self.scratch.with_name("fresh"), self.spec)
         fresh.run(force=True)
         _assert_same(fresh.graph, self.graph, "graph against a fresh index")
 
