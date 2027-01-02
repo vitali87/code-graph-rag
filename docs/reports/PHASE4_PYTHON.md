@@ -1639,7 +1639,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      more registered while it does, and which name a base keeps without an edge
      can differ then.
 
-     The ninth (#MMMM) is what a method's row says by more than its file
+     The ninth (#4455) is what a method's row says by more than its file
      (`py::methods`): that it overrides one of a standard library class its own
      extends, which pass 2 marks by the names the bases have then, and that a
      decorator makes it an attribute, which stage 6 finds once every file is
