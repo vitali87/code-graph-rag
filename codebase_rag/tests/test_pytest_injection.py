@@ -504,6 +504,7 @@ def test_first(first): first.get()
     }
 
 
+@pytest.mark.index_engine("python=python")
 def test_nothing_kept_between_tests_holds_a_syntax_node(tmp_path: Path) -> None:
     root = tmp_path / "project"
     _write(root, "app.py", _APP)

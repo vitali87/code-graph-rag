@@ -196,6 +196,7 @@ def test_incremental_skip_reparse_add_delete_force_and_broken_symlink(
         assert spy.call_count > 0
 
 
+@pytest.mark.index_engine("python=python")
 def test_crash_races_publish_ordering_and_prune_flush(
     tmp_path: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

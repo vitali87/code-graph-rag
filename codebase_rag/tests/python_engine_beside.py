@@ -13,13 +13,15 @@ from __future__ import annotations
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import python_engine
+from codebase_rag import index_engine, python_engine
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 
 
 def fold_beside_pass_2(patch: pytest.MonkeyPatch) -> None:
-    """Have each run that `patch` holds for make the fold beside its pass 2."""
+    """Have each run that `patch` holds for make the fold beside its pass 2,
+    which a preview would put on the engine."""
+    patch.setattr(index_engine, "PREVIEW", frozenset())
     patch.setattr(GraphUpdater, "_hand_back_python_index", _fold)
 
 

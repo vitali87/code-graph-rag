@@ -559,6 +559,7 @@ async def test_progress_reporter_throttling_and_filtering_counts() -> None:
     assert gate.relationships_emitted == 0
 
 
+@pytest.mark.index_engine("python=python")
 def test_graph_updater_holds_sync_lock_across_progress_callbacks(
     sample_repo: Path,
 ) -> None:

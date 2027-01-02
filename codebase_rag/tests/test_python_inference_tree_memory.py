@@ -85,6 +85,7 @@ def _calls(ingestor: MagicMock) -> set[tuple[str, str]]:
     }
 
 
+@pytest.mark.index_engine("python=python")
 def test_type_inference_holds_the_trees_of_a_few_files_only(temp_repo: Path) -> None:
     files = {"one.py": _ONE}
     for i in range(_FILES):
@@ -96,6 +97,7 @@ def test_type_inference_holds_the_trees_of_a_few_files_only(temp_repo: Path) -> 
     assert len(held) <= cs.PY_DEFINITION_INDEX_TREES
 
 
+@pytest.mark.index_engine("python=python")
 def test_classes_of_one_name_in_a_module_keep_their_own_members(
     temp_repo: Path,
 ) -> None:
@@ -141,6 +143,7 @@ def test_files_of_one_layout_keep_their_own_members(temp_repo: Path) -> None:
     }
 
 
+@pytest.mark.index_engine("python=python")
 @pytest.mark.parametrize("class_first", [True, False])
 def test_a_module_that_is_one_class_is_not_taken_for_it(
     temp_repo: Path, class_first: bool

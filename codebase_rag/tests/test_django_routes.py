@@ -800,6 +800,7 @@ def test_path_present_on_disk_treats_permission_denied_as_present(
     assert GraphUpdater._path_present_on_disk(inaccessible) is True
 
 
+@pytest.mark.index_engine("python=python")
 def test_a_deep_diamond_reads_each_class_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

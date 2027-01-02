@@ -268,6 +268,7 @@ def _modules(files: Collection[str]) -> list[str]:
 
 
 class TestTheEngineWritesTheCalls:
+    @pytest.mark.index_engine("python=python")
     def test_python_walks_and_parses_no_js_ts_file(
         self, tmp_path: Path, walked: Walked
     ) -> None:

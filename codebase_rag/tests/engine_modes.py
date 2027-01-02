@@ -69,7 +69,8 @@ outside it is, as a sync from the last one compared.
 
 `@pytest.mark.index_engine("javascript=python")` sets one test's selection
 over the mode's, for an internals test that must stay on Python until it is
-rewritten. The test still runs in every mode.
+rewritten, and for one that counts what a run does, to which the comparison's
+runs would add theirs. The test still runs in every mode.
 
 Loaded as a plugin from pyproject's `addopts` (`-p`), as `suite_shards` is:
 a bare `pytest`, CI's invocation, loads the tests' conftest too late to

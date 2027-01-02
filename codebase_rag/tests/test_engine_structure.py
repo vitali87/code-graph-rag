@@ -718,6 +718,7 @@ def _recording(monkeypatch: pytest.MonkeyPatch) -> list[RecordedCall]:
 
 
 class TestRuns:
+    @pytest.mark.index_engine("python=python")
     def test_a_run_settles_its_structure_and_its_file_rows(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -747,6 +748,7 @@ class TestRuns:
         assert row is not None
         assert dict(row.node.properties)[cs.KEY_PATH] == "pkg/sub/mod.py"
 
+    @pytest.mark.index_engine("python=python")
     @needs_links
     def test_a_folder_that_turns_into_a_loop_of_links_mid_run_ends_no_settling(
         self,
@@ -790,6 +792,7 @@ class TestRuns:
         assert bool(_fail_on_swallowed_pass_errors) is loop_raises
         _fail_on_swallowed_pass_errors.clear()
 
+    @pytest.mark.index_engine("python=python")
     def test_a_run_writes_today_s_rows_in_today_s_order(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
