@@ -15,13 +15,13 @@ from ...types_defs import (
     SimpleNameLookup,
 )
 from ..import_processor import ImportProcessor
+from .answers import Answers
 from .ast_analyzer import PythonAstAnalyzerMixin, pattern_rebinds, scope_facts
 from .definition_index import PythonDefinitionIndexes
 from .dependency_injection import PytestFixtures
 from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .type_bounds import inline_bounds, typevar_bound
 from .utils import (
-    AssignmentScope,
     external_class_may_bind,
     factory_result,
     first_parameter,
@@ -80,12 +80,9 @@ class PythonTypeInferenceEngine(
         "module_qn_to_file_path",
         "class_inheritance",
         "simple_name_lookup",
-        "_method_return_type_cache",
-        "_type_inference_in_progress",
         "_available_classes_cache",
         "_enum_members",
-        "_self_assignment_cache",
-        "_class_member_type_cache",
+        "_answers",
         "_definition_indexes",
         "fixtures",
     )
@@ -112,18 +109,16 @@ class PythonTypeInferenceEngine(
         self.class_inheritance = class_inheritance
         self.simple_name_lookup = simple_name_lookup
 
-        self._method_return_type_cache: dict[str, str | None] = {}
-        self._type_inference_in_progress: set[str] = set()
         # Each enum's members by its qualified name. A Node as the key, or in
         # the value, would keep the enum's whole tree alive for the run.
         self._enum_members: dict[str, frozenset[str]] = {}
         self._available_classes_cache: dict[str, list[str]] = {}
-        # Keyed by place: a Node in the key keeps its tree alive, as above, and
-        # a freed wrapper's id() is reused by unrelated nodes, whose stale hits
-        # varied with memory layout. An edit can leave every place as it was, so
-        # each run and reingest starts with none.
-        self._self_assignment_cache: dict[AssignmentScope, dict[str, str] | None] = {}
-        self._class_member_type_cache: dict[str, dict[str, str]] = {}
+        # What functions return and members are. Its keys name places: a Node in
+        # one keeps its tree alive, as above, and a freed wrapper's id() is
+        # reused by unrelated nodes, whose stale hits varied with memory layout.
+        # An edit can leave every place as it was, so each run and reingest
+        # starts with none.
+        self._answers = Answers()
         self._definition_indexes = PythonDefinitionIndexes()
         self.fixtures = PytestFixtures(self)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 from tree_sitter import Node
@@ -255,8 +256,8 @@ class PytestFixtures:
     """One cache per call pass, none of it holding a syntax node.
 
     A fixture can request the parent fixture of the same name. A sentinel is
-    kept while a fixture's type or a module's scope is being read, to break
-    the cycles of an invalid suite.
+    kept while a module's scope is being read, to break the cycles of an
+    invalid suite.
     """
 
     def __init__(self, engine: PythonTypeInferenceEngine) -> None:
@@ -264,18 +265,18 @@ class PytestFixtures:
         self._conftests: dict[Path, str] | None = None
         self._scopes: dict[str, _Scope] = {}
         self._chains: dict[str, tuple[str, ...]] = {}
-        self._types: dict[tuple[Fixture, _View | None], str | None] = {}
         # The last function asked about: the call pass asks several times.
-        self._last: tuple[tuple[str, int, _View | None], _Uses] | None = None
-        # The test a fixture's type is being read for, whose nearer fixtures
-        # the fixture's own parameters then receive.
-        self._requester: _View | None = None
+        self._last: (
+            tuple[tuple[str, int, tuple[Fixture, _View] | None], _Uses] | None
+        ) = None
+        # The fixture whose type is being read and the test it is read for,
+        # whose nearer fixtures the fixture's own parameters then receive.
+        self._requester: tuple[Fixture, _View] | None = None
 
     def clear(self) -> None:
         self._conftests = None
         self._scopes.clear()
         self._chains.clear()
-        self._types.clear()
         self._last = None
 
     # --- what a call pass asks ------------------------------------------------
@@ -330,7 +331,10 @@ class PytestFixtures:
             return self._test_uses(caller, module, owner)
         if (fixture := self._scope(owner).bindings.get(name)) is None:
             return _NOTHING
-        view = self._requester or _View(self._chain(owner))
+        if self._requester is not None and self._requester[0] == fixture:
+            view = self._requester[1]
+        else:
+            view = _View(self._chain(owner))
         found = {
             wanted: Injection(target, True)
             for wanted in fixture.requests
@@ -633,22 +637,23 @@ class PytestFixtures:
         """The type of the value `fixture` gives a function that looks its
         fixtures up in `view`."""
         # One without parameters gives the same value everywhere.
-        key = (fixture, view if fixture.requests else None)
-        if key in self._types:
-            return self._types[key]
-        self._types[key] = None
+        seen = (*view.owners, "", *sorted(view.direct)) if fixture.requests else ()
+        return self.engine._answers.type_of(
+            (cs.PyTypeQuestion.FIXTURE, fixture.qn, *fixture.span, *seen),
+            partial(self._read_value_type, fixture, view),
+        )
+
+    def _read_value_type(self, fixture: Fixture, view: _View) -> str | None:
         if (function := self._function(fixture)) is None:
             return None
-        requester, self._requester = self._requester, view
+        requester, self._requester = self._requester, (fixture, view)
         try:
             inferred = self._body_type(function, fixture)
         finally:
             self._requester = requester
-        if inferred:
-            self._types[key] = (
-                self.engine._get_project_class_qn(inferred, fixture.module) or inferred
-            )
-        return self._types[key]
+        if not inferred:
+            return None
+        return self.engine._get_project_class_qn(inferred, fixture.module) or inferred
 
     def _function(self, fixture: Fixture) -> Node | None:
         """The fixture's function, from the tree the AST cache has now."""

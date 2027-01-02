@@ -520,6 +520,7 @@ class TypeInferenceEngine:
         # A re-walked module's trees are new; a node id could come round again.
         if self._python_type_inference is not None:
             self._python_type_inference.fixtures.clear()
+            self._python_type_inference._answers.clear()
         self._scope_types_memo.clear()
         self._own_scope_names_memo.clear()
         self._scope_types_module = None

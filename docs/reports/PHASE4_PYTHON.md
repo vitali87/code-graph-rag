@@ -458,18 +458,33 @@ rule for rule:
   OF_TYPE, as #3974 did for Go.
 
 Python's return-type inference is lazy and recursive. A caller's question
-asks the callee's return statements, which may ask another callee. The
-answers are memoised per run (`_method_return_type_cache`), and a cycle is
-cut by `recursion_guard`, which answers None for a question already open.
-An answer computed under a cut cycle is memoised too, so in a cycle of
-return types the answer can depend on which function was asked first. The
-engine resolves calls on many threads, each with its own caches, and must
-answer as Python does. Step 0 settles it:
+asks the callee's return statements, which may ask another callee, or the
+class of a `self.x`, which asks what was assigned to it. The answers are
+memoised per run. A cycle used to be cut by answering None for a question
+already open, and an answer computed under a cut was memoised too, so in a
+cycle of return types the answer depended on which function was asked first.
+The engine resolves calls on many threads, each with its own caches, and must
+answer as Python does. Step 0 settled the rule, in
+`codebase_rag/parsers/py/answers.py`:
 
-- a test asks a cycle's members in two orders and compares;
-- if the answers differ, Python memoises only answers whose walk met no
-  open cycle below its own place, as the JS/TS re-export walk does;
-- the same step removes the recursion itself (lesson 1).
+- A question in no cycle is answered from final answers alone.
+- A cycle's questions are answered together, in rounds. In the first round
+  none of them knows anything of the others. Each later round asks again those
+  that asked for an answer which changed, until none does. An answer once
+  given stays, and a table of types by name keeps each name it knows.
+- Memoising only the answers whose walk met no open cycle, as the JS/TS
+  re-export walk does, is not enough here. `def a(): return b() or C()` with
+  `def b(): return a() or D()` still gives both functions the answer of the
+  one asked first.
+- Where an answer decides which question comes next (`x = a()`, then
+  `x.b()`), the start can also decide what belongs to the cycle. So a cycle is
+  always entered from its least question, by kind and then by name.
+- Questions wait on a stack of their own. Past a dozen inside one another the
+  next is put off, the interpreter's stack is unwound, and the ones that
+  waited are asked again once it has its answer (lesson 1).
+
+The engine follows the same rule with the same entry question.
+`test_python_type_answers.py` asks generated cycles in many orders.
 
 ### Jedi
 
@@ -1383,8 +1398,8 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      in the 3.12 and 3.13 cells, and with the package installed or not.
      The reference graphs recorded again if they change, with why.
    - Return-type inference without recursion and with the cycle rule
-     (section 2). *Tests:* the 300-long chain resolves; a cycle's members
-     asked in two orders give one answer.
+     (section 2), done in #4424. *Tests:* the 300-long chain resolves; a
+     cycle's members asked in two orders give one answer.
    - The held updater's layout (section 4) settled with a held-updater
      test and a sync test, Python fixed if they differ.
    - The Python evaluations take `--preview` and a target, and run in

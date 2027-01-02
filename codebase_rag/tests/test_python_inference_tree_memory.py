@@ -18,8 +18,6 @@ from codebase_rag.parsers.py.type_inference import PythonTypeInferenceEngine
 from codebase_rag.tests.conftest import create_and_run_updater, get_relationships
 
 _FILES = 3 * cs.PY_DEFINITION_INDEX_TREES
-# The run's own structures, which other engines share.
-_SHARED = frozenset({"_js_type_inference_getter"})
 
 _ONE = "class One:\n    def go(self):\n        return 1\n"
 _TWO = "class Two:\n    def go(self):\n        return 2\n"
@@ -65,7 +63,7 @@ def _trees_held(engine: PythonTypeInferenceEngine) -> set[Node]:
     caches = [
         getattr(engine, name)
         for name in PythonTypeInferenceEngine.__slots__
-        if name.startswith("_") and name not in _SHARED
+        if name.startswith("_")
     ]
     queue = deque(caches)
     while queue:
@@ -164,11 +162,11 @@ def test_a_module_that_is_one_class_is_not_taken_for_it(
     def of_module() -> str | None:
         return engine._try_infer_from_self_assignments("item", module_qn)
 
-    engine._self_assignment_cache.clear()
+    engine._answers.clear()
     class_alone = of_class()
-    engine._self_assignment_cache.clear()
+    engine._answers.clear()
     module_alone = of_module()
-    engine._self_assignment_cache.clear()
+    engine._answers.clear()
 
     assert box.byte_range == root.byte_range
     assert class_alone != module_alone

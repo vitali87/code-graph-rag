@@ -6031,9 +6031,7 @@ class GraphUpdater:
         py_engine = self.factory.type_inference._python_type_inference
         if py_engine is not None:
             py_engine._available_classes_cache.clear()
-            py_engine._method_return_type_cache.clear()
-            py_engine._self_assignment_cache.clear()
-            py_engine._class_member_type_cache.clear()
+            py_engine._answers.clear()
             py_engine._definition_indexes.clear()
             py_engine._enum_members.clear()
         clear_scope_facts()
