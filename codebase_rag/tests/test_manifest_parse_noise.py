@@ -120,6 +120,7 @@ def test_empty_and_invalid_manifests_log_at_debug_only(
         )
 
 
+@pytest.mark.index_engine("python=python")
 def test_index_run_and_reingest_summarize_manifests_without_error(
     tmp_path: Path, records: list[tuple[str, str]]
 ) -> None:

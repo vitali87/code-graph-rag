@@ -267,6 +267,7 @@ def _before_the_fold(patch: pytest.MonkeyPatch, change: Callable[[], None]) -> N
 
 
 class TestTheRunWritesTheEnginesRows:
+    @pytest.mark.index_engine("python=python")
     def test_pythons_passes_reach_the_store_with_none_of_js_ts_rows(
         self, tmp_path: Path, recorded: Recorded
     ) -> None:

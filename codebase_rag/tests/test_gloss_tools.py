@@ -609,6 +609,7 @@ def test_grading_compares_the_recorded_hash_with_the_subjects_current_one() -> N
     assert "DELETE" not in q
 
 
+@pytest.mark.index_engine("python=python")
 def test_a_full_rebuild_ends_by_reanchoring_the_notes(tmp_path: Path) -> None:
     # The finding this pins: a forced rebuild whose inbound-edge capture failed
     # deleted and recreated the definitions with nothing to restore, leaving

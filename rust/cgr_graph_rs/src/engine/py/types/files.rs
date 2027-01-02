@@ -17,6 +17,8 @@ use super::walks::single_module_bindings;
 use crate::engine::checkout_read::read_checkout_head;
 use crate::engine::held_trees::HeldTrees;
 use crate::engine::js_ts::ancestry::Ancestry;
+use crate::engine::md5_bytes;
+use crate::engine::py::linked::Linked;
 use crate::engine::py::{grammar_source, python_parser, Claim, Interpreter};
 use crate::engine::read::{joined, Sources};
 use crate::trees::scopes::ScopeFacts;
@@ -32,38 +34,45 @@ pub struct Source {
 pub struct Store<'a> {
     root: &'a Path,
     sources: &'a Sources,
+    /// The md5 of what the index was read from, by each file's path.
+    digests: &'a HashMap<String, String>,
     interpreter: &'a dyn Interpreter,
     kept: HeldTrees<Source>,
 }
 
 impl<'a> Store<'a> {
-    pub fn new(root: &'a Path, sources: &'a Sources, interpreter: &'a dyn Interpreter) -> Self {
+    pub fn new(linked: &'a Linked, interpreter: &'a dyn Interpreter) -> Self {
         Store {
-            root,
-            sources,
+            root: &linked.root,
+            sources: &linked.sources,
+            digests: &linked.digests,
             interpreter,
             kept: HeldTrees::default(),
         }
     }
 
     /// The file `claim` names, read and parsed now or a little earlier; None
-    /// when it cannot be read or its parse does not finish.
+    /// when it cannot be read, its parse does not finish, or it was changed
+    /// since the index was made of it.
     pub fn read(&self, claim: &Claim) -> Option<Arc<Source>> {
         self.kept.get(&claim.path, || {
             let read = match self.sources.get(&claim.path) {
                 Some(held) => held.as_ref().as_ref().to_vec(),
-                None => read_checkout_head(
-                    self.root,
-                    &joined(self.root, &claim.path),
-                    true,
-                    usize::MAX,
-                )?,
+                None => self.unchanged(&claim.path)?,
             };
             let bytes = grammar_source(claim, &read, self.interpreter)?.into_owned();
             let tree = python_parser()?.parse(&bytes, None)?;
             let size = bytes.len();
             Some((Source { bytes, tree }, size))
         })
+    }
+
+    /// The bytes of the file at `path` on the disk, if the index was made of
+    /// the same ones.
+    fn unchanged(&self, path: &str) -> Option<Vec<u8>> {
+        let read = read_checkout_head(self.root, &joined(self.root, path), true, usize::MAX)?;
+        let known = self.digests.get(path)?;
+        (*known == md5_bytes(&read)).then_some(read)
     }
 }
 

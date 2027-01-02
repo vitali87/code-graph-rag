@@ -523,8 +523,7 @@ class TestTheEngineIsAsked:
         files = {"one.py": _LIB, "a.py": text}
         read = WrittenFiles(written_repo(tmp_path / "repo", files), tmp_path)
         module_qn = f"{PROJECT}.a"
-        calls = [match.span() for match in re.finditer(r"act\(.*\)", text)]
-        told = {calls[0]: f"{PROJECT}.one.other", calls[1]: ""}
+        told = {(1, 0, "act"): f"{PROJECT}.one.other", (2, 0, "act"): ""}
 
         written = engine_files(read.linked, {}, {module_qn: told}).files[module_qn]
 

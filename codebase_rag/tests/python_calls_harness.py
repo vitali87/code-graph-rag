@@ -37,23 +37,25 @@ class IndexedCalls:
     ) -> None:
         self.repo = repo
         parsers, queries = load_parsers()
-        updater = GraphUpdater(
-            ingestor=_StatefulIngestor(),
-            repo_path=repo,
-            parsers=parsers,
-            queries=queries,
-            project_name=PROJECT,
-            skip_embeddings=True,
-            state_dir=scratch / "state",
-        )
         with pytest.MonkeyPatch.context() as patch:
+            # Before the updater is made, which takes its languages' engines.
             fold_beside_pass_2(patch)
+            updater = GraphUpdater(
+                ingestor=_StatefulIngestor(),
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=PROJECT,
+                skip_embeddings=True,
+                state_dir=scratch / "state",
+            )
             record(patch)
             updater.run(force=True)
         index = updater.python_engine_index
         assert index is not None, "the run did not reach stage 6"
         self.linked: PythonLinkedHandle = index.linked
-        self.resolver = updater.factory.call_processor._resolver
+        self.processor = updater.factory.call_processor
+        self.resolver = self.processor._resolver
         self.paths = updater.factory.definition_processor.module_qn_to_file_path
         self.foreign_bases = {
             class_qn: bases

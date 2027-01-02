@@ -251,6 +251,24 @@ class InMemoryGraph:
         return nodes, rels
 
 
+class PathNamingGraph(InMemoryGraph):
+    """One that also names the files of its modules, as a store does, by which
+    a new updater seeds its own: on the Rust engine a module without one
+    counts as not indexed, and no edge leads there."""
+
+    def fetch_all(
+        self, query: str, params: PropertyDict | None = None
+    ) -> list[ResultRow]:
+        if query != cs.CYPHER_ALL_MODULE_PATHS_INTERNAL:
+            return super().fetch_all(query, params)
+        keys = (cs.KEY_QUALIFIED_NAME, cs.KEY_PATH)
+        return [
+            {key: props.get(key) for key in keys}
+            for (label, _uid), props in self.nodes.items()
+            if label == cs.NodeLabel.MODULE
+        ]
+
+
 NODE_UNIQUE_KEYS = cs.NODE_UNIQUE_CONSTRAINTS
 
 
@@ -350,7 +368,7 @@ class TestAffectedCallerReprocessing:
         incr_root = tmp_path / "incr"
         incr_root.mkdir()
         _write_override_tree(incr_root, with_override=False)
-        incr_graph = InMemoryGraph()
+        incr_graph = PathNamingGraph()
         _make_updater(incr_root, incr_graph).run(force=True)
 
         _write_override_tree(incr_root, with_override=True)

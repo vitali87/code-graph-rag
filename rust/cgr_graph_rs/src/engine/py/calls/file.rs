@@ -5,20 +5,23 @@
 //! decorators, its tables and the other names its classes give their methods.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::body::Body;
-use super::callbacks::{Handed, Recorder};
+use super::callbacks::{Asked, Handed, Recorder};
 use super::dispatch::INIT;
 use super::edges::{Edge, Writing};
+use super::imported::CALL_METHOD;
 use super::resolver::Resolver;
 use super::text::{head_and_rest, joined, DOT};
 use super::{Callees, Told, Verdict};
+use crate::engine::callable_flow::Place;
 use crate::engine::go::calls::walk::{CALLS, KEY_RESOLUTION, MODULE, REFERENCES};
 use crate::engine::go::calls::Property;
 use crate::engine::merge::Label;
 use crate::engine::py::aliases::references;
+use crate::engine::py::constructors::{constructors, Constructor};
 use crate::engine::py::linked::Placed;
 use crate::engine::py::syntax as py;
 use crate::engine::py::types::annotations::is_identifier;
@@ -40,6 +43,9 @@ const KEY_VIA: &str = "via";
 const KEY_REQUESTED_AS: &str = "requested_as";
 /// What says that pytest makes the call (`cs.PYTEST_INJECTION`).
 const FIXTURE: &str = "fixture";
+/// Before the name of a fixture that none has yet
+/// (`cs.PYTEST_WAITING_PREFIX`).
+const AWAITED_FIXTURE: &str = "fixture:";
 
 /// What one caller writes, by its label and its qualified name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +55,39 @@ pub struct Written {
     pub edges: Vec<Edge>,
 }
 
-/// What a type checker says of a file's calls, by where they start and end.
-pub type Answers = HashMap<(usize, usize), Told>;
+/// What one file's calls write, and what the run keeps of them: for its edges
+/// to other files, and for the next run, which may read this one again for
+/// what another file changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileCalls {
+    /// What its callers write, each in the call pass's order.
+    pub callers: Vec<Written>,
+    /// The names that a file not there yet may define (`note_unresolved`).
+    pub awaited: BTreeSet<String>,
+    /// The members it calls that no class of their receiver defines
+    /// (`field_call_names_for`).
+    pub missed: BTreeSet<String>,
+    /// What each class of it keeps of what it is made with
+    /// (`ctor_class_details`).
+    pub constructors: BTreeMap<String, Constructor>,
+    /// The classes it makes with a function, and the place it gives that at
+    /// (`raw_field_sites_for`).
+    pub made_with: Vec<(String, Place)>,
+}
+
+/// What a type checker says of a file's calls, by the row and the column of
+/// the name called, with that name.
+pub type Answers = HashMap<(usize, usize), (String, Told)>;
+
+/// `_python_callee_name_node`: the name that `call` calls.
+fn called_name(call: Syn<'_>) -> Option<Syn<'_>> {
+    let called = call.field(py::FIELD_FUNCTION)?;
+    match called.kind() {
+        py::IDENTIFIER => Some(called),
+        py::ATTRIBUTE => called.field(py::FIELD_ATTRIBUTE),
+        _ => None,
+    }
+}
 
 /// A function, a method or the module, as the call pass takes it.
 struct Caller<'f> {
@@ -240,6 +277,8 @@ struct Reading<'f, 'r> {
     places: Option<&'f HashMap<(usize, usize), Placed>>,
     told: &'r Answers,
     handed: RefCell<Handed>,
+    asked: RefCell<Asked>,
+    awaited: RefCell<BTreeSet<String>>,
     /// The types a function lends those in it, by the function and the class
     /// whose `self` it sees (`_scope_types_memo`).
     lent: RefCell<HashMap<(usize, Option<String>), Lent>>,
@@ -414,6 +453,7 @@ impl<'f> Reading<'f, '_> {
         body.recorder = Some(Recorder {
             label: caller.label,
             found: &self.handed,
+            asked: &self.asked,
         });
         body.note_caller(caller.invoked);
         let mut edges = self.fixtures(caller.node);
@@ -421,7 +461,7 @@ impl<'f> Reading<'f, '_> {
         edges.extend(body.operators());
         edges.extend(body.references());
         for call in calls.iter().filter(|call| !ends_long_chain(**call)) {
-            edges.extend(body.call(*call, self.told.get(&(call.start(), call.end()))));
+            edges.extend(body.call(*call, self.told(*call)));
         }
         edges.extend(body.managers());
         Written {
@@ -431,9 +471,24 @@ impl<'f> Reading<'f, '_> {
         }
     }
 
+    /// What a type checker says of `call`.
+    fn told(&self, call: Syn<'f>) -> Option<&Told> {
+        if self.told.is_empty() {
+            return None;
+        }
+        let name = called_name(call)?;
+        let place = name.node.start_position();
+        let (written, told) = self.told.get(&(place.row, place.column))?;
+        name.spells(written).then_some(told)
+    }
+
     /// `_emit_fixture_requests`.
     fn fixtures(&self, caller: Syn<'f>) -> Vec<Edge> {
-        let requested = self.infer.requested_fixtures(caller, self.module_qn);
+        let uses = self.infer.fixtures_of(caller, self.module_qn);
+        let missed = uses.missed.iter();
+        let missed = missed.map(|name| format!("{AWAITED_FIXTURE}{name}"));
+        self.awaited.borrow_mut().extend(missed);
+        let requested = self.infer.requested_fixtures(&uses);
         let classes = self.callees.names.classes;
         let edges = requested.into_iter().filter_map(|(target, name)| {
             Some(Edge {
@@ -569,13 +624,47 @@ impl<'f> Body<'f, '_> {
     }
 }
 
-/// What a file's callers write, each in the call pass's order, and what they
-/// hand from one to another.
-pub type FileEdges = (Vec<Written>, Handed);
+impl Reading<'_, '_> {
+    /// What the run keeps of the file beside its edges, those of `callers`,
+    /// and what its callers hand to other files.
+    fn finished(
+        self,
+        root: Syn<'_>,
+        awaits_call: bool,
+        callers: Vec<Written>,
+    ) -> (FileCalls, Handed) {
+        let Asked { missed, made_with } = self.asked.into_inner();
+        let mut awaited = self.awaited.into_inner();
+        if awaits_call {
+            awaited.insert(CALL_METHOD.to_owned());
+        }
+        // Of two classes of one name, the last of the project counts.
+        let known = &self.callees.names.classes.view.linked.constructors;
+        let own = constructors(root.node, root.file.source).into_iter();
+        let own = own.filter_map(|(below, _)| {
+            let class = joined(self.module_qn, &below);
+            let held = known.get(&class)?.clone();
+            Some((class, held))
+        });
+        let calls = FileCalls {
+            callers,
+            awaited,
+            missed,
+            constructors: own.collect(),
+            made_with,
+        };
+        (calls, self.handed.into_inner())
+    }
+}
 
-/// What each caller of the file `module_qn` writes; None for a file that
-/// cannot be read any more. `told`: what a type checker says of its calls.
-pub fn written(callees: &Callees<'_>, module_qn: &str, told: &Answers) -> Option<FileEdges> {
+/// What the calls of the file `module_qn` write, and what they hand from it to
+/// other files; None for a file that cannot be read any more. `told`: what a
+/// type checker says of its calls.
+pub fn written(
+    callees: &Callees<'_>,
+    module_qn: &str,
+    told: &Answers,
+) -> Option<(FileCalls, Handed)> {
     let opened = Opened::default();
     let view = callees.names.classes.view;
     let infer = Infer::new(view, &opened);
@@ -587,6 +676,8 @@ pub fn written(callees: &Callees<'_>, module_qn: &str, told: &Answers) -> Option
         places: view.linked.places.get(module_qn),
         told,
         handed: RefCell::default(),
+        asked: RefCell::default(),
+        awaited: RefCell::default(),
         lent: RefCell::default(),
     };
     let root = file.root();
@@ -612,5 +703,5 @@ pub fn written(callees: &Callees<'_>, module_qn: &str, told: &Answers) -> Option
         invoked: &[],
     };
     found.push(reading.written(&mut resolver, &module, calls(None)));
-    Some((found, reading.handed.into_inner()))
+    Some(reading.finished(root, resolver.awaits_call.get(), found))
 }

@@ -650,6 +650,7 @@ class _ProofBudgetExceededError(Exception):
     pass
 
 
+@pytest.mark.index_engine("python=python")
 def test_alias_chain_is_classified_in_linear_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

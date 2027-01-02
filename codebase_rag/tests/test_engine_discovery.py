@@ -728,6 +728,7 @@ class TestComparison:
 
 
 class TestPlanForRun:
+    @pytest.mark.index_engine("python=python")
     def test_a_run_uses_the_frame_s_plan(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

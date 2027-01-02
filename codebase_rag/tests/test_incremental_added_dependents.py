@@ -467,6 +467,7 @@ def test_the_batch_path_asks_both_added_file_lookups(
     assert asked == {"importers": ["pkg/base.py"], "waiters": ["pkg/base.py"]}
 
 
+@pytest.mark.index_engine("python=python")
 def test_the_scoped_path_offers_created_files_only(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

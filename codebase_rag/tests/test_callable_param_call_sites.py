@@ -174,6 +174,7 @@ def test_python_callback_sites_direct_multi_closure_and_shadowing(
     }
 
 
+@pytest.mark.index_engine("python=python")
 def test_forwarded_uninvoked_and_siteless_callbacks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

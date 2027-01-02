@@ -1095,6 +1095,25 @@ class GoLinkParts(NamedTuple):
 # label, start qn, rel_type, end label, end qn, properties)`, each end found
 # by its qualified name.
 type GoCallRow = tuple[str, str, str, str, str, list[tuple[str, PropertyValue]]]
+
+
+class PythonFileCalls(NamedTuple):
+    """What the Rust engine's walk of one Python file's calls leaves
+    (`python_engine.python_file_edges`): the rows; the names a file added later
+    may define (`ImportProcessor.note_unresolved`); and what the next sync's
+    flow closure is told of the file (`CallProcessor.take_engine_calls`): the
+    members it calls that no class of their receiver has, by each of its
+    classes the parameters of the constructor with the attributes that keep
+    them under another name, and the classes it makes with a function, each
+    with the place or the name that is given at."""
+
+    rows: list[GoCallRow]
+    awaited: set[str]
+    missed: set[str]
+    constructors: dict[str, tuple[tuple[str, ...], tuple[tuple[str, str], ...]]]
+    made_with: list[tuple[str, int | str]]
+
+
 # A Go or JS/TS file as the callable-flow closure reads it on the engine
 # (`go_engine.go_flow_scans`, `js_ts_engine.js_ts_flow_scans`): each function
 # as (name, parameters, invoked positions, forwards as (callee, position,

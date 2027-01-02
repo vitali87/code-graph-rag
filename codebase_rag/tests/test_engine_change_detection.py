@@ -694,6 +694,7 @@ class TestInSync:
 
 
 class TestRuns:
+    @pytest.mark.index_engine("python=python")
     def test_each_run_tracks_changed_deleted_and_cached_files(
         self,
         tmp_path: Path,
@@ -718,6 +719,7 @@ class TestRuns:
         assert frame.mtimes is not None
         assert [key for key, _mtime in frame.mtimes] == [".", "pkg", "pkg/sub"]
 
+    @pytest.mark.index_engine("python=python")
     def test_a_hash_at_or_under_the_cache_mtime_is_kept_unread(
         self, tmp_path: Path, answers: list[engine_frame.FileChanges]
     ) -> None:
@@ -748,6 +750,7 @@ class TestRuns:
             assert dict(frame.hashes)["a.py"] == "f" * 32
             assert "a.py" not in changed
 
+    @pytest.mark.index_engine("python=python")
     def test_files_whose_cached_hashes_are_unusable_are_re_parsed_as_known(
         self,
         tmp_path: Path,
@@ -812,6 +815,7 @@ class TestRuns:
             frame = answers[-1]
             assert frame.full_build is True
 
+    @pytest.mark.index_engine("python=python")
     @pytest.mark.parametrize("offset", [-5.0, 5.0])
     def test_the_watermark_stamps_the_cache_a_project_run_publishes(
         self,

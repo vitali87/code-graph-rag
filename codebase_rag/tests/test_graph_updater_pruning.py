@@ -461,6 +461,7 @@ class TestDeletedFileInProcessFiles:
         ]
         assert len(delete_calls) == 0
 
+    @pytest.mark.index_engine("python=python")
     @patch("codebase_rag.graph_updater.GraphUpdater._prune_orphan_nodes")
     def test_run_calls_prune(
         self,

@@ -41,6 +41,7 @@ use cgr_graph_rs::engine::py::types::view::View;
 use cgr_graph_rs::engine::py::types::{Caller, Types};
 use cgr_graph_rs::engine::py::visible::{Answer, Asked, Imports};
 use cgr_graph_rs::engine::py::{python_parser, Interpreter, Test, WalkRules};
+use cgr_graph_rs::engine::string_calls::StringCalls;
 use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs_fuzz::{require, rules, Input};
 use libfuzzer_sys::fuzz_target;
@@ -689,7 +690,11 @@ fuzz_target!(|data: &[u8]| {
         .into_iter()
         .map(|(module_qn, _)| (module_qn, FileAnswers::new()))
         .collect();
-    type FileEdges = (Vec<Option<Vec<calls::Written>>>, Vec<Row>, calls::Flows);
+    type FileEdges = (Vec<Option<calls::FileCalls>>, Vec<Row>, calls::Flows);
+    let around = calls::Around {
+        foreign_bases: ForeignBases::new(),
+        strings: StringCalls::default(),
+    };
     let answer = |engine: &Engine, asked: &[(String, FileAnswers)], before: &calls::Flows| {
         let view = View::new(&linked, &library, &Stub);
         let mut files = Vec::new();
@@ -697,7 +702,7 @@ fuzz_target!(|data: &[u8]| {
             files.push(callers);
             Ok::<(), Infallible>(())
         };
-        let found = engine.python_file_edges(&view, &ForeignBases::new(), asked, before, written);
+        let found = engine.python_file_edges(&view, &around, asked, before, written);
         let (followed, flows) = found.unwrap_or_else(|never| match never {});
         (files, followed, flows)
     };
@@ -727,8 +732,9 @@ fuzz_target!(|data: &[u8]| {
         "what a file writes depends on which module asks first"
     );
     require!(
-        one.iter().all(|callers| {
-            let callers = callers.as_deref().unwrap_or_default();
+        one.iter().all(|calls| {
+            let callers = calls.as_ref().map(|calls| calls.callers.as_slice());
+            let callers = callers.unwrap_or_default();
             // The module's own calls come last.
             callers.last().is_some_and(|last| last.label == "Module")
                 && callers.iter().all(|caller| {

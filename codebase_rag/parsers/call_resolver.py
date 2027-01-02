@@ -56,7 +56,7 @@ from .csharp.overloads import (
 )
 from .dart.utils import dart_binding_spans
 from .engine_io_view import site_key as engine_site_key
-from .frontends.protocol import CallSiteKey
+from .frontends.protocol import CallSiteKey, ResolvedCallSite
 from .import_processor import ImportProcessor
 from .lua import utils as lua_utils
 from .notebook import NotebookSkipped, is_notebook_path, read_notebook
@@ -13145,18 +13145,39 @@ class CallResolver:
             return None
         fact = ti.python_call_sites.get(key)
         if fact is not None:
-            return declared_location(
-                fact.target_file,
-                fact.target_line,
-                fact.target_col,
-                ti.function_locations,
-                ti.module_qn_to_file_path,
-                ti.repo_path,
-                self._py_rel_to_module,
-            )
+            return self._python_declared(fact)
         if key in ti.python_external_sites:
             return PY_EXTERNAL_TARGET
         return None
+
+    def _python_declared(self, fact: ResolvedCallSite) -> tuple[str, str] | None:
+        ti = self.type_inference
+        return declared_location(
+            fact.target_file,
+            fact.target_line,
+            fact.target_col,
+            ti.function_locations,
+            ti.module_qn_to_file_path,
+            ti.repo_path,
+            self._py_rel_to_module,
+        )
+
+    def python_call_facts(self) -> dict[str, dict[tuple[int, int, str], str]]:
+        """What `resolve_python_call_site` answers from, for the Rust engine's
+        walk of the calls: by each file's path from the root, the definition
+        that Jedi says a call reaches, empty where it leaves the project, by
+        the row and the column of the name it calls, from 0, and that name."""
+        ti = self.type_inference
+        reached = dict.fromkeys(
+            ti.python_external_sites - ti.python_call_sites.keys(), ""
+        )
+        for key, fact in ti.python_call_sites.items():
+            if (declared := self._python_declared(fact)) is not None:
+                reached[key] = declared[1]
+        facts: dict[str, dict[tuple[int, int, str], str]] = {}
+        for (file, line, column, name), target in reached.items():
+            facts.setdefault(file, {})[line - 1, column, name] = target
+        return facts
 
     @staticmethod
     def _python_callee_name_node(call_node: Node) -> Node | None:

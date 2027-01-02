@@ -5,6 +5,8 @@
 from collections.abc import Iterable
 from pathlib import Path
 
+import pytest
+
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -38,6 +40,7 @@ def _two_projects(tmp_path: Path) -> tuple[_StatefulIngestor, Path]:
     return store, tmp_path / "svc"
 
 
+@pytest.mark.index_engine("python=python")
 def test_an_incremental_run_rehydrates_its_own_project_only(tmp_path: Path) -> None:
     store, root = _two_projects(tmp_path)
     (root / "caller.py").write_text(
@@ -75,6 +78,7 @@ def test_an_incremental_run_rehydrates_its_own_project_only(tmp_path: Path) -> N
     assert (cs.NodeLabel.FUNCTION, "svc.v2.api.helper") in store.nodes
 
 
+@pytest.mark.index_engine("python=python")
 def test_the_longer_named_project_still_rehydrates_itself(tmp_path: Path) -> None:
     """The control: `svc.v2` owns its own rows under the same rule."""
     store, _root = _two_projects(tmp_path)
