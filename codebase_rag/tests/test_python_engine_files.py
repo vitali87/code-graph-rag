@@ -392,8 +392,7 @@ def own(shop):
     shop.run()
 """,
         },
-        {
-        },
+        {},
     ),
     "a_file_without_a_call": _corner(
         """\

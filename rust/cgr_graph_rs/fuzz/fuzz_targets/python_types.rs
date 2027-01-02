@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Fuzz target: the types of a Python function's variables
 //! (`engine::py::types`), what its names mean (`engine::py::visible`), what
-//! its calls lead to and can reach, and the edges they write
-//! (`engine::py::calls`) on any bytes, in two modules that import each other
+//! its calls lead to and can reach, and the edges they and the whole file
+//! write (`engine::py::calls`) on any bytes, in two modules that import each other
 //! and in a test file, beside a small library and a `conftest.py`.
 //!
 //! What a function's variables hold is read from the annotations around it
@@ -28,7 +28,7 @@ use cgr_graph_rs::engine::js_ts::facts::Groups;
 use cgr_graph_rs::engine::js_ts::resolve::files::Files;
 use cgr_graph_rs::engine::merge::{NamingInputs, NamingRules};
 use cgr_graph_rs::engine::py::calls::{
-    self, Call, Callee, Calls, ForeignBases, Placed, Receiver, Told,
+    self, Call, Callee, Calls, FileAnswers, ForeignBases, Placed, Receiver, Told,
 };
 use cgr_graph_rs::engine::py::linked::{Linked, Run};
 use cgr_graph_rs::engine::py::literal::Names;
@@ -669,16 +669,48 @@ fuzz_target!(|data: &[u8]| {
         one == other,
         "the edges a call writes depend on which module asks first"
     );
+    let fits = |edge: &calls::Edge| {
+        let is_class = edge.label == "Class";
+        let is_of_type = match edge.rel_type {
+            "CALLS" => !is_class,
+            "INSTANTIATES" => is_class,
+            _ => edge.rel_type == "REFERENCES",
+        };
+        registry.contains(&edge.target) && is_of_type
+    };
     require!(
-        one.iter().flatten().flatten().flatten().all(|edge| {
-            let is_class = edge.label == "Class";
-            let fits = match edge.rel_type {
-                "CALLS" => !is_class,
-                "INSTANTIATES" => is_class,
-                _ => edge.rel_type == "REFERENCES",
-            };
-            registry.contains(&edge.target) && fits
-        }),
+        one.iter().flatten().flatten().flatten().all(fits),
         "an edge to none of the project's, or one of another kind than its target's"
+    );
+    let asked: Vec<(String, FileAnswers)> = asked
+        .into_iter()
+        .map(|(module_qn, _)| (module_qn, FileAnswers::new()))
+        .collect();
+    let answer = |engine: &Engine, asked: &[(String, FileAnswers)]| {
+        let view = View::new(&linked, &library, &Stub);
+        engine.python_files(&view, &ForeignBases::new(), asked)
+    };
+    let one = answer(&serial, &asked);
+    require!(
+        one == answer(&pooled, &asked),
+        "one thread and four disagree on what a file writes"
+    );
+    let asked: Vec<_> = asked.into_iter().rev().collect();
+    let mut other = answer(&serial, &asked);
+    other.reverse();
+    require!(
+        one == other,
+        "what a file writes depends on which module asks first"
+    );
+    require!(
+        one.iter().all(|callers| {
+            let callers = callers.as_deref().unwrap_or_default();
+            // The module's own calls come last.
+            callers.last().is_some_and(|last| last.label == "Module")
+                && callers.iter().all(|caller| {
+                    !caller.qualified_name.is_empty() && caller.edges.iter().all(fits)
+                })
+        }),
+        "a file without its module, or an edge that does not fit its target"
     );
 });
