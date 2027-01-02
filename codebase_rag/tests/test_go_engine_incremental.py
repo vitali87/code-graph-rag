@@ -283,6 +283,17 @@ SYNC_CORNERS: dict[str, Corner] = {
         {**_QUEUES, "go-queue/queue.go": _NOT_YET_QUEUE},
         {"go-queue/queue.go": _QUEUE},
     ),
+    # queue.go, beside the folder queue, is the module the folder's name names.
+    "package_renamed_beside_a_file_of_its_folders_name": (
+        {
+            "queue.go": "package m\n\nfunc Root() {}\n",
+            "queue/q.go": "package old\n\nfunc Open() int { return 1 }\n",
+            "m/m.go": _QUEUE_CALLER.replace("go-queue", "queue").replace(
+                "queue.Open", "jobs.Open"
+            ),
+        },
+        {"queue/q.go": "package jobs\n\nfunc Open() int { return 1 }\n"},
+    ),
     "package_renamed_away_from_what_its_importer_calls": (
         _QUEUES,
         {"go-queue/queue.go": _NOT_YET_QUEUE},
@@ -448,6 +459,7 @@ _DEPENDENTS: dict[str, tuple[str, ...]] = {
     "package_var_retargeted": ("p/run.go", "q/r.go"),
     "package_var_no_longer_assigned": ("p/hook.go", "p/run.go", "q/r.go"),
     "package_renamed_to_what_its_importer_calls": ("m/m.go",),
+    "package_renamed_beside_a_file_of_its_folders_name": ("m/m.go",),
     "package_renamed_away_from_what_its_importer_calls": ("m/m.go",),
     "importer_of_an_unchanged_renamed_package": (),
     "new_file": ("p/i.go", "p/m.go", "p/t.go", "q/q.go"),

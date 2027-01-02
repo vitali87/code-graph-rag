@@ -9744,7 +9744,8 @@ class GraphUpdater:
         An import without an alias is called by the name its folder's files
         declare, so `queue.Open()` names nothing until `go-queue` declares
         `package queue`, and no edge leads from the caller to it. The importer
-        records the folder as a reference. A failed read finds none."""
+        records the folder as a reference, or imports the file named as the folder
+        is. A failed read finds none."""
         keys = {key for key in changed if key.endswith(cs.EXT_GO)}
         gone = set(deleted)
         folders = _go_package_dirs(keys | gone)
@@ -9770,17 +9771,31 @@ class GraphUpdater:
             key: clause for key, clause in zip(ordered, clauses, strict=True) if clause
         }
         was, now = go_sources.package_names(before), go_sources.package_names(after)
-        return set(
-            self._waiters_of(
-                {
-                    cs.SEPARATOR_DOT.join(
-                        (self.project_name, *PurePosixPath(folder).parts)
-                    )
-                    for folder in folders
-                    if was.get(folder) != now.get(folder)
-                }
+        names = {
+            cs.SEPARATOR_DOT.join((self.project_name, *PurePosixPath(folder).parts))
+            for folder in folders
+            if was.get(folder) != now.get(folder)
+        }
+        return {*self._waiters_of(names), *self._go_importers_of(names)}
+
+    def _go_importers_of(self, names: Collection[str]) -> set[str]:
+        """The Go files with an import that ends at a module of `names`. A
+        failed read finds none."""
+        if not names or not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_IMPORTERS_OF_NAMES, {cs.CYPHER_PARAM_NAMES: sorted(names)}
             )
-        )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="Go package importers")
+            return set()
+        return {
+            path
+            for row in rows
+            if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
+            and path.endswith(cs.EXT_GO)
+        }
 
     def _go_sources_beside(
         self, folder: str, known: Collection[str]
