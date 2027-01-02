@@ -1,0 +1,90 @@
+# cgr handoff index.txt 3
+definition	demo.a.base.Base	{"label":"Class"}
+definition	demo.a.base.Base.go	{"label":"Method"}
+definition	demo.a.child.Child	{"label":"Class"}
+definition	demo.a.child.Child.stop	{"label":"Method"}
+definition	demo.a.child.run	{"label":"Function"}
+definition	demo.b.user.anonymous_2_17	{"label":"Function"}
+definition	demo.b.user.done	{"label":"Function"}
+definition	demo.c.other.f	{"label":"Function"}
+definition	demo.tools.cli.script.each	{"label":"Function"}
+imports	demo.a.child	{"Base":"demo.a.index.Base"}
+imports	demo.a.index	{"Base":"demo.a.base.Base"}
+imports	demo.b.user	{"Child":"demo.a.child.Child","run":"demo.a.child.run"}
+imports	demo.tools.cli.script	{"Child":"demo.a.child.Child"}
+inherits	demo.a.child.Child	["demo.a.base.Base"]
+js_commonjs_export	demo.b.user	{"binding":"demo.b.user.anonymous_2_17"}
+js_export	demo.a.base	{"binding":"demo.a.base.Base","kind":"local","name":"Base"}
+js_export	demo.a.child	{"binding":"demo.a.child.Child","kind":"local","name":"Child"}
+js_export	demo.a.child	{"binding":"demo.a.child.run","kind":"local","name":"run"}
+js_export	demo.a.index	{"binding":"demo.a.base.Base","kind":"reexport","name":"Base"}
+module	demo.a.base	{"language":"typescript","path":"a/base.ts"}
+module	demo.a.child	{"language":"typescript","path":"a/child.ts"}
+module	demo.a.index	{"language":"typescript","path":"a/index.ts"}
+module	demo.b.user	{"language":"javascript","path":"b/user.js"}
+module	demo.c.other	{"language":"python","path":"c/other.py"}
+module	demo.tools.cli.script	{"language":"javascript","path":"tools/cli"}
+simple_name	Base	["demo.a.base.Base"]
+simple_name	Child	["demo.a.child.Child"]
+simple_name	anonymous_2_17	["demo.b.user.anonymous_2_17"]
+simple_name	done	["demo.b.user.done"]
+simple_name	each	["demo.tools.cli.script.each"]
+simple_name	f	["demo.c.other.f"]
+simple_name	go	["demo.a.base.Base.go"]
+simple_name	run	["demo.a.child.run"]
+simple_name	stop	["demo.a.child.Child.stop"]
+E	CALLS	Function	"demo.b.user.anonymous_2_17"	Function	"demo.a.child.run"	{"arg_count":1,"col":25,"end_col":34,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.b.user.anonymous_2_17"	Method	"demo.a.child.Child.stop"	{"arg_count":0,"col":48,"end_col":54,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.tools.cli.script.each"	Method	"demo.a.child.Child.stop"	{"arg_count":0,"col":30,"end_col":36,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.a.child.Child.stop"	Method	"demo.a.base.Base.go"	{"arg_count":0,"col":48,"end_col":52,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Module	"demo.tools.cli.script"	Function	"demo.tools.cli.script.each"	{"arg_count":0,"col":0,"end_col":6,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.base"	{}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.child"	{}
+E	CONTAINS_MODULE	Folder	"<root>/a"	Module	"demo.a.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/b"	Module	"demo.b.user"	{}
+E	CONTAINS_MODULE	Folder	"<root>/c"	Module	"demo.c.other"	{}
+E	CONTAINS_MODULE	Folder	"<root>/tools"	Module	"demo.tools.cli.script"	{}
+E	DEFINES	Module	"demo.a.base"	Class	"demo.a.base.Base"	{}
+E	DEFINES	Module	"demo.a.child"	Class	"demo.a.child.Child"	{}
+E	DEFINES	Module	"demo.a.child"	Function	"demo.a.child.run"	{}
+E	DEFINES	Module	"demo.b.user"	Function	"demo.b.user.anonymous_2_17"	{}
+E	DEFINES	Module	"demo.b.user"	Function	"demo.b.user.done"	{}
+E	DEFINES	Module	"demo.c.other"	Function	"demo.c.other.f"	{}
+E	DEFINES	Module	"demo.tools.cli.script"	Function	"demo.tools.cli.script.each"	{}
+E	DEFINES_CONSTANT	Module	"demo.a.child"	Constant	"demo.a.child.run"	{}
+E	DEFINES_CONSTANT	Module	"demo.b.user"	Constant	"demo.b.user.Child"	{}
+E	DEFINES_CONSTANT	Module	"demo.b.user"	Constant	"demo.b.user.run"	{}
+E	DEFINES_CONSTANT	Module	"demo.tools.cli.script"	Constant	"demo.tools.cli.script.Child"	{}
+E	DEFINES_METHOD	Class	"demo.a.base.Base"	Method	"demo.a.base.Base.go"	{}
+E	DEFINES_METHOD	Class	"demo.a.child.Child"	Method	"demo.a.child.Child.stop"	{}
+E	HAS_PARAMETER	Function	"demo.a.child.run"	Parameter	"demo.a.child.run.0"	{"index":0}
+E	IMPORTS	Module	"demo.a.child"	Module	"demo.a.index"	{"alias":"Base","col":0,"end_col":31,"end_line":1,"imported_name":"Base","line":1}
+E	IMPORTS	Module	"demo.a.index"	Module	"demo.a.base"	{"alias":"Base","col":0,"end_col":30,"end_line":1,"imported_name":"Base","line":1}
+E	IMPORTS	Module	"demo.b.user"	Module	"demo.a.child"	{"alias":"Child","col":0,"end_col":45,"end_line":1,"imported_name":"Child","line":1}
+E	IMPORTS	Module	"demo.b.user"	Module	"demo.a.child"	{"alias":"run","col":0,"end_col":45,"end_line":1,"imported_name":"run","line":1}
+E	IMPORTS	Module	"demo.tools.cli.script"	Module	"demo.a.child"	{"alias":"Child","col":0,"end_col":40,"end_line":2,"imported_name":"Child","line":2}
+E	INHERITS	Class	"demo.a.child.Child"	Class	"demo.a.base.Base"	{"base_index":0,"col":27,"end_col":31,"end_line":2,"line":2}
+E	INSTANTIATES	Function	"demo.b.user.anonymous_2_17"	Class	"demo.a.child.Child"	{"arg_count":0,"col":36,"end_col":47,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.tools.cli.script.each"	Class	"demo.a.child.Child"	{"arg_count":0,"col":18,"end_col":29,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.b.user.anonymous_2_17"	Function	"demo.b.user.done"	{"col":29,"end_col":33,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Module	"demo.b.user"	Function	"demo.b.user.anonymous_2_17"	{"col":17,"end_col":57,"end_line":3,"line":3,"resolution":"exact"}
+N	Class	"demo.a.base.Base"	{"absolute_path":"<root>/a/base.ts","anchor_hash":"ah1:2a022e26a4dfc4353cb85843c01ea3834f66d657cec21d917d3330807855a0c4","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Base","path":"a/base.ts","start_col":7,"start_line":1}
+N	Class	"demo.a.child.Child"	{"absolute_path":"<root>/a/child.ts","anchor_hash":"ah1:78e3392c945250e14de6fef1858772c40c4156100f690204a61c098ef06ba17e","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Child","path":"a/child.ts","start_col":7,"start_line":2}
+N	Constant	"demo.a.child.run"	{"absolute_path":"<root>/a/child.ts","name":"run","path":"a/child.ts","start_col":13,"start_line":3,"value":"(cb: () => void) => cb()"}
+N	Constant	"demo.b.user.Child"	{"absolute_path":"<root>/b/user.js","name":"Child","path":"b/user.js","start_col":13,"start_line":1}
+N	Constant	"demo.b.user.run"	{"absolute_path":"<root>/b/user.js","name":"run","path":"b/user.js","start_col":8,"start_line":1}
+N	Constant	"demo.tools.cli.script.Child"	{"absolute_path":"<root>/tools/cli","name":"Child","path":"tools/cli","start_col":8,"start_line":2}
+N	Function	"demo.a.child.run"	{"absolute_path":"<root>/a/child.ts","anchor_hash":"ah1:32d2372774669bc5c400db8b0a56b991dbf10377a45cb557a228dc3b4f1388de","ast_branch_fingerprints":[],"ast_fingerprint":"5c1b0b2a6ec31664","ast_fingerprint_nodes":3,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"run","name_start_col":19,"name_start_line":3,"param_types":["() => void"],"path":"a/child.ts","positional_params":["cb"],"start_col":19,"start_line":3}
+N	Function	"demo.b.user.anonymous_2_17"	{"absolute_path":"<root>/b/user.js","anchor_hash":"ah1:c2b9b5862fbb1d07dafb8abf8c950743d67eaa6aedc842331c8448400d86d8ad","ast_branch_fingerprints":["1dcda3d7c47ba628","21368ffc9a95da5d"],"ast_fingerprint":"c43088b4e53f71b6","ast_fingerprint_nodes":15,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"anonymous_2_17","name_start_col":17,"name_start_line":3,"path":"b/user.js","positional_params":[],"start_col":17,"start_line":3}
+N	Function	"demo.b.user.done"	{"absolute_path":"<root>/b/user.js","anchor_hash":"ah1:6dcbb0ead31ae320ccdd405e461a355874791c8a604e22c3412261cf4b06659d","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"done","name_start_col":9,"name_start_line":2,"param_types":[],"path":"b/user.js","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.c.other.f"	{"absolute_path":"<root>/c/other.py","anchor_hash":"ah1:4f492d593cdc26ad23fa0bb68b727798e07a368fa0cb59203d91472551156757","ast_branch_fingerprints":[],"ast_fingerprint":"809f6986684111cb","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"f","name_start_col":4,"name_start_line":1,"param_types":[],"path":"c/other.py","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.tools.cli.script.each"	{"absolute_path":"<root>/tools/cli","anchor_hash":"ah1:ea9dea20fc811f2e977d49eb56d4a6e63126929e208eb1dedbfcebbff27f0584","ast_branch_fingerprints":["1dcda3d7c47ba628"],"ast_fingerprint":"0fcbfc27bde225b8","ast_fingerprint_nodes":10,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"each","name_start_col":9,"name_start_line":3,"param_types":[],"path":"tools/cli","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.a.base.Base.go"	{"absolute_path":"<root>/a/base.ts","anchor_hash":"ah1:2737259ca053058affc7b31a3bc541e6c0d02487619038881b5a81c2d007de87","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":20,"name_start_line":1,"param_types":[],"path":"a/base.ts","positional_params":[],"start_col":20,"start_line":1}
+N	Method	"demo.a.child.Child.stop"	{"absolute_path":"<root>/a/child.ts","anchor_hash":"ah1:d3b199c48a6d2f9669578643eaaf234b1ce6b2e2a9338241a1ac3c9dd89a801f","ast_branch_fingerprints":["f86248fe66216cb3"],"ast_fingerprint":"7b9d35dab490af39","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"stop","name_start_col":34,"name_start_line":2,"param_types":[],"path":"a/child.ts","positional_params":[],"start_col":34,"start_line":2}
+N	Module	"demo.a.base"	{"absolute_path":"<root>/a/base.ts","flow_covered":true,"interface_fingerprint":"9e95f4471314a133d88c80e8144d472216d698759a2be64387a49ce644909df2","name":"base.ts","path":"a/base.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.a.child"	{"absolute_path":"<root>/a/child.ts","flow_covered":true,"interface_fingerprint":"cd0f0ddad7ae1785e14dd0527aa75b8146b7dd2a9e5577dc296eb0d1c74ed363","name":"child.ts","path":"a/child.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.a.index"	{"absolute_path":"<root>/a/index.ts","flow_covered":true,"interface_fingerprint":"1917572494dfacc8dc3f1d59e64f0ccef893e8c7d692d89e87a3798983eee42c","name":"index.ts","path":"a/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b.user"	{"absolute_path":"<root>/b/user.js","flow_covered":true,"interface_fingerprint":"fb0aab194dfc0aed59d6be66f63439b75dc21191e70a8edc419ddd88fa9aedf7","name":"user.js","path":"b/user.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.c.other"	{"absolute_path":"<root>/c/other.py","flow_covered":true,"interface_fingerprint":"8c128c931632ef4490c80556d18ef6fac0bbfc8e55ec2ce301a9a4f8ed066498","name":"other.py","path":"c/other.py","unresolved_references":[]}
+N	Module	"demo.tools.cli.script"	{"absolute_path":"<root>/tools/cli","flow_covered":true,"interface_fingerprint":"836170e8daba7e2b454c1a57845e8d48881ef2b5de0d2944a7d7a5f4cd216e4a","name":"cli","path":"tools/cli","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.child.run.0"	{"absolute_path":"<root>/a/child.ts","has_default":false,"index":0,"is_variadic":false,"name":"cb","path":"a/child.ts","start_col":20,"start_line":3,"type_name":"() => void"}

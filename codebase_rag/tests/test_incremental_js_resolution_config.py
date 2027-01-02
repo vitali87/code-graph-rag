@@ -1056,6 +1056,34 @@ def _unreadable(
     return reader
 
 
+def _unreadable_checkout(target: Path) -> Callable[..., bytes]:
+    # Wraps `graph_updater.read_checkout_bytes`, raising for `target` alone.
+    from codebase_rag import graph_updater as gu
+
+    real_read = gu.read_checkout_bytes
+    target_identity = os.path.realpath(target)
+
+    def reader(
+        read_root: Path,
+        path: Path | str,
+        *,
+        allow_in_root_symlinks: bool = False,
+        max_bytes: int | None = None,
+    ) -> bytes:
+        candidate = Path(path)
+        full = candidate if candidate.is_absolute() else read_root / candidate
+        if os.path.realpath(full) == target_identity:
+            raise PermissionError(f"{target.name} is unreadable for now")
+        return real_read(
+            read_root,
+            path,
+            allow_in_root_symlinks=allow_in_root_symlinks,
+            max_bytes=max_bytes,
+        )
+
+    return reader
+
+
 def _unreadable_for_the_engine(patch: pytest.MonkeyPatch, target: Path) -> None:
     # The same for what Rust reads, which no patch of `Path` reaches, the rules
     # and the engine's sources: the file loses its permissions meanwhile. Root
@@ -1087,6 +1115,8 @@ def test_a_config_reingest_leaves_a_waiter_it_cannot_read_for_the_next_sync(
     # unreadable aborted the whole re-ingest in the flow planning; it is left
     # as it was and read by the next sync, and the edit applies (#3983
     # review).
+    from codebase_rag import graph_updater as gu
+
     root = temp_repo / "proj"
     files = {**_ALIASED, "src/other.ts": _run(1)}
     _materialise(root, {**files, "tsconfig.json": _alias_to("one")})
@@ -1098,7 +1128,7 @@ def test_a_config_reingest_leaves_a_waiter_it_cannot_read_for_the_next_sync(
 
     with monkeypatch.context() as patch:
         patch.setattr(
-            Path, "read_bytes", _unreadable(Path.read_bytes, root / "src/other.ts")
+            gu, "read_checkout_bytes", _unreadable_checkout(root / "src/other.ts")
         )
         report = updater.reingest(["tsconfig.json"])
 
@@ -1255,9 +1285,11 @@ def test_a_config_sync_leaves_a_flow_input_it_cannot_read_for_the_next_sync(
     _write_after_cache(root, "tsconfig.json", _alias_to("two"))
     updater = held if updater_kind == "held" else _updater(store, root)
 
+    from codebase_rag import graph_updater as gu
+
     with monkeypatch.context() as patch:
         patch.setattr(
-            Path, "read_bytes", _unreadable(Path.read_bytes, root / "src/b.ts")
+            gu, "read_checkout_bytes", _unreadable_checkout(root / "src/b.ts")
         )
         _sync(lambda: updater, mode, "tsconfig.json", deleted=False)
 
@@ -1282,16 +1314,31 @@ def test_a_config_reingest_marks_a_waiter_gone_while_it_plans(
     held.run(force=True)
     _write_after_cache(root, "tsconfig.json", _alias_to("two"))
     updater = held if updater_kind == "held" else _updater(store, root)
-    read_bytes = Path.read_bytes
+    from codebase_rag import graph_updater as gu
 
-    def gone_once_read(self: Path) -> bytes:
-        if os.path.realpath(self) == os.path.realpath(other) and other.exists():
+    read_bytes = gu.read_checkout_bytes
+
+    def gone_once_read(
+        read_root: Path,
+        path: Path | str,
+        *,
+        allow_in_root_symlinks: bool = False,
+        max_bytes: int | None = None,
+    ) -> bytes:
+        candidate = Path(path)
+        full = candidate if candidate.is_absolute() else read_root / candidate
+        if os.path.realpath(full) == os.path.realpath(other) and other.exists():
             other.unlink()
             raise FileNotFoundError(f"{other.name} is gone for now")
-        return read_bytes(self)
+        return read_bytes(
+            read_root,
+            path,
+            allow_in_root_symlinks=allow_in_root_symlinks,
+            max_bytes=max_bytes,
+        )
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_bytes", gone_once_read)
+        patch.setattr(gu, "read_checkout_bytes", gone_once_read)
         report = updater.reingest(["tsconfig.json"])
     other.write_text(files["src/other.ts"], encoding="utf-8")
 

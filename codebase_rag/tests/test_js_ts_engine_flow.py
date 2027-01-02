@@ -510,25 +510,49 @@ class TestWhatIsFollowedIsPythons:
         assert len(read.python.followed.rows) > 100
 
 
-class TestAStringThatNamesWhatIsCalled:
-    CONFIG = (
+# Two dispatchers a repository's own `.cgr.toml` names, whose string argument
+# is what they call.
+DISPATCHED = {
+    ".cgr.toml": (
         '[[string_calls]]\ncallee = "emit"\n'
         '[[string_calls]]\ncallee = "send"\narg_index = 1\n'
-    )
+    ),
+    "a.js": (
+        "import { emit } from 'outside';\n"
+        "function go() { emit('show'); emit(`gone`); emit(name); }\n"
+        "class Own { run() { bus.send(1, \"open\"); other.send(1, 'show'); } }\n"
+        "emit('Panel'); emit('b.show'); emit();\n"
+    ),
+    "b.ts": "export function show() {}\nexport class Panel { open() {} }\n",
+    "c.py": "def show(): pass\n",
+}
+_DISPATCHERS = ("apply", "on", "relay", "forEach", "own")
 
+
+def generated_dispatches(seed: int, count: int) -> dict[str, str]:
+    """Files of the corpus with some of its names written as strings, and a
+    config that says which of its functions call what a string names."""
+    rng = random.Random(seed)
+    files = {
+        path: "".join(
+            f"'{word}'"
+            if word in ("fn", "show", "next") and rng.random() < 0.3
+            else word
+            for word in re.findall(r"\w+|\W+", text)
+        )
+        for path, text in _generated(seed, count).items()
+    }
+    return files | {
+        ".cgr.toml": "".join(
+            f'[[string_calls]]\ncallee = "{callee}"\narg_index = {index % 2}\n'
+            for index, callee in enumerate(_DISPATCHERS)
+        )
+    }
+
+
+class TestAStringThatNamesWhatIsCalled:
     def test_is_a_call_of_each_function_of_the_name(self, tmp_path: Path) -> None:
-        files = {
-            ".cgr.toml": self.CONFIG,
-            "a.js": (
-                "import { emit } from 'outside';\n"
-                "function go() { emit('show'); emit(`gone`); emit(name); }\n"
-                "class Own { run() { bus.send(1, \"open\"); other.send(1, 'show'); } }\n"
-                "emit('Panel'); emit('b.show'); emit();\n"
-            ),
-            "b.ts": "export function show() {}\nexport class Panel { open() {} }\n",
-            "c.py": "def show(): pass\n",
-        }
-        read = Read(written_repo(tmp_path / "repo", files), tmp_path)
+        read = Read(written_repo(tmp_path / "repo", DISPATCHED), tmp_path)
 
         assert read.of("a.js") == {
             "a.go": ("emit('show'): b.show, c.show",),
@@ -542,23 +566,7 @@ class TestAStringThatNamesWhatIsCalled:
 
     @pytest.mark.parametrize("seed", _SEEDS[:1])
     def test_on_generated_files(self, seed: int, tmp_path: Path) -> None:
-        dispatchers = ("apply", "on", "relay", "forEach", "own")
-        config = "".join(
-            f'[[string_calls]]\ncallee = "{callee}"\narg_index = {index % 2}\n'
-            for index, callee in enumerate(dispatchers)
-        )
-        rng = random.Random(seed)
-        files = {
-            path: "".join(
-                f"'{word}'"
-                if word in ("fn", "show", "next") and rng.random() < 0.3
-                else word
-                for word in re.findall(r"\w+|\W+", text)
-            )
-            for path, text in _generated(seed, _GENERATED).items()
-        }
-        read = Read(
-            written_repo(tmp_path / "repo", files | {".cgr.toml": config}), tmp_path
-        )
+        files = generated_dispatches(seed, _GENERATED)
+        read = Read(written_repo(tmp_path / "repo", files), tmp_path)
 
         assert _assert_same(read) > 2_000

@@ -1,0 +1,40 @@
+# cgr handoff index.txt 3
+definition	demo.app.A	{"label":"Class"}
+definition	demo.util.x	{"label":"Class"}
+definition	demo.util.x.Base	{"label":"Method"}
+definition	demo.util.x.Base@1	{"label":"Function"}
+definition	demo.util.x.Loud	{"label":"Class"}
+imports	demo.app	{"Base":"demo.util.x.Base"}
+inherits	demo.app.A	["demo.util.x.Base@1"]
+inherits	demo.util.x.Loud	["demo.util.x.Base@1"]
+js_export	demo.util.x	{"binding":"demo.util.x.Base","kind":"local","name":"Base"}
+module	demo.app	{"language":"javascript","path":"app.js"}
+module	demo.util	{"language":"python","path":"util.py"}
+module	demo.util.x	{"language":"javascript","path":"util/x.js"}
+simple_name	A	["demo.app.A"]
+simple_name	Base	["demo.util.x.Base","demo.util.x.Base@1"]
+simple_name	Base@1	["demo.util.x.Base@1"]
+simple_name	Loud	["demo.util.x.Loud"]
+simple_name	x	["demo.util.x"]
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x"	{}
+E	DEFINES	Module	"demo.util.x"	Class	"demo.util.x.Loud"	{}
+E	DEFINES	Module	"demo.util.x"	Function	"demo.util.x.Base@1"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.Base"	{}
+E	DEFINES_METHOD	Class	"demo.util.x"	Method	"demo.util.x.Base"	{}
+E	IMPORTS	Module	"demo.app"	Module	"demo.util.x"	{"alias":"Base","col":0,"end_col":37,"end_line":1,"imported_name":"Base","line":1}
+E	INHERITS	Class	"demo.app.A"	Function	"demo.util.x.Base@1"	{"base_index":0,"col":16,"end_col":20,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.util.x.Loud"	Function	"demo.util.x.Base@1"	{"base_index":0,"col":19,"end_col":23,"end_line":2,"line":2}
+E	REFERENCES	Module	"demo.util.x"	Function	"demo.util.x.Base@1"	{"col":19,"end_col":23,"end_line":3,"line":3,"resolution":"exact"}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:268d4eb9897198baaec21a563f2fe95ffeb609d21d328fcc889eb116fdf0bddf","decorators":[],"end_line":2,"is_exported":false,"modifiers":["extends"],"name":"A","path":"app.js","start_col":0,"start_line":2}
+N	Class	"demo.util.x"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:59fb3c6951a7e6068a83dab95fc6c80262fb910c6837c624e025e0f49335eb93","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"x","path":"util.py","start_col":0,"start_line":1}
+N	Class	"demo.util.x.Loud"	{"absolute_path":"<root>/util/x.js","anchor_hash":"ah1:41f641a995d6cf5979c73df0006ac971f200e2db4401b103a11ed343d6a552de","decorators":[],"end_line":2,"is_exported":false,"modifiers":["extends"],"name":"Loud","path":"util/x.js","start_col":0,"start_line":2}
+N	Constant	"demo.app.Base"	{"absolute_path":"<root>/app.js","name":"Base","path":"app.js","start_col":8,"start_line":1}
+N	Function	"demo.util.x.Base@1"	{"absolute_path":"<root>/util/x.js","anchor_hash":"ah1:102506c70d38d0b836315333966068379aa70448de6f456e1ecd451694d4741b","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","name_start_col":9,"name_start_line":1,"param_types":[],"path":"util/x.js","positional_params":[],"start_col":0,"start_line":1}
+N	Method	"demo.util.x.Base"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:0f71db6e9509833157b846d8b225e61d0aec5c2164eff6f5829f15f7ac9cd75f","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Base","name_start_col":8,"name_start_line":2,"param_types":[""],"path":"util.py","positional_params":["self"],"start_col":4,"start_line":2}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.js","flow_covered":true,"interface_fingerprint":"20044398880ec339ccd6c53908d514eea975373232422add5408516f1dc96029","name":"app.js","path":"app.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.util"	{"absolute_path":"<root>/util.py","flow_covered":true,"interface_fingerprint":"bf679cd225b6cbe79ec04b877a0c17c6ce56c98a5e5a272abb6d4015e94c3f2a","name":"util.py","path":"util.py","unresolved_references":[]}
+N	Module	"demo.util.x"	{"absolute_path":"<root>/util/x.js","flow_covered":true,"interface_fingerprint":"56f6c0c87acd5c18e61fa2122649995ea1b1a35906db5900ae839a665302ff99","name":"x.js","path":"util/x.js","unresolved_references":[],"unresolved_specifiers":[]}

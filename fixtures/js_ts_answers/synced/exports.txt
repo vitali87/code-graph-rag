@@ -1,0 +1,88 @@
+# cgr handoff index.txt 3
+definition	demo.cjs.m.f	{"label":"Function"}
+definition	demo.esm.d.shown	{"label":"Function"}
+definition	demo.src.app.main.run	{"label":"Function"}
+definition	demo.src.lib.math.add.add	{"label":"Function"}
+definition	demo.src.lib.math.add.sum	{"label":"Function"}
+definition	demo.src.lib.math.mul.mul	{"label":"Function"}
+imports	demo.src.app.main	{"add":"demo.src.lib.math.index.add","math":"demo.src.lib.index.math","mul":"demo.src.lib.math.mul.default","plus":"demo.src.lib.index.plus","times":"demo.src.lib.math.index.times"}
+imports	demo.src.lib.index	{"plus":"demo.src.lib.math.add.add"}
+imports	demo.src.lib.math.index	{"*demo.src.lib.math.add":"demo.src.lib.math.add","times":"demo.src.lib.math.mul.default"}
+js_commonjs_export	demo.cjs.m	{"binding":"demo.cjs.m.f"}
+js_default_export	demo.esm.d	{"binding":"demo.esm.d.shown"}
+js_default_export	demo.src.lib.math.mul	{"binding":"demo.src.lib.math.mul.mul"}
+js_export	demo.esm.d	{"binding":"demo.esm.d.shown","kind":"local","name":"default"}
+js_export	demo.src.app.main	{"binding":"demo.src.app.main.run","kind":"local","name":"run"}
+js_export	demo.src.lib.index	{"binding":"demo.src.lib.math.add.add","kind":"reexport","name":"plus"}
+js_export	demo.src.lib.index	{"binding":"demo.src.lib.math.index","kind":"namespace","name":"math"}
+js_export	demo.src.lib.math.add	{"binding":"demo.src.lib.math.add.add","kind":"local","name":"add"}
+js_export	demo.src.lib.math.add	{"binding":"demo.src.lib.math.add.sum","kind":"local","name":"total"}
+js_export	demo.src.lib.math.index	{"binding":"demo.src.lib.math.mul.default","kind":"reexport","name":"times"}
+js_export	demo.src.lib.math.mul	{"binding":"demo.src.lib.math.mul.mul","kind":"local","name":"default"}
+js_star_export	demo.src.lib.math.index	["demo.src.lib.math.add"]
+module	demo.cjs.m	{"language":"javascript","path":"cjs/m.js"}
+module	demo.esm.d	{"language":"typescript","path":"esm/d.ts"}
+module	demo.src.app.main	{"language":"typescript","path":"src/app/main.ts"}
+module	demo.src.lib.index	{"language":"typescript","path":"src/lib/index.ts"}
+module	demo.src.lib.math.add	{"language":"typescript","path":"src/lib/math/add.ts"}
+module	demo.src.lib.math.index	{"language":"typescript","path":"src/lib/math/index.ts"}
+module	demo.src.lib.math.mul	{"language":"typescript","path":"src/lib/math/mul.ts"}
+simple_name	add	["demo.src.lib.math.add.add"]
+simple_name	f	["demo.cjs.m.f"]
+simple_name	mul	["demo.src.lib.math.mul.mul"]
+simple_name	run	["demo.src.app.main.run"]
+simple_name	shown	["demo.esm.d.shown"]
+simple_name	sum	["demo.src.lib.math.add.sum"]
+E	CALLS	Function	"demo.src.app.main.run"	Function	"demo.src.lib.math.add.add"	{"arg_count":2,"col":40,"end_col":49,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.main.run"	Function	"demo.src.lib.math.add.add"	{"arg_count":2,"col":52,"end_col":62,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.main.run"	Function	"demo.src.lib.math.add.add"	{"arg_count":2,"col":9,"end_col":18,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.main.run"	Function	"demo.src.lib.math.mul.mul"	{"arg_count":2,"col":21,"end_col":32,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.main.run"	Function	"demo.src.lib.math.mul.mul"	{"arg_count":2,"col":65,"end_col":74,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/cjs"	Module	"demo.cjs.m"	{}
+E	CONTAINS_MODULE	Folder	"<root>/esm"	Module	"demo.esm.d"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/app"	Module	"demo.src.app.main"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib"	Module	"demo.src.lib.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib/math"	Module	"demo.src.lib.math.add"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib/math"	Module	"demo.src.lib.math.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib/math"	Module	"demo.src.lib.math.mul"	{}
+E	DEFINES	Module	"demo.cjs.m"	Function	"demo.cjs.m.f"	{}
+E	DEFINES	Module	"demo.esm.d"	Function	"demo.esm.d.shown"	{}
+E	DEFINES	Module	"demo.src.app.main"	Function	"demo.src.app.main.run"	{}
+E	DEFINES	Module	"demo.src.lib.math.add"	Function	"demo.src.lib.math.add.add"	{}
+E	DEFINES	Module	"demo.src.lib.math.add"	Function	"demo.src.lib.math.add.sum"	{}
+E	DEFINES	Module	"demo.src.lib.math.mul"	Function	"demo.src.lib.math.mul.mul"	{}
+E	HAS_PARAMETER	Function	"demo.src.lib.math.add.add"	Parameter	"demo.src.lib.math.add.add.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.lib.math.add.add"	Parameter	"demo.src.lib.math.add.add.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.src.lib.math.add.sum"	Parameter	"demo.src.lib.math.add.sum.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.lib.math.add.sum"	Parameter	"demo.src.lib.math.add.sum.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.src.lib.math.mul.mul"	Parameter	"demo.src.lib.math.mul.mul.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.lib.math.mul.mul"	Parameter	"demo.src.lib.math.mul.mul.1"	{"index":1}
+E	IMPORTS	Module	"demo.src.app.main"	Module	"demo.src.lib.index"	{"alias":"math","col":0,"end_col":36,"end_line":2,"imported_name":"math","line":2}
+E	IMPORTS	Module	"demo.src.app.main"	Module	"demo.src.lib.index"	{"alias":"plus","col":0,"end_col":36,"end_line":2,"imported_name":"plus","line":2}
+E	IMPORTS	Module	"demo.src.app.main"	Module	"demo.src.lib.math.index"	{"alias":"add","col":0,"end_col":41,"end_line":1,"imported_name":"add","line":1}
+E	IMPORTS	Module	"demo.src.app.main"	Module	"demo.src.lib.math.index"	{"alias":"times","col":0,"end_col":41,"end_line":1,"imported_name":"times","line":1}
+E	IMPORTS	Module	"demo.src.app.main"	Module	"demo.src.lib.math.mul"	{"alias":"mul","col":0,"end_col":34,"end_line":3,"imported_name":"default","line":3}
+E	IMPORTS	Module	"demo.src.lib.index"	Module	"demo.src.lib.math.add"	{"alias":"plus","col":0,"end_col":41,"end_line":2,"imported_name":"add","line":2}
+E	IMPORTS	Module	"demo.src.lib.index"	Module	"demo.src.lib.math.index"	{"alias":"math","col":0,"end_col":31,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.lib.math.index"	Module	"demo.src.lib.math.add"	{"col":0,"end_col":22,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.lib.math.index"	Module	"demo.src.lib.math.mul"	{"alias":"times","col":0,"end_col":41,"end_line":2,"imported_name":"default","line":2}
+E	REFERENCES	Module	"demo.cjs.m"	Function	"demo.cjs.m.f"	{"col":17,"end_col":1,"end_line":3,"line":1,"resolution":"exact"}
+N	Function	"demo.cjs.m.f"	{"absolute_path":"<root>/cjs/m.js","anchor_hash":"ah1:8f2fd3de93a0c31f22fc6ed3903af6944f05bd7dee33d1088f699a2cd65d5306","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"f","name_start_col":26,"name_start_line":1,"param_types":[],"path":"cjs/m.js","positional_params":[],"start_col":17,"start_line":1}
+N	Function	"demo.esm.d.shown"	{"absolute_path":"<root>/esm/d.ts","anchor_hash":"ah1:3e3e10a89f75a55ea0cd6c667ae2b66787f1ab728d43b2a7d6bd0d078e23d9ea","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"shown","name_start_col":24,"name_start_line":1,"param_types":[],"path":"esm/d.ts","positional_params":[],"return_type":"number","start_col":15,"start_line":1}
+N	Function	"demo.src.app.main.run"	{"absolute_path":"<root>/src/app/main.ts","anchor_hash":"ah1:9c433da70ab0e6c3a60655755840cc545989fe52fe4ce79fa7136cade19073ad","ast_branch_fingerprints":["dee8b02fb77979ae"],"ast_fingerprint":"46155d1cba5f6c95","ast_fingerprint_nodes":38,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["export"],"name":"run","name_start_col":16,"name_start_line":5,"param_types":[],"path":"src/app/main.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":5}
+N	Function	"demo.src.lib.math.add.add"	{"absolute_path":"<root>/src/lib/math/add.ts","anchor_hash":"ah1:78a2642e97863c883c0177253b12a368614d60d534ba5f44b47bf64d5bb8da08","ast_branch_fingerprints":["7b6a1c0f20154b26"],"ast_fingerprint":"92adeb62694d4f96","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"add","name_start_col":16,"name_start_line":1,"param_types":["number","number"],"path":"src/lib/math/add.ts","positional_params":["a","b"],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.lib.math.add.sum"	{"absolute_path":"<root>/src/lib/math/add.ts","anchor_hash":"ah1:2090afbd67cd8141166f3032d33c524cb64041f2d21f1e59be446ed74ab54e86","ast_branch_fingerprints":["7b6a1c0f20154b26"],"ast_fingerprint":"92adeb62694d4f96","ast_fingerprint_nodes":7,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"sum","name_start_col":9,"name_start_line":4,"param_types":["number","number"],"path":"src/lib/math/add.ts","positional_params":["a","b"],"return_type":"number","start_col":0,"start_line":4}
+N	Function	"demo.src.lib.math.mul.mul"	{"absolute_path":"<root>/src/lib/math/mul.ts","anchor_hash":"ah1:a355155113f964eb359026b3c262f6cad581af7acd8468a2a9cfd7a408aeb4f6","ast_branch_fingerprints":["a2ee223593cc8240"],"ast_fingerprint":"7cf8829e60386a60","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"mul","name_start_col":24,"name_start_line":1,"param_types":["number","number"],"path":"src/lib/math/mul.ts","positional_params":["a","b"],"return_type":"number","start_col":15,"start_line":1}
+N	Module	"demo.cjs.m"	{"absolute_path":"<root>/cjs/m.js","flow_covered":true,"interface_fingerprint":"bb32648ada2c1bdcb56245718cb99961ff41210a9c2d1180b5d50084cf015f74","name":"m.js","path":"cjs/m.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.esm.d"	{"absolute_path":"<root>/esm/d.ts","flow_covered":true,"interface_fingerprint":"93de8b6e12f6b5128ad85c4012c3abe7b2612da62657a99f3b04bd0400e3951d","name":"d.ts","path":"esm/d.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.app.main"	{"absolute_path":"<root>/src/app/main.ts","flow_covered":true,"interface_fingerprint":"a19f386025f8acee6c736469c04edf5be9739de93b44acca6876d1f71db97efa","name":"main.ts","path":"src/app/main.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.index"	{"absolute_path":"<root>/src/lib/index.ts","flow_covered":true,"interface_fingerprint":"28d989369b2bf81797db2faaec1142c4faffa200c0267d82dd7788672b3fe3dc","name":"index.ts","path":"src/lib/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.math.add"	{"absolute_path":"<root>/src/lib/math/add.ts","flow_covered":true,"interface_fingerprint":"74464795ccc990ed43579c5fdd0fc263f6898a9d58798db51421012af4732f8f","name":"add.ts","path":"src/lib/math/add.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.math.index"	{"absolute_path":"<root>/src/lib/math/index.ts","flow_covered":true,"interface_fingerprint":"46f492d1cd2900332d81a64c93ff714f7c0e27edb29827d5d2801e2af283e027","name":"index.ts","path":"src/lib/math/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.math.mul"	{"absolute_path":"<root>/src/lib/math/mul.ts","flow_covered":true,"interface_fingerprint":"d7d620236dffbc3feeab617361a440c6e69cd7ddd77db57d496a1090b2a474fc","name":"mul.ts","path":"src/lib/math/mul.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.src.lib.math.add.add.0"	{"absolute_path":"<root>/src/lib/math/add.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"src/lib/math/add.ts","start_col":20,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.lib.math.add.add.1"	{"absolute_path":"<root>/src/lib/math/add.ts","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"src/lib/math/add.ts","start_col":31,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.lib.math.add.sum.0"	{"absolute_path":"<root>/src/lib/math/add.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"src/lib/math/add.ts","start_col":13,"start_line":4,"type_name":"number"}
+N	Parameter	"demo.src.lib.math.add.sum.1"	{"absolute_path":"<root>/src/lib/math/add.ts","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"src/lib/math/add.ts","start_col":24,"start_line":4,"type_name":"number"}
+N	Parameter	"demo.src.lib.math.mul.mul.0"	{"absolute_path":"<root>/src/lib/math/mul.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"src/lib/math/mul.ts","start_col":28,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.lib.math.mul.mul.1"	{"absolute_path":"<root>/src/lib/math/mul.ts","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"src/lib/math/mul.ts","start_col":39,"start_line":1,"type_name":"number"}

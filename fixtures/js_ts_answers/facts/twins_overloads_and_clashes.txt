@@ -1,0 +1,78 @@
+# cgr handoff index.txt 3
+definition	demo.foo.bar	{"label":"Class"}
+definition	demo.foo.bar.baz	{"label":"Method"}
+definition	demo.foo.bar.baz@1	{"label":"Function"}
+definition	demo.t.Bar	{"label":"Enum"}
+definition	demo.t.Bar@4	{"label":"Class"}
+definition	demo.t.Foo	{"label":"Class"}
+definition	demo.t.Foo.constructor	{"label":"Method"}
+definition	demo.t.again	{"label":"Function"}
+definition	demo.t.again@9	{"label":"Function"}
+definition	demo.t.twice	{"label":"Function"}
+js_export	demo.foo	{"binding":"demo.foo.bar","kind":"local","name":"bar"}
+js_export	demo.foo.bar	{"binding":"demo.foo.bar.baz","kind":"local","name":"baz"}
+js_export	demo.t	{"binding":"demo.t.Bar","kind":"local","name":"Bar"}
+js_export	demo.t	{"binding":"demo.t.Foo","kind":"local","name":"Foo"}
+js_export	demo.t	{"binding":"demo.t.y","kind":"local","name":"y"}
+module	demo.foo	{"language":"typescript","path":"foo.ts"}
+module	demo.foo.bar	{"language":"typescript","path":"foo/bar.ts"}
+module	demo.t	{"language":"typescript","path":"t.ts"}
+simple_name	Bar	["demo.t.Bar","demo.t.Bar@4"]
+simple_name	Bar@4	["demo.t.Bar@4"]
+simple_name	Foo	["demo.t.Foo"]
+simple_name	again	["demo.t.again","demo.t.again@9"]
+simple_name	again@9	["demo.t.again@9"]
+simple_name	bar	["demo.foo.bar"]
+simple_name	baz	["demo.foo.bar.baz","demo.foo.bar.baz@1"]
+simple_name	baz@1	["demo.foo.bar.baz@1"]
+simple_name	constructor	["demo.t.Foo.constructor"]
+simple_name	twice	["demo.t.twice"]
+ts_overload	demo.t	[163,196]
+E	CONTAINS_MODULE	Folder	"<root>/foo"	Module	"demo.foo.bar"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.foo"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.t"	{}
+E	DEFINES	Module	"demo.foo"	Class	"demo.foo.bar"	{}
+E	DEFINES	Module	"demo.foo.bar"	Function	"demo.foo.bar.baz@1"	{}
+E	DEFINES	Module	"demo.t"	Class	"demo.t.Bar@4"	{}
+E	DEFINES	Module	"demo.t"	Class	"demo.t.Foo"	{}
+E	DEFINES	Module	"demo.t"	Enum	"demo.t.Bar"	{}
+E	DEFINES	Module	"demo.t"	Function	"demo.t.again"	{}
+E	DEFINES	Module	"demo.t"	Function	"demo.t.again@9"	{}
+E	DEFINES	Module	"demo.t"	Function	"demo.t.twice"	{}
+E	DEFINES	Module	"demo.t"	Interface	"demo.t.Foo"	{}
+E	DEFINES_METHOD	Class	"demo.foo.bar"	Method	"demo.foo.bar.baz"	{}
+E	DEFINES_METHOD	Class	"demo.t.Foo"	Method	"demo.t.Foo.constructor"	{}
+E	HAS_FIELD	Class	"demo.t.Foo"	Field	"demo.t.Foo.b"	{}
+E	HAS_FIELD	Class	"demo.t.Foo"	Field	"demo.t.Foo.c"	{}
+E	HAS_FIELD	Interface	"demo.t.Foo"	Field	"demo.t.Foo.a"	{}
+E	HAS_PARAMETER	Function	"demo.foo.bar.baz@1"	Parameter	"demo.foo.bar.baz@1.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.t.again"	Parameter	"demo.t.again.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.t.again@9"	Parameter	"demo.t.again@9.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.t.twice"	Parameter	"demo.t.twice.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.foo.bar.baz"	Parameter	"demo.foo.bar.baz.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.t.Foo.constructor"	Parameter	"demo.t.Foo.constructor.0"	{"index":0}
+E	HAS_VARIANT	Enum	"demo.t.Bar"	EnumVariant	"demo.t.Bar.X"	{"index":0}
+N	Class	"demo.foo.bar"	{"absolute_path":"<root>/foo.ts","anchor_hash":"ah1:bf0314f071ae64878e082476dcb83b13a0eea49bd39217206bda42cc165401eb","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"bar","path":"foo.ts","start_col":7,"start_line":1}
+N	Class	"demo.t.Bar@4"	{"absolute_path":"<root>/t.ts","anchor_hash":"ah1:a1cd596bbf1fba3fa84ccc6671c4cf42bdba8733eba28834118a34fac29426ac","decorators":[],"end_line":4,"is_exported":true,"modifiers":["export","namespace"],"name":"Bar","path":"t.ts","start_col":7,"start_line":4}
+N	Class	"demo.t.Foo"	{"absolute_path":"<root>/t.ts","anchor_hash":"ah1:988ab1c686aebe8ee78b0ca791b59fe6f15e3d4a888fe9ab093fc524e202d428","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Foo","path":"t.ts","start_col":7,"start_line":2}
+N	Enum	"demo.t.Bar"	{"absolute_path":"<root>/t.ts","anchor_hash":"ah1:51597ec8b7300255353d3fb5bda7a86a67de54fba116683cd514a62aaff40664","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Bar","path":"t.ts","start_col":7,"start_line":3}
+N	EnumVariant	"demo.t.Bar.X"	{"absolute_path":"<root>/t.ts","index":0,"name":"X","path":"t.ts","start_col":18,"start_line":3}
+N	Field	"demo.t.Foo.a"	{"absolute_path":"<root>/t.ts","is_static":false,"modifiers":[],"name":"a","path":"t.ts","start_col":23,"start_line":1,"type_name":"string"}
+N	Field	"demo.t.Foo.b"	{"absolute_path":"<root>/t.ts","is_static":false,"modifiers":[],"name":"b","path":"t.ts","start_col":19,"start_line":2}
+N	Field	"demo.t.Foo.c"	{"absolute_path":"<root>/t.ts","is_static":false,"modifiers":["public"],"name":"c","path":"t.ts","start_col":45,"start_line":2,"type_name":"number"}
+N	Function	"demo.foo.bar.baz@1"	{"absolute_path":"<root>/foo/bar.ts","anchor_hash":"ah1:4c737da39e45f7f569b71a3a59d404f4e283e708e55c3e0a6115f49e28033bdd","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"baz","name_start_col":16,"name_start_line":1,"param_types":["string"],"path":"foo/bar.ts","positional_params":["q"],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.t.again"	{"absolute_path":"<root>/t.ts","anchor_hash":"ah1:8dbf836222c130ea563d6878fe32f44c17cd69b4183e1c670fa0b3b97bab9743","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"again","name_start_col":9,"name_start_line":8,"param_types":["number"],"path":"t.ts","positional_params":["x"],"start_col":0,"start_line":8}
+N	Function	"demo.t.again@9"	{"absolute_path":"<root>/t.ts","anchor_hash":"ah1:9c420ca88330b1c4a7533ea876c4f9bbb86ce6e812b00ab7692539a84e6f05bb","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"again","name_start_col":9,"name_start_line":9,"param_types":["string"],"path":"t.ts","positional_params":["y"],"start_col":0,"start_line":9}
+N	Function	"demo.t.twice"	{"absolute_path":"<root>/t.ts","anchor_hash":"ah1:9d60cc78395b5aa598b1a144225b21aee6b034ac12e47ededfb99f367e5c8246","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"twice","name_start_col":9,"name_start_line":7,"param_types":["any"],"path":"t.ts","start_col":0,"start_line":7}
+N	Interface	"demo.t.Foo"	{"absolute_path":"<root>/t.ts","anchor_hash":"ah1:7afa86ed6f2ae2a6dce416dbe574fbfb1c977a2d3c327727d459f828f097f499","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Foo","path":"t.ts","start_col":7,"start_line":1}
+N	Method	"demo.foo.bar.baz"	{"absolute_path":"<root>/foo.ts","anchor_hash":"ah1:dc0f8f29990b6504589a2be66de3946fdaa56f878b26889a3e95ee1d380bb986","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"baz","name_start_col":19,"name_start_line":1,"param_types":["number"],"path":"foo.ts","positional_params":["p"],"start_col":19,"start_line":1}
+N	Method	"demo.t.Foo.constructor"	{"absolute_path":"<root>/t.ts","anchor_hash":"ah1:7b7a3a711f51573b4ac12d0a2de6d68ef78d53e16542f4e775c9662332178a73","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["public"],"name":"constructor","name_start_col":26,"name_start_line":2,"param_types":["number"],"path":"t.ts","positional_params":["c"],"start_col":26,"start_line":2}
+N	Module	"demo.foo"	{"absolute_path":"<root>/foo.ts","flow_covered":true,"interface_fingerprint":"1ff44b46a409ef7a08d752c33b53d3f53c681981add5db8b9d57b9143ba89a62","name":"foo.ts","path":"foo.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.foo.bar"	{"absolute_path":"<root>/foo/bar.ts","flow_covered":true,"interface_fingerprint":"536c5c6b19946aabf82b84fdbe1be2bdd2f13c459c76d1a16f5a63f9712315bc","name":"bar.ts","path":"foo/bar.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.t"	{"absolute_path":"<root>/t.ts","flow_covered":true,"interface_fingerprint":"4692e8542b93a7a62ef8dfccbde5c54812077778dbad88d2c0e98cc98209cc2c","name":"t.ts","path":"t.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.foo.bar.baz.0"	{"absolute_path":"<root>/foo.ts","has_default":false,"index":0,"is_variadic":false,"name":"p","path":"foo.ts","start_col":23,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.foo.bar.baz@1.0"	{"absolute_path":"<root>/foo/bar.ts","has_default":false,"index":0,"is_variadic":false,"name":"q","path":"foo/bar.ts","start_col":20,"start_line":1,"type_name":"string"}
+N	Parameter	"demo.t.Foo.constructor.0"	{"absolute_path":"<root>/t.ts","has_default":false,"index":0,"is_variadic":false,"name":"c","path":"t.ts","start_col":45,"start_line":2,"type_name":"number"}
+N	Parameter	"demo.t.again.0"	{"absolute_path":"<root>/t.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"t.ts","start_col":15,"start_line":8,"type_name":"number"}
+N	Parameter	"demo.t.again@9.0"	{"absolute_path":"<root>/t.ts","has_default":false,"index":0,"is_variadic":false,"name":"y","path":"t.ts","start_col":15,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.t.twice.0"	{"absolute_path":"<root>/t.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"t.ts","start_col":15,"start_line":7,"type_name":"any"}

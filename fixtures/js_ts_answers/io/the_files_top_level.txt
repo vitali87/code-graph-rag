@@ -1,0 +1,50 @@
+# cgr handoff index.txt 3
+definition	demo.help.same	{"label":"Function"}
+definition	demo.help.save	{"label":"Function"}
+definition	demo.help.token	{"label":"Function"}
+imports	demo.app	{"readFileSync":"node:fs.readFileSync","save":"demo.help.save"}
+imports	demo.help	{"writeFileSync":"fs.writeFileSync"}
+js_export	demo.help	{"binding":"demo.help.same","kind":"local","name":"same"}
+js_export	demo.help	{"binding":"demo.help.save","kind":"local","name":"save"}
+js_export	demo.help	{"binding":"demo.help.token","kind":"local","name":"token"}
+module	demo.app	{"language":"javascript","path":"app.mjs"}
+module	demo.help	{"language":"javascript","path":"help.mjs"}
+simple_name	same	["demo.help.same"]
+simple_name	save	["demo.help.save"]
+simple_name	token	["demo.help.token"]
+E	CALLS	Module	"demo.app"	Function	"demo.help.save"	{"arg_count":1,"col":0,"end_col":10,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Module	"demo.app"	Function	"demo.help.save"	{"arg_count":1,"col":0,"end_col":22,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.help"	{}
+E	DEFINES	Module	"demo.help"	Function	"demo.help.same"	{}
+E	DEFINES	Module	"demo.help"	Function	"demo.help.save"	{}
+E	DEFINES	Module	"demo.help"	Function	"demo.help.token"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.text"	{}
+E	FLOWS_TO	Module	"demo.app"	Function	"demo.help.save"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::LAST"	Resource	"resource::FILE::<dynamic>"	{"kind":"resource","scope":"demo.app","through":["demo.help.save"]}
+E	FLOWS_TO	Resource	"resource::FILE::in.txt"	Resource	"resource::FILE::<dynamic>"	{"kind":"resource","scope":"demo.app","through":["demo.help.save"]}
+E	HAS_PARAMETER	Function	"demo.help.same"	Parameter	"demo.help.same.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.help.save"	Parameter	"demo.help.save.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.help.save"	Parameter	"demo.help.save.1"	{"index":1}
+E	IMPORTS	Module	"demo.app"	ExternalModule	"node:fs"	{"alias":"readFileSync","col":0,"end_col":39,"end_line":1,"imported_name":"readFileSync","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.help"	{"alias":"save","col":0,"end_col":34,"end_line":2,"imported_name":"save","line":2}
+E	IMPORTS	Module	"demo.help"	ExternalModule	"fs"	{"alias":"writeFileSync","col":0,"end_col":35,"end_line":1,"imported_name":"writeFileSync","line":1}
+E	READS_FROM	Function	"demo.help.token"	Resource	"resource::ENV::TOKEN"	{}
+E	READS_FROM	Module	"demo.app"	Resource	"resource::ENV::LAST"	{}
+E	READS_FROM	Module	"demo.app"	Resource	"resource::FILE::in.txt"	{}
+E	WRITES_TO	Function	"demo.help.save"	Resource	"resource::FILE::<dynamic>"	{}
+N	Constant	"demo.app.text"	{"absolute_path":"<root>/app.mjs","name":"text","path":"app.mjs","start_col":6,"start_line":3,"value":"readFileSync('in.txt')"}
+N	ExternalModule	"fs"	{"name":"fs","path":"fs"}
+N	ExternalModule	"node:fs"	{"name":"node:fs","path":"node:fs"}
+N	Function	"demo.help.same"	{"absolute_path":"<root>/help.mjs","anchor_hash":"ah1:98d4eeedc6b684cac8b3ee7d9ffa7a77cef91e05fcf07c2bfc9f1196f3f2c705","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"same","name_start_col":16,"name_start_line":3,"param_types":[""],"path":"help.mjs","positional_params":["held"],"start_col":7,"start_line":3}
+N	Function	"demo.help.save"	{"absolute_path":"<root>/help.mjs","anchor_hash":"ah1:7f6f6c1d1b93fad3f3fa59db40ad2578ded2f91b695233606ee9e779fbac86ba","ast_branch_fingerprints":["e04b6c2ca7d11165"],"ast_fingerprint":"8364428455ebf8fe","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"save","name_start_col":16,"name_start_line":2,"param_types":["",""],"path":"help.mjs","positional_params":["held","at?"],"start_col":7,"start_line":2}
+N	Function	"demo.help.token"	{"absolute_path":"<root>/help.mjs","anchor_hash":"ah1:1a65317b62c56b2e613b9e12fd0ec0d64432234fc13c8d20eb10de4dbdcc3a39","ast_branch_fingerprints":["b0afc1302cc6b17d"],"ast_fingerprint":"67c1428966066e6e","ast_fingerprint_nodes":8,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"token","name_start_col":16,"name_start_line":4,"param_types":[],"path":"help.mjs","positional_params":[],"start_col":7,"start_line":4}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.mjs","flow_covered":true,"interface_fingerprint":"ad0efba3485ed94baaedaa7c1020c208b659e99b684911972e3c36351a711fcc","name":"app.mjs","path":"app.mjs","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.help"	{"absolute_path":"<root>/help.mjs","flow_covered":true,"interface_fingerprint":"b3ec1d4511f4efc6e8c20cf4202fdf5ea9abf5fc49fc06751c6132a2d77749a7","name":"help.mjs","path":"help.mjs","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.help.same.0"	{"absolute_path":"<root>/help.mjs","has_default":false,"index":0,"is_variadic":false,"name":"held","path":"help.mjs","start_col":21,"start_line":3}
+N	Parameter	"demo.help.save.0"	{"absolute_path":"<root>/help.mjs","has_default":false,"index":0,"is_variadic":false,"name":"held","path":"help.mjs","start_col":21,"start_line":2}
+N	Parameter	"demo.help.save.1"	{"absolute_path":"<root>/help.mjs","has_default":true,"index":1,"is_variadic":false,"name":"at","path":"help.mjs","start_col":27,"start_line":2}
+N	Resource	"resource::ENV::LAST"	{"kind":"ENV","name":"LAST"}
+N	Resource	"resource::ENV::TOKEN"	{"kind":"ENV","name":"TOKEN"}
+N	Resource	"resource::FILE::<dynamic>"	{"kind":"FILE","name":"<dynamic>"}
+N	Resource	"resource::FILE::in.txt"	{"kind":"FILE","name":"in.txt"}

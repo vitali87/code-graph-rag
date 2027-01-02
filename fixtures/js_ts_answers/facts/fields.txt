@@ -1,0 +1,118 @@
+# cgr handoff index.txt 3
+definition	demo.f.A	{"label":"Class"}
+definition	demo.f.A.m	{"label":"Method"}
+definition	demo.f.B	{"label":"Class"}
+definition	demo.f.B.f	{"label":"Method"}
+definition	demo.f.ts.Box	{"label":"Class"}
+definition	demo.f.ts.Box.constructor	{"label":"Method"}
+definition	demo.f.ts.Box.constructor@23	{"label":"Method"}
+definition	demo.f.ts.Box.method	{"label":"Method"}
+definition	demo.f.ts.Expr	{"label":"Class"}
+definition	demo.f.ts.Shape	{"label":"Interface"}
+definition	demo.f.ts.Shape.method	{"label":"Method"}
+js_export	demo.f.ts	{"binding":"demo.f.ts.Shape","kind":"local","name":"Shape"}
+module	demo.f	{"language":"javascript","path":"f.js"}
+module	demo.f.ts	{"language":"typescript","path":"f.ts"}
+simple_name	A	["demo.f.A"]
+simple_name	B	["demo.f.B"]
+simple_name	Box	["demo.f.ts.Box"]
+simple_name	Expr	["demo.f.ts.Expr"]
+simple_name	Shape	["demo.f.ts.Shape"]
+simple_name	constructor	["demo.f.ts.Box.constructor","demo.f.ts.Box.constructor@23"]
+simple_name	constructor@23	["demo.f.ts.Box.constructor@23"]
+simple_name	f	["demo.f.B.f"]
+simple_name	m	["demo.f.A.m"]
+simple_name	method	["demo.f.ts.Box.method","demo.f.ts.Shape.method"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.f"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.f.ts"	{}
+E	DEFINES	Module	"demo.f"	Class	"demo.f.A"	{}
+E	DEFINES	Module	"demo.f"	Class	"demo.f.B"	{}
+E	DEFINES	Module	"demo.f.ts"	Class	"demo.f.ts.Box"	{}
+E	DEFINES	Module	"demo.f.ts"	Class	"demo.f.ts.Expr"	{}
+E	DEFINES	Module	"demo.f.ts"	Interface	"demo.f.ts.Shape"	{}
+E	DEFINES_CONSTANT	Module	"demo.f"	Constant	"demo.f.B"	{}
+E	DEFINES_CONSTANT	Module	"demo.f.ts"	Constant	"demo.f.ts.Expr"	{}
+E	DEFINES_METHOD	Class	"demo.f.A"	Method	"demo.f.A.m"	{}
+E	DEFINES_METHOD	Class	"demo.f.B"	Method	"demo.f.B.f"	{}
+E	DEFINES_METHOD	Class	"demo.f.ts.Box"	Method	"demo.f.ts.Box.constructor"	{}
+E	DEFINES_METHOD	Class	"demo.f.ts.Box"	Method	"demo.f.ts.Box.constructor@23"	{}
+E	DEFINES_METHOD	Class	"demo.f.ts.Box"	Method	"demo.f.ts.Box.method"	{}
+E	DEFINES_METHOD	Interface	"demo.f.ts.Shape"	Method	"demo.f.ts.Shape.method"	{}
+E	HAS_FIELD	Class	"demo.f.A"	Field	"demo.f.A.#s"	{}
+E	HAS_FIELD	Class	"demo.f.A"	Field	"demo.f.A.#z"	{}
+E	HAS_FIELD	Class	"demo.f.A"	Field	"demo.f.A.['w']"	{}
+E	HAS_FIELD	Class	"demo.f.A"	Field	"demo.f.A.x"	{}
+E	HAS_FIELD	Class	"demo.f.A"	Field	"demo.f.A.y"	{}
+E	HAS_FIELD	Class	"demo.f.B"	Field	"demo.f.B.f"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.#hidden"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.'quoted'"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.['computed']"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.area"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.count"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.h"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.id"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.label"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.name"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.q"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.second"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.secret"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.size"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Box"	Field	"demo.f.ts.Box.w"	{}
+E	HAS_FIELD	Class	"demo.f.ts.Expr"	Field	"demo.f.ts.Expr.x"	{}
+E	HAS_FIELD	Interface	"demo.f.ts.Shape"	Field	"demo.f.ts.Shape.area"	{}
+E	HAS_FIELD	Interface	"demo.f.ts.Shape"	Field	"demo.f.ts.Shape.id"	{}
+E	HAS_FIELD	Interface	"demo.f.ts.Shape"	Field	"demo.f.ts.Shape.name"	{}
+E	HAS_PARAMETER	Method	"demo.f.ts.Box.constructor"	Parameter	"demo.f.ts.Box.constructor.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.f.ts.Box.constructor"	Parameter	"demo.f.ts.Box.constructor.1"	{"index":1}
+E	HAS_PARAMETER	Method	"demo.f.ts.Box.constructor"	Parameter	"demo.f.ts.Box.constructor.2"	{"index":2}
+E	HAS_PARAMETER	Method	"demo.f.ts.Box.constructor"	Parameter	"demo.f.ts.Box.constructor.3"	{"index":3}
+E	HAS_PARAMETER	Method	"demo.f.ts.Box.constructor"	Parameter	"demo.f.ts.Box.constructor.4"	{"index":4}
+E	HAS_PARAMETER	Method	"demo.f.ts.Box.constructor@23"	Parameter	"demo.f.ts.Box.constructor@23.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.f.ts.Box"	Interface	"demo.f.ts.Shape"	{"col":33,"end_col":38,"end_line":9,"line":9}
+E	OVERRIDES	Method	"demo.f.ts.Box.method"	Method	"demo.f.ts.Shape.method"	{}
+E	REFERENCES	Module	"demo.f"	Method	"demo.f.B.f"	{"col":22,"end_col":29,"end_line":10,"line":10,"resolution":"exact"}
+N	Class	"demo.f.A"	{"absolute_path":"<root>/f.js","anchor_hash":"ah1:542464d67c6b8e1f22d3ac0c69d69f90bc8a342edff6328cbbbfea979f36d604","decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"A","path":"f.js","start_col":0,"start_line":1}
+N	Class	"demo.f.B"	{"absolute_path":"<root>/f.js","anchor_hash":"ah1:394f1a82a499170964caa6a143328fb9f5c2c796cd6321e76b1c0f849be7aed1","decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"B","path":"f.js","start_col":10,"start_line":10}
+N	Class	"demo.f.ts.Box"	{"absolute_path":"<root>/f.ts","anchor_hash":"ah1:fba63c0e9b1367d7b1ff6fffeab2f47f906500a1c46d53686dbe14d91cf502a5","decorators":[],"end_line":25,"is_exported":false,"modifiers":["abstract","implements"],"name":"Box","path":"f.ts","start_col":0,"start_line":9}
+N	Class	"demo.f.ts.Expr"	{"absolute_path":"<root>/f.ts","anchor_hash":"ah1:24bfc4e4d850fd5de5d1a4d74843f3d0c4fbafce33d38fd0acbf8e8c48339e35","decorators":[],"end_line":26,"is_exported":false,"modifiers":[],"name":"Expr","path":"f.ts","start_col":13,"start_line":26}
+N	Constant	"demo.f.B"	{"absolute_path":"<root>/f.js","name":"B","path":"f.js","start_col":6,"start_line":10,"value":"class { f = () => 1; }"}
+N	Constant	"demo.f.ts.Expr"	{"absolute_path":"<root>/f.ts","name":"Expr","path":"f.ts","start_col":6,"start_line":26,"value":"class { x: number = 1; }"}
+N	Field	"demo.f.A.#s"	{"absolute_path":"<root>/f.js","is_static":true,"modifiers":["static"],"name":"#s","path":"f.js","start_col":9,"start_line":7}
+N	Field	"demo.f.A.#z"	{"absolute_path":"<root>/f.js","is_static":false,"modifiers":[],"name":"#z","path":"f.js","start_col":2,"start_line":5}
+N	Field	"demo.f.A.['w']"	{"absolute_path":"<root>/f.js","is_static":false,"modifiers":[],"name":"['w']","path":"f.js","start_col":2,"start_line":6}
+N	Field	"demo.f.A.x"	{"absolute_path":"<root>/f.js","docstring":"Doc.","is_static":false,"modifiers":[],"name":"x","path":"f.js","start_col":2,"start_line":3}
+N	Field	"demo.f.A.y"	{"absolute_path":"<root>/f.js","is_static":true,"modifiers":["static"],"name":"y","path":"f.js","start_col":9,"start_line":4}
+N	Field	"demo.f.B.f"	{"absolute_path":"<root>/f.js","is_static":false,"modifiers":[],"name":"f","path":"f.js","start_col":18,"start_line":10}
+N	Field	"demo.f.ts.Box.#hidden"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":[],"name":"#hidden","path":"f.ts","start_col":2,"start_line":17}
+N	Field	"demo.f.ts.Box.'quoted'"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":[],"name":"'quoted'","path":"f.ts","start_col":2,"start_line":19,"type_name":"string"}
+N	Field	"demo.f.ts.Box.['computed']"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":[],"name":"['computed']","path":"f.ts","start_col":2,"start_line":18}
+N	Field	"demo.f.ts.Box.area"	{"absolute_path":"<root>/f.ts","docstring":"Doc of area.","is_static":false,"modifiers":[],"name":"area","path":"f.ts","start_col":2,"start_line":11}
+N	Field	"demo.f.ts.Box.count"	{"absolute_path":"<root>/f.ts","is_static":true,"modifiers":["static"],"name":"count","path":"f.ts","start_col":9,"start_line":12,"type_name":"number"}
+N	Field	"demo.f.ts.Box.h"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":["private"],"name":"h","path":"f.ts","start_col":40,"start_line":22}
+N	Field	"demo.f.ts.Box.id"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":[],"name":"id","path":"f.ts","start_col":14,"start_line":20,"type_name":"string"}
+N	Field	"demo.f.ts.Box.label"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":["declare"],"name":"label","path":"f.ts","start_col":10,"start_line":14,"type_name":"string"}
+N	Field	"demo.f.ts.Box.name"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":[],"name":"name","path":"f.ts","start_col":11,"start_line":16}
+N	Field	"demo.f.ts.Box.q"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":["readonly"],"name":"q","path":"f.ts","start_col":56,"start_line":22,"type_name":"string"}
+N	Field	"demo.f.ts.Box.second"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":["private"],"name":"second","path":"f.ts","start_col":22,"start_line":23,"type_name":"number"}
+N	Field	"demo.f.ts.Box.secret"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":["private","readonly"],"name":"secret","path":"f.ts","start_col":19,"start_line":13,"type_name":"T"}
+N	Field	"demo.f.ts.Box.size"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":["protected","abstract"],"name":"size","path":"f.ts","start_col":21,"start_line":15,"type_name":"number"}
+N	Field	"demo.f.ts.Box.w"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":["public"],"name":"w","path":"f.ts","start_col":21,"start_line":22,"type_name":"number"}
+N	Field	"demo.f.ts.Expr.x"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":[],"name":"x","path":"f.ts","start_col":21,"start_line":26,"type_name":"number"}
+N	Field	"demo.f.ts.Shape.area"	{"absolute_path":"<root>/f.ts","docstring":"The area.","is_static":false,"modifiers":[],"name":"area","path":"f.ts","start_col":2,"start_line":4,"type_name":"number"}
+N	Field	"demo.f.ts.Shape.id"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":["readonly"],"name":"id","path":"f.ts","start_col":11,"start_line":6,"type_name":"string"}
+N	Field	"demo.f.ts.Shape.name"	{"absolute_path":"<root>/f.ts","is_static":false,"modifiers":[],"name":"name","path":"f.ts","start_col":2,"start_line":5,"type_name":"string"}
+N	Interface	"demo.f.ts.Shape"	{"absolute_path":"<root>/f.ts","anchor_hash":"ah1:8bf8c74fbef809c9f44229e5d24329d8390f4efba560a9699a1da00358469685","decorators":[],"docstring":"Shape.","end_line":8,"is_exported":true,"modifiers":["export"],"name":"Shape","path":"f.ts","start_col":7,"start_line":2}
+N	Method	"demo.f.A.m"	{"absolute_path":"<root>/f.js","anchor_hash":"ah1:436614ae9f7d9e40c5068af19f83eed77f1257637b3e1dde7c36d54d09744208","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"m","name_start_col":2,"name_start_line":8,"param_types":[],"path":"f.js","positional_params":[],"start_col":2,"start_line":8}
+N	Method	"demo.f.B.f"	{"absolute_path":"<root>/f.js","anchor_hash":"ah1:43fd1791db2922ecd472e17138839033fefa3bc2f3b42d06af54bfac8aa07c10","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"f","name_start_col":22,"name_start_line":10,"param_types":[],"path":"f.js","positional_params":[],"start_col":22,"start_line":10}
+N	Method	"demo.f.ts.Box.constructor"	{"absolute_path":"<root>/f.ts","anchor_hash":"ah1:64e84ccfb49406e9c38ebbef479d476c964c0e6e9d7130bd5b7d79aba34d761c","ast_branch_fingerprints":[],"ast_fingerprint":"550e0125f5b2c1f6","ast_fingerprint_nodes":5,"decorators":[],"docstring":"The constructor.","end_line":22,"is_exported":false,"modifiers":["public","private","readonly","override"],"name":"constructor","name_start_col":2,"name_start_line":22,"param_types":["number","","string","number","T"],"path":"f.ts","positional_params":["w","h?","q?","plain","o"],"start_col":2,"start_line":22}
+N	Method	"demo.f.ts.Box.constructor@23"	{"absolute_path":"<root>/f.ts","anchor_hash":"ah1:722d203c343d85ddccaa2b1da810ebc3ebb8b0ae3abaceb6c3b990047e5ca64f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":23,"is_exported":false,"modifiers":["private"],"name":"constructor","name_start_col":2,"name_start_line":23,"param_types":["number"],"path":"f.ts","positional_params":["second"],"start_col":2,"start_line":23}
+N	Method	"demo.f.ts.Box.method"	{"absolute_path":"<root>/f.ts","anchor_hash":"ah1:4a4910ab586c3e4f201b6b9ea211e3155f3c78b4b940f6df58d4cfc733d75c6b","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":24,"is_exported":false,"modifiers":[],"name":"method","name_start_col":2,"name_start_line":24,"param_types":[],"path":"f.ts","positional_params":[],"return_type":"void","start_col":2,"start_line":24}
+N	Method	"demo.f.ts.Shape.method"	{"absolute_path":"<root>/f.ts","anchor_hash":"ah1:3e0a041fc2a433e2ad422af05becd6d169a32a426f508d9ac39ffdff76f74f1e","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"method","name_start_col":2,"name_start_line":7,"param_types":[],"path":"f.ts","return_type":"void","start_col":2,"start_line":7}
+N	Module	"demo.f"	{"absolute_path":"<root>/f.js","flow_covered":true,"interface_fingerprint":"8d0f9a66db054bce41eff1d34e4d1e0c849d9a5887a06b5708681e05d3badcde","name":"f.js","path":"f.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.f.ts"	{"absolute_path":"<root>/f.ts","flow_covered":true,"interface_fingerprint":"c756ae2a9a1c7ed85b31ed2d5cde0716f8e62cb50b9bc7bf5a89e58a660da22c","name":"f.ts","path":"f.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.f.ts.Box.constructor.0"	{"absolute_path":"<root>/f.ts","has_default":false,"index":0,"is_variadic":false,"name":"w","path":"f.ts","start_col":21,"start_line":22,"type_name":"number"}
+N	Parameter	"demo.f.ts.Box.constructor.1"	{"absolute_path":"<root>/f.ts","has_default":true,"index":1,"is_variadic":false,"name":"h","path":"f.ts","start_col":40,"start_line":22}
+N	Parameter	"demo.f.ts.Box.constructor.2"	{"absolute_path":"<root>/f.ts","has_default":false,"index":2,"is_variadic":false,"name":"q","path":"f.ts","start_col":56,"start_line":22,"type_name":"string"}
+N	Parameter	"demo.f.ts.Box.constructor.3"	{"absolute_path":"<root>/f.ts","has_default":false,"index":3,"is_variadic":false,"name":"plain","path":"f.ts","start_col":68,"start_line":22,"type_name":"number"}
+N	Parameter	"demo.f.ts.Box.constructor.4"	{"absolute_path":"<root>/f.ts","has_default":false,"index":4,"is_variadic":false,"name":"o","path":"f.ts","start_col":92,"start_line":22,"type_name":"T"}
+N	Parameter	"demo.f.ts.Box.constructor@23.0"	{"absolute_path":"<root>/f.ts","has_default":false,"index":0,"is_variadic":false,"name":"second","path":"f.ts","start_col":22,"start_line":23,"type_name":"number"}

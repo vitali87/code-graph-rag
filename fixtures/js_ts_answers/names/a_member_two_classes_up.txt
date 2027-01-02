@@ -1,0 +1,85 @@
+# cgr handoff index.txt 3
+definition	demo.a.Low	{"label":"Class"}
+definition	demo.a.Low.go	{"label":"Method"}
+definition	demo.a.Low.go@2	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+definition	demo.mid.Mid	{"label":"Class"}
+definition	demo.mid.Mid.mid	{"label":"Method"}
+definition	demo.top.Top	{"label":"Class"}
+definition	demo.top.Top.top	{"label":"Method"}
+definition	demo.top.default	{"label":"Class"}
+definition	demo.top.default.side	{"label":"Method"}
+definition	demo.top.default.top	{"label":"Method"}
+imports	demo.a	{"Mid":"demo.barrel.Mid"}
+imports	demo.barrel	{"*demo.mid":"demo.mid"}
+imports	demo.mid	{"Top":"demo.top.default"}
+inherits	demo.a.Low	["demo.mid.Mid"]
+inherits	demo.mid.Mid	["demo.top.default"]
+js_export	demo.mid	{"binding":"demo.mid.Mid","kind":"local","name":"Mid"}
+js_export	demo.top	{"binding":"demo.top.Top","kind":"local","name":"Top"}
+js_star_export	demo.barrel	["demo.mid"]
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.barrel	{"language":"typescript","path":"barrel.ts"}
+module	demo.mid	{"language":"typescript","path":"mid.ts"}
+module	demo.top	{"language":"typescript","path":"top.ts"}
+simple_name	Low	["demo.a.Low"]
+simple_name	Mid	["demo.mid.Mid"]
+simple_name	Top	["demo.top.Top"]
+simple_name	default	["demo.top.default"]
+simple_name	f	["demo.a.f"]
+simple_name	go	["demo.a.Low.go","demo.a.Low.go@2"]
+simple_name	go@2	["demo.a.Low.go@2"]
+simple_name	mid	["demo.mid.Mid.mid"]
+simple_name	side	["demo.top.default.side"]
+simple_name	top	["demo.top.Top.top","demo.top.default.top"]
+E	ACCEPTS	Function	"demo.a.f"	Class	"demo.a.Low"	{"col":14,"end_col":17,"end_line":3,"line":3}
+E	CALLS	Function	"demo.a.f"	Method	"demo.mid.Mid.mid"	{"arg_count":0,"col":32,"end_col":37,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.mid.Mid.mid"	{"arg_count":0,"col":82,"end_col":87,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.top.default.top"	{"arg_count":0,"col":23,"end_col":28,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.top.default.top"	{"arg_count":0,"col":88,"end_col":93,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Low.go"	Method	"demo.mid.Mid.mid"	{"arg_count":0,"col":75,"end_col":80,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Low.go"	Method	"demo.top.default.top"	{"arg_count":0,"col":36,"end_col":41,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Low.go"	Method	"demo.top.default.top"	{"arg_count":0,"col":49,"end_col":54,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Low.go"	Method	"demo.top.default.top"	{"arg_count":0,"col":81,"end_col":86,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Low.go@2"	Method	"demo.top.default.side"	{"arg_count":0,"col":109,"end_col":115,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Low.go@2"	Method	"demo.top.default.side"	{"arg_count":0,"col":123,"end_col":129,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.barrel"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.mid"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.top"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Low"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.mid"	Class	"demo.mid.Mid"	{}
+E	DEFINES	Module	"demo.top"	Class	"demo.top.Top"	{}
+E	DEFINES	Module	"demo.top"	Class	"demo.top.default"	{}
+E	DEFINES_METHOD	Class	"demo.a.Low"	Method	"demo.a.Low.go"	{}
+E	DEFINES_METHOD	Class	"demo.a.Low"	Method	"demo.a.Low.go@2"	{}
+E	DEFINES_METHOD	Class	"demo.mid.Mid"	Method	"demo.mid.Mid.mid"	{}
+E	DEFINES_METHOD	Class	"demo.top.Top"	Method	"demo.top.Top.top"	{}
+E	DEFINES_METHOD	Class	"demo.top.default"	Method	"demo.top.default.side"	{}
+E	DEFINES_METHOD	Class	"demo.top.default"	Method	"demo.top.default.top"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	IMPORTS	Module	"demo.a"	Module	"demo.barrel"	{"alias":"Mid","col":0,"end_col":31,"end_line":1,"imported_name":"Mid","line":1}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.mid"	{"col":0,"end_col":22,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.mid"	Module	"demo.top"	{"alias":"Top","col":0,"end_col":24,"end_line":1,"imported_name":"default","line":1}
+E	INHERITS	Class	"demo.a.Low"	Class	"demo.mid.Mid"	{"base_index":0,"col":18,"end_col":21,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.mid.Mid"	Class	"demo.top.default"	{"base_index":0,"col":25,"end_col":28,"end_line":2,"line":2}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Low"	{"arg_count":0,"col":72,"end_col":81,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.a.f.0"	Class	"demo.a.Low"	{}
+E	RETURNS	Method	"demo.mid.Mid.mid"	Class	"demo.top.default"	{"col":38,"end_col":41,"end_line":2,"line":2}
+N	Class	"demo.a.Low"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:5928167c641620ab0d993f92092ee85b04ee8a64f4779e5119b9cf84fd890321","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"Low","path":"a.ts","start_col":0,"start_line":2}
+N	Class	"demo.mid.Mid"	{"absolute_path":"<root>/mid.ts","anchor_hash":"ah1:dc718223f5c08fe2a458871e1f2ef8468bf0a0f0c2bbe8abf689700586b18308","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Mid","path":"mid.ts","start_col":7,"start_line":2}
+N	Class	"demo.top.Top"	{"absolute_path":"<root>/top.ts","anchor_hash":"ah1:ade2107182d5a6bbf26308530eaff7b972ab6f1d4968119f9824789898bcbef0","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Top","path":"top.ts","start_col":7,"start_line":2}
+N	Class	"demo.top.default"	{"absolute_path":"<root>/top.ts","anchor_hash":"ah1:f3610869626ec2bf341538859984f57e7cb28e2eacddd25ff7eb1d6a9d75295d","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export","default"],"name":"default","path":"top.ts","start_col":15,"start_line":1}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:7eeadd5314ef4174b3c0b7c2a2af2efcdd33c7809ab0a76031e793474d7909b8","ast_branch_fingerprints":["59fa99aa8c521c36","7b4b15104002b393"],"ast_fingerprint":"c3e1d151caa23209","ast_fingerprint_nodes":44,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":["Low"],"path":"a.ts","positional_params":["k"],"start_col":0,"start_line":3}
+N	Method	"demo.a.Low.go"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:f939da050ef87e249de4003ce4a55a0e64ed6b02cb388ec353f728d4ff3a237e","ast_branch_fingerprints":["b8b8625f059d8eab","bf4ef45652f612b2","f86248fe66216cb3"],"ast_fingerprint":"7a7a12141c277cd4","ast_fingerprint_nodes":29,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"go","name_start_col":24,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":24,"start_line":2}
+N	Method	"demo.a.Low.go@2"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:d0c324e09e433bc350c52736e014f9da86b04f0c5b3c100d7b222e2b6e49ef47","ast_branch_fingerprints":["b8b8625f059d8eab","f86248fe66216cb3"],"ast_fingerprint":"3cd296eccc5b25e0","ast_fingerprint_nodes":13,"decorators":[],"end_line":2,"is_exported":false,"modifiers":["static"],"name":"go","name_start_col":97,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":90,"start_line":2}
+N	Method	"demo.mid.Mid.mid"	{"absolute_path":"<root>/mid.ts","anchor_hash":"ah1:e68c129cf2746580cb4d9c01f74033cfea41a2a354491f3a061953eabbbefbb9","ast_branch_fingerprints":[],"ast_fingerprint":"0a5a8b1cd10c7060","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"mid","name_start_col":31,"name_start_line":2,"param_types":[],"path":"mid.ts","positional_params":[],"return_type":"Top","start_col":31,"start_line":2}
+N	Method	"demo.top.Top.top"	{"absolute_path":"<root>/top.ts","anchor_hash":"ah1:5f1612fa8f18dad0dc755f6e1c752c0481c299359f9652835ed085323d2ffe1a","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"top","name_start_col":19,"name_start_line":2,"param_types":[],"path":"top.ts","positional_params":[],"start_col":19,"start_line":2}
+N	Method	"demo.top.default.side"	{"absolute_path":"<root>/top.ts","anchor_hash":"ah1:ab82a66deeb6cdc2f05db2b414f379a2a8f9133480e2f25b86bf8a0acc122320","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["static"],"name":"side","name_start_col":39,"name_start_line":1,"param_types":[],"path":"top.ts","positional_params":[],"start_col":32,"start_line":1}
+N	Method	"demo.top.default.top"	{"absolute_path":"<root>/top.ts","anchor_hash":"ah1:5f1612fa8f18dad0dc755f6e1c752c0481c299359f9652835ed085323d2ffe1a","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"top","name_start_col":23,"name_start_line":1,"param_types":[],"path":"top.ts","positional_params":[],"start_col":23,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"41702258cdd7b59f287f3143573fce26aa3e8d0d799104c6881f084320252ad9","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.barrel"	{"absolute_path":"<root>/barrel.ts","flow_covered":true,"interface_fingerprint":"21ca3e6bf71a8317b51331eaadb472fcfcc7d6b13e02a9affa9eba9498d63b37","name":"barrel.ts","path":"barrel.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.mid"	{"absolute_path":"<root>/mid.ts","flow_covered":true,"interface_fingerprint":"a2dd247243fcf12cf462cf6da57c3acdaab8de7153ee867d8220ec5d6e1655a4","name":"mid.ts","path":"mid.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.top"	{"absolute_path":"<root>/top.ts","flow_covered":true,"interface_fingerprint":"8576ce2e63e6fffe489be40a0b696544ecdbdc28f0313ac531d3ad9252386177","name":"top.ts","path":"top.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"a.ts","start_col":11,"start_line":3,"type_name":"Low"}

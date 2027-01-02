@@ -1,0 +1,36 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.f.go	{"label":"Function"}
+definition	demo.a.g	{"label":"Function"}
+definition	demo.a.g.stop	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	f	["demo.a.f"]
+simple_name	g	["demo.a.g"]
+simple_name	go	["demo.a.f.go"]
+simple_name	stop	["demo.a.g.stop"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.f.go"	{"arg_count":0,"candidates":1,"col":50,"end_col":54,"end_line":1,"heuristic_kind":"unique_name","kwarg_names":[],"line":1,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.g"	Function	"demo.a.g.stop"	{"arg_count":0,"col":52,"end_col":58,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.go"	{}
+E	DEFINES	Function	"demo.a.g"	Function	"demo.a.g.stop"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.g"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.a"	CodeSmell	"demo.a.1.16.var_usage"	{}
+E	HAS_SMELL	Module	"demo.a"	CodeSmell	"demo.a.1.37.var_usage"	{}
+E	HAS_SMELL	Module	"demo.a"	CodeSmell	"demo.a.2.16.var_usage"	{}
+E	HAS_SMELL	Module	"demo.a"	CodeSmell	"demo.a.2.27.var_usage"	{}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.go"	{"col":26,"end_col":33,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.g"	Function	"demo.a.g.stop"	{"col":37,"end_col":46,"end_line":2,"line":2,"resolution":"exact"}
+N	CodeSmell	"demo.a.1.16.var_usage"	{"end_line":1,"message":"var declaration; prefer let/const","name":"var_usage","path":"a.js","snippet":"var x = { go() {} };","start_line":1}
+N	CodeSmell	"demo.a.1.37.var_usage"	{"end_line":1,"message":"var declaration; prefer let/const","name":"var_usage","path":"a.js","snippet":"var x = k;","start_line":1}
+N	CodeSmell	"demo.a.2.16.var_usage"	{"end_line":2,"message":"var declaration; prefer let/const","name":"var_usage","path":"a.js","snippet":"var y = k;","start_line":2}
+N	CodeSmell	"demo.a.2.27.var_usage"	{"end_line":2,"message":"var declaration; prefer let/const","name":"var_usage","path":"a.js","snippet":"var y = { stop() {} };","start_line":2}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:5f67e617b848f76354eb2c2d4627c3c5548eeb22980a8164b662d0fa19659190","ast_branch_fingerprints":["1ac7c136d71368bc","7b4b15104002b393","8a0e876903a907ac"],"ast_fingerprint":"3c7a233f9f38d443","ast_fingerprint_nodes":23,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":1,"param_types":[""],"path":"a.js","positional_params":["k"],"start_col":0,"start_line":1}
+N	Function	"demo.a.f.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:2737259ca053058affc7b31a3bc541e6c0d02487619038881b5a81c2d007de87","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"go","name_start_col":26,"name_start_line":1,"object_binding":"demo.a.f.x","param_types":[],"path":"a.js","positional_params":[],"start_col":26,"start_line":1}
+N	Function	"demo.a.g"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:0f46a5de6cfa92202a4032e972ffd40a0468bb4e702cfbcc06f14f2e107826a6","ast_branch_fingerprints":["1ac7c136d71368bc","7b4b15104002b393","8a0e876903a907ac"],"ast_fingerprint":"696490afbfea9d6b","ast_fingerprint_nodes":23,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"g","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"a.js","positional_params":["k"],"start_col":0,"start_line":2}
+N	Function	"demo.a.g.stop"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:6cb0bc44d45c7f0220c74fef8f9d734761f2127c0c0d2f86a4151d535eb47c36","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"stop","name_start_col":37,"name_start_line":2,"object_binding":"demo.a.g.y","param_types":[],"path":"a.js","positional_params":[],"start_col":37,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"9e9190eac5c14f0d418c6678445cd36f787033c4f8b51a88601707e5aa161315","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"a.js","start_col":11,"start_line":1}
+N	Parameter	"demo.a.g.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"a.js","start_col":11,"start_line":2}

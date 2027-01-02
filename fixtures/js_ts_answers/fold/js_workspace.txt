@@ -1,0 +1,35 @@
+# cgr handoff index.txt 3
+definition	demo.packages.app.src.main.main	{"label":"Function"}
+definition	demo.packages.core.src.index.version	{"label":"Function"}
+definition	demo.packages.core.src.math.square	{"label":"Function"}
+imports	demo.packages.app.src.main	{"square":"demo.packages.core.src.math.square","version":"demo.packages.core.src.index.version"}
+js_export	demo.packages.app.src.main	{"binding":"demo.packages.app.src.main.main","kind":"local","name":"main"}
+js_export	demo.packages.core.src.index	{"binding":"demo.packages.core.src.index.version","kind":"local","name":"version"}
+js_export	demo.packages.core.src.math	{"binding":"demo.packages.core.src.math.square","kind":"local","name":"square"}
+js_package	@acme/app	{"path":"packages/app"}
+js_package	@acme/core	{"path":"packages/core"}
+js_package	acme	{"path":"."}
+module	demo.packages.app.src.main	{"language":"typescript","path":"packages/app/src/main.ts"}
+module	demo.packages.core.src.index	{"language":"typescript","path":"packages/core/src/index.ts"}
+module	demo.packages.core.src.math	{"language":"typescript","path":"packages/core/src/math.ts"}
+simple_name	main	["demo.packages.app.src.main.main"]
+simple_name	square	["demo.packages.core.src.math.square"]
+simple_name	version	["demo.packages.core.src.index.version"]
+E	CALLS	Function	"demo.packages.app.src.main.main"	Function	"demo.packages.core.src.index.version"	{"arg_count":0,"col":9,"end_col":18,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.packages.app.src.main.main"	Function	"demo.packages.core.src.math.square"	{"arg_count":1,"col":21,"end_col":30,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/packages/app/src"	Module	"demo.packages.app.src.main"	{}
+E	CONTAINS_MODULE	Folder	"<root>/packages/core/src"	Module	"demo.packages.core.src.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/packages/core/src"	Module	"demo.packages.core.src.math"	{}
+E	DEFINES	Module	"demo.packages.app.src.main"	Function	"demo.packages.app.src.main.main"	{}
+E	DEFINES	Module	"demo.packages.core.src.index"	Function	"demo.packages.core.src.index.version"	{}
+E	DEFINES	Module	"demo.packages.core.src.math"	Function	"demo.packages.core.src.math.square"	{}
+E	HAS_PARAMETER	Function	"demo.packages.core.src.math.square"	Parameter	"demo.packages.core.src.math.square.0"	{"index":0}
+E	IMPORTS	Module	"demo.packages.app.src.main"	Module	"demo.packages.core.src.index"	{"alias":"version","col":0,"end_col":37,"end_line":1,"imported_name":"version","line":1}
+E	IMPORTS	Module	"demo.packages.app.src.main"	Module	"demo.packages.core.src.math"	{"alias":"square","col":0,"end_col":41,"end_line":2,"imported_name":"square","line":2}
+N	Function	"demo.packages.app.src.main.main"	{"absolute_path":"<root>/packages/app/src/main.ts","anchor_hash":"ah1:86b6f362413a4b111ebc757b063bcc40a84864da55342c9554d4f7565e6670cd","ast_branch_fingerprints":["c1a072519bb8c606"],"ast_fingerprint":"fef31cca9643b4b7","ast_fingerprint_nodes":12,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"main","name_start_col":16,"name_start_line":4,"param_types":[],"path":"packages/app/src/main.ts","positional_params":[],"return_type":"string","start_col":7,"start_line":4}
+N	Function	"demo.packages.core.src.index.version"	{"absolute_path":"<root>/packages/core/src/index.ts","anchor_hash":"ah1:af94774dcf366792f16212d631bc664d8d0dd5492a4657f847a995b4fcc044e8","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"version","name_start_col":16,"name_start_line":1,"param_types":[],"path":"packages/core/src/index.ts","positional_params":[],"return_type":"string","start_col":7,"start_line":1}
+N	Function	"demo.packages.core.src.math.square"	{"absolute_path":"<root>/packages/core/src/math.ts","anchor_hash":"ah1:6c2661ff9b10d14c9b5109b119500bc10d95b14da01435aaca04c0b97c91ad32","ast_branch_fingerprints":["a2ee223593cc8240"],"ast_fingerprint":"7cf8829e60386a60","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"square","name_start_col":16,"name_start_line":1,"param_types":["number"],"path":"packages/core/src/math.ts","positional_params":["x"],"return_type":"number","start_col":7,"start_line":1}
+N	Module	"demo.packages.app.src.main"	{"absolute_path":"<root>/packages/app/src/main.ts","flow_covered":true,"interface_fingerprint":"6abe50fe00c921bad63cf015502494b33fa7331483d57a513792993f1e8d254d","name":"main.ts","path":"packages/app/src/main.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.packages.core.src.index"	{"absolute_path":"<root>/packages/core/src/index.ts","flow_covered":true,"interface_fingerprint":"a5c606b1a69a6f33698ac67f6014cb7aea2346e9377192cef560cd2650563a04","name":"index.ts","path":"packages/core/src/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.packages.core.src.math"	{"absolute_path":"<root>/packages/core/src/math.ts","flow_covered":true,"interface_fingerprint":"e2ee287be329942743346370f13b968fc566b388e27f82769f6c02810cde557b","name":"math.ts","path":"packages/core/src/math.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.packages.core.src.math.square.0"	{"absolute_path":"<root>/packages/core/src/math.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"packages/core/src/math.ts","start_col":23,"start_line":1,"type_name":"number"}

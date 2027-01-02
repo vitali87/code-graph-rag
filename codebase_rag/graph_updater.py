@@ -23,6 +23,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -50,6 +51,11 @@ from . import logs as ls
 from .analyzers import FindingAnalyzer
 from .ast_cache import BoundedASTCache, tree_bytes
 from .capture import CaptureSelection, default_capture, recorded_capture
+from .checkout_read import (
+    CheckoutPathRejected,
+    open_checkout_file,
+    read_checkout_bytes,
+)
 from .checkout_state import prepare_state_dir, state_dir
 from .config import settings
 from .dispatch_dependents import (
@@ -216,7 +222,6 @@ from .parsers.java_lombok import (
 )
 from .parsers.js_ts.reexports import js_ts_module_qn
 from .parsers.lean import utils as lean_utils
-from .parsers.module_instances import js_module_holds_instance
 from .parsers.module_names import build_module_qn_map
 from .parsers.notebook import (
     NotebookSkipped,
@@ -598,17 +603,26 @@ def _hash_file(filepath: Path) -> str:
     return hashlib.md5(data, usedforsecurity=False).hexdigest()
 
 
-def _opens_for_reading(path: Path) -> bool:
+def _opens_for_reading(path: Path, *, root: Path | None = None) -> bool:
     try:
+        if root is not None:
+            with open_checkout_file(root, path, allow_in_root_symlinks=True):
+                return True
         with open(path, "rb"):
             return True
     except OSError:
         return False
 
 
-def _hash_file_with_bytes(filepath: Path) -> tuple[str, bytes] | None:
+def _hash_file_with_bytes(
+    filepath: Path, *, root: Path | None = None
+) -> tuple[str, bytes] | None:
     try:
-        data = filepath.read_bytes()
+        data = (
+            read_checkout_bytes(root, filepath, allow_in_root_symlinks=True)
+            if root is not None
+            else filepath.read_bytes()
+        )
     except OSError as e:
         logger.warning(
             "Skipping unreadable file (removed or not readable): {path} ({error})",
@@ -1263,6 +1277,10 @@ class CaptureChangedError(ReingestAborted):
     """
 
 
+# The files whose module is their folder's (`base_module_qn`).
+_FOLDER_NAMED_FILES = (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS)
+
+
 def _stem_key(file_key: str) -> str:
     """The relative path without its module extension: what same-stem siblings share."""
     path = Path(file_key)
@@ -1272,20 +1290,27 @@ def _stem_key(file_key: str) -> str:
 
 
 def _flux_stems_of(file_key: str) -> set[str]:
-    """The stems a file added or deleted puts in flux.
+    """The stems a file added or deleted puts in flux, which are those a file
+    left alone is a survivor on (`_on_flux_stem`).
 
-    Its own, and for a Python package initializer the stem of the module it
+    Its own, and for a file named after its folder the stem of the module it
     defines: `x/__init__.py` names `proj.x` as `x.py` and `x.pyi` do, so adding
-    or deleting it hands that module between them although the stems differ.
-    Without this, an added package left the stub holding `proj.x` and itself
-    suffixed to a twin, and a deleted one left `proj.x` with no Module, the
-    stub never re-parsed to take it back (issue #2445).
+    or deleting either hands that module between them although the stems
+    differ. Without this, an added package left the stub holding `proj.x` and
+    itself suffixed to a twin, and a deleted one left `proj.x` with no Module,
+    the stub never re-parsed to take it back (issue #2445).
     """
     stems = {_stem_key(file_key)}
     path = Path(file_key)
-    if path.name in cs.PY_PACKAGE_INIT_FILES and path.parent != Path("."):
+    if path.name in _FOLDER_NAMED_FILES and path.parent != Path("."):
         stems.add(path.parent.as_posix())
     return stems
+
+
+def _on_flux_stem(file_key: str, flux_stems: frozenset[str] | set[str]) -> bool:
+    """Whether a stem in flux can move the module name of the file at
+    `file_key`."""
+    return not flux_stems.isdisjoint(_flux_stems_of(file_key))
 
 
 # Longest first, so `index.d.ts` loses `.d.ts` whole rather than being cut back
@@ -1817,37 +1842,56 @@ def _definition_names(node: Node) -> set[str]:
     return names
 
 
-def _read_bytes(path: Path) -> bytes:
+def _read_bytes(
+    path: Path, *, root: Path | None = None, allow_in_root_symlinks: bool = True
+) -> bytes:
     try:
+        if root is not None:
+            return read_checkout_bytes(
+                root, path, allow_in_root_symlinks=allow_in_root_symlinks
+            )
         return path.read_bytes()
     except OSError:
         return b""
 
 
-def _read_regular_bytes(path: Path) -> bytes:
+def _read_regular_bytes(
+    path: Path, *, root: Path | None = None, allow_in_root_symlinks: bool = True
+) -> bytes:
     """`path`'s bytes, opened without blocking and read only once it proves
     a regular file, as the engine reads one: a named pipe put in a source's
     place after the walk would otherwise stall the run until something wrote
-    to it (issue #3721). Raises OSError when it cannot be read or is no
+    to it (issue #3721), and a link swapped to point outside `root` is never
+    followed (issue #4297). Raises OSError when it cannot be read or is no
     regular file."""
+    if root is not None:
+        return read_checkout_bytes(
+            root, path, allow_in_root_symlinks=allow_in_root_symlinks
+        )
     with open(path, "rb", opener=_open_without_blocking) as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise OSError(errno.EINVAL, ex.SOURCE_NOT_REGULAR, str(path))
         return handle.read()
 
 
-def _read_bytes_or_none(path: Path) -> bytes | None:
+def _read_bytes_or_none(
+    path: Path, *, root: Path | None = None, allow_in_root_symlinks: bool = True
+) -> bytes | None:
     """`path`'s bytes (`_read_regular_bytes`), or None when it cannot be read
     or is no regular file: a caller's own read of it then reports that as it
     does."""
     try:
-        return _read_regular_bytes(path)
+        return _read_regular_bytes(
+            path, root=root, allow_in_root_symlinks=allow_in_root_symlinks
+        )
     except OSError:
         return None
 
 
-def _held_or_read(held: bytes | None, path: Path) -> bytes | None:
-    return _read_bytes_or_none(path) if held is None else held
+def _held_or_read(
+    held: bytes | None, path: Path, *, root: Path | None = None
+) -> bytes | None:
+    return _read_bytes_or_none(path, root=root) if held is None else held
 
 
 def _open_without_blocking(path: str, flags: int) -> int:
@@ -1870,19 +1914,30 @@ def _scanned_flow_definitions(
 
 
 def _read_planned_bytes(
-    planned_bytes: dict[str, bytes], key: str, path: Path
+    planned_bytes: dict[str, bytes],
+    key: str,
+    path: Path,
+    *,
+    root: Path | None = None,
 ) -> bytes | None:
     """Read raw bytes once per incremental plan, preserving read errors.
 
-    Returns None only when the file vanished on disk or was replaced by a
-    directory; a temporarily unreadable file raises OSError so planning aborts
-    before any deletion rather than substituting b"" and caching an empty flow
-    scan (CodeRabbit, PR #3812).
+    Returns None only when the file vanished on disk, was replaced by a
+    directory, or was rejected as an outside/non-regular path; a temporarily
+    unreadable file raises OSError so planning aborts before any deletion
+    rather than substituting b"" and caching an empty flow scan
+    (CodeRabbit, PR #3812; issue #4297).
     """
     if (raw := planned_bytes.get(key)) is not None:
         return raw
     try:
-        raw = path.read_bytes()
+        raw = (
+            read_checkout_bytes(root, path, allow_in_root_symlinks=True)
+            if root is not None
+            else path.read_bytes()
+        )
+    except CheckoutPathRejected:
+        return None
     except OSError:
         if _vanished(path) or path.is_dir():
             return None
@@ -1891,11 +1946,8 @@ def _read_planned_bytes(
     return raw
 
 
-def _read_source(path: Path) -> bytes | None:
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
+def _read_source(path: Path, *, root: Path | None = None) -> bytes | None:
+    return _read_bytes_or_none(path, root=root)
 
 
 def _interface_sources(
@@ -4273,9 +4325,8 @@ class GraphUpdater:
 
     def _js_ts_on_the_engine(self) -> bool:
         """Whether a run or a re-ingest reads and folds its JS/TS files on the
-        Rust engine (js_ts_engine.py): the family on Rust, on any run but a
-        single file's, whose walk holds its target alone."""
-        return cs.JS_TS_LANGUAGES <= self.rust_languages and self._single_file is None
+        Rust engine (js_ts_engine.py): the family on Rust."""
+        return cs.JS_TS_LANGUAGES <= self.rust_languages
 
     def _js_ts_engine_ready(self) -> bool:
         """Whether this run or re-ingest reads its JS/TS files on the engine
@@ -4530,14 +4581,15 @@ class GraphUpdater:
         if not key or rel.is_absolute() or cs.PATH_PARENT_DIR in rel.parts:
             return ""
         path = self.repo_path / key
-        if path_utils.is_symlink_entry(path) or not path_utils.is_regular_file(path):
-            return ""
         try:
-            if not path.resolve().is_relative_to(self.repo_path.resolve()):
-                return ""
-            return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+            raw = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=False
+            )
+        except (FileNotFoundError, NotADirectoryError, CheckoutPathRejected):
+            return ""
         except OSError:
             return cs.HASH_CACHE_UNREADABLE
+        return hashlib.md5(raw, usedforsecurity=False).hexdigest()
 
     def _js_excluded_config_hashes(self) -> dict[str, str]:
         digests = self.factory.import_processor.js_extended_config_digests()
@@ -4642,7 +4694,7 @@ class GraphUpdater:
             if not js_ts_engine.is_js_ts_path(path):
                 continue
             if key not in pinned:
-                data = _read_bytes_or_none(path)
+                data = _read_bytes_or_none(path, root=self.repo_path)
                 if data is None:
                     continue
                 pinned[key] = data
@@ -4681,6 +4733,7 @@ class GraphUpdater:
             fields=self.capture.rel_enabled(cs.RelationshipType.HAS_FIELD),
             variants=self.capture.rel_enabled(cs.RelationshipType.HAS_VARIANT),
             constants=self.capture.rel_enabled(cs.RelationshipType.DEFINES_CONSTANT),
+            no_local_methods=not settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS,
         )
 
     def _write_js_ts_definition_rows(self) -> None:
@@ -5163,15 +5216,16 @@ class GraphUpdater:
     def _read_regular_c_source(
         self, path: Path, language: cs.SupportedLanguage
     ) -> bytes | None:
-        # Check file kind with lstat before opening: a FIFO blocks read_bytes
-        # forever and a symlink is outside the regular-file scan (#3721).
-        # Unreadable regular files abort an incremental sync/reingest so
-        # incomplete include state is never committed as in sync.
+        # Open confined without following any symlink component and validate
+        # regular file via fstat (#3721, #4297). Unreadable regular files abort
+        # an incremental sync/reingest so incomplete include state is never
+        # committed as in sync.
         try:
-            info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode):
-                return None
-            raw = path.read_bytes()
+            raw = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=False
+            )
+        except (FileNotFoundError, NotADirectoryError, CheckoutPathRejected):
+            return None
         except OSError:
             if not self._is_full_build:
                 raise
@@ -6478,7 +6532,7 @@ class GraphUpdater:
     def _check_django_candidate_file(self, path: Path, unreadable: list[str]) -> bool:
         if (entry := self.ast_cache.cache.get(path)) is not None:
             return django_routes.candidate(entry[0])
-        raw = _read_bytes_or_none(path)
+        raw = _read_bytes_or_none(path, root=self.repo_path)
         if raw is not None:
             return django_routes.has_candidate_bytes(raw)
         if self._path_present_on_disk(path) and (rel := self._rel_key_for_path(path)):
@@ -8444,7 +8498,7 @@ class GraphUpdater:
             # claim, so without this the graph's was the only copy, and an
             # added sibling took the bare qn from under the unread survivor's
             # subtree (issue #2232).
-            if _stem_key(path) in flux_stems:
+            if _on_flux_stem(path, flux_stems):
                 self._seed_flux_survivor(qn, path)
                 continue
             module_map.setdefault(qn, on_disk[qn])
@@ -8463,7 +8517,7 @@ class GraphUpdater:
         # one that opens re-parses unseeded, its claim recorded for
         # `_restore_unreadable_flux_claims` should its read fail later.
         survivor = self.repo_path / path
-        if not _opens_for_reading(survivor):
+        if not _opens_for_reading(survivor, root=self.repo_path):
             self.factory.definition_processor.module_qn_to_file_path.setdefault(
                 qn, survivor
             )
@@ -8552,7 +8606,9 @@ class GraphUpdater:
                 key = cached_relative_path(path, self.repo_path).as_posix()
             except ValueError:
                 continue
-            if _stem_key(key) in flux_stems and _opens_for_reading(path):
+            if _on_flux_stem(key, flux_stems) and _opens_for_reading(
+                path, root=self.repo_path
+            ):
                 on_stem[path] = key
         # Recorded first: `remove_file_from_state` drops the claim itself.
         for qn, path in module_map.items():
@@ -9470,29 +9526,50 @@ class GraphUpdater:
                     for key in (cs.KEY_ALIAS, cs.KEY_IMPORTED_NAME)
                     if isinstance(name := row.get(key), str)
                 )
-        return {
-            path
-            for path, imported in names.items()
-            if path not in targets and self._holds_module_instance(path, imported)
-        }
+        importers = [path for path in names if path not in targets]
+        dart = {path for path in importers if self._is_dart_instance_holder(path)}
+        return dart | self._js_ts_instance_holders(importers, names)
 
-    def _holds_module_instance(self, key: str, imported: Collection[str]) -> bool:
-        path = self._member_file_on_disk(key)
-        language = get_language_for_extension(PurePosixPath(key).suffix)
-        queries = self.queries.get(language) if language is not None else None
-        parser = queries.get(cs.KEY_PARSER) if queries else None
-        if path is None or parser is None:
+    def _js_ts_instance_holders(
+        self, importers: Iterable[str], names: Mapping[str, AbstractSet[str]]
+    ) -> set[str]:
+        """The JS/TS files of `importers` holding a variable that one of the
+        `names` each imports types."""
+        asked = [
+            (path, language, names[path])
+            for path in importers
+            if (language := get_language_for_extension(PurePosixPath(path).suffix))
+            in cs.JS_TS_LANGUAGES
+            and self._member_file_on_disk(path) is not None
+        ]
+        if not asked:
+            return set()
+        holds = engine_frame.require_engine().js_ts_instance_holders(
+            self.repo_path, asked
+        )
+        return {path for (path, _, _), held in zip(asked, holds, strict=True) if held}
+
+    def _is_dart_instance_holder(self, key: str) -> bool:
+        # A Dart import brings in every name of the file, so none is written
+        # to compare with.
+        queries = self.queries.get(cs.SupportedLanguage.DART)
+        path = self._member_file_on_disk(key) if key.endswith(cs.DART_EXT) else None
+        if path is None or not queries:
             return False
         try:
-            root = parser.parse(path.read_bytes()).root_node
+            root = (
+                queries[cs.KEY_PARSER]
+                .parse(
+                    read_checkout_bytes(
+                        self.repo_path, path, allow_in_root_symlinks=False
+                    )
+                )
+                .root_node
+            )
         except OSError:
             return False
-        if language == cs.SupportedLanguage.DART:
-            # A Dart import brings in every name of the file, so none is
-            # written to compare with.
-            dart = self.factory.type_inference.dart_type_inference
-            return bool(dart.module_variable_types(root))
-        return js_module_holds_instance(root, imported)
+        dart = self.factory.type_inference.dart_type_inference
+        return bool(dart.module_variable_types(root))
 
     def _go_variable_waiters(
         self, changed: Iterable[tuple[str, bytes]], deleted: Iterable[str]
@@ -9539,7 +9616,9 @@ class GraphUpdater:
             if key in known or self._member_file_on_disk(key) is None:
                 continue
             with suppress(OSError):
-                sources[key] = path.read_bytes()
+                sources[key] = read_checkout_bytes(
+                    self.repo_path, path, allow_in_root_symlinks=False
+                )
         return sources
 
     def _julia_nested_scope_waiters(self, deleted_keys: Collection[str]) -> set[str]:
@@ -9626,7 +9705,9 @@ class GraphUpdater:
         if parser is None:
             return False
         try:
-            raw = path.read_bytes()
+            raw = read_checkout_bytes(
+                self.repo_path, path, allow_in_root_symlinks=False
+            )
         except OSError:
             return False
         return _julia_has_nested_module(parser.parse(raw).root_node, chains)
@@ -10456,7 +10537,9 @@ class GraphUpdater:
                 continue
             path = eligible_by_key[key]
             try:
-                raw = path.read_bytes()
+                raw = read_checkout_bytes(
+                    self.repo_path, path, allow_in_root_symlinks=True
+                )
             except OSError:
                 continue
             sources.append((path, self._delombok_overlay.get(key, raw)))
@@ -10705,19 +10788,13 @@ class GraphUpdater:
         }
         if not awaiting or not modules:
             return set()
-        import_processor = self.factory.import_processor
-        packages = import_processor.js_packages_holding(modules)
-        return {
-            caller
-            for caller, qn, bare in awaiting
-            # Another project's module, under this one's prefix, resolves by
-            # its own rules, not these.
-            if self._owns(qn)
-            and any(
-                import_processor.js_bare_specifier_names(spec, qn, modules, packages)
-                for spec in bare
-            )
-        }
+        # Another project's module, under this one's prefix, resolves by its
+        # own rules, not these.
+        own = [(caller, bare) for caller, qn, bare in awaiting if self._owns(qn)]
+        named = engine_frame.require_engine().js_ts_awaiting(
+            self.repo_path, own, modules
+        )
+        return {caller for (caller, _), names in zip(own, named, strict=True) if names}
 
     def _broken_link_waiter_keys(self, present_keys: list[str]) -> set[str]:
         """Documents with a broken link to one of these files.
@@ -12788,15 +12865,20 @@ class GraphUpdater:
         # leaves a file it cannot read, so the inbound edges below are
         # captured around it.
         reparsed = {file_key for _fp, file_key, _new, _b in scan.changed_entries}
-        go_walk = self._go_engine_walk(eligible_files, reparsed)
+        go_walk = self._engine_walk(
+            eligible_files, any(key.endswith(cs.EXT_GO) for key in reparsed)
+        )
+        # A single-file run hashes its target alone: what the graph holds of
+        # the files read beside it is what an earlier run committed.
+        judged = (
+            scan.new_hashes
+            if self._single_file is None
+            else {**dict(chosen.merge_base or ()), **scan.new_hashes}
+        )
         self._read_go_ahead(
             go_walk,
             reparsed,
-            # A single-file run hashes its target alone: what the graph holds
-            # of the files read beside it is what an earlier run committed.
-            {**dict(chosen.merge_base or ()), **scan.new_hashes}
-            if self._single_file is not None
-            else scan.new_hashes,
+            judged,
         )
         # Only the packages the graph holds a file of: a first build has
         # nothing of them to keep, and writes what the engine read, which the
@@ -12813,7 +12895,14 @@ class GraphUpdater:
             ),
         )
         reindexed_keys = self._leave_go_packages_read_apart_alone(scan, reindexed_keys)
-        js_ts_walk = eligible_files if self._js_ts_read_by_engine else None
+        js_ts_walk = (
+            self._engine_walk(
+                eligible_files,
+                any(js_ts_engine.is_js_ts_path(Path(key)) for key in reparsed),
+            )
+            if self._js_ts_read_by_engine
+            else None
+        )
         self._read_js_ts_ahead(
             js_ts_walk, {key: data for _fp, key, _new, data in scan.changed_entries}
         )
@@ -12974,9 +13063,7 @@ class GraphUpdater:
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
-        self._js_ts_walk_hashes = (
-            scan.new_hashes if self._js_ts_read_by_engine else None
-        )
+        self._js_ts_walk_hashes = judged if self._js_ts_read_by_engine else None
         # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
@@ -13000,7 +13087,7 @@ class GraphUpdater:
         if first_failure is not None:
             raise first_failure
 
-        self._js_ts_judged = dict(scan.new_hashes)
+        self._js_ts_judged = dict(judged)
         self._stash_js_excluded_config_hashes(
             is_full_build, {*present, *deleted_before_parse, *changed_excluded_js}
         )
@@ -13261,7 +13348,7 @@ class GraphUpdater:
             path = paths.get(key, self.repo_path / key)
             data = self._delombok_overlay.get(key)
             if data is None:
-                hashed = _hash_file_with_bytes(path)
+                hashed = _hash_file_with_bytes(path, root=self.repo_path)
                 if hashed is None:
                     self._record_unreadable_change(scan, path, key)
                     continue
@@ -13474,7 +13561,7 @@ class GraphUpdater:
             key
             for key in eligible_by_key
             if (flipped_dirs and Path(key).parent.as_posix() in flipped_dirs)
-            or (flux_stems and _stem_key(key) in flux_stems)
+            or (flux_stems and _on_flux_stem(key, flux_stems))
         }
         return siblings
 
@@ -13488,7 +13575,9 @@ class GraphUpdater:
         if prefetched is not None and caller_key in prefetched:
             return prefetched[caller_key]
         try:
-            return caller_path.read_bytes()
+            return read_checkout_bytes(
+                self.repo_path, caller_path, allow_in_root_symlinks=True
+            )
         except OSError:
             # An unchanged flux-stem survivor is first read here, after
             # the hash pass restored the unreadable ones' claims. Left
@@ -13574,7 +13663,7 @@ class GraphUpdater:
             if path is None or not path.is_file():
                 return None
             try:
-                raw = _read_planned_bytes(planned_bytes, key, path)
+                raw = _read_planned_bytes(planned_bytes, key, path, root=self.repo_path)
             except OSError:
                 if not self._changes_only_js_config({*edited, *deleted_keys}):
                     raise
@@ -13960,7 +14049,11 @@ class GraphUpdater:
         lang = self._tree_sitter_language(path)
         if lang not in CALL_SITE_FINGERPRINT_LANGUAGES:
             return None
-        data = read_bytes(key, path) if read_bytes is not None else _read_bytes(path)
+        data = (
+            read_bytes(key, path)
+            if read_bytes is not None
+            else _read_bytes(path, root=self.repo_path)
+        )
         if data is None:
             return None
         flow = self._scan_flow_file(path, key, data, cache)
@@ -14990,7 +15083,7 @@ class GraphUpdater:
         if parser is None:
             return None
         if data is None:
-            data = _read_bytes_or_none(path)
+            data = _read_bytes_or_none(path, root=self.repo_path)
             if data is None:
                 return None
         return c_header_root(parser, grammar_bytes(data, cs.SupportedLanguage.C, path))
@@ -15053,7 +15146,7 @@ class GraphUpdater:
         key = cached_relative_path(filepath, self.repo_path).as_posix()
         # The bytes the run read, whose md5 tells whether the engine read the
         # same (`_write_go_definition_rows`).
-        file_bytes = _held_or_read(file_bytes, filepath)
+        file_bytes = _held_or_read(file_bytes, filepath, root=self.repo_path)
         digest = _md5_hex(file_bytes)
         # Its rows are the engine's (go_engine.py, js_ts_engine.py): what a Go
         # file's place writes here waits until the engine's are written, and
@@ -15387,7 +15480,7 @@ class GraphUpdater:
     def _reingest_go_walk(self, present: Collection[str]) -> list[tuple[Path, str]]:
         """The files a re-ingest on the engine reads Go's index from: the
         repository's walk, or, on a single file's updater, those the graph
-        holds and those it re-parses (`_go_engine_walk`)."""
+        holds and those it re-parses (`_engine_walk`)."""
         walked = self._walked_files()
         if self._single_file is None:
             return walked
@@ -15537,7 +15630,11 @@ class GraphUpdater:
         """
         if cs.SupportedLanguage.PYTHON not in self.parsers:
             return
-        data = _read_bytes(filepath) if file_bytes is None else file_bytes
+        data = (
+            _read_bytes(filepath, root=self.repo_path)
+            if file_bytes is None
+            else file_bytes
+        )
         # Read already, on a run whose module-name plan had to know whether
         # it claims a module (`_notebook_claims_module`).
         read = self._notebooks_read.pop(filepath, None)
@@ -15597,7 +15694,7 @@ class GraphUpdater:
         if parser is None:
             return None
         try:
-            file_bytes = _read_regular_bytes(file_path)
+            file_bytes = _read_regular_bytes(file_path, root=self.repo_path)
             overlay_key = cached_relative_path(file_path, self.repo_path).as_posix()
             file_bytes = self._delombok_overlay.get(overlay_key, file_bytes)
         except OSError as e:
@@ -15627,7 +15724,11 @@ class GraphUpdater:
         if parser is None:
             return None
         try:
-            notebook = read_notebook(file_path.read_bytes())
+            notebook = read_notebook(
+                read_checkout_bytes(
+                    self.repo_path, file_path, allow_in_root_symlinks=True
+                )
+            )
         except OSError as e:
             logger.error(ls.AST_RELOAD_FAILED, path=file_path, error=e)
             return None
@@ -15817,27 +15918,29 @@ class GraphUpdater:
             self.capture.enabled_rels & cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.IO]
         )
 
-    def _go_engine_walk(
-        self, eligible_files: list[tuple[Path, str]], reparsed: Collection[str]
+    def _engine_walk(
+        self, eligible_files: list[tuple[Path, str]], reparses: bool
     ) -> list[tuple[Path, str]] | None:
-        """The files the engine reads a run's Go index from, and names its
-        modules by: the run's walk.
+        """The files the engine reads a run's index of Go, or of JS/TS, from,
+        and names its modules by: the run's walk. `reparses` says whether the
+        run re-parses a file of that language.
 
         A single-file run walks its target alone, while what its calls and
         its types name is in the files the graph holds: those are read beside
         it, and no other of the disk's, whose definitions no node stands for
         yet. A target the graph does not hold claims its module after them,
         as its own naming does (`file_module_qn`). None where the run
-        re-parses no Go file, as nothing of Go's index is written then.
+        re-parses no such file, as nothing of the index is written then.
         """
         if self._single_file is None:
             return eligible_files
-        if not any(key.endswith(cs.EXT_GO) for key in reparsed):
+        if not reparses:
             return None
         held = self._existing_module_paths()
         if held is None:
-            # Placed without the graph's files, a method would hang off its
-            # own file's module, and the next sync would skip the file.
+            # Placed without the graph's files, a Go method would hang off its
+            # own file's module and a call or an import would name nothing,
+            # and the next sync would skip the file.
             raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN)
         beside = [(path, key) for path, key in self._walked_files() if key in held]
         walked = {key for _path, key in beside}
@@ -16010,7 +16113,7 @@ class GraphUpdater:
         """The tree of the file at `path`, read as `language` from disk, when
         its bytes are those the engine read, whose md5 is `digest`; None when
         they are not, or cannot be read or parsed."""
-        file_bytes = _read_bytes_or_none(path)
+        file_bytes = _read_bytes_or_none(path, root=self.repo_path)
         if file_bytes is None or digest is None or _md5_hex(file_bytes) != digest:
             return None
         return self._parse_tree(path, language, file_bytes)
@@ -16304,7 +16407,7 @@ class GraphUpdater:
     ) -> None:
         """Queue the Go file at `path` as changed, or, out of reach, mark it
         as the hash pass marks a file it cannot read."""
-        hashed = _hash_file_with_bytes(path)
+        hashed = _hash_file_with_bytes(path, root=self.repo_path)
         if hashed is None:
             self._record_unreadable_change(scan, path, key)
             return
@@ -16480,7 +16583,16 @@ class GraphUpdater:
         entries: list[tuple[Path, str, bool, bytes]] = []
         for key, path in present.items():
             try:
-                entries.append((path, key, False, path.read_bytes()))
+                entries.append(
+                    (
+                        path,
+                        key,
+                        False,
+                        read_checkout_bytes(
+                            self.repo_path, path, allow_in_root_symlinks=True
+                        ),
+                    )
+                )
             except OSError:
                 continue
         partners = NamePartners(
@@ -16541,21 +16653,18 @@ class GraphUpdater:
         gone: dict[str, Path],
         survivors: dict[str, Path],
     ) -> None:
-        """Add the on-disk files on `stem` that this call does not name."""
-        parent = (self.repo_path / stem).parent
-        if not parent.is_dir():
-            return
-        for candidate in sorted(parent.iterdir()):
-            # A link is no survivor: the walk leaves links out (#2451), and
-            # `is_file` follows one.
-            if not candidate.is_file() or path_utils.is_symlink_entry(candidate):
-                continue
+        """Add the on-disk files on `stem` that this call does not name: those
+        beside it, and those of its own folder that are named after it."""
+        folder = self.repo_path / stem
+        beside = sorted(folder.parent.iterdir()) if folder.parent.is_dir() else []
+        for candidate in (*beside, *(folder / name for name in _FOLDER_NAMED_FILES)):
             key = cached_relative_path(candidate, self.repo_path).as_posix()
-            if _stem_key(key) != stem or key in present or key in gone:
+            if stem not in _flux_stems_of(key) or key in present or key in gone:
                 continue
-            if self._reingest_ignored(candidate):
-                continue
-            survivors[key] = candidate
+            # A link, or a file below one, is no survivor: the walk leaves
+            # links out (#2451).
+            if (survivor := self._member_file_on_disk(key)) is not None:
+                survivors[key] = survivor
 
     def _reingest_package_flip(
         self, present: dict[str, Path], gone: dict[str, Path]
@@ -17027,7 +17136,7 @@ class GraphUpdater:
     def _pin_reingest_overlay(
         self, planned_bytes: dict[str, bytes], key: str, path: Path
     ) -> bytes | None:
-        raw = _read_planned_bytes(planned_bytes, key, path)
+        raw = _read_planned_bytes(planned_bytes, key, path, root=self.repo_path)
         if raw is None:
             return None
         self._reingest_pinned_sources[key] = raw
@@ -17063,7 +17172,7 @@ class GraphUpdater:
         if (path := self._member_file_on_disk(key)) is None:
             return None
         try:
-            raw = _read_planned_bytes(planned_bytes, key, path)
+            raw = _read_planned_bytes(planned_bytes, key, path, root=self.repo_path)
         except OSError:
             if not self._changes_only_js_config(changed_keys):
                 raise
@@ -17117,7 +17226,7 @@ class GraphUpdater:
 
     def _reingest_overlay_bytes(self, key: str, path: Path) -> bytes:
         pinned = self._reingest_pinned_sources.get(key)
-        raw = _read_bytes(path) if pinned is None else pinned
+        raw = _read_bytes(path, root=self.repo_path) if pinned is None else pinned
         return self._delombok_overlay.get(key, raw)
 
     def _reingest_dependents(
@@ -17228,7 +17337,9 @@ class GraphUpdater:
         next sync, as a run leaves a caller it cannot read (#3983 review).
         """
         try:
-            data = _read_planned_bytes(self._reingest_pinned_sources, key, path)
+            data = _read_planned_bytes(
+                self._reingest_pinned_sources, key, path, root=self.repo_path
+            )
         except OSError:
             data = None
         if data is not None:
@@ -17283,9 +17394,9 @@ class GraphUpdater:
             key: data
             for key, path in sorted(present.items())
             if key in hashes
-            and not _flux_stems_of(key) & flux_stems
+            and not _on_flux_stem(key, flux_stems)
             and Path(key).parent.as_posix() not in flipped_dirs
-            and (data := _read_source(path)) is not None
+            and (data := _read_source(path, root=self.repo_path)) is not None
         }
         held = self._interface_stable_modules(
             (present[key], key, self._delombok_overlay.get(key, data))
@@ -17298,7 +17409,11 @@ class GraphUpdater:
         """The bytes to re-parse `key` from: those its interface was judged
         on, when it was."""
         pinned = self._reingest_pinned_sources.pop(key, None)
-        return path.read_bytes() if pinned is None else pinned
+        return (
+            read_checkout_bytes(self.repo_path, path, allow_in_root_symlinks=True)
+            if pinned is None
+            else pinned
+        )
 
     def _pin_reingest_go_sources(self, reparse: Mapping[str, Path]) -> dict[str, bytes]:
         """The bytes the re-parse takes of each Go file the engine read ahead
@@ -17314,7 +17429,8 @@ class GraphUpdater:
         for key in self._go_read_rows:
             if (
                 key not in pinned
-                and (data := _read_bytes_or_none(reparse[key])) is not None
+                and (data := _read_bytes_or_none(reparse[key], root=self.repo_path))
+                is not None
             ):
                 pinned[key] = data
         return {key: pinned[key] for key in self._go_read_rows if key in pinned}
@@ -18203,12 +18319,14 @@ class GraphUpdater:
         """
         if project_name != self.project_name:
             return None
-        root = self.repo_path.resolve()
-        target = (root / path).resolve()
-        if root not in (target, *target.parents):
-            return None
+        target = self.repo_path / path
         try:
-            text = target.read_text(encoding=cs.ENCODING_UTF8, errors="replace")
+            text = (
+                read_checkout_bytes(self.repo_path, target, allow_in_root_symlinks=True)
+                .decode(cs.ENCODING_UTF8, errors="replace")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+            )
         except OSError:
             return None
         return ParsedSource(text, parse_source(self.parsers, target, text))

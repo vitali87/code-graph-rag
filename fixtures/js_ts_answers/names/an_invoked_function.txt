@@ -1,0 +1,37 @@
+# cgr handoff index.txt 3
+definition	demo.a.go	{"label":"Function"}
+definition	demo.a.iife_arrow_1_1	{"label":"Function"}
+definition	demo.a.iife_arrow_3_1	{"label":"Function"}
+definition	demo.a.iife_direct_5_1	{"label":"Function"}
+definition	demo.a.iife_func_0_1	{"label":"Function"}
+definition	demo.a.named	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	go	["demo.a.go"]
+simple_name	iife_arrow_1_1	["demo.a.iife_arrow_1_1"]
+simple_name	iife_arrow_3_1	["demo.a.iife_arrow_3_1"]
+simple_name	iife_direct_5_1	["demo.a.iife_direct_5_1"]
+simple_name	iife_func_0_1	["demo.a.iife_func_0_1"]
+simple_name	named	["demo.a.named"]
+E	CALLS	Function	"demo.a.named"	Function	"demo.a.named"	{"arg_count":0,"col":20,"end_col":27,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.go"	{"arg_count":0,"col":15,"end_col":19,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.go"	{"arg_count":0,"col":15,"end_col":19,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.go"	{"arg_count":0,"col":21,"end_col":25,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.go"	{"arg_count":0,"col":9,"end_col":13,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.iife_arrow_1_1"	{"arg_count":0,"col":0,"end_col":19,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.iife_arrow_3_1"	{"arg_count":0,"col":0,"end_col":31,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.iife_direct_5_1"	{"arg_count":0,"col":1,"end_col":24,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.iife_func_0_1"	{"arg_count":0,"col":0,"end_col":25,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.go"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.iife_arrow_1_1"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.iife_arrow_3_1"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.iife_direct_5_1"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.iife_func_0_1"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.named"	{}
+N	Function	"demo.a.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:e3e1807cc1780d83eebec84c787593cf1587c0a86e32cfc1684aaf34b0894b04","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"go","name_start_col":9,"name_start_line":5,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.a.iife_arrow_1_1"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:d87578b9c3044c4e6086d717f747c048311526bf9317414b4b3b6c5743ae6377","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"iife_arrow_1_1","name_start_col":1,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":1,"start_line":2}
+N	Function	"demo.a.iife_arrow_3_1"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:92ea1f61e5d8b71ac6b1b5938bf836af2209eb29c12e1490efbb1b3f3fe6a189","ast_branch_fingerprints":["7304026029e9cac5"],"ast_fingerprint":"929de32c8b080ff9","ast_fingerprint_nodes":7,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["async"],"name":"iife_arrow_3_1","name_start_col":1,"name_start_line":4,"param_types":[],"path":"a.js","positional_params":[],"start_col":1,"start_line":4}
+N	Function	"demo.a.iife_direct_5_1"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:11b8930f564b8b2d1ac56a94db6be6fa3f247b2da86bfa352f400d9f8868cda5","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"iife_direct_5_1","name_start_col":1,"name_start_line":6,"param_types":[],"path":"a.js","positional_params":[],"start_col":1,"start_line":6}
+N	Function	"demo.a.iife_func_0_1"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:11b8930f564b8b2d1ac56a94db6be6fa3f247b2da86bfa352f400d9f8868cda5","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"iife_func_0_1","name_start_col":1,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":1,"start_line":1}
+N	Function	"demo.a.named"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:aa2b861a34aec1e79f44f82a0b606a85875ed8f30c966c8d9debad238f26c847","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":3,"is_body_scoped_name":true,"is_exported":true,"modifiers":[],"name":"named","name_start_col":10,"name_start_line":3,"param_types":[],"path":"a.js","positional_params":[],"start_col":1,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"a2978bec2ef161ba021941d9d18f05e44ef9ef07474f1ca240703933f928a9a3","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}

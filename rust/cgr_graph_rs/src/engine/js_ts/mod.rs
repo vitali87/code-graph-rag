@@ -87,6 +87,7 @@ pub mod parents;
 pub mod props;
 pub mod prototypes;
 pub mod queries;
+pub mod questions;
 pub mod reexports;
 pub mod resolve;
 pub mod rows;
@@ -102,8 +103,9 @@ use std::sync::Arc;
 
 use tree_sitter::{Language, Parser, Tree};
 
+use super::checkout_read::{open_checkout_file, read_checkout_head};
 use super::go::props::NodeRow;
-use super::go::{joined, open_as_file, read_head, wide_source};
+use super::go::{joined, wide_source};
 use super::ignore::PatternError;
 use super::merge::{FileSummary, NamingInputs, ProjectIndex};
 use super::{md5_bytes, Engine};
@@ -248,7 +250,7 @@ impl Engine {
     ) -> Vec<Option<JsTsFile>> {
         self.map_init_ordered(claims, Parsers::default, |parsers, claim| {
             let grammar = Grammar::of(&claim.language)?;
-            let read = read_head(&joined(root, &claim.path), usize::MAX)?;
+            let read = read_checkout_head(root, &joined(root, &claim.path), true, usize::MAX)?;
             let digest = md5_bytes(&read);
             let source = wide_source(&read).unwrap_or(read);
             let tree = parsers.of(grammar)?.parse(&source, None)?;
@@ -385,7 +387,7 @@ pub type HeldBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 fn read_source(root: &Path, path: &str, sources: &Sources) -> Option<(Vec<u8>, String)> {
     let read = match sources.get(path) {
         Some(held) => held.as_ref().as_ref().to_vec(),
-        None => read_head(&joined(root, path), usize::MAX)?,
+        None => read_checkout_head(root, &joined(root, path), true, usize::MAX)?,
     };
     let digest = md5_bytes(&read);
     let source = wide_source(&read).unwrap_or(read);
@@ -526,7 +528,8 @@ impl Engine {
             read.contains_key(file.path)
                 || !unread.contains(file.path)
                     && (sources.contains_key(file.path)
-                        || open_as_file(&joined(disk.root, file.path)).is_some())
+                        || open_checkout_file(disk.root, &joined(disk.root, file.path), true)
+                            .is_ok())
         });
         let mut failed: HashSet<&str> = family
             .iter()

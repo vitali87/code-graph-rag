@@ -23,8 +23,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use super::link::{Link, Others};
-use super::{joined, md5_bytes, read_head, wide_source, Engine};
+use super::{joined, md5_bytes, wide_source, Engine};
 use crate::engine::callable_flow;
+use crate::engine::checkout_read::read_checkout_head;
 use crate::engine::merge::ProjectIndex;
 use crate::engine::string_calls::StringCalls;
 use view::{SiteFacts, View};
@@ -160,7 +161,9 @@ impl Engine {
                 let Some(module_qn) = view.path_to_module.get(path) else {
                     return Walked::Skipped;
                 };
-                let Some(read) = read_head(&joined(inputs.root, path), usize::MAX) else {
+                let Some(read) =
+                    read_checkout_head(inputs.root, &joined(inputs.root, path), true, usize::MAX)
+                else {
                     return Walked::Unreadable;
                 };
                 let digest = md5_bytes(&read);

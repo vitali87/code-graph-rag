@@ -1,0 +1,56 @@
+# cgr handoff index.txt 3
+definition	demo.e.Color	{"label":"Enum"}
+definition	demo.e.E	{"label":"Enum"}
+definition	demo.e.F	{"label":"Enum"}
+definition	demo.e.G	{"label":"Enum"}
+definition	demo.e.tsx.T	{"label":"Enum"}
+js_export	demo.e	{"binding":"demo.e.G","kind":"local","name":"G"}
+js_export	demo.e.tsx	{"binding":"demo.e.tsx.T","kind":"local","name":"T"}
+js_export	demo.e.tsx	{"binding":"demo.e.tsx.t","kind":"local","name":"t"}
+module	demo.e	{"language":"typescript","path":"e.ts"}
+module	demo.e.tsx	{"language":"tsx","path":"e.tsx"}
+simple_name	Color	["demo.e.Color"]
+simple_name	E	["demo.e.E"]
+simple_name	F	["demo.e.F"]
+simple_name	G	["demo.e.G"]
+simple_name	T	["demo.e.tsx.T"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.e"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.e.tsx"	{}
+E	DEFINES	Module	"demo.e"	Enum	"demo.e.Color"	{}
+E	DEFINES	Module	"demo.e"	Enum	"demo.e.E"	{}
+E	DEFINES	Module	"demo.e"	Enum	"demo.e.F"	{}
+E	DEFINES	Module	"demo.e"	Enum	"demo.e.G"	{}
+E	DEFINES	Module	"demo.e.tsx"	Enum	"demo.e.tsx.T"	{}
+E	DEFINES_CONSTANT	Module	"demo.e.tsx"	Constant	"demo.e.tsx.t"	{}
+E	HAS_VARIANT	Enum	"demo.e.Color"	EnumVariant	"demo.e.Color.Blue-ish"	{"index":2}
+E	HAS_VARIANT	Enum	"demo.e.Color"	EnumVariant	"demo.e.Color.Computed"	{"index":4}
+E	HAS_VARIANT	Enum	"demo.e.Color"	EnumVariant	"demo.e.Color.Green"	{"index":1}
+E	HAS_VARIANT	Enum	"demo.e.Color"	EnumVariant	"demo.e.Color.Last"	{"index":6}
+E	HAS_VARIANT	Enum	"demo.e.Color"	EnumVariant	"demo.e.Color.Red"	{"index":0}
+E	HAS_VARIANT	Enum	"demo.e.Color"	EnumVariant	"demo.e.Color.['x']"	{"index":5}
+E	HAS_VARIANT	Enum	"demo.e.Color"	EnumVariant	"demo.e.Color.abc😀😀�\nqz"	{"index":3}
+E	HAS_VARIANT	Enum	"demo.e.E"	EnumVariant	"demo.e.E.A"	{"index":0}
+E	HAS_VARIANT	Enum	"demo.e.G"	EnumVariant	"demo.e.G.a"	{"index":2}
+E	HAS_VARIANT	Enum	"demo.e.G"	EnumVariant	"demo.e.G.b"	{"index":1}
+E	HAS_VARIANT	Enum	"demo.e.tsx.T"	EnumVariant	"demo.e.tsx.T.A"	{"index":0}
+E	HAS_VARIANT	Enum	"demo.e.tsx.T"	EnumVariant	"demo.e.tsx.T.B"	{"index":1}
+N	Constant	"demo.e.tsx.t"	{"absolute_path":"<root>/e.tsx","name":"t","path":"e.tsx","start_col":13,"start_line":2,"value":"<div />"}
+N	Enum	"demo.e.Color"	{"absolute_path":"<root>/e.ts","anchor_hash":"ah1:33f628ddce1ee98b9a7e6918b13a6893ec4a02ff275284d44d69b492e17be793","decorators":[],"end_line":12,"is_exported":false,"modifiers":[],"name":"Color","path":"e.ts","start_col":0,"start_line":1}
+N	Enum	"demo.e.E"	{"absolute_path":"<root>/e.ts","anchor_hash":"ah1:2e297686deee4152245a87d5b3ae55a26754e4d0be604978600e1db3c2723097","decorators":[],"end_line":13,"is_exported":false,"modifiers":[],"name":"E","path":"e.ts","start_col":0,"start_line":13}
+N	Enum	"demo.e.F"	{"absolute_path":"<root>/e.ts","anchor_hash":"ah1:e2550c2d988f43be3b0ed75630e0f727802e83eb3ead57d5cfac35ed44b8f80b","decorators":[],"end_line":14,"is_exported":false,"modifiers":[],"name":"F","path":"e.ts","start_col":8,"start_line":14}
+N	Enum	"demo.e.G"	{"absolute_path":"<root>/e.ts","anchor_hash":"ah1:6025b0c5ab526a22ae33c73e235d2fc7f063ebfbd7528d19c696dfeaec4b9eca","decorators":[],"end_line":15,"is_exported":true,"modifiers":["export"],"name":"G","path":"e.ts","start_col":7,"start_line":15}
+N	Enum	"demo.e.tsx.T"	{"absolute_path":"<root>/e.tsx","anchor_hash":"ah1:ce5b7d504517a50373eec0d8ea388ab2f7d6b151a8824c01a0375f982ea7957f","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"T","path":"e.tsx","start_col":7,"start_line":1}
+N	EnumVariant	"demo.e.Color.Blue-ish"	{"absolute_path":"<root>/e.ts","index":2,"name":"Blue-ish","path":"e.ts","start_col":2,"start_line":5,"value":"\"b\""}
+N	EnumVariant	"demo.e.Color.Computed"	{"absolute_path":"<root>/e.ts","index":4,"name":"Computed","path":"e.ts","start_col":2,"start_line":8,"value":"Green * 2"}
+N	EnumVariant	"demo.e.Color.Green"	{"absolute_path":"<root>/e.ts","index":1,"name":"Green","path":"e.ts","start_col":2,"start_line":4,"value":"3"}
+N	EnumVariant	"demo.e.Color.Last"	{"absolute_path":"<root>/e.ts","index":6,"name":"Last","path":"e.ts","start_col":2,"start_line":11}
+N	EnumVariant	"demo.e.Color.Red"	{"absolute_path":"<root>/e.ts","docstring":"Red doc.","index":0,"name":"Red","path":"e.ts","start_col":2,"start_line":3}
+N	EnumVariant	"demo.e.Color.['x']"	{"absolute_path":"<root>/e.ts","index":5,"name":"['x']","path":"e.ts","start_col":2,"start_line":9,"value":"5"}
+N	EnumVariant	"demo.e.Color.abc😀😀�\nqz"	{"absolute_path":"<root>/e.ts","index":3,"name":"abc😀😀�\nqz","path":"e.ts","start_col":2,"start_line":6,"value":"4"}
+N	EnumVariant	"demo.e.E.A"	{"absolute_path":"<root>/e.ts","index":0,"name":"A","path":"e.ts","start_col":15,"start_line":13,"value":"/* c */"}
+N	EnumVariant	"demo.e.G.a"	{"absolute_path":"<root>/e.ts","index":2,"name":"a","path":"e.ts","start_col":36,"start_line":15,"value":"'c'"}
+N	EnumVariant	"demo.e.G.b"	{"absolute_path":"<root>/e.ts","index":1,"name":"b","path":"e.ts","start_col":27,"start_line":15,"value":"'b'"}
+N	EnumVariant	"demo.e.tsx.T.A"	{"absolute_path":"<root>/e.tsx","index":0,"name":"A","path":"e.tsx","start_col":16,"start_line":1,"value":"'a'"}
+N	EnumVariant	"demo.e.tsx.T.B"	{"absolute_path":"<root>/e.tsx","index":1,"name":"B","path":"e.tsx","start_col":25,"start_line":1}
+N	Module	"demo.e"	{"absolute_path":"<root>/e.ts","flow_covered":true,"interface_fingerprint":"eca84d81a906342db9e5f5102cb3875cdf0dab2c1b1b3baa0c577eb0d3f8a8de","name":"e.ts","path":"e.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.e.tsx"	{"absolute_path":"<root>/e.tsx","flow_covered":true,"interface_fingerprint":"fb9d8d3bc1fe31f56dc715d9bb88451f44e732995f7ce3eeb3d93c091c964793","name":"e.tsx","path":"e.tsx","unresolved_references":[],"unresolved_specifiers":[]}

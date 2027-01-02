@@ -849,6 +849,48 @@ def pattern_names(target: Node) -> Iterator[Node]:
             yield from pattern_names(child)
 
 
+def sequence_items(node: Node) -> list[Node]:
+    """The targets or the values one side of an unpacking lists."""
+    return [child for child in node.named_children if child.type != cs.TS_COMMENT]
+
+
+def _is_starred_target(target: Node) -> bool:
+    """`*rest` or `*self.rest`, whose star the grammar puts on the object."""
+    if target.type == TS_PY_ATTRIBUTE:
+        inner = target.child_by_field_name(TS_FIELD_OBJECT)
+        return inner is not None and inner.type == cs.TS_PY_LIST_SPLAT
+    return target.type in (cs.TS_PY_LIST_SPLAT, cs.TS_PY_LIST_SPLAT_PATTERN)
+
+
+def _has_splat(value: Node) -> bool:
+    return any(
+        node.type in (cs.TS_PY_LIST_SPLAT, cs.TS_PY_DICTIONARY_SPLAT)
+        for node in (value, *value.named_children)
+    )
+
+
+def pair_unpacking_targets(targets: list[Node], right: Node) -> list[Node | None]:
+    """The value each target of an unpacking takes from a literal sequence,
+    None where no one value is known: the right-hand side is no literal
+    sequence, the counts differ, a splat among the values shifts them, or the
+    target is starred and takes a list. The targets on either side of one star
+    keep the first and the last values."""
+    unpaired: list[Node | None] = [None] * len(targets)
+    if right.type not in cs.PY_UNPACKING_VALUE_TYPES:
+        return unpaired
+    values = sequence_items(right)
+    stars = [i for i, target in enumerate(targets) if _is_starred_target(target)]
+    missing = len(targets) - len(values)
+    if len(stars) > 1 or any(map(_has_splat, values)):
+        return unpaired
+    if not stars:
+        return unpaired if missing else [*values]
+    if missing > 1:
+        return unpaired
+    star = stars[0]
+    return [*values[:star], None, *values[star + 1 - missing :]]
+
+
 def binds_around_call(binder: Node, name: str) -> bool:
     """Whether a `for` clause or lambda of `comprehension_clauses` binds `name`."""
     if binder.type == cs.TS_PY_LAMBDA:

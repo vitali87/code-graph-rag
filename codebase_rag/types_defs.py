@@ -1457,12 +1457,15 @@ class JsTsMemberGroups(NamedTuple):
     the Rust engine's fold reads them: `parameters` each callable's
     Parameter nodes, `fields` each class's and interface's Field nodes,
     `variants` (`enum_variants`) each TypeScript enum's EnumVariant
-    nodes, `constants` each module's Constant nodes."""
+    nodes, `constants` each module's Constant nodes. And what it leaves out:
+    `no_local_methods`, the methods of a class in a function's body
+    (`CGR_CAPTURE_LOCAL_DEFINITIONS=false`)."""
 
     parameters: bool = False
     fields: bool = False
     variants: bool = False
     constants: bool = False
+    no_local_methods: bool = False
 
 
 class JsTsIndexParts(NamedTuple):

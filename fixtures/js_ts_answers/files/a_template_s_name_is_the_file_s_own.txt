@@ -1,0 +1,28 @@
+# cgr handoff index.txt 3
+definition	demo.Page.vue.open	{"label":"Function"}
+definition	demo.b.Lost	{"label":"Function"}
+definition	demo.b.lost	{"label":"Function"}
+imports	demo.Page.vue	{"Card":"demo.Card.vue.default"}
+js_export	demo.b	{"binding":"demo.b.Lost","kind":"local","name":"Lost"}
+js_export	demo.b	{"binding":"demo.b.lost","kind":"local","name":"lost"}
+module	demo.Card.vue	{"language":"tsx","path":"Card.vue"}
+module	demo.Page.vue	{"language":"tsx","path":"Page.vue"}
+module	demo.b	{"language":"javascript","path":"b.js"}
+simple_name	Lost	["demo.b.Lost"]
+simple_name	lost	["demo.b.lost"]
+simple_name	open	["demo.Page.vue.open"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Card.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Page.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.b"	{}
+E	DEFINES	Module	"demo.Page.vue"	Function	"demo.Page.vue.open"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.Lost"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.lost"	{}
+E	IMPORTS	Module	"demo.Page.vue"	Module	"demo.Card.vue"	{"alias":"Card","col":0,"end_col":30,"end_line":3,"imported_name":"default","line":3}
+E	REFERENCES	Module	"demo.Page.vue"	Function	"demo.Page.vue.open"	{"col":50,"end_col":54,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.Page.vue"	Module	"demo.Card.vue"	{"col":19,"end_col":23,"end_line":1,"line":1,"resolution":"exact"}
+N	Function	"demo.Page.vue.open"	{"absolute_path":"<root>/Page.vue","anchor_hash":"ah1:f46406e661fe881a0c8ea42043f5776587e6c9a0e23ccd4bfd190228de621aa3","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"open","name_start_col":9,"name_start_line":4,"param_types":[],"path":"Page.vue","positional_params":[],"start_col":0,"start_line":4}
+N	Function	"demo.b.Lost"	{"absolute_path":"<root>/b.js","anchor_hash":"ah1:f7f59457f83132c9eb99f79f08a4421589be5e2d46611f490941cf1dc356d300","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Lost","name_start_col":16,"name_start_line":1,"param_types":[],"path":"b.js","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.b.lost"	{"absolute_path":"<root>/b.js","anchor_hash":"ah1:9b82224cdf944e50af56ce3808335f17b8669174cc93c40619b44e5c63b60899","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"lost","name_start_col":16,"name_start_line":2,"param_types":[],"path":"b.js","positional_params":[],"start_col":7,"start_line":2}
+N	Module	"demo.Card.vue"	{"absolute_path":"<root>/Card.vue","flow_covered":true,"interface_fingerprint":"a15de6186a1aa9fdaa17e6e680fd5845bf4a615f8fad7e68f2c4c64b27e11ca9","name":"Card.vue","path":"Card.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Page.vue"	{"absolute_path":"<root>/Page.vue","flow_covered":true,"interface_fingerprint":"cf6f2c10496baf877dcf9f93bd85b54acada8cc86d16cf7e5b50cb8249447426","name":"Page.vue","path":"Page.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b"	{"absolute_path":"<root>/b.js","flow_covered":true,"interface_fingerprint":"b49646feb18c9eb66c498d37c2fad024b8712813a49b68676b946587da679c6b","name":"b.js","path":"b.js","unresolved_references":[],"unresolved_specifiers":[]}

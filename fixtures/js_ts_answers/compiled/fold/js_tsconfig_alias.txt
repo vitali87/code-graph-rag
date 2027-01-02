@@ -1,0 +1,52 @@
+# cgr handoff index.txt 3
+definition	demo.apps.web.src.page.page	{"label":"Function"}
+definition	demo.apps.web.src.ui.button.button	{"label":"Function"}
+definition	demo.src.main.show	{"label":"Function"}
+definition	demo.src.util.format.format	{"label":"Function"}
+imports	demo.apps.web.src.page	{"button":"demo.apps.web.src.ui.button.button","format":"demo.Card.vue.format"}
+imports	demo.src.main	{"config":"demo.tsconfig.config","format":"demo.src.util.format.format"}
+js_export	demo.apps.web.src.page	{"binding":"demo.apps.web.src.page.page","kind":"local","name":"page"}
+js_export	demo.apps.web.src.ui.button	{"binding":"demo.apps.web.src.ui.button.button","kind":"local","name":"button"}
+js_export	demo.src.config	{"binding":"demo.src.config.config","kind":"local","name":"config"}
+js_export	demo.src.main	{"binding":"demo.src.main.show","kind":"local","name":"show"}
+js_export	demo.src.util.format	{"binding":"demo.src.util.format.format","kind":"local","name":"format"}
+js_tsconfig	apps/web/jsconfig.json	{"order":3,"paths":[]}
+js_tsconfig	apps/web/tsconfig.json	{"base_url":"apps/web/src/","custom_conditions":["source"],"order":2,"paths":[["#ui/","apps/web/src/ui/",true],["@/","apps/web/src/../../../src/",true]]}
+js_tsconfig	tsconfig.base.json	{"order":1,"paths":[]}
+js_tsconfig	tsconfig.json	{"base_url":"","custom_conditions":["source"],"order":0,"paths":[["@/","src/",true],["~config","src/config.ts",false]]}
+module	demo.apps.web.src.page	{"language":"typescript","path":"apps/web/src/page.ts"}
+module	demo.apps.web.src.ui.button	{"language":"typescript","path":"apps/web/src/ui/button.ts"}
+module	demo.src.config	{"language":"typescript","path":"src/config.ts"}
+module	demo.src.main	{"language":"typescript","path":"src/main.ts"}
+module	demo.src.util.format	{"language":"typescript","path":"src/util/format.ts"}
+simple_name	button	["demo.apps.web.src.ui.button.button"]
+simple_name	format	["demo.src.util.format.format"]
+simple_name	page	["demo.apps.web.src.page.page"]
+simple_name	show	["demo.src.main.show"]
+E	CALLS	Function	"demo.apps.web.src.page.page"	Function	"demo.apps.web.src.ui.button.button"	{"arg_count":0,"col":9,"end_col":17,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.apps.web.src.page.page"	Function	"demo.src.util.format.format"	{"arg_count":1,"candidates":1,"col":20,"end_col":29,"end_line":5,"heuristic_kind":"unique_name","kwarg_names":[],"line":5,"resolution":"heuristic"}
+E	CALLS	Function	"demo.src.main.show"	Function	"demo.src.util.format.format"	{"arg_count":1,"col":9,"end_col":37,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/apps/web/src"	Module	"demo.apps.web.src.page"	{}
+E	CONTAINS_MODULE	Folder	"<root>/apps/web/src/ui"	Module	"demo.apps.web.src.ui.button"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.config"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.main"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/util"	Module	"demo.src.util.format"	{}
+E	DEFINES	Module	"demo.apps.web.src.page"	Function	"demo.apps.web.src.page.page"	{}
+E	DEFINES	Module	"demo.apps.web.src.ui.button"	Function	"demo.apps.web.src.ui.button.button"	{}
+E	DEFINES	Module	"demo.src.main"	Function	"demo.src.main.show"	{}
+E	DEFINES	Module	"demo.src.util.format"	Function	"demo.src.util.format.format"	{}
+E	DEFINES_CONSTANT	Module	"demo.src.config"	Constant	"demo.src.config.config"	{}
+E	HAS_PARAMETER	Function	"demo.src.util.format.format"	Parameter	"demo.src.util.format.format.0"	{"index":0}
+E	IMPORTS	Module	"demo.apps.web.src.page"	Module	"demo.apps.web.src.ui.button"	{"alias":"button","col":0,"end_col":36,"end_line":1,"imported_name":"button","line":1}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.util.format"	{"alias":"format","col":0,"end_col":39,"end_line":1,"imported_name":"format","line":1}
+N	Constant	"demo.src.config.config"	{"absolute_path":"<root>/src/config.ts","name":"config","path":"src/config.ts","start_col":13,"start_line":1,"value":"{ debug: false }"}
+N	Function	"demo.apps.web.src.page.page"	{"absolute_path":"<root>/apps/web/src/page.ts","anchor_hash":"ah1:3cd869b6de02d046620560f5c142c323adac9234b2003d0a81d282d7d4c97965","ast_branch_fingerprints":["c1a072519bb8c606"],"ast_fingerprint":"fef31cca9643b4b7","ast_fingerprint_nodes":12,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"page","name_start_col":16,"name_start_line":4,"param_types":[],"path":"apps/web/src/page.ts","positional_params":[],"return_type":"string","start_col":7,"start_line":4}
+N	Function	"demo.apps.web.src.ui.button.button"	{"absolute_path":"<root>/apps/web/src/ui/button.ts","anchor_hash":"ah1:870916d56a50a92852d0a822e091a1a42cc37e0dc4af246036b7f4a4816cbaa3","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"button","name_start_col":16,"name_start_line":1,"param_types":[],"path":"apps/web/src/ui/button.ts","positional_params":[],"return_type":"string","start_col":7,"start_line":1}
+N	Function	"demo.src.main.show"	{"absolute_path":"<root>/src/main.ts","anchor_hash":"ah1:247605735adddbaa0045351ca50d3327f7079586e0aa8d2aa4dd26697c1227e3","ast_branch_fingerprints":["de32d17a07eb147b"],"ast_fingerprint":"864f961941cd475a","ast_fingerprint_nodes":13,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"show","name_start_col":16,"name_start_line":4,"param_types":[],"path":"src/main.ts","positional_params":[],"return_type":"string","start_col":7,"start_line":4}
+N	Function	"demo.src.util.format.format"	{"absolute_path":"<root>/src/util/format.ts","anchor_hash":"ah1:3f5f5fc06199bccb51eaf68e08c61df732e21a359e9ae0484d449901dde8a501","ast_branch_fingerprints":["d052dc4b72dfda46"],"ast_fingerprint":"6e9103cb604aba62","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"format","name_start_col":16,"name_start_line":1,"param_types":["number"],"path":"src/util/format.ts","positional_params":["x"],"return_type":"string","start_col":7,"start_line":1}
+N	Module	"demo.apps.web.src.page"	{"absolute_path":"<root>/apps/web/src/page.ts","flow_covered":true,"interface_fingerprint":"6f5e0f3b7fb4cec20a14fbdcd5dd6bbb9f47cc9168805eeebaa6668d0c50e816","name":"page.ts","path":"apps/web/src/page.ts","unresolved_references":["demo.Card.vue.format"],"unresolved_specifiers":[]}
+N	Module	"demo.apps.web.src.ui.button"	{"absolute_path":"<root>/apps/web/src/ui/button.ts","flow_covered":true,"interface_fingerprint":"3f76a18f6ccdfe3c2e25c87df15a9124442ded5230af1d2a4ae9b6f314703804","name":"button.ts","path":"apps/web/src/ui/button.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.config"	{"absolute_path":"<root>/src/config.ts","flow_covered":true,"interface_fingerprint":"256397fdd562a6bd3447d81bdfbb4c7385cadbd1702f3661a3c182644b280584","name":"config.ts","path":"src/config.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.main"	{"absolute_path":"<root>/src/main.ts","flow_covered":true,"interface_fingerprint":"d0f87855831b36b9842ffccd05cf15b99f235b94e6f548e99b6a84e12e2ee437","name":"main.ts","path":"src/main.ts","unresolved_references":["demo.tsconfig.config"],"unresolved_specifiers":[]}
+N	Module	"demo.src.util.format"	{"absolute_path":"<root>/src/util/format.ts","flow_covered":true,"interface_fingerprint":"6eb2d6f9d56d7d319aedadb23ee19f3fe89b12cb965f28318e8b271ccc696ad2","name":"format.ts","path":"src/util/format.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.src.util.format.format.0"	{"absolute_path":"<root>/src/util/format.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"src/util/format.ts","start_col":23,"start_line":1,"type_name":"number"}

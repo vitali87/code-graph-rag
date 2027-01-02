@@ -30,6 +30,7 @@
 //! languages.
 
 pub mod callable_flow;
+pub(crate) mod checkout_read;
 pub mod cut_names;
 pub mod discover;
 pub mod go;
@@ -251,6 +252,18 @@ impl Engine {
     pub fn md5_files<P: AsRef<Path> + Sync>(&self, paths: &[P]) -> Vec<Option<String>> {
         self.map_ordered(paths, |path| md5_file(path.as_ref()))
     }
+
+    /// Each file's md5, confined beneath `root` via `checkout_read`.
+    pub fn md5_files_in_root<P: AsRef<Path> + Sync>(
+        &self,
+        root: &Path,
+        paths: &[P],
+        allow_in_root_symlinks: bool,
+    ) -> Vec<Option<String>> {
+        self.map_ordered(paths, |path| {
+            md5_file_in_root(root, path.as_ref(), allow_in_root_symlinks)
+        })
+    }
 }
 
 /// `bytes`' md5 as lowercase hex, as `md5_file` gives a file's.
@@ -258,9 +271,7 @@ pub(crate) fn md5_bytes(bytes: &[u8]) -> String {
     hex(&Md5::digest(bytes))
 }
 
-/// `path`'s md5 as lowercase hex, or `None` when it cannot be read whole.
-pub fn md5_file(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+fn md5_open_file(mut file: File) -> Option<String> {
     let mut hasher = Md5::new();
     let mut chunk = vec![0u8; READ_CHUNK];
     loop {
@@ -272,6 +283,22 @@ pub fn md5_file(path: &Path) -> Option<String> {
         }
     }
     Some(hex(&hasher.finalize()))
+}
+
+/// `path`'s md5 as lowercase hex, opened safely beneath `root`.
+pub(crate) fn md5_file_in_root(
+    root: &Path,
+    path: &Path,
+    allow_in_root_symlinks: bool,
+) -> Option<String> {
+    let file = checkout_read::open_checkout_file(root, path, allow_in_root_symlinks).ok()?;
+    md5_open_file(file)
+}
+
+/// `path`'s md5 as lowercase hex, or `None` when it cannot be read whole.
+pub fn md5_file(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    md5_open_file(file)
 }
 
 fn hex(bytes: &[u8]) -> String {

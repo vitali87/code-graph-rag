@@ -1,0 +1,37 @@
+# cgr handoff index.txt 3
+definition	demo.app.Loud	{"label":"Class"}
+definition	demo.app.Soft	{"label":"Class"}
+definition	demo.more.M	{"label":"Class"}
+definition	demo.util.x.Greeter	{"label":"Class"}
+imports	demo.app	{"Again":"unresolved","Greeter":"unresolved","x":"unresolved"}
+imports	demo.more	{"Again":"demo.Card.vue.Again"}
+inherits	demo.app.Loud	["demo.util.x.Greeter"]
+inherits	demo.app.Soft	["x.Greeter"]
+inherits	demo.more.M	["demo.app.Loud"]
+js_export	demo.app	{"binding":"demo.app.Loud","kind":"local","name":"Loud"}
+js_export	demo.app	{"binding":"demo.app.Soft","kind":"local","name":"Soft"}
+js_export	demo.app	{"binding":"demo.util.x.Greeter","kind":"reexport","name":"Again"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.more	{"language":"typescript","path":"more.ts"}
+module	demo.util.x	{"language":"python","path":"util/x.py"}
+simple_name	Greeter	["demo.util.x.Greeter"]
+simple_name	Loud	["demo.app.Loud"]
+simple_name	M	["demo.more.M"]
+simple_name	Soft	["demo.app.Soft"]
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.more"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.Loud"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.Soft"	{}
+E	DEFINES	Module	"demo.more"	Class	"demo.more.M"	{}
+E	DEFINES	Module	"demo.util.x"	Class	"demo.util.x.Greeter"	{}
+E	INHERITS	Class	"demo.app.Soft"	ExternalModule	"x.Greeter"	{"base_index":0,"col":26,"end_col":35,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.more.M"	Class	"demo.app.Loud"	{"base_index":0,"col":16,"end_col":21,"end_line":2,"line":2}
+N	Class	"demo.app.Loud"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:735dc4b65557db70b58de0ced350557d9006a478482844896448d2f3943d1e70","decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"Loud","path":"app.ts","start_col":7,"start_line":4}
+N	Class	"demo.app.Soft"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:105dbe9fd1625cc61c473e5d5679a62bc65c277cc45cc2bbdddf7fec10ebffbf","decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"Soft","path":"app.ts","start_col":7,"start_line":5}
+N	Class	"demo.more.M"	{"absolute_path":"<root>/more.ts","anchor_hash":"ah1:38abdf9c3ce713dd1d41f88a12451c89417fabdf6710e6a274e4e9afa1d8eb3d","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"M","path":"more.ts","start_col":0,"start_line":2}
+N	Class	"demo.util.x.Greeter"	{"absolute_path":"<root>/util/x.py","anchor_hash":"ah1:4f1b5cb78552a9cdc1697e45b3dcc170e929f16f91d7b333f675d0fb7bf79360","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Greeter","path":"util/x.py","start_col":0,"start_line":1}
+N	ExternalModule	"x.Greeter"	{"name":"Greeter","path":"x.Greeter"}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"bd2acb9b547f6a99da16332c3fe0d41ab1d89466b05524ad99cd865ff88f6904","name":"app.ts","path":"app.ts","unresolved_references":["Greeter","demo.util.x","demo.util.x.Greeter"],"unresolved_specifiers":["./util/x"]}
+N	Module	"demo.more"	{"absolute_path":"<root>/more.ts","flow_covered":true,"interface_fingerprint":"72121169b500c8524271392e0a2edb962b9f2994c7fcfb5878f3027485d7c513","name":"more.ts","path":"more.ts","unresolved_references":["demo.Card.vue.Again"],"unresolved_specifiers":[]}
+N	Module	"demo.util.x"	{"absolute_path":"<root>/util/x.py","flow_covered":true,"interface_fingerprint":"ba016a6951fb5ca9783b645a42d794eb9a3d6e7b38eaa81c4c2f9d73116aac36","name":"x.py","path":"util/x.py","unresolved_references":[]}

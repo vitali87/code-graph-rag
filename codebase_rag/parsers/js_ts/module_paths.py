@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import posixpath
-import stat
 from collections.abc import Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
@@ -10,9 +9,10 @@ from typing import NamedTuple
 from loguru import logger
 
 from ... import constants as cs
+from ...checkout_read import CheckoutPathRejected, read_checkout_bytes
 from ...types_defs import JsonValue
 from ...utils.json_io import loads_json
-from ...utils.path_utils import is_regular_file, is_utf8_name, walk_tree
+from ...utils.path_utils import is_utf8_name, walk_tree
 
 
 class _KeyMatch(NamedTuple):
@@ -74,27 +74,19 @@ def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str 
 
 def _read_workspace_manifest(package_dir: Path, resolved_root: Path) -> _ManifestName:
     manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
-    # This walk is not the indexer's, so it must leave out symlinks, pipes,
-    # and manifests resolving outside repo_path (#3721). Use lstat directly so
-    # metadata errors (e.g. EACCES) stay unreadable rather than looking absent.
+    # Open first under `resolved_root` without following any symlink component,
+    # then validate via fstat (#3721, #4297). Metadata/open errors like EACCES
+    # remain unreadable rather than looking absent.
     try:
-        if manifest.is_symlink():
-            return _ManifestName(None)
-        entry = os.lstat(manifest)
-        if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
-            return _ManifestName(None)
-        if not manifest.resolve().is_relative_to(resolved_root):
-            return _ManifestName(None)
-    except (FileNotFoundError, NotADirectoryError):
+        raw = read_checkout_bytes(resolved_root, manifest, allow_in_root_symlinks=False)
+    except (FileNotFoundError, NotADirectoryError, CheckoutPathRejected):
         return _ManifestName(None)
     except OSError:
         return _ManifestName(None, unreadable=True)
     try:
-        text = manifest.read_text(encoding=cs.ENCODING_UTF8_SIG)
+        text = raw.decode(cs.ENCODING_UTF8_SIG)
     except UnicodeDecodeError:
         return _ManifestName(None)
-    except OSError:
-        return _ManifestName(None, unreadable=True)
     try:
         manifest_data = loads_json(text)
     except ValueError:
@@ -246,17 +238,12 @@ def _read_manifest(
 ) -> dict[str, JsonValue]:
     manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
     # The watcher keeps the packages it found at start-up and reads one's
-    # manifest again on a later import; reject symlinks, pipes, and escapes.
-    if manifest.is_symlink() or not is_regular_file(manifest):
-        return {}
-    if repo_path is not None:
-        try:
-            if not manifest.resolve().is_relative_to(repo_path.resolve()):
-                return {}
-        except OSError:
-            return {}
+    # manifest again on a later import; open confined without following any
+    # symlink component and verify regular file via fstat (#4297).
+    root = repo_path if repo_path is not None else package_dir
     try:
-        data = loads_json(manifest.read_text(encoding=cs.ENCODING_UTF8_SIG))
+        raw = read_checkout_bytes(root, manifest, allow_in_root_symlinks=False)
+        data = loads_json(raw.decode(cs.ENCODING_UTF8_SIG))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

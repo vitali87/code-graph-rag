@@ -1,0 +1,35 @@
+# cgr handoff index.txt 3
+definition	demo.app.A	{"label":"Class"}
+definition	demo.cjs.f	{"label":"Function"}
+definition	demo.other.f	{"label":"Class"}
+imports	demo.app	{"f":"demo.barrel.f"}
+imports	demo.barrel	{"*demo.cjs":"demo.cjs","*demo.other":"demo.other"}
+inherits	demo.app.A	["demo.other.f"]
+js_commonjs_export	demo.cjs	{"binding":"demo.cjs.f"}
+js_export	demo.other	{"binding":"demo.other.f","kind":"local","name":"f"}
+js_star_export	demo.barrel	["demo.cjs","demo.other"]
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.barrel	{"language":"typescript","path":"barrel.ts"}
+module	demo.cjs	{"language":"javascript","path":"cjs.js"}
+module	demo.other	{"language":"typescript","path":"other.ts"}
+simple_name	A	["demo.app.A"]
+simple_name	f	["demo.cjs.f","demo.other.f"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.barrel"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.cjs"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.other"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.cjs"	Function	"demo.cjs.f"	{}
+E	DEFINES	Module	"demo.other"	Class	"demo.other.f"	{}
+E	IMPORTS	Module	"demo.app"	Module	"demo.barrel"	{"alias":"f","col":0,"end_col":29,"end_line":1,"imported_name":"f","line":1}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.cjs"	{"col":0,"end_col":22,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.other"	{"col":0,"end_col":24,"end_line":2,"imported_name":"*","line":2}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.other.f"	{"base_index":0,"col":16,"end_col":17,"end_line":2,"line":2}
+E	REFERENCES	Module	"demo.cjs"	Function	"demo.cjs.f"	{"col":17,"end_col":32,"end_line":1,"line":1,"resolution":"exact"}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:058b046a82f8978b3dd8518b4ce91c0ef7d267ed5b6707b651050c94eedcc590","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"A","path":"app.ts","start_col":0,"start_line":2}
+N	Class	"demo.other.f"	{"absolute_path":"<root>/other.ts","anchor_hash":"ah1:18c71df8976e6d0472fa07cbe3883d76d46655f286981beb5d9e74247607da80","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"f","path":"other.ts","start_col":7,"start_line":1}
+N	Function	"demo.cjs.f"	{"absolute_path":"<root>/cjs.js","anchor_hash":"ah1:cb1d13e16a980af5bdd18b604d7ecd93260b3fdcce6b6a9f8ec7a73e086a2522","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"f","name_start_col":26,"name_start_line":1,"param_types":[],"path":"cjs.js","positional_params":[],"start_col":17,"start_line":1}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"29a49b74b2bc051f3411b256843247f01c1c349a34730b3139ae71f9dcb7fc3f","name":"app.ts","path":"app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.barrel"	{"absolute_path":"<root>/barrel.ts","flow_covered":true,"interface_fingerprint":"ae3e66bb884bfef9f727465c7b150a1234642cf48a23699a10dc441508bddb6f","name":"barrel.ts","path":"barrel.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.cjs"	{"absolute_path":"<root>/cjs.js","flow_covered":true,"interface_fingerprint":"989f65cb5dcab38630635363cbd54b8edcc21125047be6aebfbb50b64042fa61","name":"cjs.js","path":"cjs.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.other"	{"absolute_path":"<root>/other.ts","flow_covered":true,"interface_fingerprint":"a42e913da93e30641c2716be27ac2c48f25ee9e26f41d70c52a879af1f7dce1d","name":"other.ts","path":"other.ts","unresolved_references":[],"unresolved_specifiers":[]}

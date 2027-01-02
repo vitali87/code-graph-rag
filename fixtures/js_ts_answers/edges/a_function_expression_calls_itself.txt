@@ -1,0 +1,40 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.f.four	{"label":"Function"}
+definition	demo.a.first	{"label":"Function"}
+definition	demo.a.first.anonymous_0_58	{"label":"Function"}
+definition	demo.a.second	{"label":"Function"}
+definition	demo.a.third	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	anonymous_0_58	["demo.a.first.anonymous_0_58"]
+simple_name	f	["demo.a.f"]
+simple_name	first	["demo.a.first"]
+simple_name	four	["demo.a.f.four"]
+simple_name	second	["demo.a.second"]
+simple_name	third	["demo.a.third"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.f.four"	{"arg_count":0,"col":58,"end_col":64,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.first"	Function	"demo.a.first"	{"arg_count":0,"col":32,"end_col":38,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	CALLS	Function	"demo.a.first"	Function	"demo.a.first"	{"arg_count":0,"col":64,"end_col":70,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.four"	{}
+E	DEFINES	Function	"demo.a.first"	Function	"demo.a.first.anonymous_0_58"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.first"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.second"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.third"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.first"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.second"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.third"	{}
+E	HAS_PARAMETER	Function	"demo.a.second"	Parameter	"demo.a.second.0"	{"index":0}
+E	REFERENCES	Function	"demo.a.first"	Function	"demo.a.first.anonymous_0_58"	{"col":58,"end_col":70,"end_line":1,"line":1,"resolution":"exact"}
+N	Constant	"demo.a.first"	{"absolute_path":"<root>/a.js","name":"first","path":"a.js","start_col":6,"start_line":1,"value":"function work() { work(); (work)(); [1].map(() => work()); }"}
+N	Constant	"demo.a.second"	{"absolute_path":"<root>/a.js","name":"second","path":"a.js","start_col":6,"start_line":2,"value":"function work(work) { work(); }"}
+N	Constant	"demo.a.third"	{"absolute_path":"<root>/a.js","name":"third","path":"a.js","start_col":6,"start_line":3,"value":"function work() { const work = 1; work(); }"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:059698ea316217cdece74771b4efd2f3047075254b5a17309864b2220607b650","ast_branch_fingerprints":["050faf83c4db9e09","8ea24263cc2d8bd0"],"ast_fingerprint":"eb7705e969cb3ef2","ast_fingerprint_nodes":20,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":5,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.a.f.four"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:cc726baff7fd51b20f02f76fa553ba7e712ad1efc5591e60705c82678c3866ea","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"four","name_start_col":35,"name_start_line":5,"param_types":[],"path":"a.js","positional_params":[],"start_col":26,"start_line":5}
+N	Function	"demo.a.first"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:28f874fc47dac9578c049319953212a0688ca76f918d3c0a0875420882dee5ab","ast_branch_fingerprints":["2e4782587288ffd6","d691ec11acd4d804"],"ast_fingerprint":"a535434cc4b32823","ast_fingerprint_nodes":22,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"first","name_start_col":23,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":14,"start_line":1}
+N	Function	"demo.a.first.anonymous_0_58"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:ee8fd0da1ae70a44cd752739137f56b4ed839e82518d5fe3330a639af0c53f22","ast_branch_fingerprints":[],"ast_fingerprint":"5c1b0b2a6ec31664","ast_fingerprint_nodes":3,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"anonymous_0_58","name_start_col":58,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":58,"start_line":1}
+N	Function	"demo.a.second"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:012602073e6dd06630ab084fc514ca503d85d8c0c6dd2a392ba20d22e6d7e824","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"second","name_start_col":24,"name_start_line":2,"param_types":[""],"path":"a.js","positional_params":["work"],"start_col":15,"start_line":2}
+N	Function	"demo.a.third"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:ceb213ad6ffe7432bf2a8d3ae6764398c3e23649afc0ecf2c6acce49cb0669d4","ast_branch_fingerprints":["3618361e373a0b69"],"ast_fingerprint":"5ff41a544f542c34","ast_fingerprint_nodes":11,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"third","name_start_col":23,"name_start_line":3,"param_types":[],"path":"a.js","positional_params":[],"start_col":14,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"f688bac7c155719835c1b8d760e829647732b3500c30919408a3adf2cdea7aff","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.second.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"work","path":"a.js","start_col":29,"start_line":2}

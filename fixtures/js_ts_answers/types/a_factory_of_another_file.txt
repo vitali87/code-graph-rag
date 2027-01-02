@@ -1,0 +1,104 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.lib.Box	{"label":"Class"}
+definition	demo.lib.Box.cached	{"label":"Method"}
+definition	demo.lib.Box.called	{"label":"Method"}
+definition	demo.lib.Box.called.iife_arrow_8_28	{"label":"Function"}
+definition	demo.lib.Box.create	{"label":"Method"}
+definition	demo.lib.Box.either	{"label":"Method"}
+definition	demo.lib.Box.make	{"label":"Method"}
+definition	demo.lib.Box.self	{"label":"Method"}
+definition	demo.lib.Lid	{"label":"Class"}
+definition	demo.lib.Shelf	{"label":"Class"}
+definition	demo.lib.boxed	{"label":"Function"}
+definition	demo.lib.lidded	{"label":"Function"}
+imports	demo.a	{"Box":"demo.lib.Box","Lid":"demo.lib.Lid","Shelf":"demo.lib.default","boxed":"demo.lib.boxed","lidded":"demo.lib.lidded"}
+js_default_export	demo.lib	{"binding":"demo.lib.Shelf"}
+js_export	demo.lib	{"binding":"demo.lib.Box","kind":"local","name":"Box"}
+js_export	demo.lib	{"binding":"demo.lib.Lid","kind":"local","name":"Lid"}
+js_export	demo.lib	{"binding":"demo.lib.Shelf","kind":"local","name":"default"}
+js_export	demo.lib	{"binding":"demo.lib.boxed","kind":"local","name":"boxed"}
+js_export	demo.lib	{"binding":"demo.lib.lidded","kind":"local","name":"lidded"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.lib	{"language":"typescript","path":"lib.ts"}
+simple_name	Box	["demo.lib.Box"]
+simple_name	Lid	["demo.lib.Lid"]
+simple_name	Shelf	["demo.lib.Shelf"]
+simple_name	boxed	["demo.lib.boxed"]
+simple_name	cached	["demo.lib.Box.cached"]
+simple_name	called	["demo.lib.Box.called"]
+simple_name	create	["demo.lib.Box.create"]
+simple_name	either	["demo.lib.Box.either"]
+simple_name	f	["demo.a.f"]
+simple_name	iife_arrow_8_28	["demo.lib.Box.called.iife_arrow_8_28"]
+simple_name	lidded	["demo.lib.lidded"]
+simple_name	make	["demo.lib.Box.make"]
+simple_name	self	["demo.lib.Box.self"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.lib.boxed"	{"arg_count":0,"col":12,"end_col":19,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.lib.boxed"	{"arg_count":0,"col":6,"end_col":13,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.lib.lidded"	{"arg_count":0,"col":25,"end_col":33,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.lib.Box.cached"	{"arg_count":0,"col":34,"end_col":42,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.lib.Box.called"	{"arg_count":0,"col":16,"end_col":24,"end_line":15,"kwarg_names":[],"line":15,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.lib.Box.create"	{"arg_count":0,"col":16,"end_col":24,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.lib.Box.either"	{"arg_count":1,"col":8,"end_col":17,"end_line":13,"kwarg_names":[],"line":13,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.lib.Box.make"	{"arg_count":0,"col":52,"end_col":58,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.lib.Box.self"	{"arg_count":0,"col":8,"end_col":14,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CALLS	Method	"demo.lib.Box.called"	Function	"demo.lib.Box.called.iife_arrow_8_28"	{"arg_count":0,"col":27,"end_col":58,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.lib"	{}
+E	DEFINES	Method	"demo.lib.Box.called"	Function	"demo.lib.Box.called.iife_arrow_8_28"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.lib"	Class	"demo.lib.Box"	{}
+E	DEFINES	Module	"demo.lib"	Class	"demo.lib.Lid"	{}
+E	DEFINES	Module	"demo.lib"	Class	"demo.lib.Shelf"	{}
+E	DEFINES	Module	"demo.lib"	Function	"demo.lib.boxed"	{}
+E	DEFINES	Module	"demo.lib"	Function	"demo.lib.lidded"	{}
+E	DEFINES_CONSTANT	Module	"demo.lib"	Constant	"demo.lib.lidded"	{}
+E	DEFINES_METHOD	Class	"demo.lib.Box"	Method	"demo.lib.Box.cached"	{}
+E	DEFINES_METHOD	Class	"demo.lib.Box"	Method	"demo.lib.Box.called"	{}
+E	DEFINES_METHOD	Class	"demo.lib.Box"	Method	"demo.lib.Box.create"	{}
+E	DEFINES_METHOD	Class	"demo.lib.Box"	Method	"demo.lib.Box.either"	{}
+E	DEFINES_METHOD	Class	"demo.lib.Box"	Method	"demo.lib.Box.make"	{}
+E	DEFINES_METHOD	Class	"demo.lib.Box"	Method	"demo.lib.Box.self"	{}
+E	HAS_FIELD	Class	"demo.lib.Box"	Field	"demo.lib.Box.it"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.lib.Box.either"	Parameter	"demo.lib.Box.either.0"	{"index":0}
+E	IMPORTS	Module	"demo.a"	Module	"demo.lib"	{"alias":"Box","col":0,"end_col":55,"end_line":1,"imported_name":"Box","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.lib"	{"alias":"Lid","col":0,"end_col":55,"end_line":1,"imported_name":"Lid","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.lib"	{"alias":"Shelf","col":0,"end_col":55,"end_line":1,"imported_name":"default","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.lib"	{"alias":"boxed","col":0,"end_col":55,"end_line":1,"imported_name":"boxed","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.lib"	{"alias":"lidded","col":0,"end_col":55,"end_line":1,"imported_name":"lidded","line":1}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.lib.Box"	{"arg_count":0,"col":12,"end_col":21,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.lib.Lid"	{"arg_count":0,"col":10,"end_col":19,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.lib.Lid"	{"arg_count":0,"col":10,"end_col":19,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.lib.Shelf"	{"arg_count":0,"col":39,"end_col":50,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.lib.boxed"	Class	"demo.lib.Box"	{"arg_count":0,"col":38,"end_col":47,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.lib.lidded"	Class	"demo.lib.Lid"	{"arg_count":0,"col":28,"end_col":37,"end_line":13,"kwarg_names":[],"line":13,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.lib.Box.cached"	Class	"demo.lib.Box"	{"arg_count":0,"col":44,"end_col":53,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.lib.Box.called"	Class	"demo.lib.Lid"	{"arg_count":0,"col":43,"end_col":52,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.lib.Box.create"	Class	"demo.lib.Box"	{"arg_count":0,"col":32,"end_col":41,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.lib.Box.either"	Class	"demo.lib.Box"	{"arg_count":0,"col":58,"end_col":67,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.lib.Box.either"	Class	"demo.lib.Lid"	{"arg_count":0,"col":38,"end_col":47,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.lib.Box.make"	Class	"demo.lib.Box"	{"arg_count":0,"col":31,"end_col":40,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	OF_TYPE	Field	"demo.lib.Box.it"	Class	"demo.lib.Box"	{}
+E	RETURNS	Function	"demo.lib.boxed"	Class	"demo.lib.Box"	{"col":25,"end_col":28,"end_line":12,"line":12}
+E	RETURNS	Method	"demo.lib.Box.create"	Class	"demo.lib.Box"	{"col":19,"end_col":22,"end_line":5,"line":5}
+N	Class	"demo.lib.Box"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:0d020a92eb6a799ae2602cbdd645056343dd459f61fe85b4226beb02296198fe","decorators":[],"end_line":10,"is_exported":true,"modifiers":["export"],"name":"Box","path":"lib.ts","start_col":7,"start_line":2}
+N	Class	"demo.lib.Lid"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:0c0578ff13a21d5de94c62221d1b46ae4409eebc59c0637532c6da95533868f7","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Lid","path":"lib.ts","start_col":7,"start_line":1}
+N	Class	"demo.lib.Shelf"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:f37c0e61f85589c9c55490698ec6be570b06df3e612939eeb1453b2f0d3f82c6","decorators":[],"end_line":11,"is_exported":true,"modifiers":["export","default"],"name":"Shelf","path":"lib.ts","start_col":15,"start_line":11}
+N	Constant	"demo.lib.lidded"	{"absolute_path":"<root>/lib.ts","name":"lidded","path":"lib.ts","start_col":13,"start_line":13,"value":"() => new Lid()"}
+N	Field	"demo.lib.Box.it"	{"absolute_path":"<root>/lib.ts","is_static":true,"modifiers":["static"],"name":"it","path":"lib.ts","start_col":9,"start_line":3,"type_name":"Box"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:309b565b844f486668f51fd954d77982565038ae30326e3bf7662caca26133e8","ast_branch_fingerprints":["0d68003141257561","1952a8b772b08164","5849e05978574e08","59ae680b451bbda4","74518c510b2d8046","7b4b15104002b393","b9b084d5835cda61","d6b3f65725477b68","e339a4a180372bee"],"ast_fingerprint":"11a2f3b030c33a90","ast_fingerprint_nodes":171,"decorators":[],"end_line":17,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":["number"],"path":"a.ts","positional_params":["k"],"start_col":0,"start_line":2}
+N	Function	"demo.lib.Box.called.iife_arrow_8_28"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:5a9ff2d4eedbb680e9c2a3109a9c9ab4af0400a5796eaf726eb72a354e48ff10","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"iife_arrow_8_28","name_start_col":28,"name_start_line":9,"param_types":[],"path":"lib.ts","positional_params":[],"start_col":28,"start_line":9}
+N	Function	"demo.lib.boxed"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:bb78b2ca33a3ada345cf91777dddf69141af8f495c63e30f1754a75ed876145b","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":12,"is_exported":true,"modifiers":["export"],"name":"boxed","name_start_col":16,"name_start_line":12,"param_types":[],"path":"lib.ts","positional_params":[],"return_type":"Box","start_col":7,"start_line":12}
+N	Function	"demo.lib.lidded"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:93d1295230edce55f359b286e1ba87c347defc8a1545d1c94fc5896b54ea6a7e","ast_branch_fingerprints":[],"ast_fingerprint":"4c45d77cd2635f60","ast_fingerprint_nodes":4,"decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"lidded","name_start_col":22,"name_start_line":13,"param_types":[],"path":"lib.ts","positional_params":[],"start_col":22,"start_line":13}
+N	Method	"demo.lib.Box.cached"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:765252b22dbb868698fc35b31099bcd2b65a2a8d443b0f51b8e246419421eda6","ast_branch_fingerprints":["6b8f266f53247d0c","835f3ba1212f61b3","9dc01eb27f0e23ed"],"ast_fingerprint":"b1dcad4e38d50809","ast_fingerprint_nodes":25,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["static"],"name":"cached","name_start_col":9,"name_start_line":6,"param_types":[],"path":"lib.ts","positional_params":[],"start_col":2,"start_line":6}
+N	Method	"demo.lib.Box.called"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:c7a993ce34af3460e93b29d72bf300ec5d26d206b533c6a3a0452a632674093d","ast_branch_fingerprints":["50ddb105df24a34e","f10ad690b4fcacdd"],"ast_fingerprint":"335a293645af7f2e","ast_fingerprint_nodes":15,"decorators":[],"end_line":9,"is_exported":true,"modifiers":["static"],"name":"called","name_start_col":9,"name_start_line":9,"param_types":[],"path":"lib.ts","positional_params":[],"start_col":2,"start_line":9}
+N	Method	"demo.lib.Box.create"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:c308a41ed5f3044609e9488e3379db79eae60878bd6bceccc2ec682ef8fa7673","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["static"],"name":"create","name_start_col":9,"name_start_line":5,"param_types":[],"path":"lib.ts","positional_params":[],"return_type":"Box","start_col":2,"start_line":5}
+N	Method	"demo.lib.Box.either"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:41b2786af34a38cd8d33a389d74a9e26b50290c645bf2ad5608ce4b001295ac3","ast_branch_fingerprints":["50ddb105df24a34e","a3b19ed729caf079"],"ast_fingerprint":"8e53521cd0054ded","ast_fingerprint_nodes":18,"decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"either","name_start_col":2,"name_start_line":8,"param_types":["number"],"path":"lib.ts","positional_params":["k"],"start_col":2,"start_line":8}
+N	Method	"demo.lib.Box.make"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:f337075c2c1eaeddcf158f0a0aa702aea6303394fba09af1e1bb3c77ef4d5151","ast_branch_fingerprints":["5849e05978574e08"],"ast_fingerprint":"56f7968cff38220c","ast_fingerprint_nodes":13,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["static"],"name":"make","name_start_col":9,"name_start_line":7,"param_types":[],"path":"lib.ts","positional_params":[],"start_col":2,"start_line":7}
+N	Method	"demo.lib.Box.self"	{"absolute_path":"<root>/lib.ts","anchor_hash":"ah1:e314e0ab38d87d5f0ed6fb0c68904607068e2b0d501989e3664be87e8513a998","ast_branch_fingerprints":[],"ast_fingerprint":"0a5a8b1cd10c7060","ast_fingerprint_nodes":4,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"self","name_start_col":2,"name_start_line":4,"param_types":[],"path":"lib.ts","positional_params":[],"start_col":2,"start_line":4}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"ef84b8ff04f7d136b37db6d755c349eb73f8f3348ca938f3f9acb6c1461dfbd6","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib"	{"absolute_path":"<root>/lib.ts","flow_covered":true,"interface_fingerprint":"484a60954f0fc4aeb964c9d06c9be546530a2026883f3dc41f879102c7a413a3","name":"lib.ts","path":"lib.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"a.ts","start_col":11,"start_line":2,"type_name":"number"}
+N	Parameter	"demo.lib.Box.either.0"	{"absolute_path":"<root>/lib.ts","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"lib.ts","start_col":9,"start_line":8,"type_name":"number"}

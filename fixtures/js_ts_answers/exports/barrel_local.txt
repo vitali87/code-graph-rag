@@ -1,0 +1,53 @@
+# cgr handoff index.txt 3
+definition	demo.src.main.main	{"label":"Function"}
+definition	demo.src.text.pad.pad	{"label":"Function"}
+definition	demo.src.text.pad.trim	{"label":"Function"}
+definition	demo.src.text.pad.upper	{"label":"Function"}
+imports	demo.src.main	{"clean":"demo.src.text.pad.strip","leftPad":"demo.src.text.index.leftPad","shout":"demo.src.text.index.shout","strip":"demo.src.text.index.strip"}
+imports	demo.src.text.index	{"pad":"demo.src.text.pad.pad","strip":"demo.src.text.pad.strip","upper":"demo.src.text.pad.default"}
+js_default_export	demo.src.text.pad	{"binding":"demo.src.text.pad.upper"}
+js_export	demo.src.main	{"binding":"demo.src.main.main","kind":"local","name":"main"}
+js_export	demo.src.text.index	{"binding":"demo.src.text.index.pad","kind":"local","name":"leftPad"}
+js_export	demo.src.text.index	{"binding":"demo.src.text.index.strip","kind":"local","name":"strip"}
+js_export	demo.src.text.index	{"binding":"demo.src.text.index.upper","kind":"local","name":"shout"}
+js_export	demo.src.text.pad	{"binding":"demo.src.text.pad.pad","kind":"local","name":"pad"}
+js_export	demo.src.text.pad	{"binding":"demo.src.text.pad.trim","kind":"local","name":"strip"}
+js_export	demo.src.text.pad	{"binding":"demo.src.text.pad.upper","kind":"local","name":"default"}
+module	demo.src.main	{"language":"typescript","path":"src/main.ts"}
+module	demo.src.text.index	{"language":"typescript","path":"src/text/index.ts"}
+module	demo.src.text.pad	{"language":"typescript","path":"src/text/pad.ts"}
+simple_name	main	["demo.src.main.main"]
+simple_name	pad	["demo.src.text.pad.pad"]
+simple_name	trim	["demo.src.text.pad.trim"]
+simple_name	upper	["demo.src.text.pad.upper"]
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.text.pad.pad"	{"arg_count":1,"col":9,"end_col":21,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.text.pad.trim"	{"arg_count":1,"col":24,"end_col":36,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.text.pad.trim"	{"arg_count":1,"col":52,"end_col":62,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.text.pad.upper"	{"arg_count":1,"col":39,"end_col":49,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.main"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/text"	Module	"demo.src.text.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/text"	Module	"demo.src.text.pad"	{}
+E	DEFINES	Module	"demo.src.main"	Function	"demo.src.main.main"	{}
+E	DEFINES	Module	"demo.src.text.pad"	Function	"demo.src.text.pad.pad"	{}
+E	DEFINES	Module	"demo.src.text.pad"	Function	"demo.src.text.pad.trim"	{}
+E	DEFINES	Module	"demo.src.text.pad"	Function	"demo.src.text.pad.upper"	{}
+E	HAS_PARAMETER	Function	"demo.src.text.pad.pad"	Parameter	"demo.src.text.pad.pad.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.text.pad.trim"	Parameter	"demo.src.text.pad.trim.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.text.pad.upper"	Parameter	"demo.src.text.pad.upper.0"	{"index":0}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.text.index"	{"alias":"leftPad","col":0,"end_col":47,"end_line":1,"imported_name":"leftPad","line":1}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.text.index"	{"alias":"shout","col":0,"end_col":47,"end_line":1,"imported_name":"shout","line":1}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.text.index"	{"alias":"strip","col":0,"end_col":47,"end_line":1,"imported_name":"strip","line":1}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.text.pad"	{"alias":"clean","col":0,"end_col":44,"end_line":2,"imported_name":"strip","line":2}
+E	IMPORTS	Module	"demo.src.text.index"	Module	"demo.src.text.pad"	{"alias":"pad","col":0,"end_col":28,"end_line":1,"imported_name":"pad","line":1}
+E	IMPORTS	Module	"demo.src.text.index"	Module	"demo.src.text.pad"	{"alias":"strip","col":0,"end_col":37,"end_line":2,"imported_name":"strip","line":2}
+E	IMPORTS	Module	"demo.src.text.index"	Module	"demo.src.text.pad"	{"alias":"upper","col":0,"end_col":37,"end_line":2,"imported_name":"default","line":2}
+N	Function	"demo.src.main.main"	{"absolute_path":"<root>/src/main.ts","anchor_hash":"ah1:f498f5e98c6680242be00124209ed6ccbdebaa609b6773be6848418e647dcff7","ast_branch_fingerprints":["53ee5d6adfed9536"],"ast_fingerprint":"1f79a144a75fc8a0","ast_fingerprint_nodes":25,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"main","name_start_col":16,"name_start_line":4,"param_types":[],"path":"src/main.ts","positional_params":[],"return_type":"string","start_col":7,"start_line":4}
+N	Function	"demo.src.text.pad.pad"	{"absolute_path":"<root>/src/text/pad.ts","anchor_hash":"ah1:a9edeb5b745fcaf0c96781fde53ee54d9690e9177ab320c50310ac45fae60f18","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"pad","name_start_col":16,"name_start_line":1,"param_types":["string"],"path":"src/text/pad.ts","positional_params":["s"],"return_type":"string","start_col":7,"start_line":1}
+N	Function	"demo.src.text.pad.trim"	{"absolute_path":"<root>/src/text/pad.ts","anchor_hash":"ah1:89858b77f16210dd71a7468b03500aa585472645afdab474dc2623ea79ed32e8","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"trim","name_start_col":9,"name_start_line":5,"param_types":["string"],"path":"src/text/pad.ts","positional_params":["s"],"return_type":"string","start_col":0,"start_line":5}
+N	Function	"demo.src.text.pad.upper"	{"absolute_path":"<root>/src/text/pad.ts","anchor_hash":"ah1:7238751fedc5998ffea3a3f535a8fea62071a30aa0b70e3d89f82caecba63e83","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"upper","name_start_col":9,"name_start_line":11,"param_types":["string"],"path":"src/text/pad.ts","positional_params":["s"],"return_type":"string","start_col":0,"start_line":11}
+N	Module	"demo.src.main"	{"absolute_path":"<root>/src/main.ts","flow_covered":true,"interface_fingerprint":"5f56a5b6bf32f1b7dc2d9b8c79c41c7e1d29f0ff2c4159f684cee3632956fbd3","name":"main.ts","path":"src/main.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.text.index"	{"absolute_path":"<root>/src/text/index.ts","flow_covered":true,"interface_fingerprint":"26a933230bbd2fb00791fc65b1911cde8dbf0ccd3d0ef0daa2eac5753e8223ee","name":"index.ts","path":"src/text/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.text.pad"	{"absolute_path":"<root>/src/text/pad.ts","flow_covered":true,"interface_fingerprint":"82bf37963fcf965f4a64091a27c174d580cda3cae86b2a5cf08ec2e065083f74","name":"pad.ts","path":"src/text/pad.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.src.text.pad.pad.0"	{"absolute_path":"<root>/src/text/pad.ts","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"src/text/pad.ts","start_col":20,"start_line":1,"type_name":"string"}
+N	Parameter	"demo.src.text.pad.trim.0"	{"absolute_path":"<root>/src/text/pad.ts","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"src/text/pad.ts","start_col":14,"start_line":5,"type_name":"string"}
+N	Parameter	"demo.src.text.pad.upper.0"	{"absolute_path":"<root>/src/text/pad.ts","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"src/text/pad.ts","start_col":15,"start_line":11,"type_name":"string"}

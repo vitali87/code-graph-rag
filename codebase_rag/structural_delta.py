@@ -2233,9 +2233,6 @@ def _record_js_statement_exports(
 
 def _js_exports(text: str, language: cs.SupportedLanguage) -> _JsExports:
     """Read a JS/TS module's top-level statements for what they export."""
-    # Local import: `codebase_rag.parsers` stays out of the CLI's startup.
-    from .parsers.js_ts.commonjs_exports import is_commonjs_module
-
     root = jt.parse_js_ts(text, language, allow_errors=True)
     if root is None:
         return _JsExports()
@@ -2254,7 +2251,7 @@ def _js_exports(text: str, language: cs.SupportedLanguage) -> _JsExports:
         type_only=frozenset(type_only),
         local=local,
         inert=frozenset(inert),
-        commonjs=is_commonjs_module(root),
+        commonjs=jt.is_commonjs(text, language),
         declared=frozenset(declared),
         aliases=aliases.held(declared),
     )

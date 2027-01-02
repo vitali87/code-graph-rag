@@ -1,0 +1,46 @@
+# cgr handoff index.txt 3
+definition	demo.a.Box	{"label":"Class"}
+definition	demo.a.Box.lid	{"label":"Method"}
+definition	demo.a.Lid	{"label":"Class"}
+definition	demo.a.Lid.seal	{"label":"Method"}
+definition	demo.a.Opener	{"label":"Interface"}
+definition	demo.a.Opener.open	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Box	["demo.a.Box"]
+simple_name	Lid	["demo.a.Lid"]
+simple_name	Opener	["demo.a.Opener"]
+simple_name	f	["demo.a.f"]
+simple_name	lid	["demo.a.Box.lid"]
+simple_name	open	["demo.a.Opener.open"]
+simple_name	seal	["demo.a.Lid.seal"]
+E	ACCEPTS	Function	"demo.a.f"	Class	"demo.a.Lid"	{"col":43,"end_col":46,"end_line":4,"line":4}
+E	ACCEPTS	Function	"demo.a.f"	Interface	"demo.a.Opener"	{"col":14,"end_col":20,"end_line":4,"line":4}
+E	ACCEPTS	Function	"demo.a.f"	Interface	"demo.a.Opener"	{"col":25,"end_col":31,"end_line":4,"line":4}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Box"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Lid"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Interface	"demo.a.Opener"	{}
+E	DEFINES_METHOD	Class	"demo.a.Box"	Method	"demo.a.Box.lid"	{}
+E	DEFINES_METHOD	Class	"demo.a.Lid"	Method	"demo.a.Lid.seal"	{}
+E	DEFINES_METHOD	Interface	"demo.a.Opener"	Method	"demo.a.Opener.open"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.2"	{"index":2}
+E	INSTANTIATES	Method	"demo.a.Box.lid"	Class	"demo.a.Lid"	{"arg_count":0,"col":27,"end_col":36,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.a.f.0"	Interface	"demo.a.Opener"	{}
+E	OF_TYPE	Parameter	"demo.a.f.1"	Interface	"demo.a.Opener"	{}
+E	OF_TYPE	Parameter	"demo.a.f.2"	Class	"demo.a.Lid"	{}
+E	RETURNS	Method	"demo.a.Opener.open"	Class	"demo.a.Lid"	{"col":27,"end_col":30,"end_line":3,"line":3}
+N	Class	"demo.a.Box"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:6d54185727c205650342fbc6fbafd20e8d92f66f8bb5485fce42729d96dec851","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Box","path":"a.ts","start_col":0,"start_line":2}
+N	Class	"demo.a.Lid"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:1021f644f111cc8a93deac14ea8a6ce0f18c1b44ed626b28f4eef8e617f53a4c","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Lid","path":"a.ts","start_col":0,"start_line":1}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:d2d27c1ea2cc5009fc97dae21f57d31b7c65b4539351f82f62219a0b9a6d6470","ast_branch_fingerprints":["2974eb76bbf9eb3f","56dde3367ef4aa2e","7b4b15104002b393","f15f5a8cd7486839"],"ast_fingerprint":"387539ad6cad98d4","ast_fingerprint_nodes":78,"decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":4,"param_types":["Opener","Opener | null","Lid"],"path":"a.ts","positional_params":["a","b","c"],"start_col":0,"start_line":4}
+N	Interface	"demo.a.Opener"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:fe1e62ee3dce5fd976a06c58ec15ed380f075de5a8bc0bf7c3ad23e7a94f8336","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Opener","path":"a.ts","start_col":0,"start_line":3}
+N	Method	"demo.a.Box.lid"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:d8eb7d669d6155ed95a89d0d10e6747c81ea164bbe40ed61ab584bb173408b67","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"lid","name_start_col":12,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":12,"start_line":2}
+N	Method	"demo.a.Lid.seal"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:514c6e772d4d060d5abe7bf0f250ae6ae80f52d3c14f3b01127ed7e5c3c06a78","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"seal","name_start_col":12,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.a.Opener.open"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:b87f6471f530d584496a6f077cd37ce26e6055cc9b0b35224bdba33b78a026e0","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"open","name_start_col":19,"name_start_line":3,"param_types":[],"path":"a.ts","return_type":"Lid","start_col":19,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"2a7963bdad6326bc403c4c5fca89a652906a21c895d7e61a529a6b31227f1e9b","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"a.ts","start_col":11,"start_line":4,"type_name":"Opener"}
+N	Parameter	"demo.a.f.1"	{"absolute_path":"<root>/a.ts","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"a.ts","start_col":22,"start_line":4,"type_name":"Opener | null"}
+N	Parameter	"demo.a.f.2"	{"absolute_path":"<root>/a.ts","has_default":false,"index":2,"is_variadic":false,"name":"c","path":"a.ts","start_col":40,"start_line":4,"type_name":"Lid"}

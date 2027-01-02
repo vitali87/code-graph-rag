@@ -41,6 +41,7 @@ from codebase_rag.parsers.frontends.protocol import SemanticFacts
 from codebase_rag.parsers.ts_frontend import frontend as ts
 from codebase_rag.tests.js_ts_calls_harness import (
     PROJECT,
+    Compiled,
     Indexed,
     JsTsRunEdges,
     Recorder,
@@ -1103,27 +1104,36 @@ class TestTheRowsArePythons:
         assert _assert_same(read) > 1_500
 
 
+def _of_the_elements() -> SemanticFacts:
+    row = _declared(_Point("ui.tsx", 2, 7))
+    return SemanticFacts(
+        checked_files=frozenset({"a.tsx", "ui.tsx"}),
+        resolved_call_sites={
+            ("a.tsx", 2, 17, "Lost"): row,
+            ("a.tsx", 2, 42, "Row"): row,
+        },
+        external_sites={("a.tsx", 2, 23, "Card")},
+    )
+
+
+ELEMENTS = Compiled(
+    {
+        "a.tsx": (
+            "import { Card } from './ui';\n"
+            "const f = () => <Lost><Card /><Card /><ui.Row /></Lost>;\n"
+        ),
+        "ui.tsx": "export function Card() {}\nexport function Row() {}\n",
+    },
+    _of_the_elements,
+)
+
+
 class TestWhatTheCompilerSays:
     def test_of_an_element_is_what_it_renders(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        files = {
-            "a.tsx": (
-                "import { Card } from './ui';\n"
-                "const f = () => <Lost><Card /><Card /><ui.Row /></Lost>;\n"
-            ),
-            "ui.tsx": "export function Card() {}\nexport function Row() {}\n",
-        }
-        row = _declared(_Point("ui.tsx", 2, 7))
-        facts = SemanticFacts(
-            checked_files=frozenset(files),
-            resolved_call_sites={
-                ("a.tsx", 2, 17, "Lost"): row,
-                ("a.tsx", 2, 42, "Row"): row,
-            },
-            external_sites={("a.tsx", 2, 23, "Card")},
-        )
-        _answering(monkeypatch, facts)
+        files, facts = ELEMENTS
+        _answering(monkeypatch, facts())
 
         read = Read(written_repo(tmp_path / "repo", files), tmp_path)
 

@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use super::super::discover::{list, ROOT_DIR_KEY, STATE_FILENAMES};
 use super::super::ignore::{IgnoreRules, PatternError};
 use super::super::lstat::{Kind, WalkRoot};
-use super::super::{md5_file, Engine};
+use super::super::{md5_file_in_root, Engine};
 use super::{
     child_path, last_changed, now, python_mtime, read_dir_mtimes, read_hash_cache,
     trustworthy_cache_mtime, Entries, UNREADABLE,
@@ -72,8 +72,9 @@ impl Engine {
         if !dirs_unchanged(inputs.repo, &old, &dirs, rules)? {
             return Ok(false);
         }
+        let repo_root = Path::new(inputs.repo);
         Ok(self.all_of(&old.items, |(key, hash)| {
-            cached_file_unchanged(&child_path(inputs.repo, key), hash, cache_mtime)
+            cached_file_unchanged(repo_root, &child_path(inputs.repo, key), hash, cache_mtime)
         }))
     }
 }
@@ -194,7 +195,7 @@ fn scan_dir_children(
 }
 
 /// `_cached_file_unchanged`.
-fn cached_file_unchanged(path: &Path, hash: &str, cache_mtime: f64) -> bool {
+fn cached_file_unchanged(root: &Path, path: &Path, hash: &str, cache_mtime: f64) -> bool {
     if hash == UNREADABLE {
         return false;
     }
@@ -207,7 +208,7 @@ fn cached_file_unchanged(path: &Path, hash: &str, cache_mtime: f64) -> bool {
     if last_changed(&metadata) <= cache_mtime {
         return true;
     }
-    md5_file(path).is_some_and(|current| current == hash)
+    md5_file_in_root(root, path, true).is_some_and(|current| current == hash)
 }
 
 /// What the baseline is read under.
@@ -386,8 +387,9 @@ impl Engine {
                 eligible.clear();
             }
         }
+        let repo_root = Path::new(inputs.repo);
         let settled = self.map_ordered(&eligible, |(path, key)| {
-            settle(path, key, baseline, single_path.as_deref())
+            settle(repo_root, path, key, baseline, single_path.as_deref())
         });
         let mut changes = Changes {
             watermark,
@@ -445,7 +447,13 @@ impl Engine {
 }
 
 /// `_scan_eligible_file` for one file, without its bytes.
-fn settle(path: &Path, key: &str, baseline: &Baseline, single: Option<&Path>) -> Settled {
+fn settle(
+    root: &Path,
+    path: &Path,
+    key: &str,
+    baseline: &Baseline,
+    single: Option<&Path>,
+) -> Settled {
     if !baseline.force {
         if let Some(old) = baseline.old.get(key) {
             match fs::metadata(path) {
@@ -465,7 +473,7 @@ fn settle(path: &Path, key: &str, baseline: &Baseline, single: Option<&Path>) ->
             }
         }
     }
-    match md5_file(path) {
+    match md5_file_in_root(root, path, true) {
         Some(hash) => Settled::Hashed(hash),
         None if target_vanished(path, single) => Settled::Gone,
         None => Settled::Unreadable {

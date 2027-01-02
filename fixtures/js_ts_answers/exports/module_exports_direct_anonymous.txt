@@ -1,0 +1,18 @@
+# cgr handoff index.txt 3
+definition	demo.m.anonymous_0_17	{"label":"Function"}
+imports	demo.a	{"make":"demo.m"}
+js_commonjs_export	demo.m	{"binding":"demo.m.anonymous_0_17"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+module	demo.m	{"language":"javascript","path":"m.js"}
+simple_name	anonymous_0_17	["demo.m.anonymous_0_17"]
+E	CALLS	Module	"demo.a"	Function	"demo.m.anonymous_0_17"	{"arg_count":0,"col":0,"end_col":6,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.m"	{}
+E	DEFINES	Module	"demo.m"	Function	"demo.m.anonymous_0_17"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.make"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.m"	{"alias":"make","col":0,"end_col":28,"end_line":1,"line":1}
+E	REFERENCES	Module	"demo.m"	Function	"demo.m.anonymous_0_17"	{"col":17,"end_col":1,"end_line":3,"line":1,"resolution":"exact"}
+N	Constant	"demo.a.make"	{"absolute_path":"<root>/a.js","name":"make","path":"a.js","start_col":6,"start_line":1,"value":"require(\"./m\")"}
+N	Function	"demo.m.anonymous_0_17"	{"absolute_path":"<root>/m.js","anchor_hash":"ah1:d41b883af9e2b35332831495190553c467d31527e7839b5c858188fafd350506","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"anonymous_0_17","name_start_col":17,"name_start_line":1,"path":"m.js","positional_params":[],"start_col":17,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"40447eedfaa1a296c702906cd8c5e7bbc16653148ecdb0b7157fe0d0fae68da0","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.m"	{"absolute_path":"<root>/m.js","flow_covered":true,"interface_fingerprint":"d4792bac9a657f7e54282b4cd3acca9d351dec70d228c0804c565edf0d789f86","name":"m.js","path":"m.js","unresolved_references":[],"unresolved_specifiers":[]}

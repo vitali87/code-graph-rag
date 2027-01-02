@@ -1,0 +1,14 @@
+# cgr handoff index.txt 3
+definition	demo.folder.index.b	{"label":"Function"}
+imports	demo.app	{"a":"demo.types.soon.a","b":"demo.folder.index.b","c":"demo.types.pkg.c"}
+js_export	demo.folder.index	{"binding":"demo.folder.index.b","kind":"local","name":"b"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.folder.index	{"language":"typescript","path":"folder/index.ts"}
+simple_name	b	["demo.folder.index.b"]
+E	CONTAINS_MODULE	Folder	"<root>/folder"	Module	"demo.folder.index"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	DEFINES	Module	"demo.folder.index"	Function	"demo.folder.index.b"	{}
+E	IMPORTS	Module	"demo.app"	Module	"demo.folder.index"	{"alias":"b","col":0,"end_col":32,"end_line":2,"imported_name":"b","line":2}
+N	Function	"demo.folder.index.b"	{"absolute_path":"<root>/folder/index.ts","anchor_hash":"ah1:d77016b410ac952334466ce711ef2f7042588dec9433bb54a7ebef0a482ad9b4","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"b","name_start_col":16,"name_start_line":1,"param_types":[],"path":"folder/index.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"45c630e33e637acb28fd55f65466b724cc9e74d10fcb5245f2e2df586badb0d9","name":"app.ts","path":"app.ts","unresolved_references":["demo.types.pkg.c","demo.types.soon.a"],"unresolved_specifiers":["./soon"]}
+N	Module	"demo.folder.index"	{"absolute_path":"<root>/folder/index.ts","flow_covered":true,"interface_fingerprint":"575240bf7320acb27cdfccbe78869cfa42a0495005dc31dcc10c5d9ee3f09b69","name":"index.ts","path":"folder/index.ts","unresolved_references":[],"unresolved_specifiers":[]}

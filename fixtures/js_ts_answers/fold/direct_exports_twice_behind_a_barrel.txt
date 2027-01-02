@@ -1,0 +1,58 @@
+# cgr handoff index.txt 3
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.app.C	{"label":"Class"}
+definition	demo.cjs.Base	{"label":"Function"}
+definition	demo.cjs.Current	{"label":"Function"}
+definition	demo.other.Base	{"label":"Class"}
+definition	demo.other.Current	{"label":"Class"}
+imports	demo.app	{"Base":"demo.barrel.Base","Current":"demo.barrel.Current","cjs":"demo.cjs"}
+imports	demo.barrel	{"*demo.cjs":"demo.cjs","*demo.other":"demo.other"}
+inherits	demo.app.A	["demo.other.Base"]
+inherits	demo.app.B	["demo.other.Current"]
+inherits	demo.app.C	["demo.cjs.Base"]
+js_commonjs_export	demo.cjs	{"binding":"demo.cjs.Current"}
+js_export	demo.other	{"binding":"demo.other.Base","kind":"local","name":"Base"}
+js_export	demo.other	{"binding":"demo.other.Current","kind":"local","name":"Current"}
+js_star_export	demo.barrel	["demo.cjs","demo.other"]
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.barrel	{"language":"typescript","path":"barrel.ts"}
+module	demo.cjs	{"language":"javascript","path":"cjs.js"}
+module	demo.other	{"language":"typescript","path":"other.ts"}
+simple_name	A	["demo.app.A"]
+simple_name	B	["demo.app.B"]
+simple_name	Base	["demo.cjs.Base","demo.other.Base"]
+simple_name	C	["demo.app.C"]
+simple_name	Current	["demo.cjs.Current","demo.other.Current"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.barrel"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.cjs"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.other"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.C"	{}
+E	DEFINES	Module	"demo.cjs"	Function	"demo.cjs.Base"	{}
+E	DEFINES	Module	"demo.cjs"	Function	"demo.cjs.Current"	{}
+E	DEFINES	Module	"demo.other"	Class	"demo.other.Base"	{}
+E	DEFINES	Module	"demo.other"	Class	"demo.other.Current"	{}
+E	IMPORTS	Module	"demo.app"	Module	"demo.barrel"	{"alias":"Base","col":0,"end_col":41,"end_line":1,"imported_name":"Base","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.barrel"	{"alias":"Current","col":0,"end_col":41,"end_line":1,"imported_name":"Current","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.cjs"	{"alias":"cjs","col":0,"end_col":29,"end_line":2,"imported_name":"*","line":2}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.cjs"	{"col":0,"end_col":22,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.other"	{"col":0,"end_col":24,"end_line":2,"imported_name":"*","line":2}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.other.Base"	{"base_index":0,"col":16,"end_col":20,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.other.Current"	{"base_index":0,"col":16,"end_col":23,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.app.C"	Function	"demo.cjs.Base"	{"base_index":0,"col":16,"end_col":24,"end_line":5,"line":5}
+E	REFERENCES	Module	"demo.cjs"	Function	"demo.cjs.Base"	{"col":17,"end_col":35,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.cjs"	Function	"demo.cjs.Current"	{"col":17,"end_col":38,"end_line":2,"line":2,"resolution":"exact"}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:4a67e019524b10129115e0a67548ab6691d8aa429b148cf9f41c8bab832ec48b","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"A","path":"app.ts","start_col":0,"start_line":3}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:c5b716bb2e8d2ee86b0583aa6877d9bdb9f4235e6eebfcd8e1bdf050cd286e5c","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"B","path":"app.ts","start_col":0,"start_line":4}
+N	Class	"demo.app.C"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:cc6f00f364c637e8a7720dd687a0325a5ff8d8b5d6375822d66b6aad98b03968","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"C","path":"app.ts","start_col":0,"start_line":5}
+N	Class	"demo.other.Base"	{"absolute_path":"<root>/other.ts","anchor_hash":"ah1:58efe855b7ad35164b11c14586ab2f6cecb62f5fc027d89e69525f4b06cd5211","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Base","path":"other.ts","start_col":7,"start_line":1}
+N	Class	"demo.other.Current"	{"absolute_path":"<root>/other.ts","anchor_hash":"ah1:bd80698c10915bff24e605ef6113552b293e7fb6bb6b477e478c751c4a4a95e7","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Current","path":"other.ts","start_col":7,"start_line":2}
+N	Function	"demo.cjs.Base"	{"absolute_path":"<root>/cjs.js","anchor_hash":"ah1:7d6afe44e7f2ca71b0b5a0b42d80c2c88519933b23325d0dd743453dd6128dd9","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","name_start_col":26,"name_start_line":1,"param_types":[],"path":"cjs.js","positional_params":[],"start_col":17,"start_line":1}
+N	Function	"demo.cjs.Current"	{"absolute_path":"<root>/cjs.js","anchor_hash":"ah1:015d3203944fd5330f2398d9e0afb9b579cc3747636b7b9f814d617b0271006b","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Current","name_start_col":26,"name_start_line":2,"param_types":[],"path":"cjs.js","positional_params":[],"start_col":17,"start_line":2}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"da7e000b5ddeff60328c04b78fe6b7e878e09b35366667d2d56acff77a86f737","name":"app.ts","path":"app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.barrel"	{"absolute_path":"<root>/barrel.ts","flow_covered":true,"interface_fingerprint":"ae3e66bb884bfef9f727465c7b150a1234642cf48a23699a10dc441508bddb6f","name":"barrel.ts","path":"barrel.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.cjs"	{"absolute_path":"<root>/cjs.js","flow_covered":true,"interface_fingerprint":"d4bce3d2b769c484cb0832e2a77c4cf812234990be182581a9f08b1df3120bd6","name":"cjs.js","path":"cjs.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.other"	{"absolute_path":"<root>/other.ts","flow_covered":true,"interface_fingerprint":"89d69e037898c65f9528673d05b96543f244bcd6e6cc3ed6264f54c04c57fa6a","name":"other.ts","path":"other.ts","unresolved_references":[],"unresolved_specifiers":[]}

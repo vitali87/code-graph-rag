@@ -1,0 +1,48 @@
+# cgr handoff index.txt 3
+definition	demo.Card.vue.Box	{"label":"Class"}
+definition	demo.Card.vue.Box.lid	{"label":"Method"}
+definition	demo.Card.vue.Lid	{"label":"Class"}
+definition	demo.Card.vue.Lid.seal	{"label":"Method"}
+definition	demo.Card.vue.f	{"label":"Function"}
+definition	demo.Page.svelte.Box	{"label":"Class"}
+definition	demo.Page.svelte.Box.lid	{"label":"Method"}
+definition	demo.Page.svelte.Lid	{"label":"Class"}
+definition	demo.Page.svelte.Lid.seal	{"label":"Method"}
+definition	demo.Page.svelte.f	{"label":"Function"}
+module	demo.Card.vue	{"language":"tsx","path":"Card.vue"}
+module	demo.Page.svelte	{"language":"tsx","path":"Page.svelte"}
+simple_name	Box	["demo.Card.vue.Box","demo.Page.svelte.Box"]
+simple_name	Lid	["demo.Card.vue.Lid","demo.Page.svelte.Lid"]
+simple_name	f	["demo.Card.vue.f","demo.Page.svelte.f"]
+simple_name	lid	["demo.Card.vue.Box.lid","demo.Page.svelte.Box.lid"]
+simple_name	seal	["demo.Card.vue.Lid.seal","demo.Page.svelte.Lid.seal"]
+E	CALLS	Function	"demo.Card.vue.f"	Method	"demo.Card.vue.Box.lid"	{"arg_count":0,"col":38,"end_col":43,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.Page.svelte.f"	Method	"demo.Page.svelte.Lid.seal"	{"arg_count":0,"col":38,"end_col":44,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Card.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Page.svelte"	{}
+E	DEFINES	Module	"demo.Card.vue"	Class	"demo.Card.vue.Box"	{}
+E	DEFINES	Module	"demo.Card.vue"	Class	"demo.Card.vue.Lid"	{}
+E	DEFINES	Module	"demo.Card.vue"	Function	"demo.Card.vue.f"	{}
+E	DEFINES	Module	"demo.Page.svelte"	Class	"demo.Page.svelte.Box"	{}
+E	DEFINES	Module	"demo.Page.svelte"	Class	"demo.Page.svelte.Lid"	{}
+E	DEFINES	Module	"demo.Page.svelte"	Function	"demo.Page.svelte.f"	{}
+E	DEFINES_METHOD	Class	"demo.Card.vue.Box"	Method	"demo.Card.vue.Box.lid"	{}
+E	DEFINES_METHOD	Class	"demo.Card.vue.Lid"	Method	"demo.Card.vue.Lid.seal"	{}
+E	DEFINES_METHOD	Class	"demo.Page.svelte.Box"	Method	"demo.Page.svelte.Box.lid"	{}
+E	DEFINES_METHOD	Class	"demo.Page.svelte.Lid"	Method	"demo.Page.svelte.Lid.seal"	{}
+E	INSTANTIATES	Function	"demo.Card.vue.f"	Class	"demo.Card.vue.Box"	{"arg_count":0,"col":25,"end_col":34,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.Page.svelte.f"	Class	"demo.Page.svelte.Lid"	{"arg_count":0,"col":25,"end_col":34,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.Card.vue.Box.lid"	Class	"demo.Card.vue.Lid"	{"arg_count":0,"col":27,"end_col":36,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.Page.svelte.Box.lid"	Class	"demo.Page.svelte.Lid"	{"arg_count":0,"col":27,"end_col":36,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+N	Class	"demo.Card.vue.Box"	{"absolute_path":"<root>/Card.vue","anchor_hash":"ah1:6d54185727c205650342fbc6fbafd20e8d92f66f8bb5485fce42729d96dec851","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Box","path":"Card.vue","start_col":0,"start_line":4}
+N	Class	"demo.Card.vue.Lid"	{"absolute_path":"<root>/Card.vue","anchor_hash":"ah1:1021f644f111cc8a93deac14ea8a6ce0f18c1b44ed626b28f4eef8e617f53a4c","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Lid","path":"Card.vue","start_col":0,"start_line":3}
+N	Class	"demo.Page.svelte.Box"	{"absolute_path":"<root>/Page.svelte","anchor_hash":"ah1:6d54185727c205650342fbc6fbafd20e8d92f66f8bb5485fce42729d96dec851","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Box","path":"Page.svelte","start_col":0,"start_line":3}
+N	Class	"demo.Page.svelte.Lid"	{"absolute_path":"<root>/Page.svelte","anchor_hash":"ah1:1021f644f111cc8a93deac14ea8a6ce0f18c1b44ed626b28f4eef8e617f53a4c","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Lid","path":"Page.svelte","start_col":0,"start_line":2}
+N	Function	"demo.Card.vue.f"	{"absolute_path":"<root>/Card.vue","anchor_hash":"ah1:f4bab05494d3e98371b4f85722869c51af5fc7515a00f5b76a31ff9fe59206a2","ast_branch_fingerprints":["5849e05978574e08","7b4b15104002b393"],"ast_fingerprint":"096ec292473b7031","ast_fingerprint_nodes":16,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":5,"param_types":[],"path":"Card.vue","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.Page.svelte.f"	{"absolute_path":"<root>/Page.svelte","anchor_hash":"ah1:6e3debd9c43da3929a4f8c71fc500d6c35f4d6b0914d24a8af484ad321afcb1e","ast_branch_fingerprints":["5849e05978574e08","7b4b15104002b393"],"ast_fingerprint":"096ec292473b7031","ast_fingerprint_nodes":16,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":4,"param_types":[],"path":"Page.svelte","positional_params":[],"start_col":0,"start_line":4}
+N	Method	"demo.Card.vue.Box.lid"	{"absolute_path":"<root>/Card.vue","anchor_hash":"ah1:d8eb7d669d6155ed95a89d0d10e6747c81ea164bbe40ed61ab584bb173408b67","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"lid","name_start_col":12,"name_start_line":4,"param_types":[],"path":"Card.vue","positional_params":[],"start_col":12,"start_line":4}
+N	Method	"demo.Card.vue.Lid.seal"	{"absolute_path":"<root>/Card.vue","anchor_hash":"ah1:514c6e772d4d060d5abe7bf0f250ae6ae80f52d3c14f3b01127ed7e5c3c06a78","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"seal","name_start_col":12,"name_start_line":3,"param_types":[],"path":"Card.vue","positional_params":[],"start_col":12,"start_line":3}
+N	Method	"demo.Page.svelte.Box.lid"	{"absolute_path":"<root>/Page.svelte","anchor_hash":"ah1:d8eb7d669d6155ed95a89d0d10e6747c81ea164bbe40ed61ab584bb173408b67","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"lid","name_start_col":12,"name_start_line":3,"param_types":[],"path":"Page.svelte","positional_params":[],"start_col":12,"start_line":3}
+N	Method	"demo.Page.svelte.Lid.seal"	{"absolute_path":"<root>/Page.svelte","anchor_hash":"ah1:514c6e772d4d060d5abe7bf0f250ae6ae80f52d3c14f3b01127ed7e5c3c06a78","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"seal","name_start_col":12,"name_start_line":2,"param_types":[],"path":"Page.svelte","positional_params":[],"start_col":12,"start_line":2}
+N	Module	"demo.Card.vue"	{"absolute_path":"<root>/Card.vue","flow_covered":true,"interface_fingerprint":"0a8b446572c0d05501a19f710e55765d7d1d1b23dea98e5efeaf4b27d24dc435","name":"Card.vue","path":"Card.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Page.svelte"	{"absolute_path":"<root>/Page.svelte","flow_covered":true,"interface_fingerprint":"0a8b446572c0d05501a19f710e55765d7d1d1b23dea98e5efeaf4b27d24dc435","name":"Page.svelte","path":"Page.svelte","unresolved_references":[],"unresolved_specifiers":[]}

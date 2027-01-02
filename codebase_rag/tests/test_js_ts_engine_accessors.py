@@ -42,6 +42,7 @@ from codebase_rag.tests.js_ts_accessors_corpus import (
 )
 from codebase_rag.tests.js_ts_calls_harness import (
     PROJECT,
+    Compiled,
     Indexed,
     Recorder,
     damaged,
@@ -693,6 +694,17 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> Read:
     return Read(written_repo(root / "repo", ACCESSORS_LIBRARY | files), root)
 
 
+# The source alone tells nothing of what `k()` hands back; the compiler does.
+TOLD = Compiled(
+    {"a.ts": f"{_CLASSES}function f(k) {{\n  const a = k();\n  a.last;\n}}\n"},
+    lambda: SemanticFacts(
+        checked_files=frozenset({"a.ts"}),
+        expression_types={("a.ts", 9, 12): _declared(_Point("a.ts", 2, 0))},
+    ),
+)
+NO_ACCESSOR = {"a.js": "class Box { size() {} }\nfunction f() { new Box().size; }\n"}
+
+
 class TestTheEngineIsAsked:
     def test_on_one_thread_two_and_every_core(self, generated: Read) -> None:
         def on(threads: int) -> dict[str, list[list[JsTsAccessorUse] | None]]:
@@ -738,16 +750,10 @@ class TestTheEngineIsAsked:
     def test_the_compilers_class_of_an_expression_types_a_variable(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The source alone tells nothing of what `k()` hands back.
-        source = f"{_CLASSES}function f(k) {{\n  const a = k();\n  a.last;\n}}\n"
-        kind = _declared(_Point("a.ts", 2, 0))
-        facts = SemanticFacts(
-            checked_files=frozenset({"a.ts"}),
-            expression_types={("a.ts", 9, 12): kind},
-        )
-        _answering(monkeypatch, facts)
+        files, facts = TOLD
+        _answering(monkeypatch, facts())
 
-        read = Read(written_repo(tmp_path / "repo", {"a.ts": source}), tmp_path)
+        read = Read(written_repo(tmp_path / "repo", files), tmp_path)
 
         assert read.of("a.f") == ("a.last: a.Box.last",)
         assert _assert_same(read).uses == 1
@@ -757,9 +763,8 @@ class TestTheEngineIsAsked:
     def test_a_project_without_an_accessor_has_none_to_run(
         self, tmp_path: Path
     ) -> None:
-        source = "class Box { size() {} }\nfunction f() { new Box().size; }\n"
-        read = Read(written_repo(tmp_path / "repo", {"a.js": source}), tmp_path)
-        end = len(source.encode())
+        read = Read(written_repo(tmp_path / "repo", NO_ACCESSOR), tmp_path)
+        end = len(NO_ACCESSOR["a.js"].encode())
         whole = JsTsAccessorCaller(0, end, cs.TS_PROGRAM, f"{PROJECT}.a")
 
         found = js_ts_engine.js_ts_accessor_uses(read.linked, {f"{PROJECT}.a": [whole]})

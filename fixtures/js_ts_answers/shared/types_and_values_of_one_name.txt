@@ -1,0 +1,39 @@
+# cgr handoff index.txt 3
+definition	demo.a.py.X	{"label":"Class"}
+definition	demo.a.py.Y	{"label":"Class"}
+definition	demo.a.ts.X	{"label":"Class"}
+definition	demo.a.ts.Y	{"label":"Function"}
+definition	demo.a.ts.f	{"label":"Function"}
+definition	demo.a.ts.f@6	{"label":"Function"}
+js_export	demo.a.ts	{"binding":"demo.a.ts.X","kind":"local","name":"X"}
+js_export	demo.a.ts	{"binding":"demo.a.ts.Y","kind":"local","name":"Y"}
+module	demo.a.py	{"language":"python","path":"a.py"}
+module	demo.a.ts	{"language":"typescript","path":"a.ts"}
+simple_name	X	["demo.a.py.X","demo.a.ts.X"]
+simple_name	Y	["demo.a.py.Y","demo.a.ts.Y"]
+simple_name	f	["demo.a.ts.f","demo.a.ts.f@6"]
+simple_name	f@6	["demo.a.ts.f@6"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a.py"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a.ts"	{}
+E	DEFINES	Module	"demo.a.py"	Class	"demo.a.py.X"	{}
+E	DEFINES	Module	"demo.a.py"	Class	"demo.a.py.Y"	{}
+E	DEFINES	Module	"demo.a.ts"	Class	"demo.a.ts.X"	{}
+E	DEFINES	Module	"demo.a.ts"	Function	"demo.a.ts.Y"	{}
+E	DEFINES	Module	"demo.a.ts"	Function	"demo.a.ts.f"	{}
+E	DEFINES	Module	"demo.a.ts"	Function	"demo.a.ts.f@6"	{}
+E	DEFINES	Module	"demo.a.ts"	Interface	"demo.a.ts.X"	{}
+E	DEFINES	Module	"demo.a.ts"	Type	"demo.a.ts.Y"	{}
+E	DEFINES_CONSTANT	Module	"demo.a.ts"	Constant	"demo.a.ts.Y"	{}
+E	HAS_FIELD	Interface	"demo.a.ts.X"	Field	"demo.a.ts.X.a"	{}
+N	Class	"demo.a.py.X"	{"absolute_path":"<root>/a.py","anchor_hash":"ah1:634e64f86fecd77abfca680111a2efe608eabe2237f9723f9ad37cb9be2e8a32","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"X","path":"a.py","start_col":0,"start_line":1}
+N	Class	"demo.a.py.Y"	{"absolute_path":"<root>/a.py","anchor_hash":"ah1:6f28b8725a63629cce75c5e52024827cd4102f6509ca97745863ab7451abbb4e","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Y","path":"a.py","start_col":0,"start_line":5}
+N	Class	"demo.a.ts.X"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:5f07fefb8a803752a6e843284cc5b9dfb3fdb721fe88da1a8226d18bfd4bdf55","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"X","path":"a.ts","start_col":7,"start_line":1}
+N	Constant	"demo.a.ts.Y"	{"absolute_path":"<root>/a.ts","name":"Y","path":"a.ts","start_col":13,"start_line":4,"value":"() => 1"}
+N	Field	"demo.a.ts.X.a"	{"absolute_path":"<root>/a.ts","is_static":false,"modifiers":[],"name":"a","path":"a.ts","start_col":21,"start_line":2,"type_name":"number"}
+N	Function	"demo.a.ts.Y"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:43fd1791db2922ecd472e17138839033fefa3bc2f3b42d06af54bfac8aa07c10","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Y","name_start_col":17,"name_start_line":4,"param_types":[],"path":"a.ts","positional_params":[],"start_col":17,"start_line":4}
+N	Function	"demo.a.ts.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2fa31645325779db5312d13c1261c705a6c3d334f7f51e19b82d38592441755f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":5,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.a.ts.f@6"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2fa31645325779db5312d13c1261c705a6c3d334f7f51e19b82d38592441755f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":6,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":6}
+N	Interface	"demo.a.ts.X"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:51e8d65054cbe97a6b8a3f5c6dcc5f59d8e37091561b8b6542740628a05825a6","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"X","path":"a.ts","start_col":7,"start_line":2}
+N	Module	"demo.a.py"	{"absolute_path":"<root>/a.py","flow_covered":true,"interface_fingerprint":"11afbe3f6a01b03ac848689569227754963f246259ea84b9d32e9479724c5716","name":"a.py","path":"a.py","unresolved_references":[]}
+N	Module	"demo.a.ts"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"8dbe4dc22301b6467cd79bd19f24b1ed9abec3e0e9f71193fcee8503b92962bc","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Type	"demo.a.ts.Y"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:8b491c842cae443ff2e07ab2a399efd339c3124e62e39fe14c63d62a0ba8044e","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Y","path":"a.ts","start_col":7,"start_line":3}

@@ -1,0 +1,32 @@
+# cgr handoff index.txt 3
+definition	demo.Core.Util.Helper	{"label":"Class"}
+definition	demo.Core.Util.Helper.Run	{"label":"Method"}
+definition	demo.Core.Util.Helper2	{"label":"Interface"}
+definition	demo.Core.Util.Helper@1	{"label":"Function"}
+definition	demo.Core.Util.K	{"label":"Class"}
+inherits	demo.Core.Util.K	["Helper"]
+js_export	demo.Core.Util	{"binding":"demo.Core.Util.Helper","kind":"local","name":"Helper"}
+js_export	demo.Core.Util	{"binding":"demo.Core.Util.Helper2","kind":"local","name":"Helper2"}
+module	demo.Core	{"language":"c_sharp","path":"Core.cs"}
+module	demo.Core.Util	{"language":"typescript","path":"Core/Util.ts"}
+simple_name	Helper	["demo.Core.Util.Helper","demo.Core.Util.Helper@1"]
+simple_name	Helper2	["demo.Core.Util.Helper2"]
+simple_name	Helper@1	["demo.Core.Util.Helper@1"]
+simple_name	K	["demo.Core.Util.K"]
+simple_name	Run	["demo.Core.Util.Helper.Run"]
+E	CONTAINS_MODULE	Folder	"<root>/Core"	Module	"demo.Core.Util"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Core"	{}
+E	DEFINES	Module	"demo.Core"	Class	"demo.Core.Util.Helper"	{}
+E	DEFINES	Module	"demo.Core.Util"	Class	"demo.Core.Util.K"	{}
+E	DEFINES	Module	"demo.Core.Util"	Function	"demo.Core.Util.Helper@1"	{}
+E	DEFINES	Module	"demo.Core.Util"	Interface	"demo.Core.Util.Helper2"	{}
+E	DEFINES_METHOD	Class	"demo.Core.Util.Helper"	Method	"demo.Core.Util.Helper.Run"	{}
+E	INHERITS	Class	"demo.Core.Util.K"	ExternalModule	"Helper"	{"base_index":0,"col":16,"end_col":22,"end_line":3,"line":3}
+N	Class	"demo.Core.Util.Helper"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:609364b7a310fff56ab5569540d9424d14f953130849b74a4177eb2cebc9a2d2","decorators":[],"end_line":4,"is_exported":true,"modifiers":["public"],"name":"Helper","namespace":"Util","path":"Core.cs","start_col":4,"start_line":2}
+N	Class	"demo.Core.Util.K"	{"absolute_path":"<root>/Core/Util.ts","anchor_hash":"ah1:09a25c455a87396c8b5b2c664c5c55114920da7b4bc3d25a706b1f0e2f19df99","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"K","path":"Core/Util.ts","start_col":0,"start_line":3}
+N	ExternalModule	"Helper"	{"name":"Helper","path":"Helper"}
+N	Function	"demo.Core.Util.Helper@1"	{"absolute_path":"<root>/Core/Util.ts","anchor_hash":"ah1:8e5963c484957d30ad22c924b0355db6c3dddaeb70dc5fd72fd646be1fa444f0","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Helper","name_start_col":16,"name_start_line":1,"param_types":[],"path":"Core/Util.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Interface	"demo.Core.Util.Helper2"	{"absolute_path":"<root>/Core/Util.ts","anchor_hash":"ah1:51e3a0af76f23b104f9bc92342f43040dae53aa183a38d2ca1ea288de0bb3efb","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Helper2","path":"Core/Util.ts","start_col":7,"start_line":2}
+N	Method	"demo.Core.Util.Helper.Run"	{"absolute_path":"<root>/Core.cs","anchor_hash":"ah1:5c954ffd7542f0760b575b8e264914c9655927d3df930fa352ba41de156c4681","ast_branch_fingerprints":[],"ast_fingerprint":"c0d489c264410e04","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["public"],"name":"Run","name_start_col":20,"name_start_line":3,"param_types":[],"path":"Core.cs","positional_params":[],"return_type":"void","start_col":8,"start_line":3}
+N	Module	"demo.Core"	{"absolute_path":"<root>/Core.cs","flow_covered":true,"name":"Core.cs","path":"Core.cs","unresolved_references":[]}
+N	Module	"demo.Core.Util"	{"absolute_path":"<root>/Core/Util.ts","flow_covered":true,"interface_fingerprint":"b8fdb2890ab3ec45973b3162b5a74e6d89ef7f0ba66d877b20286e8967283d5f","name":"Util.ts","path":"Core/Util.ts","unresolved_references":[],"unresolved_specifiers":[]}

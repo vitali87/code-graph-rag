@@ -1,0 +1,53 @@
+# cgr handoff index.txt 3
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.base.Base	{"label":"Class"}
+definition	demo.base.Shape	{"label":"Class"}
+definition	demo.zapp.E	{"label":"Class"}
+definition	demo.zapp.W	{"label":"Class"}
+definition	demo.zapp.Z	{"label":"Class"}
+inherits	demo.app.A	["demo.zapp.Z"]
+inherits	demo.app.B	["demo.app.A"]
+inherits	demo.zapp.E	["builtin.Error"]
+inherits	demo.zapp.W	["Missing"]
+inherits	demo.zapp.Z	["demo.app.B"]
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.base	{"language":"python","path":"base.py"}
+module	demo.zapp	{"language":"typescript","path":"zapp.ts"}
+simple_name	A	["demo.app.A"]
+simple_name	B	["demo.app.B"]
+simple_name	Base	["demo.base.Base"]
+simple_name	E	["demo.zapp.E"]
+simple_name	Shape	["demo.base.Shape"]
+simple_name	W	["demo.zapp.W"]
+simple_name	Z	["demo.zapp.Z"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.base"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.zapp"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.base"	Class	"demo.base.Base"	{}
+E	DEFINES	Module	"demo.base"	Class	"demo.base.Shape"	{}
+E	DEFINES	Module	"demo.zapp"	Class	"demo.zapp.E"	{}
+E	DEFINES	Module	"demo.zapp"	Class	"demo.zapp.W"	{}
+E	DEFINES	Module	"demo.zapp"	Class	"demo.zapp.Z"	{}
+E	IMPLEMENTS	Class	"demo.app.B"	ExternalModule	"Base"	{"col":33,"end_col":37,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.zapp.Z"	{"base_index":0,"col":16,"end_col":20,"end_line":1,"line":1}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.app.A"	{"base_index":0,"col":16,"end_col":21,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.zapp.W"	{"base_index":0,"col":16,"end_col":21,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.zapp.E"	ExternalModule	"builtin.Error"	{"base_index":0,"col":16,"end_col":21,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.zapp.W"	ExternalModule	"Missing"	{"base_index":0,"col":16,"end_col":23,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.zapp.Z"	Class	"demo.app.B"	{"base_index":0,"col":16,"end_col":20,"end_line":1,"line":1}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:4a67e019524b10129115e0a67548ab6691d8aa429b148cf9f41c8bab832ec48b","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"A","path":"app.ts","start_col":0,"start_line":1}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:d7d010ee494d0adb3ac8f71dd7d0694c493894a34cac448a667be5ebec11943f","decorators":[],"end_line":2,"is_exported":true,"modifiers":["implements"],"name":"B","path":"app.ts","start_col":0,"start_line":2}
+N	Class	"demo.base.Base"	{"absolute_path":"<root>/base.py","anchor_hash":"ah1:b53185fc65576c0154b7b12822f9f2a590e02dd8bc8fc0697f03012b4237a36f","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Base","path":"base.py","start_col":0,"start_line":1}
+N	Class	"demo.base.Shape"	{"absolute_path":"<root>/base.py","anchor_hash":"ah1:ba09c21f4a8511ce870172ef3eb201c619ad2d23ec462f86e563da401af96473","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Shape","path":"base.py","start_col":0,"start_line":4}
+N	Class	"demo.zapp.E"	{"absolute_path":"<root>/zapp.ts","anchor_hash":"ah1:d88991e06786607cadd6c607787b7cbace484468583b8b22a6258c073bc93ffd","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"E","path":"zapp.ts","start_col":0,"start_line":3}
+N	Class	"demo.zapp.W"	{"absolute_path":"<root>/zapp.ts","anchor_hash":"ah1:1d2f251f0e7f0cdf0e0cca5809c1b453cada57a4391748ad8300a5a707056aa9","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"W","path":"zapp.ts","start_col":0,"start_line":2}
+N	Class	"demo.zapp.Z"	{"absolute_path":"<root>/zapp.ts","anchor_hash":"ah1:1fc6e0f25bd027f6e3f067252f378ab627ae4a81d744041ca827e1b8ab69fa6d","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Z","path":"zapp.ts","start_col":0,"start_line":1}
+N	ExternalModule	"Base"	{"name":"Base","path":"Base"}
+N	ExternalModule	"Missing"	{"name":"Missing","path":"Missing"}
+N	ExternalModule	"builtin.Error"	{"name":"Error","path":"builtin.Error"}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"6d12a86f35cbe645429f5f52c24cdb01298d07f3b91affaa9d3da0cbb2db0074","name":"app.ts","path":"app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.base"	{"absolute_path":"<root>/base.py","flow_covered":true,"interface_fingerprint":"734e42eb022f34ccbf96a8093a55334bde009d413eb60b19e926262dc6834b87","name":"base.py","path":"base.py","unresolved_references":[]}
+N	Module	"demo.zapp"	{"absolute_path":"<root>/zapp.ts","flow_covered":true,"interface_fingerprint":"925419ee420a6fdf689f8343f87de052803af74f6f360109f4a3417d1ebfcddf","name":"zapp.ts","path":"zapp.ts","unresolved_references":["Error","Missing"],"unresolved_specifiers":[]}

@@ -24,6 +24,7 @@ import os
 import random
 import re
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from pathlib import Path
 from typing import Concatenate, NamedTuple
 
@@ -42,6 +43,7 @@ from codebase_rag.parsers.ts_frontend import frontend as ts
 from codebase_rag.parsers.ts_frontend.bindings import _token
 from codebase_rag.tests.js_ts_calls_harness import (
     PROJECT,
+    Compiled,
     Indexed,
     Recorder,
     damaged,
@@ -1041,95 +1043,102 @@ _PAGE = _declared(_told("class Page", "class"))
 _NOWHERE = _declared(_Point("store.ts", 40, 2))
 
 
+# What a compiler says of `_STORE`, true or not, and the edges the calls of
+# `f` write of it: `~` a guess, `+` one of several.
+SAID: dict[str, tuple[SemanticFacts, Mapping[str, str]]] = {
+    "the_function_a_call_reaches": (
+        SemanticFacts(
+            resolved_call_sites={
+                _call("gone()"): _PUT,
+                _call("set(2)"): _KEEP,
+                _call("open();\n  store"): _NOWHERE,
+                _call("set(3)"): _PUT,
+            }
+        ),
+        {
+            "store.set(1)": "store.Store.set",
+            "other.set(2)": "store.keep@6",
+            "other.gone()": "store.put",
+            "open()": "a.open",
+            "own.set(3)": "store.put",
+        },
+    ),
+    "an_interface_s_member_and_that_of_the_class_built": (
+        SemanticFacts(
+            resolved_call_sites={
+                _call("set(3)"): _STORE_SET,
+                _call("set(1)"): _STORE_SET,
+            }
+        ),
+        {
+            "store.set(1)": "store.Store.set",
+            "own.set(3)": "store.Memory.set, store.Store.set",
+        },
+    ),
+    "a_call_out_of_the_project_or_of_two_exports": (
+        SemanticFacts(
+            external_sites={_call("open();\n  store")},
+            ambiguous_sites={_call("set(1)")},
+        ),
+        {
+            "store.set(1)": "-",
+            "open()": "-",
+            "gone.solo()": "store.Page.solo ~",
+        },
+    ),
+    "the_functions_a_declared_member_holds": (
+        SemanticFacts(
+            member_sites={
+                _call("set(1)"): (_PUT, _MEMORY_SET, _PUT),
+                _call("gone()"): (_KEEP, _MEMORY_SET, _NOWHERE),
+                _call("solo()"): (_PUT,),
+                _call("get();"): (_NOWHERE,),
+            }
+        ),
+        {
+            "store.set(1)": "store.put +, store.Store.set",
+            "other.gone()": "store.keep@6 +, store.Memory.set +",
+            "gone.solo()": "store.put +",
+        },
+    ),
+    "the_class_an_expression_is_of": (
+        SemanticFacts(
+            expression_types={
+                tuple(_at(_STORE, "a.ts", "other.find()", "other")): _PAGE
+            }
+        ),
+        {"page.open()": "store.Page.open", "open()": "a.open"},
+    ),
+}
+
+
+def say(name: str) -> Compiled:
+    """`_STORE` with what the compiler says of it in `SAID`."""
+    facts, _edges = SAID[name]
+
+    def fresh() -> SemanticFacts:
+        # Each run takes its facts into its own state.
+        own = deepcopy(facts)
+        own.checked_files = frozenset(_STORE)
+        return own
+
+    return Compiled(_STORE, fresh)
+
+
 class TestWhatTheCompilerSays:
     """No compiler runs in the first tests: the frontend is stood in for by
     facts written out, or invented from a seed. Whatever a compiler says,
     true or not, both engines must write the same edges of it."""
 
-    @pytest.mark.parametrize(
-        ("facts", "edges"),
-        [
-            pytest.param(
-                SemanticFacts(
-                    resolved_call_sites={
-                        _call("gone()"): _PUT,
-                        _call("set(2)"): _KEEP,
-                        _call("open();\n  store"): _NOWHERE,
-                        _call("set(3)"): _PUT,
-                    }
-                ),
-                {
-                    "store.set(1)": "store.Store.set",
-                    "other.set(2)": "store.keep@6",
-                    "other.gone()": "store.put",
-                    "open()": "a.open",
-                    "own.set(3)": "store.put",
-                },
-                id="the_function_a_call_reaches",
-            ),
-            pytest.param(
-                SemanticFacts(
-                    resolved_call_sites={
-                        _call("set(3)"): _STORE_SET,
-                        _call("set(1)"): _STORE_SET,
-                    }
-                ),
-                {
-                    "store.set(1)": "store.Store.set",
-                    "own.set(3)": "store.Memory.set, store.Store.set",
-                },
-                id="an_interface_s_member_and_that_of_the_class_built",
-            ),
-            pytest.param(
-                SemanticFacts(
-                    external_sites={_call("open();\n  store")},
-                    ambiguous_sites={_call("set(1)")},
-                ),
-                {
-                    "store.set(1)": "-",
-                    "open()": "-",
-                    "gone.solo()": "store.Page.solo ~",
-                },
-                id="a_call_out_of_the_project_or_of_two_exports",
-            ),
-            pytest.param(
-                SemanticFacts(
-                    member_sites={
-                        _call("set(1)"): (_PUT, _MEMORY_SET, _PUT),
-                        _call("gone()"): (_KEEP, _MEMORY_SET, _NOWHERE),
-                        _call("solo()"): (_PUT,),
-                        _call("get();"): (_NOWHERE,),
-                    }
-                ),
-                {
-                    "store.set(1)": "store.put +, store.Store.set",
-                    "other.gone()": "store.keep@6 +, store.Memory.set +",
-                    "gone.solo()": "store.put +",
-                },
-                id="the_functions_a_declared_member_holds",
-            ),
-            pytest.param(
-                SemanticFacts(
-                    expression_types={
-                        tuple(_at(_STORE, "a.ts", "other.find()", "other")): _PAGE
-                    }
-                ),
-                {"page.open()": "store.Page.open", "open()": "a.open"},
-                id="the_class_an_expression_is_of",
-            ),
-        ],
-    )
+    @pytest.mark.parametrize("said", sorted(SAID))
     def test_is_taken_before_the_engines_own_answer(
-        self,
-        facts: SemanticFacts,
-        edges: Mapping[str, str],
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        self, said: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        facts.checked_files = frozenset(_STORE)
-        _answering(monkeypatch, facts)
+        _facts, edges = SAID[said]
+        files, facts = say(said)
+        _answering(monkeypatch, facts())
 
-        read = Read(written_repo(tmp_path / "repo", _STORE), tmp_path)
+        read = Read(written_repo(tmp_path / "repo", files), tmp_path)
 
         written = {
             call: writes
@@ -1241,9 +1250,10 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> Read:
     return Read(written_repo(root / "repo", _generated(_SEEDS[0], 40)), root)
 
 
-class TestTheEngineIsAsked:
-    def test_what_an_edge_says_of_its_call(self, tmp_path: Path) -> None:
-        source = (
+_LINKS = cs.MAX_RECEIVER_CHAIN_HOPS + 9
+CALLS_WRITTEN = {
+    "arguments_of_each_kind": {
+        "a.js": (
             "class Kit { constructor(a, b) {} go() {} }\n"
             "function f(at) {\n"
             "  const kit = new Kit(at,\n"
@@ -1251,7 +1261,22 @@ class TestTheEngineIsAsked:
             "  kit.go(...at); at.go`a${at}`;\n"
             "}\n"
         )
-        read = Read(written_repo(tmp_path / "repo", {"a.js": source}), tmp_path)
+    },
+    "a_chain_past_the_bound": {
+        "a.js": (
+            "class Kit { go() { return this; } }\n"
+            f"function f(kit) {{ new Kit(){'.go()' * _LINKS}; }}\n"
+        )
+    },
+}
+
+
+class TestTheEngineIsAsked:
+    def test_what_an_edge_says_of_its_call(self, tmp_path: Path) -> None:
+        read = Read(
+            written_repo(tmp_path / "repo", CALLS_WRITTEN["arguments_of_each_kind"]),
+            tmp_path,
+        )
 
         assert _assert_same(read) == Size(3, 4)
         (calls,) = read.engine()[f"{PROJECT}.a"]
@@ -1297,14 +1322,12 @@ class TestTheEngineIsAsked:
     def test_a_chain_longer_than_any_written_writes_nothing(
         self, tmp_path: Path
     ) -> None:
-        links = cs.MAX_RECEIVER_CHAIN_HOPS + 9
-        source = (
-            "class Kit { go() { return this; } }\n"
-            f"function f(kit) {{ new Kit(){'.go()' * links}; }}\n"
+        read = Read(
+            written_repo(tmp_path / "repo", CALLS_WRITTEN["a_chain_past_the_bound"]),
+            tmp_path,
         )
-        read = Read(written_repo(tmp_path / "repo", {"a.js": source}), tmp_path)
 
-        assert _assert_same(read) == Size(1 + links, 1 + cs.MAX_RECEIVER_CHAIN_HOPS)
+        assert _assert_same(read) == Size(1 + _LINKS, 1 + cs.MAX_RECEIVER_CHAIN_HOPS)
 
     def test_on_one_thread_two_and_every_core(self, generated: Read) -> None:
         def on(threads: int) -> dict[str, list[list[JsTsCallEdges | None] | None]]:

@@ -1,0 +1,71 @@
+# cgr handoff index.txt 3
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.app.C	{"label":"Class"}
+definition	demo.util.x	{"label":"Class"}
+definition	demo.util.x.Base	{"label":"Method"}
+definition	demo.util.x.Greeter	{"label":"Class"}
+definition	demo.util.x.Greeter@1	{"label":"Class"}
+definition	demo.util.x.Greeter@2	{"label":"Class"}
+definition	demo.util.x.Loud	{"label":"Class"}
+definition	demo.util.x.Only	{"label":"Class"}
+definition	demo.util.x.Quiet	{"label":"Class"}
+imports	demo.app	{"Greeter":"unresolved","Only":"unresolved","x":"unresolved"}
+inherits	demo.app.A	["demo.util.x.Greeter@1"]
+inherits	demo.app.B	["Only"]
+inherits	demo.app.C	["x.Greeter"]
+inherits	demo.util.x.Loud	["demo.util.x.Greeter@1"]
+inherits	demo.util.x.Quiet	["Only"]
+js_export	demo.util.x	{"binding":"demo.util.x.Greeter","kind":"local","name":"Greeter"}
+js_export	demo.util.x	{"binding":"demo.util.x.Loud","kind":"local","name":"Loud"}
+js_export	demo.util.x	{"binding":"demo.util.x.Quiet","kind":"local","name":"Quiet"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.util	{"language":"python","path":"util.py"}
+module	demo.util.x	{"language":"typescript","path":"util/x.ts"}
+simple_name	A	["demo.app.A"]
+simple_name	B	["demo.app.B"]
+simple_name	Base	["demo.util.x.Base"]
+simple_name	C	["demo.app.C"]
+simple_name	Greeter	["demo.util.x.Greeter","demo.util.x.Greeter@1","demo.util.x.Greeter@2"]
+simple_name	Greeter@1	["demo.util.x.Greeter@1"]
+simple_name	Greeter@2	["demo.util.x.Greeter@2"]
+simple_name	Loud	["demo.util.x.Loud"]
+simple_name	Only	["demo.util.x.Only"]
+simple_name	Quiet	["demo.util.x.Quiet"]
+simple_name	x	["demo.util.x"]
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.C"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x.Greeter"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x.Only"	{}
+E	DEFINES	Module	"demo.util.x"	Class	"demo.util.x.Greeter@1"	{}
+E	DEFINES	Module	"demo.util.x"	Class	"demo.util.x.Greeter@2"	{}
+E	DEFINES	Module	"demo.util.x"	Class	"demo.util.x.Loud"	{}
+E	DEFINES	Module	"demo.util.x"	Class	"demo.util.x.Quiet"	{}
+E	DEFINES_METHOD	Class	"demo.util.x"	Method	"demo.util.x.Base"	{}
+E	IMPLEMENTS	Class	"demo.app.C"	Class	"demo.app.B"	{"col":37,"end_col":43,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.util.x.Greeter@1"	{"base_index":0,"col":16,"end_col":23,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.app.B"	ExternalModule	"Only"	{"base_index":0,"col":16,"end_col":20,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.app.C"	ExternalModule	"x.Greeter"	{"base_index":0,"col":16,"end_col":25,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.util.x.Loud"	Class	"demo.util.x.Greeter@1"	{"base_index":0,"col":26,"end_col":33,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.util.x.Quiet"	ExternalModule	"Only"	{"base_index":0,"col":27,"end_col":31,"end_line":4,"line":4}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:5cd86a31d2eea7d3a7629762e178ee98d68028b2eff33a6055da304e308b01ef","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"A","path":"app.ts","start_col":0,"start_line":3}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:d75c66bd194b3af519c6156affee1484c19ba50b453512802818dc9fc0dbc1cf","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"B","path":"app.ts","start_col":0,"start_line":4}
+N	Class	"demo.app.C"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:ee2275761672824ba49ef2dbb82a47ba3c8150b2fccfc3335c95cf7a9279a64d","decorators":[],"end_line":5,"is_exported":false,"modifiers":["implements"],"name":"C","path":"app.ts","start_col":0,"start_line":5}
+N	Class	"demo.util.x"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:b75b19752b354c9941c6abdd3227b959c975cbd5c6c5780a8b2f5d7a5d52c48d","decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"x","path":"util.py","start_col":0,"start_line":1}
+N	Class	"demo.util.x.Greeter"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:4f1b5cb78552a9cdc1697e45b3dcc170e929f16f91d7b333f675d0fb7bf79360","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Greeter","path":"util.py","start_col":4,"start_line":2}
+N	Class	"demo.util.x.Greeter@1"	{"absolute_path":"<root>/util/x.ts","anchor_hash":"ah1:3176d1e3a8a6a9c4cc1abe70053a3767b056855e107afb1f81903b15b50811b8","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Greeter","path":"util/x.ts","start_col":7,"start_line":1}
+N	Class	"demo.util.x.Greeter@2"	{"absolute_path":"<root>/util/x.ts","anchor_hash":"ah1:3176d1e3a8a6a9c4cc1abe70053a3767b056855e107afb1f81903b15b50811b8","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Greeter","path":"util/x.ts","start_col":7,"start_line":2}
+N	Class	"demo.util.x.Loud"	{"absolute_path":"<root>/util/x.ts","anchor_hash":"ah1:735dc4b65557db70b58de0ced350557d9006a478482844896448d2f3943d1e70","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Loud","path":"util/x.ts","start_col":7,"start_line":3}
+N	Class	"demo.util.x.Only"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:f9f1ebccb518f240c72a248abb9979d13c051fa6dac5ef8e2c56ae3d2081c284","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Only","path":"util.py","start_col":4,"start_line":4}
+N	Class	"demo.util.x.Quiet"	{"absolute_path":"<root>/util/x.ts","anchor_hash":"ah1:cba4ed3578c62df9e8c616b98f9b765d959081feef01d91be3f339a80c710caf","decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"Quiet","path":"util/x.ts","start_col":7,"start_line":4}
+N	ExternalModule	"Only"	{"name":"Only","path":"Only"}
+N	ExternalModule	"x.Greeter"	{"name":"Greeter","path":"x.Greeter"}
+N	Method	"demo.util.x.Base"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:0f71db6e9509833157b846d8b225e61d0aec5c2164eff6f5829f15f7ac9cd75f","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"Base","name_start_col":8,"name_start_line":6,"param_types":[""],"path":"util.py","positional_params":["self"],"start_col":4,"start_line":6}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"ba2e2d6f17f7a3b3d5bce56b6e920e191d79d9d35670dee80bcb81495263e79b","name":"app.ts","path":"app.ts","unresolved_references":["Greeter","demo.util","demo.util.Greeter","demo.util.Only"],"unresolved_specifiers":[]}
+N	Module	"demo.util"	{"absolute_path":"<root>/util.py","flow_covered":true,"interface_fingerprint":"bf4fbaf9391b794ed991859b69e8ad32dd070a2cf898010023614d1f8b484c2a","name":"util.py","path":"util.py","unresolved_references":[]}
+N	Module	"demo.util.x"	{"absolute_path":"<root>/util/x.ts","flow_covered":true,"interface_fingerprint":"3c108233d7683fdf55f79cda2bab4b2b675ad9a92fed16ae11272c38292b44a4","name":"x.ts","path":"util/x.ts","unresolved_references":["Only"],"unresolved_specifiers":[]}

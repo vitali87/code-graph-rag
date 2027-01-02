@@ -1,0 +1,69 @@
+# cgr handoff index.txt 3
+definition	demo.barrel.make	{"label":"Function"}
+definition	demo.router.Router	{"label":"Interface"}
+definition	demo.router.Router.route	{"label":"Method"}
+definition	demo.router.Svc	{"label":"Class"}
+definition	demo.router.Svc.go	{"label":"Method"}
+definition	demo.user.Sub	{"label":"Class"}
+definition	demo.user.Sub.go	{"label":"Method"}
+definition	demo.user.X	{"label":"Class"}
+definition	demo.user.X.route	{"label":"Method"}
+imports	demo.barrel	{"Router":"demo.router.Router","Svc":"demo.router.Svc"}
+imports	demo.user	{"r":"demo.barrel"}
+inherits	demo.user.Sub	["r.Svc"]
+js_export	demo.barrel	{"binding":"demo.barrel.make","kind":"local","name":"make"}
+js_export	demo.router	{"binding":"demo.router.Router","kind":"local","name":"Router"}
+js_export	demo.router	{"binding":"demo.router.Svc","kind":"local","name":"Svc"}
+js_export	demo.user	{"binding":"demo.user.Sub","kind":"local","name":"Sub"}
+js_export	demo.user	{"binding":"demo.user.X","kind":"local","name":"X"}
+module	demo.barrel	{"language":"typescript","path":"barrel.ts"}
+module	demo.router	{"language":"typescript","path":"router.ts"}
+module	demo.user	{"language":"typescript","path":"user.ts"}
+simple_name	Router	["demo.router.Router"]
+simple_name	Sub	["demo.user.Sub"]
+simple_name	Svc	["demo.router.Svc"]
+simple_name	X	["demo.user.X"]
+simple_name	go	["demo.router.Svc.go","demo.user.Sub.go"]
+simple_name	make	["demo.barrel.make"]
+simple_name	route	["demo.router.Router.route","demo.user.X.route"]
+E	ACCEPTS	Function	"demo.barrel.make"	Interface	"demo.router.Router"	{"col":24,"end_col":30,"end_line":2,"line":2}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.barrel"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.router"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.user"	{}
+E	DEFINES	Module	"demo.barrel"	Function	"demo.barrel.make"	{}
+E	DEFINES	Module	"demo.router"	Class	"demo.router.Svc"	{}
+E	DEFINES	Module	"demo.router"	Interface	"demo.router.Router"	{}
+E	DEFINES	Module	"demo.user"	Class	"demo.user.Sub"	{}
+E	DEFINES	Module	"demo.user"	Class	"demo.user.X"	{}
+E	DEFINES_METHOD	Class	"demo.router.Svc"	Method	"demo.router.Svc.go"	{}
+E	DEFINES_METHOD	Class	"demo.user.Sub"	Method	"demo.user.Sub.go"	{}
+E	DEFINES_METHOD	Class	"demo.user.X"	Method	"demo.user.X.route"	{}
+E	DEFINES_METHOD	Interface	"demo.router.Router"	Method	"demo.router.Router.route"	{}
+E	HAS_PARAMETER	Function	"demo.barrel.make"	Parameter	"demo.barrel.make.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.router.Router.route"	Parameter	"demo.router.Router.route.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.user.X.route"	Parameter	"demo.user.X.route.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.user.X"	ExternalModule	"r.Router"	{"col":26,"end_col":34,"end_line":2,"line":2}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.router"	{"alias":"Router","col":0,"end_col":38,"end_line":1,"imported_name":"Router","line":1}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.router"	{"alias":"Svc","col":0,"end_col":38,"end_line":1,"imported_name":"Svc","line":1}
+E	IMPORTS	Module	"demo.user"	Module	"demo.barrel"	{"alias":"r","col":0,"end_col":29,"end_line":1,"imported_name":"*","line":1}
+E	INHERITS	Class	"demo.user.Sub"	ExternalModule	"r.Svc"	{"base_index":0,"col":25,"end_col":30,"end_line":3,"line":3}
+E	INSTANTIATES	Function	"demo.barrel.make"	Class	"demo.router.Svc"	{"arg_count":0,"col":46,"end_col":55,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.barrel.make.0"	Interface	"demo.router.Router"	{}
+E	RETURNS	Function	"demo.barrel.make"	Class	"demo.router.Svc"	{"col":33,"end_col":36,"end_line":2,"line":2}
+N	Class	"demo.router.Svc"	{"absolute_path":"<root>/router.ts","anchor_hash":"ah1:adb4092aae7282a83e7034e7d615c23ac2f94ae9b6ab579a906474132df709a8","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Svc","path":"router.ts","start_col":7,"start_line":2}
+N	Class	"demo.user.Sub"	{"absolute_path":"<root>/user.ts","anchor_hash":"ah1:9826001adceaaf3d0070198155fd5d84de4cf87c20d6adacb2151bb84d88e0dc","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Sub","path":"user.ts","start_col":7,"start_line":3}
+N	Class	"demo.user.X"	{"absolute_path":"<root>/user.ts","anchor_hash":"ah1:c51fc5ccc287d42d2c3edd09926ef1bfb776495bf4ffc8e3e1b3ea97f8496667","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export","implements"],"name":"X","path":"user.ts","start_col":7,"start_line":2}
+N	ExternalModule	"r.Router"	{"name":"Router","path":"r.Router"}
+N	ExternalModule	"r.Svc"	{"name":"Svc","path":"r.Svc"}
+N	Function	"demo.barrel.make"	{"absolute_path":"<root>/barrel.ts","anchor_hash":"ah1:05e45d7c7ee71d388e2a1016b2564fa935453e80c5e3a545165ac2bbfcd409c7","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"make","name_start_col":16,"name_start_line":2,"param_types":["Router"],"path":"barrel.ts","positional_params":["r"],"return_type":"Svc","start_col":7,"start_line":2}
+N	Interface	"demo.router.Router"	{"absolute_path":"<root>/router.ts","anchor_hash":"ah1:42d42c2406b9012cbffe2aeeb2ff5af354bc09debcdb6384e3aa5a2e41de7a73","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Router","path":"router.ts","start_col":7,"start_line":1}
+N	Method	"demo.router.Router.route"	{"absolute_path":"<root>/router.ts","anchor_hash":"ah1:1638d2974410b9eef5fb93b0c8c8be9e62e5983af581c2c627c7aed8cd71bf19","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"route","name_start_col":26,"name_start_line":1,"param_types":["string"],"path":"router.ts","return_type":"void","start_col":26,"start_line":1}
+N	Method	"demo.router.Svc.go"	{"absolute_path":"<root>/router.ts","anchor_hash":"ah1:57efddcb8883225509df3ec73d0d4f8b0c0d2a8cf4667005328be003fc15c840","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"go","name_start_col":19,"name_start_line":2,"param_types":[],"path":"router.ts","positional_params":[],"return_type":"number","start_col":19,"start_line":2}
+N	Method	"demo.user.Sub.go"	{"absolute_path":"<root>/user.ts","anchor_hash":"ah1:522f9dd59288b57fadd4f25b6b7395b69caf6d073961cc45d83c721ff50b8119","ast_branch_fingerprints":["fbe4109e785ef429"],"ast_fingerprint":"8caff151abef7d6a","ast_fingerprint_nodes":8,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"go","name_start_col":33,"name_start_line":3,"param_types":[],"path":"user.ts","positional_params":[],"return_type":"number","start_col":33,"start_line":3}
+N	Method	"demo.user.X.route"	{"absolute_path":"<root>/user.ts","anchor_hash":"ah1:ad89d91bd87866658b10a019b04a7bf3558eaef4ff28b40bd9553bb9f5163591","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"route","name_start_col":37,"name_start_line":2,"param_types":["string"],"path":"user.ts","positional_params":["path"],"return_type":"void","start_col":37,"start_line":2}
+N	Module	"demo.barrel"	{"absolute_path":"<root>/barrel.ts","flow_covered":true,"interface_fingerprint":"f927e353c5d0a92eebb21095cf6eb2b2fd2b71f91db361db4f4bd1a052877fe0","name":"barrel.ts","path":"barrel.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.router"	{"absolute_path":"<root>/router.ts","flow_covered":true,"interface_fingerprint":"3aef4c4115c2c44b9d17a690f1b6e2b474e9b74029dde6d1d020695c1d8e6513","name":"router.ts","path":"router.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.user"	{"absolute_path":"<root>/user.ts","flow_covered":true,"interface_fingerprint":"5e1cd7cd1d2677fe9fd869f1fd0a9dcc85aa41994f009eebd1a9f87dda957161","name":"user.ts","path":"user.ts","unresolved_references":["Router","Svc"],"unresolved_specifiers":[]}
+N	Parameter	"demo.barrel.make.0"	{"absolute_path":"<root>/barrel.ts","has_default":false,"index":0,"is_variadic":false,"name":"r","path":"barrel.ts","start_col":21,"start_line":2,"type_name":"Router"}
+N	Parameter	"demo.router.Router.route.0"	{"absolute_path":"<root>/router.ts","has_default":false,"index":0,"is_variadic":false,"name":"path","path":"router.ts","start_col":32,"start_line":1,"type_name":"string"}
+N	Parameter	"demo.user.X.route.0"	{"absolute_path":"<root>/user.ts","has_default":false,"index":0,"is_variadic":false,"name":"path","path":"user.ts","start_col":43,"start_line":2,"type_name":"string"}

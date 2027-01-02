@@ -1,0 +1,32 @@
+# cgr handoff index.txt 3
+definition	demo.foo.bar	{"label":"Class"}
+definition	demo.foo.bar.baz	{"label":"Method"}
+definition	demo.foo.bar.baz@1	{"label":"Class"}
+definition	demo.foo.bar.baz@1.m	{"label":"Method"}
+definition	demo.foo.bar.f	{"label":"Function"}
+js_export	demo.foo	{"binding":"demo.foo.bar","kind":"local","name":"bar"}
+js_export	demo.foo.bar	{"binding":"demo.foo.bar.baz","kind":"local","name":"baz"}
+js_export	demo.foo.bar	{"binding":"demo.foo.bar.f","kind":"local","name":"f"}
+module	demo.foo	{"language":"typescript","path":"foo.ts"}
+module	demo.foo.bar	{"language":"typescript","path":"foo/bar.ts"}
+simple_name	bar	["demo.foo.bar"]
+simple_name	baz	["demo.foo.bar.baz","demo.foo.bar.baz@1"]
+simple_name	baz@1	["demo.foo.bar.baz@1"]
+simple_name	f	["demo.foo.bar.f"]
+simple_name	m	["demo.foo.bar.baz@1.m"]
+E	CALLS	Function	"demo.foo.bar.f"	Method	"demo.foo.bar.baz"	{"arg_count":0,"col":10,"end_col":19,"end_line":3,"kwarg_names":[],"line":3,"resolution":"overload"}
+E	CONTAINS_MODULE	Folder	"<root>/foo"	Module	"demo.foo.bar"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.foo"	{}
+E	DEFINES	Module	"demo.foo"	Class	"demo.foo.bar"	{}
+E	DEFINES	Module	"demo.foo.bar"	Class	"demo.foo.bar.baz@1"	{}
+E	DEFINES	Module	"demo.foo.bar"	Function	"demo.foo.bar.f"	{}
+E	DEFINES_METHOD	Class	"demo.foo.bar"	Method	"demo.foo.bar.baz"	{}
+E	DEFINES_METHOD	Class	"demo.foo.bar.baz@1"	Method	"demo.foo.bar.baz@1.m"	{}
+E	INSTANTIATES	Method	"demo.foo.bar.baz"	Class	"demo.foo.bar"	{"arg_count":0,"col":34,"end_col":43,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+N	Class	"demo.foo.bar"	{"absolute_path":"<root>/foo.ts","anchor_hash":"ah1:4d529c7cb5e6419e8a72e0c01c460b5ccbc4e7da57d814286a9642e3373d08e0","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"bar","path":"foo.ts","start_col":7,"start_line":1}
+N	Class	"demo.foo.bar.baz@1"	{"absolute_path":"<root>/foo/bar.ts","anchor_hash":"ah1:917588654530165cbb8144530757532daaf5df72f03910c75e9f39b05d8ed8ad","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"baz","path":"foo/bar.ts","start_col":7,"start_line":1}
+N	Function	"demo.foo.bar.f"	{"absolute_path":"<root>/foo/bar.ts","anchor_hash":"ah1:821710d2cfd1f66dc3665229439560f54875805b9649d5de2cef913d690b05ef","ast_branch_fingerprints":["7b4b15104002b393","e339a4a180372bee"],"ast_fingerprint":"6c58603d06d296be","ast_fingerprint_nodes":16,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"f","name_start_col":16,"name_start_line":2,"param_types":[],"path":"foo/bar.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Method	"demo.foo.bar.baz"	{"absolute_path":"<root>/foo.ts","anchor_hash":"ah1:367da6a2f3d1a5c5ae7ef51d7f8b78ea5fc7e6658b3115e9de7f72a764272e2f","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"baz","name_start_col":19,"name_start_line":1,"param_types":[],"path":"foo.ts","positional_params":[],"start_col":19,"start_line":1}
+N	Method	"demo.foo.bar.baz@1.m"	{"absolute_path":"<root>/foo/bar.ts","anchor_hash":"ah1:0015320d6bb6b96052f94e381e024b909d556d1004327bb09a144c5511cfd39e","ast_branch_fingerprints":[],"ast_fingerprint":"0a5a8b1cd10c7060","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"m","name_start_col":19,"name_start_line":1,"param_types":[],"path":"foo/bar.ts","positional_params":[],"start_col":19,"start_line":1}
+N	Module	"demo.foo"	{"absolute_path":"<root>/foo.ts","flow_covered":true,"interface_fingerprint":"86f292f5495022989a3d8603fee681b6e1e4be2a0ef0dad433d3b7fc9ffa87d3","name":"foo.ts","path":"foo.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.foo.bar"	{"absolute_path":"<root>/foo/bar.ts","flow_covered":true,"interface_fingerprint":"31770b25d2e0bc63cc03c41d4d59ea58f387b6e175308fdc7dc12a9b8a39d1c2","name":"bar.ts","path":"foo/bar.ts","unresolved_references":[],"unresolved_specifiers":[]}

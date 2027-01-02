@@ -1,0 +1,25 @@
+# cgr handoff index.txt 3
+definition	demo.packages.mylib.src.tests.object.test.testObject	{"label":"Function"}
+definition	demo.packages.mylib.src.v4.index.object	{"label":"Function"}
+imports	demo.packages.mylib.src.tests.object.test	{"z":"demo.packages.mylib.src.v4.index"}
+js_export	demo.packages.mylib.src.tests.object.test	{"binding":"demo.packages.mylib.src.tests.object.test.testObject","kind":"local","name":"testObject"}
+js_export	demo.packages.mylib.src.v4.index	{"binding":"demo.packages.mylib.src.v4.index.object","kind":"local","name":"object"}
+js_package	mylib	{"path":"packages/mylib"}
+js_package	root	{"path":"."}
+js_tsconfig	packages/mylib/tsconfig.json	{"base_url":null,"custom_conditions":["@mylib/source"],"order":0,"paths":[]}
+module	demo.packages.mylib.src.tests.object.test	{"language":"typescript","path":"packages/mylib/src/tests/object.test.ts"}
+module	demo.packages.mylib.src.v4.index	{"language":"typescript","path":"packages/mylib/src/v4/index.ts"}
+simple_name	object	["demo.packages.mylib.src.v4.index.object"]
+simple_name	testObject	["demo.packages.mylib.src.tests.object.test.testObject"]
+E	CALLS	Function	"demo.packages.mylib.src.tests.object.test.testObject"	Function	"demo.packages.mylib.src.v4.index.object"	{"arg_count":1,"col":10,"end_col":20,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/packages/mylib/src/tests"	Module	"demo.packages.mylib.src.tests.object.test"	{}
+E	CONTAINS_MODULE	Folder	"<root>/packages/mylib/src/v4"	Module	"demo.packages.mylib.src.v4.index"	{}
+E	DEFINES	Module	"demo.packages.mylib.src.tests.object.test"	Function	"demo.packages.mylib.src.tests.object.test.testObject"	{}
+E	DEFINES	Module	"demo.packages.mylib.src.v4.index"	Function	"demo.packages.mylib.src.v4.index.object"	{}
+E	HAS_PARAMETER	Function	"demo.packages.mylib.src.v4.index.object"	Parameter	"demo.packages.mylib.src.v4.index.object.0"	{"index":0}
+E	IMPORTS	Module	"demo.packages.mylib.src.tests.object.test"	Module	"demo.packages.mylib.src.v4.index"	{"alias":"z","col":0,"end_col":30,"end_line":1,"imported_name":"*","line":1}
+N	Function	"demo.packages.mylib.src.tests.object.test.testObject"	{"absolute_path":"<root>/packages/mylib/src/tests/object.test.ts","anchor_hash":"ah1:68ba407166aeaa7ed65a32b3e2a4c8062b1cfe91ee92ae30a7efbcfd701dfe10","ast_branch_fingerprints":["3de1f59bae4b3c68"],"ast_fingerprint":"417972c3dfaa6d34","ast_fingerprint_nodes":9,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"testObject","name_start_col":16,"name_start_line":3,"param_types":[],"path":"packages/mylib/src/tests/object.test.ts","positional_params":[],"start_col":7,"start_line":3}
+N	Function	"demo.packages.mylib.src.v4.index.object"	{"absolute_path":"<root>/packages/mylib/src/v4/index.ts","anchor_hash":"ah1:11bd142e56c33551e818bbdae46885e8b36d88c9b5a25c2ce1935ecab10e3431","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"object","name_start_col":16,"name_start_line":1,"param_types":["object"],"path":"packages/mylib/src/v4/index.ts","positional_params":["shape"],"start_col":7,"start_line":1}
+N	Module	"demo.packages.mylib.src.tests.object.test"	{"absolute_path":"<root>/packages/mylib/src/tests/object.test.ts","flow_covered":true,"interface_fingerprint":"f3fc78321c6d96ed21729feb50f17e29a9c2f694d72f543015bb1ec52bdb8ca1","name":"object.test.ts","path":"packages/mylib/src/tests/object.test.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.packages.mylib.src.v4.index"	{"absolute_path":"<root>/packages/mylib/src/v4/index.ts","flow_covered":true,"interface_fingerprint":"6d072b917be9aedd3a94c154ae1db367cdb813bbed4c938ebca827d269edd7cc","name":"index.ts","path":"packages/mylib/src/v4/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.packages.mylib.src.v4.index.object.0"	{"absolute_path":"<root>/packages/mylib/src/v4/index.ts","has_default":false,"index":0,"is_variadic":false,"name":"shape","path":"packages/mylib/src/v4/index.ts","start_col":23,"start_line":1,"type_name":"object"}

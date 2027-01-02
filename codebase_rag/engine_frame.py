@@ -41,6 +41,7 @@ import hashlib
 import json
 import sys
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextvars import ContextVar
 from functools import cache, wraps
 from pathlib import Path, PurePath, PurePosixPath
@@ -928,6 +929,7 @@ class Engine(Protocol):
         fields: bool = False,
         variants: bool = False,
         constant_limit: int | None = None,
+        no_local_methods: bool = False,
     ) -> tuple[JsTsReadHandle, list[RawJsTsSlots]]: ...
 
     # The fold (js_ts_engine.py): every file of a run `(walk index, path,
@@ -938,7 +940,8 @@ class Engine(Protocol):
     # those files' definition rows, their Modules contained by the
     # structure map `elements`, their members those of the capture groups
     # `parameters`, `fields` and `variants` name, with `constant_limit` each
-    # module's constants, and what their pass 2 queues for after stage 6;
+    # module's constants, and what their pass 2 queues for after stage 6; with
+    # `no_local_methods`, less the methods of the classes in functions' bodies;
     # with `index`, the simple names, the parents and the index text come back
     # too, which no run reads; with `calls`, the handle
     # the run's calls are asked with comes last; with `read`, the files
@@ -966,6 +969,7 @@ class Engine(Protocol):
         calls: bool = False,
         compiler: JsTsCompilerLinks | None = None,
         constant_limit: int | None = None,
+        no_local_methods: bool = False,
         read: JsTsReadHandle | None = None,
     ) -> RawJsTsIndex | RawJsTsLinkedIndex: ...
 
@@ -1057,6 +1061,31 @@ class Engine(Protocol):
     def js_ts_config_inputs(
         self, root: Path, budget: int, configs: Sequence[Path]
     ) -> list[Path]: ...
+
+    # The first-party packages, `(name, folder from the root)`, in the order
+    # an import tries them.
+    def js_ts_packages(self, root: Path) -> list[tuple[str, str]]: ...
+
+    # Whether each file, `(path from the root, bare specifiers)`, names one of
+    # `modules`, paths from the root without extension, by the rules on disk
+    # now.
+    def js_ts_awaiting(
+        self,
+        root: Path,
+        awaiting: Sequence[tuple[str, Sequence[str]]],
+        modules: AbstractSet[str],
+    ) -> list[bool]: ...
+
+    # Whether each file, `(path from the root, language, names)`, holds a
+    # variable of its module that one of the names types.
+    def js_ts_instance_holders(
+        self,
+        root: Path,
+        importers: Sequence[tuple[str, str, AbstractSet[str]]],
+    ) -> list[bool]: ...
+
+    # Whether a module publishes its values through CommonJS alone.
+    def js_ts_is_commonjs(self, source: bytes, language: str) -> bool: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,

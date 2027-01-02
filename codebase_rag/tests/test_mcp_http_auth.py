@@ -118,11 +118,13 @@ def test_symlink_and_permission_error_rejection_in_extract_and_js_manifests(
     pkg_dir = tmp_path / "pkg"
     pkg_dir.mkdir()
     (pkg_dir / "package.json").write_text('{"name": "demo"}', encoding="utf-8")
+    from codebase_rag.parsers.js_ts import module_paths
+
     with monkeypatch.context() as mp:
         mp.setattr(
-            Path,
-            "is_symlink",
-            lambda self: (_ for _ in ()).throw(PermissionError("denied")),
+            module_paths,
+            "read_checkout_bytes",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("denied")),
         )
         assert _read_workspace_package_name(pkg_dir, tmp_path.resolve()) is None
 

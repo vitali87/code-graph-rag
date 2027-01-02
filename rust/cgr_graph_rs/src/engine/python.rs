@@ -71,8 +71,9 @@ use super::js_ts::{
     self, bases as js_ts_bases, component as js_ts_component, extract as js_ts_extract,
     facts as js_ts_facts, fold as js_ts_fold, imports as js_ts_imports,
     index_lines as js_ts_index_lines, parents as js_ts_parents, props as js_ts_props,
-    queries as js_ts_queries, resolve as js_ts_resolve, rows as js_ts_rows, syntax as js_ts_syntax,
-    tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
+    queries as js_ts_queries, questions as js_ts_questions, resolve as js_ts_resolve,
+    rows as js_ts_rows, syntax as js_ts_syntax, tables as js_ts_tables, Claim, Grammar, JsTsFile,
+    WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -901,7 +902,7 @@ impl PyEngine {
     /// takes the answers. Raises `ValueError` where Python raises on a
     /// pattern. The interpreter lock is released meanwhile.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, rules, sources, rows_paths, parameters=false, fields=false, variants=false, constant_limit=None))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, rules, sources, rows_paths, parameters=false, fields=false, variants=false, constant_limit=None, no_local_methods=false))]
     fn js_ts_read_ahead(
         &self,
         py: Python<'_>,
@@ -919,6 +920,7 @@ impl PyEngine {
         fields: bool,
         variants: bool,
         constant_limit: Option<usize>,
+        no_local_methods: bool,
     ) -> PyResult<(PyJsTsRead, Vec<JsTsSlots>)> {
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
@@ -927,6 +929,7 @@ impl PyEngine {
             fields,
             variants,
             constants: constant_limit,
+            no_local_methods,
         };
         let walk_rules = WalkRules {
             trees: &trees,
@@ -1003,7 +1006,8 @@ impl PyEngine {
     /// `fields` and `variants`, the capture groups the run writes, the rows
     /// hold each definition's members of those groups, and with
     /// `constant_limit`, the longest value kept in characters, each module's
-    /// constants (`engine::js_ts::facts`). With `index`, the simple names, the
+    /// constants (`engine::js_ts::facts`). With `no_local_methods` a class in a
+    /// function's body registers no method. With `index`, the simple names, the
     /// parents, the index text and each file's own node rows come back too,
     /// which the comparisons with Python's run read and no run does.
     ///
@@ -1041,7 +1045,7 @@ impl PyEngine {
     /// Raises `ValueError` where Python raises on a pattern. The interpreter
     /// lock is released but for the call of `others`.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=false, calls=false, compiler=None, constant_limit=None, read=None))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=false, calls=false, compiler=None, constant_limit=None, no_local_methods=false, read=None))]
     fn js_ts_index<'py>(
         &self,
         py: Python<'py>,
@@ -1065,6 +1069,7 @@ impl PyEngine {
         calls: bool,
         compiler: Option<JsTsCompilerLinks>,
         constant_limit: Option<usize>,
+        no_local_methods: bool,
         read: Option<&PyJsTsRead>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let (answered, compiler_bases) = compiler_links(compiler.unwrap_or_default());
@@ -1075,6 +1080,7 @@ impl PyEngine {
             fields,
             variants,
             constants: constant_limit,
+            no_local_methods,
         };
         // What the files read ahead were read for: the rows of a group they
         // were not would be missing from them.
@@ -1548,6 +1554,55 @@ impl PyEngine {
                 .into_iter()
                 .collect()
         })
+    }
+
+    /// The first-party packages under `root` (`resolve::workspace`), each
+    /// `(name, folder from the root)`, in the order they are tried.
+    #[staticmethod]
+    fn js_ts_packages(py: Python<'_>, root: PathBuf) -> Vec<(HeldText, String)> {
+        py.detach(|| {
+            let files = js_ts_resolve::files::Files::new(&root);
+            js_ts_resolve::workspace::discover(&files)
+                .into_iter()
+                .map(|package| (HeldText(package.name), package.directory))
+                .collect()
+        })
+    }
+
+    /// Whether each file of `awaiting`, `(path from the root, [bare
+    /// specifier])`, names one of `modules`, paths from the root without
+    /// extension, by the manifests and tsconfigs under `root` as they are now
+    /// (`engine::js_ts::resolve::Resolver::awaiting`).
+    fn js_ts_awaiting(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        awaiting: Vec<(String, Vec<String>)>,
+        modules: HashSet<String>,
+    ) -> Vec<bool> {
+        py.detach(|| {
+            // No answer holds a module's name, so none is asked for.
+            js_ts_resolve::Resolver::load(&root, "").awaiting(&self.engine, &awaiting, &modules)
+        })
+    }
+
+    /// Whether each file of `importers`, `(path from the root, language,
+    /// names)`, holds a variable of its module that one of the names types
+    /// (`engine::js_ts::questions`).
+    fn js_ts_instance_holders(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        importers: Vec<js_ts_questions::Importer>,
+    ) -> Vec<bool> {
+        py.detach(|| self.engine.js_ts_instance_holders(&root, &importers))
+    }
+
+    /// Whether the JS/TS module `source`, in `language`, publishes its values
+    /// through CommonJS alone (`engine::js_ts::questions`).
+    #[staticmethod]
+    fn js_ts_is_commonjs(py: Python<'_>, source: &[u8], language: &str) -> bool {
+        py.detach(|| js_ts_questions::is_commonjs(source, language))
     }
 
     /// A component's source as the TSX grammar reads it, `suffix` one of

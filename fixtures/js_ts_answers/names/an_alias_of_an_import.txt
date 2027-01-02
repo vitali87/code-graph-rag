@@ -1,0 +1,35 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.dom.$	{"label":"Function"}
+definition	demo.dom.log	{"label":"Function"}
+imports	demo.a	{"dom":"demo.dom","raw":"demo.dom.log"}
+js_export	demo.dom	{"binding":"demo.dom.$","kind":"local","name":"$"}
+js_export	demo.dom	{"binding":"demo.dom.log","kind":"local","name":"log"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.dom	{"language":"typescript","path":"dom.ts"}
+simple_name	$	["demo.dom.$"]
+simple_name	f	["demo.a.f"]
+simple_name	log	["demo.dom.log"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.dom.$"	{"arg_count":0,"col":15,"end_col":18,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.dom.log"	{"arg_count":0,"col":20,"end_col":27,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.dom"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.dom"	Function	"demo.dom.$"	{}
+E	DEFINES	Module	"demo.dom"	Function	"demo.dom.log"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.$"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.loose"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.write"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.dom"	{"alias":"dom","col":0,"end_col":29,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.dom"	{"alias":"raw","col":0,"end_col":35,"end_line":2,"imported_name":"log","line":2}
+E	REFERENCES	Module	"demo.a"	Function	"demo.dom.$"	{"col":10,"end_col":15,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Module	"demo.a"	Function	"demo.dom.$"	{"col":12,"end_col":17,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Module	"demo.a"	Function	"demo.dom.log"	{"col":25,"end_col":28,"end_line":3,"line":3,"resolution":"exact"}
+N	Constant	"demo.a.$"	{"absolute_path":"<root>/a.ts","name":"$","path":"a.ts","start_col":6,"start_line":3,"value":"dom.$"}
+N	Constant	"demo.a.loose"	{"absolute_path":"<root>/a.ts","name":"loose","path":"a.ts","start_col":6,"start_line":4,"value":"dom.gone"}
+N	Constant	"demo.a.write"	{"absolute_path":"<root>/a.ts","name":"write","path":"a.ts","start_col":17,"start_line":3,"value":"raw"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a558ccdf0272db9b3931a93d1f57dc6b95f78961d62d48d4eeada37b267613cd","ast_branch_fingerprints":[],"ast_fingerprint":"14bfd1be0bfc0467","ast_fingerprint_nodes":17,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":6,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":6}
+N	Function	"demo.dom.$"	{"absolute_path":"<root>/dom.ts","anchor_hash":"ah1:b67205b630b20e9b5b19de838d48c508eb2f289ec3666a2da516ff1fe02685ac","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"$","name_start_col":16,"name_start_line":1,"param_types":[],"path":"dom.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.dom.log"	{"absolute_path":"<root>/dom.ts","anchor_hash":"ah1:c82b20586410d0a64f03b7b6823e6ba335d715e8d116417b929efc250ea23381","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"log","name_start_col":16,"name_start_line":2,"param_types":[],"path":"dom.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"fe9bfadbf19ab615a514e7503f88c1950d61b8c885a3bb6e2963b2a8e770d1cc","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.dom"	{"absolute_path":"<root>/dom.ts","flow_covered":true,"interface_fingerprint":"28e6a01cefcb8870c4902dcd29d32cb7e4f0a5a1e41810500e4a431fb167064d","name":"dom.ts","path":"dom.ts","unresolved_references":[],"unresolved_specifiers":[]}

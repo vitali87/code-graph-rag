@@ -1237,12 +1237,26 @@ it is next to merge, in a commit of its own on top.
       the evaluations and the reference graphs with `--index-engine python`
       still index JS/TS on Python in CI: the cells of `--engine-mode python`
       run the default.
-13. **The deletion.**
-    - Adds: section 1's deletions; `editing/rename.py`,
-      `structural_delta.py` and `unresolved_references.py` call the
-      extension for overloads and CommonJS modules;
-      `this_names_class_at` moved; `javascript=python` warns once and runs
-      the family on Rust.
+13. **The deletion**, in three pull requests, the first two of which take no
+    engine away.
+    - Adds, first: `fixtures/js_ts_answers`, what Python answers, recorded
+      while it still runs (`js_ts_recorded.py`), as Go's were: the project
+      index and the graph with every capture group on of the 309 repositories
+      the engine's tests write (their corners, generated and damaged files,
+      answers invented for the TypeScript compiler, every source the JS/TS
+      tests wrote), and what the 14,400 generated specifiers of section 4's
+      corpus and its corners resolve to. Both engines are held to it until
+      Python's code goes.
+    - Adds, second: the extension answers what a sync and the edit tools
+      still asked Python's JS/TS code: whether a module is CommonJS
+      (`structural_delta.py`, `unresolved_references.py`), which importers
+      hold an instance of an edited file's class, which wait for an added
+      file, and the packages of the project for the TypeScript compiler
+      (`questions.rs`, `Resolver::awaiting`).
+    - Adds, third: section 1's deletions; what `editing/rename.py`, the I/O
+      group and `structural_delta.py` read of a JS/TS tree moved out of
+      `parsers/js_ts/`; `javascript=python` warns once and runs the family
+      on Rust.
     - Worked when: `scripts/test_removals.py check` passes, no file is left
       under `parsers/js_ts/`, the reference graphs and answers are
       unchanged, and no test is marked.

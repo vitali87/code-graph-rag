@@ -1,0 +1,21 @@
+# cgr handoff index.txt 3
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.run	{"label":"Function"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	f	["demo.a.f"]
+simple_name	run	["demo.a.run"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.run"	{"arg_count":1,"col":16,"end_col":23,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.run"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.run"	{"arg_count":1,"col":8,"end_col":15,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.run"	{"col":12,"end_col":15,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.run"	{"col":12,"end_col":15,"end_line":4,"line":4,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.run"	{"col":17,"end_col":20,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.run"	{"col":30,"end_col":33,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.run"	{"col":48,"end_col":51,"end_line":3,"line":3,"resolution":"exact"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:bc49b54ed85ebbae330cd07d1ad6082d64ca0755a32f595487e83d956985e39d","ast_branch_fingerprints":["6a539253018ecb90","b5868bafb2b15200","efde7e3f3bfaf774"],"ast_fingerprint":"706f5b31ccf2e50d","ast_fingerprint_nodes":73,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":["any"],"path":"a.ts","positional_params":["x"],"start_col":0,"start_line":2}
+N	Function	"demo.a.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"run","name_start_col":9,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"0d425e6585ee7576eb32e5a784ff04be4e0911dba4f311b969b2cc041a3a1f8e","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"a.ts","start_col":11,"start_line":2,"type_name":"any"}

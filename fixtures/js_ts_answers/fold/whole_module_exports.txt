@@ -1,0 +1,222 @@
+# cgr handoff index.txt 3
+definition	demo.base.Base	{"label":"Class"}
+definition	demo.error.error.BaseError	{"label":"Class"}
+definition	demo.hidden.Hidden	{"label":"Class"}
+definition	demo.hidden.Real	{"label":"Class"}
+definition	demo.kid.Kid	{"label":"Class"}
+definition	demo.kid.scope	{"label":"Function"}
+definition	demo.kid.scope.Fn	{"label":"Function"}
+definition	demo.kid.scope.Kid2	{"label":"Class"}
+definition	demo.kid.scope.Kid3	{"label":"Class"}
+definition	demo.kid.scope.Near	{"label":"Class"}
+definition	demo.last.Last	{"label":"Class"}
+definition	demo.last.Old	{"label":"Class"}
+definition	demo.object.Private	{"label":"Class"}
+definition	demo.other.Other	{"label":"Class"}
+definition	demo.shape.Shape	{"label":"Class"}
+definition	demo.use.A	{"label":"Class"}
+definition	demo.use.B	{"label":"Class"}
+definition	demo.use.C	{"label":"Class"}
+definition	demo.use.D	{"label":"Class"}
+definition	demo.use.F	{"label":"Class"}
+definition	demo.use.G	{"label":"Class"}
+definition	demo.use.I	{"label":"Class"}
+definition	demo.use.J	{"label":"Class"}
+definition	demo.use.K	{"label":"Class"}
+definition	demo.written.First	{"label":"Class"}
+definition	demo.written.New	{"label":"Function"}
+imports	demo.error.index	{"E":"demo.error.error"}
+imports	demo.kid	{"Parent":"demo.base.default"}
+imports	demo.loop_a	{"B":"demo.loop_b"}
+imports	demo.loop_b	{"A":"demo.loop_a"}
+imports	demo.use	{"E":"demo.error.index","H":"demo.hidden.Hidden","L":"demo.loop_a","Last":"demo.last","New":"demo.written","Other":"demo.other.Other","P":"demo.object","R":"demo.hidden.Public","Shape":"demo.shape"}
+inherits	demo.kid.Kid	["demo.base.Base"]
+inherits	demo.kid.scope.Kid2	["demo.kid.scope.Near"]
+inherits	demo.kid.scope.Kid3	["demo.kid.scope.Fn"]
+inherits	demo.use.A	["demo.shape.Shape"]
+inherits	demo.use.B	["demo.other.Other"]
+inherits	demo.use.C	["demo.last.Last"]
+inherits	demo.use.D	["demo.object"]
+inherits	demo.use.F	["demo.written.New"]
+inherits	demo.use.G	["demo.hidden.Hidden"]
+inherits	demo.use.I	["demo.hidden.Real"]
+inherits	demo.use.J	["demo.error.error.BaseError"]
+inherits	demo.use.K	["demo.loop_a"]
+js_commonjs_export	demo.written	{"binding":"demo.written.New"}
+js_default_export	demo.base	{"binding":"demo.base.Base"}
+js_export	demo.base	{"binding":"demo.base.Base","kind":"local","name":"default"}
+js_export	demo.error.error	{"binding":"demo.error.error.BaseError","kind":"local","name":"="}
+js_export	demo.error.index	{"binding":"demo.error.error","kind":"reexport","name":"="}
+js_export	demo.hidden	{"binding":"demo.hidden.Real","kind":"local","name":"Public"}
+js_export	demo.kid	{"binding":"demo.kid.Kid","kind":"local","name":"Kid"}
+js_export	demo.kid	{"binding":"demo.kid.scope","kind":"local","name":"scope"}
+js_export	demo.last	{"binding":"demo.last.Last","kind":"local","name":"="}
+js_export	demo.loop_a	{"binding":"demo.loop_b","kind":"reexport","name":"="}
+js_export	demo.loop_b	{"binding":"demo.loop_a","kind":"reexport","name":"="}
+js_export	demo.object	{"binding":"demo.object.Private","kind":"local","name":"Private"}
+js_export	demo.other	{"binding":"demo.other.Other","kind":"local","name":"Other"}
+js_export	demo.shape	{"binding":"demo.shape.Shape","kind":"local","name":"="}
+module	demo.base	{"language":"typescript","path":"base.ts"}
+module	demo.error.error	{"language":"javascript","path":"error/error.js"}
+module	demo.error.index	{"language":"javascript","path":"error/index.js"}
+module	demo.hidden	{"language":"javascript","path":"hidden.js"}
+module	demo.kid	{"language":"typescript","path":"kid.ts"}
+module	demo.last	{"language":"javascript","path":"last.js"}
+module	demo.loop_a	{"language":"javascript","path":"loop_a.js"}
+module	demo.loop_b	{"language":"javascript","path":"loop_b.js"}
+module	demo.object	{"language":"javascript","path":"object.js"}
+module	demo.other	{"language":"javascript","path":"other.js"}
+module	demo.shape	{"language":"javascript","path":"shape.js"}
+module	demo.use	{"language":"javascript","path":"use.js"}
+module	demo.written	{"language":"javascript","path":"written.js"}
+simple_name	A	["demo.use.A"]
+simple_name	B	["demo.use.B"]
+simple_name	Base	["demo.base.Base"]
+simple_name	BaseError	["demo.error.error.BaseError"]
+simple_name	C	["demo.use.C"]
+simple_name	D	["demo.use.D"]
+simple_name	F	["demo.use.F"]
+simple_name	First	["demo.written.First"]
+simple_name	Fn	["demo.kid.scope.Fn"]
+simple_name	G	["demo.use.G"]
+simple_name	Hidden	["demo.hidden.Hidden"]
+simple_name	I	["demo.use.I"]
+simple_name	J	["demo.use.J"]
+simple_name	K	["demo.use.K"]
+simple_name	Kid	["demo.kid.Kid"]
+simple_name	Kid2	["demo.kid.scope.Kid2"]
+simple_name	Kid3	["demo.kid.scope.Kid3"]
+simple_name	Last	["demo.last.Last"]
+simple_name	Near	["demo.kid.scope.Near"]
+simple_name	New	["demo.written.New"]
+simple_name	Old	["demo.last.Old"]
+simple_name	Other	["demo.other.Other"]
+simple_name	Private	["demo.object.Private"]
+simple_name	Real	["demo.hidden.Real"]
+simple_name	Shape	["demo.shape.Shape"]
+simple_name	scope	["demo.kid.scope"]
+E	CONTAINS_MODULE	Folder	"<root>/error"	Module	"demo.error.error"	{}
+E	CONTAINS_MODULE	Folder	"<root>/error"	Module	"demo.error.index"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.base"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.hidden"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.kid"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.last"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.loop_a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.loop_b"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.object"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.other"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.shape"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.use"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.written"	{}
+E	DEFINES	Function	"demo.kid.scope"	Class	"demo.kid.scope.Kid2"	{}
+E	DEFINES	Function	"demo.kid.scope"	Class	"demo.kid.scope.Kid3"	{}
+E	DEFINES	Function	"demo.kid.scope"	Class	"demo.kid.scope.Near"	{}
+E	DEFINES	Function	"demo.kid.scope"	Function	"demo.kid.scope.Fn"	{}
+E	DEFINES	Module	"demo.base"	Class	"demo.base.Base"	{}
+E	DEFINES	Module	"demo.error.error"	Class	"demo.error.error.BaseError"	{}
+E	DEFINES	Module	"demo.hidden"	Class	"demo.hidden.Hidden"	{}
+E	DEFINES	Module	"demo.hidden"	Class	"demo.hidden.Real"	{}
+E	DEFINES	Module	"demo.kid"	Class	"demo.kid.Kid"	{}
+E	DEFINES	Module	"demo.kid"	Function	"demo.kid.scope"	{}
+E	DEFINES	Module	"demo.last"	Class	"demo.last.Last"	{}
+E	DEFINES	Module	"demo.last"	Class	"demo.last.Old"	{}
+E	DEFINES	Module	"demo.object"	Class	"demo.object.Private"	{}
+E	DEFINES	Module	"demo.other"	Class	"demo.other.Other"	{}
+E	DEFINES	Module	"demo.shape"	Class	"demo.shape.Shape"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.A"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.B"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.C"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.D"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.F"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.G"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.I"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.J"	{}
+E	DEFINES	Module	"demo.use"	Class	"demo.use.K"	{}
+E	DEFINES	Module	"demo.written"	Class	"demo.written.First"	{}
+E	DEFINES	Module	"demo.written"	Function	"demo.written.New"	{}
+E	DEFINES_CONSTANT	Module	"demo.error.index"	Constant	"demo.error.index.E"	{}
+E	DEFINES_CONSTANT	Module	"demo.loop_a"	Constant	"demo.loop_a.B"	{}
+E	DEFINES_CONSTANT	Module	"demo.loop_b"	Constant	"demo.loop_b.A"	{}
+E	DEFINES_CONSTANT	Module	"demo.use"	Constant	"demo.use.E"	{}
+E	DEFINES_CONSTANT	Module	"demo.use"	Constant	"demo.use.H"	{}
+E	DEFINES_CONSTANT	Module	"demo.use"	Constant	"demo.use.L"	{}
+E	DEFINES_CONSTANT	Module	"demo.use"	Constant	"demo.use.Last"	{}
+E	DEFINES_CONSTANT	Module	"demo.use"	Constant	"demo.use.New"	{}
+E	DEFINES_CONSTANT	Module	"demo.use"	Constant	"demo.use.Other"	{}
+E	DEFINES_CONSTANT	Module	"demo.use"	Constant	"demo.use.P"	{}
+E	DEFINES_CONSTANT	Module	"demo.use"	Constant	"demo.use.R"	{}
+E	DEFINES_CONSTANT	Module	"demo.use"	Constant	"demo.use.Shape"	{}
+E	IMPORTS	Module	"demo.error.index"	Module	"demo.error.error"	{"alias":"E","col":0,"end_col":29,"end_line":1,"line":1}
+E	IMPORTS	Module	"demo.kid"	Module	"demo.base"	{"alias":"Parent","col":0,"end_col":28,"end_line":1,"imported_name":"default","line":1}
+E	IMPORTS	Module	"demo.loop_a"	Module	"demo.loop_b"	{"alias":"B","col":0,"end_col":30,"end_line":1,"line":1}
+E	IMPORTS	Module	"demo.loop_b"	Module	"demo.loop_a"	{"alias":"A","col":0,"end_col":30,"end_line":1,"line":1}
+E	IMPORTS	Module	"demo.use"	Module	"demo.error.index"	{"alias":"E","col":0,"end_col":29,"end_line":8,"line":8}
+E	IMPORTS	Module	"demo.use"	Module	"demo.hidden"	{"alias":"H","col":0,"end_col":37,"end_line":6,"imported_name":"Hidden","line":6}
+E	IMPORTS	Module	"demo.use"	Module	"demo.hidden"	{"alias":"R","col":0,"end_col":37,"end_line":7,"imported_name":"Public","line":7}
+E	IMPORTS	Module	"demo.use"	Module	"demo.last"	{"alias":"Last","col":0,"end_col":31,"end_line":3,"line":3}
+E	IMPORTS	Module	"demo.use"	Module	"demo.loop_a"	{"alias":"L","col":0,"end_col":30,"end_line":9,"line":9}
+E	IMPORTS	Module	"demo.use"	Module	"demo.object"	{"alias":"P","col":0,"end_col":30,"end_line":4,"line":4}
+E	IMPORTS	Module	"demo.use"	Module	"demo.other"	{"alias":"Other","col":0,"end_col":39,"end_line":2,"imported_name":"Other","line":2}
+E	IMPORTS	Module	"demo.use"	Module	"demo.shape"	{"alias":"Shape","col":0,"end_col":33,"end_line":1,"line":1}
+E	IMPORTS	Module	"demo.use"	Module	"demo.written"	{"alias":"New","col":0,"end_col":33,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.kid.Kid"	Class	"demo.base.Base"	{"base_index":0,"col":25,"end_col":31,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.kid.scope.Kid2"	Class	"demo.kid.scope.Near"	{"base_index":0,"col":21,"end_col":25,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.kid.scope.Kid3"	Function	"demo.kid.scope.Fn"	{"base_index":0,"col":21,"end_col":23,"end_line":7,"line":7}
+E	INHERITS	Class	"demo.use.A"	Class	"demo.shape.Shape"	{"base_index":0,"col":16,"end_col":21,"end_line":10,"line":10}
+E	INHERITS	Class	"demo.use.B"	Class	"demo.other.Other"	{"base_index":0,"col":16,"end_col":21,"end_line":11,"line":11}
+E	INHERITS	Class	"demo.use.C"	Class	"demo.last.Last"	{"base_index":0,"col":16,"end_col":20,"end_line":12,"line":12}
+E	INHERITS	Class	"demo.use.F"	Function	"demo.written.New"	{"base_index":0,"col":16,"end_col":19,"end_line":14,"line":14}
+E	INHERITS	Class	"demo.use.I"	Class	"demo.hidden.Real"	{"base_index":0,"col":16,"end_col":17,"end_line":16,"line":16}
+E	INHERITS	Class	"demo.use.J"	Class	"demo.error.error.BaseError"	{"base_index":0,"col":16,"end_col":17,"end_line":17,"line":17}
+E	REFERENCES	Module	"demo.written"	Function	"demo.written.New"	{"col":17,"end_col":34,"end_line":3,"line":3,"resolution":"exact"}
+N	Class	"demo.base.Base"	{"absolute_path":"<root>/base.ts","anchor_hash":"ah1:58efe855b7ad35164b11c14586ab2f6cecb62f5fc027d89e69525f4b06cd5211","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","path":"base.ts","start_col":0,"start_line":1}
+N	Class	"demo.error.error.BaseError"	{"absolute_path":"<root>/error/error.js","anchor_hash":"ah1:522ced1275ad641c0f2e4489b2ac453f76de094a1f56389250ccc7920a76901a","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"BaseError","path":"error/error.js","start_col":0,"start_line":1}
+N	Class	"demo.hidden.Hidden"	{"absolute_path":"<root>/hidden.js","anchor_hash":"ah1:c2a1f7af29186212dcd70cde8845a5aea538a2529ebc82bf29a556f729d65d03","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Hidden","path":"hidden.js","start_col":0,"start_line":1}
+N	Class	"demo.hidden.Real"	{"absolute_path":"<root>/hidden.js","anchor_hash":"ah1:33207ba65974299875842a610a80fcca97d4613a9d62116d550183b18cbbc0a3","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Real","path":"hidden.js","start_col":0,"start_line":2}
+N	Class	"demo.kid.Kid"	{"absolute_path":"<root>/kid.ts","anchor_hash":"ah1:206d55384c3e9e0de9d82a3ca5de026a3cb64a4754bde379b316d569bb8d3425","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Kid","path":"kid.ts","start_col":7,"start_line":2}
+N	Class	"demo.kid.scope.Kid2"	{"absolute_path":"<root>/kid.ts","anchor_hash":"ah1:f78be1dcb974182afd747e098b20deffe281f6a393d24d59d8203fafe4503491","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"Kid2","path":"kid.ts","start_col":2,"start_line":5}
+N	Class	"demo.kid.scope.Kid3"	{"absolute_path":"<root>/kid.ts","anchor_hash":"ah1:f70c82a00150e1b1bdb177c163b5a83a7e953ea1192ee0aa878aa2ac6d40d87f","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"Kid3","path":"kid.ts","start_col":2,"start_line":7}
+N	Class	"demo.kid.scope.Near"	{"absolute_path":"<root>/kid.ts","anchor_hash":"ah1:e36d322dac25557635723d98a3300d4d736bb651a9a8fb8db8fa5fc0540310f5","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"Near","path":"kid.ts","start_col":2,"start_line":4}
+N	Class	"demo.last.Last"	{"absolute_path":"<root>/last.js","anchor_hash":"ah1:9dba1b80eb46c1b383b9a504c1c982a3e9b4885d683bbb5d2db9665255dca279","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Last","path":"last.js","start_col":0,"start_line":2}
+N	Class	"demo.last.Old"	{"absolute_path":"<root>/last.js","anchor_hash":"ah1:638454c5806ec7658f44be6927d4212a2bcf756b79ab5466d6324d241121fbff","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Old","path":"last.js","start_col":0,"start_line":1}
+N	Class	"demo.object.Private"	{"absolute_path":"<root>/object.js","anchor_hash":"ah1:bc8c6952ab11cb01676c69ac41b3a45dc656ce5bc4f5b4735c8da0bc603f8233","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Private","path":"object.js","start_col":0,"start_line":1}
+N	Class	"demo.other.Other"	{"absolute_path":"<root>/other.js","anchor_hash":"ah1:0f022e44c40585ff37b7e13c50084ff4b371042c61d7e180e6ef141eb68575e7","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Other","path":"other.js","start_col":0,"start_line":1}
+N	Class	"demo.shape.Shape"	{"absolute_path":"<root>/shape.js","anchor_hash":"ah1:50365a539d64fcbfdade7dae7f5a61f992cb205c9f0ec2a12bea92a446364a98","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Shape","path":"shape.js","start_col":0,"start_line":1}
+N	Class	"demo.use.A"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:74598f7f8efdde4caf0161c99f7a700dc70f7678e15b40988f6c5053b11f8283","decorators":[],"end_line":10,"is_exported":false,"modifiers":["extends"],"name":"A","path":"use.js","start_col":0,"start_line":10}
+N	Class	"demo.use.B"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:7c51800a8861c8f88aabdba75449e9a066684f307925976959788ca7215cca9b","decorators":[],"end_line":11,"is_exported":false,"modifiers":["extends"],"name":"B","path":"use.js","start_col":0,"start_line":11}
+N	Class	"demo.use.C"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:d4ae998244996aa7c6718e042206ada828e2b0fbea8466605fd5117ce066f493","decorators":[],"end_line":12,"is_exported":false,"modifiers":["extends"],"name":"C","path":"use.js","start_col":0,"start_line":12}
+N	Class	"demo.use.D"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:fbbdc06d4d6c6dd562de7eef693b74d489e8246b0e4d7723d2eeb18d7c7bdf46","decorators":[],"end_line":13,"is_exported":false,"modifiers":["extends"],"name":"D","path":"use.js","start_col":0,"start_line":13}
+N	Class	"demo.use.F"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:f5b2c9119b2aae56958b1a6c8bfe51e4d4a8d0aa1f881f57217f3f70efaac6f3","decorators":[],"end_line":14,"is_exported":false,"modifiers":["extends"],"name":"F","path":"use.js","start_col":0,"start_line":14}
+N	Class	"demo.use.G"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:34c8934462b853e6250a329fa60616bffbf6544c537007a4d8c3d6af73201e92","decorators":[],"end_line":15,"is_exported":false,"modifiers":["extends"],"name":"G","path":"use.js","start_col":0,"start_line":15}
+N	Class	"demo.use.I"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:c401e0f78a7000948de87b60fc843f2e14ce1d0bc0e48136f9c163053d2254c0","decorators":[],"end_line":16,"is_exported":false,"modifiers":["extends"],"name":"I","path":"use.js","start_col":0,"start_line":16}
+N	Class	"demo.use.J"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:a9dd74c5ad7c94ce99759053c8d7756b741d69a9104d5815cbc54df22450356d","decorators":[],"end_line":17,"is_exported":false,"modifiers":["extends"],"name":"J","path":"use.js","start_col":0,"start_line":17}
+N	Class	"demo.use.K"	{"absolute_path":"<root>/use.js","anchor_hash":"ah1:d2b93a49bf8f949cd281e1bd5b9e6d910d918cb00b6488d3118c616d2d09fed9","decorators":[],"end_line":18,"is_exported":false,"modifiers":["extends"],"name":"K","path":"use.js","start_col":0,"start_line":18}
+N	Class	"demo.written.First"	{"absolute_path":"<root>/written.js","anchor_hash":"ah1:edb36284b93f789c5b3f519c61ac084e7a7be0da488b5fbc857abb533d3efede","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"First","path":"written.js","start_col":0,"start_line":1}
+N	Constant	"demo.error.index.E"	{"absolute_path":"<root>/error/index.js","name":"E","path":"error/index.js","start_col":6,"start_line":1,"value":"require('./error')"}
+N	Constant	"demo.loop_a.B"	{"absolute_path":"<root>/loop_a.js","name":"B","path":"loop_a.js","start_col":6,"start_line":1,"value":"require('./loop_b')"}
+N	Constant	"demo.loop_b.A"	{"absolute_path":"<root>/loop_b.js","name":"A","path":"loop_b.js","start_col":6,"start_line":1,"value":"require('./loop_a')"}
+N	Constant	"demo.use.E"	{"absolute_path":"<root>/use.js","name":"E","path":"use.js","start_col":6,"start_line":8,"value":"require('./error')"}
+N	Constant	"demo.use.H"	{"absolute_path":"<root>/use.js","name":"H","path":"use.js","start_col":6,"start_line":6,"value":"require('./hidden').Hidden"}
+N	Constant	"demo.use.L"	{"absolute_path":"<root>/use.js","name":"L","path":"use.js","start_col":6,"start_line":9,"value":"require('./loop_a')"}
+N	Constant	"demo.use.Last"	{"absolute_path":"<root>/use.js","name":"Last","path":"use.js","start_col":6,"start_line":3,"value":"require('./last')"}
+N	Constant	"demo.use.New"	{"absolute_path":"<root>/use.js","name":"New","path":"use.js","start_col":6,"start_line":5,"value":"require('./written')"}
+N	Constant	"demo.use.Other"	{"absolute_path":"<root>/use.js","name":"Other","path":"use.js","start_col":6,"start_line":2,"value":"require('./other').Other"}
+N	Constant	"demo.use.P"	{"absolute_path":"<root>/use.js","name":"P","path":"use.js","start_col":6,"start_line":4,"value":"require('./object')"}
+N	Constant	"demo.use.R"	{"absolute_path":"<root>/use.js","name":"R","path":"use.js","start_col":6,"start_line":7,"value":"require('./hidden').Public"}
+N	Constant	"demo.use.Shape"	{"absolute_path":"<root>/use.js","name":"Shape","path":"use.js","start_col":6,"start_line":1,"value":"require('./shape')"}
+N	Function	"demo.kid.scope"	{"absolute_path":"<root>/kid.ts","anchor_hash":"ah1:a9ac4a1316eec54528c16127ec23e40e3e1d202261835a5e9184a595a01b38e6","ast_branch_fingerprints":["60f17fdd52366b46","d77c9bdc932103f5"],"ast_fingerprint":"b266a6f54458ab25","ast_fingerprint_nodes":29,"decorators":[],"end_line":9,"is_exported":true,"modifiers":["export"],"name":"scope","name_start_col":16,"name_start_line":3,"param_types":[],"path":"kid.ts","positional_params":[],"start_col":7,"start_line":3}
+N	Function	"demo.kid.scope.Fn"	{"absolute_path":"<root>/kid.ts","anchor_hash":"ah1:40c873ab3301f5b93a89689dd91aa71843bdf6eb108d8171e67a6aed476ddf4e","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"Fn","name_start_col":11,"name_start_line":6,"param_types":[],"path":"kid.ts","positional_params":[],"start_col":2,"start_line":6}
+N	Function	"demo.written.New"	{"absolute_path":"<root>/written.js","anchor_hash":"ah1:4c67a4ff1ba14f3ee0e800bb7940f573f984a1ff61c9974d7967bed6a4be989e","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"New","name_start_col":26,"name_start_line":3,"param_types":[],"path":"written.js","positional_params":[],"start_col":17,"start_line":3}
+N	Module	"demo.base"	{"absolute_path":"<root>/base.ts","flow_covered":true,"interface_fingerprint":"93d8609ec9903d03dfdfe4ceecb97cd3979581ad20638f8c39f9d64e0f4dc6a8","name":"base.ts","path":"base.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.error.error"	{"absolute_path":"<root>/error/error.js","flow_covered":true,"interface_fingerprint":"433f544a1851eac103facf350284a8e9bcb56f6a71fc14b90ae4108860648ca8","name":"error.js","path":"error/error.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.error.index"	{"absolute_path":"<root>/error/index.js","flow_covered":true,"interface_fingerprint":"98476f1911b8b9493049ecda29fccd363d65592b8067360a88eea072ef6b2812","name":"index.js","path":"error/index.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.hidden"	{"absolute_path":"<root>/hidden.js","flow_covered":true,"interface_fingerprint":"ba88635a9484cee948e866bce0343d91c6b21ecc54b37090eddfd909ba15e7e5","name":"hidden.js","path":"hidden.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.kid"	{"absolute_path":"<root>/kid.ts","flow_covered":true,"interface_fingerprint":"d96cdc717a02707343bb734ed76990d9738a6efd20ed8dac5b18027be0fc8a18","name":"kid.ts","path":"kid.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.last"	{"absolute_path":"<root>/last.js","flow_covered":true,"interface_fingerprint":"08966a37eff3f01d0335c96bf1deb71ba464c52dcbcc8f99994bb0b6f6555518","name":"last.js","path":"last.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.loop_a"	{"absolute_path":"<root>/loop_a.js","flow_covered":true,"interface_fingerprint":"8c746e083ecdbd4c7c67fe12c8e30b8815679d294ec47deb3974fcf9b2530074","name":"loop_a.js","path":"loop_a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.loop_b"	{"absolute_path":"<root>/loop_b.js","flow_covered":true,"interface_fingerprint":"3235e5ae11aa70eca2f5dbbd805928345100c271448dc208b45d15f18ef129b9","name":"loop_b.js","path":"loop_b.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.object"	{"absolute_path":"<root>/object.js","flow_covered":true,"interface_fingerprint":"1d3e21b1ccb604cde5e63d18130bde19d93c134dc2c135887a848cbc58f57746","name":"object.js","path":"object.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.other"	{"absolute_path":"<root>/other.js","flow_covered":true,"interface_fingerprint":"f4290eab8066c29664ed6c06e7963cc18793c516e580a0d9d6d2d4113375d97d","name":"other.js","path":"other.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.shape"	{"absolute_path":"<root>/shape.js","flow_covered":true,"interface_fingerprint":"7095ef7d77becc20536cebc8a200070a6330344e03a85feb7378f3c1e6dacb5f","name":"shape.js","path":"shape.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.use"	{"absolute_path":"<root>/use.js","flow_covered":true,"interface_fingerprint":"ef7985144ebc767371a8e8f49ab980210d6befb874595efbcfa27dd74c40cb36","name":"use.js","path":"use.js","unresolved_references":["Hidden","loop_a","object"],"unresolved_specifiers":[]}
+N	Module	"demo.written"	{"absolute_path":"<root>/written.js","flow_covered":true,"interface_fingerprint":"75f6886a9041fd51337e6ff9db50faac8fb379abbd96b21f043865c49915d8a6","name":"written.js","path":"written.js","unresolved_references":[],"unresolved_specifiers":[]}

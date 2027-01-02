@@ -14,6 +14,7 @@ use crate::engine::js_ts::imports::{Request, Target};
 use crate::engine::md5_bytes;
 use crate::engine::state::json::{document_kept, Node};
 use crate::engine::tests::Scratch;
+use crate::engine::Engine;
 
 const PROJECT: &str = "demo";
 
@@ -1314,4 +1315,49 @@ fn a_chain_through_folder_links_back_up_ends() {
     assert_eq!(module(&scratch.0, "main.ts", "util"), "demo.src.util");
     let (_, learnt) = tsconfig::read(&Files::new(&scratch.0), 100);
     assert!(!learnt.cut);
+}
+
+#[test]
+fn a_file_awaits_a_module_its_bare_specifiers_name_now() {
+    let scratch = tree(
+        "awaiting",
+        &[
+            (
+                "app/tsconfig.json",
+                r#"{"compilerOptions": {"baseUrl": "src", "paths": {"@/*": ["lib/*"]}}}"#,
+            ),
+            ("app/src/lib/late.ts", "export const late = 1;"),
+            ("app/src/util/index.ts", "export const util = 1;"),
+            ("app/src/Card.vue", "<script></script>"),
+            (
+                "sdk/package.json",
+                r#"{"name": "@acme/sdk", "exports": {"./a": {"require": "./cjs.ts", "import": "./esm.ts"}}}"#,
+            ),
+            ("sdk/cjs.ts", "export const a = 1;"),
+            ("sdk/esm.ts", "export const a = 1;"),
+        ],
+    );
+    let resolver = Resolver::load(&scratch.0, "demo");
+    let engine = Engine::new(1).unwrap();
+    let ask = |importer: &str, specifiers: &[&str], modules: &[&str]| {
+        let specifiers = specifiers.iter().map(|one| (*one).to_owned()).collect();
+        let modules = modules.iter().map(|one| (*one).to_owned()).collect();
+        resolver.awaiting(&engine, &[(importer.to_owned(), specifiers)], &modules)[0]
+    };
+    let main = "app/main.ts";
+    // An alias, the base folder, a folder's index, a component, and a
+    // package's entry for either module system.
+    assert!(ask(main, &["react", "@/late"], &["app/src/lib/late"]));
+    assert!(ask(main, &["lib/late"], &["app/src/lib/late"]));
+    assert!(ask(main, &["util"], &["app/src/util/index"]));
+    assert!(ask(main, &["Card"], &["app/src/Card.vue"]));
+    assert!(ask("web/x.ts", &["@acme/sdk/a"], &["sdk/cjs"]));
+    assert!(ask("web/x.ts", &["@acme/sdk/a"], &["sdk/esm"]));
+    // Named by no rule from there, another module, one no file holds, a
+    // folder whose name only starts alike.
+    assert!(!ask("web/x.ts", &["@/late"], &["app/src/lib/late"]));
+    assert!(!ask(main, &["@/late"], &["app/src/lib/other"]));
+    assert!(!ask(main, &["@/gone"], &["app/src/lib/gone"]));
+    assert!(!ask("web/x.ts", &["@acme/sdk/a"], &["sdk-old/cjs"]));
+    assert!(!ask(main, &[], &["app/src/lib/late"]));
 }

@@ -1,0 +1,58 @@
+# cgr handoff index.txt 3
+definition	demo.o.Shop	{"label":"Class"}
+definition	demo.o.Shop.open	{"label":"Method"}
+definition	demo.o.Shop.open.keep	{"label":"Function"}
+definition	demo.o.Shop.open.serve	{"label":"Function"}
+definition	demo.o.get	{"label":"Function"}
+definition	demo.o.list	{"label":"Function"}
+definition	demo.o.make	{"label":"Function"}
+definition	demo.o.make.build	{"label":"Function"}
+definition	demo.o.make.run	{"label":"Function"}
+definition	demo.o.put	{"label":"Function"}
+definition	demo.o.start	{"label":"Function"}
+module	demo.o	{"language":"javascript","path":"o.js"}
+simple_name	Shop	["demo.o.Shop"]
+simple_name	build	["demo.o.make.build"]
+simple_name	get	["demo.o.get"]
+simple_name	keep	["demo.o.Shop.open.keep"]
+simple_name	list	["demo.o.list"]
+simple_name	make	["demo.o.make"]
+simple_name	open	["demo.o.Shop.open"]
+simple_name	put	["demo.o.put"]
+simple_name	run	["demo.o.make.run"]
+simple_name	serve	["demo.o.Shop.open.serve"]
+simple_name	start	["demo.o.start"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.o"	{}
+E	DEFINES	Function	"demo.o.make"	Function	"demo.o.make.build"	{}
+E	DEFINES	Function	"demo.o.make"	Function	"demo.o.make.run"	{}
+E	DEFINES	Method	"demo.o.Shop.open"	Function	"demo.o.Shop.open.keep"	{}
+E	DEFINES	Method	"demo.o.Shop.open"	Function	"demo.o.Shop.open.serve"	{}
+E	DEFINES	Module	"demo.o"	Class	"demo.o.Shop"	{}
+E	DEFINES	Module	"demo.o"	Function	"demo.o.get"	{}
+E	DEFINES	Module	"demo.o"	Function	"demo.o.list"	{}
+E	DEFINES	Module	"demo.o"	Function	"demo.o.make"	{}
+E	DEFINES	Module	"demo.o"	Function	"demo.o.put"	{}
+E	DEFINES	Module	"demo.o"	Function	"demo.o.start"	{}
+E	DEFINES_CONSTANT	Module	"demo.o"	Constant	"demo.o.api"	{}
+E	DEFINES_METHOD	Class	"demo.o.Shop"	Method	"demo.o.Shop.open"	{}
+E	REFERENCES	Function	"demo.o.make"	Function	"demo.o.make.build"	{"col":27,"end_col":37,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Function	"demo.o.make"	Function	"demo.o.make.run"	{"col":44,"end_col":63,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Method	"demo.o.Shop.open"	Function	"demo.o.Shop.open.keep"	{"col":49,"end_col":63,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Method	"demo.o.Shop.open"	Function	"demo.o.Shop.open.serve"	{"col":31,"end_col":41,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Module	"demo.o"	Function	"demo.o.get"	{"col":30,"end_col":44,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.o"	Function	"demo.o.list"	{"col":14,"end_col":23,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.o"	Function	"demo.o.put"	{"col":51,"end_col":58,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.o"	Function	"demo.o.start"	{"col":17,"end_col":27,"end_line":4,"line":4,"resolution":"exact"}
+N	Class	"demo.o.Shop"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:2ae2409dad580969f89c68517b18dd020310f4e97d90bb0f053c5adc99c635c9","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"Shop","path":"o.js","start_col":0,"start_line":3}
+N	Constant	"demo.o.api"	{"absolute_path":"<root>/o.js","name":"api","path":"o.js","start_col":6,"start_line":1,"value":"{ list() {}, get: function () {}, put: () => 1 }"}
+N	Function	"demo.o.Shop.open.keep"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:9ab5bb91e150b642e2c22d851ce5b86640d647437615da9e18d9f0f80ff6ded8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"keep","name_start_col":49,"name_start_line":3,"path":"o.js","positional_params":[],"start_col":49,"start_line":3}
+N	Function	"demo.o.Shop.open.serve"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:68dbd750b6a277074a50e5177153c61bf53f1113fc28861d6daff8d8fb73b7a2","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"serve","name_start_col":31,"name_start_line":3,"param_types":[],"path":"o.js","positional_params":[],"start_col":31,"start_line":3}
+N	Function	"demo.o.get"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:9ab5bb91e150b642e2c22d851ce5b86640d647437615da9e18d9f0f80ff6ded8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"get","name_start_col":30,"name_start_line":1,"object_binding":"demo.o.api","path":"o.js","positional_params":[],"start_col":30,"start_line":1}
+N	Function	"demo.o.list"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:5821d789ab5ee407d143963deeb23571af2a0719f16d4fcab84135246baf31c1","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"list","name_start_col":14,"name_start_line":1,"object_binding":"demo.o.api","param_types":[],"path":"o.js","positional_params":[],"start_col":14,"start_line":1}
+N	Function	"demo.o.make"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:cca07bfa38bf9ebc1da6d31e9c018eda1c303adb981822e1aea1f940cec5d85d","ast_branch_fingerprints":["19c2925c95d208c9"],"ast_fingerprint":"688f0a237138c23b","ast_fingerprint_nodes":15,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"make","name_start_col":9,"name_start_line":2,"param_types":[],"path":"o.js","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.o.make.build"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:d77bf3519b7378e6391b92dfa4883fc7d42f1f4263e0e7d6a516069f865396f3","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"build","name_start_col":27,"name_start_line":2,"param_types":[],"path":"o.js","positional_params":[],"start_col":27,"start_line":2}
+N	Function	"demo.o.make.run"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:4be0d80d3dbfcb6ea3c2ad3b69d690c84cf04cff5c93ad736db9fa19032de7bb","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"run","name_start_col":53,"name_start_line":2,"param_types":[],"path":"o.js","positional_params":[],"start_col":44,"start_line":2}
+N	Function	"demo.o.put"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:43fd1791db2922ecd472e17138839033fefa3bc2f3b42d06af54bfac8aa07c10","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"put","name_start_col":51,"name_start_line":1,"object_binding":"demo.o.api","path":"o.js","positional_params":[],"start_col":51,"start_line":1}
+N	Function	"demo.o.start"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:6caaa182fe7217f8c68eee16d152c9548a80730d00a95e79862e158635b4205c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"is_object_member":true,"modifiers":[],"name":"start","name_start_col":17,"name_start_line":4,"object_binding":"demo.o.default","param_types":[],"path":"o.js","positional_params":[],"start_col":17,"start_line":4}
+N	Method	"demo.o.Shop.open"	{"absolute_path":"<root>/o.js","anchor_hash":"ah1:28bca5b47c60ea19b53b03751254ce37538c4bfbeb9e1154bec256b87006da91","ast_branch_fingerprints":["d731a7866e43c6e6"],"ast_fingerprint":"3a09132c2fa92616","ast_fingerprint_nodes":14,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"open","name_start_col":13,"name_start_line":3,"param_types":[],"path":"o.js","positional_params":[],"start_col":13,"start_line":3}
+N	Module	"demo.o"	{"absolute_path":"<root>/o.js","flow_covered":true,"interface_fingerprint":"801a2c75f3d487ba00937b0aa3da0f9a9c451b5253fe72faaa096c331a6a41d9","name":"o.js","path":"o.js","unresolved_references":[],"unresolved_specifiers":[]}
