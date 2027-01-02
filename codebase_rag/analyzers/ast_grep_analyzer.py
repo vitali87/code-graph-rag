@@ -18,6 +18,7 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..utils.path_utils import cached_relative_path
+from ..utils.source_encoding import is_binary_source
 from .finding_filters import FINDING_FILTERS, FindingFilter
 
 if TYPE_CHECKING:
@@ -153,6 +154,8 @@ class FindingAnalyzer:
             try:
                 raw = file_path.read_bytes()
             except OSError:
+                continue
+            if is_binary_source(raw):
                 continue
             # decode with replacement so a few malformed bytes don't skip the
             # whole file; ast-grep tolerates U+FFFD in the source.

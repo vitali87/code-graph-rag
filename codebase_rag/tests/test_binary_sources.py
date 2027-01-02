@@ -15,6 +15,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import create_and_run_updater, get_node_names
+from codebase_rag.tests.test_database_schema import _build, _db
 from codebase_rag.tests.test_incremental_js_resolution_config import (
     _MODES,
     _ConfigChange,
@@ -109,6 +110,42 @@ def test_a_binary_file_is_a_file_without_definitions(
         if call[0][0] == cs.NodeLabel.FILE.value
     }
     assert files == {f"text.{suffix}", f"binary.{suffix}"}
+
+
+_WORKER = """import {Kafka} from "kafkajs"
+import { ORDERS as topic } from "./topics"
+async function work(message: string) {
+    await producer.send({topic, messages: [{value: message}]})
+}
+"""
+_BESIDE = """MATCH (found) WHERE found:Table OR found:Resource OR found:SecurityIssue
+RETURN found.name AS name"""
+
+
+@pytest.mark.parametrize("binary", [False, True], ids=["text", "binary"])
+def test_the_passes_beside_the_graph_skip_a_binary_file(
+    tmp_path: Path, binary: bool
+) -> None:
+    """Schema, topics and findings read the files again by themselves."""
+    pytest.importorskip("tree_sitter_typescript")
+    pytest.importorskip("ast_grep_py")
+    end = b"// \0\xe9\n" if binary else b"// \0\n"
+    root = tmp_path / "api"
+    root.mkdir()
+    (root / "user.ts").write_bytes(
+        b'@Entity("users")\nexport class User { @Column() mail: string; }\n' + end
+    )
+    (root / "topics.ts").write_bytes(b'export const ORDERS = "orders"\n' + end)
+    (root / "unsafe.ts").write_bytes(b"eval(name);\n" + end)
+
+    with _db(tmp_path) as db:
+        _build(root, db, capture="all", files={"worker.ts": _WORKER})
+        found = {str(row["name"]) for row in db.fetch_all(_BESIDE)}
+
+    of_text = {"users", "orders", "eval_use"}
+    assert {name for name in of_text if any(name in one for one in found)} == (
+        set() if binary else of_text
+    ), found
 
 
 # What `_write_after_cache` writes as a byte that is not UTF-8.

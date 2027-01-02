@@ -134,12 +134,23 @@ def _at(
 
 
 def _declared_cpp_arity(node: Node) -> Arity | None:
-    arity = _read_arity(cpp_parameter_list(node), _cpp_arity)
+    params = cpp_parameter_list(node)
+    arity = _read_arity(params, _cpp_arity)
     template = cs.CppNodeType.TEMPLATE_DECLARATION in (
         node.type,
         node.parent and node.parent.type,
     )
-    return arity and arity._replace(template=template)
+    return arity and arity._replace(template=template or _takes_auto(params))
+
+
+def _takes_auto(params: Node | None) -> bool:
+    """Whether a parameter's own type is `auto`, which makes a template of its
+    function without a `template<...>` in front."""
+    return any(
+        (written := param.child_by_field_name(cs.FIELD_TYPE))
+        and written.type == cs.TS_CPP_PLACEHOLDER_TYPE
+        for param in (params.named_children if params else ())
+    )
 
 
 def _read_arity(

@@ -494,6 +494,13 @@ template <class T> struct Maker { struct Deep { template <class V> V get(); }; }
 }
 template <class T> template <class V> V c::Maker<T>::Deep::get() { return {}; }
 int of_deep(c::Maker<int>::Deep& m) { return m.get<Other>().draw(); }
+
+struct Brief {
+    Good as(auto) { return {}; }
+    Bad as(int, auto&... rest) { return {}; }
+    Bad as(Other) { return {}; }
+};
+int of_auto(Brief& b) { return b.as<int>(1).draw(); }
 """
 
 _FITTING = {
@@ -501,6 +508,8 @@ _FITTING = {
     "takes_two": ({"Counted.get<int>", "Bad.draw"}, cs.EdgeResolution.EXACT),
     # `on<int>` cannot name the function that is no template.
     "of_a_template": ({"Mixed.on@15", "Good.draw"}, cs.EdgeResolution.EXACT),
+    # An `auto` parameter makes a template as well.
+    "of_auto": ({"Brief.as", "Brief.as@49"}, cs.EdgeResolution.OVERLOAD),
     # Either template can be the one specialized.
     "any_of_three": (
         {"Shaped.at", "Shaped.at@21", "Shaped.at<int>"},

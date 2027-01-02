@@ -132,7 +132,7 @@ _TYPE_DECLS = (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
 CSHARP_EXTERNAL_TARGET: tuple[str, str] = ("", "")
 
 _CONFIGURE_AWAIT_METHOD = "ConfigureAwait"
-_CONFIGURE_AWAIT_TAKES = frozenset({"bool", "ConfigureAwaitOptions"})
+_CONFIGURE_AWAIT_TAKES = frozenset({"bool", "Boolean", "ConfigureAwaitOptions"})
 
 
 def _ungrouped(expr: Node) -> Node:

@@ -601,6 +601,10 @@ public class User
     }
     public async Task Flag() { (await Load().ConfigureAwait(false)).Go(); }
     public async Task Variable(bool keep) { (await Load().ConfigureAwait(keep)).Go(); }
+    public async Task Long(System.Boolean keep)
+    {
+        (await Load().ConfigureAwait(keep)).Go();
+    }
     public async Task Options()
     {
         (await Load().ConfigureAwait(ConfigureAwaitOptions.None)).Go();
@@ -616,6 +620,7 @@ public class User
         "User.Local": "App.Other.Go",
         "User.Flag": "App.Plain.Go",
         "User.Variable": "App.Plain.Go",
+        "User.Long": "App.Plain.Go",
         "User.Options": "App.Plain.Go",
     }.items():
         reached = [dst for dst, _ in _targets_from(mock_ingestor, caller)]
