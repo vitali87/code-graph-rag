@@ -12933,6 +12933,18 @@ class GraphUpdater:
             )
         return set()
 
+    def _read_js_ts_and_python_ahead(
+        self, walked: list[tuple[Path, str]], sources: Mapping[str, bytes]
+    ) -> tuple[list[tuple[Path, str]] | None, list[tuple[Path, str]] | None]:
+        """Read the run's JS/TS files and its Python files on the engine before
+        pass 2, and answer the walk each family was read by: None for one whose
+        files pass 2 parses."""
+        js_ts = walked if self._js_ts_read_by_engine else None
+        self._read_js_ts_ahead(js_ts, sources)
+        python = walked if self._python_read_by_engine else None
+        self._read_python_ahead(python, sources)
+        return js_ts, python
+
     def _remember_note_places(self, hashes: FileHashCache) -> None:
         if self._is_full_build or self._parser_changed:
             self._note_places = self._read_note_places(hashes)
@@ -13175,10 +13187,9 @@ class GraphUpdater:
         )
         reindexed_keys = self._leave_go_packages_read_apart_alone(scan, reindexed_keys)
         sources = {key: data for _fp, key, _new, data in scan.changed_entries}
-        js_ts_walk = eligible_files if self._js_ts_read_by_engine else None
-        self._read_js_ts_ahead(js_ts_walk, sources)
-        python_walk = eligible_files if self._python_read_by_engine else None
-        self._read_python_ahead(python_walk, sources)
+        js_ts_walk, python_walk = self._read_js_ts_and_python_ahead(
+            eligible_files, sources
+        )
         # Discovery and change detection are done: nothing below changes what
         # `scan` holds. The plan is written here, before the inbound edges are
         # captured and any subtree deleted, so a write that fails leaves the

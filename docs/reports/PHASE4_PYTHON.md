@@ -1654,7 +1654,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      Still Python's: where the source roots are, which step 5 moves. The
      engine writes no `index.txt` of its own for Python: the tests above hold
      each of its sections to Python's one by one.
-   - 4b (#PPPP), what contains each Module and definition (`py::rows`):
+   - 4b (#4459), what contains each Module and definition (`py::rows`):
      CONTAINS_MODULE, DEFINES and DEFINES_METHOD. Stage 6 finds the function
      around a definition by the name that function asked for, which another
      `def` or another language may hold, so the engine builds them once every
@@ -1670,7 +1670,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and held pass 2's back in a gate until then, and the gate went two steps
      later, when pass 2 parsed no JS/TS any more. Python's rows are compared
      here and in 4c, and written from 4d on, so they need none.
-   - 4c (#QQQQ), what pass 2 holds and writes of each definition besides its
+   - 4c (#4460), what pass 2 holds and writes of each definition besides its
      node (`py::facts`): the type facts of the functions and methods, each
      annotation with the type parameters around it blanked in place, in quotes
      too; the declared types of the parameters, fields and constants; the
@@ -1685,7 +1685,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and members of django, pandas, Superset, the standard library and this
      repository, the files of django and Superset damaged at random too, and
      207,000 of generated files had no difference.
-   - 4d, in two parts. The first (#RRRR) fills the run's own tables of its
+   - 4d, in two parts. The first (#4461) fills the run's own tables of its
      Python files from the fold (`python_hand_back.py`), which pass 2 fills
      while it parses and every later pass still on Python reads: the modules,
      the registry's definitions with their marks, where each function starts,
@@ -1699,7 +1699,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      of django, pandas, Superset, the standard library and this repository,
      the files of django and Superset damaged at random too, and 336,000 of
      generated files had no difference. Filling django's takes 1.5 seconds.
-   - The second part of 4d (#SSSS): pass 2 parses no Python file under the
+   - The second part of 4d (#4462): pass 2 parses no Python file under the
      preview, and the run writes the engine's rows and facts. The engine reads
      the files ahead of pass 2, those the run re-parses from the bytes it
      hashed, and pass 2 registers each at its place in the walk from that
