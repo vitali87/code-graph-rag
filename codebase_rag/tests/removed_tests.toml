@@ -97046,3 +97046,11 @@ test = "rust/cgr_graph_rs/src/engine/merge/tests.rs::a_suffixed_claim_overwrites
 replaced_by = ["rust/cgr_graph_rs/src/engine/merge/tests.rs::a_claim_takes_its_suffix_again_until_the_name_is_free"]
 reason = "Checked that a file told apart by its extension takes a name another file holds, as Python's map did. The renamed test checks that each keeps a name of its own."
 pull_request = 4471
+
+[[removed]]
+test = "codebase_rag/tests/test_python_engine_call_pass.py::TestWhichPassTakesAFile::test_pythons_takes_them_for_the_io_group"
+replaced_by = [
+    "codebase_rag/tests/test_python_engine_call_pass.py::TestWhichPassTakesAFile::test_with_the_io_group_on_the_engine_takes_them_too",
+]
+reason = "The engine writes what Python's I/O files hold, so the test says that it takes them with the group on."
+pull_request = 4479
