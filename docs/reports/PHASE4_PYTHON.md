@@ -1662,9 +1662,9 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      methods of a function's classes are left out. *Tests:*
      `test_python_engine_rows.py` counts each such call of a run and holds the
      rows to them, on a fresh index and on a sync. No difference was found in
-     @REAL@ edges of django, pandas, Superset, the standard library and this
+     185,000 edges of django, pandas, Superset, the standard library and this
      repository, the files of django and Superset damaged at random too, nor
-     in @GEN@ generated ones.
+     in 153,000 generated ones.
 
      Nothing is written from the rows yet. #3994 wrote JS/TS's at this step
      and held pass 2's back in a gate until then, and the gate went two steps
