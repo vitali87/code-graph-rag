@@ -10,7 +10,7 @@ module	demo.util.u	{"language":"go","path":"util/u.go"}
 simple_name	Helper	["demo.util.u.Helper"]
 simple_name	Thing	["demo.util.u.Thing"]
 simple_name	main	["demo.main.main"]
-E	CALLS	Function	"demo.main.main"	Function	"demo.util.u.Helper"	{"arg_count":0,"candidates":1,"col":1,"end_col":9,"end_line":6,"heuristic_kind":"unique_name","kwarg_names":[],"line":6,"resolution":"heuristic"}
+E	CALLS	Function	"demo.main.main"	Function	"demo.util.u.Helper"	{"arg_count":0,"col":1,"end_col":9,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
 E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.u"	{}
 E	CONTAINS_MODULE	Project	"demo"	Module	"demo.main"	{}
 E	DEFINES	Module	"demo.main"	Function	"demo.main.main"	{}
