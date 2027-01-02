@@ -651,6 +651,15 @@ PY_BUILTIN_TOTAL_OPERATORS: dict[str, frozenset[str]] = {
 }
 
 
+class PyLayoutKey(StrEnum):
+    """The fields of the Python layout a run keeps (`python_layout.py`)."""
+
+    PACKAGE = "package"
+    NAMED = "named"
+    TOPS = "tops"
+    ROOTS = "roots"
+
+
 class PyTypeQuestion(StrEnum):
     """What the inference asks the type of, or the types by name."""
 

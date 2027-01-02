@@ -209,12 +209,17 @@ def _write_after_cache(root: Path, rel: str, text: str | None) -> None:
     path = root / rel
     if text is None:
         path.unlink()
+        # As a checkout does: git keeps no folder without a file.
+        for folder in (root / parent for parent in Path(rel).parents):
+            if folder != root and not any(folder.iterdir()):
+                folder.rmdir()
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         os.utime(path, (stamp, stamp))
-    for folder in (path.parent, root):
-        os.utime(folder, (stamp, stamp))
+    for folder in {path.parent, root}:
+        if folder.is_dir():
+            os.utime(folder, (stamp, stamp))
 
 
 def _sync(

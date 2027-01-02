@@ -900,21 +900,47 @@ Each manifest and package initialiser the resolver asks about joins the
 digest check. One edited between the run's walk and the engine's read marks
 the run's Python files to be read again (lesson 4).
 
-One difference is known before the port starts, as JS/TS's tsconfig rules
-were (#3983, #3985). Python computes these once per updater, when the
-factory first builds its `ImportProcessor`, and never clears them:
+One difference was known before the port started, as JS/TS's tsconfig rules
+were (#3983, #3985). Python computed these once per updater, when the
+factory first built its `ImportProcessor`, and never cleared them:
 
 - the source roots;
 - `repo_is_package`;
 - the project-named package;
 - the `lru_cache`s of the local-module and source-root lookups.
 
-The watcher and the MCP server hold one updater across runs. They keep
-their first run's layout after `src/newpkg/__init__.py`, a root
-`__init__.py` or a `package-dir` entry is added. The engine reads them on
-every run. Step 0 settles which is right, with a held-updater test and a
-sync test, and fixes Python first if a sync then differs from a fresh
-index.
+The watcher and the MCP server hold one updater across runs, and kept their
+first run's layout after a `src/newpkg/__init__.py`, a root `__init__.py` or
+a `package-dir` entry was added. A new updater read the new layout, but its
+sync differed from a fresh index too: the files whose imports the change
+moves are unchanged, and no edge leads from them to what changed. Of 28
+kinds of change tried, 15 left old edges on a new updater, and 25 on a held
+one.
+
+Step 0 settled it in Python (#4425), in `parsers/python_layout.py`:
+
+- The layout is one value: whether the root is a package, whether it holds a
+  folder with the project's name, the names the root answers for, and the
+  source roots. Each run reads it again, and a re-ingest does when a Python
+  file, a `pyproject.toml` or a folder at the root came or went.
+- A run keeps the layout its graph was written by, in the checkout's state
+  directory, one file per project. It is written after the graph is.
+- A sync that finds another layout asks which import names moved, and
+  re-parses the Python files whose text imports one. It asks the text and
+  not the graph's edges, because an import that led to a module the project
+  lacks has no edge.
+- With no layout kept, or when the project's own name changed its meaning,
+  every Python file is re-parsed.
+
+The engine takes the same rule: its layout joins the index's sections, and
+the names come from each file's own import section instead of its text.
+
+Two differences between a sync and a fresh index are older than this and are
+no matter of the layout. An import that names no module of the project still
+finds the only one its path ends like (`_verify_internal_import_target`), and
+a second such module, once added, does not make the first one's importers be
+read again. And a re-ingest that deletes a package's last file leaves its
+Package node until the next sync.
 
 A differential test holds the port to Python while Python's exists. It runs
 a generated corpus of layouts against requests from files at every depth:
@@ -1071,7 +1097,7 @@ first. Four are known before any engine code exists; step 0 lands them.
 | Section 2 | Reads the interpreter it runs in: its standard library, its `site-packages` and an hour-long cache shared across processes | The engine has no interpreter, and the same repository gives different graphs on two installations |
 | Lesson 1 | Drops a caller's whole type map when return-type inference passes the recursion limit (a chain of 300 functions on this commit) | The engine's own stack resolves what Python gives up on |
 | Section 2 | Memoises return types computed under a cut cycle | The engine's per-worker caches ask in another order |
-| Section 4 | Keeps a held updater's source roots, package flags and lookups for its life | The engine reads them on every run |
+| Section 4 | Kept a held updater's source roots, package flags and lookups for its life | Python reads them on every run since #4425, and the engine does |
 
 Others are likely:
 
@@ -1401,7 +1427,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      (section 2), done in #4424. *Tests:* the 300-long chain resolves; a
      cycle's members asked in two orders give one answer.
    - The held updater's layout (section 4) settled with a held-updater
-     test and a sync test, Python fixed if they differ.
+     test and a sync test, Python fixed where they differed. Done in #4425.
    - The Python evaluations take `--preview` and a target, and run in
      Toolchain Tests on Python on the pinned checkouts and on
      `codebase_rag`, numbers recorded.

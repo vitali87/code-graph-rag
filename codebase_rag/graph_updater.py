@@ -227,6 +227,7 @@ from .parsers.notebook import (
     NotebookSkipped,
     NotebookSource,
     is_notebook_path,
+    notebook_source_text,
     read_notebook,
 )
 from .parsers.parameter_nodes import PendingParameterType
@@ -234,6 +235,13 @@ from .parsers.php import class_names as php_class_names
 from .parsers.php.namespaces import enclosing_namespace
 from .parsers.php.routes import collect_php_routes
 from .parsers.py.ast_analyzer import clear_scope_facts
+from .parsers.python_layout import (
+    PythonLayout,
+    imports_any_of,
+    layout_as_json,
+    layout_from_json,
+    moved_names,
+)
 from .parsers.rs import utils as rs_utils
 from .parsers.scala_frontend.bindings import ScalaBindings
 from .parsers.string_call import load_string_call_specs
@@ -1122,6 +1130,13 @@ def _trace_carry_file(state_dir: Path, project_name: str) -> Path:
     return state_dir / cs.TRACE_CARRY_PROJECT_TEMPLATE.format(digest=digest)
 
 
+def _python_layout_file(state_dir: Path, project_name: str) -> Path:
+    """The file holding the layout `project_name`'s Python imports were
+    resolved by (`python_layout.py`)."""
+    digest = hashlib.sha256(project_name.encode(cs.ENCODING_UTF8)).hexdigest()
+    return state_dir / cs.PYTHON_LAYOUT_PROJECT_TEMPLATE.format(digest=digest)
+
+
 _CALLABLE_NODE_TYPES = frozenset({NodeType.FUNCTION, NodeType.METHOD, NodeType.CLASS})
 _CLASS_LIKE_TYPES = frozenset({NodeType.CLASS, NodeType.INTERFACE})
 _NAMED_TYPES = _CLASS_LIKE_TYPES | {NodeType.ENUM}
@@ -1157,7 +1172,11 @@ def _flow_state_unchanged(flow_path: Path, state: FlowState) -> bool:
 
 
 def _save_flow_state(state_path: Path, state: FlowState) -> None:
-    payload = _serialize_flow_state(state)
+    _replace_state_file(state_path, _serialize_flow_state(state))
+
+
+def _replace_state_file(state_path: Path, payload: str) -> None:
+    """Put `payload` at `state_path` whole, or raise and leave what is there."""
     state_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = _open_exclusive_temp(state_path)
     tmp_path = Path(tmp_name)
@@ -2822,6 +2841,11 @@ class GraphUpdater:
         self._js_ts_walk_hashes: FileHashCache | None = None
         self._js_resolution_rules_refreshed = False
         self._pending_js_config_hashes: dict[str, str] | None = None
+        # The layout this run resolves Python imports by, until its graph is
+        # written, and the one the graph was last written by, for a checkout
+        # whose state directory cannot be.
+        self._pending_python_layout: PythonLayout | None = None
+        self._written_python_layout: PythonLayout | None = None
         # The files a stage after the re-parse could not read again, this run
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
@@ -5565,6 +5589,7 @@ class GraphUpdater:
         self._js_ts_engine_rows = ()
         self._js_resolution_rules_refreshed = False
         self._pending_js_config_hashes = None
+        self._pending_python_layout = None
         self._go_engine_index = None
         self._go_engine_calls = None
         self._js_ts_engine_calls = None
@@ -6141,6 +6166,7 @@ class GraphUpdater:
         if self._pending_js_config_hashes is not None and self._single_file is None:
             self._persist_js_excluded_config_hashes(self._pending_js_config_hashes)
             self._pending_js_config_hashes = None
+        self._keep_python_layout()
 
         self._commit_pending_flow_state()
 
@@ -9394,6 +9420,125 @@ class GraphUpdater:
         # the lookup itself fails.
         return set() if self._registry_unread else waiters
 
+    def _python_layout_waiters(
+        self, came_or_went: Collection[str], edited: Iterable[str]
+    ) -> set[str]:
+        """The Python files whose imports may lead elsewhere since the last
+        run, because a package, a source root or a top-level name came or
+        went (`python_layout.py`).
+
+        Such a file is unchanged, and no edge leads from it to the
+        `__init__.py` or the `pyproject.toml` that moved its import. A failed
+        read aborts before any delete, as one of the JS/TS rules does: the
+        change is not seen again.
+        """
+        if self._is_full_build or not (
+            any(
+                PurePosixPath(key).name == cs.DEP_FILE_PYPROJECT
+                for key in (*came_or_went, *edited)
+            )
+            or self._may_move_python_layout(came_or_went)
+        ):
+            return set()
+        import_processor = self.factory.import_processor
+        import_processor.reset_python_layout()
+        layout = import_processor.python_layout
+        self._pending_python_layout = layout
+        moved = moved_names(
+            self._last_python_layout(),
+            layout,
+            [key for key in came_or_went if key.endswith(cs.PY_EXTENSIONS)],
+            self.project_name,
+        )
+        if moved is not None and not moved:
+            return set()
+        try:
+            rows = self._project_module_rows()
+        except Exception as exc:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="Python modules")
+            raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN) from exc
+        if self._registry_unread:
+            raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN)
+        paths = {
+            path
+            for row in rows
+            if isinstance(path := row.get(cs.KEY_PATH), str)
+            and path.endswith((*cs.PY_EXTENSIONS, cs.EXT_IPYNB))
+        }
+        if moved is None:
+            return paths
+        return {path for path in paths if self._may_import(path, moved)}
+
+    def _may_import(self, key: str, names: frozenset[str]) -> bool:
+        path = self._member_file_on_disk(key)
+        if path is None:
+            return False
+        try:
+            data = _read_bytes(path)
+        except OSError:
+            # Re-parsed, or marked for the next sync when it still cannot be
+            # read then.
+            return True
+        # A notebook's JSON may hold a whole cell on one line.
+        text = (
+            notebook_source_text(data)
+            if is_notebook_path(path)
+            else data.decode(cs.ENCODING_UTF8, errors="replace")
+        )
+        return text is not None and imports_any_of(text, names)
+
+    def _may_move_python_layout(self, came_or_went: Iterable[str]) -> bool:
+        """Whether files that came or went can move a Python import: Python
+        files, or a file with which a folder at the root came or went, since
+        `import docs` means that folder whatever it holds."""
+        folders: set[str] = set()
+        for key in came_or_went:
+            if key.endswith(cs.PY_EXTENSIONS):
+                return True
+            folder, nested, _ = key.partition(cs.SEPARATOR_SLASH)
+            if nested:
+                folders.add(folder)
+        if not folders or (last := self._last_python_layout()) is None:
+            return False
+        return any(
+            (folder in last.tops) != (self.repo_path / folder).is_dir()
+            for folder in folders
+        )
+
+    def _last_python_layout(self) -> PythonLayout | None:
+        """The layout this project's graph was written by, as the last run to
+        write it left it, in this process or another."""
+        path = _python_layout_file(self.state_dir, self.project_name)
+        try:
+            kept = layout_from_json(
+                loads_json(path.read_text(encoding=cs.ENCODING_UTF8))
+            )
+        except (OSError, ValueError):
+            kept = None
+        return kept or self._written_python_layout
+
+    def _note_python_layout(self, parsed: Iterable[str]) -> None:
+        """Keep the layout with this run's graph when the run read every file
+        again, so that all of it follows the layout."""
+        if (self._is_full_build or self._parser_changed) and any(
+            key.endswith(cs.PY_EXTENSIONS) for key in parsed
+        ):
+            self._pending_python_layout = self.factory.import_processor.python_layout
+
+    def _keep_python_layout(self) -> None:
+        layout = self._pending_python_layout
+        self._pending_python_layout = None
+        if layout is None or self._single_file is not None:
+            return
+        self._written_python_layout = layout
+        path = _python_layout_file(self.state_dir, self.project_name)
+        try:
+            _replace_state_file(path, json.dumps(layout_as_json(layout)))
+        except OSError:
+            # An older layout left there would be taken for this one.
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+
     def _js_resolution_config_waiters(self, keys: Iterable[str]) -> set[str]:
         """Every JS/TS file, when a file the JS/TS resolution rules are read
         from is added, deleted or edited.
@@ -12609,6 +12754,7 @@ class GraphUpdater:
         self.factory.import_processor.reset_systemverilog()
         self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
+        self.factory.import_processor.reset_python_layout()
         cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
         dir_mtimes_path = self.state_dir / cs.DIR_MTIMES_FILENAME
         frame_baseline, old_hashes, reindex_all = self._read_frame_baseline(
@@ -12705,6 +12851,7 @@ class GraphUpdater:
             *self._js_resolution_config_waiters(
                 {*present, *deleted_before_parse, *changed_excluded_js}
             ),
+            *self._python_layout_waiters({*added_keys, *deleted_before_parse}, edited),
             *structural_waiters,
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(
@@ -13034,6 +13181,7 @@ class GraphUpdater:
         self._stash_js_excluded_config_hashes(
             is_full_build, {*present, *deleted_before_parse, *changed_excluded_js}
         )
+        self._note_python_layout(present)
         # Deferred to the post-flush commit point in `run` (issue #1615).
         self._stash_pending_caches(
             cache_path,
@@ -17131,8 +17279,12 @@ class GraphUpdater:
             for key, path in sorted(present.items())
             if created is None or key not in created
         ]
-        # First, as on the batch path: it reads the rules again.
-        config_waiters = self._js_resolution_config_waiters((*keys, *extra_config_keys))
+        # First, as on the batch path: they read the rules again.
+        config_waiters = self._js_resolution_config_waiters(
+            (*keys, *extra_config_keys)
+        ) | self._python_layout_waiters(
+            {*gone, *(key for key, _ in created_entries)}, keys
+        )
         waiters = {
             *config_waiters,
             *self._unresolved_importer_keys(sorted(present)),
@@ -18059,6 +18211,7 @@ class GraphUpdater:
             )
         )
         self._reingest_update_hashes(cache_path, hashes, reparse, parsed, gone)
+        self._keep_python_layout()
         self._reingest_refresh_js_config_hashes((*present, *gone, *skipped_js_configs))
 
         report = ReingestReport(
