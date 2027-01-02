@@ -6,6 +6,7 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 HOSTED = "ubuntu-latest"
+BOTH_SHARDS = 8
 WINDOWS = "windows-latest"
 HOSTED_SCAN = "ubuntu-24.04-arm"
 
@@ -46,6 +47,22 @@ def _windows_route(linux: str) -> str:
     )
 
 
+def _both_cells(linux: str) -> list[dict[str, str]]:
+    """The Ubuntu 3.13 cells, which index each repository on both engines and
+    so run in more shards than the matrix's own: each is a cell of its own,
+    with every key the matrix gives the others."""
+    return [
+        {
+            "os": HOSTED,
+            "runner": linux,
+            "python-version": "3.13",
+            "engine-mode": "both",
+            "shard": f"{shard}/{BOTH_SHARDS}",
+        }
+        for shard in range(1, BOTH_SHARDS + 1)
+    ]
+
+
 def test_unit_runner_override_applies_only_to_ubuntu() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     unit = jobs["test-unit"]
@@ -54,11 +71,13 @@ def test_unit_runner_override_applies_only_to_ubuntu() -> None:
     ]
     linux = jobs["lint"]["runs-on"]
     assert [item for item in overrides if item["runner"] == linux] == [
-        {"os": HOSTED, "runner": linux}
+        {"os": HOSTED, "runner": linux},
+        *_both_cells(linux),
     ]
     assert overrides == [
         {"os": HOSTED, "runner": linux},
         {"os": WINDOWS, "runner": _windows_route(linux)},
+        *_both_cells(linux),
     ]
     for step in unit["steps"]:
         if "secrets." in str(step):
@@ -185,7 +204,7 @@ def test_pre_merge_verifier_requires_each_wheel_smoke_matrix_result() -> None:
     assert missing_aggregated_jobs(reruns) == names[1:]
 
 
-def test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters() -> None:
+def test_unit_suite_jobs_use_dist_load_and_only_the_both_cells_run_in_eighths() -> None:
     workflows_dir = WORKFLOW.parent
     ci_jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     sonar_jobs = yaml.safe_load(
@@ -213,7 +232,9 @@ def test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters() -> None:
 
     matrix = ci_jobs["test-unit"]["strategy"]["matrix"]
     assert matrix["shard"] == ["1/4", "2/4", "3/4", "4/4"]
-    assert "exclude" not in matrix
+    assert matrix["exclude"] == [{"os": HOSTED, "python-version": "3.13"}]
+    both = [cell for cell in matrix["include"] if cell.get("engine-mode") == "both"]
+    assert both == _both_cells(ci_jobs["lint"]["runs-on"])
 
 
 def test_other_workflows_use_the_same_trust_check_and_limit_write_access() -> None:

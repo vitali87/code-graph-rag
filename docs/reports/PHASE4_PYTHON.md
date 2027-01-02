@@ -2052,6 +2052,16 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
       their measured time.
     - Worked when: every cell passes; the pull request lists the marked
       tests and the cells' times.
+    - Done in #PJOIN. `CGR_INDEX_ENGINE=python=rust`, or `rust` alone, puts a
+      user's Python files on the engine from here on; the default stays. With
+      it py-tree-sitter takes Python's grammar from the crate in every
+      process, and CI gains three checks beside the unit cells, each until
+      Python's engine goes: the evaluations held to one set of scores on
+      both engines, `scripts.handoff compare` over the pinned repositories,
+      and the reference graphs with `--index-engine rust`, which ran Python's
+      on Python before. The marks were put there by the steps before, each
+      with the tests it met: 53 in 34 test files. The Ubuntu 3.13 cells run
+      in eighths.
 11. **The internals tests, rewritten**, in four pull requests:
     - the pure functions as Rust tests;
     - module resolution's as Rust tests and the corpus;

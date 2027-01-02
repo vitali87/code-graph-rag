@@ -85,10 +85,10 @@ def test_own(own_selection, tmp_path):
 """
 
 # The child's line for `rust` asked through the default, for the languages
-# this build runs on Python alone: every one but Go, JavaScript, TypeScript
-# and TSX. Go asked by name runs on Rust and is no line.
+# this build runs on Python alone: every one but Go, JavaScript, TypeScript,
+# TSX and Python. Go asked by name runs on Rust and is no line.
 CHILD_RUST_DEFAULT = (
-    "Index engine: this build cannot index python, rust, scala, java, c, cpp, "
+    "Index engine: this build cannot index rust, scala, java, c, cpp, "
     "php, lua, c_sharp, dart, sql, julia, lean, systemverilog on Rust, so they "
     "index on Python"
 )
@@ -169,7 +169,9 @@ def test_go_and_js_on_rust_alone(replicas, tmp_path):
 
 def test_java_on_rust(replicas, tmp_path):
     updater = index(java_repo(tmp_path), tmp_path)
-    assert updater.rust_languages == cs.RUST_ONLY_LANGUAGES | {cs.SupportedLanguage.JAVA}
+    assert updater.rust_languages == cs.RUST_ONLY_LANGUAGES | {
+        cs.SupportedLanguage.JAVA, cs.SupportedLanguage.PYTHON
+    }
     # Once with every language on Python, once with the test's own selection.
     assert [selection is None for selection in replicas] == [False, True]
 
@@ -177,7 +179,7 @@ def test_java_on_rust(replicas, tmp_path):
 def test_no_file_on_rust(replicas, tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "m.py").write_text("def f():\\n    return 1\\n", encoding="utf-8")
+    (repo / "m.lua").write_text("function f() return 1 end\\n", encoding="utf-8")
     index(repo, tmp_path)
     assert replicas == []
 
@@ -243,7 +245,7 @@ def test_planted(planted, tmp_path):
     index(java_repo(tmp_path), tmp_path)
 """
 
-# A pass that raises on a Python file, whose calls both engines leave to it:
+# A pass that raises on a Lua file, whose calls both engines leave to it:
 # each scratch run swallows it as the test's own run does.
 SWALLOWED = """
 from codebase_rag.parsers.call_processor import CallProcessor
@@ -254,7 +256,7 @@ def broken_calls(monkeypatch):
     original = CallProcessor._ingest_function_calls
 
     def boom(self, node, caller, kind, module, language, *args, **kwargs):
-        if language == cs.SupportedLanguage.PYTHON:
+        if language == cs.SupportedLanguage.LUA:
             raise RuntimeError("pass exploded")
         original(self, node, caller, kind, module, language, *args, **kwargs)
 
@@ -263,7 +265,7 @@ def broken_calls(monkeypatch):
 
 def mixed_repo(tmp_path):
     repo = java_repo(tmp_path)
-    (repo / "tool.py").write_text("def run():\\n    print()\\n", encoding="utf-8")
+    (repo / "tool.lua").write_text("function run() print() end\\n", encoding="utf-8")
     return repo
 
 
@@ -392,7 +394,7 @@ def test_no_grammar(replicas, tmp_path):
         skip_embeddings=True, state_dir=tmp_path / "state",
     )
     updater.run()
-    assert updater.rust_languages == cs.RUST_ONLY_LANGUAGES | {cs.SupportedLanguage.JAVA}
+    assert cs.SupportedLanguage.JAVA in updater.rust_languages
     assert replicas == []
 """
 
@@ -899,8 +901,8 @@ def test_a_failure_a_scratch_run_swallows_is_reported(
     report = _report(result)
     # Each run swallows the pass's failure for the function and its file.
     swallowed = [
-        "    Failed to process calls in repo.tool.run (tool.py)*",
-        "    Failed to process calls in *tool.py: pass exploded",
+        "    Failed to process calls in repo.tool.run (tool.lua)*",
+        "    Failed to process calls in *tool.lua: pass exploded",
     ]
     expected = [
         "  files: same",
@@ -1139,7 +1141,7 @@ def planted_modules(monkeypatch):
 def module_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "a.py").write_text("X = 1\\n", encoding="utf-8")
+    (repo / "a.lua").write_text("X = 1\\n", encoding="utf-8")
     return repo
 
 
@@ -1189,10 +1191,10 @@ def test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_differen
     heading, removed, added = result.outlines[start : start + 3]
     assert heading.endswith(": 1 lines only in Python's, 1 only in the frame's")
     assert fnmatch.fnmatch(
-        removed, '    - module\t*.a\t{"language":"python","path":"a.py"}'
+        removed, '    - module\t*.a\t{"language":"lua","path":"a.lua"}'
     )
     assert fnmatch.fnmatch(
-        added, '    + module\t*.a.renamed\t{"language":"python","path":"a.py"}'
+        added, '    + module\t*.a.renamed\t{"language":"lua","path":"a.lua"}'
     )
 
 

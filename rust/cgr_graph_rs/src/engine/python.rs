@@ -106,11 +106,13 @@ impl PyEngine {
 
     /// The languages this build indexes, whole families only
     /// (`index_engine.rust_engine_languages()`, docs/reports/PHASE3_GO.md,
-    /// section 6): Go, and JavaScript, TypeScript and TSX
-    /// (docs/reports/PHASE4_JSTS.md, section 7).
+    /// section 6): Go, JavaScript, TypeScript and TSX
+    /// (docs/reports/PHASE4_JSTS.md, section 7), and Python
+    /// (docs/reports/PHASE4_PYTHON.md, section 7).
     #[staticmethod]
     fn languages() -> Vec<&'static str> {
-        std::iter::once(GO_LANGUAGE)
+        [GO_LANGUAGE, python_engine::PYTHON_LANGUAGE]
+            .into_iter()
             .chain(Grammar::ALL.map(Grammar::name))
             .collect()
     }

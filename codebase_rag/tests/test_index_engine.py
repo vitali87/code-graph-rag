@@ -161,10 +161,11 @@ def test_family_rule_and_defaults_table_invariants() -> None:
 
 
 @pytest.mark.usefixtures("no_engine_preview")
-def test_go_and_the_js_ts_family_can_run_on_rust_in_this_build() -> None:
+def test_go_js_ts_and_python_can_run_on_rust_in_this_build() -> None:
     # Phase 3's step 10 listed Go (docs/reports/PHASE3_GO.md), and phase 4's
-    # the family (docs/reports/PHASE4_JSTS.md).
-    assert rust_engine_languages() == _JS_FAMILY | {L.GO}
+    # the family (docs/reports/PHASE4_JSTS.md) and Python
+    # (docs/reports/PHASE4_PYTHON.md).
+    assert rust_engine_languages() == _JS_FAMILY | {L.GO, L.PYTHON}
 
 
 @pytest.mark.usefixtures("no_engine_preview", "engine_lists_nothing")

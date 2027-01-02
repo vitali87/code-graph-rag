@@ -253,15 +253,15 @@ def test_capture_engine_and_rust_extension_are_parser_identity(
     monkeypatch.setattr(config.settings, "CAPTURE_FUNCTION_LOCAL_DEFINITIONS", False)
     assert compute_parser_fingerprint() != t_fp
 
-    # Equivalent resolved index engines share a fingerprint: this build lists
-    # Go and the JavaScript family, which have no other engine, so only a
-    # selection that moves another language, here under a preview, has one of
-    # its own.
+    # Equivalent resolved index engines share a fingerprint: Go and the
+    # JavaScript family have no other engine, so only a selection that moves
+    # another language, Python or here Java under a preview, has one of its
+    # own.
     fps = set()
     for spec in (
         "auto",
         "python",
-        "rust",
+        "rust,python=python",
         "go=rust",
         "auto,go=python",
         "python,java=rust",
@@ -272,6 +272,12 @@ def test_capture_engine_and_rust_extension_are_parser_identity(
         fps.add(compute_parser_fingerprint())
         fps.add(compute_parser_fingerprint(engines=_engines(spec)))
     assert len(fps) == 1
+    on_rust = {
+        compute_parser_fingerprint(engines=_engines(spec))
+        for spec in ("rust", "python=rust")
+    }
+    assert len(on_rust) == 1
+    assert not on_rust & fps
     with monkeypatch.context() as previewed:
         previewed.setattr(
             index_engine, "PREVIEW", frozenset({cs.SupportedLanguage.JAVA})

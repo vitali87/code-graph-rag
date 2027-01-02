@@ -41,14 +41,14 @@ that patches the built-in names or endings the frame holds copies of, what
 Python's walk or module naming decides with, or how a file is parsed into the
 map is not compared, and keeps Python's naming.
 
-The languages the build indexes on Rust (`rust_engine_languages()`) are Go
-and JavaScript, TypeScript and TSX. Python no longer indexes Go
-(`RUST_ONLY_LANGUAGES`), so there is nothing to compare it with, and `both`
-compares the other three and a language under preview; an updater with none is
-skipped before its repository is read. What Python's Go code answered before
-it was deleted is recorded, and `test_go_engine_recorded.py` holds the engine
-to it. The Rust side holds what the port has moved and Python's passes the
-rest.
+The languages the build indexes on Rust (`rust_engine_languages()`) are Go,
+JavaScript, TypeScript, TSX and Python. Python no longer indexes the first
+four (`RUST_ONLY_LANGUAGES`), so there is nothing to compare them with, and
+`both` compares Python and a language under preview; an updater with none is
+skipped before its repository is read. What Python's Go and JS/TS code
+answered before it was deleted is recorded, and `test_go_engine_recorded.py`
+and `test_js_ts_engine_recorded.py` hold the engine to it. The Rust side holds
+what the port has moved and Python's passes the rest.
 
 The `--engine-preview` option (docs/reports/PHASE3_GO.md, section 10) names
 languages whose port is under way: for the session it sets

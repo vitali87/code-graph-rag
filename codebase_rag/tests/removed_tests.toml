@@ -97046,3 +97046,15 @@ test = "rust/cgr_graph_rs/src/engine/merge/tests.rs::a_suffixed_claim_overwrites
 replaced_by = ["rust/cgr_graph_rs/src/engine/merge/tests.rs::a_claim_takes_its_suffix_again_until_the_name_is_free"]
 reason = "Checked that a file told apart by its extension takes a name another file holds, as Python's map did. The renamed test checks that each keeps a name of its own."
 pull_request = 4471
+
+[[removed]]
+test = "codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters"
+replaced_by = ["codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_only_the_both_cells_run_in_eighths"]
+reason = "Renamed: the Ubuntu 3.13 cells compare Python's two engines now, and run in eighths."
+pull_request = 4480
+
+[[removed]]
+test = "codebase_rag/tests/test_index_engine.py::test_go_and_the_js_ts_family_can_run_on_rust_in_this_build"
+replaced_by = ["codebase_rag/tests/test_index_engine.py::test_go_js_ts_and_python_can_run_on_rust_in_this_build"]
+reason = "Renamed: the engine lists Python too."
+pull_request = 4480

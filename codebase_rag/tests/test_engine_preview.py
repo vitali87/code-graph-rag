@@ -24,7 +24,9 @@ PLUGIN = ("-p", "codebase_rag.tests.engine_modes", "-p", "no:cacheprovider")
 PREVIEW = "java"
 PREVIEWED_LANGUAGES = "['java']"
 LISTED = "['go', 'javascript', 'tsx', 'typescript']"
-WITH_JAVA = "['go', 'java', 'javascript', 'tsx', 'typescript']"
+# Python is on Rust where a selection asks for every language there.
+WITH_JAVA = "['go', 'java', 'javascript', 'python', 'tsx', 'typescript']"
+WITH_PYTHON = "['go', 'javascript', 'python', 'tsx', 'typescript']"
 
 # Indexes a small Java repository, as a test of the suite does, and prints the
 # languages its updater put on Rust and the selections the scratch indexes of
@@ -159,7 +161,7 @@ def test_without_the_option_nothing_is_previewed(
     assert not any(line.startswith("engine preview") for line in result.outlines)
     # Nothing previewed, and the repository holds no language the build lists
     # itself, so `both` has nothing to compare.
-    assert _printed(result) == ["preview=[]", f"rust={LISTED}", "replicas=[]"]
+    assert _printed(result) == ["preview=[]", f"rust={WITH_PYTHON}", "replicas=[]"]
 
 
 @pytest.mark.parametrize(

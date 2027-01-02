@@ -432,15 +432,18 @@ class TestTheSelection:
         make_updater: Callable[..., GraphUpdater],
         spec: str,
     ) -> None:
-        # The engine lists them, and Python no longer indexes them.
+        # The engine lists them, and Python no longer indexes them. It lists
+        # Python too, which goes there where asked.
         updater = make_updater(tmp_path, index_engine=parse_index_engine(spec))
+        on_rust = {L.GO} | cs.JS_TS_LANGUAGES
+        if spec.startswith(E.RUST):
+            on_rust |= {L.PYTHON}
 
         assert dict(updater.engines) == {
             **dict.fromkeys(L, E.PYTHON),
-            **dict.fromkeys(cs.JS_TS_LANGUAGES, E.RUST),
-            L.GO: E.RUST,
+            **dict.fromkeys(on_rust, E.RUST),
         }
-        assert updater.rust_languages == {L.GO} | cs.JS_TS_LANGUAGES
+        assert updater.rust_languages == on_rust
 
     def test_the_resolved_engines_cannot_be_changed(
         self, tmp_path: Path, make_updater: Callable[..., GraphUpdater]
@@ -620,7 +623,7 @@ def test_every_selection_gives_the_same_ingestor_calls(
     for setting_value, spec in _selections(language):
         calls = index(setting_value, spec)
         # The engine's rows go to the store together, not file by file.
-        if language in index_engine.PREVIEW:
+        if language in index_engine.rust_engine_languages() - cs.RUST_ONLY_LANGUAGES:
             assert _call_counts(calls) == _call_counts(today), (setting_value, spec)
             continue
         assert calls == today, (setting_value, spec)
