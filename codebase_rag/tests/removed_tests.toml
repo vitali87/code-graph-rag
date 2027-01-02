@@ -97051,13 +97051,13 @@ pull_request = 4471
 test = "codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters"
 replaced_by = ["codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_only_the_both_cells_run_in_eighths"]
 reason = "Renamed: the Ubuntu 3.13 cells compare Python's two engines now, and run in eighths."
-pull_request = 4480
+pull_request = 4479
 
 [[removed]]
 test = "codebase_rag/tests/test_index_engine.py::test_go_and_the_js_ts_family_can_run_on_rust_in_this_build"
 replaced_by = ["codebase_rag/tests/test_index_engine.py::test_go_js_ts_and_python_can_run_on_rust_in_this_build"]
 reason = "Renamed: the engine lists Python too."
-pull_request = 4480
+pull_request = 4479
 
 [[removed]]
 test = "codebase_rag/tests/test_python_engine_call_pass.py::TestWhichPassTakesAFile::test_pythons_takes_them_for_the_io_group"

@@ -2052,7 +2052,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
       their measured time.
     - Worked when: every cell passes; the pull request lists the marked
       tests and the cells' times.
-    - Done in #PJOIN. `CGR_INDEX_ENGINE=python=rust`, or `rust` alone, puts a
+    - Done in #4479. `CGR_INDEX_ENGINE=python=rust`, or `rust` alone, puts a
       user's Python files on the engine from here on; the default stays. With
       it py-tree-sitter takes Python's grammar from the crate in every
       process, and CI gains three checks beside the unit cells, each until
