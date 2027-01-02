@@ -14,9 +14,13 @@ inserted; hand edits remain welcome between releases and render too.
 - **Messaging** — Find publishers and consumers across services, check for unmatched topics and trace a payload to the receiving handler with `cgr topics` and MCP.
 - **Deployment** — Trace configuration keys to code, check for missing definitions and compare service calls with Compose and Kubernetes network paths.
 - **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
+- **Language Binding**: Improved binding of calls across Rust, Go, TypeScript, C++, PHP, and Java, ensuring accurate and contextually relevant linking.
+- **Path Handling**: Enhanced handling of file paths, particularly on Windows, and improved compiler detection.
+- **Indexing Enhancements**: Improved indexing capabilities for JavaScript, TypeScript, and Go files, including single file indexing and string dispatcher reading.
+- **Monitoring and Diagnostics**: Added logging to identify crashed Linux test processes and report indexing progress to MCP clients.
+<!-- latest-release-end -->
 - **Improved Indexing**: Enhanced handling of ignore files and project names for more accurate indexing.
 - **Enhanced Call Resolution**: Improved how calls are resolved across types, overloads, callbacks, receivers, and parents in Scala, C++, Rust, Dart, Java and Python.
-<!-- latest-release-end -->
 - **JavaScript/TypeScript Fixes**: Several fixes addressing parameter binding, invocation ownership, and prototype inheritance in JavaScript and TypeScript code.
 - **Rust Improvements**: Enhanced handling of path-qualified impl methods, workspace paths, and resolver calls in Rust.
 - **Endpoint Indexing**: Expanded endpoint indexing to include Spring, ASP.NET Core, NestJS, and file-based JavaScript and TypeScript routes.
