@@ -1864,9 +1864,8 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
        methods.
 
      Which callers a file has, and what it writes outside of them (its
-     decorators, its module's tables), comes with the next part, and what a
-     callback writes where it is called with the one after. Nothing calls it
-     yet but the tests.
+     decorators, its module's tables), comes with the next part. Nothing calls
+     it yet but the tests.
      *Tests:* `test_python_engine_edges.py` holds every caller's edges, with
      all of their properties, to those the call pass writes, on the same kinds
      of sources as the parts before. `test_python_engine_operators.py` and
@@ -1875,6 +1874,42 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      of any bytes. By hand, they are the same on django (136,953 edges),
      Superset (6,984), attrs, itsdangerous, generated files, and
      damaged copies of attrs and of generated files.
+
+   - A whole file at once (#4470): the edges that the call pass writes for
+     a file, without being told its callers (`engine::py::calls::file`, asked
+     through `Engine.python_files`). In the pass's order:
+     - its functions, by the name the definition pass gave each where it
+       stands; a call belongs to the function whose body it is in, so one in a
+       default or a decorator to the function around, and one in the
+       annotation of a function's variable to nobody;
+     - what the module does when it is loaded: it refers to what its tables
+       and its classes' tables hold, calls its decorators, and refers to the
+       methods that a class names again;
+     - each class's methods, with the functions in them;
+     - the module itself.
+
+     A caller's variables have the types of part 1, then those that the
+     functions around it lend, one that they bind more than once excepted, and
+     a type that names a class of a function around it is that class. A
+     fixture that pytest gives a caller is a call of it.
+
+     The port found six faults of Python's own pass, which both engines no
+     longer have: a decorator was looked up by another language's rules and
+     always called sure; a file without a call wrote its methods' edges only
+     where some other file has a property; a function in a method of a class
+     in a function did not see its class; a name that a star import binds after
+     another import led to that import; a method that an unclosed bracket
+     leaves out of its class's body wrote nothing; and one broken byte in an
+     attribute lost all of the file's calls.
+
+     What a callback writes where it is called comes next, with the switch.
+     *Tests:* `test_python_engine_files.py` holds every edge of every file,
+     with its caller and its properties, to what the call pass writes, on
+     corners of each rule and on the same kinds of sources as the parts
+     before, and the `python_types` fuzz target asks for the files of any
+     bytes. By hand, they are the same on django (138,233 edges), Superset
+     (7,041), attrs, itsdangerous, generated files, and damaged
+     copies of attrs and of generated files.
 
    *Tests of the whole step:* itsdangerous's,
    attrs's and cJSON's graphs and answers on the preview equal the

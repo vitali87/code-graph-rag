@@ -1729,6 +1729,47 @@ impl PyEngine {
             .collect()
     }
 
+    /// What the call pass writes of whole Python files
+    /// (`engine::py::calls::file`): for each `(module, [(start byte, end byte,
+    /// what a type checker says)])` of `asked`, the callers of its file in the
+    /// pass's order, each with its label, its qualified name and its edges as
+    /// above. None for a module that cannot be read any more. The interpreter
+    /// lock is released meanwhile.
+    fn python_files<'py>(
+        &self,
+        py: Python<'py>,
+        linked: &PyPythonLinked,
+        foreign_bases: python_engine::calls::ForeignBases,
+        asked: Vec<(String, Vec<(usize, usize, String)>)>,
+    ) -> PyResult<Vec<Option<Vec<PythonWrittenTuple<'py>>>>> {
+        let interpreter = Running::new(linked.decode.clone_ref(py));
+        let asked: Vec<(String, python_engine::calls::FileAnswers)> = asked
+            .into_iter()
+            .map(|(module_qn, told)| {
+                let told = told.into_iter();
+                let told = told.map(|(start, end, name)| ((start, end), python_told(name)));
+                (module_qn, told.collect())
+            })
+            .collect();
+        let found = py.detach(|| {
+            let linked = &linked.linked;
+            let library = Library::read(&linked.library);
+            let view = python_engine::types::view::View::new(linked, &library, &interpreter);
+            self.engine.python_files(&view, &foreign_bases, &asked)
+        });
+        interpreter.raised()?;
+        let written = |written: python_engine::calls::Written| {
+            let edges = written.edges.into_iter().map(|edge| python_edge(py, edge));
+            let edges = edges.collect::<PyResult<Vec<_>>>()?;
+            Ok((written.label, written.qualified_name, edges))
+        };
+        let files = found.into_iter().map(|callers| {
+            let callers = callers.map(|callers| callers.into_iter().map(written).collect());
+            callers.transpose()
+        });
+        files.collect()
+    }
+
     /// What each JS/TS file of `modules` writes of its calls and of what it
     /// refers to (`engine::js_ts::calls::walk`), `compiler` as Python's
     /// `RawCompilerCalls`. `written` is called with each module and
@@ -3686,12 +3727,19 @@ fn python_call(
 }
 
 fn python_placed((start, end, told): PythonPlacedTuple) -> python_engine::calls::Placed {
-    use python_engine::calls::{Placed, Told};
-    let told = told.map(|name| match name.as_str() {
-        "" => Told::Outside,
-        _ => Told::Definition(name),
-    });
-    Placed { start, end, told }
+    let told = told.map(python_told);
+    python_engine::calls::Placed { start, end, told }
+}
+
+/// What a type checker says of a call: the definition's qualified name, an
+/// empty one for a call that leaves the project.
+fn python_told(name: String) -> python_engine::calls::Told {
+    use python_engine::calls::Told;
+    if name.is_empty() {
+        Told::Outside
+    } else {
+        Told::Definition(name)
+    }
 }
 
 fn python_reach((name, reached): (String, python_engine::calls::Reached)) -> PythonReachTuple {
@@ -3712,6 +3760,9 @@ fn python_reach((name, reached): (String, python_engine::calls::Reached)) -> Pyt
 /// An edge as Python writes it: its type, the label and the name of what it
 /// leads to, and its properties.
 type PythonEdgeTuple<'py> = (&'static str, String, String, Bound<'py, PyDict>);
+
+/// What a caller writes (`calls::Written`).
+type PythonWrittenTuple<'py> = (String, String, Vec<PythonEdgeTuple<'py>>);
 
 fn python_edge(py: Python<'_>, edge: python_engine::calls::Edge) -> PyResult<PythonEdgeTuple<'_>> {
     let properties = edge_properties(py, &edge.properties)?;

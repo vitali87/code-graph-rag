@@ -36,6 +36,7 @@ mod classes;
 mod dispatch;
 mod edges;
 mod elements;
+mod file;
 mod flow;
 mod generics;
 mod imported;
@@ -68,8 +69,8 @@ use body::Body;
 use classes::Classes;
 pub use classes::ForeignBases;
 use dispatch::Conformers;
-use edges::Writing;
 pub use edges::{Edge, Properties};
+pub use file::{Answers as FileAnswers, Written};
 use names::Names;
 pub use reached::{Callee, Missed, Reached, Told};
 use resolver::{Held, Resolver, Site};
@@ -269,31 +270,25 @@ impl Engine {
                 edges.extend(body.operators());
                 edges.extend(body.references());
                 for call in &asked.calls {
-                    let Some(node) = nodes.0.get(&(call.start, call.end, py::CALL)) else {
-                        continue;
-                    };
-                    let reached = body.name_of(*node).map(|name| {
-                        let reached = body.reached(*node, &name, call.told.as_ref());
-                        (name, reached.callees)
-                    });
-                    let arguments = body.argument_references(*node);
-                    let reached = reached.filter(|(_, callees)| !callees.is_empty());
-                    let Some((name, callees)) = reached else {
-                        edges.extend(arguments);
-                        continue;
-                    };
-                    // Python writes the arguments' edges again for each callee.
-                    let mut writing = Writing::new(&body, *node);
-                    for callee in &callees {
-                        writing.extend(arguments.clone());
-                        writing.call(*node, &name, callee);
+                    if let Some(node) = nodes.0.get(&(call.start, call.end, py::CALL)) {
+                        edges.extend(body.call(*node, call.told.as_ref()));
                     }
-                    edges.extend(writing.edges());
                 }
                 edges.extend(body.managers());
                 Some(edges)
             })
         })
+    }
+
+    /// What each caller of each module writes, with what a type checker says
+    /// of its calls; None for a module that cannot be read any more.
+    pub fn python_files(
+        &self,
+        view: &View<'_>,
+        foreign_bases: &ForeignBases,
+        asked: &[(String, FileAnswers)],
+    ) -> Vec<Option<Vec<Written>>> {
+        self.each_module(view, foreign_bases, asked, file::written)
     }
 
     /// `answer` for the callers of each module.
@@ -304,6 +299,19 @@ impl Engine {
         asked: &[(String, Vec<Calls<C>>)],
         answer: impl Fn(&Callees<'_>, &str, &[Calls<C>]) -> Answers<A> + Sync,
     ) -> Vec<Answers<A>> {
+        self.each_module(view, foreign_bases, asked, |callees, module_qn, callers| {
+            answer(callees, module_qn, callers)
+        })
+    }
+
+    /// `answer` for each module and what is asked of it.
+    fn each_module<Q: Sync, A: Send>(
+        &self,
+        view: &View<'_>,
+        foreign_bases: &ForeignBases,
+        asked: &[(String, Q)],
+        answer: impl Fn(&Callees<'_>, &str, &Q) -> A + Sync,
+    ) -> Vec<A> {
         let imports = Imports::new(view);
         let classes = Classes::new(view, foreign_bases);
         let names = Names::new(&classes);
@@ -314,8 +322,8 @@ impl Engine {
             conformers: &conformers,
             held: Held::default(),
         };
-        self.map_ordered(asked, |(module_qn, callers)| {
-            answer(&callees, module_qn, callers)
+        self.map_ordered(asked, |(module_qn, asked)| {
+            answer(&callees, module_qn, asked)
         })
     }
 }

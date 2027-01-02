@@ -9,6 +9,7 @@ entry, so every method call on `client` got no edge.
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -1082,3 +1083,29 @@ def test_a_default_that_changes_all_binds_exactly_what_it_lists(
         expected = {f"{package}._a.Spare.send"} if bound else set()
         callees = _callees(all_graph, f"via_{package}_spare")
         assert callees == expected, (package, callees)
+
+
+def test_a_star_import_after_an_import_of_the_name_binds_it(tmp_path: Path) -> None:
+    """`from ._client import *` after `from elsewhere import Client` binds
+    `Client`, so a parameter of that type is the star import's class."""
+    root = tmp_path / "latestar"
+    _write(root, "pkg/_client.py", CLIENT)
+    _write(
+        root,
+        "pkg/__init__.py",
+        "from elsewhere import Client\nfrom ._client import *\n",
+    )
+    _write(
+        root,
+        "app.py",
+        "from pkg import Client\n\n\ndef go(client: Client):\n"
+        "    with client:\n        client.send(1)\n",
+    )
+
+    graph = _index(root, MagicMock())
+
+    assert _callees(graph, "go") == {
+        "pkg._client.Client.send",
+        "pkg._client.Client.__enter__",
+        "pkg._client.Client.__exit__",
+    }
