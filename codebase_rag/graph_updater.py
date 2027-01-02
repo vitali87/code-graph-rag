@@ -4363,7 +4363,15 @@ class GraphUpdater:
         self._python_unread = set()
         if walked is None:
             return
-        self._python_read, self._python_slots = python_engine.python_read_ahead(
+        self._python_read, self._python_slots = self._read_python_on_the_engine(
+            walked, sources
+        )
+
+    def _read_python_on_the_engine(
+        self, walked: list[tuple[Path, str]], sources: Mapping[str, bytes]
+    ) -> tuple[engine_frame.PythonReadHandle, dict[str, PythonSlotFile]]:
+        """`python_engine.python_read_ahead` of the files `walked`."""
+        return python_engine.python_read_ahead(
             self.repo_path,
             self._python_project(),
             # A notebook the run re-parses claims a module if the engine finds
@@ -4400,22 +4408,33 @@ class GraphUpdater:
             self._python_sources[filepath] = file_bytes
         for name in file.cut_names:
             warn_of_truncated_name(name, filepath)
-        dp = self.factory.definition_processor
+        self._place_python_slot(self.factory, self.function_registry, filepath, file)
+        return True
+
+    @staticmethod
+    def _place_python_slot(
+        factory: ProcessorFactory,
+        registry: FunctionRegistryTrie,
+        filepath: Path,
+        file: PythonSlotFile,
+    ) -> None:
+        """Register what the engine read of a Python file, as
+        `_place_js_ts_slot` does of a JS/TS one."""
+        dp = factory.definition_processor
         module_qn = dp.file_module_qn(filepath)
         dp.module_qn_to_file_path[module_qn] = filepath
-        self.factory.import_processor.start_module(module_qn)
-        with self.function_registry.in_language(cs.SupportedLanguage.PYTHON):
+        factory.import_processor.start_module(module_qn)
+        with registry.in_language(cs.SupportedLanguage.PYTHON):
             python_hand_back.register_slot(
                 module_qn,
                 file,
                 python_hand_back.PythonSlotTables(
-                    registry=self.function_registry,
-                    simple_names=self.simple_name_lookup,
+                    registry=registry,
+                    simple_names=factory.simple_name_lookup,
                     locations=dp.function_locations,
                     class_owners=dp.class_owner_module,
                 ),
             )
-        return True
 
     def _python_claims(
         self, files: list[tuple[Path, str]], reparsed: Collection[Path]
@@ -11125,20 +11144,30 @@ class GraphUpdater:
         # sees them, so each probed module is named as it will be.
         factory.module_qn_to_file_path.update(self.factory.module_qn_to_file_path)
         structure = self.factory.structure_processor.structural_elements
-        slots = self._probe_js_ts_slots(sources)
+        js_ts = self._probe_js_ts_slots(sources)
+        python = self._probe_python_slots(sources)
         for filepath, data in sources:
             route = self._route(filepath)
             if route.tier != cs.FileTier.TREE_SITTER or route.language is None:
                 continue
-            if route.language not in cs.JS_TS_LANGUAGES:
+            if (script := js_ts.get(filepath)) is not None:
+                self._place_js_ts_slot(
+                    factory, registry, filepath, script, route.language
+                )
+            elif (module := python.get(filepath)) is not None:
+                self._place_python_slot(factory, registry, filepath, module)
+            elif not self._is_read_by_engine(route.language):
                 factory.definition_processor.process_file(
                     filepath, route.language, self.queries, structure, source_bytes=data
                 )
-            elif (file := slots.get(filepath)) is not None:
-                self._place_js_ts_slot(
-                    factory, registry, filepath, file, route.language
-                )
         return registry.held_taken()
+
+    def _is_read_by_engine(self, language: cs.SupportedLanguage) -> bool:
+        """Whether pass 2 takes what the files of `language` define from the
+        engine, and parses none."""
+        if language == cs.SupportedLanguage.PYTHON:
+            return self._python_read_by_engine
+        return language in cs.JS_TS_LANGUAGES
 
     def _probe_js_ts_slots(
         self, sources: Sequence[tuple[Path, bytes]]
@@ -11163,6 +11192,24 @@ class GraphUpdater:
             self.unignore_paths,
             {key: data for key, (_path, data) in read.items()},
             self._engine_member_groups(),
+        )
+        return {read[key][0]: file for key, file in slots.items()}
+
+    def _probe_python_slots(
+        self, sources: Sequence[tuple[Path, bytes]]
+    ) -> dict[Path, PythonSlotFile]:
+        """What the engine registers of each Python file of `sources`; nothing
+        where pass 2 parses them."""
+        read = {
+            cached_relative_path(path, self.repo_path).as_posix(): (path, data)
+            for path, data in sources
+            if self._route(path).language == cs.SupportedLanguage.PYTHON
+        }
+        if not read or not self._python_read_by_engine:
+            return {}
+        _held, slots = self._read_python_on_the_engine(
+            [(path, key) for key, (path, _data) in read.items()],
+            {key: data for key, (_path, data) in read.items()},
         )
         return {read[key][0]: file for key, file in slots.items()}
 

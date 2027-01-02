@@ -34,6 +34,7 @@ from codebase_rag.tests.python_engine_corpus import python_project
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
     _assert_engines_agree,
+    _assert_fresh,
     _assert_same,
 )
 from codebase_rag.types_defs import FunctionLocation, NodeType, PythonSlotFile
@@ -275,6 +276,28 @@ class TestTheGraphIsPythons:
             for synced in (python, rust):
                 synced.run()
             _assert_engines_agree(python, rust)
+
+    @pytest.mark.parametrize("held", [False, True], ids=["new_updater", "held"])
+    def test_on_a_sync_whose_edit_takes_an_unchanged_files_name(
+        self, held: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # `a/__init__.py` is `demo.a.py` beside `a.py`, whose class `py` takes
+        # the name of its `go`: the sync has to know before it writes.
+        files = {"a.py": "def f(): pass\n", "a/__init__.py": "def go(): pass\n"}
+        taker = {"a.py": "class py:\n    def go(self): pass\n"}
+        repo = _repo(tmp_path / "repo", files)
+        with ExitStack() as stack, not_compared():
+            held_open = stack if held else None
+            python = Synced(repo, tmp_path / "python", held_open, spec=PYTHON)
+            rust = Synced(repo, tmp_path / "rust", held_open, spec=_SELECTION)
+            _write(repo, taker)
+            python.run()
+            parsed = _Parsed(monkeypatch)
+            rust.run()
+
+            assert parsed.of(PYTHON) == set()
+            _assert_engines_agree(python, rust)
+            _assert_fresh(rust, tmp_path / "fresh")
 
     def test_on_a_forced_run_after_a_file_went(self, tmp_path: Path) -> None:
         # The graph holds no Python module when stage 6 asks it which are

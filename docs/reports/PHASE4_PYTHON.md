@@ -1990,9 +1990,10 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      those the graph holds, or the updater has registered; a single file's run
      folds its target alone. What the two judge by before they write is read
      on the engine too: which files an edit's callbacks concern
-     (`engine::py::flow_scan`, `Engine.python_flow_scans`), and the
-     fingerprint of what a file shows to its callers
-     (`Engine.python_interfaces`).
+     (`engine::py::flow_scan`, `Engine.python_flow_scans`), the fingerprint
+     of what a file shows to its callers (`Engine.python_interfaces`), and,
+     for a sync too, the names an edited file takes from unchanged ones
+     (`_probe_held_names`, which asks `python_read_ahead`).
 
      *Tests:* `test_python_engine_reingest.py` holds the graph after each
      re-ingest and each single file's run to Python's and to a fresh index;
