@@ -46,6 +46,7 @@ def _project(root: Path) -> Path:
     return project
 
 
+@pytest.mark.index_engine("python=python")
 def test_an_index_starts_few_collections(
     temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
