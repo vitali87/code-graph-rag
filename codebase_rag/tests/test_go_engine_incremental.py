@@ -690,6 +690,35 @@ class TestASyncIsAFreshIndex:
         )
         _assert_fresh(rust, tmp_path / "fresh")
 
+    def test_a_longer_named_projects_package_is_not_this_ones(
+        self, tmp_path: Path
+    ) -> None:
+        # Its module has the same path, and the name the package here moves to.
+        files, edit = SYNC_CORNERS["package_renamed_to_what_its_importer_calls"]
+        ((rel, text),) = edit.items()
+        assert text is not None
+        clause = text.split()[1]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust")
+        longer = f"{_PROJECT}.zz"
+        with _embedded_graph(tmp_path / "rust" / "graph.sqlite") as ingestor:
+            ingestor.ensure_node_batch(cs.NodeLabel.PROJECT, {cs.KEY_NAME: longer})
+            ingestor.ensure_node_batch(
+                cs.NodeLabel.MODULE,
+                {
+                    cs.KEY_QUALIFIED_NAME: f"{longer}.queue.q",
+                    cs.KEY_NAME: "q.go",
+                    cs.KEY_PATH: rel,
+                    cs.KEY_GO_PACKAGE: clause,
+                },
+            )
+            ingestor.flush_all()
+
+        _write(repo, edit)
+        rust.run()
+
+        assert _reasons(rust) == {rel: "changed", "m/m.go": "dependent"}
+
     # The first two are the corners of #3812's two Go sync fixes, which a run
     # with the I/O group on once needed: it walks Go's callers too.
     @pytest.mark.parametrize(

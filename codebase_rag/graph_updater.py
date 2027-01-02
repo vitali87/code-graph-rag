@@ -9755,10 +9755,15 @@ class GraphUpdater:
             or not isinstance(self.ingestor, QueryProtocol)
         ):
             return set()
+        prefix = self.project_name + cs.SEPARATOR_DOT
+        longer = [n for n in self._registered_project_names() if n.startswith(prefix)]
         try:
             rows = self.ingestor.fetch_all(
                 cs.CYPHER_GO_PACKAGE_CLAUSES,
-                {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+                {
+                    cs.KEY_PROJECT_PREFIX: prefix,
+                    cs.KEY_LONGER_PROJECT_PREFIXES: longer,
+                },
             )
         except Exception:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="Go package names")
@@ -9785,7 +9790,11 @@ class GraphUpdater:
             return set()
         try:
             rows = self.ingestor.fetch_all(
-                cs.CYPHER_IMPORTERS_OF_NAMES, {cs.CYPHER_PARAM_NAMES: sorted(names)}
+                cs.CYPHER_IMPORTERS_OF_NAMES,
+                {
+                    cs.CYPHER_PARAM_NAMES: sorted(names),
+                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
+                },
             )
         except Exception:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="Go package importers")
