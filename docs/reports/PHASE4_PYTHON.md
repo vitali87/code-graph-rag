@@ -1987,7 +1987,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of django after the `functional.py` edit timed against
      Python's.
-   - First part (#PREINGEST): a re-ingest and a run of a single file read and
+   - First part (#4477): a re-ingest and a run of a single file read and
      fold their Python files on the engine, as JS/TS's do, and write its rows,
      its facts and its calls. A re-ingest folds the files it re-parses and
      those the graph holds, or the updater has registered; a single file's run
