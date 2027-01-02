@@ -1165,7 +1165,8 @@ hold:
 
 1. The `both` cells are clean on every test that indexes Python, fresh and
    incremental, and the `rust` cells pass.
-2. No test is marked to run Python on Python.
+2. No test is marked to run Python on Python, but those that look inside
+   Python's type inference (step 11), each with its counterpart.
 3. The reference graphs and recorded answers of itsdangerous, attrs and
    cJSON are unchanged with `--index-engine rust`. That is three runs, the
    later two at another path under another hash seed.
@@ -2062,13 +2063,35 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
       on Python before. The marks were put there by the steps before, each
       with the tests it met: 53 in 34 test files. The Ubuntu 3.13 cells run
       in eighths.
-11. **The internals tests, rewritten**, in four pull requests:
-    - the pure functions as Rust tests;
-    - module resolution's as Rust tests and the corpus;
-    - the tests of Python's tables and type inference as graph-level tests;
-    - the call-count tests on the graph.
+11. **The internals tests, rewritten**, in two pull requests:
+    - **11a. The tests of shared code**, which only happened to use Python
+      files. Done in #PELEVEN. 65 tests ran on Python's engine by their mark;
+      seven do now.
+      - 41 passed on the engine as they were. They had the mark because they
+        count what one run does, to which the comparison of `--engine-mode
+        both` adds its own runs: they are left out of it instead
+        (`@not_compared()`), and run on the mode's engine.
+      - 17 needed a change. Most look at what Python's passes do with a file
+        they parse: their files are Java or Lua now, which Python still
+        parses.
+      - The seven left look inside Python's type inference, and go with it in
+        step 13. What each holds the graph to is held on both engines by
+        another test:
 
-    *Worked when:* no test is marked.
+        | On Python's engine | On both |
+        |---|---|
+        | `test_classes_of_one_name_in_a_module_keep_their_own_members` | `test_classes_of_one_name_in_a_module_call_what_their_own_members_hold` |
+        | `test_a_module_that_is_one_class_is_not_taken_for_it` | `test_a_class_that_is_its_whole_module_types_its_members_by_itself` |
+        | `test_clear_python_inference_caches_clears_enum_members` | `test_a_held_updater_reads_an_edited_enum_again` |
+        | `test_the_enum_cache_holds_no_tree_the_ast_cache_evicted`, `test_type_inference_holds_the_trees_of_a_few_files_only`, `test_nothing_kept_between_tests_holds_a_syntax_node`: memory alone | the peak memory of django's index, in step 12's numbers |
+    - **11b. The tests that call Python's functions**: the pure functions',
+      module resolution's, and the tables' and type inference's, each as Rust
+      tests, entries of the corpus or tests on the graph. No run of them
+      depends on the engine, so they bear no mark, and nothing before the
+      deletion needs them: they go with step 13's pull requests, each test
+      with the code it calls.
+
+    *Worked when:* every marked test has its counterpart.
 12. **The default moves.**
     - Adds: Python's `INDEX_ENGINE_DEFAULTS` entry turned to `rust`, and the
       breaking-change note: what changed, `python=python` for one release, a

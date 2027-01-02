@@ -124,6 +124,48 @@ def test_classes_of_one_name_in_a_module_keep_their_own_members(
     ]
 
 
+def test_classes_of_one_name_in_a_module_call_what_their_own_members_hold(
+    temp_repo: Path,
+) -> None:
+    source = (
+        "from one import One\nfrom two import Two\n\n\n"
+        + _BOX.format(kind="One")
+        + "\n\n\n"
+        + _BOX.format(kind="Two")
+        + "\n"
+    )
+    _, ingestor = _index(temp_repo, {"one.py": _ONE, "two.py": _TWO, "app.py": source})
+
+    prefix = temp_repo.name
+    assert _calls(ingestor) == {
+        (f"{prefix}.app.Box.run", f"{prefix}.one.One.go"),
+        (f"{prefix}.app.Box@13.run", f"{prefix}.two.Two.go"),
+    }
+
+
+@pytest.mark.parametrize("written", ["once", "twice"])
+def test_a_class_that_is_its_whole_module_types_its_members_by_itself(
+    temp_repo: Path, written: str
+) -> None:
+    # Without a last line end the module and its class span the same bytes. The
+    # module has a type for a member written twice; the class has none.
+    source = (
+        "class Box:\n"
+        "    class One:\n        def go(self): pass\n\n"
+        "    class Two:\n        def go(self): pass\n\n"
+        "    def __init__(self):\n        self.item = Box.One()\n\n"
+        "    def run(self):\n        return self.item.go()"
+    )
+    if written == "twice":
+        source += "\n\n    def set(self):\n        self.item = Box.Two()"
+    _, ingestor = _index(temp_repo, {"app.py": source})
+
+    box = f"{temp_repo.name}.app.Box"
+    assert _calls(ingestor) == (
+        {(f"{box}.run", f"{box}.One.go")} if written == "once" else set()
+    )
+
+
 def test_files_of_one_layout_keep_their_own_members(temp_repo: Path) -> None:
     files = {"one.py": _ONE, "two.py": _TWO}
     for name, module, kind in (("a.py", "one", "One"), ("b.py", "two", "Two")):
