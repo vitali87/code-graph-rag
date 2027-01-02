@@ -1939,7 +1939,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      the same, with each file's, on django (139,664 edges), Superset (7,096)
      and 124 generated repositories, half of them damaged.
 
-   - The switch (#PSWITCH): on the preview, stage 7 asks the engine for what
+   - The switch (#4473): on the preview, stage 7 asks the engine for what
      every Python file of the run writes
      (`GraphUpdater._run_python_calls_on_the_engine`), and Python's call pass
      walks and parses none of them. With each file's rows come what the run
