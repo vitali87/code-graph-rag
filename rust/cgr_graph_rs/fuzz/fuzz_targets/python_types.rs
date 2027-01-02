@@ -324,6 +324,8 @@ fn linked(scratch: &Scratch, paths: &[&str], engine: &Engine) -> Linked {
         .expect("no pattern is refused");
     let run = Run {
         root: root.clone(),
+        project_name: "proj".to_owned(),
+        layout: Layout::default(),
         sources: Default::default(),
         library: LIBRARY.to_owned(),
     };
