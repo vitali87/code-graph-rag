@@ -652,12 +652,14 @@ class TestTheReadAhead:
     def test_a_fold_of_another_project_is_refused(self, tmp_path: Path) -> None:
         repo = _repo(tmp_path, {"a.py": "x = 1\n"})
         read, _slots = _read_ahead(repo, ("a.py",), {})
+        project = python_project(repo, "another")
+        claims = _claims("a.py")
 
         with pytest.raises(ValueError, match="read"):
             python_engine.python_index(
                 repo,
-                python_project(repo, "another"),
-                _claims("a.py"),
+                project,
+                claims,
                 None,
                 None,
                 [],
