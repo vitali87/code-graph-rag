@@ -5065,6 +5065,33 @@ class GraphUpdater:
             if key in held or key in keys or not is_of_family(path)
         ]
 
+    def _read_js_ts_and_python_ahead_of_reingest(
+        self,
+        reparse: Mapping[str, Path],
+        keys: Collection[str],
+        js_configs: Collection[str],
+        walked: list[tuple[Path, str]] | None,
+        held: Collection[str],
+    ) -> tuple[list[tuple[Path, str]] | None, list[tuple[Path, str]] | None]:
+        """`_read_js_ts_and_python_ahead` for a re-ingest of `keys`, which
+        re-parses `reparse`: the files each family is folded from, `js_configs`
+        the edited configurations JS/TS's are read by."""
+        js_ts = self._reingest_js_ts_walk({*keys, *js_configs}, walked, held)
+        self._read_js_ts_ahead(
+            js_ts,
+            {}
+            if js_ts is None
+            else self._pin_reingest_sources(reparse, js_ts_engine.is_js_ts_path),
+        )
+        python = self._reingest_python_walk(keys, walked, held)
+        self._read_python_ahead(
+            python,
+            {}
+            if python is None
+            else self._pin_reingest_sources(reparse, self._reads_as_python),
+        )
+        return js_ts, python
+
     def _pin_reingest_sources(
         self, reparse: Mapping[str, Path], is_of_family: Callable[[Path], bool]
     ) -> dict[str, bytes]:
@@ -18650,21 +18677,8 @@ class GraphUpdater:
             )
             all_keys = sorted({*reparse, *gone})
             self._require_flow_state_for_reingest(all_keys, hashes)
-            js_ts_walked = self._reingest_js_ts_walk(
-                {*all_keys, *skipped_js_configs}, go_walked, graph_paths
-            )
-            self._read_js_ts_ahead(
-                js_ts_walked,
-                {}
-                if js_ts_walked is None
-                else self._pin_reingest_sources(reparse, js_ts_engine.is_js_ts_path),
-            )
-            python_walked = self._reingest_python_walk(all_keys, go_walked, graph_paths)
-            self._read_python_ahead(
-                python_walked,
-                {}
-                if python_walked is None
-                else self._pin_reingest_sources(reparse, self._reads_as_python),
+            js_ts_walked, python_walked = self._read_js_ts_and_python_ahead_of_reingest(
+                reparse, all_keys, skipped_js_configs, go_walked, graph_paths
             )
             captured = self._capture_inbound_edges(all_keys)
             captured_trace = self._capture_trace_edges(all_keys)
