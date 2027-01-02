@@ -293,8 +293,7 @@ def test_a_file_left_alone_gets_the_edge_it_waited_for(
 
         _assert_engines_agree(python, rust)
         assert edge in _calls(rust)
-        # A re-ingest is Python's until step 8.
-        assert bool(walked.on_python(rust, PYTHON)) == (how == "re-ingest")
+        assert walked.on_python(rust, PYTHON) == set()
 
 
 def test_what_a_sync_needs_next_is_what_pythons_pass_leaves(tmp_path: Path) -> None:

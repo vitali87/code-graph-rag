@@ -267,8 +267,12 @@ class TestTheGraphIsPythons:
 
             # Back again, by the watcher's path, and a sync after it.
             _write(repo, {rel: _REPO.get(rel) for rel in files})
+            there = [rel for rel in files if rel in _REPO]
+            gone = [rel for rel in files if rel not in _REPO]
             for synced in (python, rust):
-                synced.reingest([rel for rel in files if rel in _REPO], [])
+                synced.reingest(there, gone)
+            _assert_engines_agree(python, rust)
+            for synced in (python, rust):
                 synced.run()
             _assert_engines_agree(python, rust)
 
@@ -592,19 +596,6 @@ class TestTheEngineIsAsked:
         python = _updater(repo, tmp_path / "python", PYTHON)
         python.run(force=True)
         assert _names(updater) == _names(python)
-
-    def test_one_file_is_left_to_python(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Its walk holds its target alone, which the fold needs more than.
-        repo = _repo(tmp_path / "repo")
-        updater = _updater(repo / "star.py", tmp_path / "state", _SELECTION)
-        parsed = _Parsed(monkeypatch)
-
-        updater.run(force=True)
-
-        assert parsed.of(PYTHON) == {"star.py"}
-        assert updater.python_engine_index is None
 
     def test_a_notebook_claims_a_module_where_the_engine_finds_python(
         self, tmp_path: Path
