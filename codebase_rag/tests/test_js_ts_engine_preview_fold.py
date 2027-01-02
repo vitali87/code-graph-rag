@@ -107,8 +107,10 @@ def test_an_extension_without_the_fold_stops_the_run(
     store = _StatefulIngestor()
     monkeypatch.setattr(cs, "EG_RUST_JS_TS_INDEX", _NO_FOLD)
 
+    updater = _updater(repo, tmp_path / "state", store)
+
     with pytest.raises(RuntimeError, match=re.escape(ex.JS_TS_ENGINE_MISSING)):
-        _updater(repo, tmp_path / "state", store).run(force=True)
+        updater.run(force=True)
 
 
 @pytest.mark.parametrize("held", [False, True], ids=["new_updater", "held"])

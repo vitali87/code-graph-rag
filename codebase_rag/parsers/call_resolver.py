@@ -5784,7 +5784,7 @@ class CallResolver:
             return result
 
         if result := self._try_resolve_qualified_call(
-            call_name, import_map, module_qn, local_var_types, language, call_point
+            call_name, import_map, module_qn, local_var_types, language
         ):
             return result
 
@@ -7972,7 +7972,6 @@ class CallResolver:
         module_qn: str,
         local_var_types: dict[str, str] | None,
         language: cs.SupportedLanguage | None = None,
-        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         if language == cs.SupportedLanguage.CSHARP:
             result, decided = self._resolve_csharp_qualified_call(
@@ -8001,7 +8000,6 @@ class CallResolver:
                 module_qn,
                 local_var_types,
                 language,
-                call_point,
             ):
                 return result
 
@@ -9786,7 +9784,6 @@ class CallResolver:
         module_qn: str,
         local_var_types: dict[str, str] | None,
         language: cs.SupportedLanguage | None = None,
-        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         object_name, method_name = parts
         call_name = f"{object_name}{separator}{method_name}"
@@ -9830,7 +9827,6 @@ class CallResolver:
             import_map,
             module_qn,
             language,
-            call_point,
         ):
             return result
 
@@ -10108,7 +10104,6 @@ class CallResolver:
         import_map: dict[str, str],
         module_qn: str,
         language: cs.SupportedLanguage | None = None,
-        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         if object_name not in import_map:
             return None
@@ -12408,7 +12403,7 @@ class CallResolver:
         # must NOT rebind to an unrelated same-named method; drop instead. C shares
         # the field_expression call shape but has no method dispatch, so it always
         # lands here = its exact prior behaviour. Rust deliberately drops.
-        if not object_type and language in (
+        if language in (
             cs.SupportedLanguage.CPP,
             cs.SupportedLanguage.C,
         ):

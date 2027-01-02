@@ -2057,18 +2057,6 @@ def _truthiness_operands(node: Node) -> list[Node | None]:
     return []
 
 
-def _with_cast_receiver_type(
-    call_node: Node,
-    language: cs.SupportedLanguage | None,
-    call_name: str,
-    var_types: dict[str, str] | None,
-) -> dict[str, str] | None:
-    # `(s as Real).run()` is named `Real.run`, where `Real` is a TYPE: a local
-    # value of that name (`const Real = new Fake()`) lives in TypeScript's
-    # other namespace, so it must not type the receiver (Greptile, PR #2959).
-    return var_types
-
-
 class _FieldInitCtx(NamedTuple):
     caller_qn: str
     caller_label: str
@@ -2499,7 +2487,6 @@ class CallProcessor:
         call_starts: list[int],
         func_nodes: list[Node],
         module_qn: str,
-        language: cs.SupportedLanguage,
     ) -> list[Node]:
         # Calls inside a function's BODY belong to that function, not the
         # module; only genuine top-level calls are module-attributed. The body
@@ -2512,14 +2499,12 @@ class CallProcessor:
         nested_starts = {
             call.start_byte
             for func_node in func_nodes
-            for part in self._deferred_parts(func_node, module_qn, language)
+            for part in self._deferred_parts(func_node, module_qn)
             for call in self._filter_calls_in_node(all_call_nodes, call_starts, part)
         }
         return [c for c in all_call_nodes if c.start_byte not in nested_starts]
 
-    def _deferred_parts(
-        self, func_node: Node, module_qn: str, language: cs.SupportedLanguage
-    ) -> list[Node]:
+    def _deferred_parts(self, func_node: Node, module_qn: str) -> list[Node]:
         # The parts of a definition that run when it is called.
         # A Dart constructor's `: this(...)` / `: super(...)` / field
         # initializer clauses run with it, outside its body (issue #2482).
@@ -3661,7 +3646,7 @@ class CallProcessor:
                 else sorted_func_nodes
             )
             return self._filter_top_level_calls(
-                all_call_nodes, call_starts, exclusion_nodes, module_qn, language
+                all_call_nodes, call_starts, exclusion_nodes, module_qn
             )
         return all_call_nodes
 
@@ -4173,7 +4158,7 @@ class CallProcessor:
             for n in sibling_func_nodes[lo:hi]
             if n is not func_node
             and n.end_byte <= end
-            and (span := self._func_body_span(n, language)) is not None
+            and (span := self._func_body_span(n)) is not None
         ]
         if not descendant_bodies:
             return own
@@ -4195,9 +4180,7 @@ class CallProcessor:
         return kept
 
     @staticmethod
-    def _func_body_span(
-        func_node: Node, language: cs.SupportedLanguage
-    ) -> tuple[int, int] | None:
+    def _func_body_span(func_node: Node) -> tuple[int, int] | None:
         body = func_node.child_by_field_name(cs.FIELD_BODY)
         if body is not None:
             return body.start_byte, body.end_byte
@@ -5808,7 +5791,7 @@ class CallProcessor:
             self._flow_param_names[caller_qn] = ordered_params
             self._flow_bucket.param_callers.add(caller_qn)
             caller_params = frozenset(ordered_params)
-            self._record_param_invocations(caller_node, caller_qn, module_qn, language)
+            self._record_param_invocations(caller_node, caller_qn, language)
             self._collect_returned_callables(
                 caller_node,
                 caller_qn,
@@ -6800,9 +6783,7 @@ class CallProcessor:
                 for name, var_type in call_var_types.items()
                 if name != receiver
             }
-        return _with_cast_receiver_type(
-            call_node, ctx.language, call_name, call_var_types
-        )
+        return call_var_types
 
     def _generic_call_types(
         self,
@@ -10140,7 +10121,7 @@ class CallProcessor:
                 if path := rs_utils.assigned_function_path(node):
                     self._rust_stored_function(scope, path)
             elif rhs_field := _ASSIGNMENT_RHS_FIELDS.get(node.type):
-                self._ingest_assignment_rhs(node, rhs_field, scope, language)
+                self._ingest_assignment_rhs(node, rhs_field, scope)
             stack.extend(node.children)
 
     def _rust_stored_function(self, scope: _RefEmitScope, path: Node) -> None:
@@ -10184,7 +10165,6 @@ class CallProcessor:
         node: Node,
         rhs_field: str,
         scope: _RefEmitScope,
-        language: cs.SupportedLanguage | None,
     ) -> None:
         right = node.child_by_field_name(rhs_field)
         # `a = g, h` holds its values in an expression_list; scan each so the
@@ -10198,14 +10178,13 @@ class CallProcessor:
         for value in values:
             if value is None:
                 continue
-            self._ingest_assignment_value(node, value, scope, language)
+            self._ingest_assignment_value(node, value, scope)
 
     def _ingest_assignment_value(
         self,
         node: Node,
         value: Node,
         scope: _RefEmitScope,
-        language: cs.SupportedLanguage | None,
     ) -> None:
         # `export const persist = persistImpl as unknown as Persist`
         # wraps the aliased impl in TS casts, and devtools' shape
@@ -10222,20 +10201,6 @@ class CallProcessor:
         # _emit_callback_edge references it by position. A named
         # arrow-const RHS is registered by its name, so the by-position
         # lookup finds nothing.
-        # A LOGICAL DEFAULT RHS (`done = done || function (err,
-        # str) {...}`, express's render; `options.handler =
-        # options.handler || defaultHandler`, fastify, issue
-        # #990) evaluates TO one of its operands, so a NAMED
-        # function operand flows as the assigned value exactly
-        # like an inline one; chains (`a || b || defaultFmt`)
-        # nest further logical binaries on the left. Only the
-        # short-circuit operators qualify: a comparison or
-        # arithmetic operand (`x === fn`, `n + fn`) never IS the
-        # assigned value, so named operands there stay silent
-        # while inline functions keep the historical reference.
-        if value.type == cs.TS_BINARY_EXPRESSION:
-            self._emit_binary_rhs_refs(value, scope, language)
-            return
         # A Python TERNARY / BOOLEAN-DEFAULT RHS (`get_response =
         # self._async if is_async else self._sync`, django's
         # BaseHandler; `f = handler or fallback`) binds one of its
@@ -10264,30 +10229,6 @@ class CallProcessor:
                 self._emit_assigned_name_ref(
                     node, scope.caller_spec, scope.ensure_rel, scope.caller_qn
                 )
-
-    def _emit_binary_rhs_refs(
-        self,
-        value: Node,
-        scope: _RefEmitScope,
-        language: cs.SupportedLanguage | None,
-    ) -> None:
-        # Position matters for `&&` only: a function value
-        # is always truthy, so the LEFT operand of `&&` can
-        # never be the expression's result; `||`/`??` flow
-        # either operand.
-        operands = self._logical_rhs_operands(value)
-        for operand, value_position in operands:
-            if operand.type in _INLINE_FUNC_VALUE_TYPES:
-                self._emit_scope_ref(scope, operand)
-
-    def _logical_rhs_operands(self, value: Node) -> list[tuple[Node, bool]]:
-        operands: list[tuple[Node, bool]] = []
-        pending: list[tuple[Node, bool]] = [(value, True)]
-        while pending:
-            raw, value_position = pending.pop()
-            operand = self._unwrap_ts_value(raw)
-            operands.append((operand, value_position))
-        return operands
 
     def _emit_conditional_rhs_refs(self, value: Node, scope: _RefEmitScope) -> None:
         # A boolean-default RHS binds either operand; a ternary
@@ -11323,7 +11264,6 @@ class CallProcessor:
             ensure_rel,
             caller_qn,
             cs.RelationshipType.REFERENCES,
-            collection_value=True,
             language=language,
         )
 
@@ -11815,13 +11755,11 @@ class CallProcessor:
         self,
         node: Node,
         name: str,
-        module_qn: str,
-        class_context: str | None,
         language: cs.SupportedLanguage | None,
         resolved: tuple[str, str] | None,
     ) -> tuple[str, str] | None:
         if resolved is None or self._unbound_callback_value(
-            language, name, resolved[1], module_qn, node
+            language, name, resolved[1], node
         ):
             return None
         return resolved
@@ -11831,7 +11769,6 @@ class CallProcessor:
         language: cs.SupportedLanguage | None,
         name: str,
         target: str,
-        module_qn: str,
         argument: Node | None = None,
     ) -> bool:
         # A value read offers no evidence the member is even callable.
@@ -11851,11 +11788,10 @@ class CallProcessor:
             )
         else:
             return False
-        if self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC:
-            return False
-        if cs.SEPARATOR_DOT in name:
-            return True
-        return False
+        return (
+            self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+            and cs.SEPARATOR_DOT in name
+        )
 
     def _record_returned_callable(
         self,
@@ -11887,7 +11823,7 @@ class CallProcessor:
             if (
                 resolved is None
                 or resolved[0] not in _CALLABLE_NODE_LABELS
-                or self._unbound_callback_value(language, name, resolved[1], module_qn)
+                or self._unbound_callback_value(language, name, resolved[1])
             ):
                 return
             target_qn = resolved[1]
@@ -12011,12 +11947,7 @@ class CallProcessor:
             language,
             call_point=node.start_byte,
         )
-        resolved = self._callback_value_target(
-            node, text, module_qn, class_context, language, resolved
-        )
-        if resolved is None:
-            return None
-        return resolved
+        return self._callback_value_target(node, text, language, resolved)
 
     def _record_python_chained_call(
         self, ctx: _CallScanContext, call_node: Node
@@ -12127,7 +12058,6 @@ class CallProcessor:
         caller_qn: str | None,
         rel_type: cs.RelationshipType,
         *,
-        collection_value: bool = False,
         language: cs.SupportedLanguage | None,
     ) -> None:
         # A TS cast (`handler as any`, `fn satisfies T`, `cb!`) is transparent
@@ -12182,9 +12112,7 @@ class CallProcessor:
             language,
             call_point=arg_node.start_byte,
         )
-        resolved = self._callback_value_target(
-            arg_node, arg_text, module_qn, class_context, language, resolved
-        )
+        resolved = self._callback_value_target(arg_node, arg_text, language, resolved)
         if resolved is None:
             return
         if resolved[0] == cs.NodeLabel.CLASS:
@@ -12202,19 +12130,8 @@ class CallProcessor:
             return
         res_type, res_qn = resolved
         # A Dart property accessor in expression/argument position is a
-        # property access, not a callback tear-off (#869). In JS/TS, the
-        # accessor pass owns `this`, cast, and identifier receivers with
-        # flow-sensitive read/write distinction (#3888); single-side chained
-        # getter reads (`makeBox().value`) emit only the getter variant so a
-        # paired setter does not fan out as overload, while mixed static/
-        # instance families keep their side intact.
-        handled, getters = self._resolve_property_access_callback(
-            arg_node, res_qn, language, module_qn, local_var_types
-        )
-        if handled:
-            self._emit_getter_variants(
-                source_spec, res_type, getters, rel_type, ensure_rel
-            )
+        # property access, not a callback tear-off (#869).
+        if language == cs.SupportedLanguage.DART and self._is_accessor_variant(res_qn):
             return
         self._emit_callback_targets(
             source_spec, res_type, res_qn, rel_type, ensure_rel, module_qn, language
@@ -12239,51 +12156,6 @@ class CallProcessor:
     def _is_accessor_variant(self, qn: str) -> bool:
         registry = self._resolver.function_registry
         return registry.is_property(qn) or registry.is_setter(qn)
-
-    def _resolve_property_access_callback(
-        self,
-        arg_node: Node,
-        res_qn: str,
-        language: cs.SupportedLanguage | None,
-        module_qn: str,
-        local_var_types: dict[str, str] | None,
-    ) -> tuple[bool, list[str]]:
-        if language == cs.SupportedLanguage.DART and self._is_accessor_variant(res_qn):
-            return True, []
-        return False, []
-
-    def _emit_getter_variants(
-        self,
-        source_spec: tuple[str, str, str],
-        res_type: str,
-        getters: list[str],
-        rel_type: cs.RelationshipType,
-        ensure_rel: Callable[..., None],
-    ) -> None:
-        if not getters:
-            return
-        registry = self._resolver.function_registry
-        prev_resolution = self._resolution
-        self._resolution = (
-            cs.EdgeResolution.OVERLOAD
-            if len(getters) > 1
-            else self._resolver.last_verdict
-        )
-        try:
-            for variant in getters:
-                kind = registry.get(variant)
-                target_type = (
-                    cs.NodeLabel(kind.value)
-                    if kind in (NodeType.FUNCTION, NodeType.METHOD)
-                    else res_type
-                )
-                ensure_rel(
-                    source_spec,
-                    rel_type,
-                    (target_type, cs.KEY_QUALIFIED_NAME, variant),
-                )
-        finally:
-            self._resolution = prev_resolution
 
     def _python_class_argument_is_value(
         self, node: Node, module: str, caller: str | None
@@ -12582,7 +12454,6 @@ class CallProcessor:
         self,
         caller_node: Node,
         caller_qn: str,
-        module_qn: str,
         language: cs.SupportedLanguage,
     ) -> None:
         # Only a function the registry marked as invoking a parameter is ever
@@ -12652,8 +12523,6 @@ class CallProcessor:
         arg_text: str,
         caller_qn: str,
         caller_params: frozenset[str],
-        module_qn: str,
-        language: cs.SupportedLanguage,
         scan_ctx: _CallScanContext | None,
     ) -> bool:
         callee_qn, position, keyword_name, arg_node = site
@@ -12744,8 +12613,6 @@ class CallProcessor:
                 arg_text,
                 caller_qn,
                 caller_params,
-                module_qn,
-                language,
                 scan_ctx,
             ):
                 continue
@@ -14116,9 +13983,8 @@ class CallProcessor:
                 recv_type = dotted
         return recv_type
 
-    def _ancestor_function_name(
-        self, function_node: Node, lang_config: LanguageSpec
-    ) -> str | None:
+    @staticmethod
+    def _ancestor_function_name(function_node: Node) -> str | None:
         name_node = function_node.child_by_field_name(cs.FIELD_NAME)
         if name_node is not None:
             if name_node.text is None:
@@ -14144,7 +14010,7 @@ class CallProcessor:
 
         while current and current.type not in lang_config.module_node_types:
             if current.type in lang_config.function_node_types:
-                part = self._ancestor_function_name(current, lang_config)
+                part = self._ancestor_function_name(current)
                 if part is not None:
                     path_parts.append(part)
             elif current.type in lang_config.class_node_types:

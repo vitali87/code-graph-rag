@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 from loguru import logger
 from tree_sitter import Node
@@ -15,9 +14,6 @@ from ..lean.names import lean_candidates
 from ..php.class_names import written_class_path
 from ..utils import safe_decode_text, strip_angle_type_arguments
 from .utils import find_child_by_type
-
-if TYPE_CHECKING:
-    pass
 
 
 def _node_site(node: Node | None) -> SiteSpan | None:

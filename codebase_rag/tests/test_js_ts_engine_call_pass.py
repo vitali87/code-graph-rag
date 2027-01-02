@@ -529,12 +529,10 @@ class TestASyncAndAReIngest:
         kept = indexed(_HANDED)
         other = _HANDED["make.js"].replace("return show", "return hide")
         edited = {"make.js": f"{other}function hide() {{}}\n"}
-        with (
-            monkeypatch.context() as patch,
-            pytest.raises(RuntimeError, match=_REFUSED),
-        ):
+        with monkeypatch.context() as patch:
             patch.setattr(js_ts_engine, "js_ts_file_edges", _refusing)
-            kept.edit_alone(edited)
+            with pytest.raises(RuntimeError, match=_REFUSED):
+                kept.edit_alone(edited)
 
         # No line moves: a held store still has the stopped run's rows to write.
         kept.edit({**edited, "user.js": f"{_HANDED['user.js']}\n"})
@@ -607,9 +605,10 @@ def test_an_engine_that_cannot_answer_ends_the_run_and_the_next_one_mends_it(
     run = Synced(repo, tmp_path / "run")
     edited = {rel: f"\n{_FILES[rel]}" for rel in ("a/apply.ts", "b/panel.js")}
     written_repo(repo, edited)
-    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match=_REFUSED):
+    with monkeypatch.context() as patch:
         patch.setattr(js_ts_engine, "js_ts_file_edges", _refusing)
-        run.run()
+        with pytest.raises(RuntimeError, match=_REFUSED):
+            run.run()
 
     run.run()
 
