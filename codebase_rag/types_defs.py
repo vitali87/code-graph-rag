@@ -2056,8 +2056,8 @@ class CppOperatorSignature(NamedTuple):
 class CppFunctionTemplate(NamedTuple):
     """The type parameters a C++ function template can return."""
 
-    # Its own, by their place in `<...>`.
-    own: dict[str, int]
+    # Its own, by their place in `<...>`, where they have one.
+    own: dict[str, int | None]
     # Those of the class templates around it too.
     visible: frozenset[str]
 

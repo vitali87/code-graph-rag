@@ -1619,6 +1619,24 @@ def _names_bound_past_the_map(member: Node) -> tuple[str, ...]:
     )
 
 
+def _is_mapped_local(binder: Node) -> bool:
+    owner = binder.parent
+    return (
+        owner is not None
+        and owner.type == cs.TS_CSHARP_VARIABLE_DECLARATOR
+        and held_by_type_map(binder)
+    )
+
+
+@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
+def _names_declared_again(member: Node) -> tuple[str, ...]:
+    return tuple(
+        name
+        for name, scopes in _member_scopes(member).items()
+        if sum(_is_mapped_local(binder.node) for binder in scopes.binders) > 1
+    )
+
+
 def _declared_in(block: Node) -> Iterator[BlockLocal]:
     """Each local declared directly in `block`, in source order."""
     for statement in block.named_children:
@@ -1689,6 +1707,17 @@ def binders_past_the_map_at(site: Node) -> dict[str, Node]:
         return {}
     found = _binders_at(site, member, _names_bound_past_the_map(member))
     return {name: node for name, node in found.items() if not held_by_type_map(node)}
+
+
+def redeclared_locals_at(site: Node) -> dict[str, Node]:
+    """`value_binders_at`, of the locals whose name the member declares more
+    than once. A type map has one type per name, which is another block's
+    (CodeRabbit on PR #4475)."""
+    member = _value_member(site)
+    if member is None:
+        return {}
+    found = _binders_at(site, member, _names_declared_again(member))
+    return {name: node for name, node in found.items() if _is_mapped_local(node)}
 
 
 def value_binder_at(site: Node, name: str) -> Node | None:

@@ -531,20 +531,29 @@ class CppTypeInferenceEngine:
             next((c for c in decl.children if c.type == cs.TS_TYPE_IDENTIFIER), None)
         )
 
+    @staticmethod
+    def _is_template_pack(decl: Node) -> bool:
+        # `template <class> class... C` holds its pack one level down.
+        return any(
+            node.type in cs.CPP_TEMPLATE_PACK_DECL_TYPES
+            for node in (decl, *decl.named_children)
+        )
+
     def function_template(self, node: Node) -> CppFunctionTemplate | None:
         """The type parameters of the function a template declaration holds."""
         params = node.child_by_field_name(cs.FIELD_PARAMETERS)
         if params is None:
             return None
-        # A pack takes any number of arguments, so it has no one place.
-        own = {
-            name: position
-            for position, decl in enumerate(
-                child for child in params.named_children if child.type != cs.TS_COMMENT
-            )
-            if decl.type != cs.CPP_VARIADIC_TYPE_PARAMETER_DECL
-            and (name := self._type_param_name(decl))
-        }
+        # A pack takes every argument left, so neither it nor a parameter after
+        # it has a place in the call's `<...>` (CodeRabbit on PR #4475).
+        own: dict[str, int | None] = {}
+        packed = False
+        for position, decl in enumerate(
+            child for child in params.named_children if child.type != cs.TS_COMMENT
+        ):
+            packed = packed or self._is_template_pack(decl)
+            if name := self._type_param_name(decl):
+                own[name] = None if packed else position
         return CppFunctionTemplate(own, self.collect_template_param_names(node))
 
     def build_field_type_map(self, class_node: Node) -> dict[str, str]:

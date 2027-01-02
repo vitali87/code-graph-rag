@@ -336,3 +336,40 @@ def test_a_library_type_a_template_call_returns_is_no_class_of_the_project(
     on_results: Links,
 ) -> None:
     assert set(on_results["library_type"]) == {"Factory.get"}
+
+
+_PACKS = """
+struct Wrong { int draw() { return 1; } };
+struct Other { int draw() { return 2; } };
+// The template's own `T` hides this class too.
+struct T { int draw() { return 3; } };
+struct Made {
+    template <typename... P, typename T> T types(T v) { return v; }
+    template <int... N, typename T> T values(T v) { return v; }
+    template <template <typename> class... C, typename T> T templates(T v) { return v; }
+    template <typename T, typename... P> T first(P... p) { return T(); }
+};
+int after_types(Made& m) { return m.types<int, Wrong>(Other{}).draw(); }
+int after_values(Made& m) { return m.values<1, 2>(Other{}).draw(); }
+int after_templates(Made& m) { return m.templates<Box, Wrong>(Other{}).draw(); }
+int before_pack(Made& m) { return m.first<Other, Wrong>(Wrong{}).draw(); }
+"""
+
+
+def test_a_parameter_after_a_pack_takes_no_written_argument(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    # The pack takes every argument the call writes, and C++ deduces the rest.
+    root = tmp_path_factory.mktemp("packs") / "args"
+    root.mkdir()
+    (root / "main.cpp").write_text(_PACKS, encoding="utf-8")
+    links = _links(
+        create_and_run_updater(root, MagicMock(), skip_if_missing="cpp"),
+        cs.RelationshipType.CALLS,
+    )
+    assert {caller: set(links[caller]) for caller in links} == {
+        "after_types": {"Made.types"},
+        "after_values": {"Made.values"},
+        "after_templates": {"Made.templates"},
+        "before_pack": {"Made.first", "Other.draw"},
+    }

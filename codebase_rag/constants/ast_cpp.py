@@ -334,6 +334,12 @@ CPP_TYPE_PARAMETER_DECL_TYPES = frozenset(
         CPP_VARIADIC_TYPE_PARAMETER_DECL,
     }
 )
+CPP_TEMPLATE_PACK_DECL_TYPES = frozenset(
+    {
+        CPP_VARIADIC_TYPE_PARAMETER_DECL,
+        CppNodeType.VARIADIC_PARAMETER_DECLARATION.value,
+    }
+)
 TS_CPP_LAMBDA_EXPRESSION = "lambda_expression"
 TS_CPP_LAMBDA_DEFAULT_CAPTURE = "lambda_default_capture"
 TS_CPP_LAMBDA_CAPTURE_SPECIFIER = "lambda_capture_specifier"

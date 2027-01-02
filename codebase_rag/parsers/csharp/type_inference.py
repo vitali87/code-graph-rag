@@ -107,6 +107,7 @@ from .utils import (
     nullable_lifts,
     primary_parameter_types,
     primary_parameter_written_type,
+    redeclared_locals_at,
     signature_type_name,
     split_array_type_text,
     split_type_ref,
@@ -1918,11 +1919,9 @@ class CSharpTypeInferenceEngine:
     def _collect_locals(self, scope_node: Node, types: dict[str, str]) -> set[str]:
         # One type map per method (as every language engine here builds), so
         # sibling blocks are not distinguished: two `{ var x = ... }` blocks
-        # declaring `x` as DIFFERENT types cannot both be modelled. Rather than
-        # let the last declaration win and misbind the other block's calls, a
-        # name seen with conflicting types is dropped so it falls back to
-        # bare-name resolution. Full block-scoped precision needs the Roslyn
-        # semantic model (follow-up).
+        # declaring `x` as DIFFERENT types cannot both be modelled, and a name
+        # seen with conflicting types is dropped rather than left with the last
+        # one. `site_types` gives each block its own.
         conflicted: set[str] = set()
         bound: set[str] = set()
         for decl in self._local_variable_declarations(scope_node):
@@ -1947,17 +1946,20 @@ class CSharpTypeInferenceEngine:
         lambda's parameter) holds its name in its own scope alone, so at a
         site in that scope the name takes that binder's type, or none when
         the binder gives none, and never a field's or another binder's
-        (issue #2938, bot review on PR #2990).
+        (issue #2938, bot review on PR #2990). So does a local that sibling
+        blocks declare again, each as its own.
         """
-        view = types
+        scoped = {
+            name: self._captured_type(local)
+            for name, local in redeclared_locals_at(site).items()
+        }
         for name, binder in binders_past_the_map_at(site).items():
-            if view is types:
-                view = dict(types)
-            if text := self._binder_type_text(binder, caller_qn):
-                view[name] = annotate_type_ref(text)
-            else:
-                view.pop(name, None)
-        return view
+            text = self._binder_type_text(binder, caller_qn)
+            scoped[name] = annotate_type_ref(text) if text else None
+        if not scoped:
+            return types
+        kept = {name: typ for name, typ in types.items() if name not in scoped}
+        return kept | {name: typ for name, typ in scoped.items() if typ}
 
     def _binder_type_text(self, binder: Node, caller_qn: str | None) -> str | None:
         """The type `binder` gives its name: the written one, or for `var`
