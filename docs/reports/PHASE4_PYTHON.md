@@ -1685,7 +1685,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and members of django, pandas, Superset, the standard library and this
      repository, the files of django and Superset damaged at random too, and
      207,000 of generated files had no difference.
-   - 4d, in three parts. The first (#RRRR) fills the run's own tables of its
+   - 4d, in two parts. The first (#RRRR) fills the run's own tables of its
      Python files from the fold (`python_hand_back.py`), which pass 2 fills
      while it parses and every later pass still on Python reads: the modules,
      the registry's definitions with their marks, where each function starts,
@@ -1723,12 +1723,9 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and notebooks, compared through `--engine-mode both --engine-preview
      python`, show no other difference. By hand, the fresh graphs of itsdangerous,
      attrs, Superset (43,215 lines) and django (259,690) are the same.
-   - The third part of 4d: stage 3 and a re-ingest read no Python file
-     either. The engine hands change detection the interface fingerprints and
-     is asked for them before the dependents. *Tests:* with the `io` group
-     off, no Python file is parsed by Python before stage 7 under the
-     preview, a re-ingest's neither; django's fresh index is timed against
-     Python's.
+   - What 4d leaves: change detection still parses the files a sync
+     re-parses for their interface fingerprint, as it does JS/TS's, and a
+     re-ingest is still Python's pass 2. Both move in step 8.
 5. **Module resolution.**
    - Adds: what step 4a left of section 4, which is the source roots' walk
      and what is asked once every file is read, the digest of every manifest
@@ -1760,9 +1757,10 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    recorded ones, with Jedi off; `compare` with Jedi on; the preview count
    posted.
 8. **Incremental runs and the watcher.**
-   - Adds: no read-back for Python; the `reingest` entry; the callable-flow
-     scan of Python files on the engine; `both`'s incremental comparison
-     for Python.
+   - Adds: no read-back for Python; the `reingest` entry; the interface
+     fingerprints change detection asks for, from the engine; the
+     callable-flow scan of Python files on the engine; `both`'s incremental
+     comparison for Python.
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of django after the `functional.py` edit timed against
      Python's.
