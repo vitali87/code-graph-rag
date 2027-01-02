@@ -31,6 +31,7 @@ from codebase_rag.tests.python_engine_corpus import (
     written_import_snippets,
 )
 from codebase_rag.types_defs import PythonClaim, PythonImportEdge, PythonImportTables
+from codebase_rag.utils.source_encoding import grammar_bytes
 
 PYTHON = cs.SupportedLanguage.PYTHON
 _PROJECT = "demo"
@@ -74,7 +75,9 @@ def _pythons(repo: Path, claims: list[PythonClaim]) -> list[PythonImportTables]:
     )
     found: list[PythonImportTables] = []
     for path, module_qn in claims:
-        root = parsers[PYTHON].parse((repo / path).read_bytes()).root_node
+        file = repo / path
+        source = grammar_bytes(file.read_bytes(), PYTHON, file)
+        root = parsers[PYTHON].parse(source).root_node
         queued = len(processor.deferred_import_edges)
         processor.conditional_imports.pop(module_qn, None)
         processor.parse_imports(root, module_qn, PYTHON, queries)
