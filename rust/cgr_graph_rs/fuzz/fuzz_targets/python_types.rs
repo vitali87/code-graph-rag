@@ -19,10 +19,13 @@
 //! fragments that name, hand on and narrow the library's classes.
 #![no_main]
 
+use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::fs;
 use std::ops::Range;
 use std::path::PathBuf;
 
+use cgr_graph_rs::engine::go::calls::Row;
 use cgr_graph_rs::engine::ignore::IgnoreRules;
 use cgr_graph_rs::engine::js_ts::facts::Groups;
 use cgr_graph_rs::engine::js_ts::resolve::files::Files;
@@ -38,6 +41,7 @@ use cgr_graph_rs::engine::py::types::view::View;
 use cgr_graph_rs::engine::py::types::{Caller, Types};
 use cgr_graph_rs::engine::py::visible::{Answer, Asked, Imports};
 use cgr_graph_rs::engine::py::{python_parser, Interpreter, Test, WalkRules};
+use cgr_graph_rs::engine::string_calls::StringCalls;
 use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs_fuzz::{require, rules, Input};
 use libfuzzer_sys::fuzz_target;
@@ -686,25 +690,51 @@ fuzz_target!(|data: &[u8]| {
         .into_iter()
         .map(|(module_qn, _)| (module_qn, FileAnswers::new()))
         .collect();
-    let answer = |engine: &Engine, asked: &[(String, FileAnswers)]| {
-        let view = View::new(&linked, &library, &Stub);
-        engine.python_files(&view, &ForeignBases::new(), asked)
+    type FileEdges = (Vec<Option<calls::FileCalls>>, Vec<Row>, calls::Flows);
+    let around = calls::Around {
+        foreign_bases: ForeignBases::new(),
+        strings: StringCalls::default(),
     };
-    let one = answer(&serial, &asked);
+    let answer = |engine: &Engine, asked: &[(String, FileAnswers)], before: &calls::Flows| {
+        let view = View::new(&linked, &library, &Stub);
+        let mut files = Vec::new();
+        let written = |_: &str, callers| {
+            files.push(callers);
+            Ok::<(), Infallible>(())
+        };
+        let found = engine.python_file_edges(&view, &around, asked, before, written);
+        let (followed, flows) = found.unwrap_or_else(|never| match never {});
+        (files, followed, flows)
+    };
+    let nothing = calls::Flows::default();
+    let (one, followed, flows): FileEdges = answer(&serial, &asked, &nothing);
+    let (other, others_followed, _) = answer(&pooled, &asked, &nothing);
     require!(
-        one == answer(&pooled, &asked),
+        one == other && followed == others_followed,
         "one thread and four disagree on what a file writes"
     );
-    let asked: Vec<_> = asked.into_iter().rev().collect();
-    let mut other = answer(&serial, &asked);
-    other.reverse();
+    let (none, kept_followed, _) = answer(&serial, &[], &flows);
     require!(
-        one == other,
+        none.is_empty() && followed == kept_followed,
+        "what the files hand on, kept, leads elsewhere than when it was read"
+    );
+    let asked: Vec<_> = asked.into_iter().rev().collect();
+    let (mut other, others_followed, _) = answer(&serial, &asked, &nothing);
+    other.reverse();
+    let ends = |rows: &[Row]| -> BTreeSet<(String, String)> {
+        let ends = rows
+            .iter()
+            .map(|row| (row.start.1.clone(), row.end.1.clone()));
+        ends.collect()
+    };
+    require!(
+        one == other && ends(&followed) == ends(&others_followed),
         "what a file writes depends on which module asks first"
     );
     require!(
-        one.iter().all(|callers| {
-            let callers = callers.as_deref().unwrap_or_default();
+        one.iter().all(|calls| {
+            let callers = calls.as_ref().map(|calls| calls.callers.as_slice());
+            let callers = callers.unwrap_or_default();
             // The module's own calls come last.
             callers.last().is_some_and(|last| last.label == "Module")
                 && callers.iter().all(|caller| {
@@ -712,5 +742,11 @@ fuzz_target!(|data: &[u8]| {
                 })
         }),
         "a file without its module, or an edge that does not fit its target"
+    );
+    require!(
+        ends(&followed)
+            .iter()
+            .all(|(_, callee)| registry.contains(callee)),
+        "a function handed on that is none of the project's"
     );
 });
