@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Concatenate, NamedTuple
 
 import pytest
+from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, index_engine, python_engine
@@ -28,13 +29,13 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.notebook import is_notebook_path
 from codebase_rag.python_hand_back import forget_modules_of_no_file
+from codebase_rag.tests.engine_modes import SCRATCH_RUN_KEY
 from codebase_rag.tests.python_engine_corpus import python_project
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
     _assert_engines_agree,
     _assert_same,
 )
-from codebase_rag.tests.test_js_ts_engine_preview_fold import warnings  # noqa: F401
 from codebase_rag.types_defs import FunctionLocation, NodeType, PythonSlotFile
 from evals.cgr_graph import _StatefulIngestor
 
@@ -43,6 +44,20 @@ PYTHON = L.PYTHON
 _PROJECT = "demo"
 _SELECTION = f"{PYTHON}=rust"
 type _Files = Mapping[str, str | bytes | None]
+
+
+@pytest.fixture
+def warnings() -> Generator[list[str]]:
+    """The warnings the updaters log, but those of the scratch runs
+    `--engine-mode both` makes beside them."""
+    logged: list[str] = []
+    sink = logger.add(
+        lambda message: logged.append(message.record["message"]),
+        level="WARNING",
+        filter=lambda record: SCRATCH_RUN_KEY not in record["extra"],
+    )
+    yield logged
+    logger.remove(sink)
 
 
 def _notebook(*cells: str, language: str = "python") -> str:
@@ -327,7 +342,7 @@ class TestTheTwoReads:
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        warnings: list[str],  # noqa: F811
+        warnings: list[str],
     ) -> None:
         # The sync re-parses `lone.py` alone, and the engine reads `base.py`
         # from the disk: other bytes than the sync judged it by.
@@ -525,7 +540,7 @@ class TestPass2sPlaces:
     def test_a_name_cut_short_is_warned_of_once(
         self,
         tmp_path: Path,
-        warnings: list[str],  # noqa: F811
+        warnings: list[str],
     ) -> None:
         # The grammar ends a name at a byte that is no letter (#1810).
         files = {"a.py": b"def calc\xffulate(): pass\nclass Bo\xffx: pass\n"}
@@ -545,7 +560,7 @@ class TestTheEngineIsAsked:
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        warnings: list[str],  # noqa: F811
+        warnings: list[str],
     ) -> None:
         repo = _repo(tmp_path / "repo")
         python = Synced(repo, tmp_path / "python", spec=PYTHON)

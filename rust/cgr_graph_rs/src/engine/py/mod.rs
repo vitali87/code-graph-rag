@@ -85,8 +85,8 @@ use std::collections::BTreeSet;
 
 use tree_sitter::{Language, Parser};
 
-use super::go::props::NodeRow;
 use super::checkout_read::read_checkout_head;
+use super::go::props::NodeRow;
 use super::js_ts::facts::{Groups, Member, Pending};
 use super::merge::Registry;
 use super::read::{joined, python_source, PythonSource, Sources};
