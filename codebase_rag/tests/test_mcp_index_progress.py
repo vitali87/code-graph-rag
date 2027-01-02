@@ -29,6 +29,7 @@ from codebase_rag.indexing_progress import (
 from codebase_rag.mcp import server as mcp_server
 from codebase_rag.services.filtering import FilteringIngestor
 from codebase_rag.sync_lock import SyncInProgressError, repo_sync_lock
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.time_bounds import HANDOFF_TIMEOUT_S
 from codebase_rag.utils.path_utils import derive_project_name
 
@@ -559,7 +560,7 @@ async def test_progress_reporter_throttling_and_filtering_counts() -> None:
     assert gate.relationships_emitted == 0
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_graph_updater_holds_sync_lock_across_progress_callbacks(
     sample_repo: Path,
 ) -> None:

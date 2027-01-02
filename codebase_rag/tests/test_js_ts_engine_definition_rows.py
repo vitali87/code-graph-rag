@@ -267,12 +267,11 @@ def _before_the_fold(patch: pytest.MonkeyPatch, change: Callable[[], None]) -> N
 
 
 class TestTheRunWritesTheEnginesRows:
-    @pytest.mark.index_engine("python=python")
     def test_pythons_passes_reach_the_store_with_none_of_js_ts_rows(
         self, tmp_path: Path, recorded: Recorded
     ) -> None:
-        # Beside Python's own rows, which the probe sees there.
-        files = {**_EDITED, "a/four.py": "class Four:\n    def run(self): ...\n"}
+        # Beside the rows Python writes of Java's, which the probe sees there.
+        files = {**_EDITED, "a/four.java": "class Four {\n  void run() {}\n}\n"}
         repo = written_repo(tmp_path / "repo", files)
         with ExitStack() as held_open:
             synced = Synced(repo, tmp_path / "synced", held_open)
@@ -282,10 +281,10 @@ class TestTheRunWritesTheEnginesRows:
                 for kind, of in (
                     (cs.NodeLabel.MODULE, ""),
                     (cs.NodeLabel.CLASS, ".Four"),
-                    (cs.NodeLabel.METHOD, ".Four.run"),
+                    (cs.NodeLabel.METHOD, ".Four.run()"),
                     (cs.RelationshipType.CONTAINS_MODULE, ""),
                     (cs.RelationshipType.DEFINES, ".Four"),
-                    (cs.RelationshipType.DEFINES_METHOD, ".Four.run"),
+                    (cs.RelationshipType.DEFINES_METHOD, ".Four.run()"),
                 )
             }
 

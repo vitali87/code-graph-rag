@@ -22,6 +22,7 @@ from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.test_incremental_deleted_dependents import (
     CPP,
     JAVA,
@@ -467,7 +468,7 @@ def test_the_batch_path_asks_both_added_file_lookups(
     assert asked == {"importers": ["pkg/base.py"], "waiters": ["pkg/base.py"]}
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_the_scoped_path_offers_created_files_only(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

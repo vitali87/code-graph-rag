@@ -350,7 +350,7 @@ class TestRules:
         assert names["util.py"] == "proj.util"
         assert names["foo.d.ts"] == "proj.foo"
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     def test_the_first_file_in_walk_order_claims_where_sorted_order_parts(
         self, tmp_path: Path, compared: Compared, checked: _Recorded
     ) -> None:
@@ -535,7 +535,7 @@ class TestChoosing:
 
         assert _module_qns(updater) == ["proj.a"]
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     def test_on_a_difference_one_warning_names_it_and_python_s_map_is_kept(
         self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -551,7 +551,7 @@ class TestChoosing:
         assert '- module\tproj.a\t{"language":"python","path":"a.py"}' in differs[0]
         assert _module_qns(updater) == ["proj.a", "proj.b"]
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     def test_a_frame_that_raises_is_a_difference(
         self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -566,7 +566,7 @@ class TestChoosing:
         assert sum("raised\trefused" in line for line in warned) == 1
         assert _module_qns(updater) == ["proj.a"]
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     @pytest.mark.parametrize(
         ("enabled", "target", "modules"),
         [

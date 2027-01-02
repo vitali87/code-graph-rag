@@ -11,6 +11,7 @@ from codebase_rag.graph_updater import GraphUpdater, _file_module_holding
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.rs import utils as rs_utils
 from codebase_rag.tests.conftest import force_mtime_after_cache
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.types_defs import PropertyValue
 from evals.cgr_graph import _StatefulIngestor
 
@@ -341,7 +342,7 @@ def _rust_row(
     }
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_python_reexports_factory_and_stem_sibling_incremental_parity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -367,7 +368,9 @@ def test_python_reexports_factory_and_stem_sibling_incremental_parity(
     assert _snapshot(store, r1) == _snapshot(clean, r1)
     mapping = updater.factory.import_processor.import_mapping
     assert "proj.pkg" in mapping
-    assert "proj.pkg.unrelated" not in mapping
+    # The Rust engine hands on the imports of every file, which it has read.
+    if cs.SupportedLanguage.PYTHON not in updater.rust_languages:
+        assert "proj.pkg.unrelated" not in mapping
 
     # 2. Restored modules do not rewrite IMPORTS edges; scoped reingest stays exact; force build restores nothing.
     r2 = tmp_path / "rec"

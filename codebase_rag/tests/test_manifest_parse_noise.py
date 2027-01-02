@@ -24,6 +24,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import dependency_parser
 from codebase_rag.parsers.dependency_parser import parse_dependencies
 from codebase_rag.tests.conftest import create_and_run_updater
+from codebase_rag.tests.engine_modes import not_compared
 from evals.cgr_graph import _StatefulIngestor
 
 _NVM_FIXTURE_DIRS = (
@@ -120,7 +121,7 @@ def test_empty_and_invalid_manifests_log_at_debug_only(
         )
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_index_run_and_reingest_summarize_manifests_without_error(
     tmp_path: Path, records: list[tuple[str, str]]
 ) -> None:

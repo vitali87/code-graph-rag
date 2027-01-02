@@ -2,17 +2,25 @@
 # $project_prefix`; with projects `svc` and `svc.v2` in one graph, `svc.`
 # selects `svc.v2`'s rows too, so an incremental run of `svc` registered the
 # other project's definitions and modules (issue #1970).
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-
-import pytest
+from types import MappingProxyType
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.engine_modes import not_compared
 from evals.cgr_graph import _StatefulIngestor
 
 _MODELS = "class Base:\n    pass\n\n\nclass Child(Base):\n    pass\n\n\ndef helper():\n    return 1\n"
+
+# What a run reads back into its own tables: of a language whose files Python
+# still parses, as the Rust engine reads its languages' files afresh.
+_JAVA_MODELS = (
+    "class Base {}\nclass Child extends Base {}\n"
+    "class Tools { static int helper() { return 1; } }\n"
+)
+_JAVA_CALLER = "class Caller { int caller() { return Tools.helper(); } }\n"
 
 
 def _updater(root: Path, store: _StatefulIngestor, project: str) -> GraphUpdater:
@@ -26,76 +34,86 @@ def _updater(root: Path, store: _StatefulIngestor, project: str) -> GraphUpdater
     )
 
 
-def _two_projects(tmp_path: Path) -> tuple[_StatefulIngestor, Path]:
+def _two_java_projects(tmp_path: Path) -> tuple[_StatefulIngestor, Path]:
+    return _two_projects(
+        tmp_path, {"api.java": _JAVA_MODELS}, {"extra.java": "class OnlyHere {}\n"}
+    )
+
+
+def _two_projects(
+    tmp_path: Path,
+    both: Mapping[str, str] = MappingProxyType({"api.py": _MODELS}),
+    longer_named: Mapping[str, str] = MappingProxyType(
+        {"extra.py": "def only_here():\n    return 2\n"}
+    ),
+) -> tuple[_StatefulIngestor, Path]:
     store = _StatefulIngestor()
     for project in ("svc", "svc.v2"):
         root = tmp_path / project
         root.mkdir()
-        (root / "api.py").write_text(_MODELS, encoding="utf-8")
-        if project == "svc.v2":
-            # A file only the longer-named project holds: its rows are the
-            # ones a prefix-scoped read admits and nothing else explains.
-            (root / "extra.py").write_text("def only_here():\n    return 2\n")
+        # A file only the longer-named project holds: its rows are the ones a
+        # prefix-scoped read admits and nothing else explains.
+        held = {**both, **longer_named} if project == "svc.v2" else both
+        for name, text in held.items():
+            (root / name).write_text(text, encoding="utf-8")
         _updater(root, store, project).run(force=True)
     return store, tmp_path / "svc"
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_an_incremental_run_rehydrates_its_own_project_only(tmp_path: Path) -> None:
-    store, root = _two_projects(tmp_path)
-    (root / "caller.py").write_text(
-        "from api import helper\n\n\ndef caller():\n    return helper()\n",
-        encoding="utf-8",
-    )
+    store, root = _two_java_projects(tmp_path)
+    (root / "caller.java").write_text(_JAVA_CALLER, encoding="utf-8")
     updater = _updater(root, store, "svc")
     updater.run()
 
-    assert {path.name for path, _language in updater._parsed_files} == {"caller.py"}
+    assert {path.name for path, _language in updater._parsed_files} == {"caller.java"}
     registry = set(updater.function_registry.keys())
     assert not {qn for qn in registry if qn.startswith("svc.v2.")}
-    assert "svc.api.helper" in registry
+    assert "svc.api.Tools.helper()" in registry
     assert updater._rehydrated_module_qns == {"svc.api", "svc.caller"}
     inheritance = updater.factory.definition_processor.class_inheritance
-    assert inheritance == {"svc.api.Child": ["svc.api.Base"]}
+    assert {name: bases for name, bases in inheritance.items() if bases} == {
+        "svc.api.Child": ["svc.api.Base"]
+    }
     assert (
-        cs.NodeLabel.FUNCTION,
-        "svc.caller.caller",
+        cs.NodeLabel.METHOD,
+        "svc.caller.Caller.caller()",
         cs.RelationshipType.CALLS,
-        cs.NodeLabel.FUNCTION,
-        "svc.api.helper",
+        cs.NodeLabel.METHOD,
+        "svc.api.Tools.helper()",
     ) in store.edges
-    assert "svc.v2.extra.only_here" not in registry
+    assert "svc.v2.extra.OnlyHere" not in registry
     assert not {
         key
         for key in updater.factory.definition_processor.function_locations
         if str(key[0]).startswith("svc.v2.")
     }
-    # The sibling's `api.py` survives this run. Its `extra.py` does not: the
-    # orphan prune is prefix ruled and finds no `svc/extra.py` on disk, and
-    # a modified `api.py` would take `svc.v2.api` through the module delete
+    # The sibling's `api.java` survives this run. Its `extra.java` does not: the
+    # orphan prune is prefix ruled and finds no `svc/extra.java` on disk, and
+    # a modified `api.java` would take `svc.v2.api` through the module delete
     # too. That is data loss, pre-existing and filed as #1985 with its own
     # test; this PR fixes the reads.
-    assert (cs.NodeLabel.FUNCTION, "svc.v2.api.helper") in store.nodes
+    assert (cs.NodeLabel.METHOD, "svc.v2.api.Tools.helper()") in store.nodes
 
 
-@pytest.mark.index_engine("python=python")
+@not_compared()
 def test_the_longer_named_project_still_rehydrates_itself(tmp_path: Path) -> None:
     """The control: `svc.v2` owns its own rows under the same rule."""
-    store, _root = _two_projects(tmp_path)
+    store, _root = _two_java_projects(tmp_path)
     root = tmp_path / "svc.v2"
-    (root / "caller.py").write_text(
-        "from api import helper\n\n\ndef caller():\n    return helper()\n",
-        encoding="utf-8",
-    )
+    (root / "caller.java").write_text(_JAVA_CALLER, encoding="utf-8")
     updater = _updater(root, store, "svc.v2")
     updater.run()
 
     assert {qn for qn in updater.function_registry.keys() if qn.startswith("svc.")} == {
         "svc.v2.api.Base",
         "svc.v2.api.Child",
-        "svc.v2.api.helper",
-        "svc.v2.caller.caller",
-        "svc.v2.extra.only_here",
+        "svc.v2.api.Tools",
+        "svc.v2.api.Tools.helper()",
+        "svc.v2.caller.Caller",
+        "svc.v2.caller.Caller.caller()",
+        "svc.v2.extra.OnlyHere",
     }
     assert updater._rehydrated_module_qns == {
         "svc.v2.api",

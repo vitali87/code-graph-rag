@@ -678,10 +678,9 @@ def test_route_agrees_with_the_tier_on_a_reingest(
     _check_routes(spy, EXPECTED_ROUTES)
 
 
-@pytest.mark.index_engine("python=python")
 @pytest.mark.parametrize(
     "route",
-    [FileRoute(T.NONE), FileRoute(T.CPP_FRONTEND, L.PYTHON)],
+    [FileRoute(T.NONE), FileRoute(T.CPP_FRONTEND, L.JAVA)],
     ids=["no tier", "another tier"],
 )
 def test_an_unchanged_module_is_read_back_only_where_route_parses_it(
@@ -694,11 +693,11 @@ def test_an_unchanged_module_is_read_back_only_where_route_parses_it(
     # changed files lead to, where Pass 2 would have parsed them. It asks
     # `_route`, so a file the router sends elsewhere, such as a language
     # moved to Rust, is not parsed with its Python grammar behind its back.
-    repo = _write(tmp_path / "repo", LANGUAGE_FIXTURES[L.PYTHON])
+    repo = _write(tmp_path / "repo", LANGUAGE_FIXTURES[L.JAVA])
     updater = make_updater(repo)
     updater.run()
-    util = repo / "pkg" / "util.py"
-    module_qn = "repo.pkg.util"
+    util = repo / "src" / "demo" / "Util.java"
+    module_qn = "repo.src.demo.Util"
     assert updater._restore_module_imports(module_qn, util)
 
     monkeypatch.setattr(updater, "_route", lambda path: route)

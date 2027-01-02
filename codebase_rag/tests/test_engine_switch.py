@@ -25,6 +25,7 @@ from codebase_rag import constants as cs
 from codebase_rag import engine_frame
 from codebase_rag.checkout_state import state_file
 from codebase_rag.tests.conftest import _MockIngestor, create_and_run_updater
+from codebase_rag.tests.engine_modes import not_compared
 
 # The engine's methods a run asks, one per answer of the frame's, in the
 # order it asks them: the in-sync check (on a sync of an indexed checkout),
@@ -266,7 +267,7 @@ def _cases(methods: frozenset[str]) -> list[object]:
 
 
 class TestARun:
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     @pytest.mark.parametrize("scenario", SCENARIOS, ids=SCENARIO_IDS)
     def test_with_no_difference_goes_on_with_the_frame_s_answers(
         self,
@@ -285,7 +286,7 @@ class TestARun:
         assert sorted(run.cache) == sorted(FILES)
         assert run.in_sync is False
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     @pytest.mark.parametrize(("scenario", "method"), _cases(frozenset(DIFFERENCES)))
     def test_with_a_difference_warns_once_and_goes_on_with_python_s_answers(
         self,
@@ -311,7 +312,7 @@ class TestARun:
         assert run.cache == clean.cache
         assert run.in_sync is clean.in_sync is False
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     @pytest.mark.parametrize("failure", ["panic", "error"])
     @pytest.mark.parametrize(("scenario", "method"), _cases(SHADOWED))
     def test_whose_frame_raises_warns_once_and_goes_on_with_python_s_answers(
@@ -360,7 +361,7 @@ class TestARun:
 
         assert planted.asked == _asked_through(scenario, method)
 
-    @pytest.mark.index_engine("python=python")
+    @not_compared()
     def test_goes_back_to_python_s_answers_for_itself_only(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, production: None
     ) -> None:

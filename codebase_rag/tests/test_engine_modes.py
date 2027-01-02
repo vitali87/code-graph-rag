@@ -1219,7 +1219,7 @@ def test_python_mode_leaves_the_frame_alone(
     assert any("test_modules_planted0" in line for line in warned)
 
 
-@pytest.mark.index_engine("python=python")
+@engine_modes.not_compared()
 def test_the_pass_failure_gate_leaves_scratch_runs_to_the_comparison(
     temp_repo: Path,
     mock_ingestor: MagicMock,
