@@ -61,7 +61,8 @@ def _materialise(root: Path, files: dict[str, str]) -> None:
     for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        # A lone surrogate stands for a byte that is not UTF-8.
+        path.write_text(text, encoding="utf-8", errors="surrogateescape")
 
 
 def _index(

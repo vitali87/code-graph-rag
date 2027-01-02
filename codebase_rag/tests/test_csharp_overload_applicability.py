@@ -370,14 +370,16 @@ class TestAVarLocalIsOfItsInitializersOwnType:
         assert ("Fl.U.M(Input)", _EXACT) not in calls["Static"], calls
         assert ("Fl.U.M(Output)", _EXACT) in calls["Instance"], calls
         assert ("Fl.U.M(Input)", _EXACT) not in calls["Instance"], calls
+        assert ("Fl.U.M(Output)", _EXACT) in calls["Await"], calls
+        assert ("Fl.U.M(Input)", _EXACT) not in calls["Await"], calls
 
     def test_an_initializer_of_no_known_type_binds_no_overload_exactly(
         self, temp_repo: Path, mock_ingestor: MagicMock
     ) -> None:
-        # A conditional, a coalescing, an `await` and a call of an unknown
-        # result type leave the local's type unknown, so the call fans out.
+        # A conditional, a coalescing, and a call of an unknown result type
+        # leave the local's type unknown, so the call fans out.
         calls = _resolved_calls(CALL_RESULT_CS, temp_repo, mock_ingestor)
-        for caller in ("Cond(bool)", "Coalesce(Output)", "Unknown", "Await"):
+        for caller in ("Cond(bool)", "Coalesce(Output)", "Unknown"):
             ranked = {c for c in calls[caller] if c[0].startswith("Fl.U.")}
             assert ranked, (caller, calls)
             assert all(r != _EXACT for _c, r in ranked), (caller, calls)

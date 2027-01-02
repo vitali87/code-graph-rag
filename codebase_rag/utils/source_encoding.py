@@ -781,10 +781,33 @@ def python_source_view(
     return view, _declared_codec(source, path)
 
 
+def is_binary_source(source: bytes) -> bool:
+    """Whether `source` holds no text, by the rule `decode_for_read` refuses a
+    file by: a NUL byte in bytes that are neither UTF-8 nor marked as UTF-16
+    or UTF-32.
+
+    A `.ts` file can be an MPEG transport stream (#4293). A NUL alone decides
+    nothing: a source may hold one in a string, and grammars read past it.
+    """
+    return (
+        b"\x00" in source
+        and _wide_bom(source) is None
+        and _decode_other_utf8(source) is None
+    )
+
+
 def grammar_bytes(
     source: bytes, language: cs.SupportedLanguage | None, path: Path
 ) -> bytes:
-    """The parser view. Editors patch the full, unmasked encoded source."""
+    """The parser view. Editors patch the full, unmasked encoded source.
+
+    Of a binary file it is empty: a grammar looks for a way out of every
+    error, and took over a minute for 2 MiB of video (#4293). Every pass reads
+    the same empty file, so one that turns binary, or back, is an edit like
+    any other. The Rust engine does the same (`go::source_text`).
+    """
+    if is_binary_source(source):
+        return b""
     encoded = encoded_source(source, language, path)
     if path.suffix in cs.COMPONENT_EXTENSIONS and language == cs.SupportedLanguage.TSX:
         from .component_source import component_source

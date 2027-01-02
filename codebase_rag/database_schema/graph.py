@@ -15,6 +15,7 @@ from ..services import IngestorProtocol, QueryProtocol
 from ..source_symbols import SourceSymbols
 from ..types_defs import PropertyDict, PropertyValue
 from ..utils.path_utils import cached_file_identity_posix
+from ..utils.source_encoding import is_binary_source
 from . import frameworks, models
 from .catalog import Table, build_catalog
 from .code import read_code
@@ -203,6 +204,8 @@ def _parse(
     parsers: Mapping[cs.SupportedLanguage, Parser],
 ) -> None:
     language = facts.language
+    if is_binary_source(data):
+        return
     if language == _PRISMA:
         frameworks.prisma(data.decode(errors="replace"), facts)
     elif PurePosixPath(facts.path).name == _RAILS_SCHEMA:

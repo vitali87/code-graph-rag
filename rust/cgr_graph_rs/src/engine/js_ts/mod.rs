@@ -62,7 +62,7 @@
 //! too, and the scan of what each function hands on that decides which files
 //! a sync reads again (`flow_scan`).
 //!
-//! The reading is Go's (`go::read_head`, `go::wide_source`), called rather
+//! The reading is Go's (`go::read_head`, `go::source_text`), called rather
 //! than moved: step 3 moves the shared parts out of Go's engine.
 
 pub mod ancestry;
@@ -105,7 +105,7 @@ use tree_sitter::{Language, Parser, Tree};
 
 use super::checkout_read::{open_checkout_file, read_checkout_head};
 use super::go::props::NodeRow;
-use super::go::{joined, wide_source};
+use super::go::{joined, source_text};
 use super::ignore::PatternError;
 use super::merge::{FileSummary, NamingInputs, ProjectIndex};
 use super::{md5_bytes, Engine};
@@ -252,7 +252,7 @@ impl Engine {
             let grammar = Grammar::of(&claim.language)?;
             let read = read_checkout_head(root, &joined(root, &claim.path), true, usize::MAX)?;
             let digest = md5_bytes(&read);
-            let source = wide_source(&read).unwrap_or(read);
+            let source = source_text(read);
             let tree = parsers.of(grammar)?.parse(&source, None)?;
             let steps = imports::read(tree.root_node(), grammar, &source);
             let extracted = extract::extract(
@@ -390,7 +390,7 @@ fn read_source(root: &Path, path: &str, sources: &Sources) -> Option<(Vec<u8>, S
         None => read_checkout_head(root, &joined(root, path), true, usize::MAX)?,
     };
     let digest = md5_bytes(&read);
-    let source = wide_source(&read).unwrap_or(read);
+    let source = source_text(read);
     Some((component::viewed(source, path), digest))
 }
 

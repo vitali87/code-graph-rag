@@ -215,7 +215,8 @@ def _write_after_cache(root: Path, rel: str, text: str | None) -> None:
                 folder.rmdir()
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        # A lone surrogate stands for a byte that is not UTF-8.
+        path.write_text(text, encoding="utf-8", errors="surrogateescape")
         os.utime(path, (stamp, stamp))
     for folder in {path.parent, root}:
         if folder.is_dir():

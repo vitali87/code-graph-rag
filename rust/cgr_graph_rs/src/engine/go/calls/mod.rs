@@ -23,7 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use super::link::{Link, Others};
-use super::{joined, md5_bytes, wide_source, Engine};
+use super::{joined, md5_bytes, source_text, Engine};
 use crate::engine::callable_flow;
 use crate::engine::checkout_read::read_checkout_head;
 use crate::engine::merge::ProjectIndex;
@@ -170,7 +170,7 @@ impl Engine {
                 if inputs.index.go.read_digests.get(path) != Some(&digest) {
                     return Walked::Apart;
                 }
-                let source = wide_source(&read).unwrap_or(read);
+                let source = source_text(read);
                 let Some(tree) = parser
                     .as_mut()
                     .and_then(|parser| parser.parse(&source, None))

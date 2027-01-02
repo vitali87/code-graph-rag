@@ -59,7 +59,6 @@ status: 0
 │ Method   │ leveldb.util.cache.leveldb.ShardedLRUCache.Value                                  │ util/cache.cc                  │   376-378 │
 │ Method   │ leveldb.util.comparator.leveldb.BytewiseComparatorImpl.BytewiseComparatorImpl     │ util/comparator.cc             │     23-23 │
 │ Method   │ leveldb.util.comparator.leveldb.BytewiseComparatorImpl.Name                       │ util/comparator.cc             │     25-25 │
-│ Function │ leveldb.util.crc32c.leveldb.crc32c.RoundUp                                        │ util/crc32c.cc                 │   256-261 │
 │ Method   │ leveldb.util.env_posix.leveldb.Limiter.Limiter                                    │ util/env_posix.cc              │     75-75 │
 │ Method   │ leveldb.util.env_posix.leveldb.Limiter.Limiter@77                                 │ util/env_posix.cc              │     77-77 │
 │ Method   │ leveldb.util.env_posix.leveldb.PosixEnv.BackgroundThreadEntryPoint                │ util/env_posix.cc              │   722-724 │
@@ -77,5 +76,5 @@ status: 0
 │ Method   │ leveldb.util.env_windows.leveldb.WindowsEnv.~WindowsEnv                           │ util/env_windows.cc            │   366-371 │
 │ Function │ leveldb.util.env_windows.leveldb.background_thread                                │ util/env_windows.cc            │   699-699 │
 └──────────┴───────────────────────────────────────────────────────────────────────────────────┴────────────────────────────────┴───────────┘
-71 candidate(s) for review.
+70 candidate(s) for review.
 --- stderr

@@ -39,6 +39,7 @@ class CppNodeType(StrEnum):
     FIELD_INITIALIZER_LIST = "field_initializer_list"
     FIELD_INITIALIZER = "field_initializer"
     TEMPLATE_METHOD = "template_method"
+    DEPENDENT_NAME = "dependent_name"
     QUALIFIED_IDENTIFIER = "qualified_identifier"
     OPERATOR_NAME = "operator_name"
     DESTRUCTOR_NAME = "destructor_name"
@@ -204,6 +205,7 @@ CPP_CASTS = frozenset(
         "std::any_cast",
     }
 )
+CPP_LOGICAL_OPERATORS = frozenset({"&&", "||", "and", "or"})
 CPP_SMART_GET = "get"
 CPP_WEAK_LOCK = "lock"
 CPP_MEMBER_ARROW = "->"
@@ -324,11 +326,18 @@ TS_CPP_TEMPLATE_PARAMETER_LIST = "template_parameter_list"
 # (`parameter_declaration`, e.g. `int N` / `MyEnum E`) and a template-template param
 # are deliberately excluded: their type name is a concrete type, not a stand-in that
 # a call receiver could be instantiated as, so it must not enter the template-param set.
+CPP_VARIADIC_TYPE_PARAMETER_DECL = "variadic_type_parameter_declaration"
 CPP_TYPE_PARAMETER_DECL_TYPES = frozenset(
     {
         "type_parameter_declaration",
         "optional_type_parameter_declaration",
-        "variadic_type_parameter_declaration",
+        CPP_VARIADIC_TYPE_PARAMETER_DECL,
+    }
+)
+CPP_TEMPLATE_PACK_DECL_TYPES = frozenset(
+    {
+        CPP_VARIADIC_TYPE_PARAMETER_DECL,
+        CppNodeType.VARIADIC_PARAMETER_DECLARATION.value,
     }
 )
 TS_CPP_LAMBDA_EXPRESSION = "lambda_expression"

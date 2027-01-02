@@ -147,6 +147,22 @@ def array_element_text(type_text: str) -> str | None:
     return split[0] if split is not None else None
 
 
+def awaited_type_text(type_text: str) -> str | None:
+    """What `await` gives for a task type: `T` for `Task<T>`, `ValueTask<T>`
+    or what `ConfigureAwait` returns, qualified or not; None for a plain
+    `Task` and for any other type."""
+    text = type_text.strip().removesuffix(cs.CHAR_QUESTION_MARK)
+    head, _, rest = text.partition(cs.CHAR_ANGLE_OPEN)
+    name = head.strip().removeprefix(cs.CSHARP_GLOBAL_PREFIX)
+    if (
+        name not in cs.CSHARP_AWAITABLE_GENERICS
+        or not rest.endswith(cs.CHAR_ANGLE_CLOSE)
+        or generic_arity_of_type_text(text) != 1
+    ):
+        return None
+    return rest.removesuffix(cs.CHAR_ANGLE_CLOSE).strip() or None
+
+
 def collection_element_text(type_text: str) -> str | None:
     """The element type a `foreach` over a value of `type_text` binds: an
     array's element type, and `T` for a known one-argument collection
@@ -1055,9 +1071,12 @@ def extension_method_facts(method_node: Node) -> tuple[str, str, int] | None:
 
 def _stored_member_type(text: str) -> str:
     # The rehydrated field map must still know what a foreach enumerates
-    # (#3581). Preserve the arguments of collections and generic arrays,
-    # canonicalising whitespace so a tab cannot split a stored field entry.
-    if cs.CHAR_ANGLE_OPEN in text and collection_element_text(text) is not None:
+    # (#3581) and what an `await` gives. Preserve the arguments of
+    # collections, generic arrays and tasks, canonicalising whitespace so a
+    # tab cannot split a stored field entry.
+    if cs.CHAR_ANGLE_OPEN in text and (
+        collection_element_text(text) or awaited_type_text(text)
+    ):
         return signature_type_name(text)
     return annotate_type_ref(text)
 
@@ -1190,13 +1209,19 @@ def build_field_type_map(class_node: Node) -> dict[str, str]:
     if body is None:
         return {}
     fields: dict[str, str] = {}
+    # `IKey IBuilder.Key` is read through `IBuilder` alone, so it never gives
+    # its type to the class's own `Key`. Where the class writes no other, the
+    # interface's type still tells more than none: the one it stands for may
+    # come from a generic base, whose type parameter says nothing here.
+    explicit: dict[str, str] = {}
     for member in body.children:
         if member.type == cs.TS_CSHARP_PROPERTY_DECLARATION:
             if (prop := _property_field(member)) is not None:
-                fields[prop[0]] = prop[1]
+                own = explicit_interface_name(member) is None
+                (fields if own else explicit)[prop[0]] = prop[1]
         elif member.type == cs.TS_CSHARP_FIELD_DECLARATION:
             fields.update(_declared_fields(member))
-    return fields
+    return explicit | fields
 
 
 def implicit_conversion(method_node: Node) -> tuple[str, str] | None:
@@ -1594,6 +1619,24 @@ def _names_bound_past_the_map(member: Node) -> tuple[str, ...]:
     )
 
 
+def _is_mapped_local(binder: Node) -> bool:
+    owner = binder.parent
+    return (
+        owner is not None
+        and owner.type == cs.TS_CSHARP_VARIABLE_DECLARATOR
+        and held_by_type_map(binder)
+    )
+
+
+@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
+def _names_declared_again(member: Node) -> tuple[str, ...]:
+    return tuple(
+        name
+        for name, scopes in _member_scopes(member).items()
+        if sum(_is_mapped_local(binder.node) for binder in scopes.binders) > 1
+    )
+
+
 def _declared_in(block: Node) -> Iterator[BlockLocal]:
     """Each local declared directly in `block`, in source order."""
     for statement in block.named_children:
@@ -1664,6 +1707,17 @@ def binders_past_the_map_at(site: Node) -> dict[str, Node]:
         return {}
     found = _binders_at(site, member, _names_bound_past_the_map(member))
     return {name: node for name, node in found.items() if not held_by_type_map(node)}
+
+
+def redeclared_locals_at(site: Node) -> dict[str, Node]:
+    """`value_binders_at`, of the locals whose name the member declares more
+    than once. A type map has one type per name, which is another block's
+    (CodeRabbit on PR #4475)."""
+    member = _value_member(site)
+    if member is None:
+        return {}
+    found = _binders_at(site, member, _names_declared_again(member))
+    return {name: node for name, node in found.items() if _is_mapped_local(node)}
 
 
 def value_binder_at(site: Node, name: str) -> Node | None:

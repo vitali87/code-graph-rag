@@ -257,6 +257,20 @@ CSHARP_TYPE_DECLARATION_NODES = frozenset(
         TS_CSHARP_INTERFACE_DECLARATION,
     }
 )
+CSHARP_GLOBAL_PREFIX = "global::"
+# The types whose one type argument is what an `await` gives.
+CSHARP_AWAITABLE_GENERICS = frozenset(
+    {
+        "Task",
+        "ValueTask",
+        "ConfiguredTaskAwaitable",
+        "ConfiguredValueTaskAwaitable",
+        "System.Threading.Tasks.Task",
+        "System.Threading.Tasks.ValueTask",
+        "System.Runtime.CompilerServices.ConfiguredTaskAwaitable",
+        "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable",
+    }
+)
 # Generic collections whose one type argument is the element a `foreach`
 # binds (issue #2938); any other generic (`Dictionary<K, V>`) is not read.
 CSHARP_ENUMERABLE_GENERICS = frozenset(

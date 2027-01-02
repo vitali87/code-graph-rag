@@ -136,6 +136,7 @@ from .utils import (
     python_parameter_names,
     safe_decode_text,
     sorted_captures,
+    strip_angle_type_arguments,
     unparenthesized,
     written_simple_name,
 )
@@ -901,7 +902,11 @@ class _CppReceivers:
         if (owner := owner or self.class_context) is None:
             return None
         return self.resolver.cpp_method_result(
-            owner, name, self.module_qn, partial(self.takes, call)
+            owner,
+            name,
+            self.module_qn,
+            partial(self.takes, call),
+            cpp_utils.called_template(call.child_by_field_name(cs.TS_FIELD_FUNCTION)),
         )
 
     def indexed(self, collection: str, base: Node) -> str | None:
@@ -4944,12 +4949,13 @@ class CallProcessor:
                 cs.TS_IDENTIFIER
                 | cs.TS_ATTRIBUTE
                 | cs.TS_MEMBER_EXPRESSION
-                | cs.CppNodeType.QUALIFIED_IDENTIFIER
                 | cs.TS_SCOPED_IDENTIFIER
                 | cs.TS_PHP_NAME
             ):
                 if func_child.text is not None:
                     return decode_node_text(func_child.text)
+            case cs.TS_CPP_TEMPLATE_FUNCTION | cs.CppNodeType.QUALIFIED_IDENTIFIER:
+                return cpp_utils.callee_name(func_child)
             case cs.TS_GENERIC_FUNCTION:
                 # turbofish: unwrap to the underlying callee identifier
                 inner = func_child.child_by_field_name(cs.TS_FIELD_FUNCTION)
@@ -4994,9 +5000,9 @@ class CallProcessor:
 
     @staticmethod
     def _cpp_field_call_name(func_child: Node) -> str | None:
-        field_node = func_child.child_by_field_name(cs.FIELD_FIELD)
-        if field_node and field_node.text:
-            method = decode_node_text(field_node.text)
+        if method := cpp_utils.callee_name(
+            func_child.child_by_field_name(cs.FIELD_FIELD)
+        ):
             # Prepend a simple-identifier receiver (`obj->m`/`obj.m`
             # -> `obj.m`) so the resolver can map obj to its type and
             # bind the correct class method; a `.`-joined two-part name
@@ -6913,7 +6919,10 @@ class CallProcessor:
                 ctx, call_node, call_name, call_var_types
             )
 
-        if ctx.is_cpp:
+        # Of the methods of its name, `x.get<int>()` can only run a template.
+        if ctx.is_cpp and not cpp_utils.called_template(
+            call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        ):
             self._emit_cpp_template_dispatch(ctx, call_name, call_var_types)
 
         if (
@@ -7688,7 +7697,9 @@ class CallProcessor:
         """The member a C++ call names on an element, a smart pointer's
         object or a factory's result."""
         member = _cpp_member_access(call_node)
-        method = member and safe_decode_text(member.child_by_field_name(cs.FIELD_FIELD))
+        method = member and cpp_utils.callee_name(
+            member.child_by_field_name(cs.FIELD_FIELD)
+        )
         if member is None or not method:
             return False, None
         owner = projected_receiver(
@@ -7708,7 +7719,9 @@ class CallProcessor:
         callee_info: tuple[str, str] | None,
     ) -> tuple[str, str] | None:
         member = _cpp_member_access(call_node)
-        name = member and safe_decode_text(member.child_by_field_name(cs.FIELD_FIELD))
+        name = member and cpp_utils.callee_name(
+            member.child_by_field_name(cs.FIELD_FIELD)
+        )
         if callee_info and member and name and self._is_cpp_name_guess(callee_info):
             return self._resolver.cpp_member_callee(
                 name,
@@ -7717,12 +7730,81 @@ class CallProcessor:
                 callee_info,
                 self._cpp_this_class(ctx) if _is_this_receiver(member) else None,
             )
+        func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if (
+            func is not None
+            and func.type == cs.CppNodeType.QUALIFIED_IDENTIFIER
+            and cpp_utils.called_template(func)
+            and (callee_info is None or self._is_cpp_name_guess(callee_info))
+        ):
+            # `std::max<int>(a, b)` is not the `max` of a class in the project.
+            callee_info = self._cpp_scoped_callee(ctx, func)
         return self._resolver.cpp_namespace_callee(
             call_node,
             ctx.module_qn,
             callee_info,
             partial(self._any_overload_accepts, ctx, call_node),
         )
+
+    def _cpp_scoped_callee(
+        self, ctx: _CallScanContext, func: Node
+    ) -> tuple[str, str] | None:
+        """The function a call's written scope leads to: `Box.make` for
+        `Box<int>::make<int>(1)`, or `Box<int>.make` where the project
+        specializes the class."""
+        written = strip_angle_type_arguments(
+            cpp_utils.callee_name(func) or "", strip_whitespace=True
+        )
+        if not written:
+            return None
+        specialized = cpp_utils.specialized_scope(func)
+        name = written.rpartition(cs.SEPARATOR_DOUBLE_COLON)[2]
+        target = self._cpp_scoped_target(
+            written,
+            cpp_utils.extract_namespace_path(func),
+            ctx.module_qn,
+            ctx.caller_qn,
+            specialized and f"{specialized}{cs.SEPARATOR_DOT}{name}",
+        )
+        if target is None:
+            return None
+        self._resolver.last_verdict = cs.EdgeResolution.EXACT
+        return self._resolver.function_registry[target], target
+
+    def _cpp_specialized(
+        self, ctx: _CallScanContext, call_node: Node, callee_qn: str
+    ) -> str:
+        """The specialization a call of `callee_qn` runs, or `callee_qn`. Of
+        several templates that fit the call, any can be the specialized one:
+        `_narrow_resolved_targets` adds the specialization to them."""
+        found = self._cpp_specialization(ctx, call_node, callee_qn)
+        registry = self._resolver.function_registry
+        if found is None or (
+            registry.get(found) != NodeType.CLASS
+            and not self._resolver.cpp_is_one_overload(
+                registry.variants(callee_qn),
+                partial(self._cpp_takes, ctx.module_qn, call_node),
+            )
+        ):
+            return callee_qn
+        return found
+
+    def _cpp_specialization(
+        self, ctx: _CallScanContext, call_node: Node, callee_qn: str
+    ) -> str | None:
+        """`Conf.get<int>` for a call `get<int>` of `Conf.get`, where the
+        project specializes it for as many arguments."""
+        template = cpp_utils.called_template(
+            call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        )
+        if template is None:
+            return None
+        scope = callee_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        qn = f"{scope}{cs.SEPARATOR_DOT}{cpp_utils.type_name_text(template)}"
+        registry = self._resolver.function_registry
+        if qn not in registry or not self._any_overload_accepts(ctx, call_node, qn):
+            return None
+        return qn
 
     def _is_cpp_name_guess(self, callee_info: tuple[str, str]) -> bool:
         # Bound by its name alone: a free function, or a method no receiver
@@ -8826,6 +8908,8 @@ class CallProcessor:
         callee_info: tuple[str, str],
     ) -> None:
         callee_type, callee_qn = self._own_family_callee(callee_info)
+        if ctx.is_cpp:
+            callee_qn = self._cpp_specialized(ctx, call_node, callee_qn)
         defined_qn = self._defined_qn(callee_qn)
 
         if ctx.language == cs.SupportedLanguage.CSHARP:
@@ -9016,7 +9100,9 @@ class CallProcessor:
         # it does not (dataclass/NamedTuple/pydantic), INSTANTIATES is
         # the only edge.
         if ctx.language in cs.C_FAMILY_LANGUAGES:
-            callee_qn = self._cpp_constructed_class(ctx, call_name, callee_qn)
+            callee_qn = self._cpp_specialized(
+                ctx, call_node, self._cpp_constructed_class(ctx, call_name, callee_qn)
+            )
         redirected = self._redirect_construction(
             ctx,
             callee_qn,
@@ -9573,11 +9659,16 @@ class CallProcessor:
             # cross the block boundary here (issue #1061). The callee in its
             # own family: another language may hold its name (#3954).
             targets = [self._defined_qn(callee_qn)]
-        if len(targets) > 1 and (count := self._call_arity(ctx, call_node)) is not None:
+        if len(targets) > 1:
+            if ctx.is_cpp and (
+                found := self._cpp_specialization(ctx, call_node, callee_qn)
+            ):
+                special = self._resolver.function_registry.variants(found)
+                targets = list(dict.fromkeys((*targets, *special)))
             # Keep the conservative fan-out if no signature fits. A header
             # outside the project can supply a default the body omits.
             targets = [
-                qn for qn in targets if self._overload_accepts(qn, count)
+                qn for qn in targets if self._call_can_be(ctx, call_node, qn)
             ] or targets
         if self._resolver.last_bound_member == callee_qn:
             # `a.go()` named a's own `go` through a's object literal; another
@@ -9640,6 +9731,12 @@ class CallProcessor:
             self._emit_callee_target(ctx, callee_type, target_qn)
         return True
 
+    def _call_can_be(self, ctx: _CallScanContext, call_node: Node, qn: str) -> bool:
+        if ctx.is_cpp:
+            return self._cpp_takes(ctx.module_qn, call_node, qn)
+        count = self._call_arity(ctx, call_node)
+        return count is None or self._overload_accepts(qn, count)
+
     def _call_arity(self, ctx: _CallScanContext, call_node: Node) -> int | None:
         if ctx.is_cpp:
             return self._cpp_call_arity(ctx.module_qn, call_node)
@@ -9664,15 +9761,40 @@ class CallProcessor:
     def _cpp_receivers(
         self, caller_node: Node, module_qn: str, class_context: str | None
     ) -> _CppReceivers:
-        def takes(call_node: Node, qn: str) -> bool:
-            count = self._cpp_call_arity(module_qn, call_node)
-            return count is None or self._overload_accepts(qn, count)
-
         @lru_cache(maxsize=1)
         def indirect() -> Mapping[str, int]:
             return CppTypeInferenceEngine().build_indirection_map(caller_node)
 
-        return _CppReceivers(self._resolver, module_qn, class_context, takes, indirect)
+        return _CppReceivers(
+            self._resolver,
+            module_qn,
+            class_context,
+            partial(self._cpp_takes, module_qn),
+            indirect,
+        )
+
+    def _cpp_takes(self, module_qn: str, call_node: Node, qn: str) -> bool:
+        """Whether a call can be one of the overload `qn`."""
+        arity = self._overload_arity(qn)
+        if (
+            arity
+            and not arity.template
+            and cpp_utils.writes_template_arguments(call_node)
+            and not self._is_cpp_constructor(qn)
+        ):
+            return False
+        count = self._cpp_call_arity(module_qn, call_node)
+        return count is None or self._overload_accepts(qn, count)
+
+    def _is_cpp_constructor(self, qn: str) -> bool:
+        # The `<int>` of `Box<int>(1)` is the class's. A constructor in a
+        # class a macro garbles stands beside the class.
+        natural = qn_markers.natural_qn(qn)
+        owner, _, name = natural.rpartition(cs.SEPARATOR_DOT)
+        registry = self._resolver.function_registry
+        return cpp_utils.class_simple_name(owner) == name or any(
+            registry.get(each) == NodeType.CLASS for each in registry.variants(natural)
+        )
 
     def _any_overload_accepts(
         self, ctx: _CallScanContext, call_node: Node, qn: str
@@ -10716,10 +10838,16 @@ class CallProcessor:
         return self._c_function_value_targets(name, module_qn)
 
     def _cpp_scoped_target(
-        self, written: str, scope: list[str], module_qn: str, caller_qn: str | None
+        self,
+        written: str,
+        scope: list[str],
+        module_qn: str,
+        caller_qn: str | None,
+        specialized: str | None = None,
     ) -> str | None:
         """The function a spelling names from the namespaces around it;
-        `caller_qn` is the function a qualified one is written in."""
+        `caller_qn` is the function a qualified one is written in, and
+        `specialized` its name in a specialization of the class written."""
         absolute = written.startswith(cs.SEPARATOR_DOUBLE_COLON)
         if absolute:
             scope = []
@@ -10730,10 +10858,14 @@ class CallProcessor:
             local = f"{caller_qn}{cs.SEPARATOR_DOT}{suffix}"
             if self._resolver.function_registry.get(local) == NodeType.METHOD:
                 return local
+        suffixes = (specialized, suffix) if specialized else (suffix,)
+        # From the innermost namespace out: an inner class hides an outer one,
+        # its specializations included (CodeRabbit on PR #4475).
         for depth in range(len(scope), -1, -1):
-            path = cs.SEPARATOR_DOT.join((*scope[:depth], suffix))
-            if target := self._resolver.cpp_stored_target(path, module_qn):
-                return target
+            for name in suffixes:
+                path = cs.SEPARATOR_DOT.join((*scope[:depth], name))
+                if target := self._resolver.cpp_stored_target(path, module_qn):
+                    return target
         return None
 
     def _cpp_stored_variants(self, qn: str, module_qn: str) -> tuple[list[str], str]:

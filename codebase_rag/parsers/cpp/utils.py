@@ -4,7 +4,11 @@ from collections.abc import Iterator
 from tree_sitter import Node
 
 from ... import constants as cs
-from ..utils import safe_decode_text, safe_decode_with_fallback
+from ..utils import (
+    safe_decode_text,
+    safe_decode_with_fallback,
+    strip_angle_type_arguments,
+)
 
 
 def convert_operator_symbol_to_name(symbol: str) -> str:
@@ -443,21 +447,24 @@ def _extract_name_from_template_declaration(func_node: Node) -> str | None:
     )
 
 
-def _enclosing_class_name(node: Node) -> str | None:
+def _enclosing_class(node: Node) -> Node | None:
     current = node.parent
-    while current is not None:
-        if current.type in cs.CPP_TYPE_SPECIFIER_NODE_TYPES:
-            name = current.child_by_field_name(cs.FIELD_NAME)
-            if name is None:
-                return None
-            # A specialization's name (`formatter<T, char>`) is a
-            # template_type; the ctor identifier repeats only the bare name.
-            if name.type == cs.CppNodeType.TEMPLATE_TYPE:
-                inner = name.child_by_field_name(cs.FIELD_NAME)
-                return safe_decode_text(inner) if inner is not None else None
-            return safe_decode_text(name)
+    while current is not None and current.type not in cs.CPP_TYPE_SPECIFIER_NODE_TYPES:
         current = current.parent
-    return None
+    return current
+
+
+def _enclosing_class_name(node: Node) -> str | None:
+    enclosing = _enclosing_class(node)
+    name = enclosing and enclosing.child_by_field_name(cs.FIELD_NAME)
+    if name is None:
+        return None
+    # A specialization's name (`formatter<T, char>`) is a template_type; the
+    # ctor identifier repeats only the bare name.
+    if name.type == cs.CppNodeType.TEMPLATE_TYPE:
+        inner = name.child_by_field_name(cs.FIELD_NAME)
+        return safe_decode_text(inner) if inner is not None else None
+    return safe_decode_text(name)
 
 
 def _has_named_parameter(declarator: Node) -> bool:
@@ -773,12 +780,12 @@ def _std_container_type(template: Node, depth: int) -> str | None:
     if outer not in cs.CPP_STD_RECEIVERS:
         return None
     position = int(outer in cs.CPP_STD_SECOND_ARGUMENT)
-    element = _type_argument(template, position, depth + 1)
+    element = type_argument(template, position, depth + 1)
     return f"{outer}<{element}>" if element else None
 
 
-def _type_argument(template: Node, position: int, depth: int = 0) -> str | None:
-    # The class, or the standard wrapper, a template is given at `position`.
+def type_argument(template: Node, position: int, depth: int = 0) -> str | None:
+    """The class, or the standard wrapper, a template is given at `position`."""
     args = template.child_by_field_name(cs.FIELD_ARGUMENTS)
     if args is None or args.named_child_count <= position:
         return None
@@ -807,7 +814,7 @@ def held_type(node: Node, depth: int = 0) -> str | None:
     name = safe_decode_text(template.child_by_field_name(cs.FIELD_NAME))
     outer = f"{cs.CPP_STD_NAMESPACE}{cs.SEPARATOR_DOT}{name}"
     position = int(outer in cs.CPP_STD_SECOND_ARGUMENT)
-    held = _type_argument(template, position, depth + 1)
+    held = type_argument(template, position, depth + 1)
     return f"{path}<{held}>" if held else path
 
 
@@ -819,7 +826,93 @@ def cast_type(func: Node) -> str | None:
     if template is None or template.type != cs.TS_CPP_TEMPLATE_FUNCTION:
         return None
     name = (safe_decode_text(func) or "").partition(cs.CHAR_ANGLE_OPEN)[0]
-    return _type_argument(template, 0) if name.strip() in cs.CPP_CASTS else None
+    return type_argument(template, 0) if name.strip() in cs.CPP_CASTS else None
+
+
+_CALLEE_PARTS = frozenset(
+    {
+        cs.CppNodeType.QUALIFIED_IDENTIFIER,
+        cs.TS_CPP_FIELD_EXPRESSION,
+        cs.CppNodeType.DEPENDENT_NAME,
+    }
+)
+
+
+def called_template(callee: Node | None) -> Node | None:
+    """The `make<int>` a callee ends in, as `Json::make<int>` does."""
+    while callee is not None:
+        match callee.type:
+            case cs.TS_CPP_TEMPLATE_FUNCTION | cs.CppNodeType.TEMPLATE_METHOD:
+                return callee
+            case cs.CppNodeType.QUALIFIED_IDENTIFIER:
+                callee = callee.child_by_field_name(cs.FIELD_NAME)
+            case cs.TS_CPP_FIELD_EXPRESSION:
+                callee = callee.child_by_field_name(cs.FIELD_FIELD)
+            case cs.CppNodeType.DEPENDENT_NAME:
+                # `template make<int>`
+                callee = next(iter(callee.named_children), None)
+            case _:
+                return None
+    return None
+
+
+def _call_of(template: Node) -> Node | None:
+    """The call whose callee ends in `template`, the other way round from
+    `called_template`."""
+    current = template.parent
+    while current is not None and current.type in _CALLEE_PARTS:
+        current = current.parent
+    is_call = current is not None and current.type == cs.TS_CPP_CALL_EXPRESSION
+    return current if is_call else None
+
+
+def writes_template_arguments(call: Node) -> bool:
+    """Whether `call` is one such as `make<int>(1)`, which runs a template."""
+    return called_template(call.child_by_field_name(cs.TS_FIELD_FUNCTION)) is not None
+
+
+def _is_comparison(template: Node) -> bool:
+    # `low < a || b > (high)` parses as a call of `low<a || b>` with the one
+    # argument it is compared with. `flag<a || b>()` is no comparison.
+    call = _call_of(template)
+    given = call and call.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
+    arguments = template.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
+    if arguments is None or (given is not None and given.named_child_count != 1):
+        return False
+    return any(
+        safe_decode_text(argument.child_by_field_name(cs.FIELD_OPERATOR))
+        in cs.CPP_LOGICAL_OPERATORS
+        for argument in arguments.named_children
+        if argument.type == cs.TS_CPP_BINARY_EXPRESSION
+    )
+
+
+def callee_name(callee: Node | None) -> str | None:
+    """`Json::make` for `Json::make<int>`, `put` for `template put<int>`, and
+    None for a cast or a comparison, which name no function."""
+    if callee is None or (template := called_template(callee)) is None:
+        return safe_decode_text(callee)
+    written = safe_decode_text(callee) or ""
+    before = written.removesuffix(safe_decode_text(template) or "")
+    scope, colons, _ = before.rpartition(cs.SEPARATOR_DOUBLE_COLON)
+    bare = safe_decode_text(template.child_by_field_name(cs.FIELD_NAME))
+    name = f"{scope}{colons}{bare}"
+    return None if name in cs.CPP_CASTS or _is_comparison(template) else name
+
+
+def specialized_scope(callee: Node) -> str | None:
+    """`ns.Box<int>` of `ns::Box<int>::make<int>`, spelled as the class of a
+    specialization is registered; None where no class is written with
+    template arguments."""
+    scopes: list[Node] = []
+    current: Node | None = callee
+    while current is not None and current.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        if (scope := current.child_by_field_name(cs.FIELD_SCOPE)) is not None:
+            scopes.append(scope)
+        current = current.child_by_field_name(cs.FIELD_NAME)
+    if all(scope.type != cs.CppNodeType.TEMPLATE_TYPE for scope in scopes):
+        return None
+    return cs.SEPARATOR_DOT.join(type_name_text(scope) or "" for scope in scopes)
 
 
 def extract_return_type_name(func_node: Node) -> str | None:
@@ -931,6 +1024,46 @@ def _raw_qualified_declarator(func_node: Node) -> Node | None:
 def out_of_class_qualified_name(func_node: Node) -> Node | None:
     """The `Class::method` qualified identifier an out-of-line definition names."""
     return _find_qualified_identifier_in_declarator(func_node)
+
+
+def method_class_name(func_node: Node) -> str | None:
+    """The simple name of the class a method is declared in, or defined for
+    out of it (`A` of `template <class T> T ns::A<int>::get()`)."""
+    qualified = _find_qualified_identifier_in_declarator(func_node)
+    if qualified is None:
+        return _enclosing_class_name(func_node)
+    while (
+        name := qualified.child_by_field_name(cs.FIELD_NAME)
+    ) is not None and name.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        qualified = name
+    scope = qualified.child_by_field_name(cs.FIELD_SCOPE)
+    return _scope_segment_name(scope) if scope is not None else None
+
+
+def method_class_path(func_node: Node) -> tuple[str, ...]:
+    """The namespaces and classes around a method, outermost first, and for
+    one defined out of its class those its name is written with."""
+    path: list[str] = []
+    enclosing = _enclosing_class(func_node)
+    while enclosing is not None:
+        name = safe_decode_text(enclosing.child_by_field_name(cs.FIELD_NAME)) or ""
+        path[:0] = strip_angle_type_arguments(name).split(cs.SEPARATOR_DOUBLE_COLON)
+        enclosing = _enclosing_class(enclosing)
+    qualified = _find_qualified_identifier_in_declarator(func_node)
+    while (
+        qualified is not None and qualified.type == cs.CppNodeType.QUALIFIED_IDENTIFIER
+    ):
+        scope = qualified.child_by_field_name(cs.FIELD_SCOPE)
+        if scope is not None and (name := _scope_segment_name(scope)):
+            path.append(name)
+        qualified = qualified.child_by_field_name(cs.FIELD_NAME)
+    return (*extract_namespace_path(func_node), *path)
+
+
+def class_simple_name(class_qn: str) -> str:
+    """The name a class is written with, of a qn that may name a
+    specialization (`proj.a.Box<ns::A>` -> `Box`)."""
+    return strip_angle_type_arguments(class_qn).rpartition(cs.SEPARATOR_DOT)[2]
 
 
 def is_out_of_class_method_definition(func_node: Node) -> bool:

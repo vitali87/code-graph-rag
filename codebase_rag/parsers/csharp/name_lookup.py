@@ -20,7 +20,11 @@ from tree_sitter import Node
 from ... import constants as cs
 from ..utils import safe_decode_text
 from .overloads import type_shape
-from .utils import strip_generic_arguments, type_parameter_names
+from .utils import (
+    explicit_interface_name,
+    strip_generic_arguments,
+    type_parameter_names,
+)
 
 # The declarations a type or namespace body holds that name a type.
 _NAMED_TYPES = frozenset(
@@ -130,15 +134,22 @@ def _in_type(
     type_node: Node, name: str, types_only: bool, seen: frozenset[int]
 ) -> Lookup | None:
     # A member `type_node` declares, a primary-constructor parameter, or
-    # one it inherits from its base class.
+    # one it inherits from its base class. An explicit interface
+    # implementation is read through its interface alone, so it stands for
+    # the name only where the type writes no other member of it.
     body = type_node.child_by_field_name(cs.FIELD_BODY)
+    explicit: Node | None = None
     for member in body.named_children if body is not None else ():
         if member.type in _NAMED_TYPES and _name(member) == name:
             return Lookup(LookupKind.TYPE, member)
         if not types_only and _declares(member, name):
-            return Lookup(LookupKind.MEMBER, member)
+            if explicit_interface_name(member) is None:
+                return Lookup(LookupKind.MEMBER, member)
+            explicit = explicit or member
     if not types_only and (parameter := _primary_parameter(type_node, name)):
         return Lookup(LookupKind.MEMBER, parameter)
+    if explicit is not None:
+        return Lookup(LookupKind.MEMBER, explicit)
     return _inherited(type_node, name, types_only, seen | {type_node.id})
 
 

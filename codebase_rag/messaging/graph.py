@@ -26,6 +26,7 @@ from ..secure_files import ProjectFiles
 from ..services import IngestorProtocol, QueryingIngestorProtocol
 from ..source_symbols import SourceSymbols, Symbol
 from ..types_defs import PropertyDict
+from ..utils.source_encoding import is_binary_source
 from . import linking
 from .catalog import Catalog
 from .constants import CONSUME, MESSAGE_VIA
@@ -117,6 +118,8 @@ def _candidate(data: bytes) -> bool:
 def _parse(
     file: File, data: bytes, parsers: Mapping[cs.SupportedLanguage, Parser]
 ) -> None:
+    if is_binary_source(data):
+        return
     suffix = Path(file.path).suffix.lower()
     lang = get_language_for_extension(suffix)
     if suffix in _KOTLIN:

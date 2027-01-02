@@ -178,7 +178,7 @@ const WIDE_MARKS: [(&[u8], bool, usize); 4] = [
 /// A UTF-16 or UTF-32 source marked by its BOM, as the UTF-8 the grammar
 /// reads (`grammar_bytes`, #3153); None for any other source, or one that
 /// does not decode, which is parsed as it is.
-pub(crate) fn wide_source(source: &[u8]) -> Option<Vec<u8>> {
+fn wide_source(source: &[u8]) -> Option<Vec<u8>> {
     let &(mark, little, size) = WIDE_MARKS
         .iter()
         .find(|(mark, ..)| source.starts_with(mark))?;
@@ -206,6 +206,24 @@ pub(crate) fn wide_source(source: &[u8]) -> Option<Vec<u8>> {
             .collect::<Option<_>>()?
     };
     Some(text.into_bytes())
+}
+
+/// Whether `source` holds no text (`is_binary_source`): a NUL byte in bytes
+/// that are neither UTF-8 nor marked as UTF-16 or UTF-32.
+fn is_binary(source: &[u8]) -> bool {
+    source.contains(&0)
+        && !WIDE_MARKS.iter().any(|(mark, ..)| source.starts_with(mark))
+        && std::str::from_utf8(source).is_err()
+}
+
+/// What the grammar reads of a file's bytes (`grammar_bytes`): a wide source
+/// as UTF-8, and nothing of a binary file, in which a grammar tries to
+/// recover from one error after another (#4293).
+pub(crate) fn source_text(read: Vec<u8>) -> Vec<u8> {
+    if is_binary(&read) {
+        return Vec::new();
+    }
+    wide_source(&read).unwrap_or(read)
 }
 
 /// The whole regular file at `path`, as `read_head` reads a head.
@@ -513,7 +531,7 @@ impl Engine {
             // From the bytes read, as the rows and the digest are: a second
             // read could see another build's head.
             let constraint = builds::constraint_of(rel_path, &read);
-            let source = wide_source(&read).unwrap_or(read);
+            let source = source_text(read);
             let extracted = parser.as_mut().and_then(|parser| {
                 let tree = parser.parse(&source, None)?;
                 Some(extract::extract_members(

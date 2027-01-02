@@ -213,7 +213,10 @@ impl<'v, 'a> Resolver<'v, 'a> {
             return Some(found);
         }
         if !call_name.contains(DOT) {
-            if let Some(found) = self.go_same_package(call_name, module_qn) {
+            let found = self
+                .go_same_package(call_name, module_qn)
+                .or_else(|| self.go_dot_function(call_name, module_qn));
+            if let Some(found) = found {
                 self.remember(cacheable, call_name, Some(found.clone()));
                 return Some(found);
             }
@@ -1501,15 +1504,15 @@ impl<'v, 'a> Resolver<'v, 'a> {
     /// `CallResolver._resolve_class_name`: the package's type first, then
     /// `resolve_class_name` with the import registered.
     pub fn resolve_class_name(&self, class_name: &str, module_qn: &str) -> Option<String> {
-        if let Some(found) = self.go_package_type(class_name, module_qn) {
-            return Some(found);
-        }
-        resolve_class_name(self.view, class_name, module_qn, true)
+        self.go_package_type(class_name, module_qn)
+            .or_else(|| self.go_dot_type(class_name, module_qn))
+            .or_else(|| resolve_class_name(self.view, class_name, module_qn, true))
     }
 
     /// `TypeInferenceEngine._resolve_class_name`.
     pub fn ti_resolve_class_name(&self, class_name: &str, module_qn: &str) -> Option<String> {
-        resolve_class_name(self.view, class_name, module_qn, false)
+        self.go_dot_type(class_name, module_qn)
+            .or_else(|| resolve_class_name(self.view, class_name, module_qn, false))
     }
 
     // Go's package scope.
@@ -1604,6 +1607,71 @@ impl<'v, 'a> Resolver<'v, 'a> {
         self.registered(candidates.first()?)
     }
 
+    /// The packages a file dot-imports. A name two of them declare, or one of
+    /// them and the file's own package, does not compile, so their order
+    /// decides nothing.
+    fn go_dot_packages(&self, module_qn: &str) -> Vec<&'a String> {
+        let mut packages: Vec<&String> = self
+            .imports(module_qn)
+            .into_iter()
+            .flatten()
+            .filter(|(key, target)| key.starts_with(DOT) && !target.is_empty())
+            .map(|(_, target)| target)
+            .collect();
+        packages.sort();
+        packages
+    }
+
+    /// The function a bare name is in a package the file dot-imports, which
+    /// brings in its exported names only.
+    fn go_dot_function(&self, name: &str, module_qn: &str) -> Option<Callee> {
+        if !exported(name) {
+            return None;
+        }
+        self.go_dot_packages(module_qn)
+            .into_iter()
+            .find_map(|package_qn| {
+                let candidates = self.package_level(name, &[Label::Function], |qn| {
+                    let declaring = container_of_or_empty(qn);
+                    self.view.defined_in_go(declaring)
+                        && self.go_file_package(declaring) == *package_qn
+                        && self.go_dot_reaches(declaring, package_qn, module_qn)
+                });
+                let candidates = self.build_variant_candidates(candidates, module_qn);
+                self.registered(candidates.first()?)
+            })
+    }
+
+    /// The type a bare name is in a package the file dot-imports, which
+    /// brings in its exported names only. A type the file's own package
+    /// declares is that one: the other is a test's, which no import reaches.
+    fn go_dot_type(&self, name: &str, module_qn: &str) -> Option<String> {
+        if name.contains(DOT)
+            || !exported(name)
+            || !self
+                .go_package_scope(name, module_qn, &TYPE_LABELS)
+                .is_empty()
+        {
+            return None;
+        }
+        self.go_dot_packages(module_qn)
+            .into_iter()
+            .find_map(|package_qn| {
+                self.go_type_in_package(package_qn, name).filter(|qn| {
+                    self.go_dot_reaches(container_of_or_empty(qn), package_qn, module_qn)
+                })
+            })
+    }
+
+    /// Whether a dot import of `package_qn` in `module_qn` brings in what the
+    /// package's file `declaring` holds. Of its test files only the package's
+    /// own external test sees anything, and not what other external tests of
+    /// the folder declare.
+    fn go_dot_reaches(&self, declaring: &str, package_qn: &str, module_qn: &str) -> bool {
+        !test_file(self.view, declaring)
+            || (self.go_file_package(module_qn) == package_qn && !self.go_external_test(declaring))
+    }
+
     fn build_variant_candidates(&self, candidates: Vec<String>, module_qn: &str) -> Vec<String> {
         if candidates.len() <= 1 {
             return candidates;
@@ -1658,16 +1726,23 @@ impl<'v, 'a> Resolver<'v, 'a> {
         Some(found)
     }
 
+    /// Whether a package the file imports declares a type of this name that
+    /// the import reaches: an exported one, outside its test files.
     fn imports_declare_type(&self, name: &str, module_qn: &str) -> bool {
-        let imported: HashSet<&String> = self
+        if !exported(name) {
+            return false;
+        }
+        let imported: HashSet<&str> = self
             .imports(module_qn)
-            .map(|map| map.values().collect())
+            .map(|map| map.values().map(String::as_str).collect())
             .unwrap_or_default();
         self.view.ending_with(name).iter().any(|qn| {
+            let declaring = container_of_or_empty(qn);
             self.view
                 .label(qn)
                 .is_some_and(|label| TYPE_LABELS.contains(&label))
-                && imported.contains(&container_of_or_empty(container_of_or_empty(qn)).to_owned())
+                && !test_file(self.view, declaring)
+                && imported.contains(container_of_or_empty(declaring))
         })
     }
 
@@ -1706,6 +1781,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
     fn go_type_in_scope(&self, module_qn: &str, name: &str) -> Option<String> {
         let package_qn = self.go_file_package(module_qn);
         self.go_one_type(&package_qn, name, self.view.package(module_qn))
+            .or_else(|| self.go_dot_type(name, module_qn))
     }
 
     fn go_type_in_package(&self, package_qn: &str, name: &str) -> Option<String> {
@@ -1793,7 +1869,17 @@ impl<'v, 'a> Resolver<'v, 'a> {
             {
                 self.go_embedded_type(&class_qn, &field_type)?
             } else {
-                self.ti_resolve_class_name(&field_type, module_qn)
+                // The struct's file says what the type is, not the caller's:
+                // one of the file's own package, or one it dot-imports.
+                let owner = self.module_of_entity(&class_qn);
+                let owner = owner.as_deref().unwrap_or(module_qn);
+                let declared = if field_type.contains(DOT) {
+                    None
+                } else {
+                    self.go_type_in_scope(owner, &field_type)
+                };
+                declared
+                    .or_else(|| self.ti_resolve_class_name(&field_type, owner))
                     .unwrap_or(field_type)
             };
         }
@@ -2246,13 +2332,22 @@ pub(super) fn file_package(view: &View<'_>, module_qn: &str) -> String {
     }
 }
 
+/// Whether other packages see a Go name: it starts with an upper case letter.
+fn exported(name: &str) -> bool {
+    name.chars().next().is_some_and(char::is_uppercase)
+}
+
+/// Whether a module is a `_test.go` file.
+fn test_file(view: &View<'_>, module_qn: &str) -> bool {
+    match view.module_path(module_qn) {
+        Some(path) => file_stem(path).ends_with(TEST_SUFFIX),
+        None => last(module_qn).ends_with(TEST_SUFFIX),
+    }
+}
+
 /// Whether a module is a test file of an external test package.
 fn external_test(view: &View<'_>, module_qn: &str) -> bool {
-    let stem = match view.module_path(module_qn) {
-        Some(path) => file_stem(path).to_owned(),
-        None => last(module_qn).to_owned(),
-    };
-    stem.ends_with(TEST_SUFFIX)
+    test_file(view, module_qn)
         && view
             .package(module_qn)
             .is_some_and(|clause| clause.ends_with(TEST_SUFFIX))

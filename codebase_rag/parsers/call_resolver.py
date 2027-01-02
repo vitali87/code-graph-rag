@@ -21,6 +21,7 @@ from ..language_spec import (
     parser_extension,
 )
 from ..types_defs import (
+    CppFunctionTemplate,
     CppOperatorSignature,
     FunctionRegistryTrieProtocol,
     GoCallee,
@@ -456,6 +457,19 @@ def resolution_label(verdict: CallVerdict) -> str:
     )
 
 
+def _held_span(type_name: str) -> tuple[int, int]:
+    """Where the class a type holds stands in it: `T` in `std.shared_ptr<T>`,
+    and all of `T`."""
+    start = type_name.rfind(cs.CHAR_ANGLE_OPEN) + 1
+    end = type_name.find(cs.CHAR_ANGLE_CLOSE) if start else len(type_name)
+    return start, end
+
+
+def _held_type(type_name: str) -> str:
+    start, end = _held_span(type_name)
+    return type_name[start:end]
+
+
 class CallResolver:
     __slots__ = (
         "_py_rel_to_module",
@@ -492,6 +506,7 @@ class CallResolver:
         "_protocol_classes_cache",
         "_struct_impl_cache",
         "_cpp_free_operators",
+        "_cpp_function_templates",
         "_ctor_params",
         "_ctor_param_attrs",
         "_module_language_cache",
@@ -664,6 +679,10 @@ class CallResolver:
         # {module qn: {free operator qn: its declarations' signatures}}.
         self._cpp_free_operators: dict[
             str, dict[str, tuple[CppOperatorSignature, ...]]
+        ] = {}
+        # {module qn: {name: the function templates it declares by that name}}.
+        self._cpp_function_templates: dict[
+            str, dict[tuple[str, str], list[CppFunctionTemplate]]
         ] = {}
         # Ordered constructor parameter names per class (explicit __init__
         # params, or annotated class-body fields for NamedTuple/dataclass),
@@ -1259,6 +1278,7 @@ class CallResolver:
         self._protocol_classes_cache = None
         self._struct_impl_cache.clear()
         self._cpp_free_operators.clear()
+        self._cpp_function_templates.clear()
         # The qn -> language memo goes too: after a same-stem replacement
         # across languages (`util.rs` deleted, `util.py` added) the bare qn
         # `proj.util` now names a Python module, and a stale RUST answer
@@ -2311,8 +2331,7 @@ class CallResolver:
         return self._cpp_scoped_types[key]
 
     def _scoped_cpp_type(self, type_name: str, scope_qn: str) -> str | None:
-        start = type_name.rfind(cs.CHAR_ANGLE_OPEN) + 1
-        end = type_name.find(cs.CHAR_ANGLE_CLOSE) if start else len(type_name)
+        start, end = _held_span(type_name)
         payload = type_name[start:end]
         if payload.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT):
             return type_name
@@ -2350,15 +2369,21 @@ class CallResolver:
         return []
 
     def _cpp_agreed_result(
-        self, callees: Iterable[str], takes: Callable[[str], bool]
+        self,
+        callees: Iterable[str],
+        takes: Callable[[str], bool],
+        own: frozenset[str] = frozenset(),
     ) -> str | None:
-        """What the overloads fitting a call return, when all return the same."""
+        """What the overloads fitting a call return, when all return the same.
+
+        `own` are the template parameters the overloads declare: one hides a
+        class of its name."""
         qns = list(callees)
         returned = self.type_inference.method_return_types
         results = {
-            self.cpp_type_in_scope(written, qn.rpartition(cs.SEPARATOR_DOT)[0])
-            if (written := returned.get(qn))
-            else None
+            written
+            if (written := returned.get(qn)) is None or _held_type(written) in own
+            else self.cpp_type_in_scope(written, qn.rpartition(cs.SEPARATOR_DOT)[0])
             for qn in [qn for qn in qns if takes(qn)] or qns
         }
         return results.pop() if len(results) == 1 else None
@@ -2368,19 +2393,123 @@ class CallResolver:
         return any(self._cpp_member_definers(qn, name) for qn in classes)
 
     def cpp_method_result(
-        self, owner: str, name: str, module_qn: str, takes: Callable[[str], bool]
+        self,
+        owner: str,
+        name: str,
+        module_qn: str,
+        takes: Callable[[str], bool],
+        template: Node | None = None,
     ) -> str | None:
+        """What `name` of `owner` returns, called as `template` where the call
+        writes its template arguments (`get<Widget>`)."""
         classes = self._cpp_type_candidates(owner, module_qn)
         if not classes or len(classes) != 1:
             return None
+        method = self._cpp_member_named(classes[0], name)
+        variants = self.function_registry.variants(method) if method else []
+        if template is None:
+            return self._cpp_agreed_result(variants, takes)
+        # The project's own `template <> Widget get<Widget>()` says it, where
+        # the call can only be one of the template it specializes.
+        specialized = self._cpp_member_named(
+            classes[0], cpp_utils.type_name_text(template) or name
+        )
+        special = self.function_registry.variants(specialized) if specialized else []
+        special = [qn for qn in special if takes(qn)]
+        result = self._cpp_agreed_result(special, takes)
+        if special and self.cpp_is_one_overload(variants, takes):
+            return result
+        declared = self._cpp_templates_named(method, name) if method else []
+        own = frozenset(param for each in declared for param in each.own)
+        general = self._cpp_agreed_result(variants, takes, own)
+        general = general and self._cpp_given_result(general, declared, template)
+        return general if not special or general == result else None
+
+    def cpp_is_one_overload(
+        self, variants: Iterable[str], takes: Callable[[str], bool]
+    ) -> bool:
+        """Whether those of `variants` that fit a call are one function, if
+        defined for several builds. A free function's signature is not kept."""
+        signature = self.function_registry.overload_signature
+        return len({signature(qn) or qn for qn in variants if takes(qn)}) <= 1
+
+    def _cpp_member_named(self, class_qn: str, name: str) -> str | None:
         method = self._cpp_unique_member_method(
-            self._cpp_member_definers(classes[0], name), name
+            self._cpp_member_definers(class_qn, name), name
         )
-        if method is None:
+        return method[1] if method else None
+
+    def _cpp_given_result(
+        self, result: str, templates: list[CppFunctionTemplate], template: Node
+    ) -> str | None:
+        """`result` as a call that writes the template arguments gets it:
+        `std::shared_ptr<T>` of `make<Widget>()` holds a `Widget`. None for a
+        type the call does not say."""
+        start, end = _held_span(result)
+        held = result[start:end]
+        if self.function_registry.get(held) == cs.NodeLabel.CLASS:
+            return result
+        named = [declared for declared in templates if held in declared.visible]
+        if not named:
+            return result
+        positions = {declared.own.get(held) for declared in named}
+        position = positions.pop()
+        if positions or position is None:
             return None
-        return self._cpp_agreed_result(
-            self.function_registry.variants(method[1]), takes
+        given = cpp_utils.type_argument(template, position)
+        engine = self.type_inference.cpp_type_inference
+        if given is None or given in engine.collect_template_param_names(template):
+            return None
+        return f"{result[:start]}{given}{result[end:]}"
+
+    def _cpp_templates_named(
+        self, method_qn: str, name: str
+    ) -> list[CppFunctionTemplate]:
+        # A template's parameters are on no node, so they are read from the
+        # declaring module's tree, as a free operator's are
+        # (`_cpp_free_operator_signatures`). Another class's template of the
+        # same name has parameters of its own.
+        module_qn = module_qn_for_entity(
+            method_qn, self.type_inference.module_qn_to_file_path
         )
+        if module_qn is None:
+            return []
+        if (by_name := self._cpp_function_templates.get(module_qn)) is None:
+            by_name = self._cpp_function_templates[module_qn] = (
+                self._collect_cpp_function_templates(module_qn)
+            )
+        owner = qn_markers.natural_qn(method_qn.removesuffix(cs.SEPARATOR_DOT + name))
+        named = by_name.get((cpp_utils.class_simple_name(owner), name), [])
+        path = strip_angle_type_arguments(
+            owner.removeprefix(module_qn + cs.SEPARATOR_DOT)
+        )
+        # An inline namespace is in the class's name, and need not be written
+        # where the method is defined.
+        own = [
+            each for each in named if each.owner == tuple(path.split(cs.SEPARATOR_DOT))
+        ]
+        return own or named
+
+    def _collect_cpp_function_templates(
+        self, module_qn: str
+    ) -> dict[tuple[str, str], list[CppFunctionTemplate]]:
+        found: dict[tuple[str, str], list[CppFunctionTemplate]] = {}
+        engine = self.type_inference.cpp_type_inference
+        root = self._cached_module_root(module_qn)
+        stack = [root] if root is not None else []
+        while stack:
+            node = stack.pop()
+            if node.type == cs.TS_CPP_COMPOUND_STATEMENT:
+                continue
+            stack.extend(node.children)
+            if (
+                node.type == cs.CppNodeType.TEMPLATE_DECLARATION
+                and (name := cpp_utils.extract_function_name(node))
+                and (owner := cpp_utils.method_class_name(node))
+                and (declared := engine.function_template(node))
+            ):
+                found.setdefault((owner, name), []).append(declared)
+        return found
 
     def cpp_factory_result(
         self,
