@@ -62,6 +62,8 @@ const TARGET_LISTS: [&str; 6] = [
     py::TUPLE,
     py::TUPLE_PATTERN,
 ];
+/// The expressions whose last part takes an `as` that stands after them.
+const TAKE_THE_AS: [&str; 2] = [py::LAMBDA, py::CONDITIONAL_EXPRESSION];
 const TARGET_WRAPPERS: [&str; 4] = [
     py::AS_PATTERN_TARGET,
     py::LIST_SPLAT,
@@ -205,6 +207,29 @@ fn first(node: Tree<'_>) -> Option<Tree<'_>> {
 fn fields<'t>(node: Tree<'t>, name: &str) -> Vec<Tree<'t>> {
     let mut cursor = node.walk();
     node.children_by_field_name(name, &mut cursor).collect()
+}
+
+/// The `as` of an expression: the grammar puts that of `lambda: f() as x` and
+/// of `a if b else c as x` into the last part of the expression.
+fn as_pattern(value: Tree<'_>) -> Option<Tree<'_>> {
+    let mut last = Some(value);
+    while let Some(node) = last.filter(|node| TAKE_THE_AS.contains(&node.kind())) {
+        last = parts(node).pop();
+    }
+    last.filter(|node| node.kind() == py::AS_PATTERN)
+}
+
+/// An expression and what its `as` binds.
+fn held_as(value: Tree<'_>) -> (Option<Tree<'_>>, Option<Tree<'_>>) {
+    let Some(pattern) = as_pattern(value) else {
+        return (Some(value), None);
+    };
+    let manager = if pattern.id() == value.id() {
+        first(pattern)
+    } else {
+        Some(value)
+    };
+    (manager, pattern.child_by_field_name(py::FIELD_ALIAS))
 }
 
 fn holds_token(node: Tree<'_>, token: &str) -> bool {
@@ -501,7 +526,9 @@ impl<'t> Lowering<'t> {
     }
 
     fn lambda(&mut self, node: Tree<'t>) {
-        let place = Some(self.place(node, node));
+        // An `as` after it is not its own.
+        let end = as_pattern(node).and_then(first);
+        let place = Some(self.place(node, end.unwrap_or(node)));
         self.node(place, |this, _| {
             let mut parameters = Vec::new();
             this.in_header(true, |this| {
@@ -1046,10 +1073,14 @@ impl<'t> Lowering<'t> {
 
     /// An item of a `with`, in a node `ast` gives no place.
     fn with_item(&mut self, value: Option<Tree<'t>>) -> WithItem {
-        let pattern = value.filter(|value| value.kind() == py::AS_PATTERN);
-        let (context, alias) = match pattern {
-            Some(pattern) => (first(pattern), pattern.child_by_field_name(py::FIELD_ALIAS)),
-            None => (value, None),
+        // `with (f() as x):`
+        let item = match value {
+            Some(value) if value.kind() == py::PARENTHESIZED_EXPRESSION => first(value),
+            value => value,
+        };
+        let (context, alias) = match item.map(held_as) {
+            Some((manager, alias @ Some(_))) => (manager, alias),
+            _ => (value, None),
         };
         let mut item = None;
         self.node(None, |this, _| {
@@ -1084,11 +1115,9 @@ impl<'t> Lowering<'t> {
         let mut caught = fields(node, py::FIELD_VALUE);
         let mut bound = None;
         if let [pattern] = caught[..] {
-            if pattern.kind() == py::AS_PATTERN {
-                let alias = pattern.child_by_field_name(py::FIELD_ALIAS);
-                bound = alias.and_then(first);
-                caught = first(pattern).into_iter().collect();
-            }
+            let (held, alias) = held_as(pattern);
+            bound = alias.and_then(first);
+            caught = held.into_iter().collect();
         }
         let mut made = Handler {
             caught: None,
