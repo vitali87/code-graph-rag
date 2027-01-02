@@ -211,6 +211,7 @@ def inner_only(items):
     assert edges.count(("render_shadowed", "colors.Color.describe", "exact")) == 1
 
 
+@pytest.mark.index_engine("python=python")
 def test_clear_python_inference_caches_clears_enum_members(tmp_path: Path) -> None:
     root = tmp_path / "project"
     _write(
@@ -283,6 +284,7 @@ def overridden(): return OverriddenColor.Helper.describe()
     assert calls.get("overridden") != ("colors.BaseColor.Helper.describe", "exact")
 
 
+@pytest.mark.index_engine("python=python")
 def test_the_enum_cache_holds_no_tree_the_ast_cache_evicted(tmp_path: Path) -> None:
     parsers, queries = load_parsers()
     for name in ("one", "two", "three"):

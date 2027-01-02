@@ -63,6 +63,7 @@ def _grammar_warnings(warnings: list[str]) -> list[str]:
     return [w for w in warnings if "treesitter-full" in w]
 
 
+@pytest.mark.index_engine("python=python")
 def test_sync_warns_only_for_files_with_missing_grammars(tmp_path: Path) -> None:
     # Base install (Python alone) reports missing TS and Go files.
     warnings = _sync(_write_repo(tmp_path / "base"), {cs.SupportedLanguage.PYTHON})
