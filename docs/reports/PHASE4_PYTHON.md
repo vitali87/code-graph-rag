@@ -1778,7 +1778,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      was looked up without the module's rules for stars, one byte that is not
      UTF-8 lost a function all its types, and so did a comma too many in its
      type parameters.
-   - What a name means where it stands (#PRNUM): which import binds it there
+   - What a name means where it stands (#4464): which import binds it there
      (`CallResolver._py_scope_visible_import`), which definitions it may be
      where no one import does for sure (`_py_possible_import_targets`), and
      where an imported name leads (`_resolve_python_direct_target`). Python
