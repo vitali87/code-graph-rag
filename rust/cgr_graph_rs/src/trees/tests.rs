@@ -195,7 +195,7 @@ fn text_clamps_like_a_python_slice() {
 // ------------------------------------------------------------------ scopes
 
 /// The constants `native_trees._scope_rules()` hands over, as they stand.
-fn scope_rules() -> scopes::ScopeRules {
+pub(crate) fn scope_rules() -> scopes::ScopeRules {
     scopes::ScopeRules {
         identifier: b"identifier".to_vec(),
         nested_scopes: set(&["function_definition", "class_definition", "lambda"]),
@@ -319,7 +319,7 @@ fn names(items: &[&str]) -> std::collections::HashSet<String> {
 
 /// `interface_fingerprint.bridge_rules()` as it stands, with Python its only
 /// language.
-fn interface_rules() -> interface::InterfaceRules {
+pub(crate) fn interface_rules() -> interface::InterfaceRules {
     let python = interface::LanguageRules {
         flavor: interface::Flavor::Python,
         functions: set(&["function_definition"]),

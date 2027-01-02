@@ -441,3 +441,176 @@ impl File<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::Stub;
+    use super::*;
+    use crate::trees::tests::{interface_rules, scope_rules};
+
+    fn scans(sources: &[(&str, &str)]) -> Vec<Option<FlowScan>> {
+        let sources: Vec<_> = sources
+            .iter()
+            .map(|(path, source)| ((*path).to_owned(), source.as_bytes().to_vec()))
+            .collect();
+        let rules = (&interface_rules(), &scope_rules());
+        Engine::new(2)
+            .unwrap()
+            .python_flow_scans(&sources, rules, &Stub)
+    }
+
+    fn read(source: &str) -> FlowScan {
+        scans(&[("a.py", source)]).remove(0).unwrap()
+    }
+
+    fn handed(scan: &FlowScan) -> Vec<(&str, Place, Option<&str>)> {
+        let handed = scan.handed.iter();
+        let mut handed: Vec<_> = handed
+            .map(|handed| {
+                (
+                    handed.callee.as_str(),
+                    handed.place.clone(),
+                    handed.name.as_deref(),
+                )
+            })
+            .collect();
+        handed.sort_unstable_by_key(|(callee, place, name)| {
+            (*callee, format!("{place:?}"), name.map(str::to_owned))
+        });
+        handed
+    }
+
+    #[test]
+    fn a_parameter_called_or_handed_on_keeps_its_place() {
+        let found = read(
+            "from b import go as start\n\
+             def wrap(ctx, cb, *rest):\n    cb()\n    start(1, cb)\n    reg.run(fn=cb)\n",
+        );
+        let wrap = &found.functions[0];
+        assert_eq!(wrap.name, "wrap");
+        assert_eq!(wrap.parameters[..2], ["ctx", "cb"]);
+        assert_eq!(wrap.invoked, [1]);
+        let forwards: Vec<_> = wrap
+            .forwards
+            .iter()
+            .map(|forward| {
+                (
+                    forward.callee.as_str(),
+                    forward.place.clone(),
+                    forward.parameter,
+                )
+            })
+            .collect();
+        assert_eq!(
+            forwards,
+            [
+                ("run", Place::Name("fn".into()), 1),
+                ("go", Place::Position(1), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_function_returns_what_its_own_returns_name() {
+        let found = read(
+            "def f():\n    def g(): return inner\n    if x:\n        return make()\n    return r.own\n",
+        );
+        let returns: Vec<_> = found
+            .functions
+            .iter()
+            .map(|function| {
+                (
+                    function.name.as_str(),
+                    function.returned.join(" "),
+                    function.called.join(" "),
+                )
+            })
+            .collect();
+        assert_eq!(
+            returns,
+            [
+                ("f", "own".to_owned(), "make".to_owned()),
+                ("g", "inner".to_owned(), String::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_class_stands_for_the_parameters_its_methods_call() {
+        let found = read(
+            "class Job:\n    def __init__(self, fn, at=None):\n        self._fn = fn\n        \
+             self.at = at\n    def run(self): self._fn()\n\
+             class Plain: pass\n",
+        );
+        let job = found.functions.iter().find(|held| held.name == "Job");
+        assert_eq!(job.unwrap().parameters, ["fn", "at"]);
+        assert_eq!(job.unwrap().invoked, [0]);
+        assert_eq!(found.classes, ["Job", "Plain"]);
+        let (name, kept) = &found.constructors[0];
+        assert_eq!((name.as_str(), found.constructors.len()), ("Job", 1));
+        assert_eq!(kept.attribute("fn"), "_fn");
+    }
+
+    #[test]
+    fn of_two_classes_of_one_name_the_last_says_what_it_keeps() {
+        let class = |kept: &str| {
+            format!("class Job:\n    def __init__(self, {kept}): self.{kept} = {kept}\n")
+        };
+
+        let found = read(&(class("one") + &class("two")));
+
+        assert_eq!(found.constructors.len(), 1);
+        assert_eq!(found.constructors[0].1.parameters, ["two"]);
+    }
+
+    #[test]
+    fn a_call_hands_on_names_members_and_functions_written_in_place() {
+        let found = read("run(1, one, r.two, lambda: 3, at=four)\nmake()(five)\n");
+        assert_eq!(
+            handed(&found),
+            [
+                ("make()", Place::Position(0), Some("five")),
+                ("run", Place::Name("at".into()), Some("four")),
+                ("run", Place::Position(1), Some("one")),
+                ("run", Place::Position(2), Some("two")),
+                ("run", Place::Position(3), None),
+            ]
+        );
+        assert_eq!(found.factories, ["make"]);
+    }
+
+    #[test]
+    fn a_factorys_result_is_called_from_its_own_scope_and_those_within() {
+        let found = read(
+            "def outer():\n    made = factory()\n    def inner(): made(1)\n\
+             def apart(): lone = other()\ndef elsewhere(): lone()\n",
+        );
+        assert_eq!(found.factories, ["factory"]);
+        assert_eq!(found.assigned, ["lone", "made"]);
+    }
+
+    #[test]
+    fn the_members_its_calls_call_are_named() {
+        assert_eq!(
+            read("spec.go()\nself.a.b()\nc()\n").attribute_calls,
+            ["b", "go"]
+        );
+    }
+
+    #[test]
+    fn the_files_keep_their_order_and_their_own_encoding() {
+        let found = scans(&[
+            ("a.py", "def one(): pass\n"),
+            ("asked.py", "# coding: no-such\n"),
+            ("empty.py", ""),
+        ]);
+        let named: Vec<_> = found
+            .iter()
+            .map(|scan| {
+                let functions = scan.as_ref().unwrap().functions.iter();
+                functions.map(|held| held.name.as_str()).collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(named, [vec!["one"], vec!["told"], vec![]]);
+    }
+}
