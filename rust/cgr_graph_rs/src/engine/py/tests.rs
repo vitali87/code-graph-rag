@@ -376,3 +376,33 @@ fn the_read_keeps_the_order_and_leaves_out_what_it_cannot_read() {
     assert!(first.rows[0].properties.contains(&file_name));
     assert_eq!(read(4), one);
 }
+
+/// Nodes the grammar renames (`print`, `match`, a target of `as`), tokens, a
+/// missing node, an error and what a repair skips.
+const KINDS_OF_ALL_SORTS: &str = "\
+@d.e(1)
+async def f(a, *b, c: int = 1, **d) -> str:
+    print(a, match, type, _)
+    match a:
+        case {'k': [x, *_]} | P(y=1) as z if z: pass
+    with open(a) as (g, h), i as j.k: await g
+    return f'{a!r:>{b}}' + \"\\n\" if a else (yield)
+class C[T](B, metaclass=M):
+    x: 'int' = lambda *a, k=1: {**a, 1: 2}
+    try: pass
+    except* E as e: raise E from e
+type A[T] = list[T]
+def (
+  ]] = $ 1 +
+";
+
+#[test]
+fn a_kind_looked_up_by_its_id_is_the_node_s() {
+    let tree = parse(KINDS_OF_ALL_SORTS);
+    let nodes: Vec<Node<'_>> = Preorder::new(tree.root_node()).collect();
+    assert!(nodes.iter().any(Node::is_error));
+    assert!(nodes.len() > 200);
+    for node in nodes {
+        assert_eq!(kind_of(node), node.kind(), "{node:?}");
+    }
+}

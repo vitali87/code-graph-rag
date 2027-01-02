@@ -84,6 +84,7 @@ pub mod visible;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use tree_sitter::{Language, Node, Parser};
 
@@ -110,6 +111,24 @@ pub const PYTHON_LANGUAGE: &str = "python";
 /// its Python package (`grammars`).
 pub fn language() -> Option<Language> {
     Some(grammars::grammar(PYTHON_LANGUAGE)?.language())
+}
+
+/// The name of each of its node kinds, by the kind's id.
+static KINDS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let Some(language) = language() else {
+        return Vec::new();
+    };
+    let ids = (0..language.node_kind_count()).filter_map(|id| u16::try_from(id).ok());
+    let name = |id| language.node_kind_for_id(id).unwrap_or_default().to_owned();
+    ids.map(name).collect()
+});
+
+/// `Node::kind` of a node of this grammar, which measures the grammar's C
+/// string and checks that it is UTF-8 each time it is asked: a sixth of the
+/// call pass on django.
+pub fn kind_of<'t>(node: Node<'t>) -> &'t str {
+    let known = KINDS.get(usize::from(node.kind_id()));
+    known.map_or_else(|| node.kind(), String::as_str)
 }
 
 /// A parser for it; None if the runtime refuses the grammar, which its tests
