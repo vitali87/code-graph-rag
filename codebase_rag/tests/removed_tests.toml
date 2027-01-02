@@ -97022,3 +97022,9 @@ test = "rust/cgr_graph_rs/src/engine/py/fold/tests.rs::a_file_of_another_languag
 replaced_by = ["rust/cgr_graph_rs/src/engine/py/fold/tests.rs::a_file_of_another_language_claims_a_module_and_a_notebook_is_read_as_one"]
 reason = "The engine reads notebooks now. The renamed test checks the same claims, and that the notebook's own definitions are registered."
 pull_request = 4453
+
+[[removed]]
+test = "codebase_rag/tests/test_python_engine_reads.py::TestTheEngineIsAsked::test_one_file_is_left_to_python"
+replaced_by = ["codebase_rag/tests/test_python_engine_reingest.py::TestAFileRunAlone::test_leaves_a_fresh_indexs_graph"]
+reason = "Checked that Python's pass 2 parses the target of a single file's run on the preview. The engine reads it now: the replacement checks that such a run parses none there and leaves the graph Python leaves."
+pull_request = 4472
