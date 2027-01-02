@@ -12,9 +12,8 @@ install could only get the upstream C and C++ grammars, which drop the
 declaration after a `#define` whose value holds a block comment (#555); and
 the Python engine would parse C differently from the Rust engine, which uses
 the compiled forks. For a language the Rust engine indexes
-(`rust_engine_languages`: Go, JavaScript, TypeScript and TSX, and one under a
-preview), Python's trees of its
-files, which the I/O group's walks read beside the engine's (docs/reports/
+(`rust_engine_languages`: Go, JavaScript, TypeScript, TSX and Python, and one
+under a preview), Python's trees of its files, which the I/O group's walks read beside the engine's (docs/reports/
 PHASE3_GO.md, section 5), come from the compiled grammar too, so both read
 the same trees. The package still decides whether the language is installed,
 until phase 5 removes the grammar packages.
@@ -24,10 +23,10 @@ reads a grammar, so a compiled grammar can be compared with a Python
 package's, or with itself as py-tree-sitter sees it.
 
 `bounded_scanner_loader` is for a grammar the extension repairs: Python's, for
-the languages in `cs.BOUNDED_SCANNER_LANGUAGES` (issue #3831). The package's is
-what this process parses with until the Rust engine indexes Python; the
-compiled one is repaired where it is compiled in, so it passes through as it
-is.
+the languages in `cs.BOUNDED_SCANNER_LANGUAGES` (issue #3831). A process
+parses with the package's only where the extension lists no Python (an older
+build's); the compiled one is repaired where it is compiled in, so it passes
+through as it is.
 """
 
 from __future__ import annotations

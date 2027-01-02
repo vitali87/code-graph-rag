@@ -847,14 +847,16 @@ class TestLoader:
         assert language != _crate(cs.SupportedLanguage.JS)
 
     @pytest.mark.usefixtures("no_engine_preview")
-    @pytest.mark.parametrize("name", sorted(cs.JS_TS_LANGUAGES))
+    @pytest.mark.parametrize(
+        "name", sorted(cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.PYTHON})
+    )
     def test_a_language_the_engine_lists_takes_the_crates(self, name: str) -> None:
         # Whichever engine indexes it in this run: the tests of Python's
         # engine and the edit tools parse as the Rust engine does.
         _, queries = parser_loader.load_parsers()
         assert queries[cs.SupportedLanguage(name)][cs.QUERY_LANGUAGE] == _crate(name)
 
-    @pytest.mark.usefixtures("no_engine_preview")
+    @pytest.mark.usefixtures("no_engine_preview", "engine_lists_nothing")
     def test_python_stays_on_its_package_until_the_engine_reads_it(self) -> None:
         python = cs.SupportedLanguage.PYTHON
         _, queries = parser_loader.load_parsers()

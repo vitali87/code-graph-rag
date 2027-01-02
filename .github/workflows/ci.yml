@@ -192,8 +192,9 @@ jobs:
     # Windows/macOS hit the 45 min cap in thirds, Ubuntu py3.13 (`--engine-mode
     # both`) hit 50-55 min in halves (runs #50249216292, #50573170303), and
     # Ubuntu py3.12 shard 2/2 reached 42-55 min and timed out at 65% under
-    # nested shadow testing (run #50906620576). The py3.13 cells ran in sixths
-    # while they compared JavaScript's and TypeScript's two engines.
+    # nested shadow testing (run #50906620576). The py3.13 cells run in eighths
+    # while they compare Python's two engines: most tests index Python, and
+    # each such index is made three times there.
     # On a slow ACI Windows host the native Rust build and test setup
     # alone took 26 minutes, and the 55-minute limit stopped pytest at 42%.
     # The listener stops after 140 minutes, leaving 20 minutes for cleanup.
@@ -223,11 +224,15 @@ jobs:
         shard: ["1/4", "2/4", "3/4", "4/4"]
         # The engine each cell indexes on (`--engine-mode`,
         # docs/reports/PHASE1_SEAMS.md, section 2). Each entry only adds the
-        # key to the cells it matches, so the regular shards have 24 cells: the
-        # 3.12 cells test the Python engine on every system, Windows and
-        # macOS 3.13 the Rust engine, and Ubuntu 3.13, where the extra indexes
-        # cost least, compares the two. While no language runs on both, all
-        # three run the same.
+        # key to the cells it matches, or makes a cell of its own, so the
+        # regular shards have 28 cells: the 3.12 cells test the default
+        # selection on every system, Windows and macOS 3.13 the Rust engine,
+        # and Ubuntu 3.13, where the extra indexes cost least, compares the
+        # two.
+        exclude:
+          # In eighths below.
+          - os: ubuntu-latest
+            python-version: "3.13"
         include:
           # Keep matrix.os stable for check names, coverage and engine selection.
           - os: ubuntu-latest
@@ -243,8 +248,45 @@ jobs:
           - python-version: "3.13"
             engine-mode: rust
           - os: ubuntu-latest
+            runner: *linux-runner
             python-version: "3.13"
             engine-mode: both
+            shard: "1/8"
+          - os: ubuntu-latest
+            runner: *linux-runner
+            python-version: "3.13"
+            engine-mode: both
+            shard: "2/8"
+          - os: ubuntu-latest
+            runner: *linux-runner
+            python-version: "3.13"
+            engine-mode: both
+            shard: "3/8"
+          - os: ubuntu-latest
+            runner: *linux-runner
+            python-version: "3.13"
+            engine-mode: both
+            shard: "4/8"
+          - os: ubuntu-latest
+            runner: *linux-runner
+            python-version: "3.13"
+            engine-mode: both
+            shard: "5/8"
+          - os: ubuntu-latest
+            runner: *linux-runner
+            python-version: "3.13"
+            engine-mode: both
+            shard: "6/8"
+          - os: ubuntu-latest
+            runner: *linux-runner
+            python-version: "3.13"
+            engine-mode: both
+            shard: "7/8"
+          - os: ubuntu-latest
+            runner: *linux-runner
+            python-version: "3.13"
+            engine-mode: both
+            shard: "8/8"
           # A shard outside the base list creates a new cell. No runner
           # override here, so these checks use the hosted Windows image.
           - os: windows-latest
@@ -1021,14 +1063,14 @@ jobs:
 
       # Python's evaluations against the scores recorded in
       # fixtures/python_evaluations: a change that moves one brings the file
-      # with it, so that it shows in the pull request. After a difference the
-      # rest still runs, so one push shows all of them. cgr's own package takes
-      # Python too long to index for this job.
-      - name: Run the Python evaluations
+      # with it, so that it shows in the pull request. Both engines are held to
+      # the same scores while Python has two. After a difference the rest still
+      # runs, so one push shows all of them. cgr's own package takes Python too
+      # long to index for this job.
+      - name: Run the Python evaluations on Python and on the Rust engine
         env:
           LOGURU_LEVEL: INFO
         run: |
-          out="$RUNNER_TEMP/python-evals"
           moved=0
           same() {
             diff -u "fixtures/python_evaluations/$1" "$2" || moved=1
@@ -1043,12 +1085,17 @@ jobs:
               --target "$target" --out-dir "$out/$1" --probes "$2"
             same "$1.csv" "$out/$1/python_scores.csv"
           }
-          score itsdangerous -1
-          score rtoml -1
-          score attrs 3
-          uv run --no-sync python -m evals.jarvis_micro \
-            --cache "$RUNNER_TEMP/jarvis" --out "$out/jarvis.json"
-          same jarvis.json "$out/jarvis.json"
+          for engine in python rust; do
+            echo "== Python indexed on $engine"
+            export CGR_INDEX_ENGINE="python=$engine"
+            out="$RUNNER_TEMP/python-evals-$engine"
+            score itsdangerous -1
+            score rtoml -1
+            score attrs 3
+            uv run --no-sync python -m evals.jarvis_micro \
+              --cache "$RUNNER_TEMP/jarvis" --out "$out/jarvis.json"
+            same jarvis.json "$out/jarvis.json"
+          done
           exit "$moved"
 
   # The graphs of pinned public repositories, one or more per language
@@ -1143,6 +1190,17 @@ jobs:
       - name: Check the hand-off files
         if: ${{ !cancelled() }}
         run: uv run --no-sync python -m scripts.handoff check --runs 2
+
+      # The two engine selections each index every pinned repository whose
+      # language they part on, and the file plans, project indexes and graphs
+      # must be the same (docs/reports/PHASE3_GO.md, section 6): Python's,
+      # which either engine indexes until Python's code for it goes
+      # (docs/reports/PHASE4_PYTHON.md).
+      - name: Compare the engines on Python
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run --no-sync python -m scripts.handoff compare
+          --engines 'python,python=rust'
 
       # Every CGR_INDEX_ENGINE value must index the pinned repositories to
       # the same graphs (docs/reports/PHASE1_SEAMS.md, exit criteria). The
