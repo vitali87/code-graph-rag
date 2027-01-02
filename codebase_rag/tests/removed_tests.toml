@@ -97058,3 +97058,17 @@ test = "codebase_rag/tests/test_index_engine.py::test_go_and_the_js_ts_family_ca
 replaced_by = ["codebase_rag/tests/test_index_engine.py::test_go_js_ts_and_python_can_run_on_rust_in_this_build"]
 reason = "Renamed: the engine lists Python too."
 pull_request = 4480
+
+[[removed]]
+test = "codebase_rag/tests/test_python_engine_call_pass.py::TestWhichPassTakesAFile::test_pythons_takes_them_for_the_io_group"
+replaced_by = [
+    "codebase_rag/tests/test_python_engine_call_pass.py::TestWhichPassTakesAFile::test_with_the_io_group_on_the_engine_takes_them_too",
+]
+reason = "The engine writes what Python's I/O files hold, so the test says that it takes them with the group on."
+pull_request = 4479
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::colliding_module_names_report_dropped_claim_as_unreadable"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::files_whose_told_apart_names_collide_are_all_read"]
+reason = "Checked that a third file that would share a name is reported as unread. The renamed test checks that each of the three keeps a name of its own and is read."
+pull_request = 4471

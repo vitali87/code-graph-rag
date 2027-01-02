@@ -751,7 +751,7 @@ fn a_base_no_converging_barrel_defines_keeps_the_class_pass_s_name() {
 }
 
 #[test]
-fn colliding_module_names_report_dropped_claim_as_unreadable() {
+fn files_whose_told_apart_names_collide_are_all_read() {
     let scratch = Scratch::new("fold-colliding-claims");
     let files = [
         ("a.b/c.ts", "export const one = 1;\n"),
@@ -779,11 +779,22 @@ fn colliding_module_names_report_dropped_claim_as_unreadable() {
         .js_ts_prepare(claims, &inputs, &walk, &Sources::new(), None)
         .unwrap();
 
-    assert!(
-        prepared.unreadable.iter().any(|path| path == "a/b.c.ts"),
-        "dropped claim must be reported as unreadable: {:?}",
-        prepared.unreadable
+    let named: Vec<(&str, &str)> = prepared
+        .index
+        .modules
+        .iter()
+        .map(|(qn, module)| (module.path.as_str(), qn.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("a.b/c.ts", "proj.a.b.c"),
+            ("a/b.c.ts", "proj.a.b.c.ts"),
+            ("a/b/c.ts", "proj.a.b.c.ts.ts"),
+        ]
     );
+    assert_eq!(prepared.files.len(), files.len());
+    assert!(prepared.unreadable.is_empty(), "{:?}", prepared.unreadable);
 }
 
 /// The run's own bytes of the files at `paths`.
